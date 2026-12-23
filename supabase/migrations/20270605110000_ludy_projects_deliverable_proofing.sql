@@ -2554,7 +2554,7 @@ BEGIN
         'currentRevisionNo', prf.current_revision_no,
         'decision', prf.decision,
         'decisionRevisionId', prf.decision_revision_id,
-        'decisionNote', prf.decision_note,
+        'decisionNote', CASE WHEN prf.decided_via = 'portal' THEN prf.decision_note ELSE NULL END,
         'decidedVia', prf.decided_via,
         'decidedByName', prf.decided_by_name,
         'decidedAt', CASE

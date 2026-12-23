@@ -282,25 +282,107 @@ function safeProofRevisionFilename(rawName: string, contentType: ProjectProofAll
 
 const PDF_MAX_OBJ_STREAMS = 16;
 const PDF_MAX_INFLATE_BYTES = 2 * 1024 * 1024;
+const PDF_DICT_WINDOW_BYTES = 4096;
+const PDF_MAX_TYPE_HITS = 4000;
+
+function isPdfWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c || code === 0x00;
+}
+
+function isPdfIdentChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x5f // _
+  );
+}
+
+function skipPdfWhitespace(latin1: string, pos: number, limit: number): number {
+  let i = pos;
+  while (i < limit && isPdfWhitespace(latin1.charCodeAt(i))) {
+    i += 1;
+  }
+  return i;
+}
+
+function findEnclosingDictBounds(latin1: string, anchor: number): { start: number; end: number } | null {
+  const minStart = Math.max(0, anchor - PDF_DICT_WINDOW_BYTES);
+  let start = -1;
+  let backDepth = 0;
+  for (let i = anchor - 1; i >= minStart; i -= 1) {
+    const c1 = latin1.charCodeAt(i);
+    const c2 = i + 1 < latin1.length ? latin1.charCodeAt(i + 1) : 0;
+    if (c1 === 0x3e && c2 === 0x3e) {
+      backDepth += 1;
+      i -= 1;
+    } else if (c1 === 0x3c && c2 === 0x3c) {
+      if (backDepth === 0) {
+        start = i;
+        break;
+      }
+      backDepth -= 1;
+      i -= 1;
+    }
+  }
+  if (start === -1) return null;
+
+  const maxEnd = Math.min(latin1.length, anchor + PDF_DICT_WINDOW_BYTES);
+  let depth = 1;
+  for (let i = start + 2; i + 1 < maxEnd; i += 1) {
+    const c1 = latin1.charCodeAt(i);
+    const c2 = latin1.charCodeAt(i + 1);
+    if (c1 === 0x3c && c2 === 0x3c) {
+      depth += 1;
+      i += 1;
+    } else if (c1 === 0x3e && c2 === 0x3e) {
+      depth -= 1;
+      if (depth === 0) {
+        return { start, end: i + 2 };
+      }
+      i += 1;
+    }
+  }
+  return null;
+}
 
 function scanPdfPageCountInText(latin1: string): number {
   let maxPagesCount = 0;
-  // Prefer the root /Type /Pages dictionary's /Count N over raw /Type /Page leaf counts.
-  const pagesDictRe = /<<(?:[^<>]|<<[^<>]*>>)*\/Type\s*\/Pages\b(?:[^<>]|<<[^<>]*>>)*>>/g;
-  for (const match of latin1.matchAll(pagesDictRe)) {
-    const countMatch = /\/Count\s+(\d+)/.exec(match[0]);
-    if (countMatch) {
-      const n = Number(countMatch[1]);
-      if (Number.isInteger(n) && n > maxPagesCount) {
-        maxPagesCount = n;
+  let leafCount = 0;
+  let pos = 0;
+  let hits = 0;
+
+  while (pos < latin1.length && hits < PDF_MAX_TYPE_HITS) {
+    const idx = latin1.indexOf('/Type', pos);
+    if (idx === -1) break;
+    pos = idx + 5;
+    hits += 1;
+
+    // Require /Type to be a standalone PDF name token.
+    if (pos < latin1.length && isPdfIdentChar(latin1.charCodeAt(pos))) continue;
+    const next = skipPdfWhitespace(latin1, pos, Math.min(latin1.length, pos + 64));
+    if (latin1.startsWith('/Pages', next)) {
+      const after = next + 6;
+      if (after < latin1.length && isPdfIdentChar(latin1.charCodeAt(after))) continue;
+      const bounds = findEnclosingDictBounds(latin1, idx);
+      if (bounds) {
+        const dictSlice = latin1.slice(bounds.start, bounds.end);
+        const countMatch = /\/Count\s+(\d{1,6})\b/.exec(dictSlice);
+        if (countMatch) {
+          const n = Number(countMatch[1]);
+          if (Number.isInteger(n) && n > maxPagesCount) {
+            maxPagesCount = n;
+          }
+        }
       }
+    } else if (latin1.startsWith('/Page', next)) {
+      const after = next + 5;
+      if (after < latin1.length && isPdfIdentChar(latin1.charCodeAt(after))) continue;
+      leafCount += 1;
     }
   }
-  if (maxPagesCount > 0) {
-    return maxPagesCount;
-  }
-  const leafMatches = latin1.match(/\/Type\s*\/Page(?![a-zA-Z0-9_])/g);
-  return leafMatches ? leafMatches.length : 0;
+
+  return maxPagesCount > 0 ? maxPagesCount : leafCount;
 }
 
 function estimatePdfPageCount(bytes: Uint8Array): number {
@@ -310,15 +392,40 @@ function estimatePdfPageCount(bytes: Uint8Array): number {
 
   // Also inspect bounded FlateDecode /Type /ObjStm streams for PDF 1.5+ compressed page trees.
   if (best <= 1) {
-    const objStmRe = /<<(?:[^<>]|<<[^<>]*>>)*\/Type\s*\/ObjStm\b(?:[^<>]|<<[^<>]*>>)*>>\s*stream\r?\n/g;
+    let pos = 0;
+    let hits = 0;
     let scanned = 0;
-    for (const match of latin1.matchAll(objStmRe)) {
-      if (scanned >= PDF_MAX_OBJ_STREAMS) break;
+    while (pos < latin1.length && hits < PDF_MAX_TYPE_HITS && scanned < PDF_MAX_OBJ_STREAMS) {
+      const idx = latin1.indexOf('/Type', pos);
+      if (idx === -1) break;
+      pos = idx + 5;
+      hits += 1;
+
+      if (pos < latin1.length && isPdfIdentChar(latin1.charCodeAt(pos))) continue;
+      const next = skipPdfWhitespace(latin1, pos, Math.min(latin1.length, pos + 64));
+      if (!latin1.startsWith('/ObjStm', next)) continue;
+      const after = next + 7;
+      if (after < latin1.length && isPdfIdentChar(latin1.charCodeAt(after))) continue;
+
+      const bounds = findEnclosingDictBounds(latin1, idx);
+      if (!bounds) continue;
+
+      const streamKeywordPos = skipPdfWhitespace(latin1, bounds.end, Math.min(latin1.length, bounds.end + 64));
+      if (!latin1.startsWith('stream', streamKeywordPos)) continue;
+      let streamStart = streamKeywordPos + 6;
+      if (latin1.charCodeAt(streamStart) === 0x0d && latin1.charCodeAt(streamStart + 1) === 0x0a) {
+        streamStart += 2;
+      } else if (latin1.charCodeAt(streamStart) === 0x0a) {
+        streamStart += 1;
+      } else {
+        continue;
+      }
+
       scanned += 1;
-      const start = (match.index ?? 0) + match[0].length;
-      const end = latin1.indexOf('endstream', start);
-      if (end <= start) continue;
-      const slice = buf.subarray(start, end);
+      const streamEnd = latin1.indexOf('endstream', streamStart);
+      if (streamEnd <= streamStart) continue;
+      pos = streamEnd + 9;
+      const slice = buf.subarray(streamStart, streamEnd);
       try {
         const inflated = inflateSync(slice, { maxOutputLength: PDF_MAX_INFLATE_BYTES }).toString('latin1');
         const found = scanPdfPageCountInText(inflated);
@@ -349,6 +456,31 @@ export async function handleProjectProofRevisionUpload(deps: {
   }
   const projectId = deps.projectId.toLowerCase();
   const proofId = deps.proofId.toLowerCase();
+
+  // Verify project/proof visibility, manager role, and mutable proof state BEFORE reading or parsing upload bytes.
+  const precheck = await deps.runtime.query<{ canManage: boolean; proof: { status: string } }>(
+    'projects.proof.get',
+    { projectId, proofId },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+  if (!precheck.canManage) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới thực hiện được việc này',
+    );
+  }
+  if (precheck.proof.status === 'archived') {
+    throw new DomainError('PROJECT_PROOF_ARCHIVED', 409, 'Bản duyệt bàn giao này đã được lưu trữ');
+  }
+  if (precheck.proof.status === 'approved') {
+    throw new DomainError(
+      'PROJECT_PROOF_ALREADY_APPROVED',
+      409,
+      'Bản duyệt này đã được chốt duyệt, không thể tải thêm phiên bản mới',
+    );
+  }
+
   const { bytes, rawName, declaredType, formNotes } = await readAttachmentUploadRequest(
     deps.req,
     PROJECT_PROOF_REVISION_MAX_BYTES,
@@ -363,7 +495,6 @@ export async function handleProjectProofRevisionUpload(deps: {
   }
   const contentType = classified.contentType as ProjectProofAllowedMime;
   const filename = safeProofRevisionFilename(rawName, contentType);
-  const pageCount = contentType === 'application/pdf' ? estimatePdfPageCount(bytes) : 1;
   // Prefer multipart form field 'notes' (zero custom CORS header needed); fall back to x-proof-notes header for raw uploads.
   const rawNotesSource =
     formNotes !== undefined && formNotes !== null
@@ -389,12 +520,14 @@ export async function handleProjectProofRevisionUpload(deps: {
   const revisionId = randomUUID();
   const storageKey = projectTaskAttachmentKey(deps.orgId, revisionId);
 
-  // Per-org daily upload cap (#7263): admit before writing the isolated proof revision blob.
+  // Per-org daily upload cap (#7263): admit before PDF page scanning and blob storage writes.
   await deps.runtime.execute(
     'kernel.file.upload.admit',
     { sizeBytes: bytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
   );
+
+  const pageCount = contentType === 'application/pdf' ? estimatePdfPageCount(bytes) : 1;
 
   await deps.store.put(storageKey, bytes, contentType);
   let created: ProjectProofRevisionUploadResult;

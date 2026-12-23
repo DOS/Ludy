@@ -482,6 +482,29 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     expect(rev2.revision.pageCount).toBe(3);
     expect(rev2.proof.currentRevisionNo).toBe(2);
 
+    // Crafted unclosed-dictionary PDF payload completes in linear time (ReDoS regression guard)
+    const adversarialPdf = Buffer.from(`%PDF-1.4\n<<${'/Type/Pages '.repeat(50_000)}\n%%EOF`, 'latin1');
+    const advProof = zProjectProofMutateResult.parse(
+      await exec<ProjectProofMutateResult>(owner, 'projects.proof.create', {
+        projectId,
+        title: 'Adversarial PDF Timing Check',
+        deliverableKind: 'document',
+      }),
+    );
+    const t0 = Date.now();
+    const advUpload = await uploadRevision(
+      owner,
+      projectId,
+      advProof.proof.id,
+      adversarialPdf,
+      'adversarial.pdf',
+      'application/pdf',
+    );
+    const elapsedMs = Date.now() - t0;
+    expect(advUpload.status).toBe(201);
+    expect(elapsedMs).toBeLessThan(1500);
+    await exec(owner, 'projects.proof.archive', { projectId, proofId: advProof.proof.id });
+
     // Invalid pin pageNo (> pageCount) rejected
     await expectErrorCode(
       exec(member, 'projects.proof.pin_create', {
@@ -825,6 +848,41 @@ suite('Wave 38A Slice 1 (#12078): Visual Deliverable Proofing, Revision Versioni
     const approved = zProjectPortalProofDecideResult.parse(await approveRes.json());
     expect(approved.proof.status).toBe('approved');
     expect(approved.proof.decisionRevisionId).toBe(rev3.id);
+
+    // Verify internal decisionNote is masked (null) in portalView, while portal decisionNote remains visible
+    const internalNoteProof = zProjectProofMutateResult.parse(
+      await exec<ProjectProofMutateResult>(owner, 'projects.proof.create', {
+        projectId,
+        title: 'Internal Sign-off Privacy Proof',
+        deliverableKind: 'design',
+      }),
+    );
+    const internalRev = zProjectProofRevisionUploadResult.parse(
+      (await uploadRevision(owner, projectId, internalNoteProof.proof.id, PNG_BYTES, 'internal-v1.png', 'image/png'))
+        .body,
+    ).revision;
+    await exec(owner, 'projects.proof.update', {
+      projectId,
+      proofId: internalNoteProof.proof.id,
+      portalVisible: true,
+    });
+    await exec(owner, 'projects.proof.decide', {
+      projectId,
+      proofId: internalNoteProof.proof.id,
+      revisionId: internalRev.id,
+      decision: 'approved',
+      decisionNote: 'Internal staff note - do not expose to client portal',
+    });
+    const viewAfterDecisions = await portalView(rt, { token });
+    expect(viewAfterDecisions).not.toBeNull();
+    if (viewAfterDecisions && !viewAfterDecisions.requiresEmailOtp) {
+      const portalDecidedView = viewAfterDecisions.proofs?.find((p) => p.id === proofId);
+      expect(portalDecidedView?.decidedVia).toBe('portal');
+      expect(portalDecidedView?.decisionNote).toBe('Chot duyet ban v3 de san xuat');
+      const internalDecidedView = viewAfterDecisions.proofs?.find((p) => p.id === internalNoteProof.proof.id);
+      expect(internalDecidedView?.decidedVia).toBe('internal');
+      expect(internalDecidedView?.decisionNote).toBeNull();
+    }
 
     // Further portal pins after approval return 409 PROJECT_PROOF_ALREADY_APPROVED
     const pinAfterApprove = await app.request('/api/projects/portal/proof/pin', {
