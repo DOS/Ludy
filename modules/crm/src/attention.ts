@@ -129,6 +129,7 @@ async function loadQuoteViewed(
       WHERE q.org_id = ${ctx.orgId}::uuid
         AND (${opts.keepId}::uuid IS NULL OR k.id = ${opts.keepId}::uuid)
         AND q.status = 'sent'
+        AND q.customer_response_at IS NULL
         AND q.number IS NOT NULL
         AND d.closed_at IS NULL
         AND (${opts.onlyQuoteId}::uuid IS NULL OR q.id = ${opts.onlyQuoteId}::uuid)
@@ -529,13 +530,14 @@ export async function findQuoteViewedForFollowup(ctx: Reader, quoteId: string): 
     currency: string;
     total: string;
     valid_until: string;
+    customer_responded: boolean;
     closed: boolean;
     party_name: string;
     party_email: string | null;
     org_name: string;
   }>`
     SELECT q.id, q.deal_id, q.party_id, coalesce(p.duplicate_of, p.id) AS keep_id, q.status, q.number, q.revision, q.currency, q.total::text AS total,
-           q.valid_until::text AS valid_until, d.closed_at IS NOT NULL AS closed,
+           q.valid_until::text AS valid_until, q.customer_response_at IS NOT NULL AS customer_responded, d.closed_at IS NOT NULL AS closed,
            p.name AS party_name, p.email AS party_email,
            (SELECT t.name FROM ludy_kernel.tenant t WHERE t.org_id = q.org_id) AS org_name
     FROM ludy_crm.quote q
@@ -544,7 +546,7 @@ export async function findQuoteViewedForFollowup(ctx: Reader, quoteId: string): 
     WHERE q.org_id = ${ctx.orgId}::uuid AND q.id = ${quoteId}::uuid`.execute(ctx.trx);
   const q = quoteRow.rows[0];
   if (!q) throw new DomainError('QUOTE_NOT_FOUND', 404, 'Không tìm thấy báo giá này');
-  if (q.status !== 'sent' || q.number === null || q.closed) {
+  if (q.status !== 'sent' || q.customer_responded || q.number === null || q.closed) {
     throw new DomainError('QUOTE_NOT_WAITING', 409, 'Báo giá này đã được trả lời hoặc đóng, không cần soạn tin nhắc nữa');
   }
   const userId = userOf(ctx.actor);

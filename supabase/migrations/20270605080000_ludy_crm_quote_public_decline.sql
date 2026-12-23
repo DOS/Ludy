@@ -553,6 +553,7 @@ DECLARE
   v_vat_amount numeric(20, 4);
   v_total numeric(20, 4);
   v_clear_proposal boolean := false;
+  v_updated integer;
   v_event uuid;
 BEGIN
   IF p_token IS NULL OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
@@ -722,6 +723,11 @@ BEGIN
       version = version + 1,
       updated_at = v_now
   WHERE org_id = v_quote.org_id AND id = v_quote.id AND status = 'sent' AND customer_response_at IS NULL;
+
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  IF v_updated <> 1 THEN
+    RETURN NULL;
+  END IF;
 
   -- Emit zero-PII outbox event so worker finalizes sales order inside Runtime.execute() and wakes Dy (engage.quote_accepted).
   INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type)

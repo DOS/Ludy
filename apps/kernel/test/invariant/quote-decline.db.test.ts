@@ -603,7 +603,7 @@ suite('public quote customer decline and revision request invariants on PostgreS
 
     // 9. Inactive tenant (status != 'active') -> opaque null inside SQL.
     const qInactive = await o.makeSentWithLink();
-    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1", [o.orgId]));
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1", [o.orgId]));
     expect(
       await quoteDeclinePublic(rt, { token: qInactive.link.token, action: 'decline', reasonCode: 'price' }),
     ).toBeNull();
