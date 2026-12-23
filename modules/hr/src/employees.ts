@@ -18,6 +18,7 @@ import {
   HR_ERASED_NAME,
   HR_RETENTION_YEARS,
   auditValue,
+  isValidVietnamTaxCode,
   tableWrite,
   zHrDependentAdd,
   zHrDependentEnd,
@@ -39,6 +40,7 @@ import {
   type HrDependentView,
   type HrEmployee,
   type HrEmployeeContractPdf,
+  type HrEmployeeDocumentKind,
   type HrEmployeeErased,
   type HrEmployeeJobLossResult,
   type HrEmployeeLinkSummary,
@@ -48,7 +50,9 @@ import {
   type HrEmploymentView,
   type HrPayFunction,
   type HrProbationRoleTier,
+  type HrSelfOnboardingStatus,
   type HrWritten,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { addCalendarDaysIso, analyzeContractRenewalHistory, calculateJobLossAllowance, calculateSeveranceAllowance, checkLaborContractTerms, countCompletedCalendarMonths, deriveFixedTermEndDateIso, evaluateContractAlerts, isBankCode, money, sum, toMoney } from '@ludy/l10n-vn';
@@ -61,6 +65,10 @@ import {
   renderLaborContractPdf,
 } from './contract-pdf.ts';
 import { hrManifest } from './manifest.ts';
+import {
+  evaluateEmployeeCompleteness,
+  matchesEmployeeCompletenessFilter,
+} from './onboarding-completeness.ts';
 import { isoDate as iso, monthEnd, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
 
 export const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -357,6 +365,21 @@ export async function requireKnownBankForOrg(ctx: Ctx, code: string | null | und
   requireKnownBank(code);
 }
 
+// Global Mode organizations may record any alphanumeric Tax ID (TIN/SSN/UTR/EIN/NIF) matching zHrTaxCode,
+// while Vietnam organizations keep strict 10- or 12-digit personal MST validation (#11944).
+export async function requireValidTaxCodeForOrg(ctx: Ctx, taxCode: string | null | undefined): Promise<void> {
+  if (taxCode === null || taxCode === undefined) return;
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('localization_pack')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  if (tenant?.localization_pack === 'global') return;
+  if (!isValidVietnamTaxCode(taxCode)) {
+    throw new DomainError('VALIDATION', 422, 'Mã số thuế cá nhân phải gồm 10 hoặc 12 chữ số');
+  }
+}
+
 // An employee row, locked for the change that follows. An erased one cannot be changed any more.
 export async function loadEmployee(ctx: Ctx, employeeId: string, options: { allowErased?: boolean } = {}) {
   const row = await ctx.trx
@@ -449,6 +472,7 @@ export const employeeAdd = defineCommand({
   handler: async (ctx, input): Promise<HrWritten> => {
     const userId = userOf(ctx.actor);
     await requireKnownBankForOrg(ctx, input.bankCode);
+    await requireValidTaxCodeForOrg(ctx, input.taxCode);
     if (input.userId !== undefined) {
       const member = await ctx.trx
         .selectFrom('ludy_kernel.tenant_member')
@@ -591,6 +615,7 @@ export const employeeEdit = defineCommand({
     // exceptions are what a leaver still needs: for the declarations (#2533) the birth date, the tax code and the insurance number, and for paying what is still owed (a final month, a
     // refund) the account number and the bank (#2905); all audited like any edit. An erased person is refused by loadEmployee before this point.
     await requireKnownBankForOrg(ctx, input.bankCode);
+    await requireValidTaxCodeForOrg(ctx, input.taxCode);
     const employee = await loadEmployee(ctx, input.employeeId);
     if (
       employee.status !== 'active' &&
@@ -938,6 +963,7 @@ export const dependentAdd = defineCommand({
   handler: async (ctx, input): Promise<HrWritten> => {
     const employee = await loadEmployee(ctx, input.employeeId);
     requireActive(employee);
+    await requireValidTaxCodeForOrg(ctx, input.taxCode);
     const subject = subjectOf(input.employeeId);
     const nationalIdSealed = input.identityNumber !== undefined ? await ctx.seal(subject, DEPENDENT_IDENTITY_PLACE, input.identityNumber) : null;
     const taxCodeSealed = input.taxCode !== undefined ? await ctx.seal(subject, DEPENDENT_TAX_CODE_PLACE, input.taxCode) : null;
@@ -1129,13 +1155,17 @@ export const employeeErase = defineCommand({
       'email',
       'phone',
       'address',
+      'emergency_contact',
       'birth_date',
       'bank_code',
+      'bank_name',
+      'bank_routing_code',
       'national_id_sealed',
       'tax_code_sealed',
       'insurance_number_sealed',
       'bank_account_sealed',
       'dependents_json',
+      'staging_subject_ref',
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'member_chat_link', ['revoked_at', 'updated_at']),
@@ -1954,6 +1984,16 @@ export const employeeErase = defineCommand({
         .where('revoked_at', 'is', null)
         .execute();
     }
+    const preboardingStagingRows = await ctx.trx
+      .selectFrom('ludy_hr.preboarding_invite')
+      .select('staging_subject_ref')
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('staging_subject_ref', 'is not', null)
+      .execute();
+    const stagingSubjectRefs = preboardingStagingRows
+      .map((r) => r.staging_subject_ref)
+      .filter((ref): ref is string => typeof ref === 'string' && ref.length > 0);
     await ctx.trx
       .updateTable('ludy_hr.preboarding_invite')
       .set({
@@ -1962,13 +2002,17 @@ export const employeeErase = defineCommand({
         email: null,
         phone: null,
         address: null,
+        emergency_contact: null,
         birth_date: null,
         bank_code: null,
+        bank_name: null,
+        bank_routing_code: null,
         national_id_sealed: null,
         tax_code_sealed: null,
         insurance_number_sealed: null,
         bank_account_sealed: null,
         dependents_json: null,
+        staging_subject_ref: null,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1994,7 +2038,8 @@ export const employeeErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
       .execute();
-    const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
+    const refsToShred = [...new Set([subjectOf(input.employeeId), ...stagingSubjectRefs])];
+    const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(${refsToShred}::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({
       employeeId: input.employeeId,
@@ -2432,7 +2477,10 @@ export const employeeList = defineQuery({
   access: MANAGERS,
   sensitive: true,
   handler: async (ctx, input): Promise<HrEmployeeSummary[]> => {
-    const today = vietnamDay(new Date());
+    const now = new Date();
+    const today = vietnamDay(now);
+    const hasPostFilter = input.missing !== undefined || input.onboarding !== undefined;
+    const fetchLimit = hasPostFilter ? Math.max(input.limit, 2000) : input.limit;
     let focusedEmployeeIds: string[] | null = null;
     if (input.focus !== undefined) {
       const probCutoff = addCalendarDaysIso(today, 30) ?? today;
@@ -2492,7 +2540,7 @@ export const employeeList = defineQuery({
            AND (${input.departmentId ?? null}::uuid IS NULL OR e.department_id = ${input.departmentId ?? null}::uuid)
            AND ${focusFilterSql}
          ORDER BY e.display_name, e.id
-         LIMIT ${input.limit}
+         LIMIT ${fetchLimit}
       `.execute(ctx.trx);
       focusedEmployeeIds = idRes.rows.map((r) => r.id);
       if (focusedEmployeeIds.length === 0) return [];
@@ -2517,7 +2565,14 @@ export const employeeList = defineQuery({
         'e.status',
         'e.ended_on',
         'e.erased_at',
+        'e.birth_date',
+        'e.phone',
+        'e.address',
+        'e.emergency_contact',
+        'e.bank_code',
         'e.national_id_sealed',
+        'e.tax_code_sealed',
+        'e.insurance_number_sealed',
         'e.bank_account_sealed',
         'e.is_foreign',
         'e.work_permit_exempt',
@@ -2532,27 +2587,61 @@ export const employeeList = defineQuery({
       q = q.where('e.status', '=', input.status);
     }
     if (input.departmentId !== undefined) q = q.where('e.department_id', '=', input.departmentId);
-    const employees = await q.orderBy('e.display_name').orderBy('e.id').limit(input.limit).execute();
+    const employees = await q.orderBy('e.display_name').orderBy('e.id').limit(fetchLimit).execute();
     if (employees.length === 0) return [];
+    const employeeIds = employees.map((e) => e.id);
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('localization_pack')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const localizationPack: LocalizationPack = tenant?.localization_pack === 'global' ? 'global' : 'vn';
     const terms = await ctx.trx
       .selectFrom('ludy_hr.payroll_employment')
       .select(TERMS_SELECT_COLUMNS)
       .where('org_id', '=', ctx.orgId)
-      .where(
-        'employee_id',
-        'in',
-        employees.map((e) => e.id),
-      )
+      .where('employee_id', 'in', employeeIds)
       .orderBy('effective_from', 'desc')
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .execute();
-    const byEmployee = new Map<string, HrEmploymentView[]>();
-    for (const t of terms) byEmployee.set(t.employee_id, [...(byEmployee.get(t.employee_id) ?? []), termsView(t as TermsRow)]);
+    const validDocs = await ctx.trx
+      .selectFrom('ludy_hr.employee_document')
+      .select(['employee_id', 'document_kind'])
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', 'in', employeeIds)
+      .where('erased_at', 'is', null)
+      .where('status', '=', 'valid')
+      .where((eb) => eb.or([eb('expires_on', 'is', null), eb('expires_on', '>=', today)]))
+      .execute();
+    const latestInvitesRes = await sql<{ employee_id: string; id: string; status: HrSelfOnboardingStatus }>`
+      SELECT DISTINCT ON (employee_id) employee_id, id, status
+        FROM ludy_hr.preboarding_invite
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND ${legalEntityScopeSql('legal_entity_id')}
+         AND employee_id = ANY(${employeeIds}::uuid[])
+         AND (status <> 'pending' OR expires_at > ${now})
+       ORDER BY employee_id, created_at DESC, id DESC
+    `.execute(ctx.trx);
     const profiles = await memberProfiles(
       ctx.trx,
       employees.map((e) => e.user_id).filter((id): id is string => id !== null),
     );
+    const byEmployee = new Map<string, HrEmploymentView[]>();
+    for (const t of terms) byEmployee.set(t.employee_id, [...(byEmployee.get(t.employee_id) ?? []), termsView(t as TermsRow)]);
+    const validDocKindsByEmployee = new Map<string, Set<HrEmployeeDocumentKind>>();
+    for (const doc of validDocs) {
+      let set = validDocKindsByEmployee.get(doc.employee_id);
+      if (!set) {
+        set = new Set<HrEmployeeDocumentKind>();
+        validDocKindsByEmployee.set(doc.employee_id, set);
+      }
+      set.add(doc.document_kind as HrEmployeeDocumentKind);
+    }
+    const latestInviteByEmployee = new Map<string, { id: string; status: HrSelfOnboardingStatus }>();
+    for (const inv of latestInvitesRes.rows) {
+      latestInviteByEmployee.set(inv.employee_id, { id: inv.id, status: inv.status });
+    }
     const mapped = employees.map((e) => {
       const empTermsDesc = byEmployee.get(e.id) ?? [];
       const current = inForce(empTermsDesc, today);
@@ -2563,6 +2652,22 @@ export const employeeList = defineQuery({
       const workPermitExempt = erased ? false : e.work_permit_exempt;
       const workPermitExpiresOn = erased || e.work_permit_expires_on === null ? null : iso(e.work_permit_expires_on);
       const rawContractAlerts = contractAlertsFor(e.status, current, today, startDate);
+      const completeness = evaluateEmployeeCompleteness({
+        localizationPack,
+        erased,
+        contractType: current?.contractType ?? null,
+        hasNationalId: e.national_id_sealed !== null,
+        hasTaxCode: e.tax_code_sealed !== null,
+        hasInsuranceNumber: e.insurance_number_sealed !== null,
+        hasBankCode: e.bank_code !== null && e.bank_code.trim().length > 0,
+        hasBankAccount: e.bank_account_sealed !== null,
+        hasBirthDate: e.birth_date !== null,
+        hasPhone: e.phone !== null && e.phone.trim().length > 0,
+        hasAddress: e.address !== null && e.address.trim().length > 0,
+        hasEmergencyContact: e.emergency_contact !== null && e.emergency_contact.trim().length > 0,
+        validDocumentKinds: validDocKindsByEmployee.get(e.id) ?? new Set<HrEmployeeDocumentKind>(),
+      });
+      const latestInvite = erased ? undefined : latestInviteByEmployee.get(e.id);
       return {
         id: e.id,
         legalEntityId: e.legal_entity_id,
@@ -2585,19 +2690,38 @@ export const employeeList = defineQuery({
         current,
         hasIdentityNumber: e.national_id_sealed !== null,
         hasAccountNumber: e.bank_account_sealed !== null,
+        completenessDone: completeness.completenessDone,
+        completenessTotal: completeness.completenessTotal,
+        payrollBlockingMissing: completeness.payrollBlockingMissing,
+        profileDocsMissing: completeness.profileDocsMissing,
+        latestSelfOnboardingStatus: latestInvite?.status ?? null,
+        latestSelfOnboardingInviteId: latestInvite?.id ?? null,
         contractAlerts: [
           ...filterResolvedContractAlerts(rawContractAlerts, current, empTermsDesc),
           ...workPermitAlertsFor({ status: e.status, erased, isForeign, workPermitExempt, workPermitExpiresOn }, today),
         ],
       };
     });
+    let filtered = mapped;
     if (input.focus !== undefined) {
       const focus = input.focus;
-      return mapped
-        .filter((row) => matchesEmployeeTodayFocus(row, focus, today, byEmployee.get(row.id)))
-        .slice(0, input.limit);
+      filtered = filtered.filter((row) => matchesEmployeeTodayFocus(row, focus, today, byEmployee.get(row.id)));
     }
-    return mapped;
+    if (hasPostFilter) {
+      filtered = filtered.filter((row) =>
+        matchesEmployeeCompletenessFilter(
+          {
+            completenessDone: row.completenessDone,
+            completenessTotal: row.completenessTotal,
+            payrollBlockingMissing: row.payrollBlockingMissing,
+            profileDocsMissing: row.profileDocsMissing,
+          },
+          row.latestSelfOnboardingStatus,
+          { missing: input.missing, onboarding: input.onboarding },
+        ),
+      );
+    }
+    return filtered.slice(0, input.limit);
   },
 });
 
