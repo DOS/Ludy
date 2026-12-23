@@ -1050,6 +1050,24 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         excludedSnagTitle: 'Flickering light bulbs in hallway',
         coveredSnagTitle: 'Faulty electrical wiring on floor 2',
       },
+      {
+        // Subject-first VI exclusion followed by comma and covered clause
+        scopeMd: 'Bóng đèn không bảo hành, dây điện được bảo hành.',
+        excludedSnagTitle: 'Bóng đèn hỏng tại hành lang',
+        coveredSnagTitle: 'Đứt dây điện tầng 2',
+      },
+      {
+        // Subject-first EN exclusion followed by comma + contrastive conjunction ("but")
+        scopeMd: 'Light bulbs are not covered, but wiring is covered.',
+        excludedSnagTitle: 'Flickering light bulbs in hallway',
+        coveredSnagTitle: 'Faulty electrical wiring on floor 2',
+      },
+      {
+        // Parenthetical subject-first exclusion on bullet item ("- Bóng đèn (không bảo hành)")
+        scopeMd: 'Hệ thống dây điện được bảo hành.\n- Bóng đèn (không bảo hành)',
+        excludedSnagTitle: 'Bóng đèn hỏng tại phòng họp',
+        coveredSnagTitle: 'Đứt dây điện tầng 2',
+      },
     ].entries()) {
       const fmtProj = await exec<{ projectId: string }>(
         orgId,
@@ -1106,6 +1124,23 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       expect(covSource.deterministicCoverageVerdict).toBe('in_warranty');
       expect(covSource.verifiedFlagCodes).not.toContain('OUT_OF_SCOPE_SIGNAL');
     }
+
+    // Direct split assertions for subject-first comma, contrastive conjunction, and parenthetical exclusions
+    const viCommaSplit = splitWarrantyScopeClauses('Bóng đèn không bảo hành, dây điện được bảo hành.');
+    expect(viCommaSplit.excludedScope).toContain('Bóng đèn');
+    expect(viCommaSplit.excludedScope).not.toContain('dây điện');
+    expect(viCommaSplit.positiveScope).toContain('dây điện');
+    expect(viCommaSplit.positiveScope).not.toContain('Bóng đèn');
+
+    const enContrastSplit = splitWarrantyScopeClauses('Light bulbs are not covered, but wiring is covered.');
+    expect(enContrastSplit.excludedScope).toContain('Light bulbs');
+    expect(enContrastSplit.excludedScope).not.toContain('wiring');
+    expect(enContrastSplit.positiveScope).toContain('wiring');
+    expect(enContrastSplit.positiveScope).not.toContain('Light bulbs');
+
+    const parenSplit = splitWarrantyScopeClauses('- Bóng đèn (không bảo hành)');
+    expect(parenSplit.excludedScope).toContain('Bóng đèn');
+    expect(parenSplit.positiveScope.trim()).toBe('');
 
     // ReDoS regression guard: 8,000-character adversarial input runs in linear time (< 50 ms)
     const adversarialScope = `${'except '.repeat(380)}${' '.repeat(5300)}x`;

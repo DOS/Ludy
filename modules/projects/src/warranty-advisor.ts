@@ -164,7 +164,9 @@ const POSITIVE_COVERAGE_VERB_RE =
 const SUBJECT_CLAUSE_DELIM_RE =
   /(?:,|(?<![\p{L}\p{N}])(?:nhưng|nhung|tuy\s+nhiên|tuy\s+nhien|còn|con|riêng|rieng|but|however|whereas|while)(?![\p{L}\p{N}]))/iu;
 const PREDICATE_NO_OBJECT_AFTER_RE =
-  /^\s*(?:[.;!?]|$|(?:from|under|by|in|within|per|theo|trong|tại|tai|với|voi|khỏi|khoi)(?![\p{L}\p{N}])|(?:bảo\s+hành|bao\s+hanh|warranty)(?=\s*(?:[.;!?]|$|theo|trong|tại|tai|với|voi|under|by|in|from)))/iu;
+  /^\s*(?:[.;!?,)\]]|$|(?:nhưng|nhung|tuy\s+nhiên|tuy\s+nhien|còn|con|riêng|rieng|but|however|whereas|while)(?![\p{L}\p{N}])|(?:from|under|by|in|within|per|theo|trong|tại|tai|với|voi|khỏi|khoi)(?![\p{L}\p{N}])|(?:bảo\s+hành|bao\s+hanh|warranty)(?=\s*(?:[.;!?,)\]]|$|nhưng|nhung|tuy\s+nhiên|tuy\s+nhien|còn|con|riêng|rieng|but|however|whereas|while|theo|trong|tại|tai|với|voi|under|by|in|from)))/iu;
+const PREDICATE_END_DELIM_RE =
+  /(?:(?<!\d)\.(?=\s|$)|[;!?,)\]]|(?<![\p{L}\p{N}])(?:nhưng|nhung|tuy\s+nhiên|tuy\s+nhien|còn|con|riêng|rieng|but|however|whereas|while)(?![\p{L}\p{N}]))/iu;
 
 const UNORDERED_BULLET_RE = /^[-*•+]\s+/;
 const ORDERED_BULLET_RE = /^\d+[.)]\s+/;
@@ -180,8 +182,8 @@ function splitPrecedingClause(before: string): { prefix: string; clause: string 
       break;
     }
     if (ch === '.') {
-      const prev = i > 0 ? before[i - 1] : '';
-      const next = i + 1 < before.length ? before[i + 1] : '';
+      const prev = i > 0 ? before.charAt(i - 1) : '';
+      const next = i + 1 < before.length ? before.charAt(i + 1) : '';
       if (!(/\d/.test(prev) && /\d/.test(next)) && !/\d/.test(prev)) {
         splitIdx = i;
         break;
@@ -358,11 +360,12 @@ export function splitWarrantyScopeClauses(rawScope: string): {
       const { prefix, clause } = splitPrecedingClause(segBefore);
       const cleanedClause = clause
         .replace(/^\s*(?:[-*•+]|\d+[.)])\s+/, '')
-        .replace(/^[#*\s_-]+|[#*\s_-]+$/g, '');
+        .replace(/^[#*\s_([-]+|[#*\s_([-]+$/g, '');
       const hasNoObjectAfter = isPredicateTrigger && PREDICATE_NO_OBJECT_AFTER_RE.test(segAfter);
+      const isSubjectFirstExclusion = hasNoObjectAfter && cleanedClause.length > 0;
 
       let excludedLead = triggerText;
-      if (hasNoObjectAfter && cleanedClause.length > 0) {
+      if (isSubjectFirstExclusion) {
         const posVerbMatch = POSITIVE_COVERAGE_VERB_RE.exec(clause);
         if (!posVerbMatch) {
           if (prefix.trim()) positiveParts.push(prefix);
@@ -389,6 +392,22 @@ export function splitWarrantyScopeClauses(rawScope: string): {
         }
       } else if (segBefore.trim()) {
         positiveParts.push(segBefore);
+      }
+
+      if (isSubjectFirstExclusion) {
+        const predEndMatch = PREDICATE_END_DELIM_RE.exec(segAfter);
+        if (!predEndMatch) {
+          const excludedChunk = `${excludedLead}${segAfter}`;
+          excludedParts.push(excludedChunk);
+          endsWithContinuationComma = false;
+          endsWithUnterminatedExclusion = true;
+          break;
+        }
+        const includeDelim = /^[.;!?,)\]]$/.test(predEndMatch[0]);
+        const endPos = predEndMatch.index + (includeDelim ? predEndMatch[0].length : 0);
+        excludedParts.push(`${excludedLead}${segAfter.slice(0, endPos)}`);
+        segment = segAfter.slice(endPos);
+        continue;
       }
 
       const endMatch = INLINE_SENTENCE_END_RE.exec(segAfter);

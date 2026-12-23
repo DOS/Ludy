@@ -410,9 +410,9 @@ function validateProseSegment(
 }
 
 function prioritizedWarrantiesForPrompt(
-  warranties: readonly ProjectWarrantyAdvisorWarrantyInput[],
+  warranties: readonly ProjectWarrantyAdvisorWarrantyAgent[],
   matchedWarrantyId: string | null,
-): ProjectWarrantyAdvisorWarrantyInput[] {
+): ProjectWarrantyAdvisorWarrantyAgent[] {
   if (!matchedWarrantyId) {
     return warranties.slice(0, PROJECT_WARRANTY_ADVISOR_PROMPT_WARRANTIES_MAX);
   }
