@@ -103,7 +103,13 @@ type BoqErrorKind = TeamworkErrorKind | 'validation';
 
 export type BoqActionOutcome<T> =
   | { ok: true; value: T }
-  | { ok: false; kind: BoqErrorKind; code: string | null; message: string | null };
+  | {
+      ok: false;
+      kind: BoqErrorKind;
+      code: string | null;
+      message: string | null;
+      partialUpdatedCount?: number;
+    };
 
 type BoqLoadOutcome =
   | { ok: true; value: CachedProjectBoqSnapshot }
@@ -289,7 +295,7 @@ export function computeBoqLineVarianceMetrics(input: {
 }): ComputedBoqLineVarianceMetrics {
   const totalExposureAmount = sumDecimalMoneyStrings([input.actualAmount, input.committedAmount]);
   const remainingAmount = subtractDecimalStrings(input.revisedAmount, totalExposureAmount, 4) ?? '0';
-  const varianceAmount = subtractDecimalStrings(totalExposureAmount, input.revisedAmount, 4) ?? '0';
+  const varianceAmount = subtractDecimalStrings(input.revisedAmount, input.actualAmount, 4) ?? '0';
   const actualUtilizationPct = computeBoqUtilizationPct(input.actualAmount, input.revisedAmount);
   const exposureUtilizationPct = computeBoqUtilizationPct(totalExposureAmount, input.revisedAmount);
 
@@ -416,8 +422,6 @@ function normalizeBoqDecimalInput(
     if (VND_COMMA_GROUPED_RE.test(compact)) {
       return compact.replace(/,/g, '');
     }
-    const zeroFrac = VND_INT_ZERO_FRAC_RE.exec(compact);
-    if (zeroFrac) return zeroFrac[1] ?? null;
     if (/^\d{1,14}$/.test(compact)) return compact;
     return null;
   }
@@ -752,7 +756,7 @@ function normalizeBoqError(
   if (isMfaRequired(error)) {
     return { ok: false, kind: 'mfa', code, message };
   }
-  if (code === 'MODULE_DISABLED' || code === 'PROJECTS_DISABLED') {
+  if (code === 'MODULE_OFF' || code === 'MODULE_DISABLED' || code === 'PROJECTS_DISABLED') {
     return { ok: false, kind: 'module-disabled', code, message };
   }
   if (status === 403 || code === 'FORBIDDEN' || code === 'INSUFFICIENT_ROLE') {
@@ -1262,6 +1266,10 @@ export async function applyBoqRetagSuggestionsOnServer(input: {
       },
     };
   } catch (error) {
-    return normalizeBoqError(error, input.onKernelError);
+    const normalized = normalizeBoqError(error, input.onKernelError);
+    return {
+      ...normalized,
+      ...(updatedCount > 0 ? { partialUpdatedCount: updatedCount } : {}),
+    };
   }
 }

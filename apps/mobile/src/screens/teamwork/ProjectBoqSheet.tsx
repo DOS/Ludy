@@ -993,6 +993,19 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
               }
               if (!canStillApply(targetProjectId)) return;
               if (!res.ok) {
+                if (res.partialUpdatedCount && res.partialUpdatedCount > 0) {
+                  setFeedback({
+                    tone: 'warn',
+                    text: t('teamwork.boq.vy.retagPartialFailureFeedback', {
+                      updated: String(res.partialUpdatedCount),
+                    }),
+                  });
+                  setVyAdvice(null);
+                  setVyStarterAmounts({});
+                  setVySelectedRetagKeys(new Set());
+                  await loadData({ isRefresh: true, preserveFeedback: true });
+                  return;
+                }
                 handleActionFailure(res);
                 return;
               }
@@ -1063,7 +1076,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
           accessibilityLabel={t('teamwork.boq.back')}
           onPress={onBack}
         />
-        {!effectiveReadOnly ? (
+        {!isOfflineOrReadOnly ? (
           <SecondaryButton
             label={t('teamwork.boq.refresh')}
             busy={refreshing}
@@ -1105,6 +1118,17 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
         </Banner>
       ) : null}
 
+      {snapshot?.linesTruncated ? (
+        <Banner tone="warn">
+          <Body tone="warning">
+            {t('teamwork.boq.truncatedCacheBanner', {
+              shown: String(snapshot.lines.length),
+              total: String(snapshot.linesTotal),
+            })}
+          </Body>
+        </Banner>
+      ) : null}
+
       {needsMfa ? (
         <Banner tone="danger">
           <Body tone="danger">{mfaFeedback || t('stepUp.kernelMfaPrompt')}</Body>
@@ -1122,7 +1146,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
       {errorText && !needsMfa ? (
         <Banner tone="danger">
           <Body tone="danger">{errorText}</Body>
-          {!effectiveReadOnly ? (
+          {!isOfflineOrReadOnly ? (
             <SecondaryButton
               label={t('teamwork.boq.refresh')}
               onPress={() => void loadData({ isRefresh: true })}

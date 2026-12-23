@@ -201,7 +201,8 @@ describe('BOQ pure BigInt decimal math & validators', () => {
     });
     expect(healthy.totalExposureAmount).toBe('45000000000000.3579');
     expect(healthy.remainingAmount).toBe('44999999999999.6421');
-    expect(healthy.varianceAmount).toBe('-44999999999999.6421');
+    // Kernel formula: varianceAmount = revisedAmount - actualAmount
+    expect(healthy.varianceAmount).toBe('59999999999999.8766');
     expect(healthy.exposureUtilizationPct).toBe('50.00');
     expect(healthy.varianceStatus).toBe('healthy');
     expect(healthy.displayStatus).toBe('under');
@@ -224,7 +225,7 @@ describe('BOQ pure BigInt decimal math & validators', () => {
       alertThresholdPct: 80,
     });
     expect(overCommitted.remainingAmount).toBe('-15000000');
-    expect(overCommitted.varianceAmount).toBe('15000000');
+    expect(overCommitted.varianceAmount).toBe('20000000');
     expect(overCommitted.varianceStatus).toBe('over_budget');
     expect(overCommitted.displayStatus).toBe('over_committed');
     expect(overCommitted.progressBarPct).toBe(100);
@@ -235,6 +236,7 @@ describe('BOQ pure BigInt decimal math & validators', () => {
       committedAmount: '10000000',
       alertThresholdPct: 80,
     });
+    expect(overActual.varianceAmount).toBe('-5000000');
     expect(overActual.varianceStatus).toBe('over_budget');
     expect(overActual.displayStatus).toBe('over_budget');
     expect(overActual.progressBarPct).toBe(100);
@@ -289,6 +291,7 @@ describe('BOQ pure BigInt decimal math & validators', () => {
       ok: true,
       value: '150000000',
     });
+    expect(validateBoqMoneyInput('1500.000', 'VND', 'vi')).toEqual({ ok: false });
     expect(validateBoqMoneyInput('12.50', 'VND', 'en')).toEqual({ ok: false });
     expect(validateBoqMoneyInput('1,250.50', 'USD', 'en')).toEqual({
       ok: true,
@@ -412,6 +415,44 @@ describe('BOQ Keychain cache scoping, LRU, epoch isolation, and session wipe', (
         projectId: 'proj-2',
       }),
     ).toBe('scope');
+    expect(await cache.load(scope)).toBeNull();
+
+    // MODULE_OFF (kernel app gate 404) classifies as module-disabled and purges full scope.
+    await cache.saveProject(scope, makeBoqSnapshot('proj-1'));
+    await cache.saveProject(scope, makeBoqSnapshot('proj-2'));
+    const moduleOffClient = {
+      projects: {
+        budgetLines: {
+          list: vi.fn(async () => {
+            throw Object.assign(new Error('Module off'), { status: 404, code: 'MODULE_OFF' });
+          }),
+          varianceSummary: vi.fn(async () => {
+            throw Object.assign(new Error('Module off'), { status: 404, code: 'MODULE_OFF' });
+          }),
+        },
+      },
+    } as unknown as BoqClient;
+    const modOffRes = await loadProjectBoqFromServer({
+      client: moduleOffClient,
+      projectId: 'proj-1',
+      projectName: 'Site Alpha',
+    });
+    expect(modOffRes).toEqual({
+      ok: false,
+      kind: 'module-disabled',
+      code: 'MODULE_OFF',
+      message: 'Module off',
+    });
+    if (!modOffRes.ok) {
+      expect(
+        await purgeBoqCacheOnError({
+          kind: modOffRes.kind,
+          cache,
+          scope,
+          projectId: 'proj-1',
+        }),
+      ).toBe('scope');
+    }
     expect(await cache.load(scope)).toBeNull();
   });
 

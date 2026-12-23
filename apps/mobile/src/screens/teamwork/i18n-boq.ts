@@ -20,6 +20,8 @@ const vi = {
   'teamwork.boq.unknownResultWarning':
     'Kết nối bị gián đoạn sau khi gửi yêu cầu. Hệ thống đang tải lại dữ liệu mới nhất để kiểm tra kết quả.',
   'teamwork.boq.cachedHint': 'Bản lưu ngoại tuyến lúc {time}.',
+  'teamwork.boq.truncatedCacheBanner':
+    'Đang hiển thị {shown} / {total} dòng dự toán trong bản lưu ngoại tuyến. Kết nối mạng để xem đầy đủ.',
   'teamwork.boq.errorGeneric': 'Chưa tải được dữ liệu dự toán BOQ. Hãy thử lại.',
   'teamwork.boq.actionFailed': 'Không hoàn tất được thao tác dự toán BOQ. Hãy thử lại.',
   'teamwork.boq.conflictFeedback':
@@ -167,6 +169,8 @@ const vi = {
   'teamwork.boq.vy.retagConfirmAction': 'Xác nhận gán dòng',
   'teamwork.boq.vy.retagAppliedFeedback':
     'Đã gán dòng BOQ cho {updated} mục (bỏ qua {skipped} mục đã được gán).',
+  'teamwork.boq.vy.retagPartialFailureFeedback':
+    'Đã gán dòng BOQ cho {updated} mục trước khi gặp lỗi ở đợt tiếp theo. Đang tải lại dữ liệu mới nhất.',
   'teamwork.boq.vy.retagEmptySelection': 'Chọn ít nhất 1 mục để gán dòng BOQ.',
   'teamwork.boq.vy.confidence.high': 'Độ tin cậy cao',
   'teamwork.boq.vy.confidence.medium': 'Độ tin cậy trung bình',
@@ -206,6 +210,8 @@ const en: Record<keyof typeof vi, string> = {
   'teamwork.boq.unknownResultWarning':
     'Connection dropped after sending the request. Reloading the latest server state to verify the outcome.',
   'teamwork.boq.cachedHint': 'Offline snapshot saved at {time}.',
+  'teamwork.boq.truncatedCacheBanner':
+    'Showing {shown} of {total} BOQ lines in the offline snapshot. Reconnect to view the full list.',
   'teamwork.boq.errorGeneric': 'Could not load BOQ budget data. Try again.',
   'teamwork.boq.actionFailed': 'Could not complete BOQ action. Try again.',
   'teamwork.boq.conflictFeedback':
@@ -352,6 +358,8 @@ const en: Record<keyof typeof vi, string> = {
   'teamwork.boq.vy.retagConfirmAction': 'Confirm assignment',
   'teamwork.boq.vy.retagAppliedFeedback':
     'Assigned BOQ lines to {updated} items (skipped {skipped} already tagged).',
+  'teamwork.boq.vy.retagPartialFailureFeedback':
+    'Assigned BOQ lines to {updated} items before a later batch failed. Reloading the latest data.',
   'teamwork.boq.vy.retagEmptySelection': 'Select at least 1 item to assign a BOQ line.',
   'teamwork.boq.vy.confidence.high': 'High confidence',
   'teamwork.boq.vy.confidence.medium': 'Medium confidence',

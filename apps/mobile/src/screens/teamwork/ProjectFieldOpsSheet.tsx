@@ -352,6 +352,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   });
   const expandedCaIdRef = useRef<string | null>(expandedCaId);
   expandedCaIdRef.current = expandedCaId;
+  const settleBudgetLineDirtyRef = useRef(false);
   const expandedMatIdRef = useRef<string | null>(expandedMatId);
   expandedMatIdRef.current = expandedMatId;
 
@@ -567,6 +568,21 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           }
         }
 
+        // Reseed untouched cash-advance settle BOQ picker from live server state.
+        const activeExpandedCaId = expandedCaIdRef.current;
+        if (
+          activeExpandedCaId &&
+          !settleBudgetLineDirtyRef.current &&
+          (!res.partial || !res.sectionErrors.cashAdvances)
+        ) {
+          const refreshedCa = reconciledSnapshot.cashAdvances.find(
+            (item) => item.id === activeExpandedCaId,
+          );
+          if (refreshedCa) {
+            setSettleBudgetLineId(refreshedCa.budgetLineId ?? null);
+          }
+        }
+
         // Never overwrite the encrypted Keychain snapshot with partial/failed empty sections; best-effort write.
         if (!res.partial && orgId && userId) {
           try {
@@ -640,6 +656,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     setCaBudgetLineId(null);
     setCaNote('');
     setExpandedCaId(null);
+    settleBudgetLineDirtyRef.current = false;
     setSettleTitle('');
     setSettleVendor('');
     setSettleAmount('');
@@ -1215,6 +1232,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     const targetProjectId = projectId;
+    const budgetLineDirty = settleBudgetLineDirtyRef.current;
+    const explicitBudgetLineId = budgetLineDirty ? settleBudgetLineId : undefined;
     const slotKey = `ca:settle:${advance.id}`;
     const fingerprint = JSON.stringify({
       projectId: targetProjectId,
@@ -1225,7 +1244,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       date: settleDate.trim(),
       amount: settleAmount.trim(),
       billable: settleBillable,
-      budgetLineId: settleBudgetLineId,
+      budgetLineDirty,
+      budgetLineId: explicitBudgetLineId ?? null,
       note: settleNote.trim(),
     });
     const idempotencyKey = idempotencyStore.getOrCreate(
@@ -1247,7 +1267,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         incurredOn: settleDate,
         amount: settleAmount,
         billable: settleBillable,
-        budgetLineId: settleBudgetLineId,
+        budgetLineId: explicitBudgetLineId,
         note: settleNote,
         locale,
         isOffline: effectiveReadOnly,
@@ -1265,12 +1285,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         text: t('teamwork.fieldOps.ca.settledFeedback', { recipient: advance.recipientName }),
       });
       if (expandedCaIdRef.current === advance.id) {
+        settleBudgetLineDirtyRef.current = false;
         setSettleTitle('');
         setSettleVendor('');
         setSettleAmount('');
         setSettleNote('');
         setSettleBillable(false);
-        setSettleBudgetLineId(advance.budgetLineId ?? null);
+        setSettleBudgetLineId(res.value.advance.budgetLineId ?? null);
         setReturnAmount(
           formatMoneyInputPrefill(res.value.advance.openRemainingAmount, advance.currency, locale),
         );
@@ -2508,8 +2529,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                       disabled={effectiveReadOnly}
                       onPress={() => {
                         if (isExpanded) {
+                          settleBudgetLineDirtyRef.current = false;
                           setExpandedCaId(null);
                         } else {
+                          settleBudgetLineDirtyRef.current = false;
                           setExpandedCaId(adv.id);
                           setSettleCat('contractor');
                           setSettleTitle('');
@@ -2639,7 +2662,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                         />
                         {renderBoqCostLinePicker(
                           settleBudgetLineId,
-                          setSettleBudgetLineId,
+                          (nextId) => {
+                            settleBudgetLineDirtyRef.current = true;
+                            setSettleBudgetLineId(nextId);
+                          },
                           effectiveReadOnly || settleBusy,
                         )}
                         <TextInput
