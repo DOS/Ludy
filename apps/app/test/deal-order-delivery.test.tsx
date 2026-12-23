@@ -101,23 +101,26 @@ describe('the delivery panel of an order (#2697, #11937)', () => {
     expect(html).not.toContain('ghi kho');
   });
 
-  it('shows partial delivery progress, batch history, "Giao thêm", and a calm stock-wait note with Kế toán (#11937)', () => {
+  it('shows partial delivery progress, batch history, "Giao thêm", and stock notes with Kế toán (#11937)', () => {
     const html = render(
       true,
       [
         { id: DEL_1, lineNo: 1, quantity: '0.5', deliveredOn: '2026-11-14', reversed: false },
         { id: DEL_2, lineNo: 1, quantity: '0.5', deliveredOn: '2026-11-15', reversed: false },
         { id: DEL_3, lineNo: 1, quantity: '1', deliveredOn: '2026-11-13', reversed: true },
+        { id: '00000000-0000-4000-8000-000000000014', lineNo: 2, quantity: '0.5', deliveredOn: '2026-11-15', reversed: false },
       ],
       ['finance'],
     );
     expect(html).toContain('Giao một phần 1/2');
     expect(html).toContain('Đã giao 1/2 gói (còn 1)');
     expect(html).toContain('Giao thêm');
-    expect(count(html, 'data-testid="order-delivery-batch"')).toBe(3);
-    expect(count(html, 'data-testid="order-delivery-undo"')).toBe(2);
+    expect(count(html, 'data-testid="order-delivery-batch"')).toBe(4);
+    expect(count(html, 'data-testid="order-delivery-undo"')).toBe(3);
     expect(count(html, 'data-testid="order-delivery-stock-partial"')).toBe(1);
     expect(html).toContain(viMessages.quotes.orders.delivery.stockWaitFull);
+    expect(count(html, 'data-testid="order-delivery-stock-partial-undo"')).toBe(1);
+    expect(html).toContain(viMessages.quotes.orders.delivery.stockPartialUndoManual);
     expect(count(html, 'data-testid="order-delivery-stock"')).toBe(0);
   });
 

@@ -541,6 +541,24 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     await waitUntil(() => container.querySelector('[data-testid="order-delivery-stock-already-moved"]') !== null, 'already_moved check shown');
     expect(container.querySelector('[data-testid="order-delivery-stock-already-moved"]')?.textContent).toContain(en.quotes.orders.delivery.stockAlreadyMovedCheck);
 
+    // Undoing ALL active batches of a multi-batch full delivery (0.75 then 1.25 -> 0 active) triggers automatic whole-line stock return on the final undo.
+    testState.stockStatus = 'returned';
+    const multiUndoButtons = container.querySelectorAll('[data-testid="order-delivery-undo"]');
+    expect(multiUndoButtons).toHaveLength(2);
+    await act(async () => {
+      clickNode(multiUndoButtons[1]!);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="order-delivery-undo"]').length === 1, 'first of two active batches undone');
+    expect(testState.stockCalls).toHaveLength(2);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="order-delivery-undo"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="order-delivery-undo"]').length === 0, 'all active batches undone');
+    expect(testState.stockCalls).toHaveLength(3);
+    expect(testState.stockCalls[2]).toMatchObject({ lineNo: 1, action: 'return' });
+
     // Undoing all remaining active batches back to 0 when Finance previously returned stock -> re-delivery hits ORDER_LINE_RETURNED:
     // show manual stock-out guidance and suppress futile retry button.
     testState.stockStatus = 'moved';

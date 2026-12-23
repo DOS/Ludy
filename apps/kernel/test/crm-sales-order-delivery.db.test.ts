@@ -61,12 +61,15 @@ suite('crm sales order delivery on PostgreSQL (#2697)', () => {
     const member = await person('member');
     const viewer = await person('viewer');
     await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')", [orgId, member, viewer]));
-    const party = (name: string) =>
-      admin((c) =>
+    let partySeq = 0;
+    const party = (name: string) => {
+      const taxCode = String(312345678 + partySeq++).padStart(10, '0');
+      return admin((c) =>
         c
-          .query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, tax_code, address) VALUES ($1, $2, 'organization', '0312345678', '12 Lê Lợi, Quận 1') RETURNING id", [orgId, name])
+          .query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, tax_code, address) VALUES ($1, $2, 'organization', $3, '12 Lê Lợi, Quận 1') RETURNING id", [orgId, name, taxCode])
           .then((r) => r.rows[0]!.id),
       );
+    };
     const exec = <T>(user: string, command: string, input: unknown) => rt.execute<T>(command, input, { actor: asUser(user), orgId });
     const query = <T>(user: string, command: string, input: unknown) => rt.query<T>(command, input, { actor: asUser(user), orgId });
     const newDeal = async (partyId: string) => {

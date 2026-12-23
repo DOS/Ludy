@@ -212,6 +212,10 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const pendingFocusDeliveryId = useRef<string | null>(null);
   const pendingFocusUndeliverId = useRef<string | null>(null);
   const wasFullyDeliveredOnUndo = useRef(false);
+  const hadFullDeliveryInSession = useRef(fullyDelivered);
+  useEffect(() => {
+    if (fullyDelivered) hadFullDeliveryInSession.current = true;
+  }, [fullyDelivered]);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.timeline.key() });
@@ -240,8 +244,9 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
         setQtyError(null);
         refresh();
         const doneRemaining = done.remainingQuantity !== undefined ? money(done.remainingQuantity) : zero;
-        if (withStock && doneRemaining.lessThanOrEqualTo(0)) {
-          stock.mutate({ action: 'deliver', date: done.delivery.deliveredOn });
+        if (doneRemaining.lessThanOrEqualTo(0)) {
+          hadFullDeliveryInSession.current = true;
+          if (withStock) stock.mutate({ action: 'deliver', date: done.delivery.deliveredOn });
         }
       },
       onError: refresh,
@@ -252,10 +257,12 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
       onSuccess: (done) => {
         pendingFocusUndeliverId.current = done.delivery.id;
         // Finance move_from_order_line is whole-line only (ADR-0050 A5): auto-return stock only when no active delivered quantity remains,
-        // so reversing one batch of a multi-batch line never returns stock for units still with the customer.
+        // so reversing one batch of a multi-batch line never returns stock for units still with the customer, while reversing the final batch
+        // of a previously fully delivered line returns whole-line stock automatically.
         const activeAfter = done.deliveredQuantity !== undefined ? money(done.deliveredQuantity) : zero;
-        const shouldReturnStock = wasFullyDeliveredOnUndo.current && activeAfter.lessThanOrEqualTo(0);
+        const shouldReturnStock = (wasFullyDeliveredOnUndo.current || hadFullDeliveryInSession.current) && activeAfter.lessThanOrEqualTo(0);
         wasFullyDeliveredOnUndo.current = false;
+        if (shouldReturnStock) hadFullDeliveryInSession.current = false;
         refresh();
         if (withStock && shouldReturnStock) stock.mutate({ action: 'return', date: vietnamToday() });
       },
