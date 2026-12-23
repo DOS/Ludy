@@ -247,8 +247,8 @@ function createHarness(options: {
   } as unknown as Runtime;
 
   const store = {
-    get: vi.fn(async (ref: { key: string }) =>
-      ref.key === `org/${ORG_ID}/${imageSha}` ? imageBytes : sealedBytes,
+    get: vi.fn(async (key: string) =>
+      key === `org/${ORG_ID}/${imageSha}` ? imageBytes : sealedBytes,
     ),
   } as unknown as BlobStore;
 

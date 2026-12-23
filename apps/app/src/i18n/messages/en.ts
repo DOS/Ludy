@@ -47596,6 +47596,7 @@ export const en = {
       SIGN_INVALID_BANK_CODE: 'Unknown Vietnam bank code.',
       SIGN_DOSSIER_INVALID_ENTRY_NAME: 'A file path in the dossier archive is invalid or too long.',
       SIGN_DOSSIER_TOO_LARGE: 'Total uncompressed dossier size exceeds the 150 MiB limit. Narrow the filter and try again.',
+      SIGN_NO_IMAGE_ATTACHMENTS: 'This envelope has no PNG or JPEG ID attachments to build a watermarked KYC PDF.',
       SIGN_DOSSIER_TOO_MANY_ENTRIES: 'Too many files in this dossier archive. Narrow the date range or search filter.',
       SIGN_DOSSIER_TOO_MANY_ENVELOPES: 'More than 50 envelopes match the current filter. Narrow the date range or search filter before downloading ZIP.',
       SIGN_COMMENT_LIMIT_REACHED: 'This contract has reached the maximum number of Q&A questions.',

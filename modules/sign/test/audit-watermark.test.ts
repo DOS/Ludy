@@ -366,7 +366,7 @@ describe('Contract-field KYC consistency check & confidential AI exclusion (#118
                 title: 'Confidential doc',
                 status: 'sent',
                 source_kind: sourceKind,
-                source_id: null,
+                source_id: sourceKind === 'meeting_minutes' ? '01900000-0000-7000-8000-000000000c29' : null,
                 created_by: USER_ID,
                 retained_org_visible: null,
                 retained_reader_ids: null,

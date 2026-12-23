@@ -47621,6 +47621,7 @@ export const vi = {
       SIGN_INVALID_BANK_CODE: 'Mã ngân hàng Việt Nam không nằm trong danh mục hỗ trợ',
       SIGN_DOSSIER_INVALID_ENTRY_NAME: 'Tên đường dẫn tệp trong hồ sơ nén không hợp lệ hoặc quá dài.',
       SIGN_DOSSIER_TOO_LARGE: 'Tổng dung lượng hồ sơ nén vượt quá giới hạn 150 MiB. Hãy thu hẹp bộ lọc rồi thử lại.',
+      SIGN_NO_IMAGE_ATTACHMENTS: 'Hồ sơ ký này chưa có ảnh đính kèm CCCD/ĐKKD (PNG hoặc JPEG) để tạo bản PDF đóng dấu nước.',
       SIGN_DOSSIER_TOO_MANY_ENTRIES: 'Số lượng tệp trong hồ sơ nén vượt quá giới hạn cho phép. Hãy thu hẹp khoảng ngày hoặc từ khóa.',
       SIGN_DOSSIER_TOO_MANY_ENVELOPES: 'Bộ lọc khớp hơn 50 hồ sơ. Vui lòng thu hẹp khoảng ngày hoặc từ khóa trước khi tải ZIP.',
       SIGN_COMMENT_LIMIT_REACHED: 'Hồ sơ này đã đạt số lượng câu hỏi tối đa.',
