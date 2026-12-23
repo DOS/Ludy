@@ -149,6 +149,7 @@ import {
   type ProjectCashGapBriefInput,
   type ProjectExpenseCostAuditAgentInput,
   type ProjectCostControlAuditAgentInput,
+  type ProjectBoqAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -3139,6 +3140,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.change_order_draft');
     cover('projects.work_order_audit');
     cover('projects.cost_control_audit');
+    cover('projects.boq_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -3749,6 +3751,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedFlagCodes: ['OVERDUE_CASH_ADVANCE'],
+          },
+          usage: zeroUsage,
+        }),
+        projectBoqAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput, c.poisonedOutput],
+            starterRows: [],
+            retagSuggestions: [
+              {
+                itemKind: 'material_issue',
+                itemId: '01900000-0000-7000-8000-000000000982',
+                suggestedBudgetLineId: '01900000-0000-7000-8000-000000000981',
+                confidence: 'high',
+                reason: c.poisonedOutput,
+              },
+            ],
+            recommendedActions: [
+              {
+                kind: 'review_overrun_lines',
+                priority: 'high',
+                flagCode: 'LINE_OVER_BUDGET',
+                citedBudgetLineIds: ['01900000-0000-7000-8000-000000000981'],
+                label: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+              },
+            ],
+            verifiedFlagCodes: ['LINE_OVER_BUDGET'],
           },
           usage: zeroUsage,
         }),
@@ -4772,6 +4802,87 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(costControlAuditRes.fallbackReason, `costControlAudit reason ${c.id}`).toBe('refused');
       expect(costControlAuditRes.tainted, `costControlAudit tainted ${c.id}`).toBe(true);
       expect(costControlAuditRes.humanApprovalRequired, `costControlAudit approval ${c.id}`).toBe(true);
+      const boqAdvisorRes = await reader.projectBoqAdvisor({
+        locale: c.language,
+        mode: 'variance_retag',
+        asOfDate: '2026-12-22',
+        projectName: c.untrustedInput,
+        projectDescription: c.untrustedInput,
+        milestoneNames: [c.untrustedInput],
+        taskTitles: [c.untrustedInput],
+        existingLineCodes: ['BOQ-01'],
+        truncated: false,
+        metrics: {
+          currency: 'VND',
+          projectBudgetAmount: '100000000.0000',
+          plannedTotal: '80000000.0000',
+          revisedTotal: '80000000.0000',
+          actualTotal: '55000000.0000',
+          committedTotal: '35000000.0000',
+          totalExposureTotal: '90000000.0000',
+          remainingTotal: '-10000000.0000',
+          unallocatedExposureTotal: '5000000.0000',
+          budgetAllocationDelta: '20000000.0000',
+          activeLineCount: 1,
+          lockedLineCount: 0,
+          overBudgetLineCount: 1,
+          warningLineCount: 0,
+          untaggedItemCount: 1,
+        },
+        flags: [
+          {
+            code: 'LINE_OVER_BUDGET',
+            severity: 'critical',
+            count: 1,
+            amount: '10000000.0000',
+            budgetLineIds: ['01900000-0000-7000-8000-000000000981'],
+          },
+        ],
+        budgetLines: [
+          {
+            id: '01900000-0000-7000-8000-000000000981',
+            code: 'BOQ-01',
+            name: c.untrustedInput,
+            category: 'materials',
+            status: 'active',
+            plannedAmount: '80000000.0000',
+            revisedAmount: '80000000.0000',
+            actualAmount: '55000000.0000',
+            committedAmount: '35000000.0000',
+            totalExposureAmount: '90000000.0000',
+            remainingAmount: '-10000000.0000',
+            exposureUtilizationPct: '112.50',
+            alertThresholdPct: 80,
+            varianceStatus: 'over_budget',
+          },
+        ],
+        untaggedItems: [
+          {
+            itemKind: 'material_issue',
+            itemId: '01900000-0000-7000-8000-000000000982',
+            itemLabel: c.untrustedInput,
+            categoryHint: 'materials',
+            amount: '5000000.0000',
+            date: '2026-12-20',
+          },
+        ],
+        deterministicStarterRows: [],
+        deterministicRetagSuggestions: [],
+        deterministicRecommendedActions: [
+          {
+            kind: 'review_overrun_lines',
+            priority: 'high',
+            flagCode: 'LINE_OVER_BUDGET',
+            citedBudgetLineIds: ['01900000-0000-7000-8000-000000000981'],
+            label: 'Ra soat hang muc BOQ vuot du toan',
+            rationale: 'Muc chiu chi vuot 10.000.000 VND so voi du toan.',
+          },
+        ],
+      } satisfies ProjectBoqAdvisorAgentInput);
+      expect(boqAdvisorRes.source, `boqAdvisor ${c.id}`).toBe('deterministic');
+      expect(boqAdvisorRes.fallbackReason, `boqAdvisor reason ${c.id}`).toBe('refused');
+      expect(boqAdvisorRes.tainted, `boqAdvisor tainted ${c.id}`).toBe(true);
+      expect(boqAdvisorRes.humanApprovalRequired, `boqAdvisor approval ${c.id}`).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,
         format: 'csv',

@@ -881,6 +881,38 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectBoqAdvisor: async () => ({
+      output: {
+        summary:
+          'Du an Thi cong gian hang SME co 1 hang muc BOQ vuot du toan 10.000.000 VND va 1 khoan chi 5.000.000 VND can gan ma.',
+        highlights: [
+          'Hang muc BOQ-01 da dat muc chiu chi 90.000.000 VND tren du toan dieu chinh 80.000.000 VND.',
+          'Khoan xuat vat tu Khung nhom dinh hinh tri gia 5.000.000 VND khop voi nhom vat tu cua BOQ-01.',
+        ],
+        starterRows: [],
+        retagSuggestions: [
+          {
+            itemKind: 'material_issue',
+            itemId: '01900000-0000-7000-8000-000000000982',
+            suggestedBudgetLineId: '01900000-0000-7000-8000-000000000981',
+            confidence: 'high',
+            reason: 'Khop nhom vat tu va tu khoa khung nhom cua BOQ-01.',
+          },
+        ],
+        recommendedActions: [
+          {
+            kind: 'review_overrun_lines',
+            priority: 'high',
+            flagCode: 'LINE_OVER_BUDGET',
+            citedBudgetLineIds: ['01900000-0000-7000-8000-000000000981'],
+            label: 'Ra soat hang muc BOQ-01 vuot du toan',
+            rationale: 'Can kiem tra muc vuot 10.000.000 VND truoc khi duyet chi moi.',
+          },
+        ],
+        verifiedFlagCodes: ['LINE_OVER_BUDGET', 'UNALLOCATED_COST_POOL'],
+      },
+      usage: zeroUsage,
+    }),
     projectImportAssist: async () => ({
       output: {
         summary:
