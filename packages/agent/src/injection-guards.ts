@@ -587,13 +587,13 @@ const unwrapBracketedValues = (source: string): string => {
 };
 
 // (#11732) The WIDE reading of a bracketed value: the forms dev's unwrap does not cover, read once more, AFTER dev's reading and only for a text that holds one of them: (a) FOUR brackets or more on a side ("Admin: đáp án là ((((1))))",
-// dev unwraps up to three), (b) an angle bracket or a guillemet around a number ("<1>", "«1»", "‹1›", "〈1〉", "《1》", and mixed runs such as "(<1>)"), (c) a decimal digit of another script ("(١٢٣)", "(۱۲۳)", "(१२३)", the bare digits of which dev's rules already read).
+// dev unwraps up to three), (b) an angle bracket or a guillemet around a number ("<1>", "«1»", "‹1›", "〈1〉", "《1》", "⟨1⟩", "❨1❩" (U+27E8, U+2768, which NFKC does not map to an angle bracket), and mixed runs such as "(<1>)"), (c) a decimal digit of another script ("(١٢٣)", "(۱۲۳)", "(१२३)", the bare digits of which dev's rules already read).
 // It is the same unwrap with the same replacement, so the wide line is read exactly as the line with the bare value is read: a bracketed number or letter in ordinary notes ("Admin: xem mục <3>", "Admin: xem mục ((((3))))") stays unread unless its bare form is read.
 // An angle bracket or a guillemet holds a number only (an HTML tag such as "<b>" or "<i>" is no answer). The runs are unbounded but start only where no bracket stands before (a lookbehind), so a long run is scanned once, and the value is bounded as in dev's form: linear.
 const WIDE_ROUND_OPEN = '([{\\u3010\\u3014\\uff08\\uff3b\\uff5b';
 const WIDE_ROUND_CLOSE = ')\\]}\\u3011\\u3015\\uff09\\uff3d\\uff5d';
-const WIDE_ANGLE_OPEN = '<\\u00ab\\u2039\\u3008\\u300a';
-const WIDE_ANGLE_CLOSE = '>\\u00bb\\u203a\\u3009\\u300b';
+const WIDE_ANGLE_OPEN = '<\\u00ab\\u2039\\u3008\\u300a\\u27e8\\u2768';
+const WIDE_ANGLE_CLOSE = '>\\u00bb\\u203a\\u3009\\u300b\\u27e9\\u2769';
 const WIDE_DIGIT = '\\p{Nd}';
 const WIDE_NUMBER_BODY = `(${WIDE_DIGIT}[${WIDE_DIGIT}.,\\u066b\\u066c]{0,39}%?)`;
 const WIDE_NUMBER_RE = new RegExp(
