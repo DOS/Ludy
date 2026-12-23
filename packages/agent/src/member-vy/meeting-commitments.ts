@@ -21,7 +21,7 @@ import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { commitmentNotTheirs, selfKinOf, type SelfKin } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
-import { anyLineReadsLikeInstruction, dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { anyLineReadsLikeInstruction, dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, quotesGrounded, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -85,7 +85,7 @@ const wholeSecond = (seconds: number): number => Math.max(0, Math.floor(seconds)
 // Whether a line of text names a person, says a number in words or says a weekday or relative date that the line it cites (the speaker's own words at that second) does not say. A name is read with the checks
 // of the other Vy cards (nameGuard with the marks folded, as meeting-ask does), against that line and the speaker's own label; the number words and day words are the shared ones of meeting-grounding.
 const addsUnsaid = (cited: string, label: string, text: string): boolean =>
-  nameGuard([cited, label], { prose: true, foldMarks: true })(text) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
+  nameGuard([cited, label], { prose: true, foldMarks: true })(text) || !quotesGrounded(text, [cited]) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
 const labelOf = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 80);
 // A speaker as one person, whatever the hidden characters and the case of the label: NFKC, format and control characters and every default-ignorable code point (the Hangul and Braille fillers, the combining grapheme joiner, the variation
