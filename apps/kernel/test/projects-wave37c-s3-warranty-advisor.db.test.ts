@@ -1268,6 +1268,51 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       expect(opaqueViSource.deterministicCoverageVerdict).toBe('needs_inspection');
     }
 
+    // Mixed exclusion list where one item is opaque ("thiết bị điện") and another has distinct
+    // tokens ("bóng đèn") MUST STILL flag needs_inspection for "Thiết bị điện bị hỏng"
+    const mixedOpaqueProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      { name: 'Du an loai tru mixed opaque', budgetCurrency: 'VND' },
+    );
+    const mixedOpaqueWar = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: mixedOpaqueProj.projectId,
+        title: 'Bảo hành điện',
+        scopeMd: 'Hệ thống điện, loại trừ thiết bị điện và bóng đèn',
+        warrantyStartOn: shiftVnDate(-30),
+        warrantyEndOn: shiftVnDate(180),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    for (const linkWarranty of [false, true]) {
+      const mixedOpaqueSnag = await exec<ProjectSnagMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.snag.create',
+        {
+          projectId: mixedOpaqueProj.projectId,
+          title: 'Thiết bị điện bị hỏng',
+          severity: 'minor',
+          ...(linkWarranty ? { warrantyId: mixedOpaqueWar.warranty.id } : {}),
+        },
+      );
+      const mixedOpaqueSource = await query<ProjectWarrantyAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.warranty.advisor_source',
+        { projectId: mixedOpaqueProj.projectId, snagId: mixedOpaqueSnag.snag.id, locale: 'vi' },
+      );
+      expect(mixedOpaqueSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    }
+
     const opaqueEnProj = await exec<{ projectId: string }>(
       orgId,
       owner.userId,

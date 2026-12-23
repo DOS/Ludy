@@ -203,6 +203,8 @@ function splitPrecedingClause(before: string): { prefix: string; clause: string 
 
 const CONJUNCTION_CONTINUATION_RE =
   /^(?:,|(?<![\p{L}\p{N}])(?:và|va|hoặc|hoac|cùng|cung|hay|and|or)(?![\p{L}\p{N}]))/iu;
+const EXCLUDED_ITEM_SPLIT_RE =
+  /(?:[,;\r\n]+|(?<![\p{L}\p{N}])(?:và|va|hoặc|hoac|cùng|cung|hay|and|or)(?![\p{L}\p{N}]))/iu;
 
 // Linear O(N) line-by-line parser separating positive scope text from excluded scope clauses/blocks.
 // Handles semicolon lists, inline numbered lists (1. ... 2. ...), unbulleted blocks after headings
@@ -739,6 +741,7 @@ function buildDeterministicRationale(args: {
   rematchedFromExpiredReason?: 'renewal' | 'other_active' | 'general' | null;
   rematchedFromPortalAutoLink?: boolean;
   closedWithinReportWindow?: boolean;
+  anyClosedCoveredReportDate?: boolean;
   inferredMatchLacksScopeEvidence?: boolean;
   flags: readonly ProjectWarrantyAdvisorFlagCode[];
 }): string {
@@ -754,6 +757,7 @@ function buildDeterministicRationale(args: {
     rematchedFromExpiredReason,
     rematchedFromPortalAutoLink,
     closedWithinReportWindow,
+    anyClosedCoveredReportDate,
     inferredMatchLacksScopeEvidence,
     flags,
   } = args;
@@ -776,6 +780,9 @@ function buildDeterministicRationale(args: {
     }
     if (matchedWarranty && closedWithinReportWindow) {
       return `Defect ${snagCode} was reported on ${reportedOn} within warranty ${matchedWarranty.code} term (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}), which has since been closed; manager review is required before confirming coverage or paid work.`;
+    }
+    if (anyClosedCoveredReportDate && !matchedWarranty?.inDateWindow) {
+      return `Defect ${snagCode} was reported on ${reportedOn} while another project warranty (now closed) covered that date; manager review is required before confirming coverage or paid work.`;
     }
     if (matchedWarranty && rematchedFromExpired) {
       if (rematchedFromExpiredReason === 'renewal') {
@@ -819,6 +826,9 @@ function buildDeterministicRationale(args: {
   }
   if (matchedWarranty && closedWithinReportWindow) {
     return `Lỗi ${snagCode} được ghi nhận ngày ${reportedOn} trong thời hạn phiếu bảo hành ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}), nhưng phiếu này hiện đã đóng; cần quản lý kiểm tra trước khi xác nhận bảo hành hay báo giá phát sinh.`;
+  }
+  if (anyClosedCoveredReportDate && !matchedWarranty?.inDateWindow) {
+    return `Lỗi ${snagCode} được ghi nhận ngày ${reportedOn} trong thời gian một phiếu bảo hành khác của dự án còn hiệu lực (hiện đã đóng); cần quản lý kiểm tra trước khi xác nhận bảo hành hay báo giá phát sinh.`;
   }
   if (matchedWarranty && rematchedFromExpired) {
     if (rematchedFromExpiredReason === 'renewal') {
@@ -1142,58 +1152,58 @@ export const projectWarrantyAdvisorSource = defineQuery({
       const expiredAsOfToday = !isClosedOrVoided && reportedOn > endOn;
       const cleanTitle = stripWarrantyAdvisorPii(row.title, 160, dynamicRedactTokens) || row.code;
       // Split exclusion blocks/clauses from raw scope_md BEFORE stripWarrantyAdvisorPii flattens
-      // newlines so multi-line exclusion headings + bullets are separated cleanly:
-      // positive tokens drive scope matching, and exclusion-specific tokens force needs_inspection
-      // if matched by a defect (even when linked or sharing a generic trade word like "điện").
+      // newlines so multi-line exclusion headings + bullets are separated cleanly. Keep dynamic
+      // vendor/reporter redaction for prompt-forwarded fields only, while server-only scope tokens
+      // omit dynamicRedactTokens so a vendor named "Điện nước" never erases trade matching.
       const fullStrippedScope = stripWarrantyAdvisorPii(row.scope_md, 8000, dynamicRedactTokens);
       const { positiveScope, excludedScope } = splitWarrantyScopeClauses(row.scope_md ?? '');
-      const positiveScopeForTokens = stripWarrantyAdvisorPii(
-        positiveScope,
-        8000,
-        dynamicRedactTokens,
-      );
-      const excludedScopeForTokens = stripWarrantyAdvisorPii(
-        excludedScope,
-        8000,
-        dynamicRedactTokens,
-      );
-      const positiveTokens = tokenizeKeywords(`${cleanTitle} ${positiveScopeForTokens}`);
-      // Strip exclusion trigger phrases BEFORE tokenizing excluded items so trigger words like
-      // "loại" (loại trừ), "áp" (áp dụng), or "exclusions" never pollute excluded tokens or
-      // mask an opaque exclusion whose trade words overlapped positiveTokens.
-      const excludedWithoutTriggers = excludedScopeForTokens.replace(
+      const titleForTokens = stripWarrantyAdvisorPii(row.title, 160) || row.code;
+      const positiveScopeForTokens = stripWarrantyAdvisorPii(positiveScope, 8000);
+      const positiveTokens = tokenizeKeywords(`${titleForTokens} ${positiveScopeForTokens}`);
+      // Strip exclusion trigger phrases and split into individual excluded items before tokenizing
+      // so trigger words ("loại", "áp", "exclusions") never pollute tokens and mixed exclusion
+      // lists ("loại trừ thiết bị điện và bóng đèn") still flag an opaque item conservatively.
+      const excludedWithoutTriggers = excludedScope.replace(
         new RegExp(EXCLUSION_TRIGGER_RE.source, 'giu'),
         ' ',
       );
-      const rawExcludedTokens = tokenizeKeywords(excludedWithoutTriggers);
       const excludedExact = new Set<string>();
       const excludedFolded = new Set<string>();
-      let hadOverlappingExcludedTradeToken = false;
-      for (const tok of rawExcludedTokens.exact) {
-        const asc = foldAscii(tok);
-        const coveredInPositive =
-          positiveTokens.hasDiacritics && rawExcludedTokens.hasDiacritics
-            ? positiveTokens.exact.has(tok)
-            : positiveTokens.folded.has(asc);
-        if (coveredInPositive) {
-          hadOverlappingExcludedTradeToken = true;
-        } else if (!EXCLUSION_GENERIC_WORDS.has(asc)) {
-          excludedExact.add(tok);
-          excludedFolded.add(asc);
+      let excludedHasDiacritics = false;
+      let hasOpaqueExclusionItem = false;
+      for (const rawItem of excludedWithoutTriggers.split(EXCLUDED_ITEM_SPLIT_RE)) {
+        const itemText = stripWarrantyAdvisorPii(rawItem, 1000);
+        if (!itemText) continue;
+        const itemTokens = tokenizeKeywords(itemText);
+        if (itemTokens.hasDiacritics) excludedHasDiacritics = true;
+        let itemHasOverlap = false;
+        let itemDistinctCount = 0;
+        for (const tok of itemTokens.exact) {
+          const asc = foldAscii(tok);
+          const coveredInPositive =
+            positiveTokens.hasDiacritics && itemTokens.hasDiacritics
+              ? positiveTokens.exact.has(tok)
+              : positiveTokens.folded.has(asc);
+          if (coveredInPositive) {
+            itemHasOverlap = true;
+          } else if (!EXCLUSION_GENERIC_WORDS.has(asc)) {
+            excludedExact.add(tok);
+            excludedFolded.add(asc);
+            itemDistinctCount += 1;
+          }
+        }
+        if (itemHasOverlap && itemDistinctCount === 0) {
+          hasOpaqueExclusionItem = true;
         }
       }
       const excludedTokens: KeywordTokenSet = {
-        hasDiacritics: rawExcludedTokens.hasDiacritics,
+        hasDiacritics: excludedHasDiacritics,
         exact: excludedExact,
         folded: excludedFolded,
       };
-      // Mark opaque only when an excluded trade token overlapped positiveTokens and left no
-      // distinct excluded token (e.g. "Hệ thống điện, loại trừ thiết bị điện"); purely generic
-      // wear-and-tear exclusions ("Không bao gồm hao mòn tự nhiên") stay handled by hasOutOfScopeSignal.
-      warrantyHasOpaqueExclusionById.set(
-        row.id,
-        hadOverlappingExcludedTradeToken && excludedExact.size === 0,
-      );
+      // Mark opaque when any excluded item had trade tokens overlapping positiveTokens and left
+      // no distinct excluded token; purely generic wear-and-tear items stay handled by hasOutOfScopeSignal.
+      warrantyHasOpaqueExclusionById.set(row.id, hasOpaqueExclusionItem);
       warrantyFullTokensById.set(row.id, positiveTokens);
       warrantyExcludedTokensById.set(row.id, excludedTokens);
       return {
@@ -1212,11 +1222,12 @@ export const projectWarrantyAdvisorSource = defineQuery({
     });
 
     // Intentionally exclude snag.location from scope-evidence tokens so a shared room/area name
-    // ("Phòng khách" vs "Bảo hành văn phòng") never proves trade coverage.
+    // ("Phòng khách" vs "Bảo hành văn phòng") never proves trade coverage. Omit dynamicRedactTokens
+    // on server-only tokens so a vendor named after a trade ("Điện nước") cannot erase trade tokens.
     const snagTokens = tokenizeKeywords(
       [
-        snag.title,
-        stripWarrantyAdvisorPii(snagRow.description, 4000, dynamicRedactTokens),
+        stripWarrantyAdvisorPii(snagRow.title, 200),
+        stripWarrantyAdvisorPii(snagRow.description, 4000),
       ].join(' '),
     );
     // Run out-of-scope detection on the full raw fields before truncation so exclusions past
@@ -1486,8 +1497,12 @@ export const projectWarrantyAdvisorSource = defineQuery({
         flags.includes('OUT_OF_SCOPE_SIGNAL')
           ? 'needs_inspection'
           : 'in_warranty';
-    } else if (closedWithinReportWindow || voidedOrClosedWithUnmatchedActive) {
-      // Defect was reported during the warranty term before closing, or another active project
+    } else if (
+      closedWithinReportWindow ||
+      voidedOrClosedWithUnmatchedActive ||
+      anyClosedCoveredReportDate
+    ) {
+      // Defect was reported during a warranty term before closing, or another active project
       // warranty exists alongside the voided/closed link; require manager inspection.
       deterministicCoverageVerdict = 'needs_inspection';
     } else if (
@@ -1571,7 +1586,12 @@ export const projectWarrantyAdvisorSource = defineQuery({
         stripWarrantyAdvisorPii(wo.title, 90, dynamicRedactTokens) ||
         (locale === 'en' ? `Work Order #${subIdx}` : `Lệnh thầu phụ #${subIdx}`);
       const cleanScope = stripWarrantyAdvisorPii(wo.scope_md, 200, dynamicRedactTokens);
-      const overlap = tokenOverlapScore(snagTokens, tokenizeKeywords(`${cleanTitle} ${cleanScope}`));
+      const overlap = tokenOverlapScore(
+        snagTokens,
+        tokenizeKeywords(
+          `${stripWarrantyAdvisorPii(wo.title, 90)} ${stripWarrantyAdvisorPii(wo.scope_md, 200)}`,
+        ),
+      );
       const isLinkedWo = snag.linkedWorkOrderId === wo.id;
       const label =
         locale === 'en'
@@ -1652,6 +1672,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       rematchedFromExpiredReason,
       rematchedFromPortalAutoLink,
       closedWithinReportWindow,
+      anyClosedCoveredReportDate,
       inferredMatchLacksScopeEvidence,
       flags,
     });

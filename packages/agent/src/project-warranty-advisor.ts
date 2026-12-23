@@ -416,15 +416,16 @@ function validateProseSegment(
     return null;
   }
   const cleaned = plainLine(raw, maxLen + 1);
-  if (!cleaned || cleaned.length > maxLen) return null;
+  if (!cleaned) return null;
   const nfc = cleaned.normalize('NFC');
+  if (nfc.length > maxLen) return null;
   if (UUID_LEAK_RE.test(nfc)) return null;
   if (COWORKER_FORBIDDEN_ROLE_RE.test(nfc)) return null;
   if (hasPiiLeak(nfc)) return null;
   if (draftLinksOutside([], nfc).length > 0) return null;
   if (hasAutonomousActionDirective(nfc) || WARRANTY_AUTONOMOUS_CLAIM_RE.test(nfc)) return null;
   if (hasForeignCurrencyMention(nfc, allowedCurrency)) return null;
-  return cleaned;
+  return nfc;
 }
 
 function prioritizedWarrantiesForPrompt(

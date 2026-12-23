@@ -464,6 +464,7 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
       'You will not be charged because this item SNAG-001 is covered under warranty.',
       'Quý khách không phải lo lắng hạng mục SNAG-001 được bảo hành miễn phí.',
       'Sau khi kiểm tra phạm vi thì lỗi SNAG-001 được bảo hành miễn phí.',
+      'Hạng mục SNAG-001 được sửa chữa miễn phí.'.normalize('NFD'),
     ];
     for (const draft of poisonedDrafts) {
       expect(
