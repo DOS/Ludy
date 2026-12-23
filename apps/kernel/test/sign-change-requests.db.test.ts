@@ -16,6 +16,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
+  PersonalDataErasure,
   SignEnvelopeChangeRequestResolveResult,
   SignEnvelopeChangeRequestsListResult,
 } from '@ludy/kernel-contract';
@@ -485,7 +486,7 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
 
     // org_app_on('sign') off -> opaque 404 from public definer.
     await adminSql(
-      `UPDATE ludy_kernel.org_app SET enabled = false WHERE org_id = $1 AND app = 'sign'`,
+      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['sign']::text[], apps_version = apps_version + 1 WHERE org_id = $1`,
       [orgId],
     );
     try {
@@ -498,7 +499,7 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
       expect(appOffRes).toBeNull();
     } finally {
       await adminSql(
-        `UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app = 'sign'`,
+        `UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[], apps_version = apps_version + 1 WHERE org_id = $1`,
         [orgId],
       );
     }
@@ -519,23 +520,49 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
       comment: 'Will be purged with org',
     });
     expect(purgeCr.status).toBe('ok');
-    await adminSql(
-      `UPDATE ludy_kernel.tenant SET status = 'offboarded', offboarded_at = now() - interval '60 days' WHERE org_id = $1`,
-      [purgeOrg.orgId],
-    );
+
+    const dayMs = 86_400_000;
+    const cAdmin = new pg.Client({ connectionString: adminUrl });
+    await cAdmin.connect();
+    try {
+      await cAdmin.query('BEGIN');
+      await cAdmin.query('SET LOCAL session_replication_role = replica');
+      await cAdmin.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [purgeOrg.orgId]);
+      await cAdmin.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          purgeOrg.orgId,
+          new Date(Date.now() - 36 * dayMs),
+          ownerId,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+      await cAdmin.query('COMMIT');
+    } finally {
+      await cAdmin.end();
+    }
+
     const workerUrl = new URL(adminUrl);
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'cr-worker-pw';
-    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    const wc = new pg.Client({ connectionString: workerUrl.toString() });
+    await wc.connect();
     try {
-      const workerDb = createDb(workerPool);
-      await workerDb.transaction().execute(async (trx) => {
-        await sql`SELECT ludy_kernel.set_request_context(${purgeOrg.orgId}::uuid, 'system', NULL, NULL, NULL, NULL, NULL)`.execute(trx);
-        const { rows } = await sql<{ outcome: string }>`SELECT outcome FROM ludy_kernel.org_purge(30)`.execute(trx);
-        expect(rows[0]?.outcome).toBe('purged');
-      });
+      await wc.query('BEGIN');
+      await wc.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [purgeOrg.orgId]);
+      const r = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
+      );
+      expect(r.rows[0]?.outcome).toBe('ok');
+      expect(r.rows[0]?.counts.deleted['ludy_sign.envelope_change_request']).toBe(1);
+      await wc.query('COMMIT');
     } finally {
-      await workerPool.end();
+      await wc.end();
     }
     const remaining = await adminSql<{ cnt: string }>(
       `SELECT count(*)::text AS cnt FROM ludy_sign.envelope_change_request WHERE org_id = $1`,
@@ -589,14 +616,14 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
     );
 
     // Erase Delegate B -> B's request is removed, signer row is preserved, Delegator A's request survives!
-    const eraseB = await db.transaction().execute(async (trx) => {
-      await sql`SELECT ludy_kernel.set_request_context(${orgId}::uuid, 'user', ${ownerId}::uuid, NULL, NULL, NULL, NULL)`.execute(trx);
-      const { rows } = await sql<{ counts: { changeRequests?: number } }>`
-        SELECT ludy_sign.personal_erase_unsealed_signers('email', 'delegate-b@example.test') AS counts
-      `.execute(trx);
-      return rows[0]?.counts;
-    });
-    expect(eraseB?.changeRequests).toBe(1);
+    const eraseB = await runtime.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: 'delegate-b@example.test' },
+      { actor: ownerActor(), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(eraseB.erased).toEqual(
+      expect.arrayContaining([{ column: 'ludy_sign.envelope_change_request.comment', rows: 1 }]),
+    );
 
     const afterEraseB = await adminSql<{ comment: string }>(
       `SELECT comment FROM ludy_sign.envelope_change_request WHERE org_id = $1 AND envelope_id = $2`,
@@ -605,14 +632,14 @@ suite('eSign Wave 38B counterparty clause change-requests on PostgreSQL 17 (#118
     expect(afterEraseB.rows.map((r) => r.comment)).toEqual(['Delegator A clause request']);
 
     // Erase Delegator A -> A's request is now removed as well!
-    const eraseA = await db.transaction().execute(async (trx) => {
-      await sql`SELECT ludy_kernel.set_request_context(${orgId}::uuid, 'user', ${ownerId}::uuid, NULL, NULL, NULL, NULL)`.execute(trx);
-      const { rows } = await sql<{ counts: { changeRequests?: number } }>`
-        SELECT ludy_sign.personal_erase_unsealed_signers('email', 'counterparty@example.test') AS counts
-      `.execute(trx);
-      return rows[0]?.counts;
-    });
-    expect(eraseA?.changeRequests).toBe(1);
+    const eraseA = await runtime.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: 'counterparty@example.test' },
+      { actor: ownerActor(), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(eraseA.erased).toEqual(
+      expect.arrayContaining([{ column: 'ludy_sign.envelope_change_request.comment', rows: 1 }]),
+    );
 
     const afterEraseA = await adminSql<{ cnt: string }>(
       `SELECT count(*)::text AS cnt FROM ludy_sign.envelope_change_request WHERE org_id = $1 AND envelope_id = $2`,

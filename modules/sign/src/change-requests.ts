@@ -244,7 +244,7 @@ const signEnvelopeChangeRequestsSummarySource = defineQuery({
       );
     }
 
-    const [rows, { items: effectiveRules }, aiStopped, pageRows] = await Promise.all([
+    const [rows, { items: effectiveRules }, aiStopped] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_sign.envelope_change_request as r')
         .innerJoin('ludy_sign.signer as s', (join) =>
@@ -268,24 +268,39 @@ const signEnvelopeChangeRequestsSummarySource = defineQuery({
         .execute(),
       listEffectivePlaybookRulesOnTrx(ctx.trx, ctx.orgId),
       isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+    ]);
+
+    const citedPageNumbers = [...new Set(rows.map((r) => r.page_number))];
+    const [citedPageRows, fallbackPageRows] = await Promise.all([
+      citedPageNumbers.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_sign.envelope_page_text')
+            .select(['global_page_number', 'page_text'])
+            .where('org_id', '=', ctx.orgId)
+            .where('envelope_id', '=', env.id)
+            .where('global_page_number', 'in', citedPageNumbers)
+            .orderBy('global_page_number', 'asc')
+            .limit(10)
+            .execute()
+        : Promise.resolve([]),
       ctx.trx
         .selectFrom('ludy_sign.envelope_page_text')
         .select(['global_page_number', 'page_text'])
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', env.id)
         .orderBy('global_page_number', 'asc')
-        .limit(100)
+        .limit(10)
         .execute(),
     ]);
 
-    const citedPages = new Set(rows.map((r) => r.page_number));
-    const nonEmptyPages = pageRows
-      .filter((p) => p.page_text.trim().length > 0)
-      .map((p) => ({ page: p.global_page_number, text: p.page_text }));
-    const prioritizedPages = [
-      ...nonEmptyPages.filter((p) => citedPages.has(p.page)),
-      ...nonEmptyPages.filter((p) => !citedPages.has(p.page)),
-    ].slice(0, 10);
+    const seenPages = new Set<number>();
+    const prioritizedPages: Array<{ page: number; text: string }> = [];
+    for (const p of [...citedPageRows, ...fallbackPageRows]) {
+      if (prioritizedPages.length >= 10) break;
+      if (seenPages.has(p.global_page_number) || p.page_text.trim().length === 0) continue;
+      seenPages.add(p.global_page_number);
+      prioritizedPages.push({ page: p.global_page_number, text: p.page_text });
+    }
 
     const rules = effectiveRules.filter((r) => r.active).slice(0, 15);
     return {
