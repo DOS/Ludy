@@ -136,6 +136,23 @@ describe('last-successful-deploy diff (#11932)', () => {
     expect(changedFilesFor).toHaveBeenCalledWith(SHA_C1, SHA_C2);
   });
 
+  it('rebuilds on an exact revert C after deploy B went live and failed its smoke check (lastAttemptFailed -> undefined)', () => {
+    // A (C0) succeeded; B (C1) went live and failed smoke check (recorded failure -> lastDeployedShas.web = undefined);
+    // C (C2) reverts B so A..C has an empty diff. plan must still rebuild web so B does not stay live.
+    const changedFilesFor = vi.fn(() => []);
+    const out = plan({
+      event: 'push',
+      ref: 'refs/heads/main',
+      sha: SHA_C2,
+      before: SHA_C1,
+      prodEnabled: 'true',
+      projects,
+      lastDeployedShas: { web: undefined },
+      changedFilesFor,
+    });
+    expect(deploys(out)).toEqual(['web']);
+  });
+
   it('fails open (builds the app) when last-deployed lookup errored (undefined) or diff could not be read', () => {
     const outLookupErr = plan({
       event: 'push',
@@ -314,6 +331,22 @@ describe('freshness evaluation (evaluateFreshness)', () => {
       branchHeadSha: SHA_C2,
     });
     expect(res.ok).toBe(true);
+  });
+
+  it('fails freshness when the newest deploy attempt for this app failed even if A..C diff is empty after a revert', () => {
+    const res = evaluateFreshness({
+      app: 'web',
+      branch: 'main',
+      host: 'ludy.vn',
+      httpOk: true,
+      httpStatus: 200,
+      lastAttemptFailed: true,
+      deployedSha: SHA_C0,
+      branchHeadSha: SHA_C2,
+      undeployedFiles: [],
+    });
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('latest-deploy-failed');
   });
 
   it('does not fail an app with no undeployed changes when the other app failed in a push run', () => {

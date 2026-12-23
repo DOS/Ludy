@@ -18,6 +18,10 @@
 //        [--github-output <file>]
 //   node tools/deploy/vercel-prebuilt.mjs check-order --app <app> --ref <branch> --sha <sha> --target <t>
 //        [--host <host>] [--event <event>] [--github-output <file>] [--step-summary <file>]
+//   node tools/deploy/vercel-prebuilt.mjs start-deploy --app <app> --ref <branch> --sha <sha> --target <t>
+//        [--host <host>] [--github-output <file>]
+//   node tools/deploy/vercel-prebuilt.mjs finish-deploy --deployment-id <id> --app <app> --ref <branch> --sha <sha>
+//        --target <t> --state success|failure [--host <host>]
 //   node tools/deploy/vercel-prebuilt.mjs record-deploy --app <app> --ref <branch> --sha <sha> --target <t>
 //        [--url <url>] [--host <host>]
 //   node tools/deploy/vercel-prebuilt.mjs check-freshness --app <app> --branch <branch> --host <host>
@@ -276,6 +280,23 @@ function changedFiles(before, sha) {
 // When `lastDeployedShas` is provided (keyed by app name: 40-char SHA, null when no prior deploy is recorded, or
 // undefined when lookup failed), each app is diffed against its own last successfully deployed commit so a failed or
 // skipped deploy is never forgotten on a subsequent unrelated push (#11932).
+/**
+ * @param {{
+ *   event: string,
+ *   ref: string,
+ *   sha: string,
+ *   before?: string,
+ *   apps?: string,
+ *   buildOnly?: string | boolean,
+ *   force?: string | boolean,
+ *   betaEnabled?: string | boolean,
+ *   prodEnabled?: string | boolean,
+ *   projects: ReturnType<typeof parseProjects>,
+ *   files?: string[] | null | undefined,
+ *   lastDeployedShas?: Record<string, string | null | undefined> | undefined,
+ *   changedFilesFor?: (before: string, sha: string) => string[] | null,
+ * }} params
+ */
 export function plan({
   event,
   ref,
@@ -287,8 +308,8 @@ export function plan({
   betaEnabled = 'false',
   prodEnabled = 'false',
   projects,
-  files,
-  lastDeployedShas,
+  files = undefined,
+  lastDeployedShas = undefined,
   changedFilesFor = changedFiles,
 }) {
   if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
@@ -370,6 +391,16 @@ export function plan({
 // - 'behind':    liveSha is behind sha            => sha is newer than liveSha => deploy
 // - 'diverged':  branches diverged                => deploy
 // - 'unknown':   liveSha not found in repo (404)  => deploy
+/**
+ * @param {{
+ *   sha: string,
+ *   liveSha: string | null | undefined,
+ *   relation: string,
+ *   allowSameSha?: boolean,
+ *   allowRollback?: boolean,
+ *   releaseHeadSha?: string | null | undefined,
+ * }} params
+ */
 export function decideDeployOrder({ sha, liveSha, relation, allowSameSha = false, allowRollback = false, releaseHeadSha = null }) {
   if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
   if (releaseHeadSha && SHA_RE.test(releaseHeadSha) && releaseHeadSha !== sha) {
@@ -401,9 +432,24 @@ export function watchPathspecs(spec) {
   });
 }
 
-// Computes exact undeployed files and the oldest first-parent commit touching `spec` in `deployedSha..branchHeadSha`
-// using local git (no GitHub Compare 250-commit or 300-file truncation limits).
-export function gitFreshnessDiff({ spec, deployedSha, branchHeadSha, nowEpochSeconds = Math.floor(Date.now() / 1000), exec = execFileSync }) {
+/**
+ * Computes exact undeployed files and the oldest first-parent commit touching `spec` in `deployedSha..branchHeadSha`
+ * using local git (no GitHub Compare 250-commit or 300-file truncation limits).
+ * @param {{
+ *   spec: AppSpec,
+ *   deployedSha: string,
+ *   branchHeadSha: string,
+ *   nowEpochSeconds?: number,
+ *   exec?: (cmd: string, args: string[], opts?: object) => string,
+ * }} params
+ */
+export function gitFreshnessDiff({
+  spec,
+  deployedSha,
+  branchHeadSha,
+  nowEpochSeconds = Math.floor(Date.now() / 1000),
+  exec = /** @type {(cmd: string, args: string[], opts?: object) => string} */ (/** @type {unknown} */ (execFileSync)),
+}) {
   const diffOut = exec('git', ['diff', '--name-only', '--no-renames', '-z', deployedSha, branchHeadSha], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -427,15 +473,35 @@ export function gitFreshnessDiff({ spec, deployedSha, branchHeadSha, nowEpochSec
   return { undeployedFiles, oldestUndeployedTouchAgeSeconds: age };
 }
 
-// Pure freshness evaluation for a web/app target (#11932): fails when the live host is unreachable, the latest
-// completed non-cancelled push deploy failed (without this app already at branch HEAD or having a newer successful
-// deployment), or an undeployed change touching the app has been waiting longer than `maxLagSeconds` (default 2 hours).
+/**
+ * Pure freshness evaluation for a web/app target (#11932): fails when the live host is unreachable, the newest deploy
+ * attempt for this app did not succeed, the latest completed non-cancelled push deploy failed (without this app already
+ * at branch HEAD or having no undeployed changes), or an undeployed change touching the app has waited longer than
+ * `maxLagSeconds` (default 2 hours).
+ * @param {{
+ *   app: string,
+ *   branch: string,
+ *   host: string,
+ *   httpOk: boolean,
+ *   httpStatus?: number,
+ *   lastAttemptFailed?: boolean,
+ *   latestPushRun?: { id: number, conclusion: string | null, htmlUrl?: string, startedAt?: string, updatedAt?: string } | null,
+ *   lastDeployedAt?: string | null,
+ *   deployedSha?: string | null,
+ *   branchHeadSha?: string,
+ *   undeployedFiles?: string[] | null,
+ *   oldestUndeployedTouchAgeSeconds?: number | null,
+ *   tooFarBehind?: boolean,
+ *   maxLagSeconds?: number,
+ * }} params
+ */
 export function evaluateFreshness({
   app,
   branch,
   host,
   httpOk,
   httpStatus = 0,
+  lastAttemptFailed = false,
   latestPushRun = null,
   lastDeployedAt = null,
   deployedSha = null,
@@ -451,6 +517,13 @@ export function evaluateFreshness({
       ok: false,
       reason: 'host-unreachable',
       message: `${host} returned HTTP ${httpStatus || 'error'} (expected 2xx)`,
+    };
+  }
+  if (lastAttemptFailed) {
+    return {
+      ok: false,
+      reason: 'latest-deploy-failed',
+      message: `${host} (${spec.name} on ${branch}) latest deployment attempt did not succeed`,
     };
   }
   if (deployedSha && branchHeadSha && deployedSha === branchHeadSha) {
@@ -998,18 +1071,25 @@ export async function findLastDeployedRecord({ repo, token, app, target }) {
     `/deployments?environment=${encodeURIComponent(env)}&task=${encodeURIComponent(task)}&per_page=10`,
     { token },
   );
-  if (!Array.isArray(deployments)) return null;
-  for (const dep of deployments) {
+  if (!Array.isArray(deployments) || deployments.length === 0) return null;
+  let latestAttemptFailed = false;
+  for (let i = 0; i < deployments.length; i += 1) {
+    const dep = deployments[i];
     if (!dep || typeof dep.id !== 'number') continue;
     const { data: statuses } = await githubApi(repo, `/deployments/${dep.id}/statuses?per_page=10`, { token });
-    if (!deploymentSucceeded(statuses)) continue;
+    const succeeded = deploymentSucceeded(statuses);
+    if (i === 0 && !succeeded) {
+      latestAttemptFailed = true;
+      continue;
+    }
+    if (!succeeded) continue;
     const payloadSha = typeof dep.payload?.sha === 'string' ? dep.payload.sha : '';
     const sha = SHA_RE.test(payloadSha) ? payloadSha : typeof dep.sha === 'string' && SHA_RE.test(dep.sha) ? dep.sha : '';
     if (!sha) continue;
     const successStatus = statuses.find((s) => s?.state === 'success');
-    return { sha, createdAt: successStatus?.created_at || dep.created_at || null };
+    return { sha, createdAt: successStatus?.created_at || dep.created_at || null, latestAttemptFailed };
   }
-  return null;
+  return latestAttemptFailed ? { sha: null, createdAt: null, latestAttemptFailed: true } : null;
 }
 
 export async function findLastDeployedSha({ repo, token, app, target }) {
@@ -1099,6 +1179,81 @@ async function checkOrder({ app, ref, sha, target, host, event, projects, repo, 
     skip_reason: decision.deploy ? '' : decision.reason,
     live_sha: liveSha ?? '',
   };
+}
+
+async function startDeploy({ app, ref, sha, target, host, repo, token }) {
+  const spec = parseApps(app)[0];
+  if (targetFor(spec, ref) !== target) refuse(`${spec.name} cannot deploy to ${target} from ${ref}`);
+  if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
+  const branch = branchFromRef(ref);
+  if (!branch) refuse(`ref is not a branch: ${JSON.stringify(ref)}`);
+  const env = environmentFor(target);
+  const task = deploymentTask(spec.name, target);
+  const shortSha = sha.slice(0, 8);
+  const { data: dep } = await githubApi(repo, '/deployments', {
+    token,
+    method: 'POST',
+    body: {
+      ref: branch,
+      task,
+      environment: env,
+      auto_merge: false,
+      required_contexts: [],
+      payload: { app: spec.name, target, sha, ref, host: host || '' },
+      description: `Prebuilt Vercel deploy (${spec.name}, ${target}) at ${shortSha}`,
+    },
+  });
+  const serverUrl = process.env.GITHUB_SERVER_URL || 'https://github.com';
+  const runId = process.env.GITHUB_RUN_ID || '';
+  await githubApi(repo, `/deployments/${dep.id}/statuses`, {
+    token,
+    method: 'POST',
+    body: {
+      state: 'in_progress',
+      environment: env,
+      auto_inactive: false,
+      production_environment: target === 'production',
+      description: `Deploying ${spec.name} (${target}) at ${shortSha}`,
+      ...(runId ? { log_url: `${serverUrl}/${repo}/actions/runs/${runId}` } : {}),
+    },
+  });
+  return { deployment_id: String(dep.id) };
+}
+
+async function finishDeploy({ deploymentId, app, ref, sha, target, state, host, repo, token, vercelToken, projects }) {
+  const spec = parseApps(app)[0];
+  if (targetFor(spec, ref) !== target) refuse(`${spec.name} cannot deploy to ${target} from ${ref}`);
+  if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
+  if (!['success', 'failure'].includes(state)) refuse(`unexpected deployment state: ${JSON.stringify(state)}`);
+  const depId = Number.parseInt(String(deploymentId), 10);
+  if (!Number.isSafeInteger(depId) || depId <= 0) refuse(`invalid deployment id: ${JSON.stringify(deploymentId)}`);
+  if (state === 'success' && vercelToken && projects && host) {
+    const project = projectOf(projects, spec);
+    let liveSha = null;
+    for (let attempt = 1; attempt <= 6; attempt += 1) {
+      liveSha = await fetchLiveVercelSha({ token: vercelToken, orgId: projects.orgId, projectId: project.projectId, target, host });
+      if (liveSha === sha) break;
+      if (attempt < 6) await sleep(3000);
+    }
+    if (liveSha !== sha) {
+      refuse(`${host} is serving ${liveSha ?? 'unknown'} instead of deployed commit ${sha}`);
+    }
+  }
+  const env = environmentFor(target);
+  const shortSha = sha.slice(0, 8);
+  const serverUrl = process.env.GITHUB_SERVER_URL || 'https://github.com';
+  const runId = process.env.GITHUB_RUN_ID || '';
+  const statusBody = {
+    state,
+    environment: env,
+    auto_inactive: false,
+    production_environment: target === 'production',
+    description: state === 'success' ? `Deployed ${spec.name} (${target}) at ${shortSha}` : `Failed deploy of ${spec.name} (${target}) at ${shortSha}`,
+    ...(state === 'success' && host && HOST_RE.test(host) ? { environment_url: `https://${host}` } : {}),
+    ...(runId ? { log_url: `${serverUrl}/${repo}/actions/runs/${runId}` } : {}),
+  };
+  await githubApi(repo, `/deployments/${depId}/statuses`, { token, method: 'POST', body: statusBody });
+  return { deployment_id: depId, state, sha, app: spec.name, target, environment: env };
 }
 
 async function recordDeploy({ app, ref, sha, target, url, host, repo, token, vercelToken, projects }) {
@@ -1198,6 +1353,7 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
   const lastRecord = repo && token ? await findLastDeployedRecord({ repo, token, app: spec.name, target }) : null;
   const deployedSha = lastRecord?.sha ?? null;
   const lastDeployedAt = lastRecord?.createdAt ?? null;
+  const lastAttemptFailed = Boolean(lastRecord?.latestAttemptFailed);
   let branchHeadSha = '';
   let undeployedFiles = null;
   let oldestUndeployedTouchAgeSeconds = null;
@@ -1226,6 +1382,7 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
     host,
     httpOk,
     httpStatus,
+    lastAttemptFailed,
     latestPushRun,
     lastDeployedAt,
     deployedSha,
@@ -1262,7 +1419,7 @@ async function main(argv) {
   const [command, ...rest] = argv;
   const a = args(rest);
   const root = process.cwd();
-  const needsProjects = !['pack', 'record-deploy', 'check-freshness'].includes(command ?? '');
+  const needsProjects = !['pack', 'start-deploy', 'finish-deploy', 'record-deploy', 'check-freshness'].includes(command ?? '');
   const projects = needsProjects ? parseProjects(process.env.VERCEL_PREBUILT_PROJECTS_JSON) : null;
   if (command === 'plan') {
     const event = process.env.GITHUB_EVENT_NAME ?? 'workflow_dispatch';
@@ -1279,7 +1436,10 @@ async function main(argv) {
         const target = targetFor(spec, ref);
         if (!target) continue;
         try {
-          lastDeployedShas[spec.name] = await findLastDeployedSha({ repo, token, app: spec.name, target });
+          const rec = await findLastDeployedRecord({ repo, token, app: spec.name, target });
+          // If the newest deploy attempt did not succeed (e.g. failed smoke check after going live), force a rebuild
+          // so even an exact revert of that bad deploy is never skipped.
+          lastDeployedShas[spec.name] = rec?.latestAttemptFailed ? undefined : (rec?.sha ?? null);
         } catch (error) {
           console.error(`::warning::could not query last successful deploy for ${spec.name} (${target}): ${error instanceof Error ? error.message : String(error)}`);
           lastDeployedShas[spec.name] = undefined;
@@ -1336,6 +1496,33 @@ async function main(argv) {
     });
     appendKv(a['github-output'], outputs);
     console.log(JSON.stringify(outputs));
+  } else if (command === 'start-deploy') {
+    const outputs = await startDeploy({
+      app: a.app,
+      ref: a.ref ?? '',
+      sha: a.sha ?? '',
+      target: a.target ?? '',
+      host: a.host ?? '',
+      repo: process.env.GITHUB_REPOSITORY ?? '',
+      token: process.env.GITHUB_TOKEN ?? '',
+    });
+    appendKv(a['github-output'], outputs);
+    console.log(JSON.stringify(outputs));
+  } else if (command === 'finish-deploy') {
+    const out = await finishDeploy({
+      deploymentId: a['deployment-id'] ?? '',
+      app: a.app,
+      ref: a.ref ?? '',
+      sha: a.sha ?? '',
+      target: a.target ?? '',
+      state: a.state ?? '',
+      host: a.host ?? '',
+      repo: process.env.GITHUB_REPOSITORY ?? '',
+      token: process.env.GITHUB_TOKEN ?? '',
+      vercelToken: process.env.VERCEL_TOKEN ?? '',
+      projects: process.env.VERCEL_PREBUILT_PROJECTS_JSON ? parseProjects(process.env.VERCEL_PREBUILT_PROJECTS_JSON) : null,
+    });
+    console.log(JSON.stringify(out));
   } else if (command === 'record-deploy') {
     const out = await recordDeploy({
       app: a.app,
