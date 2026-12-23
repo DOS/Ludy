@@ -395,6 +395,18 @@ const QUOTE_CONSEQUENCE_AFTER = claimWord(QUOTE_CONSEQUENCE_WORDS);
 const claimWordLoose = (alternatives: string): RegExp => new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(?:${alternatives})(?![\\p{L}\\p{N}])`, 'gu');
 const QUOTE_NEGATED_BEFORE_ALL = claimWordLoose(QUOTE_NEGATED_WORDS);
 const QUOTE_CONSEQUENCE_AFTER_ALL = claimWordLoose(QUOTE_CONSEQUENCE_WORDS);
+// (#11928, #11929) What the Meetings PO decided to add after the honest-loss measurement on real text (repo prose, the transcripts of the eval scripts, the gold lines): a negator that opens the line with the quote in its second clause
+// ("Không, còn 2 ...", "Sai: còn 2 ..."), a negation in a bracket right before the quote ("Khách A (không nợ) còn 2 ..."), the words that turn the clause of the quote into a doubt or a refusal when they stand after it ("... không", "... sai",
+// "... ko", "... hay ko", "... hay k", "... chứ") and the words that negate it when they stand before it in its own clause ("ko", "đâu có", "làm gì có", "hông"). Every one of them only makes a quote not plain (a drop). The wider readings that were
+// measured and left out (a negator anywhere in the earlier clauses or the sentence: 7 to 26% of honest lines lost; the list read without tone marks: 4% of the gold lines) are not here.
+const QUOTE_AFTER_EXTRA_WORDS = 'không|sai|là sai|ko|hay ko|hay k|chứ';
+const QUOTE_BEFORE_EXTRA_WORDS = 'ko|đâu có|làm gì có|hông';
+const QUOTE_AFTER_EXTRA = claimWordLoose(QUOTE_AFTER_EXTRA_WORDS);
+const QUOTE_BEFORE_EXTRA = claimWordLoose(QUOTE_BEFORE_EXTRA_WORDS);
+// The label the builder writes before the words of a person ("Decision of the last meeting: ", "Open item: ", "Open deal for X: "): the words that open the line are the ones after it, and its colon is a clause end of its own.
+const BUILDER_LABEL = /^(?:decision of the last meeting|open item|open deal(?: for [^:]*)?): /u;
+const LINE_INITIAL_NEGATOR = /^\s*\(?\s*(?:không|sai|khác|nếu|đừng|chẳng|chả|no|not)(?![\p{L}\p{N}])/u;
+const BRACKET_NEGATION = /\([^()]*(?<![\p{L}\p{N}])(?:không|chẳng|chả|đừng|sai|khác|not|no)(?![\p{L}\p{N}])[^()]*\)/gu;
 // A question mark that CLAUSE_END does not know ends no clause (a new clause end would split a clause and let a negation fall out of the quote's clause, a keep): it makes the clause it stands in a question. "¿" opens one, the others close one.
 const QUESTION_OPEN = /\u00bf/gu;
 const QUESTION_CLOSE = /[\u061f\ufe56\u2047]/gu;
@@ -450,7 +462,14 @@ type QuoteSpans = {
   readonly consequence: ReadonlyArray<Span>;
   readonly open: ReadonlyArray<Span>;
   readonly close: ReadonlyArray<Span>;
-  readonly ptr: { negated: { i: number }; consequence: { i: number }; open: { i: number }; close: { i: number } };
+  readonly afterWords: ReadonlyArray<Span>;
+  readonly beforeWords: ReadonlyArray<Span>;
+  // where a bracket that holds a negation ends in the line, and whether the line opens with a negator (#11928)
+  readonly bracketEnds: ReadonlySet<number>;
+  readonly lineInitial: boolean;
+  // the index of the second clause of the words that open the line (the clauses of the builder's label come first)
+  readonly secondClause: number;
+  readonly ptr: { negated: { i: number }; consequence: { i: number }; open: { i: number }; close: { i: number }; afterWords: { i: number }; beforeWords: { i: number } };
 };
 function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; readonly length: number }>, state: { before: number; after: number }, spans: QuoteSpans, at: number, quote: string): boolean {
   while (state.before < ends.length && ends[state.before]!.at + ends[state.before]!.length <= at) state.before += 1;
@@ -458,6 +477,11 @@ function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; 
   if (QUOTE_NEGATED_BEFORE.test(line.slice(Math.max(clauseStart, at - CLAUSE_WINDOW), at))) return false;
   // (#11910) A negation, a condition or a question mark that opens the clause, ANYWHERE in the clause before the quote (more than CLAUSE_WINDOW characters away too).
   if (spanIn(spans.negated, spans.ptr.negated, clauseStart, at) || spanIn(spans.open, spans.ptr.open, clauseStart, at)) return false;
+  // (#11928, #11929) A line that opens with a negator and says the quote in its second clause, a negation in a bracket that closes right before the quote, and the words that negate the quote in its own clause.
+  if (spans.lineInitial && state.before === spans.secondClause) return false;
+  let blanks = at;
+  while (blanks > 0 && /\s/u.test(line[blanks - 1] as string)) blanks -= 1;
+  if (spans.bracketEnds.has(blanks) || spanIn(spans.beforeWords, spans.ptr.beforeWords, clauseStart, at)) return false;
   const quoteEnd = at + quote.length;
   state.after = Math.max(state.after, state.before);
   while (state.after < ends.length && ends[state.after]!.at < quoteEnd) state.after += 1;
@@ -467,6 +491,7 @@ function quotedPlainly(line: string, ends: ReadonlyArray<{ readonly at: number; 
   // (#11910) The same after the quote, over the whole clause: a consequence word, or a question mark of the other scripts that closes it.
   const clauseEnd = end === null ? line.length : end.at;
   if (spanIn(spans.consequence, spans.ptr.consequence, quoteEnd, clauseEnd) || spanIn(spans.close, spans.ptr.close, quoteEnd, clauseEnd)) return false;
+  if (spanIn(spans.afterWords, spans.ptr.afterWords, quoteEnd, clauseEnd)) return false;
   return end === null || (line[end.at] !== '?' && line[end.at] !== '\uff1f');
 }
 const WORD_OR_MARK = /[\p{L}\p{N}\p{M}]/u;
@@ -476,12 +501,18 @@ function quotedIn(line: string, quote: string): boolean {
   if (at === -1) return false;
   const ends = [...line.matchAll(CLAUSE_END)].map((found) => ({ at: found.index ?? 0, length: found[0].length }));
   const state = { before: 0, after: 0 };
+  const labelLength = BUILDER_LABEL.exec(line)?.[0].length ?? 0;
   const spans: QuoteSpans = {
     negated: spansOf(QUOTE_NEGATED_BEFORE_ALL, line),
     consequence: spansOf(QUOTE_CONSEQUENCE_AFTER_ALL, line),
     open: spansOf(QUESTION_OPEN, line),
     close: spansOf(QUESTION_CLOSE, line),
-    ptr: { negated: { i: 0 }, consequence: { i: 0 }, open: { i: 0 }, close: { i: 0 } },
+    afterWords: spansOf(QUOTE_AFTER_EXTRA, line),
+    beforeWords: spansOf(QUOTE_BEFORE_EXTRA, line),
+    bracketEnds: new Set([...line.matchAll(BRACKET_NEGATION)].map((found) => (found.index ?? 0) + found[0].length)),
+    lineInitial: LINE_INITIAL_NEGATOR.test(line.slice(labelLength)),
+    secondClause: ends.filter((end) => end.at < labelLength).length + 1,
+    ptr: { negated: { i: 0 }, consequence: { i: 0 }, open: { i: 0 }, close: { i: 0 }, afterWords: { i: 0 }, beforeWords: { i: 0 } },
   };
   for (; at !== -1; at = line.indexOf(quote, at + 1)) {
     const before = at === 0 ? '' : (line[at - 1] as string);
