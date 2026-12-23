@@ -4,13 +4,13 @@ import { describe, expect, it } from 'vitest';
 import {
   AI_FEATURES,
   AI_FEATURE_KEYS,
-  UNMETERED,
   analyzeInboxBottlenecksWithUy,
   buildInboxBottleneckPrompt,
   validateInboxBottleneckOutput,
   withAiScope,
   type AiCall,
   type AiConfig,
+  type AiMeter,
   type AiUsage,
   type InboxBottleneckDigestInput,
 } from '../src/index.ts';
@@ -220,11 +220,18 @@ describe('social.inbox_bottleneck_digest (Uy operational coworker)', () => {
 
   it('meters usage under social.inbox_bottleneck_digest and validates generator output', async () => {
     const recorded: Array<{ call: AiCall; used: AiUsage }> = [];
+    const usageEvents: AiUsage[] = [];
+    const meter: AiMeter = {
+      admit: async () => undefined,
+      record: async (call, used) => {
+        recorded.push({ call, used });
+      },
+    };
 
-    const result = await withAiScope({ orgId: 'org-1', meter: UNMETERED }, () =>
+    const result = await withAiScope({ orgId: 'org-1', meter }, () =>
       analyzeInboxBottlenecksWithUy(STUB_CONFIG, SAMPLE_INPUT, {
-        onUsage: (call, used) => {
-          recorded.push({ call, used });
+        onUsage: (used) => {
+          usageEvents.push(used);
         },
         generator: async () => ({
           output: {
@@ -249,5 +256,6 @@ describe('social.inbox_bottleneck_digest (Uy operational coworker)', () => {
     expect(recorded[0]?.call.feature).toBe('social.inbox_bottleneck_digest');
     expect(recorded[0]?.call.module).toBe('social');
     expect(recorded[0]?.used).toEqual({ inputTokens: 320, outputTokens: 110 });
+    expect(usageEvents).toEqual([{ inputTokens: 320, outputTokens: 110 }]);
   });
 });

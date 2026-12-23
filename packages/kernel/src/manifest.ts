@@ -239,6 +239,7 @@ export const kernelManifest = defineModule({
     { type: 'kernel.conversation_draft', table: 'conversation_draft', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.conversation_identity', table: 'conversation_identity', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.conversation_message', table: 'conversation_message', legalEntityScoped: false, audit: 'command' },
+    { type: 'kernel.conversation_routing_rule', table: 'conversation_routing_rule', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.file', table: 'file', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.file_upload', table: 'file_upload', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.inbox_item', table: 'inbox_item', legalEntityScoped: false, audit: 'command' },

@@ -3622,6 +3622,11 @@ export const KERNEL_ERROR_CODES = [
   'EINVOICE_CURRENCY_UNSUPPORTED',
   'PROJECT_BUDGET_CURRENCY_UNSUPPORTED',
   'SHIPPING_CURRENCY_UNSUPPORTED',
+  // Inbox smart routing & team auto-assignment rules (#12124, Wave D4).
+  'ROUTING_CHANNEL_MISMATCH',
+  'ROUTING_MEMBER_NOT_ELIGIBLE',
+  'ROUTING_RULES_LIMIT',
+  'ROUTING_RULE_NOT_FOUND',
 ] as const;
 
 export type KernelErrorCode = (typeof KERNEL_ERROR_CODES)[number];
