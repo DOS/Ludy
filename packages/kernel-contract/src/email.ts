@@ -3289,6 +3289,7 @@ export const zEmailProviderRecordHealthInput = z.strictObject({
   ok: z.boolean(),
   status: z.enum(['ok', 'auth_error', 'error']),
   code: z.string().trim().min(1).max(64),
+  expectedAccountUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 export type EmailProviderRecordHealthInput = z.infer<typeof zEmailProviderRecordHealthInput>;
 

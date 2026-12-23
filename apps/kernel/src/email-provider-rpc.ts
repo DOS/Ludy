@@ -523,6 +523,7 @@ export async function testEmailProviderAccount(args: {
       ok: check.ok,
       status: check.status,
       code: check.code,
+      expectedAccountUpdatedAt: existing.account.updatedAt,
     },
     { actor: args.actor, orgId: args.orgId, idempotencyKey: args.idempotencyKey },
   );

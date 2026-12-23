@@ -405,6 +405,13 @@ export const emailProviderRecordHealth = defineCommand({
     if (!existing) {
       throw new DomainError('EMAIL_PROVIDER_NOT_FOUND', 404, 'Chưa có nhà cung cấp email riêng nào được kết nối');
     }
+    if (input.expectedAccountUpdatedAt) {
+      const expectedMs = Date.parse(input.expectedAccountUpdatedAt);
+      const currentMs = existing.updated_at instanceof Date ? existing.updated_at.getTime() : Date.parse(String(existing.updated_at));
+      if (Number.isFinite(expectedMs) && Number.isFinite(currentMs) && currentMs > expectedMs) {
+        return providerAccountView(existing as ProviderAccountRow);
+      }
+    }
     const nextStatus: EmailProviderAccountStatus =
       input.status === 'auth_error' ? 'auth_error' : input.status === 'ok' ? 'active' : (existing.status as EmailProviderAccountStatus);
     const updated = (await ctx.trx

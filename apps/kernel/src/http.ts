@@ -801,8 +801,10 @@ export interface HttpDeps {
   unsubscribeKeyRing?: UnsubscribeKeyRing;
   // Refused requests per minute per client address on POST /webhooks/mail/:provider (counted on 400/401, peeked before bodyLimit).
   mailWebhookLimit?: RateLimiter;
-  // Refused requests per minute per client address on POST /webhooks/mail/org/:provider/:webhookKey (#11940, Wave C5b).
+  // Refused requests per minute per client address + webhookKey on POST /webhooks/mail/org/:provider/:webhookKey (#11940, Wave C5b).
   emailProviderWebhookLimit?: RateLimiter;
+  // Separate higher per-IP ceiling across webhook keys to cap key-guessing without letting one misconfigured org starve peers on shared ESP IPs.
+  emailProviderWebhookIpLimit?: RateLimiter;
   // The bank feed adapters that take signed notices, by provider id (ADR-0039): POST /api/bank-feed/<id>/webhook exists
   // for these alone, with finance installed.
   bankFeedWebhooks?: Readonly<Record<string, BankFeedProvider>>;
@@ -2233,20 +2235,34 @@ export function createHttpApp(deps: HttpDeps) {
     if (emailProviderBroker && emailProviderBroker.id !== 'none') {
       const emailProviderBilling = deps.billing ?? { entitlements: async () => ['full'] };
       const emailProviderLimit = deps.emailProviderWebhookLimit ?? new RateLimiter({ perMinute: EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE });
+      const emailProviderIpLimit =
+        deps.emailProviderWebhookIpLimit ?? new RateLimiter({ perMinute: EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE * 5 });
       const sesCertCache = new Map<string, X509Certificate>();
       app.post(
         EMAIL_PROVIDER_WEBHOOK_PATH,
         async (c, next) => {
           c.header('cache-control', 'no-store');
+          const providerParam = c.req.param('provider') ?? '';
+          const webhookKeyParam = c.req.param('webhookKey') ?? '';
           if (
-            !isValidEmailProviderName(c.req.param('provider') ?? '') ||
-            !isValidEmailProviderWebhookKey(c.req.param('webhookKey') ?? '')
+            !isValidEmailProviderName(providerParam) ||
+            !isValidEmailProviderWebhookKey(webhookKeyParam)
           ) {
             c.header('connection', 'close');
             return c.json({ code: 'NOT_FOUND' }, 404);
           }
-          const decision = emailProviderLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+          const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const keyBucket = `${ipBucket}:${webhookKeyParam}`;
+          const ipDecision = emailProviderIpLimit.take(ipBucket);
+          if (!ipDecision.allowed) {
+            warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+            c.header('retry-after', String(ipDecision.retryAfterSeconds));
+            c.header('connection', 'close');
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: ipDecision.retryAfterSeconds }, 429);
+          }
+          const decision = emailProviderLimit.take(keyBucket);
           if (!decision.allowed) {
+            emailProviderIpLimit.refund(ipBucket);
             warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
             c.header('retry-after', String(decision.retryAfterSeconds));
             c.header('connection', 'close');
@@ -2257,7 +2273,10 @@ export function createHttpApp(deps: HttpDeps) {
         },
         bodyLimit({ maxSize: MAX_MAIL_WEBHOOK_BYTES }),
         async (c) => {
-          const bucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const providerParam = c.req.param('provider') ?? '';
+          const webhookKeyParam = c.req.param('webhookKey') ?? '';
+          const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const keyBucket = `${ipBucket}:${webhookKeyParam}`;
           try {
             const rawBytes = new Uint8Array(await c.req.arrayBuffer());
             let rawBody: string;
@@ -2274,8 +2293,8 @@ export function createHttpApp(deps: HttpDeps) {
               runtime,
               emailProviderBroker,
               {
-                provider: c.req.param('provider') ?? '',
-                webhookKey: c.req.param('webhookKey') ?? '',
+                provider: providerParam,
+                webhookKey: webhookKeyParam,
                 headers,
                 rawBody,
                 bodyBytes: rawBytes.byteLength,
@@ -2288,14 +2307,16 @@ export function createHttpApp(deps: HttpDeps) {
               return c.json({ code: 'NOT_FOUND' }, 404);
             }
             if (outcome.status === 503) {
-              emailProviderLimit.refund(bucket);
+              emailProviderLimit.refund(keyBucket);
+              emailProviderIpLimit.refund(ipBucket);
               c.header('retry-after', String(outcome.retryAfterSeconds));
               return c.json({ code: outcome.code }, 503);
             }
             if (outcome.status === 401 || outcome.status === 400) {
               return c.json({ code: outcome.code }, outcome.status);
             }
-            emailProviderLimit.refund(bucket);
+            emailProviderLimit.refund(keyBucket);
+            emailProviderIpLimit.refund(ipBucket);
             return c.json({ queued: outcome.queued }, outcome.status);
           } catch (error) {
             return problem(c, error);

@@ -206,6 +206,7 @@ interface OrgByoProviderRow {
 type ResolvedOrgMailer =
   | { kind: 'platform'; mailer: MailProvider }
   | { kind: 'byo_paused'; reason: string }
+  | { kind: 'byo_unentitled'; accountId: string; provider: EmailByoProvider }
   | { kind: 'byo_ok'; accountId: string; accountUpdatedAt: string; mailer: MailProvider; clearSecrets: () => void }
   | { kind: 'byo_failed'; accountId: string; accountUpdatedAt: string; provider: EmailByoProvider; code: string };
 
@@ -230,9 +231,10 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: s
   if (!row) {
     return { kind: 'platform', mailer: deps.mailer };
   }
-  // Enforce ADR-0053 billing entitlement before touching BYO secrets; never fall back to platform credentials.
+  // Enforce ADR-0053 billing entitlement before touching BYO secrets; fail the mail explicitly so lapsed orgs
+  // neither fall back to platform credentials nor leave queued rows starving mail_queued_due for other tenants.
   if (!(await deps.runtime.appEntitled(orgId, 'email'))) {
-    return { kind: 'byo_paused', reason: 'EMAIL_UNENTITLED' };
+    return { kind: 'byo_unentitled', accountId: row.account_id, provider: row.provider };
   }
   // Once a BYO account is in auth_error, pause queued email.* messages instead of hammering the vendor API or falling back.
   if (row.status === 'auth_error') {
@@ -331,9 +333,9 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
   if (resolved.kind === 'byo_paused') {
     return { action: 'none', reason: resolved.reason };
   }
-  const beginProvider = resolved.kind === 'byo_failed' ? resolved.provider : resolved.mailer.name;
+  const beginProvider = resolved.kind === 'byo_failed' || resolved.kind === 'byo_unentitled' ? resolved.provider : resolved.mailer.name;
   const beginSafety =
-    resolved.kind === 'byo_failed'
+    resolved.kind === 'byo_failed' || resolved.kind === 'byo_unentitled'
       ? resolved.provider === 'resend'
         ? 'idempotent'
         : 'never'
@@ -369,7 +371,9 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
     }
 
     let result: Sent;
-    if (resolved.kind === 'byo_failed') {
+    if (resolved.kind === 'byo_unentitled') {
+      result = { outcome: 'failed', code: 'EMAIL_UNENTITLED' };
+    } else if (resolved.kind === 'byo_failed') {
       result = { outcome: 'failed', code: resolved.code, kind: 'auth' };
       await deps.runtime
         .execute(

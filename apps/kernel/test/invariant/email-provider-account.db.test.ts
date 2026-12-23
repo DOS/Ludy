@@ -484,6 +484,12 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(limited.status).toBe(429);
     expect(limited.headers.get('cache-control')).toBe('no-store');
 
+    // A peer org's webhookKey on the same shared ESP egress IP is NOT starved by the first key's 429 bucket.
+    const peerWebhookSlug = randomBytes(16).toString('hex');
+    const peerMiss = await http.request(`/webhooks/mail/org/resend/${peerWebhookSlug}`, { method: 'POST', body: '{}' });
+    expect(peerMiss.status).toBe(404);
+    expect(peerMiss.headers.get('cache-control')).toBe('no-store');
+
     // Verify SES webhook lookup returns NULL secret envelope (AWS IAM keys never leave DB on webhook path).
     const sesAccount = await configureEmailProviderAccount({
       runtime: api,
@@ -560,7 +566,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     const begunB = await worker.execute<{ action: string; attempt: number }>(
       'kernel.mail.queue.begin',
-      { messageId: orgBMsg.id, provider: 'resend', retrySafety: 'idempotent' },
+      { messageId: orgBMsg.id, provider: 'resend', safety: 'idempotent' },
       { actor: { type: 'system', component: 'mail-worker' }, orgId: orgB.orgId },
     );
     expect(begunB.action).toBe('send');
@@ -760,7 +766,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       },
       { orgId, messageId: msg3.id },
     );
-    expect(pausedOutcome).toEqual({ action: 'skipped', reason: 'BYO_AUTH_PAUSED' });
+    expect(pausedOutcome).toEqual({ action: 'none', reason: 'BYO_AUTH_PAUSED' });
     expect(fetchWhilePaused).toBe(0);
     expect(platformCalls).toEqual(['auth-user@example.test']);
 
@@ -802,6 +808,15 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(sesAmbig).toEqual({ action: 'recorded', outcome: 'ambiguous', code: 'SES_503' });
 
+    // Backdate updated_at past the 5-minute ambiguous retry threshold so mail_queued_due would normally return
+    // repeatable ambiguous rows; the SES row (retry_safety = 'never') must remain excluded and never starve the sweep.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.mail_message SET updated_at = now() - interval '10 minutes' WHERE org_id = $1 AND id = $2`,
+        [sesOrg.orgId, sesMsg.id],
+      );
+    });
+
     const sweptAfterSesAmbig: MailJob[] = [];
     await sweepMail(
       {
@@ -814,6 +829,36 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       platformMailer,
     );
     expect(sweptAfterSesAmbig.some((j) => j.messageId === sesMsg.id)).toBe(false);
+
+    // 5b. Unentitled BYO org settles mail as failed (EMAIL_UNENTITLED) rather than leaving rows queued forever
+    //     or falling back to platform credentials.
+    const unentitledRuntime = new Runtime(workerDb, {
+      manifests: TEST_MANIFESTS,
+      entitlements: async () => ['core'],
+    }).register({
+      commands: [...buildKernelCommands({ shippedModules: ['kernel', 'email'] }), ...emailCommands, queueTestMail],
+      queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
+    });
+    const unentitledMsg = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'transactional', templateKey: 'email.test_byo', to: 'lapsed@example.test' },
+      { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
+    );
+    const unentitledOutcome = await runMailJob(
+      {
+        runtime: unentitledRuntime,
+        mailer: platformMailer,
+        templates,
+        broker: vault1,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+        byoFetch: async () => new Response(JSON.stringify({ MessageId: 'should_not_run' }), { status: 200 }),
+      },
+      { orgId: sesOrg.orgId, messageId: unentitledMsg.id },
+    );
+    expect(unentitledOutcome).toEqual({ action: 'recorded', outcome: 'failed', code: 'EMAIL_UNENTITLED' });
+    expect(platformCalls).toEqual(['auth-user@example.test']);
 
     // 6. org_purge deletes provider_account, provider_account_secret, and provider_event_pending.
     await admin(async (c) => {

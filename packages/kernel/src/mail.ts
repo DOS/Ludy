@@ -13,7 +13,7 @@
 // the suppression list again, marks the mail 'sending' and writes the call 'started' in one transaction; the worker
 // renders and sends the mail outside it; kernel.mail.queue.record writes the outcome. An unknown outcome is
 // 'ambiguous': marketing is never sent again, transactional mail only through a mailer that dedupes.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
