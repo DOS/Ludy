@@ -736,7 +736,7 @@ export function SignDirectReadyView({
                           <Label htmlFor={inputId}>
                             {field.label}
                             {field.required || mergeVarSet.has(field.key) ? (
-                              <span className="ml-0.5 text-destructive">*</span>
+                              <span className="ml-0.5 text-destructive" aria-hidden="true">*</span>
                             ) : null}
                           </Label>
                           <Input
@@ -746,6 +746,7 @@ export function SignDirectReadyView({
                             maxLength={field.maxLength ?? 200}
                             placeholder={field.placeholder ?? undefined}
                             value={currentVal}
+                            aria-required={field.required || mergeVarSet.has(field.key) || undefined}
                             aria-invalid={isInvalid || undefined}
                             aria-describedby={isInvalid ? errId : undefined}
                             onBlur={() => markFieldTouched(`intake:${field.key}`)}

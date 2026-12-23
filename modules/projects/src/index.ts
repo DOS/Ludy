@@ -332,6 +332,16 @@ export {
   projectWarrantySpawnMaintenanceTask,
   projectWarrantySummary,
   projectWarrantyUpdate,
+  projectBudgetLineAdvisorInputs,
+  projectBudgetLineAdvisorQueries,
+  stripBoqAdvisorPii,
+  type ProjectBoqAdvisorInputsSource,
+} from './budget-line-advisor.ts';
+export {
+  projectBudgetLineAdvisorInputs,
+  projectBudgetLineAdvisorQueries,
+  stripBoqAdvisorPii,
+  type ProjectBoqAdvisorInputsSource,
 };
 import {
   projectCostControlAuditQueries,
@@ -1479,6 +1489,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectBudgetLineQueries,
   ...projectSnagQueries,
   ...projectWarrantyQueries,
+  ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,
   ...projectImportAssistQueries,
   ...projectVoiceCaptureQueries,

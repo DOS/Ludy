@@ -579,6 +579,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.board_snapshots',
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
+      'projects.budget_line.advisor_inputs',
       'projects.budget_line.list',
       'projects.budget_line.variance_summary',
       'projects.calendar_feed.get',

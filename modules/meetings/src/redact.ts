@@ -24,7 +24,8 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { countUnsentFollowupMails, dropFollowupPayloads, lockDyBundleMeeting, lockFollowup } from './followup-erase.ts';
 import { flagsAfterEdit } from './results.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { dayText, vnDay } from './retention.ts';
+import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
 export type DropDraftTranslationsFn = (trx: CommandContext['trx'], orgId: string, meetingId: string, memberUserId: string) => Promise<number>;
@@ -45,6 +46,21 @@ const MAX_LENGTH_BY_SURFACE: Readonly<Record<RedactionSurface, number>> = {
   // A label's own limit (code points, as the database counts them): a redacted label that would not fit is refused whole, like any other field.
   'meeting_label.label': MEETING_LABEL_LENGTH_MAX,
 };
+
+// The live preview lines written back by one statement: a long meeting holds thousands of them.
+export const LIVE_LINE_REWRITE_BATCH = 500;
+
+// The contract takes a uuid in any case, the database answers it in lower case: one form for every key, comparison and lock below (#11414).
+const canonicalId = (id: string): string => id.toLowerCase();
+
+interface LockedMeeting {
+  id: string;
+  recorder_user_id: string;
+  text_day: string | null;
+  title: string;
+  place: string | null;
+  version: string;
+}
 
 interface LockedSegment {
   id: string;
@@ -249,6 +265,29 @@ const mismatchError = () => new DomainError('REDACTION_SPAN_MISMATCH', 422, 'Sel
 // The marks are longer than most of what they replace (#4540): a field close to its cap can grow past it. The command refuses it, whole (nothing is written), instead of cutting the end of the user's text.
 const tooLongError = () => new DomainError('REDACTION_TOO_LONG', 422, 'The text would be longer than this field allows once the marks are in; shorten the text first');
 
+const meetingNotFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+const notRecorderError = () => new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can redact draft meeting text');
+
+// Holds the meeting row and checks again, on the row as it is under the lock, what was checked before the wait: the text period (404) and the recorder (403) (#11414). The update policy shows the row to its
+// recorder alone, so no row means the meeting is gone or its recorder changed: the plain read tells the two apart.
+async function lockMeetingForRedaction(trx: Trx, orgId: string, meetingId: string, userId: string, now: Date): Promise<LockedMeeting> {
+  const { rows } = await sql<LockedMeeting>`
+    SELECT id, recorder_user_id, text_retention_date::text AS text_day, title, place,
+           pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+    FROM ludy_meetings.meeting
+    WHERE org_id = ${orgId}::uuid AND id = ${meetingId}::uuid
+    FOR NO KEY UPDATE`.execute(trx);
+  const held = rows[0];
+  if (!held) {
+    const readable = await openMeeting(trx, orgId, meetingId, now);
+    if (readable.recorder_user_id !== userId) throw notRecorderError();
+    throw meetingNotFound();
+  }
+  if (held.text_day !== null && dayText(held.text_day) <= vnDay(now)) throw meetingNotFound();
+  if (held.recorder_user_id !== userId) throw notRecorderError();
+  return held;
+}
+
 interface FieldRedactionTask {
   key: string;
   text: string;
@@ -371,9 +410,10 @@ export const transcriptRedactCandidates = defineQuery({
   access: ROLES,
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
-  handler: async (ctx, input): Promise<TranscriptRedactCandidates> => {
+  handler: async (ctx, rawInput): Promise<TranscriptRedactCandidates> => {
+    const input = { ...rawInput, meetingId: canonicalId(rawInput.meetingId) };
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, clockNow(ctx));
     if (meeting.recorder_user_id !== userId) {
       throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can review redaction candidates');
     }
@@ -454,7 +494,9 @@ export const transcriptRedactCandidates = defineQuery({
           pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
           NULL::double precision
         FROM ludy_meetings.meeting_result r
-        CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(r.decisions) WITH ORDINALITY AS dec(v, ord)
+        CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
+          CASE WHEN pg_catalog.jsonb_typeof(r.decisions) = 'array' THEN r.decisions ELSE '[]'::jsonb END
+        ) WITH ORDINALITY AS dec(v, ord)
         CROSS JOIN LATERAL ludy_kernel.text_detect(dec.v #>> '{}') d
         WHERE r.org_id = ${ctx.orgId}::uuid AND r.meeting_id = ${input.meetingId}::uuid AND r.stage = 'draft'
           AND pg_catalog.jsonb_typeof(dec.v) = 'string'
@@ -568,30 +610,38 @@ export const transcriptRedactCandidates = defineQuery({
   },
 });
 
-// Builds the redaction commands, taking the delete-only draft-translation helper from translate.ts so this file stays isolated from that table.
 // Blanks the text of the meeting's live preview lines: each line that holds text is deleted and written again with the same seq, start, end, run and creation time and no text (a silent piece), in the
-// caller's transaction, so the taint's source, the 30-day expiry clock and the "already copied" check by run all stay as they were. Returns how many lines held text. Only the recorder reaches it
-// (redaction is recorder-only, and the table's row security lets only the recorder read, write and delete a line).
+// caller's transaction, so the taint's source, the 30-day expiry clock and the "already copied" check by run all stay as they were. One DELETE ... RETURNING takes the lines and reads them, so a line added
+// meanwhile is never deleted without being written back, and the creation time travels as the database's own text, microseconds and all (#11414). Returns how many lines held text. Only the recorder
+// reaches it (redaction is recorder-only, and the table's row security lets only the recorder read, write and delete a line).
 async function clearLiveLines(trx: Trx, orgId: string, meetingId: string): Promise<number> {
-  const { rows } = await sql<{ seq: number; start_seconds: number; end_seconds: number; source_run_id: string | null; created_at: Date }>`
-    SELECT seq, start_seconds, end_seconds, source_run_id, created_at FROM ludy_meetings.live_line
+  const { rows } = await sql<{ seq: number; start_seconds: number; end_seconds: number; source_run_id: string | null; created_at: string }>`
+    DELETE FROM ludy_meetings.live_line
     WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND text <> ''
-    ORDER BY seq`.execute(trx);
-  if (rows.length === 0) return 0;
-  await sql`DELETE FROM ludy_meetings.live_line WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND text <> ''`.execute(trx);
-  await sql`
-    INSERT INTO ludy_meetings.live_line (org_id, meeting_id, seq, start_seconds, end_seconds, text, source_run_id, created_at)
-    SELECT ${orgId}::uuid, ${meetingId}::uuid, u.seq, u.start_seconds, u.end_seconds, '', u.source_run_id, u.created_at
-    FROM ROWS FROM (
-      pg_catalog.unnest(${sql.val(rows.map((r) => r.seq))}::int[]),
-      pg_catalog.unnest(${sql.val(rows.map((r) => r.start_seconds))}::int[]),
-      pg_catalog.unnest(${sql.val(rows.map((r) => r.end_seconds))}::int[]),
-      pg_catalog.unnest(${sql.val(rows.map((r) => r.source_run_id))}::uuid[]),
-      pg_catalog.unnest(${sql.val(rows.map((r) => new Date(r.created_at).toISOString()))}::timestamptz[])
-    ) AS u(seq, start_seconds, end_seconds, source_run_id, created_at)`.execute(trx);
-  return rows.length;
+    RETURNING seq, start_seconds, end_seconds, source_run_id, created_at::text AS created_at`.execute(trx);
+  const lines = [...rows].sort((a, b) => a.seq - b.seq);
+  for (let i = 0; i < lines.length; i += LIVE_LINE_REWRITE_BATCH) {
+    const batch = lines.slice(i, i + LIVE_LINE_REWRITE_BATCH);
+    const seqs = batch.map((r) => r.seq);
+    const starts = batch.map((r) => r.start_seconds);
+    const ends = batch.map((r) => r.end_seconds);
+    const runIds = batch.map((r) => r.source_run_id);
+    const createdAts = batch.map((r) => r.created_at);
+    await sql`
+      INSERT INTO ludy_meetings.live_line (org_id, meeting_id, seq, start_seconds, end_seconds, text, source_run_id, created_at)
+      SELECT ${orgId}::uuid, ${meetingId}::uuid, u.seq, u.start_seconds, u.end_seconds, '', u.source_run_id, u.created_at
+      FROM ROWS FROM (
+        pg_catalog.unnest(${sql.val(seqs)}::int[]),
+        pg_catalog.unnest(${sql.val(starts)}::int[]),
+        pg_catalog.unnest(${sql.val(ends)}::int[]),
+        pg_catalog.unnest(${sql.val(runIds)}::uuid[]),
+        pg_catalog.unnest(${sql.val(createdAts)}::timestamptz[])
+      ) AS u(seq, start_seconds, end_seconds, source_run_id, created_at)`.execute(trx);
+  }
+  return lines.length;
 }
 
+// Builds the redaction commands, taking the delete-only draft-translation helper from translate.ts so this file stays isolated from that table.
 export function createRedactCommands(dropDraftTranslations: DropDraftTranslationsFn) {
   const transcriptRedact = defineCommand({
   name: 'meetings.transcript.redact',
@@ -600,12 +650,16 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
   sideEffect: 'internal',
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
-  handler: async (ctx, input): Promise<TranscriptRedacted> => {
+  handler: async (ctx, rawInput): Promise<TranscriptRedacted> => {
+    const input = {
+      ...rawInput,
+      meetingId: canonicalId(rawInput.meetingId),
+      items: rawInput.items.map((item) => ({ ...item, targetId: canonicalId(item.targetId) })),
+    };
+    const now = clockNow(ctx);
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) {
-      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can redact draft meeting text');
-    }
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
+    if (meeting.recorder_user_id !== userId) throw notRecorderError();
 
     const seenKeys = new Set<string>();
     for (const item of input.items) {
@@ -619,13 +673,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     await lockFollowup(ctx, input.meetingId);
     await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
     // Lock meeting first, then child draft rows in personal_erase's order (meeting -> segments -> results -> action items -> chapters).
-    const { rows: lockedMeetings } = await sql<{ id: string; title: string; place: string | null; version: string }>`
-      SELECT id, title, place, pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
-      FROM ludy_meetings.meeting
-      WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.meetingId}::uuid
-      FOR NO KEY UPDATE`.execute(ctx.trx);
-    const lockedMeeting = lockedMeetings[0];
-    if (!lockedMeeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    const lockedMeeting = await lockMeetingForRedaction(ctx.trx, ctx.orgId, input.meetingId, userId, now);
 
     const idsFor = (surfaces: readonly RedactionSurface[]) =>
       [...new Set(input.items.filter((i) => surfaces.includes(i.surface)).map((i) => i.targetId))].sort();
@@ -880,16 +928,17 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
       });
     }
 
-    const resultUpdates = new Map<string, { summary: string; decisions: string[] }>();
+    const resultUpdates = new Map<string, { summary: string; decisions: string[] | null }>();
     for (const [resId, list] of resultGroups) {
       const row = resMap.get(resId) as LockedResult;
-      const nextDecisions = decisionStrings(row.decisions) ?? [];
+      // Decisions of a malformed row (an entry that is not text) cannot be selected: null keeps them as stored, so redacting its summary never empties them.
+      const nextDecisions = decisionStrings(row.decisions);
       for (const [idxKey] of groupBy(
         list.filter((i) => i.surface === 'meeting_result.decision'),
         (i) => String(i.decisionIndex),
       )) {
         const idx = Number(idxKey);
-        nextDecisions[idx] = redactedByKey.get(`res.decision:${resId}:${idx}`)!;
+        nextDecisions![idx] = redactedByKey.get(`res.decision:${resId}:${idx}`)!;
       }
       resultUpdates.set(resId, {
         summary: redactedByKey.get(`res.summary:${resId}`) ?? row.summary,
@@ -971,23 +1020,35 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
         .execute();
     }
     // The rough notes: the stamp moves, so a save of the notes from an editor opened before this redaction is refused (NOTES_STALE) and cannot put the old text back.
-    for (const [noteId] of noteGroups) {
-      // The value is taken out of the template first: a template inside a template hides the write from the static write-path check.
-      const nextBody = redactedByKey.get(`note.body:${noteId}`)!;
+    if (noteGroups.size > 0) {
+      const ids = [...noteGroups.keys()].sort();
+      const bodies = ids.map((id) => redactedByKey.get(`note.body:${id}`)!);
       await sql`
-        UPDATE ludy_meetings.meeting_note
-        SET body = ${nextBody},
+        UPDATE ludy_meetings.meeting_note AS n
+        SET body = u.body,
             updated_at = pg_catalog.now()
-        WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND id = ${noteId}::uuid`.execute(ctx.trx);
+        FROM ROWS FROM (
+          pg_catalog.unnest(${sql.val(ids)}::uuid[]),
+          pg_catalog.unnest(${sql.val(bodies)}::text[])
+        ) AS u(id, body)
+        WHERE n.org_id = ${ctx.orgId}::uuid
+          AND n.meeting_id = ${input.meetingId}::uuid
+          AND n.id = u.id`.execute(ctx.trx);
     }
     // The labels: each was taken out above and comes back with its redacted text, in the recorder's name and with the creation time it had (so its place in the list does not move). A redacted text that is
     // another label of the meeting by the table's unique index (the same text in any case) is simply not put back twice.
-    for (const [labelId] of labelGroups) {
-      const taken = labelMap.get(labelId) as TakenLabel;
-      const nextLabel = redactedByKey.get(`label:${labelId}`)!;
+    if (labelGroups.size > 0) {
+      const ids = [...labelGroups.keys()].sort();
+      const labels = ids.map((id) => redactedByKey.get(`label:${id}`)!);
+      const createdAts = ids.map((id) => (labelMap.get(id) as TakenLabel).created_at);
       await sql`
         INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by, created_at)
-        VALUES (${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${nextLabel}, ${userId}::uuid, ${taken.created_at}::timestamptz)
+        SELECT ${ctx.orgId}::uuid, ${input.meetingId}::uuid, u.label, ${userId}::uuid, u.created_at
+        FROM ROWS FROM (
+          pg_catalog.unnest(${sql.val(labels)}::text[]),
+          pg_catalog.unnest(${sql.val(createdAts)}::timestamptz[])
+        ) WITH ORDINALITY AS u(label, created_at, ord)
+        ORDER BY u.ord
         ON CONFLICT DO NOTHING`.execute(ctx.trx);
     }
     if (segmentUpdates.size > 0) {
@@ -1011,11 +1072,14 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     if (resultUpdates.size > 0) {
       const ids = [...resultUpdates.keys()];
       const summaries = ids.map((id) => resultUpdates.get(id)!.summary);
-      const decisionsJson = ids.map((id) => JSON.stringify(resultUpdates.get(id)!.decisions));
+      const decisionsJson = ids.map((id) => {
+        const next = resultUpdates.get(id)!.decisions;
+        return next === null ? null : JSON.stringify(next);
+      });
       await sql`
         UPDATE ludy_meetings.meeting_result AS r
         SET summary = u.summary,
-            decisions = u.decisions::jsonb,
+            decisions = COALESCE(u.decisions::jsonb, r.decisions),
             updated_at = pg_catalog.now()
         FROM ROWS FROM (
           pg_catalog.unnest(${sql.val(ids)}::uuid[]),

@@ -147,6 +147,9 @@ import {
   zProjectWarrantySummaryResult,
   zProjectWarrantyUpdateInput,
 } from './projects-snags-warranty.ts';
+  zProjectBoqAdvisorInput,
+  zProjectBoqAdvisorResult,
+} from './projects-boq-advisor.ts';
 import {
   zProjectCostControlAuditInput,
   zProjectCostControlAuditResult,
@@ -2403,6 +2406,9 @@ export const projectsContract = {
     batchAssign: oc
       .input(zProjectBudgetLineBatchAssignInput.extend({ idempotencyKey: zId }))
       .output(zProjectBudgetLineBatchAssignResult),
+    vyAdvise: oc
+      .input(zProjectBoqAdvisorInput)
+      .output(zProjectBoqAdvisorResult),
   },
   snags: {
     list: oc.input(zProjectSnagListInput).output(zProjectSnagListResult),
