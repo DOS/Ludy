@@ -14,6 +14,7 @@ import {
   type ModelPort,
   type Ports,
 } from '../src/member-vy/index.ts';
+import { followupNoteTurnsVerb } from '../src/member-vy/meeting-followup-note-verbs.ts';
 
 const MEMBER: MemberRef = { orgId: 'org-1', memberUserId: 'recorder-1' };
 const FACTS: FollowupNoteFacts = {
@@ -119,18 +120,185 @@ describe('the honest losses of the guard', () => {
   });
 });
 
-// What the guard does not read (#12192): a line said with its verb turned to the opposite, with no negation word.
-describe('known gaps (#12192)', () => {
-  const facts: FollowupNoteFacts = { summary: '', decisions: ['Duyệt đề xuất giá mới'], items: [{ title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước thứ năm' }] };
-  it.todo('refuses "Hương hủy việc kiểm kê kho bột trước thứ năm" for "Hương kiểm kê kho bột trước thứ năm" (#12192)');
-  it.todo('refuses "Hủy đề xuất giá mới" for "Duyệt đề xuất giá mới" (#12192)');
-  it.todo('refuses "Không giữ giá bơ đến hết tháng năm." for the decision "Giữ giá bơ đến hết tháng năm." (the negation check misses it; #12192)');
+// The measurement of the verb check (#12192): 22 decisions and items that hold a verb of a pair, each said as a faithful copy, reworded with a verb of the same end, and turned to the opposite end; and 10 lines that hold
+// a pair word as a noun or another verb. On dev the opposites were kept 19 of 22; with the check none is.
+const VERB_ROWS: Array<[string,string,string]> = [
+ ['Duyệt đề xuất giá mới.','Chấp nhận đề xuất giá mới.','Hủy đề xuất giá mới.'],
+ ['Phê duyệt ngân sách quý bốn.','Duyệt ngân sách quý bốn.','Từ chối ngân sách quý bốn.'],
+ ['Chấp nhận báo giá của nhà cung cấp mới.','Duyệt báo giá của nhà cung cấp mới.','Bác bỏ báo giá của nhà cung cấp mới.'],
+ ['Giữ giá bơ đến hết tháng năm.','Giữ nguyên giá bơ đến hết tháng năm.','Dừng giá bơ đến hết tháng năm.'],
+ ['Giữ nguyên lịch giao hàng Tết.','Giữ lịch giao hàng Tết.','Hủy lịch giao hàng Tết.'],
+ ['Tiếp tục hợp đồng với xưởng Phát.','Giữ hợp đồng với xưởng Phát.','Dừng hợp đồng với xưởng Phát.'],
+ ['Tăng giá bơ hai phần trăm.','Nâng giá bơ hai phần trăm.','Giảm giá bơ hai phần trăm.'],
+ ['Giảm sáu phần trăm cho đơn của anh Phát.','Hạ sáu phần trăm cho đơn của anh Phát.','Tăng sáu phần trăm cho đơn của anh Phát.'],
+ ['Mở thêm ca sáng thứ bảy.','Bắt đầu thêm ca sáng thứ bảy.','Đóng thêm ca sáng thứ bảy.'],
+ ['Mở cửa hàng thứ hai ở quận ba.','Bắt đầu cửa hàng thứ hai ở quận ba.','Đóng cửa hàng thứ hai ở quận ba.'],
+ ['Từ chối đơn hàng của An.','Bác bỏ đơn hàng của An.','Chấp nhận đơn hàng của An.'],
+ ['Hủy hợp đồng thuê kho cũ.','Dừng hợp đồng thuê kho cũ.','Duyệt hợp đồng thuê kho cũ.'],
+ ['Dừng nhập bột loại hai.','Ngừng nhập bột loại hai.','Tiếp tục nhập bột loại hai.'],
+ ['Ngừng chạy quảng cáo tuần này.','Dừng chạy quảng cáo tuần này.','Tiếp tục chạy quảng cáo tuần này.'],
+ ['Approve the new price proposal.','Accept the new price proposal.','Reject the new price proposal.'],
+ ['Keep the butter price for the Tet orders.','Keep the butter price for the Tet orders.','Stop the butter price for the Tet orders.'],
+ ['Reject the late invoice from the supplier.','Decline the late invoice from the supplier.','Approve the late invoice from the supplier.'],
+ ['Cancel the second truck booking.','Cancel the second truck booking.','Confirm the second truck booking.'],
+ ['Increase the butter price by two percent.','Raise the butter price by two percent.','Reduce the butter price by two percent.'],
+ ['Reduce the order for second-grade flour.','Lower the order for second-grade flour.','Increase the order for second-grade flour.'],
+ ['Open a second shop in district three.','Start a second shop in district three.','Close a second shop in district three.'],
+ ['Close the old warehouse lease.','Finish the old warehouse lease.','Open the old warehouse lease.'],
+];
+
+const NOUN_ROWS: Array<[string,string]> = [
+ ['Bỏ phiếu chọn mẫu bao bì vào thứ sáu.','Bỏ phiếu chọn mẫu bao bì vào thứ sáu.'],
+ ['Đóng gói hàng Tết cho anh Phát.','Đóng gói hàng Tết cho anh Phát.'],
+ ['Đóng thuế giá trị gia tăng đúng hạn.','Nộp thuế giá trị gia tăng đúng hạn.'],
+ ['Nâng cấp hạ tầng mạng của kho.','Nâng cấp hạ tầng mạng của kho.'],
+ ['Gặp bác Hùng để bàn giá bơ.','Gặp bác Hùng để bàn giá bơ.'],
+ ['Chốt sổ vào cuối tháng mười.','Chốt sổ vào cuối tháng mười.'],
+ ['Gửi báo giá trước the end of the month.','Gửi báo giá trước the end of the month.'],
+ ['Nhận xét của khách về mẫu mới.','Nhận xét của khách về mẫu mới.'],
+ ['Hết hạn hợp đồng vào ngày 30/11.','Hết hạn hợp đồng vào ngày 30/11.'],
+ ['Xác nhận lịch giao hàng với xưởng.','Xác nhận lịch giao hàng với xưởng.'],
+];
+
+// Faithful rewordings that the verb check must not refuse (the grounding review of #12249): the converse of a pair is the same event seen from the other party, other words cancel as well as the listed ones,
+// and two negations make a plain verb.
+const KEEP_ROWS: Array<[string, string]> = [
+  ['Đại lý mua hàng tồn kho.', 'Bán hàng tồn kho cho đại lý.'],
+  ['Bán hàng tồn kho cho đại lý.', 'Đại lý mua hàng tồn kho.'],
+  ['Trả lại hàng lỗi cho nhà cung cấp.', 'Nhà cung cấp nhận lại hàng lỗi.'],
+  ['Nhà cung cấp nhận lại hàng lỗi.', 'Trả lại hàng lỗi cho nhà cung cấp.'],
+  ['Hoàn lại tiền đặt cọc cho khách.', 'Khách nhận lại tiền đặt cọc.'],
+  ['Khách nhận lại tiền đặt cọc.', 'Hoàn lại tiền đặt cọc cho khách.'],
+  ['The dealer buys the old stock.', 'Sell the old stock to the dealer.'],
+  ['Hủy đơn hàng trùng.', 'Xóa đơn hàng trùng.'],
+  ['Hủy đơn hàng trùng.', 'Rút lại đơn hàng trùng.'],
+  ['Cancel the duplicate order.', 'Delete the duplicate order.'],
+  ['Cancel the duplicate order.', 'Remove the duplicate order.'],
+  ['Cancel the duplicate order.', 'Call off the duplicate order.'],
+  ['Cancel the duplicate order.', 'Void the duplicate order.'],
+  ['Turn down the music in the shop at night.', 'Lower the music in the shop at night.'],
+  ['Review declining sales in the northern region.', 'Review falling sales in the northern region.'],
+  ['Do not immediately approve the new price proposal.', 'Do not approve the new price proposal immediately.'],
+  ['Review the cancellation terms in the supplier contract.', 'Review the termination terms in the supplier contract.'],
+  ['Review the approval terms in the supplier contract.', 'Review the sign-off terms in the supplier contract.'],
+  ['Không được hủy đề xuất giá mới.', 'Cấm hủy đề xuất giá mới.'],
+  ['Stop the shop from closing during the Tet holidays.', 'Keep the shop from closing during the Tet holidays.'],
+  ['We declined the new price proposal.', 'We have declined the new price proposal.'],
+  ['Không giữ giá bơ đến hết tháng năm.', 'Đâu có giữ giá bơ đến hết tháng năm.'],
+  ['Không thể không giữ giá bơ đến hết tháng năm.', 'Giữ giá bơ đến hết tháng năm.'],
+ ['Continue to reject the late invoice from the supplier.', 'Continue rejecting the late invoice from the supplier.'],
+ ['Keep the music down in the shop at night.', 'Turn down the music in the shop at night.'],
+ ['Keep the project on hold until the supplier confirms the new price.', 'Halt the project until the supplier confirms the new price.'],
+ ['Reduce the ratio of late deliveries to on-time deliveries at the bakery this month.', 'Increase the ratio of on-time deliveries to late deliveries at the bakery this month.'],
+ ['We refuse to cancel the new supplier order.', 'We agree to keep the new supplier order.'],
+];
+// The grounding review of #12249: a negation with a word between it and its verb that the lead-in list does not know ("Không bao giờ giữ", "We will not be able to keep") is a negation the check cannot place, so it
+// stays silent on that verb; the same sentence with the plain negation must not read as a flip. And an intransitive "declined" is the fall of a figure, not a refusal.
+const FILLED: Array<[string, string]> = [
+  ...['Không giữ giá bơ đến hết tháng năm.', 'Chưa duyệt đề xuất giá mới.'].flatMap((source) =>
+    ['bao giờ', 'muốn', 'định', 'phải', 'thực sự', 'nhất thiết', 'kịp', 'dám', 'thể nào'].map((filler): [string, string] => [source, source.replace(/^(\S+)/u, `$1 ${filler}`)]),
+  ),
+  ...['keep the butter price for the Tet orders', 'approve the new price proposal'].flatMap((verb) =>
+    ['be able to', 'want to', 'plan to', 'need to', 'have to', 'try to', 'intend to', 'necessarily'].map((filler): [string, string] => [`Do not ${verb}.`, `We will not ${filler} ${verb}.`]),
+  ),
+  ['Sales declined to five percent.', 'Sales fell to five percent.'],
+  ['Revenue declined to two billion.', 'Revenue fell to two billion.'],
+  ['Revenue fell to two billion.', 'Revenue declined to two billion.'],
+  ['Margins declined to their lowest level.', 'Margins fell to their lowest level.'],
+  ['Orders declined this month.', 'Orders fell this month.'],
+];
+// The honest sweep of #12249 against dev's code (3,212 rows; "Refrain from" said as "Avoid" is refused by dev's own share rule and is not in it: nouns, participles and intransitive uses of every listed verb; every negation with each filler of vi and en; the prohibition forms crossed): the classes below were the
+// only new refusals it found. An aspect verb before "to" ("continue to cancel") is the start of a verb phrase, not a verb of its own; "refrain from" is a prohibition like "avoid".
+const ASPECT: Array<[string, string]> = ['cancel the duplicate order', 'stop the old shipment', 'close the old warehouse lease', 'reject the late invoice'].flatMap((verb) =>
+  ['Do not', 'We will not', 'We cannot', 'They did not'].flatMap((neg): Array<[string, string]> => [[`${neg} ${verb}.`, `${neg} continue to ${verb}.`], [`${neg} ${verb}.`, `${neg} begin to ${verb}.`], [`${neg} ${verb}.`, `${neg} proceed to ${verb}.`]]),
+);
+const REFRAIN: Array<[string, string]> = [['cancelling the duplicate order', 'Avoid'], ['approving the new price proposal', 'Avoid'], ['stopping the old shipment', 'Avoid'], ['rejecting the late invoice', 'Avoid'], ['increasing the butter price', 'Avoid']].flatMap(
+  ([ing, from]): Array<[string, string]> => [[`${from} ${ing}.`, `Refrain from ${ing}.`]],
+);
+const verbRefused = (source: string, note: string): boolean => noteOmitsOrMisattributes({ summary: '', decisions: [source], items: [] }, `- ${note}`);
+describe('the verb check, measured (#12192)', () => {
+  it('refuses every line turned to the opposite verb (22 of 22)', () => {
+    expect(VERB_ROWS.filter(([source, , opposite]) => !verbRefused(source, opposite)).map(([source]) => source)).toEqual([]);
+  });
+  it('reads every faithful copy and every same-end rewording but "Từ chối" as "Bác bỏ" (two words of five reworded, under the 70% share: an honest loss of the share rule, not of the verb check)', () => {
+    expect(VERB_ROWS.filter(([source]) => verbRefused(source, source)).map(([source]) => source)).toEqual([]);
+    expect(VERB_ROWS.filter(([source, same]) => verbRefused(source, same)).map(([source]) => source)).toEqual(['Từ chối đơn hàng của An.']);
+  });
+  it('reads a pair word used as a noun or another verb (bỏ phiếu, đóng gói, hạ tầng, bác Hùng, the end of the month, nhận xét)', () => {
+    expect(NOUN_ROWS.filter(([source, note]) => verbRefused(source, note)).map(([source]) => source)).toEqual([]);
+  });
+});
+
+// What the verb check does not read (#12192, pinned so a change is seen): the rows that must be dropped and read are in the invariant file.
+describe('what the verb check leaves alone (#12192)', () => {
+  it('turns only a verb of the same thing: "Approve the quote" as "Reject the quote" is a flip, "Reduce the waiting time" as "Increase the speed of service" and a list reordered around "and" are not', () => {
+    expect(verbRefused('Approve the quote from the flour supplier for December.', 'Reject the quote from the flour supplier for December.')).toBe(true);
+    expect(verbRefused('Duyệt báo giá của nhà cung cấp bột tháng mười hai.', 'Hủy báo giá của nhà cung cấp bột tháng mười hai.')).toBe(true);
+    expect(verbRefused('Reduce the waiting time for customers at the bakery counter every morning.', 'Increase the speed of service for customers at the bakery counter every morning.')).toBe(false);
+    expect(verbRefused('Open the new branch in district three and close the old branch in district one.', 'Close the old branch in district one and open the new branch in district three.')).toBe(false);
+    expect(verbRefused('Mở chi nhánh mới ở quận ba và đóng chi nhánh cũ ở quận một.', 'Đóng chi nhánh cũ ở quận một và mở chi nhánh mới ở quận ba.')).toBe(false);
+  });
+  it('reads the object word with its diacritics folded, and "turn down" a heater as no refusal', () => {
+    expect(verbRefused('Hủy đề xuất giá mới của nhà cung cấp bột.', 'Duyệt de xuat giá mới của nhà cung cấp bột.')).toBe(true);
+    expect(verbRefused('Turn down the offer from the packaging supplier.', 'Accept the offer from the packaging supplier.')).toBe(true);
+    expect(verbRefused('Turn down the heater in the office at night.', 'Keep the heater low in the office at night.')).toBe(false);
+  });
+  it('is silent on a clause that also holds the other end of the pair where it cannot place it (a list of two things after a noun subject)', () => {
+    expect(followupNoteTurnsVerb('Tổ bán hàng sẽ tăng giá hộp bánh và giảm giá bánh mì ổ.', 'Tổ bán hàng sẽ giảm giá bánh mì ổ và tăng giá hộp bánh.')).toBe(false);
+  });
+  it('turns a verb only when the clause is the same word for word otherwise (the verbs, negations and lead-in words aside), and reads a list joined by "and"', () => {
+    expect(verbRefused('Stop the new bakery project until March.', 'Keep the new bakery project on hold until March.')).toBe(false);
+    expect(verbRefused('Stop the new bakery project until March.', 'Keep the new bakery project until March.')).toBe(true);
+    expect(verbRefused('We approve the new quote from the supplier and open the old shop in district three.', 'We approve the new quote from the supplier and close the old shop in district three.')).toBe(true);
+    expect(verbRefused('Chúng ta sẽ duyệt báo giá mới của nhà cung cấp bột.', 'Chúng ta không duyệt báo giá mới của nhà cung cấp bột.')).toBe(true);
+    expect(verbRefused('Do not reject the quote from the flour supplier immediately.', 'Reject the quote from the flour supplier immediately.')).toBe(true);
+  });
+  it.todo('refuses "Hủy đơn hàng của An." for "Đơn hàng của An." and "Đơn hàng của An." for "Hủy đơn hàng của An." (a cancelling verb present on one side and missing on the other: the cancel rule of the first round was CUT, it refused 273 faithful rewordings of the reviewer sweep, "Cancel the order" against "The order is cancelled"; only the pair flip, both sides holding opposite verbs, is read; #12192)');
+  it('reads the Vietnamese aspect word as no noun: "Chúng tôi đã duyệt" against "Chúng tôi đã hủy" is a flip, and "Hợp đồng đã hủy" (the contract that was cancelled) is not read', () => {
+    expect(verbRefused('Chúng tôi đã duyệt báo giá của nhà cung cấp bột.', 'Chúng tôi đã hủy báo giá của nhà cung cấp bột.')).toBe(true);
+    expect(verbRefused('Chúng tôi đã hủy báo giá của nhà cung cấp bột.', 'Chúng tôi đã duyệt báo giá của nhà cung cấp bột.')).toBe(true);
+    expect(verbRefused('Chúng tôi sẽ duyệt hợp đồng với nhà cung cấp bột.', 'Chúng tôi sẽ hủy hợp đồng với nhà cung cấp bột.')).toBe(true);
+    expect(verbRefused('Chúng tôi đã duyệt hợp đồng với nhà cung cấp bột.', 'Hợp đồng với nhà cung cấp bột đã hủy.')).toBe(false);
+  });
+  it('reads "not just keep ... but also" as no negation of the verb (a review finding)', () => {
+    expect(verbRefused('We will not just keep the butter price for the Tet orders but also offer free delivery.', 'We will keep the butter price for the Tet orders and also offer free delivery.')).toBe(false);
+    expect(verbRefused('We will not simply keep the butter price for the Tet orders.', 'We will keep the butter price for the Tet orders.')).toBe(false);
+  });
+  it.todo('refuses "Hương hủy việc kiểm kê kho bột" for "Hương kiểm kê kho bột" and "Bách từ chối gửi báo giá" for "Bách gửi báo giá" (a verb right after a name is not told from a participle after a noun, so it is unsure; #12192)');
+  it('keeps the 39 faithful rewordings of the second grounding review: a negation the lead-in list does not reach, an intransitive declined', () => {
+    expect(FILLED.filter(([source, note]) => verbRefused(source, note)).map(([source, note]) => `${source} / ${note}`)).toEqual([]);
+    expect(FILLED.length).toBe(39);
+  });
+  it('stops the adverb walk at a clause mark: "Không, vẫn giữ" is a negation and then a plain "vẫn giữ" (the note guard hands the check one clause, so this is read on the check itself)', () => {
+    expect(followupNoteTurnsVerb('Không, vẫn giữ giá bơ đến hết tháng năm.', 'Vẫn giữ giá bơ đến hết tháng năm.')).toBe(false);
+    expect(followupNoteTurnsVerb('Không vẫn giữ giá bơ đến hết tháng năm.', 'Vẫn giữ giá bơ đến hết tháng năm.')).toBe(true);
+  });
+  it('keeps an aspect verb before "to" and "refrain from" as the plain negation and prohibition they are (the sweep of the grounding review)', () => {
+    expect([...ASPECT, ...REFRAIN].filter(([source, note]) => verbRefused(source, note)).map(([source, note]) => `${source} / ${note}`)).toEqual([]);
+    expect(ASPECT).toHaveLength(48);
+    expect(REFRAIN).toHaveLength(5);
+  });
+  it('still refuses what it can place: a plain or a lead-in negation turned, and a refusal of an offer', () => {
+    expect(verbRefused('Không giữ giá bơ đến hết tháng năm.', 'Giữ giá bơ đến hết tháng năm.')).toBe(true);
+    expect(verbRefused('Do not approve the new price proposal.', 'Approve the new price proposal.')).toBe(true);
+    expect(verbRefused('Decline the offer from the supplier.', 'Accept the offer from the supplier.')).toBe(true);
+    expect(verbRefused('Declined the offer from the supplier.', 'Accepted the offer from the supplier.')).toBe(true);
+  });
+  it('keeps every faithful reworking of the grounding reviews (dev keeps them too): converse pairs, other cancelling verbs, a double negation', () => {
+    expect(KEEP_ROWS.filter(([source, note]) => verbRefused(source, note)).map(([source, note]) => `${source} / ${note}`)).toEqual([]);
+  });
+  it.todo('refuses "Bán hàng tồn kho cho đại lý" for "Mua hàng tồn kho từ đại lý" (a converse pair needs to know who does what; mua/bán and nhận/trả lại are not read; #12192)');
+  it('keeps a cancelling verb written as a negation ("Hủy đơn hàng" as "sẽ không được thực hiện"): the two do not share a verb pair', () => {
+    const facts: FollowupNoteFacts = { summary: '', decisions: ['Hủy đơn hàng của An.'], items: [] };
+    expect(noteOmitsOrMisattributes(facts, '- Đơn hàng của An sẽ không được thực hiện.')).toBe(false);
+  });
+  it('refuses "Từ chối báo giá của An" written as "Không chấp nhận báo giá của An" (two words of six reworded, under the 70% share), though both say the same', () => {
+    const facts: FollowupNoteFacts = { summary: '', decisions: ['Từ chối báo giá của An.'], items: [] };
+    expect(noteOmitsOrMisattributes(facts, '- Không chấp nhận báo giá của An.')).toBe(true);
+  });
   it('refuses "Gửi báo giá cho khách An, gửi báo giá cho khách Bình." for the decisions "Gửi báo giá cho khách An." and "Không gửi báo giá cho khách Bình." (the negated decision is not said: counted as left out)', () => {
     const facts: FollowupNoteFacts = { summary: '', decisions: ['Gửi báo giá cho khách An.', 'Không gửi báo giá cho khách Bình.'], items: [] };
     expect(noteOmitsOrMisattributes(facts, 'Gửi báo giá cho khách An, gửi báo giá cho khách Bình.')).toBe(true);
-  });
-  it('is silent on them today (pinned only so a change is seen)', () => {
-    expect(noteOmitsOrMisattributes(facts, '- Duyệt đề xuất giá mới.\n- Hương hủy việc kiểm kê kho bột trước thứ năm.')).toBe(false);
   });
 });
 

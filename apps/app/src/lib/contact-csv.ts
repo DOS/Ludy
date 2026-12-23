@@ -168,6 +168,17 @@ export function guessMapping(header: readonly string[], opts?: { mode?: 'people'
   });
 }
 
+// Mirrors server-side `kindOf` in modules/crm/src/import.ts so preview/staging custom-field filtering matches commit.
+const COMPANY_KIND_WORD = /^(organi[sz]ation|company|business|corp|cong ty|công ty|doanh nghiep|doanh nghiệp|to chuc|tổ chức)$/i;
+const PERSON_KIND_WORD = /^(person|individual|ca nhan|cá nhân|khach le|khách lẻ|nguoi|người)$/i;
+
+export function normalizeImportKind(word: string | null, taxCode: string | null): 'organization' | 'person' {
+  const w = word?.trim() ?? '';
+  if (COMPANY_KIND_WORD.test(w)) return 'organization';
+  if (PERSON_KIND_WORD.test(w)) return 'person';
+  return taxCode !== null && /^\d{10}(-\d{3})?$/.test(taxCode.trim()) ? 'organization' : 'person';
+}
+
 // The rows as crm.import.stage takes them: the mapped cells, the rest empty, one per row of the file in the same order, so
 // the row number the server reports is the position in the file (the first row under the header is 1).
 export function mappedRows(

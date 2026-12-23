@@ -211,6 +211,9 @@ export const AI_FEATURES = {
   'crm.company_dossier': 'crm',
   // Event-driven Dy pre-staged action bundle (#9313): stages deal note + next step, reply draft, and proposed task for 1-click human approval; never auto-writes or auto-sends.
   'crm.dy_bundle': 'crm',
+  // Dy's structured auto-fill suggestions for CRM custom fields on Contacts, Companies, and Deals (#12122, Wave D2):
+  // reads bounded recent context snippets fenced per ADR-0018, strictly validates types/options/citations, skips human-verified fields, never writes to DB.
+  'crm.custom_fields_fill_suggest': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.
   'meetings.transcribe': 'meetings',
   // The recorder's Vy summarizing one meeting (#2580, M6 part B2): one call over the transcript, the member waiting for it, through their own meter.

@@ -15,6 +15,7 @@ import {
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { figuresIn, hasBareLink, quotedPhrases, sameFigure, squashSpaces, type Figure } from './meeting-ask.ts';
 import { followupNoteAddsName, followupNoteFlipsNegation, followupNoteRival } from './meeting-followup-note-checks.ts';
+import { followupNoteTurnsVerb } from './meeting-followup-note-verbs.ts';
 import { claimsGrounded } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
@@ -721,6 +722,7 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
         decision.text,
         (units[at] as NoteUnit).text,
         (decisionCandidates[at] as number[]).filter((e) => e !== d && decisionsCompete(d, e)).map(decisionRival),
+        followupNoteTurnsVerb,
       );
     if (about.some(flips)) flippedLines.add(`d:${d}`);
   });
@@ -746,6 +748,7 @@ export function noteCoverageGaps(facts: FollowupNoteFacts, body: string): NoteCo
         itemText(n),
         (units[at] as NoteUnit).text,
         (candidates[at] as number[]).filter((m) => m !== n && compete(n, m)).map(itemRival),
+        followupNoteTurnsVerb,
       );
     if (saying.some(itemFlips)) flippedLines.add(`i:${n}`);
     const placed = saying.filter((at) => unitHasOwner(units[at] as NoteUnit, me) && unitHasWhen(units[at] as NoteUnit, me));

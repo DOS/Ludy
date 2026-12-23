@@ -45,6 +45,7 @@ import {
   type PipelineStage,
 } from '@ludy/kernel-contract';
 import { filterCondition, sortTerms } from '@ludy/kernel';
+import { crmCustomFieldFilterResolver } from './custom-fields.ts';
 import type { Database, MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -749,7 +750,15 @@ export const dealList = defineQuery({
       // A query has no command clock: one read takes the process clock once, for "created within the last N days".
       const now = new Date();
       const me = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-      q = q.where(filterCondition('crm.deal', (input.filters as FilterAst | undefined) ?? { v: 1, all: [] }, dealFields(), { me, today: vietnamToday(now), now }));
+      q = q.where(
+        filterCondition(
+          'crm.deal',
+          (input.filters as FilterAst | undefined) ?? { v: 1, all: [] },
+          dealFields(),
+          { me, today: vietnamToday(now), now },
+          crmCustomFieldFilterResolver('deal', sql`d.id`, sql`d.org_id`),
+        ),
+      );
       // The sort is checked against the registry before anything is built from it.
       const order = sortTerms('crm.deal', input.sort ?? null, dealSortColumns(), sql`d.id`, DEAL_DEFAULT_SORT);
       if (input.after) q = q.where(dealsAfter(sort, input.after));

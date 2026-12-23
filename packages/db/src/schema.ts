@@ -1855,6 +1855,26 @@ export type CrmCompanyDossierTable = Refine<
     status: Generated<(typeof CRM_COMPANY_DOSSIER_STATUSES)[number]>;
   }
 >;
+// CRM custom fields for Contacts, Companies, and Deals (#12122, Wave D2).
+export const CRM_CUSTOM_FIELD_ENTITY_TYPES = ['contact', 'company', 'deal'] as const;
+export const CRM_CUSTOM_FIELD_TYPES = ['text', 'number', 'decimal', 'date', 'boolean', 'select'] as const;
+export const CRM_CUSTOM_FIELD_DATA_CLASSES = ['internal', 'pii'] as const;
+export const CRM_CUSTOM_FIELD_VALUE_SOURCES = ['human', 'ai_accepted'] as const;
+export type CrmCustomFieldDefinitionTable = Refine<
+  G.CrmCustomFieldDefinitionTable,
+  {
+    entity_type: (typeof CRM_CUSTOM_FIELD_ENTITY_TYPES)[number];
+    field_type: (typeof CRM_CUSTOM_FIELD_TYPES)[number];
+    data_class: Generated<(typeof CRM_CUSTOM_FIELD_DATA_CLASSES)[number]>;
+  }
+>;
+export type CrmCustomFieldValueTable = Refine<
+  G.CrmCustomFieldValueTable,
+  {
+    entity_type: (typeof CRM_CUSTOM_FIELD_ENTITY_TYPES)[number];
+    source: Generated<(typeof CRM_CUSTOM_FIELD_VALUE_SOURCES)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -5028,6 +5048,8 @@ type Refined = Tables<{
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
+  'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
+  'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
