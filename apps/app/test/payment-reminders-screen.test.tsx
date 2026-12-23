@@ -830,6 +830,8 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
     expect(classifyReminderAgingBucket(365)).toBe('over_90d');
     expect(classifyReminderAgingBucket(Number.NaN)).toBeNull();
     expect(classifyReminderAgingBucket(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(classifyReminderAgingBucket(null)).toBeNull();
+    expect(classifyReminderAgingBucket(undefined)).toBeNull();
 
     expect(classifyReminderAgingBucket(sampleCustomer({ stage: 'pre_due_3d', daysOverdue: -2 }))).toBeNull();
     expect(classifyReminderAgingBucket(sampleCustomer({ stage: 'due', daysOverdue: 0 }))).toBeNull();

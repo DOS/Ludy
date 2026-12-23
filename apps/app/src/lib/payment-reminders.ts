@@ -104,8 +104,9 @@ export interface ReminderAgingSummary {
 }
 
 export function classifyReminderAgingBucket(
-  daysOverdueOrCustomer: number | Pick<PaymentReminderCustomer, 'stage' | 'daysOverdue'>,
+  daysOverdueOrCustomer: number | Pick<PaymentReminderCustomer, 'stage' | 'daysOverdue'> | null | undefined,
 ): ReminderAgingBucket | null {
+  if (daysOverdueOrCustomer === null || daysOverdueOrCustomer === undefined) return null;
   let days: number;
   if (typeof daysOverdueOrCustomer === 'number') {
     days = daysOverdueOrCustomer;
@@ -151,7 +152,9 @@ export function filterReminderCustomers(
   });
 }
 
-function parseFiniteDecimal(value: string | null | undefined): Decimal | null {
+type DecimalInstance = InstanceType<typeof Decimal>;
+
+function parseFiniteDecimal(value: string | null | undefined): DecimalInstance | null {
   if (!value) return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -179,7 +182,7 @@ export function summarizeReminderAgingBuckets(customers: readonly PaymentReminde
     '61_90d': 0,
     over_90d: 0,
   };
-  const totals: Record<ReminderAgingBucket, Decimal> = {
+  const totals: Record<ReminderAgingBucket, DecimalInstance> = {
     '1_30d': new Decimal(0),
     '31_60d': new Decimal(0),
     '61_90d': new Decimal(0),
@@ -310,15 +313,16 @@ function formatLastRemindedDate(raw: string | null | undefined): string {
 }
 
 function computeReminderAndUninvoicedBalance(customer: Pick<PaymentReminderCustomer, 'total' | 'other'>): string {
-  const totalTrimmed = customer.total.trim();
-  const otherTrimmed = customer.other.trim();
+  const totalRaw = typeof customer.total === 'string' ? customer.total : '';
+  const totalTrimmed = totalRaw.trim();
+  const otherTrimmed = typeof customer.other === 'string' ? customer.other.trim() : '';
   if (CANONICAL_DECIMAL_RE.test(totalTrimmed) && CANONICAL_DECIMAL_RE.test(otherTrimmed)) {
     return sumMoneyStrings([totalTrimmed, otherTrimmed]);
   }
   if (CANONICAL_DECIMAL_RE.test(totalTrimmed) && otherTrimmed === '') {
     return totalTrimmed;
   }
-  return customer.total;
+  return totalRaw;
 }
 
 export function buildPaymentRemindersCsv(input: BuildPaymentRemindersCsvInput): string {

@@ -4,7 +4,6 @@
 // with deterministic LDY transfer tag, Ly coworker draft gated by useAiAvailability('finance'),
 // and human-approved single or batch send through finance.payment_reminder.send.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
-import { Download } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -1633,7 +1632,6 @@ export function PaymentRemindersPage() {
                 onClick={handleExportCsv}
                 data-testid="reminder-export-csv"
               >
-                <Download className="size-4" aria-hidden="true" />
                 {t('exportCsv.button')}
               </Button>
               {canSend && (
