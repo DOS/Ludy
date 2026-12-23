@@ -38,6 +38,7 @@ export function SiteHeader({ dict, linkToHome = false, edition = 'vn' }: { dict:
             apps={appCards.apps}
             signUpHref={signUpUrl}
             allHref={allProductsHref}
+            homeBase={base}
           />
           {sections.map(({ label, href }) => (
             <a key={href} href={href} className="rounded-md px-3 py-2 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-fg">
