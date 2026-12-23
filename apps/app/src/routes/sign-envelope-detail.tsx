@@ -71,6 +71,7 @@ import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-ca
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
+import { SignEnvelopeRecoveryBanner } from '../components/sign/SignEnvelopeRecoveryBanner.tsx';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
@@ -1194,7 +1195,11 @@ export function SignEnvelopeDetailPage() {
   );
 
   const duplicateEnvelopeMutation = useMutation({
-    mutationFn: () => signApi.duplicateEnvelope({ envelopeId: id }),
+    mutationFn: (opts?: { envelopeId?: string; title?: string } | void) =>
+      signApi.duplicateEnvelope({
+        envelopeId: opts?.envelopeId ?? id,
+        ...(opts?.title ? { title: opts.title } : {}),
+      }),
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
       await queryClient.invalidateQueries({ queryKey: ['sign', 'signer-directory'] });
@@ -3967,6 +3972,38 @@ export function SignEnvelopeDetailPage() {
             )
           }
           onDownloadDossier={() => handleDownloadDossierZip()}
+        />
+      ) : null}
+
+      {!isDraft ? (
+        <SignEnvelopeRecoveryBanner
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          status={envelope.status}
+          sourceKind={envelope.sourceKind}
+          role={roleHere}
+          userId={currentUserId}
+          createdBy={envelope.createdBy}
+          canDuplicate={canDuplicateEnvelope}
+          hasSourceDocument={Boolean(documents.length > 0 || envelope.sourceFileId)}
+          sourceFileId={envelope.sourceFileId}
+          documentCount={documents.length > 0 ? documents.length : envelope.sourceFileId ? 1 : 0}
+          fieldCount={detailQuery.data?.fields.length ?? 0}
+          signers={signers}
+          declinedAt={envelope.declinedAt}
+          expiredAt={envelope.expiredAt}
+          expiresAt={envelope.expiresAt}
+          voidedAt={envelope.voidedAt}
+          voidReason={envelope.voidReason}
+          isEnvelopeExpired={isEnvelopeExpired}
+          onRecoverDraft={async (draftInput) => {
+            await duplicateEnvelopeMutation.mutateAsync({
+              envelopeId: draftInput.envelopeId,
+              title: draftInput.title,
+            });
+          }}
+          onCustomizeRecipients={() => setCloneDialogOpen(true)}
         />
       ) : null}
 
