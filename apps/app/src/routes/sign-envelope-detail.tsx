@@ -70,6 +70,7 @@ import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-ca
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
+import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
   SignerPanel,
@@ -3865,6 +3866,28 @@ export function SignEnvelopeDetailPage() {
             )
           }
           onDownloadDossier={() => handleDownloadDossierZip()}
+        />
+      ) : null}
+
+      {!isDraft ? (
+        <SignQuickFollowUpCard
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          status={envelope.status}
+          routingMode={envelope.routingMode}
+          sourceKind={envelope.sourceKind}
+          expiresAt={envelope.expiresAt}
+          signers={signers}
+          canManageLinks={canManageLinks}
+          currentUserId={currentUserId}
+          isEnvelopeExpired={isEnvelopeExpired}
+          onMintSignerLink={async (signerId) => {
+            const minted = await signApi.createSignerLink(id, signerId);
+            const url = buildSigningUrl(minted.token);
+            setMintedLinks((prev) => [...prev.filter((item) => item.signerId !== signerId), { signerId, url }]);
+            return url;
+          }}
         />
       ) : null}
 
