@@ -14,6 +14,7 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { claimsGrounded } from './meeting-grounding.ts';
+import { obligationInverted } from './procedure-polarity.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
@@ -223,10 +224,12 @@ export function checkProcedure(raw: string, segments: readonly SummarySegment[])
       backedByTaintedLine ||
       textBreaks(step.text, text, hasUngroundedMoneyOrScaleWords(citedText), PROCEDURE_LIMITS.minChars, PROCEDURE_LIMITS.textChars, citedText) ||
       numbersIn(text).some((n) => !said.has(n)) ||
-      // A number in words, a weekday or relative day or a quotation that no cited line says; a name nobody said in them; a step that turns a cited line around ("Đừng gửi" written as "Gửi").
+      // A number in words, a weekday or relative day or a quotation that no cited line says; a name nobody said in them; a step that turns a cited line around ("Đừng gửi" written as "Gửi", or a cited "must" written as "need not").
       !claimsGrounded(text, citedText) ||
       nameGuard([citedText, ...citedSpeakers], { prose: true, foldMarks: true })(text) ||
       negationFlippedAgainst(citedText, text) ||
+      // A step that says "need not" about what a cited line says "must", or the other way round ("Đừng bỏ qua quy tắc hai người ký" written as "Không cần hai người ký", #9394).
+      obligationInverted(citedText, text) ||
       seen.has(key) ||
       kept.length >= PROCEDURE_LIMITS.steps
     ) {

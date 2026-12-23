@@ -3010,4 +3010,507 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
       ).kind,
     ).toBe('proposal');
   });
+
+  it('accepts international tax percentages (20%, 8.25%) when international is true while keeping VN strict', () => {
+    const intlPrompt = einvoiceDraftPrompt({ ...REQUEST, international: true });
+    expect(intlPrompt).toContain('0% to 100%');
+    expect(ratesOfText('2 hộp sữa giá 50, VAT 20%', true).has('20%')).toBe(true);
+    expect(ratesOfText('2 hộp sữa giá 50, VAT 20%', false).has('20%')).toBe(false);
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50, VAT 20%', date: '2026-11-05', parties: [], international: true },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '20%' })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '20%' }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50, VAT 20%', date: '2026-11-05', parties: [] },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '20%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50, VAT 8.25%', date: '2026-11-05', parties: [], international: true },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '8.25%' })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '8.25%' }],
+      buyerIndex: null,
+    });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50, VAT 150%', date: '2026-11-05', parties: [], international: true },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: '150%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hộp sữa giá 50', date: '2026-11-05', parties: [], international: true },
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50', vatRate: null }],
+      buyerIndex: null,
+    });
+  });
+
+  it('accepts English placeholder, at/each unit prices, and own book currency while refusing mismatched currencies in Global orgs', () => {
+    const placeholder = '10 units of Consulting Package A at 120 each for Acme Corp, tax 0%';
+    expect(
+      checkEInvoiceDraft(
+        { text: placeholder, date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting Package A', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '0%' })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting Package A', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '0%' }],
+      buyerIndex: 0,
+    });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting Package A at $120 each for Acme Corp, tax 0%', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting Package A', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '0%' })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting Package A', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '0%' }],
+      buyerIndex: 0,
+    });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at 120 USD for Acme Corp, VAT 20%', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '120', vatRate: '20%' })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '120', vatRate: '20%' }],
+      buyerIndex: 0,
+    });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 units of Consulting at $1,250.50 each for Acme Corp, tax 8.875%', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '2', unitPrice: '1250.50', vatRate: '8.875%' })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '2', unitPrice: '1250.5', vatRate: '8.875%' }],
+      buyerIndex: 0,
+    });
+
+    // Mismatched foreign currencies (EUR, VND/đ) are still refused in a USD Global org.
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at EUR 50 for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '50', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at 50000 VND for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '50000', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at 50000đ for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '50000', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // KWD / BHD / CLF are refused as foreign currencies in a USD org, and 3-decimal KWD prices preserve ".ddd" as a decimal.
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at 50 KWD for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '50', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at KWD 1.250 for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'KWD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '1.25', vatRate: null })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '1.25', vatRate: null }],
+      buyerIndex: 0,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at KWD 1.250 for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'KWD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '1250', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // For 2-decimal currencies (USD, EUR), a lone ".ddd" price ("$1.125", "€1.250") is ambiguous and refused on both readings unless trusted.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Widget at $1.125 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1.125', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Widget at $1.125 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1125', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Widget at €1.250 each', date: '2026-11-05', parties: [], international: true, currency: 'EUR' },
+        answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1.25', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Widget at €1.250 each', date: '2026-11-05', parties: [], international: true, currency: 'EUR' },
+        answer([line({ description: 'Widget', unit: 'units', quantity: '10', unitPrice: '1250', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Ordinary product word "sterling" in "10 sterling silver rings at $50" is never treated as GBP currency.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 sterling silver rings at $50', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'sterling silver rings', unit: null, quantity: '10', unitPrice: '50', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'sterling silver rings', unit: null, quantity: '10', unitPrice: '50', vatRate: null }],
+      buyerIndex: null,
+    });
+
+    // Zero-decimal currencies (VND, JPY, KRW) inside international mode keep dot thousands grouping ("120.000đ" -> 120000, never 120).
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 hộp Trà giá 120.000đ', date: '2026-11-05', parties: [], international: true, currency: 'VND' },
+        answer([line({ description: 'Trà', unit: 'hộp', quantity: '10', unitPrice: '120000', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Trà', unit: 'hộp', quantity: '10', unitPrice: '120000', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 hộp Trà giá 120.000đ', date: '2026-11-05', parties: [], international: true, currency: 'VND' },
+        answer([line({ description: 'Trà', unit: 'hộp', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // English total and payment phrases (including bare "for $1,200" and "$1,200 for 10 units" when qty > 1) are never treated as unit prices, while qty 1 and "for $120 each" are accepted.
+    for (const [text, price] of [
+      ['10 units of Consulting for $1,200', '1200'],
+      ['$1,200 for 10 units of Consulting', '1200'],
+      ['1,200 USD for 10 units of Consulting', '1200'],
+      ['10 units of Consulting subtotal $1,200', '1200'],
+      ['10 units of Consulting total price $1,200', '1200'],
+      ['10 units of Consulting total cost $1,200', '1200'],
+      ['10 units of Consulting total due $1,200', '1200'],
+      ['10 units of Consulting at a total price of $1,200', '1200'],
+      ['10 units of Consulting for $1,200 total', '1200'],
+      ['10 units of Consulting for a total of $1,200', '1200'],
+      ['10 units of Consulting totaling $1,200', '1200'],
+      ['10 units of Consulting, deposit $500', '500'],
+      ['10 units of Consulting, down payment $500', '500'],
+      ['10 units of Consulting, balance due $500', '500'],
+    ] as const) {
+      expect(
+        checkEInvoiceDraft(
+          { text, date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+          answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: price, vatRate: null })], null),
+        ),
+        text,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
+    expect(
+      checkEInvoiceDraft(
+        { text: '$1,200 for 1 unit of Consulting', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'unit', quantity: '1', unitPrice: '1200', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'unit', quantity: '1', unitPrice: '1200', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting for $120 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
+      buyerIndex: null,
+    });
+
+    // Bare grouped tax amounts ("VAT 5.000" in VN, "tax 1,250" in international) are never misread as 5% or 1.25% rates.
+    expect(
+      checkEInvoiceDraft(
+        req('2 hộp sữa giá 50.000, VAT 5.000'),
+        answer([line({ description: 'Sữa', unit: 'hộp', quantity: '2', unitPrice: '50000', vatRate: '5%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax 1,250', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '1.25%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+  });
+
+  it('recognizes international tax labels (GST, HST, tax), refuses omitted stated taxes, and blocks tax-inclusive gross prices', () => {
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, GST 9%', date: '2026-11-05', parties: [], international: true, currency: 'SGD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '9%' })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '9%' }],
+      buyerIndex: null,
+    });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each with 20% tax', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '20%' })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '20%' }],
+      buyerIndex: null,
+    });
+
+    // Omitting a stated international tax (vatRate: null) is refused with RATE instead of silently falling back.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, GST 9%', date: '2026-11-05', parties: [], international: true, currency: 'SGD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each with 20% tax', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+
+    // Tax-inclusive / gross prices are refused as pre-tax unit prices.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax included', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each including GST', date: '2026-11-05', parties: [], international: true, currency: 'SGD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    for (const [text, rate] of [
+      ['10 units of Consulting at $110 each (GST 10% included)', '10%'],
+      ['10 units of Consulting at $110 each, GST 10% included', '10%'],
+      ['10 units of Consulting at $110 each inc GST 10%', '10%'],
+      ['10 units of Consulting at $110 each, inc GST 10%', '10%'],
+      ['10 units of Consulting at $110 each includes 10% GST', '10%'],
+      ['10 units of Consulting at $110 each, includes 10% GST', '10%'],
+      ['10 units of Consulting at $110 each (GST-inclusive)', null],
+      ['10 units of Consulting at $110 each, GST-inclusive', null],
+      ['10 units of Consulting at $110 per unit including GST', null],
+      ['10 units of Consulting at $110 each with GST included', null],
+    ] as const) {
+      expect(
+        checkEInvoiceDraft(
+          { text, date: '2026-11-05', parties: [], international: true, currency: 'AUD' },
+          answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '110', vatRate: rate })], null),
+        ),
+        text,
+      ).toEqual({ kind: 'none', code: 'FIGURES' });
+    }
+
+    // Tax amounts in book currency ("tax 20 USD", "tax 20 dollars") are never misread as 20% rates or unit prices.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax 20 USD', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '20%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax 20 USD', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax 20 dollars', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '20%' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax 20 dollars', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
+      buyerIndex: null,
+    });
+
+    // A tax amount without a unit price ("10 widgets, sales tax $120") is refused with FIGURES.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 widgets, sales tax $120', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'widgets', unit: null, quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Explicitly tax-exempt international sales bind KCT and refuse null rate omission, while negated exemptions do not bind KCT.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: 'KCT' })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: 'KCT' }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, not tax exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: 'KCT' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, not tax exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, non-exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: 'KCT' })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, non-exempt', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null }],
+      buyerIndex: null,
+    });
+
+    // Multi-word English tax and exemption phrases bind cleanly as VAT-only notes (accepting stated rate and refusing null).
+    for (const [phrase, expectedRate] of [
+      ['tax rate 20%', '20%'],
+      ['VAT at 20%', '20%'],
+      ['tax of 20%', '20%'],
+      ['not subject to tax', 'KCT'],
+      ['exempt from VAT', 'KCT'],
+    ] as const) {
+      const reqText = `10 units of Consulting at $120 each, ${phrase}`;
+      expect(
+        checkEInvoiceDraft(
+          { text: reqText, date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+          answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: expectedRate })], null),
+        ),
+        phrase,
+      ).toEqual({
+        kind: 'proposal',
+        lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: expectedRate }],
+        buyerIndex: null,
+      });
+      expect(
+        checkEInvoiceDraft(
+          { text: reqText, date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+          answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+        ),
+        `${phrase} (null refused)`,
+      ).toEqual({ kind: 'none', code: 'RATE' });
+    }
+
+    // "pounds" as a weight unit works in both USD and GBP orgs without colliding with sterling currency.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 pounds of coffee at $12 each', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'coffee', unit: 'pounds', quantity: '10', unitPrice: '12', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'coffee', unit: 'pounds', quantity: '10', unitPrice: '12', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 pounds of coffee at £12 each', date: '2026-11-05', parties: [], international: true, currency: 'GBP' },
+        answer([line({ description: 'coffee', unit: 'pounds', quantity: '10', unitPrice: '12', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'coffee', unit: 'pounds', quantity: '10', unitPrice: '12', vatRate: null }],
+      buyerIndex: null,
+    });
+
+    // Vietnam-mode regression: currency words ("pounds", unaccented "yen" in "yen xe") never break VN proposals.
+    expect(
+      checkEInvoiceDraft(
+        req('5 pounds cà phê giá 200k'),
+        answer([line({ description: 'cà phê', unit: 'pounds', quantity: '5', unitPrice: '200000', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'cà phê', unit: 'pounds', quantity: '5', unitPrice: '200000', vatRate: null }],
+      buyerIndex: null,
+    });
+    expect(
+      checkEInvoiceDraft(
+        req('2 yen xe gia 500k'),
+        answer([line({ description: 'yen xe', unit: null, quantity: '2', unitPrice: '500000', vatRate: null })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'yen xe', unit: null, quantity: '2', unitPrice: '500000', vatRate: null }],
+      buyerIndex: null,
+    });
+  });
 });

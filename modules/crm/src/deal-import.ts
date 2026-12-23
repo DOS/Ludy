@@ -366,7 +366,7 @@ export const dealImportCsv = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<DealImportCsvResult> => {
     const userId = requireHumanBrowserUser(ctx);
-    const stages = await ensureStages(ctx);
+    const stages = await ensureStages(ctx, input.pipelineId ?? null);
     const stageResolver = buildStageResolver(stages);
 
     const resultsByIndex: (DealImportRowResult | undefined)[] = Array.from({ length: input.rows.length });

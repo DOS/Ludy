@@ -759,4 +759,96 @@ suite('sales e-invoice drafts (#2500)', () => {
     expect(collected).toEqual(full.map((d) => d.id));
     expect(new Set(collected).size).toBe(5);
   });
+
+  it('computes and stores 2-decimal USD drafts in a Global org and preserves an existing VND draft currency on edit (#12017)', async () => {
+    const o = await org();
+    await admin((c) =>
+      c.query("UPDATE ludy_kernel.tenant SET base_currency = 'USD', localization_pack = 'global', country_code = 'US' WHERE org_id = $1", [o.orgId]),
+    );
+
+    const usdInput = {
+      draftId: null,
+      legalEntityId: null,
+      date: IN_PERIOD,
+      seriesId: null,
+      buyer: {
+        kind: 'business' as const,
+        partyId: null,
+        taxCode: '12-3456789',
+        name: 'Northwind Trading LLC',
+        address: '100 Market St, San Francisco, CA',
+        email: 'ap@northwind.example',
+      },
+      lines: [{ description: 'Monthly plan', unit: 'seat', quantity: '1', unitPrice: '19.99', vatRate: '0%' }],
+    };
+
+    const checked = await query<{ subtotal: string; vatAmount: string; total: string; currency?: string; issues: Array<{ field: string; code: string }> }>(
+      o,
+      'finance.einvoice_draft.check',
+      {
+        date: usdInput.date,
+        seriesId: usdInput.seriesId,
+        buyer: usdInput.buyer,
+        lines: usdInput.lines,
+      },
+    );
+    expect(checked.currency).toBe('USD');
+    expect(checked.total).toBe('19.99');
+    expect(checked.issues).toEqual([]);
+
+    const savedUsd = await execute<Draft & { currency: string }>(o, 'finance.einvoice_draft.save', usdInput);
+    expect(savedUsd.currency).toBe('USD');
+    expect(savedUsd.subtotal).toBe('19.99');
+    expect(savedUsd.total).toBe('19.99');
+    expect(savedUsd.issues).toEqual([]);
+
+    // Simulate a legacy or order-handed-off VND draft living inside the USD Global org.
+    const vndDraftId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_finance.einvoice_draft
+          (org_id, id, legal_entity_id, state, invoice_date, currency, buyer_kind, buyer_name, buyer_address, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'draft', $4, 'VND', 'business', 'Legacy VND Buyer', '1 Nguyen Hue', 1000000, 0, 1000000)`,
+        [o.orgId, vndDraftId, savedUsd.legalEntityId, IN_PERIOD],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.einvoice_draft_line
+          (org_id, legal_entity_id, draft_id, line_no, description, quantity, unit_price, amount, vat_rate, vat_amount)
+         VALUES ($1, $2, $3, 1, 'Legacy VND line', 1, 1000000, 1000000, '0%', 0)`,
+        [o.orgId, savedUsd.legalEntityId, vndDraftId],
+      );
+    });
+
+    const listed = await query<Array<{ id: string; currency?: string; total: string; issueCount: number }>>(
+      o,
+      'finance.einvoice_draft.list',
+      {},
+    );
+    const usdRow = listed.find((r) => r.id === savedUsd.id);
+    const vndRow = listed.find((r) => r.id === vndDraftId);
+    expect(usdRow?.currency).toBe('USD');
+    expect(usdRow?.total).toBe('19.99');
+    expect(usdRow?.issueCount).toBe(0);
+    expect(vndRow?.currency).toBe('VND');
+    expect(vndRow?.total).toBe('1000000');
+
+    // Re-saving the existing VND draft preserves currency='VND' and whole-dong rounding instead of overwriting with USD.
+    const resavedVnd = await execute<Draft & { currency: string }>(o, 'finance.einvoice_draft.save', {
+      draftId: vndDraftId,
+      legalEntityId: savedUsd.legalEntityId,
+      date: IN_PERIOD,
+      seriesId: null,
+      buyer: {
+        kind: 'business',
+        partyId: null,
+        taxCode: null,
+        name: 'Legacy VND Buyer',
+        address: '1 Nguyen Hue',
+        email: null,
+      },
+      lines: [{ description: 'Updated VND description', unit: null, quantity: '1', unitPrice: '1000000', vatRate: '0%' }],
+    });
+    expect(resavedVnd.currency).toBe('VND');
+    expect(resavedVnd.total).toBe('1000000');
+  });
 });

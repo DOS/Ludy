@@ -94,12 +94,16 @@ export const dealBulkUpdate = defineCommand({
       // Lock pipeline before any deal row locks (matches crm.deal.move lock hierarchy).
       await lockPipeline(ctx);
       const stage = await ctx.trx
-        .selectFrom('ludy_crm.pipeline_stage')
-        .select(['id', 'name', 'kind'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.stageId)
+        .selectFrom('ludy_crm.pipeline_stage as s')
+        .innerJoin('ludy_crm.pipeline as pl', (j) => j.onRef('pl.org_id', '=', 's.org_id').onRef('pl.id', '=', 's.pipeline_id'))
+        .select(['s.id', 's.name', 's.kind', 'pl.archived_at'])
+        .where('s.org_id', '=', ctx.orgId)
+        .where('s.id', '=', input.stageId)
         .executeTakeFirst();
       if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
+      if (stage.archived_at !== null) {
+        throw new DomainError('PIPELINE_ARCHIVED', 422, 'Không thể chuyển cơ hội vào quy trình bán hàng đã lưu trữ');
+      }
 
       const stageKind = stage.kind as DealStageKind;
       const closing = stageKind !== 'open';
