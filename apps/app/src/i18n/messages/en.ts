@@ -48232,6 +48232,7 @@ export const en = {
       PROJECT_PROOF_NOT_FOUND: 'This deliverable proof was not found in the project.',
       PROJECT_PROOF_NO_REVISION: 'Upload at least one file revision before publishing or deciding on this proof.',
       PROJECT_PROOF_PINS_MAX: 'This deliverable proof or revision has reached its maximum number of markup pins.',
+      PROJECT_PROOF_PIN_ALREADY_RESOLVED: 'One or more markup pins in this proposal have already been resolved; reload the proof.',
       PROJECT_PROOF_PIN_NOT_FOUND: 'This markup pin was not found on the deliverable proof.',
       PROJECT_PROOF_PIN_TASK_ALREADY_LINKED: 'This markup pin is already linked to a project task.',
       PROJECT_PROOF_REVISIONS_MAX: 'This deliverable proof has reached the maximum of 50 revisions.',

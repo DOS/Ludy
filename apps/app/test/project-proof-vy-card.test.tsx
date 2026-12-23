@@ -11,9 +11,8 @@
 //   - Explicit click invokes projects.proofs.advise, renders AI vs deterministic badge,
 //     fallback notice, verified flags, consolidated clusters with #pinNo/page/tainted badges,
 //     selectable follow-up task proposals requiring explicit confirmation before creating/linking
-//     tasks (projects.proofs.pinLinkTask for single unlinked pin; projects.createTask +
-//     projects.proofs.pinLinkTask for multi-pin proposals), onReload(), copyable client reply
-//     draft, archived read-only guard, >= 44px (min-h-11) targets, and org/proof/project/epoch
+//     tasks via atomic projects.proofs.applyProposal (tainted=true), onReload(), copyable client
+//     reply draft, archived read-only guard, >= 44px (min-h-11) targets, and org/proof/project/epoch
 //     staleness fences.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactElement } from 'react';

@@ -48258,6 +48258,7 @@ export const vi = {
       PROJECT_PROOF_NOT_FOUND: 'Không tìm thấy bản duyệt bàn giao này trong dự án',
       PROJECT_PROOF_NO_REVISION: 'Cần tải lên ít nhất một phiên bản tệp trước khi chia sẻ hoặc chốt duyệt bản duyệt này',
       PROJECT_PROOF_PINS_MAX: 'Bản duyệt hoặc phiên bản này đã đạt giới hạn tối đa số ghim góp ý',
+      PROJECT_PROOF_PIN_ALREADY_RESOLVED: 'Một hoặc nhiều ghim góp ý trong đề xuất đã được xử lý, vui lòng tải lại bản duyệt',
       PROJECT_PROOF_PIN_NOT_FOUND: 'Không tìm thấy ghim góp ý này trên bản duyệt',
       PROJECT_PROOF_PIN_TASK_ALREADY_LINKED: 'Ghim góp ý này đã được liên kết với một công việc trong dự án',
       PROJECT_PROOF_REVISIONS_MAX: 'Bản duyệt bàn giao này đã đạt giới hạn tối đa 50 phiên bản tệp',

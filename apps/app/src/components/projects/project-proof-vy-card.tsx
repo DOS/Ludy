@@ -4,8 +4,7 @@
 // Mounted in ProjectProofsPanel's advisorSlot (visible to managers when a proof is selected).
 // Zero auto-spend on mount: executes orpc.projects.proofs.advise strictly on explicit manager click.
 // Every task creation / pin link requires explicit human selection and confirmation:
-//   - Single unlinked pin proposal calls projects.proofs.pinLinkTask
-//   - Multi-pin or already-linked proposal calls projects.createTask and links remaining unlinked pins
+//   - Selected proposals call atomic projects.proofs.applyProposal (creates tainted=true task and links open unlinked pins)
 //   - Client summary reply draft is copy-only (never auto-sent)
 // Strictly Vy (gm) only, fenced against org/project/proof/cache-epoch staleness, semantic theme
 // tokens, >= 44px (min-h-11) mobile targets, keyboard-accessible checkboxes and landmarks.
@@ -248,7 +247,7 @@ export function ProjectProofVyCard({
       setSelectedProposalIds((prev) => prev.filter((id) => !appliedIds.includes(id)));
       setConfirmApplyOpen(false);
       setActionError(null);
-      setActionNotice(t('appliedProposalsToast', { count: appliedIds.length }));
+      setActionNotice(t('appliedProposalsToast', { count: String(appliedIds.length) }));
       onReload?.();
     },
     onError: async (err, _vars, ctx) => {
@@ -264,7 +263,7 @@ export function ProjectProofVyCard({
         setAppliedProposalIds((prev) => [...new Set([...prev, ...partialApplied])]);
         setSelectedProposalIds((prev) => prev.filter((id) => !partialApplied.includes(id)));
         setConfirmApplyOpen(false);
-        setActionNotice(t('appliedProposalsToast', { count: partialApplied.length }));
+        setActionNotice(t('appliedProposalsToast', { count: String(partialApplied.length) }));
         onReload?.();
       }
       setActionError(errorMessage(err));
@@ -482,9 +481,9 @@ export function ProjectProofVyCard({
 
       {adviseMutation.isPending && <RowsSkeleton rows={3} />}
 
-      {adviseMutation.isError && <ErrorText message={errorMessage(adviseMutation.error)} />}
+      {adviseMutation.isError && <ErrorText>{errorMessage(adviseMutation.error)}</ErrorText>}
 
-      {actionError && <ErrorText message={actionError} />}
+      {actionError && <ErrorText>{actionError}</ErrorText>}
 
       {actionNotice && (
         <div
@@ -499,10 +498,20 @@ export function ProjectProofVyCard({
 
       {result && !adviseMutation.isPending && (
         <ProposalSurface
-          coworker="gm"
-          title={t('surfaceTitle', { code: result.proofCode || proofCode })}
-          tainted={result.tainted}
+          as="section"
+          proposed={result.mode === 'ai'}
+          className="space-y-4"
+          data-testid="proof-vy-surface"
+          data-advisor-mode={result.mode}
+          data-advisor-ai-state={result.aiState}
         >
+          <CoworkerAttribution
+            coworker="gm"
+            title={t('surfaceTitle', { code: result.proofCode || proofCode })}
+            titleAs="h3"
+            badgeLabel={aiStateLabel(result.aiState)}
+            badgeVariant={result.mode === 'ai' ? 'proposal' : 'secondary'}
+          />
           <div className="space-y-4">
             {result.notice && (
               <p
@@ -547,8 +556,8 @@ export function ProjectProofVyCard({
               className="space-y-2"
               data-testid="proof-vy-clusters"
             >
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {t('clustersHeading', { count: result.clusters.length })}
+              <h4 className="text-xs font-semibold text-muted-foreground">
+                {t('clustersHeading', { count: String(result.clusters.length) })}
               </h4>
 
               {result.clusters.length === 0 ? (
@@ -584,7 +593,7 @@ export function ProjectProofVyCard({
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         {cluster.pageNos.map((pageNo) => (
                           <Badge key={`page-${pageNo}`} variant="outline">
-                            {t('pageBadge', { page: pageNo })}
+                            {t('pageBadge', { page: String(pageNo) })}
                           </Badge>
                         ))}
                         {cluster.pinNos.map((pinNo, idx) => (
@@ -594,8 +603,8 @@ export function ProjectProofVyCard({
                         ))}
                         <span className="text-xs text-muted-foreground">
                           {t('clusterPinCounts', {
-                            open: cluster.openPinCount,
-                            resolved: cluster.resolvedPinCount,
+                            open: String(cluster.openPinCount),
+                            resolved: String(cluster.resolvedPinCount),
                           })}
                         </span>
                       </div>
@@ -612,8 +621,8 @@ export function ProjectProofVyCard({
               data-testid="proof-vy-proposals"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  {t('proposalsHeading', { count: result.taskProposals.length })}
+                <h4 className="text-xs font-semibold text-muted-foreground">
+                  {t('proposalsHeading', { count: String(result.taskProposals.length) })}
                 </h4>
                 {result.taskProposals.length > 0 && !isReadOnly && (
                   <Button
@@ -630,7 +639,7 @@ export function ProjectProofVyCard({
                     }}
                     data-testid="proof-vy-apply-selected-btn"
                   >
-                    {t('applySelectedBtn', { count: actionableSelectedProposals.length })}
+                    {t('applySelectedBtn', { count: String(actionableSelectedProposals.length) })}
                   </Button>
                 )}
               </div>
@@ -704,7 +713,7 @@ export function ProjectProofVyCard({
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                               {proposal.pageNos.map((pageNo) => (
                                 <Badge key={`p-page-${pageNo}`} variant="outline">
-                                  {t('pageBadge', { page: pageNo })}
+                                  {t('pageBadge', { page: String(pageNo) })}
                                 </Badge>
                               ))}
                               {proposal.pinNos.map((pinNo, idx) => (
@@ -714,7 +723,7 @@ export function ProjectProofVyCard({
                               ))}
                               <span className="text-xs text-muted-foreground">
                                 {unlinkedCount > 0
-                                  ? t('unlinkedPinsCount', { count: unlinkedCount })
+                                  ? t('unlinkedPinsCount', { count: String(unlinkedCount) })
                                   : t('allPinsLinkedHint')}
                               </span>
                             </div>
@@ -732,7 +741,7 @@ export function ProjectProofVyCard({
                   data-testid="proof-vy-confirm-apply-box"
                 >
                   <p className="text-xs font-medium text-foreground">
-                    {t('confirmApplyPrompt', { count: actionableSelectedProposals.length })}
+                    {t('confirmApplyPrompt', { count: String(actionableSelectedProposals.length) })}
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
@@ -770,7 +779,7 @@ export function ProjectProofVyCard({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label
                   htmlFor={replyTextareaId}
-                  className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+                  className="text-xs font-semibold text-muted-foreground"
                 >
                   {t('clientReplyHeading')}
                 </Label>

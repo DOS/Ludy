@@ -899,7 +899,7 @@ export const projectProofAdvisorSource = defineQuery({
           .limit(PROJECT_PROOF_ADVISOR_PINS_SCAN_MAX)
           .execute()) as RawPinRow[];
       })(),
-      checkProjectsVyAccess(ctx.trx, ctx.orgId, userId, ctx.actor),
+      checkProjectsVyAccess(ctx, { requireNotes: false }),
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
     ]);
 
