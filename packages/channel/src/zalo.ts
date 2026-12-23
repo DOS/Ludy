@@ -632,19 +632,34 @@ export class ZaloConversations implements ConversationAdapter {
     }
   }
 
-  // The name Zalo gives a customer: GET oa/user/detail with the user id in `data` [S, U for the answer's shape]. Display name only: no
-  // phone number, address or picture is read into the core.
+  // The name and optional CDN avatar URL Zalo gives a customer (#2329, #11991): GET oa/user/detail with the user id in `data` [S, U].
+  // Only display_name and a validated HTTPS avatar URL are extracted (the worker downloads and sniffs the image through its SSRF guard);
+  // no phone number, address or other profile fields are read.
   async profile(input: ConversationProfileInput): Promise<ConversationProfileResult> {
     const s = zaloSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'failed', retry: false, code: 'ZALO_NO_TOKEN' };
     try {
-      const data = await this.client.api<{ display_name?: unknown; user_alias?: unknown } | null>('GET', 'oa/user/detail', s.accessToken, {
+      const data = await this.client.api<{
+        display_name?: unknown;
+        user_alias?: unknown;
+        avatar?: unknown;
+        avatars?: Record<string, unknown> | null;
+      } | null>('GET', 'oa/user/detail', s.accessToken, {
         base: API_V3,
         params: { data: JSON.stringify({ user_id: input.contactId }) },
         timeoutMs: 15_000,
       });
       const name = typeof data?.display_name === 'string' ? data.display_name.replaceAll('\u0000', '').trim().slice(0, 200) : '';
-      return { kind: 'ok', displayName: name === '' ? null : name };
+      const rawAvatar =
+        typeof data?.avatar === 'string' && data.avatar.trim() !== ''
+          ? data.avatar
+          : typeof data?.avatars?.['120'] === 'string' && data.avatars['120'].trim() !== ''
+            ? data.avatars['120']
+            : typeof data?.avatars?.['240'] === 'string' && data.avatars['240'].trim() !== ''
+              ? data.avatars['240']
+              : null;
+      const avatarUrl = zaloAvatarUrl(rawAvatar);
+      return { kind: 'ok', displayName: name === '' ? null : name, ...(avatarUrl ? { avatarUrl } : {}) };
     } catch (error) {
       return profileFailure(error);
     }
@@ -741,6 +756,25 @@ function historyEvent(m: ZaloHistoryMessage, customer: string, at: number): Inbo
   const isText = m.type === 'text' || m.type === undefined;
   const text = raw !== '' && isText ? raw : incoming ? '[Khách gửi một tệp đính kèm]' : '[Trang đã gửi một tệp đính kèm]';
   return { kind: 'direct', threadId: customer, messageId, direction: incoming ? 'in' : 'out', contact: { id: customer }, text, at: new Date(at).toISOString() };
+}
+
+const ZALO_AVATAR_URL_MAX = 2048;
+
+function zaloAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > ZALO_AVATAR_URL_MAX || trimmed.includes('\u0000') || !trimmed.startsWith('https://')) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.port !== '' || parsed.username !== '' || parsed.password !== '') {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
 }
 
 // A failed read of the profile or the history: a refused token or access is final, a limit or a network failure may pass.

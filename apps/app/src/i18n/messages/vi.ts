@@ -51861,6 +51861,7 @@ export const vi = {
         attachment_get: 'Xem một ảnh khách gửi trong hội thoại',
         attachment_record: 'Ghi kết quả tải ảnh khách gửi từ nền tảng',
         attachment_request: 'Giao việc tải một ảnh khách gửi từ nền tảng',
+        avatars: 'Tải ảnh đại diện đã lưu của khách trong Hộp thư',
         availability: 'Xem ai đang nhận hội thoại mới và ai tạm vắng',
         composing: 'Báo mình đang soạn trả lời một hội thoại',
         set_availability: 'Đặt mình đang nhận hay tạm vắng với hội thoại mới',
