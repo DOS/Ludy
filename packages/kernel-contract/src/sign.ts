@@ -4718,15 +4718,61 @@ export const zSignObligationRenewalsSummary: z.ZodType<
   totalDepositAmount: z.string(),
 });
 
+export type SignMonthlyValueCurrencyBucket = {
+  currency: string;
+  total: string;
+  count: number;
+};
+export const zSignMonthlyValueCurrencyBucket: z.ZodType<
+  SignMonthlyValueCurrencyBucket,
+  SignMonthlyValueCurrencyBucket
+> = z.strictObject({
+  currency: z.string(),
+  total: z.string(),
+  count: z.number().int().min(0),
+});
+
+export type SignMonthlyValueRollupContract = {
+  monthKey: string;
+  timeZone: string;
+  signedThisMonth: SignMonthlyValueCurrencyBucket[];
+  awaitingSignature: SignMonthlyValueCurrencyBucket[];
+  pendingDeposit: SignMonthlyValueCurrencyBucket[];
+  signedThisMonthCount: number;
+  awaitingSignatureCount: number;
+  pendingDepositCount: number;
+  excludedHrContractCount: number;
+  excludedMeetingMinutesCount: number;
+  hasAnyValue: boolean;
+};
+export const zSignMonthlyValueRollupContract: z.ZodType<
+  SignMonthlyValueRollupContract,
+  SignMonthlyValueRollupContract
+> = z.strictObject({
+  monthKey: z.string(),
+  timeZone: z.string(),
+  signedThisMonth: z.array(zSignMonthlyValueCurrencyBucket),
+  awaitingSignature: z.array(zSignMonthlyValueCurrencyBucket),
+  pendingDeposit: z.array(zSignMonthlyValueCurrencyBucket),
+  signedThisMonthCount: z.number().int().min(0),
+  awaitingSignatureCount: z.number().int().min(0),
+  pendingDepositCount: z.number().int().min(0),
+  excludedHrContractCount: z.number().int().min(0),
+  excludedMeetingMinutesCount: z.number().int().min(0),
+  hasAnyValue: z.boolean(),
+});
+
 export type SignObligationRenewalsListResult = {
     items: SignObligationRenewalListItem[];
     deposits?: SignRadarDepositItem[] | undefined;
     summary?: SignObligationRenewalsSummary | undefined;
+    monthlyValue?: SignMonthlyValueRollupContract | undefined;
   };
 export const zSignObligationRenewalsListResult: z.ZodType<SignObligationRenewalsListResult, SignObligationRenewalsListResult> = z.strictObject({
   items: z.array(zSignObligationRenewalListItem),
   deposits: z.array(zSignRadarDepositItem).optional(),
   summary: zSignObligationRenewalsSummary.optional(),
+  monthlyValue: zSignMonthlyValueRollupContract.optional(),
 });
 
 export type SignRenewalBriefInput = {

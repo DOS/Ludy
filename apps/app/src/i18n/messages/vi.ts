@@ -58400,6 +58400,18 @@ export const vi = {
       copyFailed: 'Không thể sao chép vào khay nhớ tạm. Vui lòng thử lại.',
       copyFailedMintedLink: 'Đã tạo liên kết mới nhưng chưa sao chép được. Hãy lấy liên kết ở mục Liên kết ký vừa tạo.',
     },
+    monthlyValue: {
+      sectionAria: 'Tổng hợp giá trị hợp đồng và tiền cọc tháng này',
+      title: 'Giá trị hợp đồng tháng này',
+      excludesHrLabel: 'Không gồm hợp đồng lao động',
+      excludesHrWithCount: 'Đã loại trừ {count} hợp đồng lao động',
+      signedThisMonthLabel: 'Đã ký trong tháng',
+      awaitingSignatureLabel: 'Đang chờ ký',
+      pendingDepositLabel: 'Tiền cọc chờ thu',
+      contractCount: '{count} hợp đồng',
+      depositCount: '{count} khoản cọc',
+      emptyBucket: '-',
+    },
     bulkPublicV2: {
       progressTitle: 'Tiến độ gửi hàng loạt',
       progressAria: 'Tiến độ gửi hàng loạt: {percent}%, đã gửi {completed} trên {total} người nhận',
