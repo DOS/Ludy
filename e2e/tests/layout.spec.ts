@@ -108,7 +108,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     await link.click();
     await page.waitForLoadState('networkidle');
     const urlPath = new URL(page.url()).pathname;
-    const isRailOnlyRoute = urlPath.endsWith('/overview') || urlPath.endsWith('/messenger') || urlPath.endsWith('/vy');
+    const isRailOnlyRoute = urlPath.endsWith('/overview') || urlPath.endsWith('/messenger') || urlPath.endsWith('/vy') || /^\/[^/]+\/inbox$/.test(urlPath);
     if (isRailOnlyRoute) {
       await expect(desktopSidebar).toHaveCount(0);
       links.add(urlPath);
