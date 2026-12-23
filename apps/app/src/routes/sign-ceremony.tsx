@@ -4541,7 +4541,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           onOpenChange={setChangeRequestOpen}
           token={props.signingToken}
           currentPage={props.pageNumber}
-          pageCount={pageCount}
+          pageCount={activeDoc.pageCount ?? viewState.pageCount ?? 1}
         />
       ) : null}
 

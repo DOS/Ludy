@@ -3243,6 +3243,7 @@ export async function summarizeSignChangeRequests(
   });
 
   const primary = source.requests[0]!;
+  const boundedPageNum = Math.max(1, Math.min(source.pageCount, primary.pageNumber));
   const combinedBody = source.requests
     .slice(0, 10)
     .map(
@@ -3250,18 +3251,20 @@ export async function summarizeSignChangeRequests(
         `${idx + 1}. [Page ${r.pageNumber} - ${r.signerName} (${r.signerRoleLabel})]${r.clauseExcerpt ? ` Clause: "${r.clauseExcerpt}"` : ''} Request: ${r.comment}`,
     )
     .join('\n')
-    .slice(0, 2000);
+    .slice(0, 1000);
 
-  const syntheticPages: SignAiPageInput[] = [
-    {
-      page: primary.pageNumber,
-      text: source.requests
-        .slice(0, 10)
-        .map((r) => `Page ${r.pageNumber}: ${r.clauseExcerpt || r.comment}`)
-        .join('\n')
-        .slice(0, 4000),
-    },
-  ];
+  // Ground strictly on org-owned contract pages and playbook rules (NEVER pass external signer prose as trusted pages).
+  const trustedPages: SignAiPageInput[] =
+    source.pages.length > 0
+      ? source.pages
+      : [
+          {
+            page: boundedPageNum,
+            text: (
+              source.playbookRules.map((r) => `${r.title}: ${r.guidance}`).join('\n') || source.envelopeTitle
+            ).slice(0, 4000),
+          },
+        ];
 
   try {
     const draftFn = ai.reader.draftNegotiationReply.bind(ai.reader);
@@ -3269,12 +3272,12 @@ export async function summarizeSignChangeRequests(
       draftFn({
         envelopeTitle: source.envelopeTitle,
         pageCount: source.pageCount,
-        commentPageNumber: primary.pageNumber,
+        commentPageNumber: boundedPageNum,
         commentQuoteExcerpt: primary.clauseExcerpt || null,
         commentBody: combinedBody,
         signerName: primary.signerName,
         signerRoleLabel: primary.signerRoleLabel,
-        pages: syntheticPages,
+        pages: trustedPages,
         playbookRules: source.playbookRules,
         language: input.language ?? 'vi',
       }),

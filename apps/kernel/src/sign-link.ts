@@ -2797,26 +2797,31 @@ export async function runSignChangeRequest(
     return { status: 'validation_error', message: firstIssue?.message ?? 'Invalid change request payload' };
   }
 
-  try {
-    const inserted = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ result: SignPublicChangeRequestResult | null }>`
-        SELECT ludy_sign.public_submit_change_request(
-          ${tokenHash}::text,
-          ${parsed.data.pageNumber}::integer,
-          ${parsed.data.clauseExcerpt}::text,
-          ${parsed.data.comment}::text
-        ) AS result
-      `.execute(db);
-      return rows[0]?.result ?? null;
-    });
-    if (!inserted) return { status: 'not_found' };
-    return { status: 'ok', result: inserted };
-  } catch (error: unknown) {
-    if (error instanceof Error && error.message.includes('SIGN_CHANGE_REQUEST_LIMIT_REACHED')) {
-      return { status: 'limit_reached' };
-    }
-    throw error;
+  // Strip NUL and control characters in Node before binding to PostgreSQL (PG rejects 0x00 in UTF-8 text with 22021).
+  const controlCharsRe = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+  const sanitizedExcerpt = parsed.data.clauseExcerpt.replace(controlCharsRe, '').trim();
+  const sanitizedComment = parsed.data.comment.replace(controlCharsRe, '').trim();
+  if (sanitizedComment.length < 1) {
+    return { status: 'validation_error', message: 'Comment must not be empty' };
   }
+
+  type SqlChangeRequestRow = SignPublicChangeRequestResult | { error: 'limit_reached' };
+  const inserted = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlChangeRequestRow | null }>`
+      SELECT ludy_sign.public_submit_change_request(
+        ${tokenHash}::text,
+        ${parsed.data.pageNumber}::integer,
+        ${sanitizedExcerpt}::text,
+        ${sanitizedComment}::text
+      ) AS result
+    `.execute(db);
+    return rows[0]?.result ?? null;
+  });
+  if (!inserted) return { status: 'not_found' };
+  if ('error' in inserted && inserted.error === 'limit_reached') {
+    return { status: 'limit_reached' };
+  }
+  return { status: 'ok', result: inserted as SignPublicChangeRequestResult };
 }
 
 const SIGN_EMBED_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;

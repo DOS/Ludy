@@ -2345,6 +2345,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Keyed SHA-256 hash of signer IP address recorded on post-sign deposit transfer notice without storing raw IP',
   },
+  'ludy_sign.envelope_change_request.clause_excerpt': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Contract clause excerpt cited in counterparty pre-sign change request; purged on org deletion',
+  },
+  'ludy_sign.envelope_change_request.comment': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Counterparty pre-sign clause change request note retained with envelope history; purged on org deletion',
+  },
   'ludy_sign.envelope_comment.quote_excerpt': {
     kind: 'free_text',
     handling: 'keep_record',

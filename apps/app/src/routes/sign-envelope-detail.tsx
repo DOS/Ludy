@@ -4559,7 +4559,7 @@ export function SignEnvelopeDetailPage() {
                 envelopeStatus={envelope.status}
                 sourceKind={envelope.sourceKind}
                 canWrite={Boolean(roleHere && roleHere !== 'viewer')}
-                onOpenRevision={() => setRevisionOpen(true)}
+                onOpenRevision={canCreateRevision ? () => setRevisionOpen(true) : undefined}
                 onJumpToPage={(targetPage) => {
                   const clamped = Math.min(Math.max(1, effectivePageCount), Math.max(1, targetPage));
                   setPageNumber(clamped);

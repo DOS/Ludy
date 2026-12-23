@@ -178,7 +178,7 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
                         type="button"
                         variant="link"
                         size="sm"
-                        className="h-auto p-0 text-xs"
+                        className="min-h-11 px-1 text-xs sm:h-auto sm:min-h-0 sm:p-0"
                         onClick={() => onJumpToPage(item.pageNumber)}
                       >
                         {t('pageBadge', { page: item.pageNumber })}

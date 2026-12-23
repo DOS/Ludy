@@ -308,7 +308,7 @@ BEGIN
     AND r.status = 'open';
 
   IF v_open_count >= 20 THEN
-    RAISE EXCEPTION 'SIGN_CHANGE_REQUEST_LIMIT_REACHED' USING ERRCODE = 'P0001';
+    RETURN pg_catalog.jsonb_build_object('error', 'limit_reached');
   END IF;
 
   INSERT INTO ludy_sign.envelope_change_request (

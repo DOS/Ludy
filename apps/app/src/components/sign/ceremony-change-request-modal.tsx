@@ -35,6 +35,7 @@ export interface CeremonyChangeRequestModalProps {
 export function CeremonyChangeRequestModal(props: CeremonyChangeRequestModalProps) {
   const { open, onOpenChange, token, currentPage, pageCount } = props;
   const t = useTranslations('sign.changeRequests');
+  const common = useTranslations('common');
   const maxPage = Math.max(1, Math.min(SIGN_CHANGE_REQUEST_MAX_PAGE, pageCount || 1));
 
   const [pageInput, setPageInput] = useState(String(Math.max(1, Math.min(maxPage, currentPage || 1))));
@@ -91,7 +92,7 @@ export function CeremonyChangeRequestModal(props: CeremonyChangeRequestModalProp
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg" data-testid="ceremony-change-request-dialog">
+      <DialogContent className="max-w-lg" closeLabel={common('close')} data-testid="ceremony-change-request-dialog">
         <DialogHeader>
           <DialogTitle>{t('modalTitle')}</DialogTitle>
           <DialogDescription>{t('modalDescription')}</DialogDescription>

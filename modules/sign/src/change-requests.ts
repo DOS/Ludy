@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Counterparty clause change-request thread before signing for Ludy eSign Wave 38B Slice 108 (#11871).
+import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   SIGN_READERS,
@@ -11,7 +12,10 @@ import {
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
-import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
+import {
+  assertCanAccessMeetingMinutesEnvelopeRow,
+  assertCanActOnMeetingMinutesEnvelope,
+} from './meeting-visibility.ts';
 import { listEffectivePlaybookRulesOnTrx } from './playbook.ts';
 import {
   tableWrite,
@@ -42,6 +46,10 @@ export interface SignChangeRequestSummarySource {
     guidance: string;
     severity: 'info' | 'warn' | 'critical';
     matchKeywords: string[];
+  }>;
+  pages: Array<{
+    page: number;
+    text: string;
   }>;
   aiStopped: boolean;
 }
@@ -85,32 +93,42 @@ const signEnvelopeChangeRequestsList = defineQuery({
   handler: async (ctx, input): Promise<SignEnvelopeChangeRequestsListResult> => {
     const env = await loadEnvelopeForChangeRequests(ctx, input.envelopeId);
 
-    const rows = await ctx.trx
-      .selectFrom('ludy_sign.envelope_change_request as r')
-      .innerJoin('ludy_sign.signer as s', (join) =>
-        join.onRef('s.org_id', '=', 'r.org_id').onRef('s.id', '=', 'r.signer_id'),
-      )
-      .select([
-        'r.id',
-        'r.envelope_id',
-        'r.signer_id',
-        's.name as signer_name',
-        's.role_label as signer_role_label',
-        'r.page_number',
-        'r.clause_excerpt',
-        'r.comment',
-        'r.status',
-        'r.resolved_by',
-        'r.resolved_at',
-        'r.created_at',
-        'r.updated_at',
-      ])
-      .where('r.org_id', '=', ctx.orgId)
-      .where('r.envelope_id', '=', env.id)
-      .orderBy('r.created_at', 'desc')
-      .orderBy('r.id', 'desc')
-      .limit(200)
-      .execute();
+    const [rows, openCountRow] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_change_request as r')
+        .innerJoin('ludy_sign.signer as s', (join) =>
+          join.onRef('s.org_id', '=', 'r.org_id').onRef('s.id', '=', 'r.signer_id'),
+        )
+        .select([
+          'r.id',
+          'r.envelope_id',
+          'r.signer_id',
+          's.name as signer_name',
+          's.role_label as signer_role_label',
+          'r.page_number',
+          'r.clause_excerpt',
+          'r.comment',
+          'r.status',
+          'r.resolved_by',
+          'r.resolved_at',
+          'r.created_at',
+          'r.updated_at',
+        ])
+        .where('r.org_id', '=', ctx.orgId)
+        .where('r.envelope_id', '=', env.id)
+        .orderBy(sql`CASE WHEN r.status = 'open' THEN 0 ELSE 1 END`, 'asc')
+        .orderBy('r.created_at', 'desc')
+        .orderBy('r.id', 'desc')
+        .limit(200)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_change_request')
+        .select((eb) => eb.fn.countAll<string>().as('cnt'))
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('status', '=', 'open')
+        .executeTakeFirst(),
+    ]);
 
     const items: SignEnvelopeChangeRequestItem[] = rows.map((row) => ({
       id: row.id,
@@ -128,7 +146,7 @@ const signEnvelopeChangeRequestsList = defineQuery({
       updatedAt: row.updated_at.toISOString(),
     }));
 
-    const openCount = items.filter((item) => item.status === 'open').length;
+    const openCount = Number(openCountRow?.cnt ?? '0');
     return { items, openCount };
   },
 });
@@ -150,6 +168,7 @@ const signEnvelopeChangeRequestResolve = defineCommand({
   handler: async (ctx, input): Promise<SignEnvelopeChangeRequestResolveResult> => {
     const userId = userIdOf(ctx);
     const env = await loadEnvelopeForChangeRequests(ctx, input.envelopeId, true);
+    assertCanActOnMeetingMinutesEnvelope(ctx, env, userId);
 
     const row = await ctx.trx
       .selectFrom('ludy_sign.envelope_change_request')
@@ -170,6 +189,14 @@ const signEnvelopeChangeRequestResolve = defineCommand({
         status: input.status,
         resolvedAt: row.resolved_at.toISOString(),
       };
+    }
+
+    if (row.status !== 'open') {
+      throw new DomainError(
+        'SIGN_CHANGE_REQUEST_ALREADY_RESOLVED',
+        409,
+        'Change request has already been resolved with a different status',
+      );
     }
 
     await ctx.trx
@@ -216,7 +243,7 @@ const signEnvelopeChangeRequestsSummarySource = defineQuery({
       );
     }
 
-    const [rows, { items: effectiveRules }, aiStopped] = await Promise.all([
+    const [rows, { items: effectiveRules }, aiStopped, pageRows] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_sign.envelope_change_request as r')
         .innerJoin('ludy_sign.signer as s', (join) =>
@@ -239,6 +266,14 @@ const signEnvelopeChangeRequestsSummarySource = defineQuery({
         .execute(),
       listEffectivePlaybookRulesOnTrx(ctx.trx, ctx.orgId),
       isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_page_text')
+        .select(['page_number', 'page_text'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .orderBy('page_number', 'asc')
+        .limit(25)
+        .execute(),
     ]);
 
     const rules = effectiveRules.filter((r) => r.active).slice(0, 15);
@@ -261,6 +296,9 @@ const signEnvelopeChangeRequestsSummarySource = defineQuery({
         severity: r.severity,
         matchKeywords: [...r.matchKeywords],
       })),
+      pages: pageRows
+        .filter((p) => p.page_text.trim().length > 0)
+        .map((p) => ({ page: p.page_number, text: p.page_text })),
       aiStopped,
     };
   },
