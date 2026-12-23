@@ -562,6 +562,9 @@ const citedLineNumbers = (raw: string, marksAware = false): string[] => {
 // (#11907, #11903) A stray combining mark or variation selector left in a text after composition (NFKC): only then does the mark-aware reading differ from the plain one, so a text without one is read once.
 const STRAY_MARK_RE = /\p{M}/u;
 const hasStrayMark = (text: string): boolean => STRAY_MARK_RE.test(safeNormalize(text, 'NFKC'));
+// The text composed (NFKC) with every mark left in it taken out: the text as a person who typed no stray mark wrote it (#11899, #11922).
+const STRAY_MARKS_RE = /\p{M}+/gu;
+const withoutStrayMarks = (text: string): string => safeNormalize(text, 'NFKC').replace(STRAY_MARKS_RE, '');
 
 const LINE_BREAK_RE = /[\r\n\u2028\u2029]+/u;
 
@@ -571,23 +574,27 @@ export function numberWordsGrounded(text: string, rawCitedText: string): boolean
   if (isFloodSentence(text)) return false;
   const citedText = withoutFloodLines(rawCitedText);
   // What a sentence puts in quotation marks is checked to be, word for word, in the cited text (`quotesGrounded`), a cut of a number included ("Một trăm chín" out of "một trăm chín mươi"): it is not read again here.
-  const sentence = withoutQuotedPhrases(text);
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
-  const citedLines = markWeightBeforeBreak(safeNormalize(citedText, 'NFKC')).split(LINE_BREAK_RE);
-  const groundedWith = (marksAware: boolean): boolean => {
-    const said = [...numberWordsIn(oneSpellingText(text)), ...readSpokenNumbers(sentence, false, true, marksAware)];
-    if (said.length === 0) return true;
-    const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...citedLines.flatMap((line) => citedLineNumbers(line, marksAware))]);
+  const groundedOn = (said: string, cited: string, marksAware: boolean): boolean => {
+    const sentence = withoutQuotedPhrases(said);
+    const citedLines = markWeightBeforeBreak(safeNormalize(cited, 'NFKC')).split(LINE_BREAK_RE);
+    const spoken = [...numberWordsIn(oneSpellingText(said)), ...readSpokenNumbers(sentence, false, true, marksAware)];
+    if (spoken.length === 0) return true;
+    const held = new Set([...numberWordsIn(citedSpellingText(cited)), ...citedLines.flatMap((line) => citedLineNumbers(line, marksAware))]);
     // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
     // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
-    return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
+    return spoken.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
   };
-  if (!groundedWith(false)) return false;
-  // (#11907, #11903) A stray mark in either text (a variation selector or a combining mark) must not change what a number says: glued to a "tư" or "tỉ" of the SENTENCE it does not end the number ("Có hai mươi tư\ufe0f vấn viên." says twenty
-  // consultants, not twenty-four), and between "năm" and "nay" of the CITED text it does not hide the year rule ("ba tỷ năm\ufe0f nay" is three billion, this year). So when a mark is left after composition the texts are read once more with the ends of
-  // numbers read as the cited side reads them and the marks skipped before a time word, and BOTH readings must ground the sentence: the second one can only drop a sentence, never keep one.
-  return !(hasStrayMark(sentence) || hasStrayMark(citedText)) || groundedWith(true);
+  if (!groundedOn(text, citedText, false)) return false;
+  // (#11907, #11903) A stray mark in either text (a variation selector or a combining mark that composes with nothing) must not change what a number says: glued to a "tư" or "tỉ" of the SENTENCE it does not end the number ("Có hai mươi tư\ufe0f vấn
+  // viên." says twenty consultants, not twenty-four), and between "năm" and "nay" of the CITED text it does not hide the year rule ("ba tỷ năm\ufe0f nay" is three billion, this year). So when a mark is left after composition the texts are read once more
+  // with the ends of numbers read as the cited side reads them and the marks skipped before a time word, and BOTH readings must ground the sentence: the second one can only drop a sentence, never keep one.
+  if (!(hasStrayMark(withoutQuotedPhrases(text)) || hasStrayMark(citedText))) return true;
+  if (!groundedOn(text, citedText, true)) return false;
+  // (#11899, #11922) And once more on the two texts with the stray marks taken out, the verdict of the text with no mark: a mark between two number words of the cited text splits the run ("hai mươi tư\ufe0f triệu" is no "hai mươi bốn" and "người"), and
+  // a mark in front of the unit of a number of the sentence hides the unit from the comparison ("hai mươi tư\ufe0f ngày"). The sentence must be grounded as the text without the marks is, so this too can only drop.
+  return groundedOn(withoutStrayMarks(text), withoutStrayMarks(citedText), false);
 }
 
 export { dayWordsGrounded, dayWordsIn } from '../day-words.ts';
