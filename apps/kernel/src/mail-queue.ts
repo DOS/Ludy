@@ -8,10 +8,10 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import type { QueuedMailBegin } from '@ludy/kernel';
 import {
-  EMAIL_PROVIDER_ACCOUNT_BINDING,
-  zEmailProviderSealedSecretPayload,
+  emailProviderSecretBinding,
+  zEmailProviderOutboundSecretPayload,
   type EmailByoProvider,
-  type EmailProviderSealedSecretPayload,
+  type EmailProviderOutboundSecretPayload,
 } from '@ludy/kernel-contract';
 import { memberBriefingRuntime, DomainError, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import {
@@ -234,13 +234,13 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string): Promise<Res
   }
   const envelopeCopy = Buffer.from(row.envelope);
   let rawSecretJson: string | null = null;
-  let secretPayload: EmailProviderSealedSecretPayload | null = null;
+  let secretPayload: EmailProviderOutboundSecretPayload | null = null;
   try {
     rawSecretJson = deps.broker.open(
       { keyId: row.key_id, envelope: envelopeCopy },
-      { orgId, provider: EMAIL_PROVIDER_ACCOUNT_BINDING, externalAccountId: row.account_id },
+      emailProviderSecretBinding(orgId, row.provider, row.account_id, 'outbound'),
     );
-    const parsed = zEmailProviderSealedSecretPayload.safeParse(JSON.parse(rawSecretJson));
+    const parsed = zEmailProviderOutboundSecretPayload.safeParse(JSON.parse(rawSecretJson));
     if (!parsed.success || parsed.data.provider !== row.provider) {
       return { kind: 'byo_failed', accountId: row.account_id, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
     }
@@ -256,15 +256,11 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string): Promise<Res
     if (!secretPayload) return;
     if (secretPayload.provider === 'resend') {
       secretPayload.apiKey = '';
-      if (secretPayload.webhookSecret) secretPayload.webhookSecret = '';
     } else if (secretPayload.provider === 'ses') {
       secretPayload.accessKeyId = '';
       secretPayload.secretAccessKey = '';
     } else {
       secretPayload.serverToken = '';
-      if (secretPayload.webhookSecret) secretPayload.webhookSecret = '';
-      if (secretPayload.webhookUsername) secretPayload.webhookUsername = '';
-      if (secretPayload.webhookPassword) secretPayload.webhookPassword = '';
     }
     secretPayload = null;
   };

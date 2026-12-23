@@ -76,7 +76,7 @@ export const emailManifest = defineModule({
         'updated_at',
       ]),
       // Sealed BYO email provider credentials: definer-only MACHINERY table (zero grants to login roles).
-      provider_account_secret: columns(['org_id', 'id', 'provider_account_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
+      provider_account_secret: columns(['org_id', 'id', 'provider_account_id', 'purpose', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
       // Org-bound BYO email provider webhook event pending queue: definer-only MACHINERY table.
       provider_event_pending: columns([
         'org_id',
@@ -88,7 +88,7 @@ export const emailManifest = defineModule({
         'kind',
         'occurred_at',
         'detail',
-        'created_at',
+        'received_at',
       ]),
       // A domain an org sends from and what the last DNS check found. verify_token is the value of the proof-of-control TXT record, published in
       // DNS by design, so internal.

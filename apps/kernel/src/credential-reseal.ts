@@ -30,7 +30,7 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { DomainError, unwrapMediaKeyWithSubkey, wrapMediaKeyWithSubkey, type CredentialBroker, type MediaKind, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { EXTERNAL_MCP_CREDENTIAL_PROVIDER, SUBJECT_KEY_RESEAL_BATCH, type SealedCalendarCredential, type SealedChannelCredential } from '@ludy/kernel';
-import { EMAIL_PROVIDER_ACCOUNT_BINDING, ENRICHMENT_CONNECTOR_BINDING_PROVIDER, HR_CHAT_PROVIDER, MEETING_CHAT_PROVIDER, SOCIAL_LISTENING_BINDING_PROVIDER, calendarBinding, type CalendarProvider, type ChatTarget } from '@ludy/kernel-contract';
+import { ENRICHMENT_CONNECTOR_BINDING_PROVIDER, HR_CHAT_PROVIDER, MEETING_CHAT_PROVIDER, SOCIAL_LISTENING_BINDING_PROVIDER, calendarBinding, emailProviderSecretBinding, type CalendarProvider, type ChatTarget, type EmailByoProvider, type EmailProviderSecretPurpose } from '@ludy/kernel-contract';
 import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { CHAT_ALERT_PROVIDER, type SealedChatAlert } from '@ludy/mod-social';
 import { caldavUrlHashFromSecret } from './caldav-url-hash.ts';
@@ -587,17 +587,25 @@ async function resealCrmConnectorSecret(deps: ResealDeps, row: { org_id: string;
 }
 
 // Per-org BYO email provider credentials (#11940) still under an older key, via worker-only definers
-// so rotation reaches orgs regardless of apps_off without needing a user actor.
+// so rotation reaches orgs regardless of apps_off without needing a user actor (covers both outbound and webhook envelopes).
 async function resealEmailProviderSecrets(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
   let after = null as { sealed: Date; id: string } | null;
   for (let page = 0; page < RESEAL_PAGES; page += 1) {
-    const { rows } = await sql<{ org_id: string; provider_account_id: string; key_id: string; sealed_at: Date }>`
-      SELECT org_id, provider_account_id, key_id, sealed_at
+    const { rows } = await sql<{
+      org_id: string;
+      secret_id: string;
+      provider_account_id: string;
+      provider: EmailByoProvider;
+      purpose: EmailProviderSecretPurpose;
+      key_id: string;
+      sealed_at: Date;
+    }>`
+      SELECT org_id, secret_id, provider_account_id, provider, purpose, key_id, sealed_at
       FROM ludy_email.provider_account_secret_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)
     `.execute(db);
     for (const row of rows) {
       const done = await resealEmailProviderSecret(deps, row).catch((error: unknown) => {
-        console.error(`[credential-reseal] email provider ${row.provider_account_id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
+        console.error(`[credential-reseal] email provider ${row.secret_id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
         return false;
       });
       if (done) outcome.resealed += 1;
@@ -605,18 +613,25 @@ async function resealEmailProviderSecrets(deps: ResealDeps, db: Db, current: str
     }
     const last = rows.at(-1);
     if (!last || rows.length < RESEAL_LIMIT) break;
-    after = { sealed: last.sealed_at, id: last.provider_account_id };
+    after = { sealed: last.sealed_at, id: last.secret_id };
   }
 }
 
-async function resealEmailProviderSecret(deps: ResealDeps, row: { org_id: string; provider_account_id: string }): Promise<boolean> {
-  const { rows } = await sql<{ provider_account_id: string; key_id: string; envelope: Buffer }>`
-    SELECT provider_account_id, key_id, envelope
-    FROM ludy_email.provider_account_secret_reseal_get(${row.org_id}::uuid, ${row.provider_account_id}::uuid)
+async function resealEmailProviderSecret(deps: ResealDeps, row: { org_id: string; secret_id: string }): Promise<boolean> {
+  const { rows } = await sql<{
+    secret_id: string;
+    provider_account_id: string;
+    provider: EmailByoProvider;
+    purpose: EmailProviderSecretPurpose;
+    key_id: string;
+    envelope: Buffer;
+  }>`
+    SELECT secret_id, provider_account_id, provider, purpose, key_id, envelope
+    FROM ludy_email.provider_account_secret_reseal_get(${row.org_id}::uuid, ${row.secret_id}::uuid)
   `.execute(deps.workerDb);
   const sealed = rows[0];
   if (!sealed) return false;
-  const binding = { orgId: row.org_id, provider: EMAIL_PROVIDER_ACCOUNT_BINDING, externalAccountId: sealed.provider_account_id };
+  const binding = emailProviderSecretBinding(row.org_id, sealed.provider, sealed.provider_account_id, sealed.purpose);
   const envelope = Buffer.from(sealed.envelope);
   let secret: string | null = null;
   try {
@@ -625,7 +640,7 @@ async function resealEmailProviderSecret(deps: ResealDeps, row: { org_id: string
     const { rows: stored } = await sql<{ resealed: boolean }>`
       SELECT ludy_email.provider_account_secret_reseal(
         ${row.org_id}::uuid,
-        ${row.provider_account_id}::uuid,
+        ${row.secret_id}::uuid,
         ${sealed.key_id},
         ${createHash('sha256').update(envelope).digest('hex')},
         ${next.keyId},

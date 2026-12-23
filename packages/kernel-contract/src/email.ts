@@ -49,6 +49,20 @@ export const EMAIL_PROVIDER_SES_REGIONS = [
 ] as const;
 export type EmailProviderSesRegion = (typeof EMAIL_PROVIDER_SES_REGIONS)[number];
 export const EMAIL_PROVIDER_ACCOUNT_BINDING = 'email_provider_account' as const;
+export const EMAIL_PROVIDER_SECRET_PURPOSES = ['outbound', 'webhook'] as const;
+export type EmailProviderSecretPurpose = (typeof EMAIL_PROVIDER_SECRET_PURPOSES)[number];
+export function emailProviderSecretBinding(
+  orgId: string,
+  provider: EmailByoProvider,
+  accountId: string,
+  purpose: EmailProviderSecretPurpose,
+): { orgId: string; provider: string; externalAccountId: string } {
+  return {
+    orgId,
+    provider: `${EMAIL_PROVIDER_ACCOUNT_BINDING}:${provider}:${purpose}`,
+    externalAccountId: accountId,
+  };
+}
 export const EMAIL_PROVIDER_WEBHOOK_PATH_PREFIX = '/webhooks/mail/org' as const;
 export const EMAIL_RECORD_PURPOSES = ['verify', 'spf', 'dkim', 'dmarc'] as const;
 export type EmailRecordPurpose = (typeof EMAIL_RECORD_PURPOSES)[number];
@@ -3225,7 +3239,8 @@ export const zEmailProviderSealedEnvelope = z.strictObject({
 });
 export type EmailProviderSealedEnvelope = z.infer<typeof zEmailProviderSealedEnvelope>;
 
-// Internal Runtime.execute input for email.provider.configure (carries ONLY sealed envelope, never plaintext secrets).
+// Internal Runtime.execute input for email.provider.configure (carries ONLY sealed envelopes, never plaintext secrets).
+// Outbound API credentials and inbound webhook verification secrets are sealed separately under distinct purposes and AAD bindings.
 export const zEmailProviderConfigureInput = z.strictObject({
   accountId: zId,
   provider: z.enum(EMAIL_BYO_PROVIDERS),
@@ -3239,6 +3254,7 @@ export const zEmailProviderConfigureInput = z.strictObject({
   postmarkBroadcastStream: zPostmarkStream.transform((v) => v ?? null),
   postmarkWebhookSecretHeader: zPostmarkWebhookHeader.transform((v) => v ?? null),
   credential: zEmailProviderSealedEnvelope,
+  webhookCredential: zEmailProviderSealedEnvelope.nullable().default(null),
 });
 export type EmailProviderConfigureInput = z.infer<typeof zEmailProviderConfigureInput>;
 
@@ -3280,11 +3296,10 @@ export const zEmailProviderDisconnectResult = z.strictObject({
 });
 export type EmailProviderDisconnectResult = z.infer<typeof zEmailProviderDisconnectResult>;
 
-export const zEmailProviderSealedSecretPayload = z.discriminatedUnion('provider', [
+export const zEmailProviderOutboundSecretPayload = z.discriminatedUnion('provider', [
   z.strictObject({
     provider: z.literal('resend'),
     apiKey: zNonEmptySecret,
-    webhookSecret: zNonEmptySecret.optional(),
   }),
   z.strictObject({
     provider: z.literal('ses'),
@@ -3294,12 +3309,23 @@ export const zEmailProviderSealedSecretPayload = z.discriminatedUnion('provider'
   z.strictObject({
     provider: z.literal('postmark'),
     serverToken: zNonEmptySecret,
+  }),
+]);
+export type EmailProviderOutboundSecretPayload = z.infer<typeof zEmailProviderOutboundSecretPayload>;
+
+export const zEmailProviderWebhookSecretPayload = z.discriminatedUnion('provider', [
+  z.strictObject({
+    provider: z.literal('resend'),
+    webhookSecret: zNonEmptySecret,
+  }),
+  z.strictObject({
+    provider: z.literal('postmark'),
     webhookSecret: zNonEmptySecret.optional(),
     webhookUsername: zNonEmptySecret.optional(),
     webhookPassword: zNonEmptySecret.optional(),
   }),
 ]);
-export type EmailProviderSealedSecretPayload = z.infer<typeof zEmailProviderSealedSecretPayload>;
+export type EmailProviderWebhookSecretPayload = z.infer<typeof zEmailProviderWebhookSecretPayload>;
 
 
 

@@ -7,10 +7,11 @@
 //   and enforce a per-IP RateLimiter before bodyLimit (512 KiB max, Cache-Control: no-store).
 // - Resolves (provider, webhookKey) via orgless SECURITY DEFINER ludy_email.provider_account_webhook_lookup,
 //   which verifies org_app_on(org_id, 'email'), active tenant, active provider_account, webhook_configured = true,
-//   and joins the sealed secret envelope.
+//   and joins ONLY purpose = 'webhook' verification material (outbound provider API keys never leave the DB here).
 // - Enforces per-org billing entitlement (entitledTo(..., 'email')) and fresh app enablement (runtime.appOn(..., 'email', { fresh: true }))
 //   before touching the secret; unentitled or disabled orgs return opaque 404.
-// - Opens the CredentialBroker envelope bound to { orgId, provider: 'email_provider_account', externalAccountId: accountId }
+// - Opens the purpose = 'webhook' CredentialBroker envelope (for Resend/Postmark; SES uses SNS X.509 + topic ARN with no shared secret)
+//   bound to { orgId, provider: 'email_provider_account:<provider>:webhook', externalAccountId: accountId }
 //   and verifies the provider signature / auth headers BEFORE JSON.parse (Resend Svix HMAC-SHA256, Amazon SES SNS X.509 + topic ARN,
 //   Postmark constant-time custom secret header and/or Basic Auth). Fails closed with 401 when no webhook auth secret is configured.
 // - Enqueues verified events via ludy_email.provider_event_enqueue(org_id, provider, events) strictly bound to the
@@ -18,11 +19,11 @@
 import type { X509Certificate } from 'node:crypto';
 import { sql } from 'kysely';
 import {
-  EMAIL_PROVIDER_ACCOUNT_BINDING,
   EMAIL_PROVIDER_WEBHOOK_PATH_PREFIX,
-  zEmailProviderSealedSecretPayload,
+  emailProviderSecretBinding,
+  zEmailProviderWebhookSecretPayload,
   type EmailByoProvider,
-  type EmailProviderSealedSecretPayload,
+  type EmailProviderWebhookSecretPayload,
 } from '@ludy/kernel-contract';
 import { entitledTo, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import {
@@ -78,24 +79,25 @@ interface LookupRow {
   ses_region: string | null;
   ses_sns_topic_arn: string | null;
   postmark_webhook_secret_header: string | null;
-  key_id: string;
-  envelope: Buffer;
+  key_id: string | null;
+  envelope: Buffer | null;
 }
 
-function clearSecretPayload(payload: EmailProviderSealedSecretPayload | null): void {
+function clearWebhookSecretPayload(payload: EmailProviderWebhookSecretPayload | null): void {
   if (!payload) return;
   if (payload.provider === 'resend') {
-    payload.apiKey = '';
-    if (payload.webhookSecret) payload.webhookSecret = '';
-  } else if (payload.provider === 'ses') {
-    payload.accessKeyId = '';
-    payload.secretAccessKey = '';
+    payload.webhookSecret = '';
   } else {
-    payload.serverToken = '';
     if (payload.webhookSecret) payload.webhookSecret = '';
     if (payload.webhookUsername) payload.webhookUsername = '';
     if (payload.webhookPassword) payload.webhookPassword = '';
   }
+}
+
+function pgErrorCodeOf(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' ? code : null;
 }
 
 export async function acceptEmailProviderWebhook(
@@ -107,9 +109,6 @@ export async function acceptEmailProviderWebhook(
 ): Promise<EmailProviderWebhookOutcome> {
   if (!isValidEmailProviderName(request.provider) || !isValidEmailProviderWebhookKey(request.webhookKey)) {
     return { status: 404 };
-  }
-  if (broker.id === 'none') {
-    return { status: 503, code: 'WEBHOOK_UNAVAILABLE', retryAfterSeconds: CAPACITY_RETRY_AFTER_SECONDS };
   }
   if (request.bodyBytes <= 0 || request.bodyBytes > MAX_MAIL_WEBHOOK_BYTES) {
     return { status: 400, code: 'WEBHOOK_MALFORMED' };
@@ -129,37 +128,40 @@ export async function acceptEmailProviderWebhook(
   const appEnabled = await runtime.appOn(found.org_id, 'email', { fresh: true });
   if (!appEnabled) return { status: 404 };
 
-  const envelopeCopy = Buffer.from(found.envelope);
-  let rawSecretJson: string | null = null;
-  let secretPayload: EmailProviderSealedSecretPayload | null = null;
-  try {
-    rawSecretJson = broker.open(
-      { keyId: found.key_id, envelope: envelopeCopy },
-      { orgId: found.org_id, provider: EMAIL_PROVIDER_ACCOUNT_BINDING, externalAccountId: found.account_id },
-    );
-    const parsed = zEmailProviderSealedSecretPayload.safeParse(JSON.parse(rawSecretJson));
-    if (!parsed.success || parsed.data.provider !== found.provider) {
+  let webhookSecretPayload: EmailProviderWebhookSecretPayload | null = null;
+  if (found.provider !== 'ses') {
+    if (broker.id === 'none') {
       return { status: 503, code: 'WEBHOOK_UNAVAILABLE', retryAfterSeconds: CAPACITY_RETRY_AFTER_SECONDS };
     }
-    secretPayload = parsed.data;
-  } catch (error) {
-    console.error('[email-provider-webhook] secret open failed:', error instanceof Error ? error.name : 'error');
-    return { status: 503, code: 'WEBHOOK_UNAVAILABLE', retryAfterSeconds: CAPACITY_RETRY_AFTER_SECONDS };
-  } finally {
-    envelopeCopy.fill(0);
-    rawSecretJson = null;
+    if (!found.key_id || !found.envelope) {
+      return { status: 401, code: 'WEBHOOK_SIGNATURE' };
+    }
+    const envelopeCopy = Buffer.from(found.envelope);
+    let rawSecretJson: string | null = null;
+    try {
+      rawSecretJson = broker.open(
+        { keyId: found.key_id, envelope: envelopeCopy },
+        emailProviderSecretBinding(found.org_id, found.provider, found.account_id, 'webhook'),
+      );
+      const parsed = zEmailProviderWebhookSecretPayload.safeParse(JSON.parse(rawSecretJson));
+      if (!parsed.success || parsed.data.provider !== found.provider) {
+        return { status: 503, code: 'WEBHOOK_UNAVAILABLE', retryAfterSeconds: CAPACITY_RETRY_AFTER_SECONDS };
+      }
+      webhookSecretPayload = parsed.data;
+    } catch (error) {
+      console.error('[email-provider-webhook] secret open failed:', error instanceof Error ? error.name : 'error');
+      return { status: 503, code: 'WEBHOOK_UNAVAILABLE', retryAfterSeconds: CAPACITY_RETRY_AFTER_SECONDS };
+    } finally {
+      envelopeCopy.fill(0);
+      rawSecretJson = null;
+    }
   }
 
   const now = options.now ?? Date.now();
   let events: MailEvent[];
   try {
     const webhookReq = { headers: request.headers, body: request.rawBody };
-    if (secretPayload.provider === 'resend') {
-      if (!secretPayload.webhookSecret) {
-        return { status: 401, code: 'WEBHOOK_SIGNATURE' };
-      }
-      events = parseResendWebhook(secretPayload.webhookSecret, webhookReq, now);
-    } else if (secretPayload.provider === 'ses') {
+    if (found.provider === 'ses') {
       if (!found.ses_region || !found.ses_sns_topic_arn) {
         return { status: 401, code: 'WEBHOOK_SIGNATURE' };
       }
@@ -173,23 +175,30 @@ export async function acceptEmailProviderWebhook(
         webhookReq,
         now,
       );
-    } else {
-      const hasSecret = Boolean(secretPayload.webhookSecret);
-      const hasBasic = Boolean(secretPayload.webhookUsername && secretPayload.webhookPassword);
+    } else if (webhookSecretPayload?.provider === 'resend') {
+      if (!webhookSecretPayload.webhookSecret) {
+        return { status: 401, code: 'WEBHOOK_SIGNATURE' };
+      }
+      events = parseResendWebhook(webhookSecretPayload.webhookSecret, webhookReq, now);
+    } else if (webhookSecretPayload?.provider === 'postmark') {
+      const hasSecret = Boolean(webhookSecretPayload.webhookSecret);
+      const hasBasic = Boolean(webhookSecretPayload.webhookUsername && webhookSecretPayload.webhookPassword);
       if (!hasSecret && !hasBasic) {
         return { status: 401, code: 'WEBHOOK_SIGNATURE' };
       }
       const postmarkOpts: PostmarkWebhookOptions = {
-        ...(secretPayload.webhookSecret ? { webhookSecret: secretPayload.webhookSecret } : {}),
+        ...(webhookSecretPayload.webhookSecret ? { webhookSecret: webhookSecretPayload.webhookSecret } : {}),
         ...(found.postmark_webhook_secret_header ? { webhookSecretHeader: found.postmark_webhook_secret_header } : {}),
-        ...(secretPayload.webhookUsername && secretPayload.webhookPassword
+        ...(webhookSecretPayload.webhookUsername && webhookSecretPayload.webhookPassword
           ? {
-              webhookUsername: secretPayload.webhookUsername,
-              webhookPassword: secretPayload.webhookPassword,
+              webhookUsername: webhookSecretPayload.webhookUsername,
+              webhookPassword: webhookSecretPayload.webhookPassword,
             }
           : {}),
       };
       events = parsePostmarkWebhook(postmarkOpts, webhookReq, now);
+    } else {
+      return { status: 401, code: 'WEBHOOK_SIGNATURE' };
     }
   } catch (error) {
     if (!(error instanceof WebhookRejected)) throw error;
@@ -199,17 +208,24 @@ export async function acceptEmailProviderWebhook(
     }
     return { status: 401, code: 'WEBHOOK_SIGNATURE' };
   } finally {
-    clearSecretPayload(secretPayload);
-    secretPayload = null;
+    clearWebhookSecretPayload(webhookSecretPayload);
+    webhookSecretPayload = null;
   }
 
   // An event type Ludy does not record (e.g. opened/clicked): acknowledged so the provider stops retrying.
   if (events.length === 0) return { status: 200, queued: 0 };
 
-  const queued = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ queued: number }>`
-      SELECT ludy_email.provider_event_enqueue(${found.org_id}::uuid, ${found.provider}, ${JSON.stringify(events)}::jsonb) AS queued`.execute(db);
-    return Number(rows[0]?.queued ?? 0);
-  });
-  return { status: 202, queued };
+  try {
+    const queued = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ queued: number }>`
+        SELECT ludy_email.provider_event_enqueue(${found.org_id}::uuid, ${found.provider}, ${JSON.stringify(events)}::jsonb) AS queued`.execute(db);
+      return Number(rows[0]?.queued ?? 0);
+    });
+    return { status: 202, queued };
+  } catch (error) {
+    if (pgErrorCodeOf(error) === '53000') {
+      return { status: 503, code: 'WEBHOOK_CAPACITY', retryAfterSeconds: CAPACITY_RETRY_AFTER_SECONDS };
+    }
+    throw error;
+  }
 }

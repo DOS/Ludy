@@ -4,13 +4,15 @@
 // and executes read-only provider connection tests via @ludy/mail (Resend, Amazon SES, Postmark).
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
-  EMAIL_PROVIDER_ACCOUNT_BINDING,
-  zEmailProviderSealedSecretPayload,
+  emailProviderSecretBinding,
+  zEmailProviderOutboundSecretPayload,
+  zEmailProviderWebhookSecretPayload,
   type EmailProviderAccountView,
   type EmailProviderConfigureCall,
   type EmailProviderGetResult,
-  type EmailProviderSealedSecretPayload,
+  type EmailProviderOutboundSecretPayload,
   type EmailProviderTestResult,
+  type EmailProviderWebhookSecretPayload,
 } from '@ludy/kernel-contract';
 import { DomainError, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import {
@@ -54,16 +56,23 @@ function maskProviderKey(secret: string): string {
   return `••••${clean.slice(-4)}`;
 }
 
-function clearPayload(payload: EmailProviderSealedSecretPayload | null): void {
+function clearOutboundPayload(payload: EmailProviderOutboundSecretPayload | null): void {
   if (!payload) return;
   if (payload.provider === 'resend') {
     payload.apiKey = '';
-    if (payload.webhookSecret) payload.webhookSecret = '';
   } else if (payload.provider === 'ses') {
     payload.accessKeyId = '';
     payload.secretAccessKey = '';
   } else {
     payload.serverToken = '';
+  }
+}
+
+function clearWebhookPayload(payload: EmailProviderWebhookSecretPayload | null): void {
+  if (!payload) return;
+  if (payload.provider === 'resend') {
+    payload.webhookSecret = '';
+  } else {
     if (payload.webhookSecret) payload.webhookSecret = '';
     if (payload.webhookUsername) payload.webhookUsername = '';
     if (payload.webhookPassword) payload.webhookPassword = '';
@@ -102,20 +111,43 @@ function requireBroker(broker: CredentialBroker | undefined): CredentialBroker {
   return broker;
 }
 
-function openExistingPayload(
+function openExistingOutboundPayload(
   broker: CredentialBroker,
   orgId: string,
   existing: EmailProviderSealedGetResult,
-): EmailProviderSealedSecretPayload | null {
-  if (!existing.sealedCredential) return null;
-  const envelope = Buffer.from(existing.sealedCredential.envelope, 'base64');
+): EmailProviderOutboundSecretPayload | null {
+  if (!existing.outboundCredential) return null;
+  const envelope = Buffer.from(existing.outboundCredential.envelope, 'base64');
   let raw: string | null = null;
   try {
     raw = broker.open(
-      { keyId: existing.sealedCredential.keyId, envelope },
-      { orgId, provider: EMAIL_PROVIDER_ACCOUNT_BINDING, externalAccountId: existing.account.id },
+      { keyId: existing.outboundCredential.keyId, envelope },
+      emailProviderSecretBinding(orgId, existing.account.provider, existing.account.id, 'outbound'),
     );
-    const parsed = zEmailProviderSealedSecretPayload.safeParse(JSON.parse(raw));
+    const parsed = zEmailProviderOutboundSecretPayload.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  } finally {
+    envelope.fill(0);
+    raw = null;
+  }
+}
+
+function openExistingWebhookPayload(
+  broker: CredentialBroker,
+  orgId: string,
+  existing: EmailProviderSealedGetResult,
+): EmailProviderWebhookSecretPayload | null {
+  if (!existing.webhookCredential) return null;
+  const envelope = Buffer.from(existing.webhookCredential.envelope, 'base64');
+  let raw: string | null = null;
+  try {
+    raw = broker.open(
+      { keyId: existing.webhookCredential.keyId, envelope },
+      emailProviderSecretBinding(orgId, existing.account.provider, existing.account.id, 'webhook'),
+    );
+    const parsed = zEmailProviderWebhookSecretPayload.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
@@ -144,9 +176,12 @@ export async function configureEmailProviderAccount(args: {
   const sameProvider = existing !== null && existing.account.provider === args.input.provider;
   const accountId = sameProvider ? existing.account.id : randomUUID();
   const webhookKey = sameProvider ? existing.webhookKey : randomBytes(16).toString('hex');
-  let existingPayload = sameProvider ? openExistingPayload(broker, args.orgId, existing) : null;
-  let nextPayload: EmailProviderSealedSecretPayload | null = null;
-  let serialized: string | null = null;
+  let existingOutbound = sameProvider ? openExistingOutboundPayload(broker, args.orgId, existing) : null;
+  let existingWebhook = sameProvider ? openExistingWebhookPayload(broker, args.orgId, existing) : null;
+  let nextOutbound: EmailProviderOutboundSecretPayload | null = null;
+  let nextWebhook: EmailProviderWebhookSecretPayload | null = null;
+  let serializedOutbound: string | null = null;
+  let serializedWebhook: string | null = null;
 
   try {
     let webhookConfigured = false;
@@ -159,28 +194,29 @@ export async function configureEmailProviderAccount(args: {
     let postmarkWebhookSecretHeader: string | null = null;
 
     if (args.input.provider === 'resend') {
-      const prev = existingPayload?.provider === 'resend' ? existingPayload : null;
-      const apiKey = (args.input.apiKey?.trim() ?? '') || (prev?.apiKey ?? '');
+      const prevOut = existingOutbound?.provider === 'resend' ? existingOutbound : null;
+      const prevWh = existingWebhook?.provider === 'resend' ? existingWebhook : null;
+      const apiKey = (args.input.apiKey?.trim() ?? '') || (prevOut?.apiKey ?? '');
       if (!apiKey || hasControlChar(apiKey)) {
         throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Vui lòng nhập Resend API key hợp lệ');
       }
       const webhookSecret = args.input.clearWebhookSecret
         ? undefined
-        : (args.input.webhookSecret?.trim() ?? '') || prev?.webhookSecret;
+        : (args.input.webhookSecret?.trim() ?? '') || prevWh?.webhookSecret;
       if (webhookSecret !== undefined && hasControlChar(webhookSecret)) {
         throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Webhook signing secret của Resend không hợp lệ');
       }
-      nextPayload = {
+      nextOutbound = {
         provider: 'resend',
         apiKey,
-        ...(webhookSecret ? { webhookSecret } : {}),
       };
+      nextWebhook = webhookSecret ? { provider: 'resend', webhookSecret } : null;
       webhookConfigured = Boolean(webhookSecret);
       maskedKeyHint = maskProviderKey(apiKey);
     } else if (args.input.provider === 'ses') {
-      const prev = existingPayload?.provider === 'ses' ? existingPayload : null;
-      const accessKeyId = (args.input.accessKeyId?.trim() ?? '') || (prev?.accessKeyId ?? '');
-      const secretAccessKey = (args.input.secretAccessKey?.trim() ?? '') || (prev?.secretAccessKey ?? '');
+      const prevOut = existingOutbound?.provider === 'ses' ? existingOutbound : null;
+      const accessKeyId = (args.input.accessKeyId?.trim() ?? '') || (prevOut?.accessKeyId ?? '');
+      const secretAccessKey = (args.input.secretAccessKey?.trim() ?? '') || (prevOut?.secretAccessKey ?? '');
       if (!accessKeyId || !secretAccessKey || hasControlChar(accessKeyId) || hasControlChar(secretAccessKey)) {
         throw new DomainError(
           'EMAIL_PROVIDER_INVALID',
@@ -204,16 +240,19 @@ export async function configureEmailProviderAccount(args: {
           'Khu vực trong SNS Topic ARN phải trùng khớp với khu vực Amazon SES đã chọn',
         );
       }
-      nextPayload = {
+      nextOutbound = {
         provider: 'ses',
         accessKeyId,
         secretAccessKey,
       };
+      // SES webhooks verify SNS X.509 signature + topic ARN; no shared webhook secret envelope is stored.
+      nextWebhook = null;
       webhookConfigured = Boolean(sesSnsTopicArn);
       maskedKeyHint = maskProviderKey(accessKeyId);
     } else {
-      const prev = existingPayload?.provider === 'postmark' ? existingPayload : null;
-      const serverToken = (args.input.serverToken?.trim() ?? '') || (prev?.serverToken ?? '');
+      const prevOut = existingOutbound?.provider === 'postmark' ? existingOutbound : null;
+      const prevWh = existingWebhook?.provider === 'postmark' ? existingWebhook : null;
+      const serverToken = (args.input.serverToken?.trim() ?? '') || (prevOut?.serverToken ?? '');
       if (!serverToken || !isPrintableAsciiToken(serverToken)) {
         throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Vui lòng nhập Postmark Server Token hợp lệ');
       }
@@ -238,16 +277,16 @@ export async function configureEmailProviderAccount(args: {
       }
       const webhookSecret = args.input.clearWebhookSecret
         ? undefined
-        : (args.input.webhookSecret?.trim() ?? '') || prev?.webhookSecret;
+        : (args.input.webhookSecret?.trim() ?? '') || prevWh?.webhookSecret;
       if (webhookSecret !== undefined && hasControlChar(webhookSecret)) {
         throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Webhook secret của Postmark không hợp lệ');
       }
       const webhookUsername = args.input.clearWebhookBasicAuth
         ? undefined
-        : (args.input.webhookUsername?.trim() ?? '') || prev?.webhookUsername;
+        : (args.input.webhookUsername?.trim() ?? '') || prevWh?.webhookUsername;
       const webhookPassword = args.input.clearWebhookBasicAuth
         ? undefined
-        : (args.input.webhookPassword?.trim() ?? '') || prev?.webhookPassword;
+        : (args.input.webhookPassword?.trim() ?? '') || prevWh?.webhookPassword;
       if (Boolean(webhookUsername) !== Boolean(webhookPassword)) {
         throw new DomainError(
           'EMAIL_PROVIDER_INVALID',
@@ -261,22 +300,39 @@ export async function configureEmailProviderAccount(args: {
       if (webhookPassword && hasControlChar(webhookPassword)) {
         throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Mật khẩu Basic Auth của Postmark không hợp lệ');
       }
-      nextPayload = {
+      nextOutbound = {
         provider: 'postmark',
         serverToken,
-        ...(webhookSecret ? { webhookSecret } : {}),
-        ...(webhookUsername && webhookPassword ? { webhookUsername, webhookPassword } : {}),
       };
-      webhookConfigured = Boolean(webhookSecret || (webhookUsername && webhookPassword));
+      nextWebhook =
+        webhookSecret || (webhookUsername && webhookPassword)
+          ? {
+              provider: 'postmark',
+              ...(webhookSecret ? { webhookSecret } : {}),
+              ...(webhookUsername && webhookPassword ? { webhookUsername, webhookPassword } : {}),
+            }
+          : null;
+      webhookConfigured = Boolean(nextWebhook);
       maskedKeyHint = maskProviderKey(serverToken);
     }
 
-    serialized = JSON.stringify(nextPayload);
-    const sealed = broker.seal(serialized, {
-      orgId: args.orgId,
-      provider: EMAIL_PROVIDER_ACCOUNT_BINDING,
-      externalAccountId: accountId,
-    });
+    serializedOutbound = JSON.stringify(nextOutbound);
+    const sealedOutbound = broker.seal(
+      serializedOutbound,
+      emailProviderSecretBinding(args.orgId, args.input.provider, accountId, 'outbound'),
+    );
+    let sealedWebhook: { keyId: string; envelope: string } | null = null;
+    if (nextWebhook) {
+      serializedWebhook = JSON.stringify(nextWebhook);
+      const sealed = broker.seal(
+        serializedWebhook,
+        emailProviderSecretBinding(args.orgId, args.input.provider, accountId, 'webhook'),
+      );
+      sealedWebhook = {
+        keyId: sealed.keyId,
+        envelope: sealed.envelope.toString('base64'),
+      };
+    }
 
     const saved = await args.runtime.execute<EmailProviderAccountView>(
       'email.provider.configure',
@@ -293,20 +349,26 @@ export async function configureEmailProviderAccount(args: {
         postmarkBroadcastStream,
         postmarkWebhookSecretHeader,
         credential: {
-          keyId: sealed.keyId,
-          envelope: sealed.envelope.toString('base64'),
+          keyId: sealedOutbound.keyId,
+          envelope: sealedOutbound.envelope.toString('base64'),
         },
+        webhookCredential: sealedWebhook,
       },
       { actor: args.actor, orgId: args.orgId, idempotencyKey: args.input.idempotencyKey },
     );
 
     return attachProviderWebhookUrl(saved, args.apiBaseUrl);
   } finally {
-    clearPayload(existingPayload);
-    existingPayload = null;
-    clearPayload(nextPayload);
-    nextPayload = null;
-    serialized = null;
+    clearOutboundPayload(existingOutbound);
+    existingOutbound = null;
+    clearWebhookPayload(existingWebhook);
+    existingWebhook = null;
+    clearOutboundPayload(nextOutbound);
+    nextOutbound = null;
+    clearWebhookPayload(nextWebhook);
+    nextWebhook = null;
+    serializedOutbound = null;
+    serializedWebhook = null;
   }
 }
 
@@ -329,13 +391,13 @@ export async function testEmailProviderAccount(args: {
     throw new DomainError('EMAIL_PROVIDER_NOT_FOUND', 404, 'Chưa có nhà cung cấp email riêng nào được kết nối');
   }
 
-  let payload: EmailProviderSealedSecretPayload | null = null;
+  let payload: EmailProviderOutboundSecretPayload | null = null;
   let check: EmailProviderHealthCheckResult;
   try {
-    if (!existing.sealedCredential) {
+    if (!existing.outboundCredential) {
       check = { ok: false, status: 'auth_error', code: 'BYO_SECRET_MISSING' };
     } else {
-      payload = openExistingPayload(broker, args.orgId, existing);
+      payload = openExistingOutboundPayload(broker, args.orgId, existing);
       if (!payload || payload.provider !== existing.account.provider) {
         check = { ok: false, status: 'auth_error', code: 'BYO_SECRET_UNSEAL_FAILED' };
       } else if (payload.provider === 'resend') {
@@ -362,7 +424,7 @@ export async function testEmailProviderAccount(args: {
       }
     }
   } finally {
-    clearPayload(payload);
+    clearOutboundPayload(payload);
     payload = null;
   }
 

@@ -129,7 +129,11 @@ export async function activeProviderAccountOf(
 export interface EmailProviderSealedGetResult {
   account: EmailProviderAccountView;
   webhookKey: string;
-  sealedCredential: {
+  outboundCredential: {
+    keyId: string;
+    envelope: string;
+  } | null;
+  webhookCredential: {
     keyId: string;
     envelope: string;
   } | null;
@@ -177,16 +181,23 @@ export const emailProviderSealedGet = defineQuery({
     }
     const row = await activeProviderAccountOf(ctx);
     if (!row) return null;
-    const { rows } = await sql<{ key_id: string; envelope: Buffer }>`
-      SELECT key_id, envelope FROM ludy_email.provider_account_secret_get(${row.id}::uuid)`.execute(ctx.trx);
-    const secret = rows[0];
+    const { rows } = await sql<{ purpose: string; key_id: string; envelope: Buffer }>`
+      SELECT purpose, key_id, envelope FROM ludy_email.provider_account_secret_get(${row.id}::uuid)`.execute(ctx.trx);
+    const outbound = rows.find((r) => r.purpose === 'outbound');
+    const webhook = rows.find((r) => r.purpose === 'webhook');
     return {
       account: providerAccountView(row),
       webhookKey: row.webhook_key,
-      sealedCredential: secret
+      outboundCredential: outbound
         ? {
-            keyId: secret.key_id,
-            envelope: Buffer.from(secret.envelope).toString('base64'),
+            keyId: outbound.key_id,
+            envelope: Buffer.from(outbound.envelope).toString('base64'),
+          }
+        : null,
+      webhookCredential: webhook
+        ? {
+            keyId: webhook.key_id,
+            envelope: Buffer.from(webhook.envelope).toString('base64'),
           }
         : null,
     };
@@ -222,7 +233,7 @@ export const emailProviderConfigure = defineCommand({
       'updated_by',
       'updated_at',
     ]),
-    tableWrite(emailManifest.tables, 'ludy_email', 'provider_account_secret', ['provider_account_id', 'key_id', 'envelope', 'sealed_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'provider_account_secret', ['provider_account_id', 'purpose', 'key_id', 'envelope', 'sealed_at']),
   ],
   handler: async (ctx, input): Promise<EmailProviderAccountView> => {
     if (ctx.actor.type !== 'user') {
@@ -318,7 +329,12 @@ export const emailProviderConfigure = defineCommand({
         .executeTakeFirstOrThrow()) as ProviderAccountRow;
     }
 
-    await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, ${input.credential.keyId}, decode(${input.credential.envelope}, 'base64'))`.execute(ctx.trx);
+    await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, ${`outbound:${input.credential.keyId}`}, decode(${input.credential.envelope}, 'base64'))`.execute(ctx.trx);
+    if (input.webhookCredential) {
+      await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, ${`webhook:${input.webhookCredential.keyId}`}, decode(${input.webhookCredential.envelope}, 'base64'))`.execute(ctx.trx);
+    } else {
+      await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, 'webhook:clear', NULL::bytea)`.execute(ctx.trx);
+    }
 
     // Audit metadata only: never include raw API keys, tokens, webhook secrets, or ciphertext.
     ctx.audit({

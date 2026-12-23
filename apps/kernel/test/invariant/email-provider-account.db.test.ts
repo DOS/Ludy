@@ -3,15 +3,21 @@
 // Proves:
 // 1. Access control & R3 MFA step-up: only an org owner with fresh MFA can configure, test, or disconnect;
 //    admins may read non-secret metadata (canManage: false) only; members, viewers, and agent/MCP actors are denied.
-// 2. Sealed credential boundary: secrets live exclusively in definer-only MACHINERY table ludy_email.provider_account_secret;
-//    ludy_app and ludy_worker have zero direct table grants; zero plaintext secrets ever appear in provider_account,
-//    read API responses, audit_event, outbox_event, or idempotency_key.
+// 2. Sealed credential boundary & purpose separation: secrets live exclusively in definer-only MACHINERY table
+//    ludy_email.provider_account_secret with separate purpose IN ('outbound', 'webhook') rows and strict AAD
+//    (orgId, provider, providerAccountId, purpose); cross-purpose AAD replay fails; ludy_app and ludy_worker have
+//    zero direct table grants; zero plaintext secrets ever appear in provider_account, read API responses,
+//    audit_event, outbox_event, or idempotency_key.
 // 3. Cross-tenant RLS isolation: Org B cannot read, modify, or invoke secret definers against Org A's account.
-// 4. Key rotation (credential-reseal.ts): resealCredentials rotates envelopes from k1 -> k2 cleanly and detects unopenable keys.
-// 5. Per-org signed webhook isolation: verifies signature BEFORE JSON.parse, enforces appOn + billing entitlement -> opaque 404,
-//    binds queued events to the authenticated account's org_id, and processMailEvent drops cross-org message IDs.
-// 6. Outbound dispatch & zero silent fallback: org without BYO uses platform mailer; org with BYO dispatches via scoped adapter;
-//    BYO auth failure (401/403 or unseal failure) marks status = 'auth_error' and NEVER falls back to platform mailer.
+// 4. Key rotation (credential-reseal.ts): resealCredentials rotates BOTH outbound and webhook envelopes from k1 -> k2
+//    cleanly and detects unopenable keys.
+// 5. Per-org signed webhook isolation: provider_account_webhook_lookup returns ONLY purpose = 'webhook' material
+//    (never outbound API keys; NULL envelope for SES), verifies signature BEFORE JSON.parse, enforces appOn + billing
+//    entitlement -> opaque 404, binds queued events to the authenticated account's org_id, and processMailEvent drops
+//    cross-org message IDs.
+// 6. Outbound dispatch & zero silent fallback: org without BYO uses platform mailer; org with BYO dispatches via
+//    scoped adapter; BYO auth failure (401/403 or unseal failure) marks status = 'auth_error' and NEVER falls back
+//    to platform mailer.
 // 7. Offboarding purge: ludy_kernel.org_purge removes provider_account, provider_account_secret, and provider_event_pending.
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -20,8 +26,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { EMAIL_PROVIDER_ACCOUNT_BINDING, type EmailProviderGetResult } from '@ludy/kernel-contract';
-import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { emailProviderSecretBinding, type EmailProviderGetResult } from '@ludy/kernel-contract';
+import { CredentialVault, parseVaultKey, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import type { MailProvider } from '@ludy/mail';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { resealCredentials } from '../../src/credential-reseal.ts';
@@ -29,12 +35,24 @@ import { configureEmailProviderAccount, testEmailProviderAccount } from '../../s
 import { acceptEmailProviderWebhook } from '../../src/email-provider-webhook.ts';
 import { mailEventJob, processMailEvent, type OrgMailEventRow } from '../../src/mail-events.ts';
 import { runMailJob, type MailTemplates } from '../../src/mail-queue.ts';
+import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const DAY = 24 * 60 * 60 * 1000;
 const suite = ADMIN ? describe : describe.skip;
+
+const noBlobs: BlobStore = {
+  put: async () => {
+    throw new Error('not used');
+  },
+  get: async () => {
+    throw new Error('not used');
+  },
+  delete: async () => {},
+};
 
 function signSvix(secret: string, id: string, timestampSec: number, body: string): Record<string, string> {
   const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
@@ -110,26 +128,20 @@ suite('BYO email provider accounts invariants (#11940)', () => {
   }
 
   beforeAll(async () => {
-    const base = new URL(ADMIN!);
-    dbIds = await resolveDbIdentifiers(ADMIN!);
-    const bootstrap = createDbClient({ connectionString: ADMIN! }, dbIds);
-    await bootstrap.connect();
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
     try {
-      await bootstrap.query(`CREATE DATABASE ${dbName}`);
+      await root.query(`CREATE DATABASE ${dbName}`);
     } finally {
-      await bootstrap.end();
+      await root.end();
     }
+    const base = new URL(ADMIN!);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
 
-    const adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
-    await adminClient.connect();
-    try {
-      await migrate(adminClient, MIGRATIONS);
-      await setActiveRolePasswords(adminClient, dbIds, { app: 'test-app-pw', worker: 'test-worker-pw' });
-    } finally {
-      await adminClient.end();
-    }
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds.roleName('ludy_app');
@@ -143,28 +155,24 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const commands = [...buildKernelCommands({ mailDomain: 'ludy.test' }), ...emailCommands];
-    const queries = [...kernelQueries, ...emailQueries];
-    api = new Runtime(appDb, commands, queries, {
-      manifests: TEST_MANIFESTS,
-      installed: ['kernel', 'email'],
-    });
-    worker = new Runtime(workerDb, commands, queries, {
-      manifests: TEST_MANIFESTS,
-      installed: ['kernel', 'email'],
-    });
+    const commands = [...buildKernelCommands({ shippedModules: ['kernel', 'email'] }), ...emailCommands];
+    const queries = [...kernelQueries({ inboundDomain: null }), ...emailQueries];
+    api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({ commands, queries });
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS })
+      .register({ commands, queries })
+      .register({ commands: [orgPurgeCommand({ store: noBlobs })] });
   }, 120_000);
 
   afterAll(async () => {
     await appPool?.end();
     await workerPool?.end();
     if (ADMIN) {
-      const bootstrap = createDbClient({ connectionString: ADMIN }, dbIds);
-      await bootstrap.connect();
+      const root = new pg.Client({ connectionString: ADMIN });
+      await root.connect();
       try {
-        await bootstrap.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+        await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
       } finally {
-        await bootstrap.end();
+        await root.end();
       }
     }
   });
@@ -206,7 +214,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
 
     // Agent actor cannot read or write.
     await expect(
-      api.query('email.provider.get', {}, { actor: { type: 'agent', agentId: 'uy', role: 'member' }, orgId }),
+      api.query('email.provider.get', {}, { actor: { type: 'agent', agentId: randomUUID(), runId: randomUUID() }, orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Owner WITHOUT fresh MFA is rejected with STEP_UP_REQUIRED.
@@ -249,11 +257,49 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     await expect(appPool.query('SELECT * FROM ludy_email.provider_event_pending')).rejects.toThrow(/permission denied/i);
     await expect(workerPool.query('SELECT * FROM ludy_email.provider_event_pending')).rejects.toThrow(/permission denied/i);
 
+    // Purpose separation & cross-purpose AAD replay refusal.
+    const secretRows = await admin(async (c) => {
+      const r = await c.query<{ purpose: 'outbound' | 'webhook'; key_id: string; envelope: Buffer }>(
+        'SELECT purpose, key_id, envelope FROM ludy_email.provider_account_secret WHERE org_id = $1 AND provider_account_id = $2 ORDER BY purpose',
+        [orgId, configured.id],
+      );
+      return r.rows;
+    });
+    expect(secretRows.map((r) => r.purpose)).toEqual(['outbound', 'webhook']);
+    const outboundRow = secretRows.find((r) => r.purpose === 'outbound')!;
+    const webhookRow = secretRows.find((r) => r.purpose === 'webhook')!;
+    expect(() =>
+      vault1.open(
+        { keyId: outboundRow.key_id, envelope: Buffer.from(outboundRow.envelope) },
+        emailProviderSecretBinding(orgId, 'resend', configured.id, 'webhook'),
+      ),
+    ).toThrow();
+    expect(() =>
+      vault1.open(
+        { keyId: webhookRow.key_id, envelope: Buffer.from(webhookRow.envelope) },
+        emailProviderSecretBinding(orgId, 'resend', configured.id, 'outbound'),
+      ),
+    ).toThrow();
+
+    // provider_account_webhook_lookup returns ONLY the webhook envelope (never the outbound API key).
+    const webhookKey = configured.webhookPath.split('/').pop()!;
+    const lookupRes = await appPool.query<{ key_id: string | null; envelope: Buffer | null }>(
+      'SELECT key_id, envelope FROM ludy_email.provider_account_webhook_lookup($1, $2)',
+      ['resend', webhookKey],
+    );
+    expect(lookupRes.rows.length).toBe(1);
+    const lookupPlaintext = vault1.open(
+      { keyId: lookupRes.rows[0]!.key_id!, envelope: Buffer.from(lookupRes.rows[0]!.envelope!) },
+      emailProviderSecretBinding(orgId, 'resend', configured.id, 'webhook'),
+    );
+    expect(lookupPlaintext).toContain(webhookSecret);
+    expect(lookupPlaintext).not.toContain(apiKeySecret);
+
     // Secrets never appear anywhere in provider_account, audit_event, idempotency_key, or outbox_event.
     await admin(async (c) => {
       const checks = await Promise.all([
         c.query('SELECT row_to_json(t)::text AS j FROM ludy_email.provider_account t WHERE org_id = $1', [orgId]),
-        c.query('SELECT payload::text AS j FROM ludy_kernel.audit_event WHERE org_id = $1', [orgId]),
+        c.query('SELECT detail::text AS j FROM ludy_kernel.audit_event WHERE org_id = $1', [orgId]),
         c.query('SELECT response::text AS j FROM ludy_kernel.idempotency_key WHERE org_id = $1', [orgId]),
         c.query('SELECT payload::text AS j FROM ludy_kernel.outbox_event WHERE org_id = $1', [orgId]),
       ]);
@@ -289,49 +335,87 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(orgBRead.account).toBeNull();
   });
 
-  it('reseals BYO provider secrets across CREDENTIAL_KEY rotations and reports unopenable keys', async () => {
+  it('reseals BOTH outbound and webhook BYO provider secrets across CREDENTIAL_KEY rotations and reports unopenable keys', async () => {
     const { orgId, owner } = await makeOrg();
     const apiKeySecret = `re_rotate_${randomBytes(10).toString('hex')}`;
+    const webhookSecret = `whsec_${randomBytes(24).toString('base64')}`;
     const saved = await configureEmailProviderAccount({
       runtime: api,
       broker: vault1,
       orgId,
       actor: asFreshOwner(owner),
-      input: { provider: 'resend', apiKey: apiKeySecret, idempotencyKey: randomUUID() },
+      input: { provider: 'resend', apiKey: apiKeySecret, webhookSecret, idempotencyKey: randomUUID() },
       apiBaseUrl: 'https://api.ludy.test',
     });
 
     // Before rotation: vault2Only cannot open k1 -> reported as unopenable.
     const unopenableCheck = await resealCredentials({ runtime: worker, broker: vault2Only, workerDb });
-    expect(unopenableCheck.unopenable.some((u) => u.keyId === 'k1' && u.active >= 1)).toBe(true);
+    expect(unopenableCheck.unopenable.some((u) => u.keyId === 'k1' && u.active >= 2)).toBe(true);
 
-    // With k2 primary + k1 previous: reseals cleanly to k2.
+    // With k2 primary + k1 previous: reseals BOTH outbound and webhook rows cleanly to k2.
     const rotated = await resealCredentials({ runtime: worker, broker: vault2WithPrev, workerDb });
-    expect(rotated.resealed).toBeGreaterThanOrEqual(1);
+    expect(rotated.resealed).toBeGreaterThanOrEqual(2);
     expect(rotated.leftActive).toBe(0);
 
-    // Verify k2-only broker now opens the resealed envelope cleanly.
-    const row = await admin(async (c) => {
-      const r = await c.query<{ key_id: string; envelope: Buffer }>(
-        'SELECT key_id, envelope FROM ludy_email.provider_account_secret WHERE org_id = $1 AND provider_account_id = $2',
+    // Verify k2-only broker now opens BOTH resealed envelopes under their purpose-specific AAD bindings.
+    const rows = await admin(async (c) => {
+      const r = await c.query<{ purpose: 'outbound' | 'webhook'; key_id: string; envelope: Buffer }>(
+        'SELECT purpose, key_id, envelope FROM ludy_email.provider_account_secret WHERE org_id = $1 AND provider_account_id = $2 ORDER BY purpose',
         [orgId, saved.id],
       );
-      return r.rows[0]!;
+      return r.rows;
     });
-    expect(row.key_id).toBe('k2');
-    const opened = JSON.parse(
-      vault2Only.open(
-        { keyId: row.key_id, envelope: Buffer.from(row.envelope) },
-        { orgId, provider: EMAIL_PROVIDER_ACCOUNT_BINDING, externalAccountId: saved.id },
-      ),
-    ) as { apiKey: string };
-    expect(opened.apiKey).toBe(apiKeySecret);
+    expect(rows.length).toBe(2);
+    for (const row of rows) {
+      expect(row.key_id).toBe('k2');
+      const opened = JSON.parse(
+        vault2Only.open(
+          { keyId: row.key_id, envelope: Buffer.from(row.envelope) },
+          emailProviderSecretBinding(orgId, 'resend', saved.id, row.purpose),
+        ),
+      ) as { apiKey?: string; webhookSecret?: string };
+      if (row.purpose === 'outbound') {
+        expect(opened.apiKey).toBe(apiKeySecret);
+        expect(opened.webhookSecret).toBeUndefined();
+      } else {
+        expect(opened.webhookSecret).toBe(webhookSecret);
+        expect(opened.apiKey).toBeUndefined();
+      }
+    }
   });
 
-  it('isolates per-org signed webhooks and prevents cross-org event mutation', async () => {
+  it('isolates per-org signed webhooks (including SES zero-secret lookup) and prevents cross-org event mutation', async () => {
     const orgA = await makeOrg();
     const orgB = await makeOrg();
+    const orgSes = await makeOrg();
     const whSecretA = `whsec_${randomBytes(24).toString('base64')}`;
+
+    // Verify SES webhook lookup returns NULL secret envelope (AWS IAM keys never leave DB on webhook path).
+    const sesAccount = await configureEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: orgSes.orgId,
+      actor: asFreshOwner(orgSes.owner),
+      input: {
+        provider: 'ses',
+        sesRegion: 'ap-southeast-1',
+        sesAccessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        sesSecretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        sesSnsTopicArn: 'arn:aws:sns:ap-southeast-1:123456789012:ludy-ses-events',
+        idempotencyKey: randomUUID(),
+      },
+      apiBaseUrl: 'https://api.ludy.test',
+    });
+    const sesWebhookKey = sesAccount.webhookPath.split('/').pop()!;
+    const sesLookup = await appPool.query<{ org_id: string; key_id: string | null; envelope: Buffer | null; ses_sns_topic_arn: string | null }>(
+      'SELECT org_id, key_id, envelope, ses_sns_topic_arn FROM ludy_email.provider_account_webhook_lookup($1, $2)',
+      ['ses', sesWebhookKey],
+    );
+    expect(sesLookup.rows.length).toBe(1);
+    expect(sesLookup.rows[0]!.org_id).toBe(orgSes.orgId);
+    expect(sesLookup.rows[0]!.key_id).toBeNull();
+    expect(sesLookup.rows[0]!.envelope).toBeNull();
+    expect(sesLookup.rows[0]!.ses_sns_topic_arn).toBe('arn:aws:sns:ap-southeast-1:123456789012:ludy-ses-events');
 
     const accountA = await configureEmailProviderAccount({
       runtime: api,
@@ -511,10 +595,30 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     // 3. org_purge deletes provider_account, provider_account_secret, and provider_event_pending.
     await admin(async (c) => {
       await c.query(
-        `UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_at = now() - interval '60 days', purge_after = now() - interval '1 day' WHERE id = $1`,
+        `INSERT INTO ludy_email.provider_event_pending
+          (org_id, provider, provider_event_id, provider_message_id, kind, occurred_at, detail)
+         VALUES ($1, 'resend', 'evt_purge_test', 're_msg_purge', 'delivered', now(), '{}'::jsonb)`,
         [orgId],
       );
-      await c.query('SELECT ludy_kernel.org_purge(10)');
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgId]);
+      await c.query('COMMIT');
+      for (const [command, actorType, actorId, daysAgo, detail] of [
+        ['kernel.org.offboard', 'user', owner, 40, {}],
+        ['kernel.org.export.record', 'system', null, 35, { format: 'crove.org-export.v2' }],
+      ] as const) {
+        await c.query(
+          `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+           VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
+          [orgId, new Date(Date.now() - daysAgo * DAY), actorType, actorId, command, randomUUID(), '0'.repeat(64), JSON.stringify(detail)],
+        );
+      }
+    });
+
+    await expect(purgeOrg(worker, 30, { ref: orgId, reason: 'byo-email-purge-test' })).resolves.toMatchObject({ kind: 'purged', orgId });
+
+    await admin(async (c) => {
       const [acct, sec, pend] = await Promise.all([
         c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_email.provider_account WHERE org_id = $1', [orgId]),
         c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_email.provider_account_secret WHERE org_id = $1', [orgId]),

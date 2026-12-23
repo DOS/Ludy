@@ -203,10 +203,7 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
-  // #11940 (Wave C5b, Step 0): per-org opt-in BYO email provider config (Resend, Amazon SES, Postmark), MACHINERY sealed secret store, and MACHINERY org-scoped webhook event queue. Land before their migration.
-  'ludy_email.provider_account',
-  'ludy_email.provider_account_secret',
-  'ludy_email.provider_event_pending',
+  // #11940 (Wave C5b, graduated from Step 0 #11996): ludy_email.provider_account, ludy_email.provider_account_secret (MACHINERY), and ludy_email.provider_event_pending (MACHINERY) graduated to active RLS checks.
   'ludy_email.signup_form',
   'ludy_email.subscription',
   // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).

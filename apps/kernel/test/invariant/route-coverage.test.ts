@@ -280,15 +280,14 @@ const PUBLIC: Record<string, string> = {
     'external Email API v1.3 scheduled transactional message cancel (#11819, graduated from Step 0 #11821): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, and atomically cancels only source = email.api_v1 rows in status = scheduled (409 otherwise) via ludy_email.api_v1_message_cancel',
   '/api/v1/email/suppressions':
     'external Email API v1.3 org-scoped suppression list read (#11819, graduated from Step 0 #11821): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns paginated active org suppressions with masked hash prefixes (never raw PII) via ludy_email.api_v1_suppressions_list',
+  '/webhooks/mail/org/:provider/:webhookKey':
+    'per-org BYO email provider signed delivery webhook (#11940, graduated from Step 0 #11996): validates provider allowlist (resend|ses|postmark) and 32-hex webhookKey before per-IP rate limit and 512 KiB body cap, sets Cache-Control: no-store, gates via ludy_email.provider_account_webhook_lookup (org_app_on(email) + active tenant + webhook_configured = true + purpose = webhook secret only) + runtime.appOn(..., email) + entitledTo(..., email) -> opaque 404, verifies provider signature/auth before JSON.parse, and enqueues events strictly bound to the authenticated org_id via ludy_email.provider_event_enqueue',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
-const PENDING: Record<string, string> = {
-  '/webhooks/mail/org/:provider/:webhookKey':
-    'per-org BYO email provider signed delivery webhook (#11940, Step 0): validates provider allowlist (resend|ses|postmark) and 32-hex webhookKey before per-IP rate limit and 512 KiB body cap, sets Cache-Control: no-store, gates via ludy_email.provider_account_webhook_lookup (org_app_on(email) + active tenant + webhook_configured = true) + runtime.appOn(..., email) + entitledTo(..., email) -> opaque 404, verifies provider signature/auth with CredentialBroker-sealed per-org webhook secret before JSON.parse, and enqueues events strictly bound to the authenticated org_id via ludy_email.provider_event_enqueue',
-};
+const PENDING: Record<string, string> = {};
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
 const WEB_DIST = mkdtempSync(join(tmpdir(), 'ludy-route-coverage-'));

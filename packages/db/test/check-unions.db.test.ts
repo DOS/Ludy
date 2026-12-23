@@ -889,8 +889,6 @@ const UNIONS = unions({
   'ludy_email.provider_account.provider': EMAIL_BYO_PROVIDERS,
   'ludy_email.provider_account.ses_region': EMAIL_PROVIDER_SES_REGIONS,
   'ludy_email.provider_account.status': EMAIL_PROVIDER_ACCOUNT_STATUSES,
-  'ludy_email.provider_event_pending.kind': MAIL_EVENT_KINDS,
-  'ludy_email.provider_event_pending.provider': EMAIL_BYO_PROVIDERS,
   'ludy_email.sender_domain.dmarc_policy': EMAIL_DMARC_POLICIES,
   'ludy_email.sender_domain.status': EMAIL_SENDER_DOMAIN_STATUSES,
   'ludy_email.sequence.status': EMAIL_SEQUENCE_STATUSES,

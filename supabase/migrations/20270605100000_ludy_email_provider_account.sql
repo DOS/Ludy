@@ -245,11 +245,12 @@ CREATE TABLE IF NOT EXISTS ludy_email.provider_account_secret (
   org_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
   provider_account_id uuid NOT NULL,
+  purpose text NOT NULL DEFAULT 'outbound' CHECK (purpose IN ('outbound', 'webhook')),
   key_id text NOT NULL CHECK (key_id ~ '^[A-Za-z0-9_.-]{1,64}$'),
   envelope bytea NOT NULL CHECK (pg_catalog.octet_length(envelope) BETWEEN 1 AND 16384),
   sealed_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
-  CONSTRAINT provider_account_secret_account_uq UNIQUE (org_id, provider_account_id),
+  CONSTRAINT provider_account_secret_account_purpose_uq UNIQUE (org_id, provider_account_id, purpose),
   CONSTRAINT provider_account_secret_account_fk FOREIGN KEY (org_id, provider_account_id)
     REFERENCES ludy_email.provider_account (org_id, id) ON DELETE CASCADE
 );
@@ -328,6 +329,8 @@ DECLARE
   v_actor text := ludy_kernel.ctx_actor_type();
   v_user uuid := ludy_kernel.ctx_user_id();
   v_kind text := coalesce(ludy_kernel.ctx_verified() ->> 'kind', '');
+  v_purpose text := 'outbound';
+  v_key_id text := p_key_id;
 BEGIN
   IF v_org IS NULL THEN
     RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
@@ -355,9 +358,31 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'EMAIL_PROVIDER_ACCOUNT_NOT_FOUND' USING ERRCODE = 'P0002';
   END IF;
-  INSERT INTO ludy_email.provider_account_secret (org_id, provider_account_id, key_id, envelope)
-  VALUES (v_org, p_account_id, p_key_id, p_envelope)
-  ON CONFLICT ON CONSTRAINT provider_account_secret_account_uq DO UPDATE
+  IF p_key_id = 'webhook:clear' THEN
+    DELETE FROM ludy_email.provider_account_secret s
+    WHERE s.org_id = v_org
+      AND s.provider_account_id = p_account_id
+      AND s.purpose = 'webhook';
+    RETURN;
+  END IF;
+  IF p_key_id IS NULL THEN
+    RAISE EXCEPTION 'EMAIL_PROVIDER_SECRET_INVALID' USING ERRCODE = '22023';
+  END IF;
+  IF p_key_id LIKE 'webhook:%' THEN
+    v_purpose := 'webhook';
+    v_key_id := pg_catalog.substr(p_key_id, 9);
+  ELSIF p_key_id LIKE 'outbound:%' THEN
+    v_purpose := 'outbound';
+    v_key_id := pg_catalog.substr(p_key_id, 10);
+  END IF;
+  IF v_key_id !~ '^[A-Za-z0-9_.-]{1,64}$'
+     OR p_envelope IS NULL
+     OR pg_catalog.octet_length(p_envelope) NOT BETWEEN 1 AND 16384 THEN
+    RAISE EXCEPTION 'EMAIL_PROVIDER_SECRET_INVALID' USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO ludy_email.provider_account_secret (org_id, provider_account_id, purpose, key_id, envelope)
+  VALUES (v_org, p_account_id, v_purpose, v_key_id, p_envelope)
+  ON CONFLICT ON CONSTRAINT provider_account_secret_account_purpose_uq DO UPDATE
     SET key_id = EXCLUDED.key_id,
         envelope = EXCLUDED.envelope,
         sealed_at = pg_catalog.now();
@@ -366,7 +391,7 @@ END $$;
 CREATE OR REPLACE FUNCTION ludy_email.provider_account_secret_get(
   p_account_id uuid
 )
-RETURNS TABLE (key_id text, envelope bytea)
+RETURNS TABLE (purpose text, key_id text, envelope bytea)
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
@@ -398,11 +423,12 @@ BEGIN
     RAISE EXCEPTION 'CREDENTIAL_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-  SELECT s.key_id, s.envelope
+  SELECT s.purpose, s.key_id, s.envelope
   FROM ludy_email.provider_account_secret s
   JOIN ludy_email.provider_account a ON a.org_id = s.org_id AND a.id = s.provider_account_id
   WHERE s.org_id = v_org
-    AND s.provider_account_id = p_account_id;
+    AND s.provider_account_id = p_account_id
+  ORDER BY s.purpose;
 END $$;
 
 CREATE OR REPLACE FUNCTION ludy_email.provider_account_secret_drop(
@@ -501,6 +527,8 @@ BEGIN
      OR p_webhook_key !~ '^[a-f0-9]{32}$' THEN
     RETURN;
   END IF;
+  -- Strictly joins purpose = 'webhook' so outbound provider API keys never leave the database on public webhook paths.
+  -- Amazon SES uses SNS X.509 signature + topic ARN verification and needs no shared secret envelope (key_id/envelope NULL).
   RETURN QUERY
   SELECT
     a.org_id,
@@ -512,14 +540,17 @@ BEGIN
     s.key_id,
     s.envelope
   FROM ludy_email.provider_account a
-  JOIN ludy_email.provider_account_secret s
-    ON s.org_id = a.org_id AND s.provider_account_id = a.id
   JOIN ludy_kernel.tenant t
     ON t.org_id = a.org_id AND t.status = 'active'
+  LEFT JOIN ludy_email.provider_account_secret s
+    ON s.org_id = a.org_id
+   AND s.provider_account_id = a.id
+   AND s.purpose = 'webhook'
   WHERE a.provider = p_provider
     AND a.webhook_key = p_webhook_key
     AND a.is_active IS TRUE
     AND a.webhook_configured IS TRUE
+    AND (a.provider = 'ses' OR s.envelope IS NOT NULL)
     AND ludy_kernel.org_app_on(a.org_id, 'email')
   LIMIT 1;
 END $$;
@@ -551,16 +582,16 @@ BEGIN
   IF pg_catalog.jsonb_array_length(p_events) = 0 THEN
     RETURN 0;
   END IF;
-  IF NOT ludy_kernel.org_app_on(p_org, 'email')
-     OR NOT EXISTS (
-       SELECT 1
-       FROM ludy_email.provider_account a
-       JOIN ludy_kernel.tenant t ON t.org_id = a.org_id AND t.status = 'active'
-       WHERE a.org_id = p_org
-         AND a.provider = p_provider
-         AND a.is_active IS TRUE
-         AND a.webhook_configured IS TRUE
-     ) THEN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM ludy_email.provider_account a
+    JOIN ludy_kernel.tenant t ON t.org_id = a.org_id AND t.status = 'active'
+    WHERE a.org_id = p_org
+      AND a.provider = p_provider
+      AND a.is_active IS TRUE
+      AND a.webhook_configured IS TRUE
+      AND ludy_kernel.org_app_on(a.org_id, 'email')
+  ) THEN
     RETURN 0;
   END IF;
 
@@ -691,7 +722,9 @@ BEGIN
   JOIN ludy_kernel.tenant t
     ON t.org_id = a.org_id AND t.status = 'active'
   LEFT JOIN ludy_email.provider_account_secret s
-    ON s.org_id = a.org_id AND s.provider_account_id = a.id
+    ON s.org_id = a.org_id
+   AND s.provider_account_id = a.id
+   AND s.purpose = 'outbound'
   WHERE a.org_id = p_org
     AND a.is_active IS TRUE
     AND ludy_kernel.org_app_on(a.org_id, 'email')
@@ -747,7 +780,15 @@ CREATE OR REPLACE FUNCTION ludy_email.provider_account_secret_reseal_due(
   p_after_sealed timestamptz,
   p_after_id uuid
 )
-RETURNS TABLE (org_id uuid, account_id uuid, key_id text, sealed_at timestamptz)
+RETURNS TABLE (
+  org_id uuid,
+  secret_id uuid,
+  provider_account_id uuid,
+  provider text,
+  purpose text,
+  key_id text,
+  sealed_at timestamptz
+)
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
@@ -758,15 +799,15 @@ BEGIN
     RAISE EXCEPTION 'EMAIL_PROVIDER_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-  SELECT k.org_id, k.provider_account_id AS account_id, k.key_id, k.sealed_at
+  SELECT k.org_id, k.id AS secret_id, k.provider_account_id, a.provider, k.purpose, k.key_id, k.sealed_at
   FROM ludy_email.provider_account_secret k
   JOIN ludy_email.provider_account a
     ON a.org_id = k.org_id AND a.id = k.provider_account_id
   JOIN ludy_kernel.tenant t
     ON t.org_id = k.org_id AND t.status IN ('active', 'offboarding')
   WHERE k.key_id <> p_key_id
-    AND (p_after_sealed IS NULL OR (k.sealed_at, k.provider_account_id) > (p_after_sealed, p_after_id))
-  ORDER BY k.sealed_at, k.provider_account_id
+    AND (p_after_sealed IS NULL OR (k.sealed_at, k.id) > (p_after_sealed, p_after_id))
+  ORDER BY k.sealed_at, k.id
   LIMIT LEAST(GREATEST(p_limit, 1), 1000);
 END $$;
 
@@ -794,9 +835,16 @@ END $$;
 
 CREATE OR REPLACE FUNCTION ludy_email.provider_account_secret_reseal_get(
   p_org uuid,
-  p_account_id uuid
+  p_secret_id uuid
 )
-RETURNS TABLE (account_id uuid, key_id text, envelope bytea)
+RETURNS TABLE (
+  secret_id uuid,
+  provider_account_id uuid,
+  provider text,
+  purpose text,
+  key_id text,
+  envelope bytea
+)
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
@@ -807,18 +855,18 @@ BEGIN
     RAISE EXCEPTION 'EMAIL_PROVIDER_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-  SELECT k.provider_account_id AS account_id, k.key_id, k.envelope
+  SELECT k.id AS secret_id, k.provider_account_id, a.provider, k.purpose, k.key_id, k.envelope
   FROM ludy_email.provider_account_secret k
   JOIN ludy_email.provider_account a
     ON a.org_id = k.org_id AND a.id = k.provider_account_id
   JOIN ludy_kernel.tenant t
     ON t.org_id = k.org_id AND t.status IN ('active', 'offboarding')
-  WHERE k.org_id = p_org AND k.provider_account_id = p_account_id;
+  WHERE k.org_id = p_org AND k.id = p_secret_id;
 END $$;
 
 CREATE OR REPLACE FUNCTION ludy_email.provider_account_secret_reseal(
   p_org uuid,
-  p_account_id uuid,
+  p_secret_id uuid,
   p_from_key_id text,
   p_from_sha256 text,
   p_key_id text,
@@ -837,7 +885,7 @@ BEGIN
   END IF;
   SELECT * INTO v_secret
   FROM ludy_email.provider_account_secret k
-  WHERE k.org_id = p_org AND k.provider_account_id = p_account_id
+  WHERE k.org_id = p_org AND k.id = p_secret_id
   FOR UPDATE;
   IF NOT FOUND
      OR v_secret.key_id IS DISTINCT FROM p_from_key_id
@@ -848,7 +896,7 @@ BEGIN
        FROM ludy_email.provider_account a
        JOIN ludy_kernel.tenant t ON t.org_id = a.org_id
        WHERE a.org_id = p_org
-         AND a.id = p_account_id
+         AND a.id = v_secret.provider_account_id
          AND t.status IN ('active', 'offboarding')
      ) THEN
     RETURN false;
@@ -857,7 +905,7 @@ BEGIN
   SET key_id = p_key_id,
       envelope = p_envelope,
       sealed_at = pg_catalog.now()
-  WHERE k.org_id = p_org AND k.provider_account_id = p_account_id;
+  WHERE k.org_id = p_org AND k.id = p_secret_id;
   RETURN true;
 END $$;
 
