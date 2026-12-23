@@ -57306,6 +57306,7 @@ export const en = {
           NO_RECIPIENTS: 'No signer or approver has been added to this envelope yet.',
           SIGNER_MISSING_FIELD: 'Signer "{name}" has no assigned field on the document yet.',
           EMAIL_MODE_MISSING_EMAIL: 'Recipient "{name}" uses email delivery but has no valid email address.',
+          EMAIL_OTP_MISSING_EMAIL: 'Recipient "{name}" requires email OTP verification but has no valid email address.',
           EXPIRY_IN_PAST: 'Expiry date ({time}) is already in the past. Pick a future date or clear it.',
           NO_EXPIRY_SET: 'No expiry date is set. Adding a deadline helps track overdue signatures.',
           LINK_MODE_PRIVATE_SHARE: '{count} recipient(s) ({names}) use manual link delivery: remember to copy and share each link privately 1-to-1 (e.g. Zalo or SMS) after sending.',

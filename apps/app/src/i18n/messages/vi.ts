@@ -57332,6 +57332,7 @@ export const vi = {
           NO_RECIPIENTS: 'Chưa có người ký hoặc người duyệt nào trong hồ sơ.',
           SIGNER_MISSING_FIELD: 'Người ký "{name}" chưa có ô ký nào trên tài liệu.',
           EMAIL_MODE_MISSING_EMAIL: 'Người nhận "{name}" chọn gửi qua email nhưng chưa có địa chỉ email hợp lệ.',
+          EMAIL_OTP_MISSING_EMAIL: 'Người nhận "{name}" bật xác thực mã OTP qua email nhưng chưa có địa chỉ email hợp lệ.',
           EXPIRY_IN_PAST: 'Hạn ký ({time}) đã qua thời điểm hiện tại. Hãy chọn hạn mới hoặc bỏ hạn ký.',
           NO_EXPIRY_SET: 'Chưa đặt hạn ký cho hồ sơ. Nên đặt hạn để tự động nhắc và đóng hồ sơ quá hạn.',
           LINK_MODE_PRIVATE_SHARE: '{count} người nhận ({names}) dùng cách gửi bằng liên kết: nhớ chép và gửi riêng 1-1 qua Zalo hoặc tin nhắn sau khi phát hành.',

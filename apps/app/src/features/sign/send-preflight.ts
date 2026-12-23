@@ -18,6 +18,7 @@ export type SendPreflightCheckCode =
   | 'NO_RECIPIENTS'
   | 'SIGNER_MISSING_FIELD'
   | 'EMAIL_MODE_MISSING_EMAIL'
+  | 'EMAIL_OTP_MISSING_EMAIL'
   | 'EXPIRY_IN_PAST'
   | 'NO_EXPIRY_SET'
   | 'LINK_MODE_PRIVATE_SHARE'
@@ -204,7 +205,6 @@ export function buildSendPreflightChecks(input: SendPreflightInput): SendPreflig
     }
 
     // Delivery contact check: email mode or requireEmailOtp needs a valid email.
-    const needsEmail = recipient.deliveryMode === 'email' || recipient.requireEmailOtp === true;
     if (recipient.deliveryMode === 'email') {
       emailDeliveryCount += 1;
     } else if (recipient.deliveryMode === 'link' && role !== 'cc') {
@@ -215,12 +215,21 @@ export function buildSendPreflightChecks(input: SendPreflightInput): SendPreflig
       }
     }
 
-    if (needsEmail && !isValidEmailAddress(recipient.email)) {
+    if (recipient.deliveryMode === 'email' && !isValidEmailAddress(recipient.email)) {
       blockers.push({
         id: `email-missing-${recipient.id}`,
         severity: 'blocker',
         category: 'delivery',
         code: 'EMAIL_MODE_MISSING_EMAIL',
+        params: { name: displayName },
+        jumpTarget: { focusSection: 'signers', signerId: recipient.id },
+      });
+    } else if (recipient.requireEmailOtp === true && !isValidEmailAddress(recipient.email)) {
+      blockers.push({
+        id: `email-otp-missing-${recipient.id}`,
+        severity: 'blocker',
+        category: 'delivery',
+        code: 'EMAIL_OTP_MISSING_EMAIL',
         params: { name: displayName },
         jumpTarget: { focusSection: 'signers', signerId: recipient.id },
       });
@@ -266,6 +275,10 @@ export function buildSendPreflightChecks(input: SendPreflightInput): SendPreflig
   }
 
   if (linkDeliveryCount > 0) {
+    const displayedNames =
+      linkRecipientNames.length > 3
+        ? `${linkRecipientNames.slice(0, 3).join(', ')} +${linkRecipientNames.length - 3}`
+        : linkRecipientNames.join(', ');
     warnings.push({
       id: 'link-mode-private-share',
       severity: 'warning',
@@ -273,7 +286,7 @@ export function buildSendPreflightChecks(input: SendPreflightInput): SendPreflig
       code: 'LINK_MODE_PRIVATE_SHARE',
       params: {
         count: String(linkDeliveryCount),
-        names: linkRecipientNames.slice(0, 3).join(', '),
+        names: displayedNames,
       },
       jumpTarget: {
         focusSection: 'signers',
@@ -385,5 +398,28 @@ export function buildSendPreflightChecks(input: SendPreflightInput): SendPreflig
       hasDeposit,
       hasAutoReminder,
     },
+  };
+}
+
+export interface SendPreflightJumpPlan {
+  readonly shouldCloseStudio: boolean;
+  readonly shouldFocusMainPage: boolean;
+}
+
+/**
+ * Decides how to transition out of the Send Confirmation modal when jumping to fix a preflight item.
+ * When opened from Prepare Studio, `meta` and `signers` fixes live behind the Studio overlay, so
+ * Studio must close before focusing them; `fields` fixes stay inside Studio when already open.
+ */
+export function planSendPreflightJump(
+  target: SendPreflightJumpTarget,
+  studioOpen: boolean,
+): SendPreflightJumpPlan {
+  if (studioOpen && target.focusSection === 'fields') {
+    return { shouldCloseStudio: false, shouldFocusMainPage: false };
+  }
+  return {
+    shouldCloseStudio: studioOpen && target.focusSection !== 'fields',
+    shouldFocusMainPage: true,
   };
 }

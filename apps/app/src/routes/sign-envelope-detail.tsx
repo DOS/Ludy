@@ -91,6 +91,7 @@ import { PreSendReadinessCard } from '../components/sign/pre-send-readiness-card
 import { SignSendPreflightChecklist } from '../components/sign/SignSendPreflightChecklist.tsx';
 import {
   buildSendPreflightChecks,
+  planSendPreflightJump,
   type SendPreflightJumpTarget,
 } from '../features/sign/send-preflight.ts';
 import type { PreSendJumpTarget } from '../lib/sign-presend-validator.ts';
@@ -2089,27 +2090,33 @@ export function SignEnvelopeDetailPage() {
       })
     : 'NOT_INSPECTED';
 
+  const [sendPreflightNowMs, setSendPreflightNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (sendDialogOpen) {
+      setSendPreflightNowMs(Date.now());
+    }
+  }, [sendDialogOpen]);
+
   const effectivePreflightExpiresAt = dirtyMetaFields.has('expiresAt')
     ? fromDatetimeLocalValue(expiresAtInput)
     : (envelope?.expiresAt ?? null);
   const effectivePreflightAutoRemindExpiry = dirtyMetaFields.has('autoRemindBeforeExpiry')
     ? autoRemindInput
     : (envelope?.autoRemindBeforeExpiry ?? false);
-  const sendPreflightReport = useMemo(
-    () =>
-      buildSendPreflightChecks({
-        signers,
-        fields: draftFields,
-        expiresAt: effectivePreflightExpiresAt,
-        deposit: detailQuery.data?.deposit ?? null,
-        reminder: {
-          autoRemindBeforeExpiry: effectivePreflightAutoRemindExpiry,
-          autoRemindCadenceEnabled: envelope?.autoRemindCadenceEnabled ?? false,
-          reminderFirstDays: envelope?.reminderFirstDays ?? null,
-          reminderRepeatDays: envelope?.reminderRepeatDays ?? null,
-          reminderMaxCount: envelope?.reminderMaxCount ?? null,
-        },
-      }),
+  const sendPreflightInput = useMemo(
+    () => ({
+      signers,
+      fields: draftFields,
+      expiresAt: effectivePreflightExpiresAt,
+      deposit: detailQuery.data?.deposit ?? null,
+      reminder: {
+        autoRemindBeforeExpiry: effectivePreflightAutoRemindExpiry,
+        autoRemindCadenceEnabled: envelope?.autoRemindCadenceEnabled ?? false,
+        reminderFirstDays: envelope?.reminderFirstDays ?? null,
+        reminderRepeatDays: envelope?.reminderRepeatDays ?? null,
+        reminderMaxCount: envelope?.reminderMaxCount ?? null,
+      },
+    }),
     [
       signers,
       draftFields,
@@ -2122,15 +2129,27 @@ export function SignEnvelopeDetailPage() {
       envelope?.reminderMaxCount,
     ],
   );
+  const sendPreflightReport = useMemo(
+    () =>
+      buildSendPreflightChecks({
+        ...sendPreflightInput,
+        nowMs: sendPreflightNowMs,
+      }),
+    [sendPreflightInput, sendPreflightNowMs],
+  );
 
   const handleJumpToSendPreflightFix = (target: SendPreflightJumpTarget) => {
+    const plan = planSendPreflightJump(target, studioOpen);
     setSendDialogOpen(false);
+    if (plan.shouldCloseStudio) {
+      setStudioOpen(false);
+    }
     setDetailTab('documents');
     if (target.signerId) {
       pendingActiveSignerIdRef.current = null;
       setActiveSignerId(target.signerId);
     }
-    if (typeof document !== 'undefined') {
+    if (plan.shouldFocusMainPage && typeof document !== 'undefined') {
       const safeSignerId = target.signerId && /^[A-Za-z0-9_-]+$/.test(target.signerId) ? target.signerId : null;
       const focusAction = () => {
         const focusEl =
@@ -2142,7 +2161,7 @@ export function SignEnvelopeDetailPage() {
               ? (safeSignerId
                   ? document.querySelector<HTMLElement>(`[data-testid="signer-select-${safeSignerId}"]`)
                   : null) ?? document.querySelector<HTMLElement>('[data-testid="signer-list"]')
-              : document.querySelector<HTMLElement>('[data-testid="sign-field-placer"]') ??
+              : document.querySelector<HTMLElement>('[data-testid="sign-open-studio-btn"]') ??
                 (safeSignerId
                   ? document.querySelector<HTMLElement>(`[data-testid="signer-select-${safeSignerId}"]`)
                   : null);
@@ -2152,7 +2171,14 @@ export function SignEnvelopeDetailPage() {
         }
       };
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(focusAction);
+        if (plan.shouldCloseStudio) {
+          // Wait one extra frame after Prepare Studio unmounts and finishes its focus return.
+          window.requestAnimationFrame(() => {
+            window.requestAnimationFrame(focusAction);
+          });
+        } else {
+          window.requestAnimationFrame(focusAction);
+        }
       } else {
         focusAction();
       }
@@ -5443,7 +5469,16 @@ export function SignEnvelopeDetailPage() {
               loading={sendMutation.isPending}
               disabled={sendMutation.isPending || sendPreflightReport.hasBlockers}
               onClick={() => {
-                if (!sendMutation.isPending && !sendPreflightReport.hasBlockers) {
+                const freshNowMs = Date.now();
+                const latestReport = buildSendPreflightChecks({
+                  ...sendPreflightInput,
+                  nowMs: freshNowMs,
+                });
+                if (latestReport.hasBlockers) {
+                  setSendPreflightNowMs(freshNowMs);
+                  return;
+                }
+                if (!sendMutation.isPending) {
                   void sendMutation.mutate();
                 }
               }}

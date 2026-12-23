@@ -31,6 +31,8 @@ function renderCheckText(
       return t('checks.SIGNER_MISSING_FIELD', { name: params.name ?? '' });
     case 'EMAIL_MODE_MISSING_EMAIL':
       return t('checks.EMAIL_MODE_MISSING_EMAIL', { name: params.name ?? '' });
+    case 'EMAIL_OTP_MISSING_EMAIL':
+      return t('checks.EMAIL_OTP_MISSING_EMAIL', { name: params.name ?? '' });
     case 'EXPIRY_IN_PAST': {
       const formatted = formatPreflightExpiry(params.expiresAt, locale) ?? params.expiresAt ?? '';
       return t('checks.EXPIRY_IN_PAST', { time: formatted });

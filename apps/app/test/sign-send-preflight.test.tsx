@@ -9,6 +9,7 @@ import {
   buildSendPreflightChecks,
   formatPreflightExpiry,
   formatPreflightVndAmount,
+  planSendPreflightJump,
   type SendPreflightJumpTarget,
 } from '../src/features/sign/send-preflight.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -198,6 +199,54 @@ describe('buildSendPreflightChecks pure helper (#12290)', () => {
     expect(report.hasBlockers).toBe(true);
     expect(report.canSend).toBe(false);
     expect(report.blockers.map((b) => b.code)).toEqual(['NO_RECIPIENTS', 'EXPIRY_IN_PAST']);
+  });
+
+  it('distinguishes EMAIL_OTP_MISSING_EMAIL for link-delivery recipients requiring email OTP and summarizes >3 link recipients with +N', () => {
+    const report = buildSendPreflightChecks({
+      signers: [
+        { id: 's1', name: 'Ben A', email: null, signerRole: 'signer', deliveryMode: 'link', requireEmailOtp: true },
+        { id: 's2', name: 'Ben B', email: null, signerRole: 'signer', deliveryMode: 'link' },
+        { id: 's3', name: 'Ben C', email: null, signerRole: 'signer', deliveryMode: 'link' },
+        { id: 's4', name: 'Ben D', email: null, signerRole: 'signer', deliveryMode: 'link' },
+      ],
+      fields: [
+        { signerId: 's1', fieldType: 'signature' },
+        { signerId: 's2', fieldType: 'signature' },
+        { signerId: 's3', fieldType: 'signature' },
+        { signerId: 's4', fieldType: 'signature' },
+      ],
+      expiresAt: FUTURE_EXPIRY,
+      nowMs: NOW_MS,
+    });
+
+    expect(report.hasBlockers).toBe(true);
+    expect(report.blockers.map((b) => b.code)).toEqual(['EMAIL_OTP_MISSING_EMAIL']);
+    expect(report.warnings.map((w) => w.code)).toEqual(['LINK_MODE_PRIVATE_SHARE']);
+    expect(report.warnings[0]?.params?.names).toBe('Ben A, Ben B, Ben C +1');
+
+    const viHtml = renderLocale(<SignSendPreflightChecklist report={report} />, 'vi');
+    expect(viHtml).toContain('xác thực mã OTP qua email');
+    const enHtml = renderLocale(<SignSendPreflightChecklist report={report} />, 'en');
+    expect(enHtml).toContain('requires email OTP verification');
+  });
+
+  it('plans Studio-aware jump transitions: closes Studio for meta/signers, stays in Studio for fields', () => {
+    expect(planSendPreflightJump({ focusSection: 'meta' }, true)).toEqual({
+      shouldCloseStudio: true,
+      shouldFocusMainPage: true,
+    });
+    expect(planSendPreflightJump({ focusSection: 'signers', signerId: 's1' }, true)).toEqual({
+      shouldCloseStudio: true,
+      shouldFocusMainPage: true,
+    });
+    expect(planSendPreflightJump({ focusSection: 'fields', signerId: 's1' }, true)).toEqual({
+      shouldCloseStudio: false,
+      shouldFocusMainPage: false,
+    });
+    expect(planSendPreflightJump({ focusSection: 'fields', signerId: 's1' }, false)).toEqual({
+      shouldCloseStudio: false,
+      shouldFocusMainPage: true,
+    });
   });
 
   it('formats decimal-string VND amounts without JS Number precision loss and formats ICT expiry timestamps', () => {
