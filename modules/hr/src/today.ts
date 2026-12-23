@@ -17,7 +17,10 @@ import {
   type HrActionFeedItem,
   type HrActionFeedResult,
   type HrActionFeedSeverity,
+  type HrContractType,
+  type HrEmployeeDocumentKind,
   type HrOvertimeAnnualCapHours,
+  type LocalizationPack,
   type TodayItem,
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -35,6 +38,7 @@ import { computeNearMissCountForEntity } from './attendance-pay.ts';
 import { loadBranchStaffingGaps } from './branch-gaps.ts';
 import { computeBranchCostSpikeCountForEntity } from './branch-payroll-cost.ts';
 import { legalEntityScopeSql, userOf, workPermitAlertsFor } from './employees.ts';
+import { evaluateEmployeeCompleteness } from './onboarding-completeness.ts';
 import { evaluateAnnualOvertimeCap, loadEmployeeYtdOvertimeTotals } from './overtime.ts';
 import {
   evaluateLaborCodeArt107Caps,
@@ -1621,6 +1625,8 @@ const BRIEF_KEY_BY_ITEM_ID: Record<HrActionFeedItem['id'], HrActionFeedBriefKey>
   'hiring-budget-alert': 'hiringBudgetAlert',
   'global-payroll-draft-open': 'globalPayrollDraftOpen',
   'global-payroll-missing-payout-details': 'globalPayrollMissingPayoutDetails',
+  'hr-onboarding-missing-payroll-fields': 'hrOnboardingMissingPayrollFields',
+  'hr-self-onboarding-pending-review': 'hrSelfOnboardingPendingReview',
 };
 
 function buildActionFeedBrief(
@@ -2341,10 +2347,22 @@ async function hrActionFeedForManager(
       managedLocationIds: new Set<string>(),
       legalEntityId,
     }),
-    // Stage 40 S40-2 (#11626): Deterministic content-free Global Mode payroll watches (emitted ONLY for `global` orgs; zero amounts/PII, llmCost: 0).
-    ...(localizationPack === 'global'
-      ? [appendGlobalPayrollWatches(ctx, items, legalEntityId)]
-      : []),
+    // Stage 40 S40-2 (#11626): Deterministic content-free Global Mode payroll watches (emitted ONLY for `global` orgs; zero amounts/PII, llmCost: 0),
+    // followed by Stage 41 S41-2 (#11945) onboarding completeness & self-onboarding review watches deduplicated against Global payout watches.
+    (async () => {
+      const globalPayoutWatchEmployeeIds =
+        localizationPack === 'global'
+          ? await appendGlobalPayrollWatches(ctx, items, legalEntityId)
+          : new Set<string>();
+      await appendOnboardingWatches(
+        ctx,
+        items,
+        todayVn,
+        localizationPack,
+        globalPayoutWatchEmployeeIds,
+        legalEntityId,
+      );
+    })(),
   ]);
 
   return { items, pliPeriod };
@@ -2923,9 +2941,9 @@ async function appendGlobalPayrollWatches(
   ctx: QueryContext,
   items: HrActionFeedItem[],
   legalEntityId?: string,
-): Promise<void> {
+): Promise<Set<string>> {
   // Strictly content-free presence & count queries (llmCost: 0, zero amounts, zero PII, zero ctx.openMany).
-  const [draftRow, missingPayoutRow] = await Promise.all([
+  const [draftRow, missingPayoutRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
       .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
@@ -2942,7 +2960,8 @@ async function appendGlobalPayrollWatches(
       .innerJoin('ludy_hr.payroll_employee as e', (j) =>
         j.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.employee_id'),
       )
-      .select(sql<number>`pg_catalog.count(DISTINCT l.employee_id)::int`.as('total'))
+      .select('l.employee_id')
+      .distinct()
       .where('r.org_id', '=', ctx.orgId)
       .where('r.localization_pack', '=', 'global')
       .where('r.status', 'in', ['draft', 'approved'])
@@ -2953,7 +2972,7 @@ async function appendGlobalPayrollWatches(
         eb.or([eb('e.erased_at', 'is not', null), eb('e.bank_account_sealed', 'is', null)]),
       )
       .where(leFilterSql('r.legal_entity_id', legalEntityId))
-      .executeTakeFirst(),
+      .execute(),
   ]);
 
   const draftCount = Number(draftRow?.total ?? 0);
@@ -2971,16 +2990,137 @@ async function appendGlobalPayrollWatches(
     });
   }
 
-  const missingPayoutCount = Number(missingPayoutRow?.total ?? 0);
-  if (missingPayoutCount > 0) {
+  const missingPayoutEmployeeIds = new Set(missingPayoutRows.map((r) => r.employee_id));
+  if (missingPayoutEmployeeIds.size > 0) {
     items.push({
       id: 'global-payroll-missing-payout-details',
       category: 'global_payroll_missing_payout_details',
       bucket: 'attention',
-      count: missingPayoutCount,
+      count: missingPayoutEmployeeIds.size,
       dueDate: null,
       daysRemaining: null,
       href: '/hr/employees',
+      severity: 'warn',
+    });
+  }
+  return missingPayoutEmployeeIds;
+}
+
+const ONBOARDING_WATCH_EMPLOYEE_LIMIT = 2000;
+const EMPTY_DOC_KINDS: ReadonlySet<HrEmployeeDocumentKind> = new Set();
+
+async function appendOnboardingWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  localizationPack: LocalizationPack,
+  globalPayoutWatchEmployeeIds: ReadonlySet<string>,
+  legalEntityId?: string,
+): Promise<void> {
+  // Stage 41 S41-2 (#11945): Strictly content-free presence & count queries (llmCost: 0, zero PII, zero ctx.openMany).
+  const [empRows, submittedRow] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_employee as e')
+      .select([
+        'e.id',
+        'e.bank_code',
+        sql<boolean>`e.national_id_sealed IS NOT NULL`.as('has_national_id'),
+        sql<boolean>`e.tax_code_sealed IS NOT NULL`.as('has_tax_code'),
+        sql<boolean>`e.insurance_number_sealed IS NOT NULL`.as('has_insurance_number'),
+        sql<boolean>`e.bank_account_sealed IS NOT NULL`.as('has_bank_account'),
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where('e.status', '=', 'active')
+      .where('e.erased_at', 'is', null)
+      .where(leFilterSql('e.legal_entity_id', legalEntityId))
+      .limit(ONBOARDING_WATCH_EMPLOYEE_LIMIT)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.preboarding_invite as pi')
+      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+        j.onRef('e.org_id', '=', 'pi.org_id').onRef('e.id', '=', 'pi.employee_id'),
+      )
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('pi.org_id', '=', ctx.orgId)
+      .where('pi.invite_kind', '=', 'employee_self_onboarding')
+      .where('pi.status', '=', 'submitted')
+      .where('e.status', '=', 'active')
+      .where('e.erased_at', 'is', null)
+      .where(leFilterSql('pi.legal_entity_id', legalEntityId))
+      .executeTakeFirst(),
+  ]);
+
+  const contractByEmp = new Map<string, HrContractType>();
+  if (empRows.length > 0 && localizationPack !== 'global') {
+    const empIds = empRows.map((e) => e.id);
+    const termsRes = await sql<{ employee_id: string; contract_type: HrContractType }>`
+      SELECT DISTINCT ON (employee_id) employee_id, contract_type
+        FROM ludy_hr.payroll_employment
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND employee_id = ANY(${empIds}::uuid[])
+         AND effective_from <= ${todayVn}::date
+       ORDER BY employee_id, effective_from DESC, created_at DESC, id DESC
+    `.execute(ctx.trx);
+    for (const row of termsRes.rows) {
+      contractByEmp.set(row.employee_id, row.contract_type);
+    }
+  }
+
+  let missingPayrollCount = 0;
+  for (const emp of empRows) {
+    const comp = evaluateEmployeeCompleteness({
+      localizationPack,
+      erased: false,
+      contractType: contractByEmp.get(emp.id) ?? null,
+      hasBirthDate: true,
+      hasPhone: true,
+      hasAddress: true,
+      hasEmergencyContact: true,
+      hasNationalId: emp.has_national_id,
+      hasTaxCode: emp.has_tax_code,
+      hasInsuranceNumber: emp.has_insurance_number,
+      hasBankCode: emp.bank_code !== null && emp.bank_code.trim() !== '',
+      hasBankAccount: emp.has_bank_account,
+      validDocumentKinds: EMPTY_DOC_KINDS,
+    });
+    if (comp.payrollBlockingMissing.length === 0) continue;
+    // Deduplicate with Stage 40's global-payroll-missing-payout-details watch: on Global orgs,
+    // if an employee is already surfaced for missing payout details in an active run and bankPayout
+    // is their only payroll blocker, do not emit a redundant second watch for the same gap.
+    if (
+      localizationPack === 'global' &&
+      globalPayoutWatchEmployeeIds.has(emp.id) &&
+      comp.payrollBlockingMissing.length === 1 &&
+      comp.payrollBlockingMissing[0] === 'bankPayout'
+    ) {
+      continue;
+    }
+    missingPayrollCount += 1;
+  }
+
+  if (missingPayrollCount > 0) {
+    items.push({
+      id: 'hr-onboarding-missing-payroll-fields',
+      category: 'onboarding_missing_payroll_fields',
+      bucket: 'attention',
+      count: missingPayrollCount,
+      dueDate: null,
+      daysRemaining: null,
+      href: '/hr/employees?missing=payroll_blocking',
+      severity: 'warn',
+    });
+  }
+
+  const submittedSelfCount = Number(submittedRow?.total ?? 0);
+  if (submittedSelfCount > 0) {
+    items.push({
+      id: 'hr-self-onboarding-pending-review',
+      category: 'self_onboarding_pending_review',
+      bucket: 'attention',
+      count: submittedSelfCount,
+      dueDate: null,
+      daysRemaining: null,
+      href: '/hr/employees?onboarding=submitted',
       severity: 'warn',
     });
   }

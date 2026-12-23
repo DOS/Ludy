@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Kernel orchestration for Stage 17C (#7796, S17-3) Ly coworker (`hr.preboarding_readiness`):
-// pseudonymized (C1..Cn) pre-boarding readiness brief with deterministic AI-off fallback.
+// Kernel orchestration for Stage 17C (#7796, S17-3) + Stage 41 (#11945, S41-2) Ly coworker (`hr.preboarding_readiness`):
+// Global-aware pseudonymized (C1..Cn invites + E1..En active employees) readiness brief with 3 llmCost: 0 checks and 100% AI-off parity.
 import {
   AiBudgetExhaustedError,
   AiMeterMissingError,
@@ -9,6 +9,7 @@ import {
   buildDeterministicPreboardingReadiness,
   withAiScope,
   type AiMeter,
+  type HrOnboardingEmployeeReadinessFact,
   type HrPreboardingReadinessItemFact,
   type InboxReader,
 } from '@ludy/agent';
@@ -16,6 +17,7 @@ import type {
   HrPreboardingAiReadinessAsk,
   HrPreboardingAiReadinessResult,
   HrPreboardingAiState,
+  LocalizationPack,
 } from '@ludy/kernel-contract';
 import { DomainError, type Actor, type Runtime } from '@ludy/kernel-runtime';
 import type { HrPreboardingAiSource } from '@ludy/mod-hr';
@@ -39,6 +41,10 @@ export interface HrPreboardingAiPorts {
     missingBankCount: number;
     missingConsentCount: number;
     expiresSoonCount: number;
+    localizationPack?: LocalizationPack;
+    onboardingPayrollBlockersCount?: number;
+    selfOnboardingReadyForApprovalCount?: number;
+    selfOnboardingLinkExpiringCount?: number;
   }) => Promise<unknown>;
   isAiStopped: () => Promise<boolean>;
 }
@@ -77,8 +83,10 @@ export async function checkHrPreboardingWithLy(
 
   const lang = input.language ?? 'vi';
   const source = await ports.readSource(input);
+  const localizationPack: LocalizationPack =
+    source.localizationPack === 'global' ? 'global' : 'vn';
 
-  // Strip displayName and inviteId before passing anything to the agent package.
+  // Strip displayName, inviteId, and employeeId before passing anything to the agent package.
   const promptItems: HrPreboardingReadinessItemFact[] = source.invites.map((item) => ({
     alias: item.alias,
     status: item.status,
@@ -93,13 +101,30 @@ export async function checkHrPreboardingWithLy(
     expiresSoon: item.expiresSoon,
     readyToApprove: item.readyToApprove,
     dependentsCount: item.dependentsCount,
+    ...(item.inviteKind !== undefined ? { inviteKind: item.inviteKind } : {}),
+    ...(item.unsubmittedOver3Days !== undefined
+      ? { unsubmittedOver3Days: item.unsubmittedOver3Days }
+      : {}),
   }));
+
+  const promptEmployees: HrOnboardingEmployeeReadinessFact[] = (source.employees ?? []).map(
+    (emp) => ({
+      alias: emp.alias,
+      completenessDone: emp.completenessDone,
+      completenessTotal: emp.completenessTotal,
+      payrollBlockingMissing: emp.payrollBlockingMissing,
+      hasPendingInvite: emp.hasPendingInvite,
+      hasSubmittedInvite: emp.hasSubmittedInvite,
+    }),
+  );
 
   const deterministic = buildDeterministicPreboardingReadiness({
     language: lang,
     todayVn: source.todayVn,
+    localizationPack,
     counts: source.counts,
     invites: promptItems,
+    employees: promptEmployees,
   });
 
   const finish = async (
@@ -119,6 +144,11 @@ export async function checkHrPreboardingWithLy(
         missingBankCount: source.counts.missingBankCount,
         missingConsentCount: source.counts.missingConsentCount,
         expiresSoonCount: source.counts.expiresSoonCount,
+        localizationPack,
+        onboardingPayrollBlockersCount: source.counts.onboardingPayrollBlockersCount ?? 0,
+        selfOnboardingReadyForApprovalCount:
+          source.counts.selfOnboardingReadyForApprovalCount ?? 0,
+        selfOnboardingLinkExpiringCount: source.counts.selfOnboardingLinkExpiringCount ?? 0,
       })
       .catch((error: unknown) => {
         console.error(
@@ -145,11 +175,17 @@ export async function checkHrPreboardingWithLy(
         source.counts.truncated ||
           source.counts.totalMatchingInvites > source.counts.totalInvites,
       ),
-      promptTruncated: promptItems.length > PREBOARDING_READINESS_PROMPT_LIMIT,
+      promptTruncated:
+        promptItems.length > PREBOARDING_READINESS_PROMPT_LIMIT ||
+        promptEmployees.length > PREBOARDING_READINESS_PROMPT_LIMIT,
+      localizationPack,
+      humanApprovalRequired: true,
+      checks: deterministic.checks,
+      employees: source.employees ?? [],
     };
   };
 
-  if (source.invites.length === 0) {
+  if (source.invites.length === 0 && promptEmployees.length === 0) {
     return finish('no_data', null, null, null);
   }
 
@@ -182,8 +218,10 @@ export async function checkHrPreboardingWithLy(
         {
           language: lang,
           todayVn: source.todayVn,
+          localizationPack,
           counts: source.counts,
           invites: promptItems,
+          employees: promptEmployees,
         },
         {
           forbidden: source.forbiddenNames,

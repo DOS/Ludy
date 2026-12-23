@@ -15,6 +15,7 @@ import {
   HR_PREBOARDING_REQUESTABLE_FIELDS,
   HR_RELATIONS,
   tableWrite,
+  vietnamDay,
   zHrPreboardingInviteApprove,
   zHrPreboardingInviteCreate,
   zHrPreboardingInviteList,
@@ -38,6 +39,7 @@ import {
 } from '@ludy/kernel-runtime';
 import {
   ACCOUNT_PLACE,
+  DEPENDENT_COLUMNS,
   EMPLOYEE_COLUMNS,
   IDENTITY_PLACE,
   INSURANCE_PLACE,
@@ -664,11 +666,11 @@ export const preboardingInviteRevoke = defineCommand({
         status: 'revoked',
         reviewed_at: ctx.now,
         reviewed_by: actorUserId,
+        emergency_contact: null,
+        bank_name: null,
+        bank_routing_code: null,
         ...(stagingRef !== null
           ? {
-              emergency_contact: null,
-              bank_name: null,
-              bank_routing_code: null,
               national_id_sealed: null,
               tax_code_sealed: null,
               insurance_number_sealed: null,
@@ -740,30 +742,41 @@ export const preboardingInviteReject = defineCommand({
         status: 'rejected',
         reviewed_at: ctx.now,
         reviewed_by: actorUserId,
-        ...(stagingRef !== null
-          ? {
-              address: null,
-              birth_date: null,
-              bank_code: null,
-              emergency_contact: null,
-              bank_name: null,
-              bank_routing_code: null,
-              dependents_json: null,
-              national_id_sealed: null,
-              tax_code_sealed: null,
-              insurance_number_sealed: null,
-              bank_account_sealed: null,
-              staging_subject_ref: null,
-            }
-          : {}),
+        address: null,
+        birth_date: null,
+        bank_code: null,
+        emergency_contact: null,
+        bank_name: null,
+        bank_routing_code: null,
+        dependents_json: null,
+        national_id_sealed: null,
+        tax_code_sealed: null,
+        insurance_number_sealed: null,
+        bank_account_sealed: null,
+        staging_subject_ref: null,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
 
+    let shreddedKey = false;
     if (stagingRef !== null) {
       await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
+      shreddedKey = true;
+    } else if (existing.employee_id === null) {
+      const existingEmp = await ctx.trx
+        .selectFrom('ludy_hr.payroll_employee')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .executeTakeFirst();
+      if (!existingEmp) {
+        const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(${[subjectOf(existing.id)]}::text[]) AS n`.execute(
+          ctx.trx,
+        );
+        shreddedKey = Number(rows[0]?.n ?? 0) > 0;
+      }
     }
 
     ctx.audit({
@@ -771,7 +784,7 @@ export const preboardingInviteReject = defineCommand({
       legalEntityId: existing.legal_entity_id,
       previousStatus: existing.status,
       newStatus: 'rejected',
-      shreddedStagingKey: stagingRef !== null,
+      shreddedStagingKey: shreddedKey,
     });
 
     return { inviteId: existing.id, status: 'rejected' };
@@ -787,6 +800,7 @@ export const preboardingInviteApprove = defineCommand({
   target: targetOf,
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', EMPLOYEE_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', DEPENDENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', [
       'status',
       'employee_id',
@@ -817,6 +831,13 @@ export const preboardingInviteApprove = defineCommand({
       requestedFields && requestedFields.length > 0 ? new Set<HrPreboardingRequestableField>(requestedFields) : null;
     const fieldAllowed = (field: HrPreboardingRequestableField): boolean =>
       requestedSet === null || requestedSet.has(field);
+
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('localization_pack')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const isGlobalOrg = tenant?.localization_pack === 'global';
 
     const resolvedBankCode = fieldAllowed('bankPayout')
       ? resolveEffectiveBankCode(existing.bank_code, existing.bank_routing_code)
@@ -997,6 +1018,54 @@ export const preboardingInviteApprove = defineCommand({
         .execute();
     }
 
+    let dependentsCreated = 0;
+    if (!isGlobalOrg && fieldAllowed('dependents')) {
+      const submittedDependents = parseDependentsJson(existing.dependents_json);
+      if (submittedDependents.length > 0) {
+        const existingDeps = await ctx.trx
+          .selectFrom('ludy_hr.payroll_dependent')
+          .select(['display_name', 'relation', 'birth_date'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', employeeId)
+          .where('ended_on', 'is', null)
+          .execute();
+        const dedupeKey = (name: string, relation: string, birthDate: string | null) =>
+          `${name.trim().toLowerCase()}|${relation}|${birthDate ?? ''}`;
+        const seen = new Set<string>(
+          existingDeps.map((d) => dedupeKey(d.display_name, d.relation, toIsoDate(d.birth_date))),
+        );
+        const registeredOn = toIsoDate(existing.expected_start_date) ?? vietnamDay(ctx.now);
+        for (const dep of submittedDependents) {
+          const cleanName = dep.fullName.trim();
+          if (!cleanName) continue;
+          const birthIso = dep.birthDate ?? null;
+          const key = dedupeKey(cleanName, dep.relationship, birthIso);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          await ctx.trx
+            .insertInto('ludy_hr.payroll_dependent')
+            .values({
+              org_id: ctx.orgId,
+              legal_entity_id: existing.legal_entity_id,
+              employee_id: employeeId,
+              display_name: cleanName,
+              relation: dep.relationship,
+              birth_date: birthIso,
+              registered_on: registeredOn,
+              national_id_sealed: null,
+              tax_code_sealed: null,
+              created_by: actorUserId,
+              created_at: ctx.now,
+            })
+            .execute();
+          dependentsCreated += 1;
+        }
+        if (dependentsCreated > 0) {
+          changed.push('dependents');
+        }
+      }
+    }
+
     await ctx.trx
       .updateTable('ludy_hr.preboarding_invite')
       .set({
@@ -1029,6 +1098,7 @@ export const preboardingInviteApprove = defineCommand({
       legalEntityId: existing.legal_entity_id,
       createdEmployee,
       shreddedStagingKey: stagingRef !== null,
+      ...(dependentsCreated > 0 ? { dependentsCreated } : {}),
       ...(changed.length > 0 ? { changed } : {}),
     });
 

@@ -8892,6 +8892,8 @@ export const en = {
         'hiring-budget-alert': 'Hiring headcount plan slots full or exceeded',
         'global-payroll-draft-open': 'Open draft Global payroll runs',
         'global-payroll-missing-payout-details': 'Employees missing bank payout details',
+        'hr-onboarding-missing-payroll-fields': 'Employees missing payroll-blocking profile fields',
+        'hr-self-onboarding-pending-review': 'Employee self-onboarding submissions awaiting HR review',
       },
       brief: {
         probationOverdue: '{count, plural, one {# employee is} other {# employees are}} past probation end date (since {date}).',
@@ -8926,6 +8928,8 @@ export const en = {
         hiringBudgetAlert: '{count, plural, one {# hiring headcount scope has} other {# hiring headcount scopes have}} reached or exceeded approved headcount slots.',
         globalPayrollDraftOpen: '{count, plural, one {# draft Global payroll run is} other {# draft Global payroll runs are}} open for review.',
         globalPayrollMissingPayoutDetails: '{count, plural, one {# active employee is} other {# active employees are}} missing bank payout details.',
+        hrOnboardingMissingPayrollFields: '{count, plural, one {# active employee is} other {# active employees are}} missing payroll-blocking onboarding fields before the next pay run.',
+        hrSelfOnboardingPendingReview: '{count, plural, one {# employee self-onboarding submission is} other {# employee self-onboarding submissions are}} awaiting HR review and approval.',
       },
     },
   },

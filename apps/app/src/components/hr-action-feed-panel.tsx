@@ -196,6 +196,10 @@ export function HrActionFeedPanel({
         return t('brief.globalPayrollDraftOpen', { count });
       case 'globalPayrollMissingPayoutDetails':
         return t('brief.globalPayrollMissingPayoutDetails', { count });
+      case 'hrOnboardingMissingPayrollFields':
+        return t('brief.hrOnboardingMissingPayrollFields', { count });
+      case 'hrSelfOnboardingPendingReview':
+        return t('brief.hrSelfOnboardingPendingReview', { count });
     }
   };
 
