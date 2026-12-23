@@ -12,7 +12,7 @@ import { catalog } from '../src/i18n/runtime.ts';
 
 function renderCard(props: SignQuickFollowUpCardProps, locale: 'vi' | 'en' = 'vi'): string {
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)}>
+    <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
       <SignQuickFollowUpCard {...props} />
     </IntlProvider>,
   );
@@ -116,6 +116,7 @@ describe('SignQuickFollowUpCard', () => {
     };
 
     expect(renderCard({ ...base, canManageLinks: false })).toBe('');
+    expect(renderCard({ ...base, isEnvelopeExpired: true })).toBe('');
     expect(renderCard({ ...base, status: 'draft' })).toBe('');
     expect(renderCard({ ...base, status: 'completed' })).toBe('');
     expect(renderCard({ ...base, signers: [MULTI_SIGNERS[1]!] })).toBe('');

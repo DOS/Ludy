@@ -16,9 +16,8 @@ import {
   isPendingFollowUpStatus,
   type FollowUpLocale,
   type FollowUpRoutingMode,
-} from '../../../../../packages/sign/src/follow-up-copy.ts';
+} from '../../lib/sign-follow-up-copy.ts';
 import { useFormat } from '../../i18n/provider.tsx';
-import { errorMessage } from '../../lib/api.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { toast } from '../../lib/toast.ts';
 
@@ -85,8 +84,8 @@ export function SignQuickFollowUpCard({
   }, [orgSlug, envelopeId]);
 
   const eligible = useMemo(
-    () => canManageLinks && isMultiSignerFollowUpEligible({ status, signers }),
-    [canManageLinks, status, signers],
+    () => canManageLinks && !isEnvelopeExpired && isMultiSignerFollowUpEligible({ status, signers }),
+    [canManageLinks, isEnvelopeExpired, status, signers],
   );
 
   const dueDateText = useMemo(
@@ -194,7 +193,8 @@ export function SignQuickFollowUpCard({
       }
     } catch (err) {
       if (scopeKeyRef.current === actionScope) {
-        toast(errorMessage(err), 'error');
+        const msg = err instanceof Error && err.message ? err.message : t('copyFailed');
+        toast(msg, 'error');
       }
     } finally {
       if (scopeKeyRef.current === actionScope) {
