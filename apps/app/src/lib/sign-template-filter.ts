@@ -263,9 +263,10 @@ const REUSABLE_TEMPLATE_ENVELOPE_STATUSES: ReadonlySet<string> = new Set([
   'completed',
 ]);
 
-const CONFIDENTIAL_TEMPLATE_SOURCE_KINDS: ReadonlySet<string> = new Set([
+const EXCLUDED_TEMPLATE_SOURCE_KINDS: ReadonlySet<string> = new Set([
   'hr_contract',
   'meeting_minutes',
+  'external_archived',
 ]);
 
 /**
@@ -286,7 +287,7 @@ export function selectRecentTemplates<T extends TemplateFilterableItem>(
 
 /**
  * Whether an envelope can be converted in 1 click into a PII-stripped reusable template (#12008).
- * Allowed for writers on draft, sent, in_progress, or completed non-confidential envelopes.
+ * Allowed for writers on draft, sent, in_progress, or completed non-confidential, non-archived-external envelopes.
  */
 export function isSaveAsReusableTemplateEligible(input: {
   status: string | null | undefined;
@@ -295,6 +296,6 @@ export function isSaveAsReusableTemplateEligible(input: {
 }): boolean {
   if (!input.canWrite) return false;
   if (!input.status || !REUSABLE_TEMPLATE_ENVELOPE_STATUSES.has(input.status)) return false;
-  if (input.sourceKind && CONFIDENTIAL_TEMPLATE_SOURCE_KINDS.has(input.sourceKind)) return false;
+  if (input.sourceKind && EXCLUDED_TEMPLATE_SOURCE_KINDS.has(input.sourceKind)) return false;
   return true;
 }

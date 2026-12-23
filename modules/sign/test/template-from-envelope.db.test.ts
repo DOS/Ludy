@@ -290,7 +290,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
             signerId: signer1.signerId,
             fieldType: 'signature',
             fieldKey: 'party_a_sig',
-            label: 'Chu ky Ben A',
+            label: 'Chu ky Tran Thi Secret',
             pageNumber: 2,
             xNorm: 0.12,
             yNorm: 0.72,
@@ -602,6 +602,68 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
         { actor: asUser(ownerA), orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+
+    // A duplicated standalone envelope reusing the merged PDF SHA-256 is also refused via document_inspected check.
+    const dupMergedEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Duplicate of Merged', sourceKind: 'standalone', sourceFileId: pdf.fileId, routingMode: 'parallel' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await adminPool!.query(
+      `INSERT INTO ludy_sign.signing_event (
+         org_id, envelope_id, seq, event_type, actor_type, document_sha256, prev_event_hash, event_hash, payload_json
+       )
+       VALUES (
+         $1::uuid, $2::uuid, 99, 'document_inspected', 'system', $3, repeat('0', 64), repeat('a', 64),
+         '{"mergedFromDocxSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'::jsonb
+       )`,
+      [orgA, pendingMergeEnv.envelopeId, pdf.sha256],
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: dupMergedEnv.envelopeId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+
+    // Externally archived signed contracts (direct and duplicated sharing the file) are refused with 409.
+    const extPdf = await ingestPdf(ownerA, orgA, 'external-signed-contract');
+    const extRes = await adminPool!.query<{ id: string }>(
+      `INSERT INTO ludy_sign.envelope (
+         org_id, title, status, routing_mode, source_kind,
+         source_file_id, source_storage_key, source_generation, source_sha256,
+         inspect_status, created_by
+       )
+       VALUES (
+         $1::uuid, 'External Signed Contract', 'completed', 'parallel', 'external_archived',
+         $2::uuid, $3, $4, $5,
+         'passed', $6::uuid
+       )
+       RETURNING id`,
+      [orgA, extPdf.fileId, extPdf.storageKey, extPdf.generation, extPdf.sha256, ownerA],
+    );
+    const extEnvId = extRes.rows[0]!.id;
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: extEnvId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED', status: 409 });
+
+    const dupExtEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Copied External Contract', sourceKind: 'standalone', sourceFileId: extPdf.fileId, routingMode: 'parallel' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: dupExtEnv.envelopeId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED', status: 409 });
   });
 
   it('enforces hr_contract and meeting_minutes confidentiality boundaries without existence leaks', async () => {
