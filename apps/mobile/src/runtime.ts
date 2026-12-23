@@ -46,6 +46,12 @@ import {
   type TeamworkManagerApprovalsCache,
 } from './screens/teamwork/manager-approvals-cache.ts';
 import {
+  bindBoqCacheSessionWipe,
+  createTeamworkBoqCache,
+  type TeamworkBoqCache,
+} from './screens/teamwork/boq-cache.ts';
+import { sharedBoqIdempotencyStore } from './screens/teamwork/boq-model.ts';
+import {
   bindFieldOpsCacheSessionWipe,
   createTeamworkFieldOpsCache,
   type TeamworkFieldOpsCache,
@@ -88,6 +94,7 @@ export const teamworkCache: TeamworkCache = createTeamworkCache(secureKeyValue);
 export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(secureKeyValue);
 export const teamworkEodCache: TeamworkEodCache = createTeamworkEodCache(secureKeyValue);
 export const teamworkProjectsCache: TeamworkProjectsCache = createTeamworkProjectsCache(secureKeyValue);
+export const teamworkBoqCache: TeamworkBoqCache = createTeamworkBoqCache(secureKeyValue);
 export const teamworkFieldOpsCache: TeamworkFieldOpsCache = createTeamworkFieldOpsCache(secureKeyValue);
 export const teamworkSnagsWarrantyCache: TeamworkSnagsWarrantyCache =
   createTeamworkSnagsWarrantyCache(secureKeyValue);
@@ -160,6 +167,10 @@ bindFieldOpsCacheSessionWipe(session, teamworkFieldOpsCache, () => {
 
 bindSnagsWarrantyCacheSessionWipe(session, teamworkSnagsWarrantyCache, () => {
   sharedSnagsWarrantyIdempotencyStore.clearAll();
+});
+
+bindBoqCacheSessionWipe(session, teamworkBoqCache, () => {
+  sharedBoqIdempotencyStore.clearAll();
 });
 
 export const stepUp = createStepUpGate({

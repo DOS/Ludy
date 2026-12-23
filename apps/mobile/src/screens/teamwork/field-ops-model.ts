@@ -133,6 +133,7 @@ export interface FieldOpsClient {
       LudyClient['projects']['materials'],
       'list' | 'financeCatalog' | 'issue' | 'returnMaterial'
     >;
+    budgetLines?: Pick<LudyClient['projects']['budgetLines'], 'list'> | undefined;
   };
 }
 
@@ -595,6 +596,7 @@ export function syncWorkOrderDetailIntoSnapshot(
     latestClaimedAmount: nextClaimedAmount,
     pitReminderRequired: detail.pitReminderRequired,
     hasVendorParty: detail.vendorPartyId !== null,
+    budgetLineId: detail.budgetLineId ?? existing.budgetLineId ?? null,
     updatedAt: detail.updatedAt,
   };
 
@@ -1521,6 +1523,7 @@ export async function loadProjectFieldOpsFromServer(input: {
     latestClaimedAmount: item.latestClaimedAmount,
     pitReminderRequired: item.pitReminderRequired,
     hasVendorParty: item.vendorPartyId !== null,
+    budgetLineId: item.budgetLineId ?? null,
     updatedAt: item.updatedAt,
   }));
 
@@ -1551,6 +1554,7 @@ export async function loadProjectFieldOpsFromServer(input: {
       unbridgedCashReturnCount: item.unbridgedCashReturnCount,
       hasRecipientParty: item.recipientPartyId !== null,
       canManage: item.canManage,
+      budgetLineId: item.budgetLineId ?? null,
       updatedAt: item.updatedAt,
     };
   });
@@ -1573,6 +1577,7 @@ export async function loadProjectFieldOpsFromServer(input: {
     status: item.status,
     returnCount: item.returnCount,
     canManage: item.canManage,
+    budgetLineId: item.budgetLineId ?? null,
     updatedAt: item.updatedAt,
   }));
 
@@ -1779,6 +1784,7 @@ export async function acceptWorkOrderOnServer(input: {
   deductibleVat?: boolean;
   incurredOn?: string;
   billable?: boolean;
+  budgetLineId?: string | null;
   decisionNote?: string;
   createFinancePayableProposal: boolean;
   createVendorPartyIfMissing?: boolean;
@@ -1825,6 +1831,7 @@ export async function acceptWorkOrderOnServer(input: {
       deductibleVat: input.deductibleVat === true,
       ...(validDate ? { incurredOn: validDate } : {}),
       billable: input.billable === true,
+      ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
       ...(noteCheck.value !== undefined ? { decisionNote: noteCheck.value } : {}),
       createFinancePayableProposal: input.createFinancePayableProposal,
       createVendorPartyIfMissing: input.createVendorPartyIfMissing === true,
@@ -1921,6 +1928,7 @@ export async function createCashAdvanceOnServer(input: {
   amount: string;
   currency?: CachedFieldOpsCurrency;
   purpose: string;
+  budgetLineId?: string | null;
   note?: string;
   locale?: Locale;
   isOffline?: boolean;
@@ -1971,6 +1979,7 @@ export async function createCashAdvanceOnServer(input: {
       amount: amountCheck.value,
       ...(input.currency ? { currency: input.currency } : {}),
       purpose: purposeCheck.value,
+      ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
       ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
       idempotencyKey,
     });
@@ -1992,6 +2001,7 @@ export async function settleCashAdvanceExpenseOnServer(input: {
   incurredOn: string;
   amount: string;
   billable?: boolean;
+  budgetLineId?: string | null;
   note?: string;
   locale?: Locale;
   isOffline?: boolean;
@@ -2035,6 +2045,7 @@ export async function settleCashAdvanceExpenseOnServer(input: {
       incurredOn: dateCheck.value,
       amount: amountCheck.value,
       billable: input.billable === true,
+      ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
       ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
       idempotencyKey,
     });
@@ -2211,6 +2222,7 @@ export async function issueProjectMaterialOnServer(input: {
   financeStockItemId?: string;
   financeWarehouseId?: string | null;
   exchangeRate?: string;
+  budgetLineId?: string | null;
   note?: string;
   locale?: Locale;
   stepUpPrompt: string;
@@ -2262,6 +2274,7 @@ export async function issueProjectMaterialOnServer(input: {
           financeStockItemId: stockId,
           ...(whId ? { financeWarehouseId: whId } : {}),
           ...(validRate ? { exchangeRate: validRate } : {}),
+          ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
           ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
           idempotencyKey,
         }),
@@ -2301,6 +2314,7 @@ export async function issueProjectMaterialOnServer(input: {
         itemName: nameCheck.value,
         unit: unitCheck.value,
         unitCost: costCheck.value,
+        ...(input.budgetLineId !== undefined ? { budgetLineId: input.budgetLineId } : {}),
         ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
         idempotencyKey,
       }),
