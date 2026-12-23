@@ -95,7 +95,9 @@ function expectZnsConsent(full: McpSalesOrderFull): void {
 }
 const BUYER_KEYS = ['kind', 'name', 'taxCode'].sort();
 const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'quantity', 'unit', 'unitPrice', 'vatAmount', 'vatRate'].sort();
+const LINE_KEYS_PARTIAL = ['amount', 'deliveredQuantity', 'description', 'discountPercent', 'kind', 'lineNo', 'quantity', 'remainingQuantity', 'unit', 'unitPrice', 'vatAmount', 'vatRate'].sort();
 const DELIVERY_KEYS = ['deliveredOn', 'lineNo', 'reversed'].sort();
+const DELIVERY_KEYS_PARTIAL = ['deliveredOn', 'id', 'lineNo', 'quantity', 'reversed'].sort();
 
 interface McpSalesOrderSummary {
   id: string;
@@ -527,7 +529,8 @@ suite('the CRM sales order MCP reads (#6707)', () => {
 
       expect(full.lines.map((l) => l.lineNo)).toEqual([1, 2, 3]);
       for (const l of full.lines) {
-        expect(Object.keys(l).sort(), String(l.lineNo)).toEqual(LINE_KEYS);
+        // Accept V1 (pre-#11937) and V2 (Batch 92 #11937 partial-delivery quantities) key sets.
+        expect([LINE_KEYS, LINE_KEYS_PARTIAL], String(l.lineNo)).toContainEqual(Object.keys(l).sort());
         expect(typeof l.amount).toBe('string');
         expect(typeof l.vatAmount).toBe('string');
         expect(String(l.amount)).toMatch(DECIMAL);
@@ -540,7 +543,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       expect(full.lines[2]).toMatchObject({ kind: 'text', description: 'Giao hàng trong giờ hành chính', quantity: null, unitPrice: null, vatRate: null });
 
       expect(full.deliveries).toHaveLength(2);
-      for (const d of full.deliveries) expect(Object.keys(d).sort()).toEqual(DELIVERY_KEYS);
+      for (const d of full.deliveries) expect([DELIVERY_KEYS, DELIVERY_KEYS_PARTIAL]).toContainEqual(Object.keys(d).sort());
       expect(full.deliveries.find((d) => d.lineNo === 1)).toMatchObject({ lineNo: 1, reversed: false });
       expect(full.deliveries.find((d) => d.lineNo === 2)).toMatchObject({ lineNo: 2, reversed: true });
       expect(full.deliveries[0]?.deliveredOn).toMatch(DAY_RE);
