@@ -59,6 +59,10 @@ const MACHINERY = new Set([
   'ludy_email.dkim_key',
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.opt_in_token',
+  // #11940 (Step 0): definer-only CredentialBroker-sealed BYO email provider secret envelope and org-bound inbound delivery event staging queue:
+  // reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_email.provider_account_secret',
+  'ludy_email.provider_event_pending',
   // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.unsubscribe_revocation',
   // #10370 (External Email API v1.1 Slice 3, Step 0): outbound webhook endpoints with broker-sealed HMAC secrets (secret_envelope) and PII-minimal delivery logs:
@@ -199,6 +203,10 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
+  // #11940 (Wave C5b, Step 0): per-org opt-in BYO email provider config (Resend, Amazon SES, Postmark), MACHINERY sealed secret store, and MACHINERY org-scoped webhook event queue. Land before their migration.
+  'ludy_email.provider_account',
+  'ludy_email.provider_account_secret',
+  'ludy_email.provider_event_pending',
   'ludy_email.signup_form',
   'ludy_email.subscription',
   // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).
@@ -354,6 +362,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_crm.pre_meeting_brief', () => 'false'], // Wake-driven Dy pre-meeting brief drafts (#9751): closed to member_vy via member_vy_sealed_closed; read in user and system contexts only.
   ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
+  ['ludy_email.provider_account', () => 'false'], // Per-org opt-in BYO email provider configuration (#11940); read by owner/admin in user context or system context only, agent contexts read none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
   ['ludy_hr.attendance_bonus_policy', () => 'false'], // HR Stage 39A (#10359): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin policy management and linked active employee reads run only in a user context.
   ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
@@ -3533,6 +3542,67 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #11940 (Wave C5b, Step 0): per-org opt-in BYO email provider metadata (Resend, Amazon SES, Postmark). Partial unique index enforces at most one active BYO provider per org (WHERE is_active); seeded rows stay inactive so own-org insert controls run cleanly.
+  'ludy_email.provider_account': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'resend',
+        is_active: 'false',
+        status: 'active',
+        webhook_key: randomBytes(16).toString('hex'),
+        webhook_configured: 'false',
+        masked_key_hint: 're_...1234',
+        last_health_check_status: 'untested',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // #11940 (Wave C5b, Step 0): definer-only CredentialBroker-sealed BYO email provider secret envelope (MACHINERY, zero grants to login/tenant roles).
+  'ludy_email.provider_account_secret': {
+    make: (o) => {
+      const account = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_email.provider_account',
+            values: {
+              org_id: o.id,
+              id: account,
+              provider: 'postmark',
+              is_active: 'false',
+              status: 'active',
+              webhook_key: randomBytes(16).toString('hex'),
+              webhook_configured: 'false',
+              masked_key_hint: 'pm_...1234',
+              last_health_check_status: 'untested',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), provider_account_id: account, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #11940 (Wave C5b, Step 0): definer-only org-bound BYO email provider delivery webhook event queue (MACHINERY, zero grants to login/tenant roles).
+  'ludy_email.provider_event_pending': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'resend',
+        provider_event_id: `evt-${tag()}`,
+        provider_message_id: `msg-${tag()}`,
+        kind: 'delivered',
+        occurred_at: '2026-12-23T00:00:00Z',
+        detail: '{}',
+      },
+    }),
   },
   // Email sender domains (#540, E3): a domain the org sends from, pending until the
   // worker's check proves it. The row starts pending and unchecked (the guard b_sender_domain_guard refuses anything else on insert), and a tenant role updates only the check's columns
