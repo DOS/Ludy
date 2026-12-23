@@ -59,7 +59,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
 
   // Public signing pages (/-/sign, /-/sign/d, /-/sign/p/$orgSlug, /-/sign/verify).
   'public-sign': {
-    namespaces: [],
+    namespaces: ['proposalSurface'],
     partials: {
       sign: {
         scalars: true,
@@ -112,6 +112,10 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'preboardingPublic',
       'hrKiosk',
     ],
+    partials: {
+      nav: { keys: ['support'] },
+      memberRoles: { keys: ['roles'] },
+    },
   },
 
   // Workspace shell & shared UI chunk loaded on first render of authenticated / auth / onboarding pages.
@@ -159,7 +163,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
     partials: {
       meetings: { keys: ['chip'] },
       deals: { keys: ['preMeetingBrief'] },
-      social: { keys: ['notifications'] },
+      social: { keys: ['notifications', 'providerBioInquiry', 'providerSandbox'] },
       inbox: { keys: ['fileTooLarge', 'socialFileTooLarge'] },
       kernelErrors: { nested: { codes: ['FILE_TOO_LARGE'] } },
     },

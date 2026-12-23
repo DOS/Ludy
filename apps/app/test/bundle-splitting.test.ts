@@ -29,10 +29,10 @@ describe('apps/app bundle splitting (#8173, #12172)', () => {
     expect(runtimeSrc).not.toMatch(staticCatalogImport);
     expect(browserCatalogSrc).not.toMatch(staticCatalogImport);
     expect(browserCatalogSrc).not.toMatch(monolithDynamicImport);
-    expect(browserCatalogSrc).toContain("import('virtual:ludy-i18n/vi/core')");
-    expect(browserCatalogSrc).toContain("import('virtual:ludy-i18n/en/core')");
-    expect(browserCatalogSrc).toContain("import('virtual:ludy-i18n/vi/public-core')");
-    expect(browserCatalogSrc).toContain("import('virtual:ludy-i18n/en/public-core')");
+    expect(browserCatalogSrc).toContain("import('./chunks/vi/core.ts')");
+    expect(browserCatalogSrc).toContain("import('./chunks/en/core.ts')");
+    expect(browserCatalogSrc).toContain("import('./chunks/vi/public-core.ts')");
+    expect(browserCatalogSrc).toContain("import('./chunks/en/public-core.ts')");
   });
 
   it('aliases catalog-source.ts to catalog-source.browser.ts, wires i18nSplitPlugin, and configures manualChunks in vite.config.ts', () => {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vite plugin that splits vi.ts and en.ts into namespace chunks at build/dev time and enforces CI gzip budgets (#12172).
-// Source TypeScript catalogs and their types stay intact to avoid TS2589 regressions (#11162, #11923).
+// Vite plugin that replaces src/i18n/chunks/<locale>/<chunkId>.ts with pre-extracted JSON slices at build/dev time
+// and enforces CI gzip budgets (#12172). Source TypeScript catalogs and their types stay intact to avoid TS2589
+// regressions (#11162, #11923).
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,28 +14,23 @@ import {
 } from './src/i18n/chunk-manifest.ts';
 import type { Locale } from './src/i18n/locale.ts';
 
-const VIRTUAL_PREFIX = 'virtual:ludy-i18n/';
-const RESOLVED_PREFIX = '\0virtual:ludy-i18n/';
 const LOCALES: readonly Locale[] = ['vi', 'en'];
 const CHUNK_ID_SET: ReadonlySet<string> = new Set(LOCALE_CHUNK_IDS);
+const CHUNK_FILE_RE = /\/src\/i18n\/chunks\/(vi|en)\/([a-z0-9-]+)\.ts$/;
 
-function parseVirtualId(id: string): { locale: Locale; chunkId: LocaleChunkId } | null {
-  const raw = id.startsWith(RESOLVED_PREFIX)
-    ? id.slice(RESOLVED_PREFIX.length)
-    : id.startsWith(VIRTUAL_PREFIX)
-      ? id.slice(VIRTUAL_PREFIX.length)
-      : null;
-  if (!raw) return null;
-  const slash = raw.indexOf('/');
-  if (slash <= 0) return null;
-  const locale = raw.slice(0, slash);
-  const chunkId = raw.slice(slash + 1);
-  if ((locale !== 'vi' && locale !== 'en') || !CHUNK_ID_SET.has(chunkId)) return null;
+function parseChunkModuleId(id: string): { locale: Locale; chunkId: LocaleChunkId } | null {
+  const normalized = id.split('?')[0]!.replaceAll('\\', '/');
+  const match = CHUNK_FILE_RE.exec(normalized);
+  if (!match) return null;
+  const locale = match[1];
+  const chunkId = match[2];
+  if ((locale !== 'vi' && locale !== 'en') || !chunkId || !CHUNK_ID_SET.has(chunkId)) return null;
   return { locale, chunkId: chunkId as LocaleChunkId };
 }
 
 export function i18nSplitPlugin(appRootDir: string): Plugin {
   const messagesDir = path.resolve(appRootDir, 'src/i18n/messages');
+  const chunksDir = path.resolve(appRootDir, 'src/i18n/chunks');
   const catalogCache = new Map<Locale, Promise<Record<string, unknown>>>();
   let cacheEpoch = 0;
 
@@ -64,16 +60,8 @@ export function i18nSplitPlugin(appRootDir: string): Plugin {
     name: 'ludy-i18n-split',
     enforce: 'pre',
 
-    resolveId(source) {
-      if (!source.startsWith(VIRTUAL_PREFIX)) return null;
-      const parsed = parseVirtualId(source);
-      if (!parsed) return null;
-      return `${RESOLVED_PREFIX}${parsed.locale}/${parsed.chunkId}`;
-    },
-
     async load(id) {
-      if (!id.startsWith(RESOLVED_PREFIX)) return null;
-      const parsed = parseVirtualId(id);
+      const parsed = parseChunkModuleId(id);
       if (!parsed) return null;
       const fullCatalog = await loadFullCatalog(parsed.locale);
       const slice = extractChunkFromCatalog(fullCatalog, parsed.chunkId);
@@ -91,7 +79,8 @@ export function i18nSplitPlugin(appRootDir: string): Plugin {
         cacheEpoch += 1;
         catalogCache.delete(locale);
         for (const chunkId of LOCALE_CHUNK_IDS) {
-          const mod = server.moduleGraph.getModuleById(`${RESOLVED_PREFIX}${locale}/${chunkId}`);
+          const chunkFile = path.join(chunksDir, locale, `${chunkId}.ts`);
+          const mod = server.moduleGraph.getModuleById(chunkFile);
           if (mod) server.moduleGraph.invalidateModule(mod);
         }
         server.ws.send({ type: 'full-reload' });
@@ -107,10 +96,10 @@ export function i18nSplitPlugin(appRootDir: string): Plugin {
           const normalized = modId.replaceAll('\\', '/');
           if (normalized.endsWith('/src/i18n/messages/vi.ts') || normalized.endsWith('/src/i18n/messages/en.ts')) {
             this.error(
-              `Monolith locale catalog "${normalized}" was bundled into "${output.fileName}". Browser builds must only import split virtual:ludy-i18n/* chunks (#12172).`,
+              `Monolith locale catalog "${normalized}" was bundled into "${output.fileName}". Browser builds must only import split src/i18n/chunks/* modules (#12172).`,
             );
           }
-          const parsed = parseVirtualId(modId);
+          const parsed = parseChunkModuleId(modId);
           if (!parsed) continue;
           const buf = Buffer.from(output.code, 'utf8');
           sizes.set(`${parsed.locale}/${parsed.chunkId}`, {

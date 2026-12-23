@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Regression and CI size-budget guards for build/load-time i18n catalog chunk splitting (#12172).
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
@@ -89,5 +92,74 @@ describe('i18n catalog chunk splitting (#12172)', () => {
     const coreSlice = extractChunkFromCatalog(synthetic, 'core');
     expect(coreSlice['common']).toEqual({ ok: 'OK' });
     expect(coreSlice['brandNewFeature']).toEqual({ title: 'New' });
+  });
+
+  it('covers every transitively imported useTranslations namespace for every lazyPage route in router.tsx', () => {
+    const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');
+    const skipFiles = new Set([
+      path.join(srcRoot, 'router.tsx'),
+      path.join(srcRoot, 'components/recording-chip.tsx'),
+      path.join(srcRoot, 'components/recording-host.tsx'),
+      path.join(srcRoot, 'i18n/chunk-manifest.ts'),
+    ]);
+
+    const hasPath = (obj: Record<string, unknown>, dotPath: string): boolean => {
+      let cur: unknown = obj;
+      for (const part of dotPath.split('.')) {
+        if (!cur || typeof cur !== 'object' || !Object.hasOwn(cur, part)) return false;
+        cur = (cur as Record<string, unknown>)[part];
+      }
+      return true;
+    };
+
+    const collectTranslationPaths = (entryFile: string): string[] => {
+      const visited = new Set<string>();
+      const uses = new Set<string>();
+      const queue = [entryFile];
+      while (queue.length > 0) {
+        const current = queue.pop()!;
+        if (visited.has(current) || skipFiles.has(current) || !existsSync(current)) continue;
+        visited.add(current);
+        const code = readFileSync(current, 'utf8').replace(/\/\/.*$/gm, '');
+        for (const match of code.matchAll(/useTranslations\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+          if (match[1]) uses.add(match[1]);
+        }
+        for (const match of code.matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
+          const spec = match[1];
+          if (!spec) continue;
+          const target = path.resolve(path.dirname(current), spec);
+          if (existsSync(target) && statSync(target).isFile()) queue.push(target);
+          else if (existsSync(`${target}.ts`)) queue.push(`${target}.ts`);
+          else if (existsSync(`${target}.tsx`)) queue.push(`${target}.tsx`);
+        }
+      }
+      return [...uses].sort();
+    };
+
+    const routerSrc = readFileSync(path.join(srcRoot, 'router.tsx'), 'utf8');
+    const viObj = vi as unknown as Record<string, unknown>;
+    const lazyMatches = [
+      ...routerSrc.matchAll(/lazyPage\(\[([^\]]+)\],\s*\(\)\s*=>\s*import\(['"](\.[^'"]+\.tsx)['"]\)/g),
+    ];
+    expect(lazyMatches.length).toBeGreaterThan(100);
+
+    const gaps: string[] = [];
+    for (const [, chunkListRaw, rel] of lazyMatches) {
+      if (!chunkListRaw || !rel) continue;
+      const chunks = [...chunkListRaw.matchAll(/['"]([^'"]+)['"]/g)]
+        .map((m) => m[1])
+        .filter((c): c is LocaleChunkId => typeof c === 'string');
+      let merged: Record<string, unknown> = {};
+      for (const chunkId of chunks) {
+        merged = mergeCatalogPart(merged, extractChunkFromCatalog(viObj, chunkId));
+      }
+      for (const usePath of collectTranslationPaths(path.join(srcRoot, rel))) {
+        if (usePath.startsWith('kernelErrors')) continue;
+        if (!hasPath(merged, usePath)) {
+          gaps.push(`${rel} (chunks: ${chunks.join(',')}) missing "${usePath}"`);
+        }
+      }
+    }
+    expect([...new Set(gaps)]).toEqual([]);
   });
 });

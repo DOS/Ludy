@@ -21,43 +21,43 @@ const catalogListeners = new Set<(locale: Locale) => void>();
 function importChunk(locale: Locale, chunkId: LocaleChunkId): Promise<Record<string, unknown>> {
   if (locale === 'vi') {
     switch (chunkId) {
-      case 'public-core': return import('virtual:ludy-i18n/vi/public-core').then((m) => m.default);
-      case 'public-sign': return import('virtual:ludy-i18n/vi/public-sign').then((m) => m.default);
-      case 'public-quote': return import('virtual:ludy-i18n/vi/public-quote').then((m) => m.default);
-      case 'public-misc': return import('virtual:ludy-i18n/vi/public-misc').then((m) => m.default);
-      case 'core': return import('virtual:ludy-i18n/vi/core').then((m) => m.default);
-      case 'projects': return import('virtual:ludy-i18n/vi/projects').then((m) => m.default);
-      case 'sign': return import('virtual:ludy-i18n/vi/sign').then((m) => m.default);
-      case 'meetings': return import('virtual:ludy-i18n/vi/meetings').then((m) => m.default);
-      case 'social': return import('virtual:ludy-i18n/vi/social').then((m) => m.default);
-      case 'hr': return import('virtual:ludy-i18n/vi/hr').then((m) => m.default);
-      case 'crm': return import('virtual:ludy-i18n/vi/crm').then((m) => m.default);
-      case 'email-ads': return import('virtual:ludy-i18n/vi/email-ads').then((m) => m.default);
-      case 'notes': return import('virtual:ludy-i18n/vi/notes').then((m) => m.default);
-      case 'finance': return import('virtual:ludy-i18n/vi/finance').then((m) => m.default);
-      case 'settings': return import('virtual:ludy-i18n/vi/settings').then((m) => m.default);
-      case 'kernel-errors': return import('virtual:ludy-i18n/vi/kernel-errors').then((m) => m.default);
-      case 'commands': return import('virtual:ludy-i18n/vi/commands').then((m) => m.default);
+      case 'public-core': return import('./chunks/vi/public-core.ts').then((m) => m.default);
+      case 'public-sign': return import('./chunks/vi/public-sign.ts').then((m) => m.default);
+      case 'public-quote': return import('./chunks/vi/public-quote.ts').then((m) => m.default);
+      case 'public-misc': return import('./chunks/vi/public-misc.ts').then((m) => m.default);
+      case 'core': return import('./chunks/vi/core.ts').then((m) => m.default);
+      case 'projects': return import('./chunks/vi/projects.ts').then((m) => m.default);
+      case 'sign': return import('./chunks/vi/sign.ts').then((m) => m.default);
+      case 'meetings': return import('./chunks/vi/meetings.ts').then((m) => m.default);
+      case 'social': return import('./chunks/vi/social.ts').then((m) => m.default);
+      case 'hr': return import('./chunks/vi/hr.ts').then((m) => m.default);
+      case 'crm': return import('./chunks/vi/crm.ts').then((m) => m.default);
+      case 'email-ads': return import('./chunks/vi/email-ads.ts').then((m) => m.default);
+      case 'notes': return import('./chunks/vi/notes.ts').then((m) => m.default);
+      case 'finance': return import('./chunks/vi/finance.ts').then((m) => m.default);
+      case 'settings': return import('./chunks/vi/settings.ts').then((m) => m.default);
+      case 'kernel-errors': return import('./chunks/vi/kernel-errors.ts').then((m) => m.default);
+      case 'commands': return import('./chunks/vi/commands.ts').then((m) => m.default);
     }
   }
   switch (chunkId) {
-    case 'public-core': return import('virtual:ludy-i18n/en/public-core').then((m) => m.default);
-    case 'public-sign': return import('virtual:ludy-i18n/en/public-sign').then((m) => m.default);
-    case 'public-quote': return import('virtual:ludy-i18n/en/public-quote').then((m) => m.default);
-    case 'public-misc': return import('virtual:ludy-i18n/en/public-misc').then((m) => m.default);
-    case 'core': return import('virtual:ludy-i18n/en/core').then((m) => m.default);
-    case 'projects': return import('virtual:ludy-i18n/en/projects').then((m) => m.default);
-    case 'sign': return import('virtual:ludy-i18n/en/sign').then((m) => m.default);
-    case 'meetings': return import('virtual:ludy-i18n/en/meetings').then((m) => m.default);
-    case 'social': return import('virtual:ludy-i18n/en/social').then((m) => m.default);
-    case 'hr': return import('virtual:ludy-i18n/en/hr').then((m) => m.default);
-    case 'crm': return import('virtual:ludy-i18n/en/crm').then((m) => m.default);
-    case 'email-ads': return import('virtual:ludy-i18n/en/email-ads').then((m) => m.default);
-    case 'notes': return import('virtual:ludy-i18n/en/notes').then((m) => m.default);
-    case 'finance': return import('virtual:ludy-i18n/en/finance').then((m) => m.default);
-    case 'settings': return import('virtual:ludy-i18n/en/settings').then((m) => m.default);
-    case 'kernel-errors': return import('virtual:ludy-i18n/en/kernel-errors').then((m) => m.default);
-    case 'commands': return import('virtual:ludy-i18n/en/commands').then((m) => m.default);
+    case 'public-core': return import('./chunks/en/public-core.ts').then((m) => m.default);
+    case 'public-sign': return import('./chunks/en/public-sign.ts').then((m) => m.default);
+    case 'public-quote': return import('./chunks/en/public-quote.ts').then((m) => m.default);
+    case 'public-misc': return import('./chunks/en/public-misc.ts').then((m) => m.default);
+    case 'core': return import('./chunks/en/core.ts').then((m) => m.default);
+    case 'projects': return import('./chunks/en/projects.ts').then((m) => m.default);
+    case 'sign': return import('./chunks/en/sign.ts').then((m) => m.default);
+    case 'meetings': return import('./chunks/en/meetings.ts').then((m) => m.default);
+    case 'social': return import('./chunks/en/social.ts').then((m) => m.default);
+    case 'hr': return import('./chunks/en/hr.ts').then((m) => m.default);
+    case 'crm': return import('./chunks/en/crm.ts').then((m) => m.default);
+    case 'email-ads': return import('./chunks/en/email-ads.ts').then((m) => m.default);
+    case 'notes': return import('./chunks/en/notes.ts').then((m) => m.default);
+    case 'finance': return import('./chunks/en/finance.ts').then((m) => m.default);
+    case 'settings': return import('./chunks/en/settings.ts').then((m) => m.default);
+    case 'kernel-errors': return import('./chunks/en/kernel-errors.ts').then((m) => m.default);
+    case 'commands': return import('./chunks/en/commands.ts').then((m) => m.default);
   }
 }
 
