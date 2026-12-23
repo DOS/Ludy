@@ -674,6 +674,9 @@ const FAR_ADVERBS: ReadonlyArray<readonly string[]> = [['hien', 'tai'], ['tinh',
 // The kind of a party written in front of its name ("Khách sạn Biển Xanh", "Công ty Bột Sạch"): part of the party name, a closed list.
 const FAR_PARTY_KINDS: ReadonlyArray<readonly string[]> = [['khach', 'san'], ['cong', 'ty'], ['cua', 'hang'], ['nha', 'hang'], ['doanh', 'nghiep'], ['khach', 'hang'], ['nha', 'cung', 'cap'], ['tiem'], ['chi', 'nhanh']];
 const FAR_WORDS = new Set(['cua', 'co', 'con']);
+// The words that may follow "còn" as its verb in the stretch ("còn có", "còn tới", "còn đến").
+const FAR_CON_NEXT: ReadonlySet<string> = new Set(['co', 'toi', 'den']);
+const FAR_CON_PAIRS: ReadonlyArray<readonly string[]> = [['con', 'co'], ['con', 'toi'], ['con', 'den']];
 function wordsAt(tokens: readonly Token[], at: number, words: readonly string[]): boolean {
   return words.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && tokens[at + k]!.text === word);
 }
@@ -681,7 +684,8 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
   let start = 0;
   for (let k = i - 1; k >= 0; k -= 1) {
     // "còn" right before the figure is the verb of the count ("hiện còn 2 quá hạn"), not a conjunction that opens another count.
-    if (tokens[k]!.figure || (tokens[k]!.barrier && !(k === i - 1 && tokens[k]!.text === 'con'))) {
+    // "còn có" and "còn tới" before the figure ("Nghĩa vụ của Tiệm Bánh còn có 2 quá hạn."): the verb is "còn" and the word after it, not a conjunction that opens another count; the closed list of the stretch decides (#12080).
+    if (tokens[k]!.figure || (tokens[k]!.barrier && !(k === i - 1 && tokens[k]!.text === 'con') && !(tokens[k]!.text === 'con' && FAR_CON_NEXT.has(tokens[k + 1]?.text ?? '') && !tokens[k + 1]!.figure && k + 1 < i))) {
       start = k + 1;
       break;
     }
@@ -695,14 +699,19 @@ function farSubjectsBefore(tokens: readonly Token[], text: string, i: number): S
   if (!NOUNS.has(phrase)) return [];
   // (2) only blanks between two words of the stretch, and only words of the closed list.
   for (let k = start; k < i; k += 1) if (!/^\s*$/u.test(text.slice(tokens[k]!.end, tokens[k + 1]!.start))) return [];
+  let afterKind = false;
   for (let k = at + hit.length; k < i; ) {
     const token = tokens[k]!;
+    const wasKind = afterKind;
+    afterKind = false;
     const adverb = FAR_ADVERBS.find((words) => wordsAt(tokens, k, words));
     const kind = FAR_PARTY_KINDS.find((words) => wordsAt(tokens, k, words));
+    const verb = FAR_CON_PAIRS.find((words) => wordsAt(tokens, k, words));
     if (adverb !== undefined) k += adverb.length;
-    else if (kind !== undefined) k += kind.length;
+    else if (verb !== undefined) k += verb.length;
+    else if (kind !== undefined) { k += kind.length; afterKind = true; }
     else if (FAR_WORDS.has(token.text)) k += 1;
-    else if (/^\p{Lu}/u.test(text.slice(token.start, token.end)) && phraseAt(tokens, k) === null) k += 1;
+    else if (/^\p{Lu}/u.test(text.slice(token.start, token.end)) && (/\p{Ll}/u.test(text.slice(token.start, token.end)) || wasKind) && phraseAt(tokens, k) === null) k += 1;
     else return [];
   }
   return [SUBJECT_OF_NOUN[phrase] as Subject];
