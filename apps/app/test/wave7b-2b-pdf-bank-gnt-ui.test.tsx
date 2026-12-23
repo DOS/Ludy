@@ -1013,7 +1013,7 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     );
 
     await act(async () => {
-      setSelectValue(container.querySelector('[data-testid="receipt-return-kind"]')!, 'pit_05_kk_tncn');
+      setSelectValue(container.querySelector('[data-testid="receipt-return-kind"]')!, 'pit_05_kk');
       setInputValue(container.querySelector('[data-testid="receipt-period-input"]')!, '2026-09');
     });
 
@@ -1028,7 +1028,7 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
     expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
     expect(container.querySelector('[data-testid="receipt-submitted-on"]')?.value).toBe('22/10/2026');
-    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('pit_05_kk_tncn');
+    expect(container.querySelector('[data-testid="receipt-return-kind"]')?.value).toBe('pit_05_kk');
     expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-09');
 
     await waitUntil(
@@ -1045,7 +1045,7 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
       fileName: 'manual-b2.xml',
       receiptNumber: null,
       submittedOn: '2026-10-22',
-      returnKind: 'pit_05_kk_tncn',
+      returnKind: 'pit_05_kk',
       period: '2026-09',
     });
   });
