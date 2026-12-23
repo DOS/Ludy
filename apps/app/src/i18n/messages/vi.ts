@@ -61342,6 +61342,7 @@ export const vi = {
       title: 'Kiểm tra đối chiếu 7 nhóm sổ sách và thuế',
       subtitle: 'Tự động rà soát số liệu đã ghi sổ để phát hiện sai lệch trước khi nộp tờ khai.',
       statusClean: 'Đã khớp',
+      statusPartialScan: 'Quét chưa đủ',
       statusFinding: 'Có chênh lệch',
       statusNotApplicable: 'Không phát sinh',
       severityHigh: 'Cao',
@@ -61355,6 +61356,15 @@ export const vi = {
       findingsCount: '{count} phát hiện',
       expandDetails: 'Xem chi tiết',
       collapseDetails: 'Thu gọn',
+      decree441TruncatedNote: 'Quét NĐ 441 chạm giới hạn 10.000 chứng từ/kỳ. Chứng từ cuối kỳ sau giới hạn chưa được quét và cần kiểm tra thủ công.',
+      decree441OpenRiskControl: 'Mở Kiểm soát rủi ro thuế',
+      decree441VerifyBadge: 'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP',
+      decree441NoAutoApproveNote: 'Không tự duyệt chi phí được trừ. Kế toán cần đối chiếu bảng kê 01/TNDN, xác nhận địa bàn và phiếu chi.',
+      decree441InspectChecklist: 'Xem danh mục hồ sơ xác minh',
+      decree441InspectChecklistAria: 'Xem danh mục hồ sơ xác minh ({category})',
+      decree441CategoryPurchase: 'Thu mua tiền mặt 01/TNDN',
+      decree441CategoryPayroll: 'Chi lương, thưởng tiền mặt',
+      decree441ExportCsv: 'Xuất danh sách rà soát NĐ 441 (CSV)',
       pairs: {
         invoices_vat: {
           name: '1. Hóa đơn và tờ khai thuế GTGT',

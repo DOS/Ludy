@@ -61316,6 +61316,7 @@ export const en = {
       title: '7-pair tax risk cross-audit',
       subtitle: 'Deterministic checks across invoices, VAT, bank, payroll, stock, cash thresholds, and CIT deductibility.',
       statusClean: 'Clean',
+      statusPartialScan: 'Partial scan',
       statusFinding: 'Needs attention',
       statusNotApplicable: 'Not applicable',
       severityHigh: 'High',
@@ -61329,6 +61330,15 @@ export const en = {
       findingsCount: '{count} findings',
       expandDetails: 'Show details',
       collapseDetails: 'Hide details',
+      decree441TruncatedNote: 'Decree 441 scan hit the 10,000-record period cap. Later-dated records were not scanned and must be checked manually.',
+      decree441OpenRiskControl: 'Open Tax Risk Control',
+      decree441VerifyBadge: 'Needs accountant verification under Decree 441/2026/ND-CP',
+      decree441NoAutoApproveNote: 'CIT deductibility is never auto-approved. Accountant must verify form 01/TNDN, area/residence records, and payment vouchers.',
+      decree441InspectChecklist: 'Inspect evidence checklist',
+      decree441InspectChecklistAria: 'Inspect evidence checklist ({category})',
+      decree441CategoryPurchase: '01/TNDN cash purchases',
+      decree441CategoryPayroll: 'Cash payroll and bonuses',
+      decree441ExportCsv: 'Export Decree 441 review list (CSV)',
       pairs: {
         invoices_vat: {
           name: '1. Invoices <-> VAT Return (01/GTGT)',

@@ -5,9 +5,10 @@
 // and Ly Month-End Summary card with full AI-off / budget-stop deterministic fallback.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
+import { act, useState, type ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AiMeter,
   CapitalizationGuardReport,
@@ -29,11 +30,15 @@ import {
   sortManagerialPnlRows,
   type MonthEndHubTab,
 } from '../src/lib/month-end-hub.ts';
+import { createScopedDomHarness, type FakeDomNode } from './fake-dom.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const recordedQueries = vi.hoisted(
   () => [] as Array<{ queryKey: unknown; enabled: unknown; refetchInterval: unknown; input?: unknown }>,
 );
+const capturedSheetProps = vi.hoisted(() => ({
+  current: null as Record<string, unknown> | null,
+}));
 
 vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
@@ -88,7 +93,51 @@ vi.mock('../src/lib/stream-hook.ts', () => ({
   SAFETY_POLL_MS: 60_000,
 }));
 
-const { MonthEndHubView } = await import('../src/routes/month-end-hub.tsx');
+vi.mock('@ludy/ui/components/sheet', () => ({
+  Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <>{children}</> : null),
+  SheetContent: ({
+    children,
+    closeLabel,
+    finalFocus,
+    ...rest
+  }: {
+    children?: ReactNode;
+    closeLabel?: string;
+    finalFocus?: unknown;
+    [k: string]: unknown;
+  }) => {
+    capturedSheetProps.current = { closeLabel, finalFocus, ...rest };
+    return (
+      <div role="dialog" aria-label={closeLabel} {...rest}>
+        {children}
+      </div>
+    );
+  },
+  SheetHeader: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
+  SheetTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => (
+    <h2 {...rest}>{children}</h2>
+  ),
+  SheetDescription: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => (
+    <p {...rest}>{children}</p>
+  ),
+  SheetBody: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
+  SheetFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => (
+    <div {...rest}>{children}</div>
+  ),
+}));
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { CrossAuditPanel, MonthEndHubView } = await import('../src/routes/month-end-hub.tsx');
 const { catalog } = await import('../src/i18n/runtime.ts');
 
 const TODAY = new Date(2026, 10, 22);
@@ -322,8 +371,10 @@ async function renderHub(opts: {
   capGuard?: CapitalizationGuardReport | null;
   localizationPack?: 'vn' | 'global' | undefined;
   today?: Date | undefined;
+  audit?: TaxRiskAuditOut | undefined;
 }): Promise<string> {
   recordedQueries.length = 0;
+  capturedSheetProps.current = null;
   cache.current.clear();
   cache.current.setQueryData(['org', 'get'], {
     slug: 'demo',
@@ -339,7 +390,7 @@ async function renderHub(opts: {
     });
   }
   cache.current.setQueryData(['financeMonthClose', 'get'], SAMPLE_CHECKLIST);
-  cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], SAMPLE_AUDIT);
+  cache.current.setQueryData(['financeMonthEnd', 'crossAudit'], opts.audit ?? SAMPLE_AUDIT);
   cache.current.setQueryData(['financeMonthEnd', 'managerialPnl'], SAMPLE_PNL);
   cache.current.setQueryData(['financeMonthEnd', 'taxFilingReceipts', 'list'], SAMPLE_RECEIPTS);
   if (opts.aiMeter) {
@@ -827,5 +878,350 @@ describe('MonthEndHubView rendering', () => {
     expect(labelledBy).toBeTruthy();
     expect(html).toContain(`id="${labelledBy}"`);
     expect(html).toMatch(/<caption[^>]*data-slot="table-caption"[^>]*class="[^"]*sr-only[^"]*"[^>]*>/);
+  });
+
+  it('discloses truncated Decree 441 scans on Pair 7 without rendering a green Clean badge (#12113)', async () => {
+    const baseCleanAudit: TaxRiskAuditOut = {
+      ...SAMPLE_AUDIT,
+      month: '2026-12',
+      score: 100,
+      riskBand: 'low_risk',
+      counts: { high: 0, medium: 0, low: 0, hardBlockers: 0 },
+      pairs: [
+        ...SAMPLE_AUDIT.pairs.map((p) => ({ ...p, status: 'clean' as const, highestSeverity: null, findings: [] })),
+        {
+          key: 'cit_deductibility_provisional',
+          status: 'clean',
+          highestSeverity: null,
+          findings: [],
+        },
+      ],
+      findings: [],
+    };
+
+    const truncatedByFlag: TaxRiskAuditOut = {
+      ...baseCleanAudit,
+      decree441Truncated: true,
+    };
+
+    const truncatedByScanObj: TaxRiskAuditOut = {
+      ...baseCleanAudit,
+      decree441Scan: {
+        vouchersScanned: 10_000,
+        purchaseDocumentsScanned: 10_000,
+        vouchersTruncated: true,
+        purchaseDocumentsTruncated: false,
+        truncated: true,
+      },
+    };
+
+    for (const auditVariant of [truncatedByFlag, truncatedByScanObj]) {
+      const viHtml = await renderHub({
+        locale: 'vi',
+        initialTab: 'cross_audit',
+        aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+        audit: auditVariant,
+      });
+      const pair7Vi = viHtml.slice(viHtml.indexOf('data-testid="cross-audit-pair-cit_deductibility_provisional"'));
+      expect(pair7Vi).toContain('data-testid="pair-status-cit_deductibility_provisional"');
+      expect(pair7Vi).toContain('data-partial-scan="true"');
+      expect(pair7Vi).toContain('Quét chưa đủ');
+      expect(pair7Vi).not.toContain('Đã khớp');
+      expect(pair7Vi).toContain('data-testid="cross-audit-decree441-truncated-note"');
+      expect(pair7Vi).toContain('role="status"');
+      expect(pair7Vi).toContain('data-testid="cross-audit-decree441-risk-control-link"');
+      expect(pair7Vi).toContain('href="/demo/accounting/risk-control"');
+      expect(pair7Vi).toContain('min-h-11');
+      expect(viHtml).not.toContain('data-testid="cross-audit-decree441-export-csv"');
+      expect(viHtml).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
+
+      const enHtml = await renderHub({
+        locale: 'en',
+        initialTab: 'cross_audit',
+        aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+        audit: auditVariant,
+      });
+      const pair7En = enHtml.slice(enHtml.indexOf('data-testid="cross-audit-pair-cit_deductibility_provisional"'));
+      expect(pair7En).toContain('Partial scan');
+      expect(pair7En).not.toContain('>Clean<');
+      expect(pair7En).toContain('Open Tax Risk Control');
+      expect(enHtml).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
+    }
+
+    // Household not_applicable Pair 7 never shows CIT Decree 441 truncation disclosure, and Global org hides all VN Decree 441 UI.
+    const householdTruncated: TaxRiskAuditOut = {
+      ...truncatedByFlag,
+      pairs: [
+        {
+          key: 'cit_deductibility_provisional',
+          status: 'not_applicable',
+          highestSeverity: null,
+          findings: [],
+        },
+      ],
+    };
+    const rootHousehold = createRootRoute({
+      component: () => (
+        <QueryClientProvider client={cache.current}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <CrossAuditPanel audit={householdTruncated} month="2026-12" slug="demo" legalEntityId={ENTITY_ID} />
+          </IntlProvider>
+        </QueryClientProvider>
+      ),
+    });
+    const householdRouter = createRouter({
+      routeTree: rootHousehold,
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    });
+    await householdRouter.load();
+    const householdHtml = renderToString(<RouterProvider router={householdRouter} />);
+    expect(householdHtml).toContain('Không phát sinh');
+    expect(householdHtml).not.toContain('data-testid="cross-audit-decree441-truncated-note"');
+
+    const rootGlobal = createRootRoute({
+      component: () => (
+        <QueryClientProvider client={cache.current}>
+          <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+            <CrossAuditPanel audit={truncatedByFlag} month="2026-12" slug="demo" legalEntityId={ENTITY_ID} isGlobalOrg />
+          </IntlProvider>
+        </QueryClientProvider>
+      ),
+    });
+    const globalRouter = createRouter({
+      routeTree: rootGlobal,
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    });
+    await globalRouter.load();
+    const globalHtml = renderToString(<RouterProvider router={globalRouter} />);
+    expect(globalHtml).not.toContain('data-testid="cross-audit-decree441-truncated-note"');
+    expect(globalHtml).not.toContain('data-partial-scan="true"');
+  });
+});
+
+describe('CrossAuditPanel Pair 7 Decree 441 checklist drawer & CSV export parity (#12113)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    vi.unstubAllGlobals();
+    capturedSheetProps.current = null;
+  });
+
+  it('opens/closes Decree441ChecklistDialog with focus ref, resets on month/entity switch, and exports truncated CSV', async () => {
+    const body = domHarness.installScopedDom();
+    vi.stubGlobal('self', {});
+    vi.stubGlobal('scrollTo', () => undefined);
+
+    const purchaseFinding = {
+      pair: 'cit_deductibility_provisional' as const,
+      code: 'cit_decree441_cash_purchase_review',
+      severity: 'medium' as const,
+      hardBlocker: false,
+      count: 2,
+      amount: '5500000',
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+      asOfDate: '2026-12-31',
+    };
+    const payrollFinding = {
+      pair: 'cit_deductibility_provisional' as const,
+      code: 'cit_decree441_cash_payroll_review',
+      severity: 'medium' as const,
+      hardBlocker: false,
+      count: 1,
+      amount: '7500000',
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+      asOfDate: '2026-12-31',
+    };
+    const auditWithDecree441: TaxRiskAuditOut = {
+      ...SAMPLE_AUDIT,
+      month: '2026-12',
+      score: 70,
+      riskBand: 'needs_review',
+      counts: { high: 0, medium: 2, low: 0, hardBlockers: 0 },
+      pairs: [
+        {
+          key: 'cit_deductibility_provisional',
+          status: 'finding',
+          highestSeverity: 'medium',
+          findings: [purchaseFinding, payrollFinding],
+        },
+      ],
+      findings: [purchaseFinding, payrollFinding],
+      decree441Scan: {
+        vouchersScanned: 10_000,
+        purchaseDocumentsScanned: 50,
+        vouchersTruncated: true,
+        purchaseDocumentsTruncated: false,
+        truncated: true,
+      },
+      decree441Candidates: [
+        {
+          id: '0190a000-0000-7000-8000-000000000441',
+          findingCode: 'cit_decree441_cash_purchase_review',
+          sourceKind: 'cash_voucher',
+          reference: '=PC00001',
+          transactionDate: '2026-12-15',
+          counterparty: 'Nguyen Van Nong Dan',
+          amount: '5500000',
+          groupDayTotal: '5500000',
+          category: 'agricultural_or_01_tndn_cash_purchase',
+          triggerReason: 'single',
+          legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+        },
+      ],
+    };
+
+    const harnessControl: {
+      setSwitchState: ((next: { month: string; legalEntityId: string }) => void) | null;
+    } = { setSwitchState: null };
+    function PanelHarness() {
+      const [switchState, setState] = useState({ month: '2026-12', legalEntityId: ENTITY_ID });
+      harnessControl.setSwitchState = setState;
+      return (
+        <QueryClientProvider client={cache.current}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <CrossAuditPanel
+              audit={auditWithDecree441}
+              month={switchState.month}
+              slug="demo"
+              legalEntityId={switchState.legalEntityId}
+              initialExpanded={{ cit_deductibility_provisional: true }}
+            />
+          </IntlProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    const rootRoute = createRootRoute({ component: PanelHarness });
+    const router = createRouter({
+      routeTree: rootRoute,
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    });
+    await router.load();
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const origCreateElement = document.createElement.bind(document);
+    const createdAnchors: Array<{ href: string; download: string; clicked: boolean; removed: boolean }> = [];
+    (document as unknown as { createElement: (tag: string) => FakeDomNode }).createElement = (tag: string) => {
+      const el = origCreateElement(tag) as unknown as FakeDomNode & {
+        href?: string;
+        download?: string;
+        click?: () => void;
+        remove?: () => void;
+      };
+      if (tag.toLowerCase() === 'a') {
+        const record = { href: '', download: '', clicked: false, removed: false };
+        createdAnchors.push(record);
+        el.click = () => {
+          record.href = el.href ?? '';
+          record.download = el.download ?? '';
+          record.clicked = true;
+        };
+        el.remove = () => {
+          record.removed = true;
+          el.parentNode?.removeChild(el);
+        };
+      }
+      return el;
+    };
+
+    const capturedBlobs: Blob[] = [];
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      capturedBlobs.push(obj as Blob);
+      return 'blob:mock-decree-441';
+    });
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    try {
+      await act(async () => {
+        root.render(<RouterProvider router={router} />);
+      });
+
+      // Partial-scan warning badge + disclosure note + both Decree 441 trigger buttons + CSV export button
+      expect(body.querySelector('[data-testid="cross-audit-decree441-partial-badge"]')?.textContent).toContain('Quét chưa đủ');
+      expect(body.querySelector('[data-testid="cross-audit-decree441-truncated-note"]')?.getAttribute('role')).toBe('status');
+      expect(body.querySelector('[data-testid="cross-audit-decree441-verify-badge"]')?.textContent).toContain(
+        'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP',
+      );
+      expect(body.textContent).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
+
+      const purchaseBtn = body.querySelector('[data-testid="cross-audit-decree441-checklist-btn-cit_decree441_cash_purchase_review"]');
+      const payrollBtn = body.querySelector('[data-testid="cross-audit-decree441-checklist-btn-cit_decree441_cash_payroll_review"]');
+      const exportBtn = body.querySelector('[data-testid="cross-audit-decree441-export-csv"]');
+      expect(purchaseBtn).not.toBeNull();
+      expect(payrollBtn).not.toBeNull();
+      expect(exportBtn).not.toBeNull();
+      expect(purchaseBtn?.className).toContain('min-h-11');
+      expect(payrollBtn?.className).toContain('min-h-11');
+      expect(exportBtn?.className).toContain('min-h-11');
+      expect(purchaseBtn?.getAttribute('aria-expanded')).toBe('false');
+
+      // Open checklist drawer for purchase finding and verify focus restoration ref + aria-controls
+      await act(async () => {
+        purchaseBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      const drawer = body.querySelector('[data-testid="month-end-decree441-drawer"]');
+      expect(drawer).not.toBeNull();
+      expect(drawer?.textContent).toContain('PC00001');
+      expect(body.querySelector('[data-testid="decree441-drawer-truncated-warning"]')).not.toBeNull();
+      expect(purchaseBtn?.getAttribute('aria-expanded')).toBe('true');
+      expect(purchaseBtn?.getAttribute('aria-controls')).toBe(capturedSheetProps.current?.id);
+      const focusRef = capturedSheetProps.current?.finalFocus as { current: unknown } | undefined;
+      expect(focusRef?.current).toBe(purchaseBtn);
+
+      // Close checklist drawer via close button
+      const closeBtn = body.querySelector('[data-testid="decree441-drawer-close-btn"]');
+      expect(closeBtn).not.toBeNull();
+      await act(async () => {
+        closeBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      expect(body.querySelector('[data-testid="month-end-decree441-drawer"]')).toBeNull();
+      expect(purchaseBtn?.getAttribute('aria-expanded')).toBe('false');
+
+      // Re-open on payroll finding, then switch month -> drawer closes and trigger ref clears
+      await act(async () => {
+        payrollBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      expect(body.querySelector('[data-testid="month-end-decree441-drawer"]')).not.toBeNull();
+      await act(async () => {
+        harnessControl.setSwitchState?.({ month: '2026-11', legalEntityId: ENTITY_ID });
+      });
+      expect(body.querySelector('[data-testid="month-end-decree441-drawer"]')).toBeNull();
+      expect(focusRef?.current).toBeNull();
+
+      // Re-open on purchase finding, then switch legalEntityId -> drawer closes and trigger ref clears
+      await act(async () => {
+        purchaseBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      expect(body.querySelector('[data-testid="month-end-decree441-drawer"]')).not.toBeNull();
+      await act(async () => {
+        harnessControl.setSwitchState?.({ month: '2026-11', legalEntityId: '0190a000-0000-7000-8000-000000000099' });
+      });
+      expect(body.querySelector('[data-testid="month-end-decree441-drawer"]')).toBeNull();
+      expect(focusRef?.current).toBeNull();
+
+      // 1-click CSV export carries formula neutralization + truncated flag
+      await act(async () => {
+        exportBtn!.dispatchEvent({ type: 'click', bubbles: true });
+      });
+      expect(createdAnchors).toHaveLength(1);
+      expect(createdAnchors[0]?.download).toBe('decree-441-review-2026-12.csv');
+      expect(createdAnchors[0]?.clicked).toBe(true);
+      expect(createdAnchors[0]?.removed).toBe(true);
+      expect(capturedBlobs).toHaveLength(1);
+      const csvText = await capturedBlobs[0]!.text();
+      expect(csvText.startsWith('\uFEFF')).toBe(true);
+      expect(csvText).toContain("'=PC00001");
+      expect(csvText).toContain('Nguyen Van Nong Dan');
+      expect(csvText).toContain('decree441_scan_truncated');
+      expect(csvText).toContain('Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP');
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+    }
   });
 });
