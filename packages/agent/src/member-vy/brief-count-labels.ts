@@ -667,6 +667,8 @@ function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
 // ("về", "riêng", "trong", "trong các", "các"); (2) from it to the figure stand only words of a closed list: a party name (capitalised words, after the kind of the party from a closed list: "khách sạn", "công ty", "cửa hàng", "tiệm", "chi nhánh", ...), "của", a time adverb ("hiện", "hiện tại", "đến nay", "tính đến nay") and the verbs "có" and "còn", with
 // nothing but blanks between two words (no colon, bracket, quote or dash) and no wording or head noun among them; (3) it is the only head noun, which (1) and (2) give. Read from the nearest figure or barrier before the figure
 // (a noun before another count is that count's) once for the figure after it: linear.
+// The classes a far noun may speak for: the counts of an overdue, open or pending kind (the kinds a head noun tells apart, `SUBJECT_KINDS`); a count of other currencies is of no kind of invoice or obligation (the Codex review of #12025).
+const FAR_CLASSES: ReadonlySet<SentenceClass> = new Set<SentenceClass>(['open_docs', 'overdue', 'pending']);
 const FAR_OPENERS: ReadonlyArray<readonly string[]> = [[], ['ve'], ['rieng'], ['trong'], ['trong', 'cac'], ['cac']];
 const FAR_ADVERBS: ReadonlyArray<readonly string[]> = [['hien', 'tai'], ['tinh', 'den', 'nay'], ['den', 'nay'], ['hien']];
 // The kind of a party written in front of its name ("Khách sạn Biển Xanh", "Công ty Bột Sạch"): part of the party name, a closed list.
@@ -737,7 +739,7 @@ export function sentenceCountsOf(clause: string, restEmpty = false, quotes: read
     const found = around(tokens, i, i + 1, true, false, plainText, noSoft);
     const unlisted = found.classes.length === 0;
     // A count of a listed class of documents with no head noun in its window takes the head noun that stands earlier in its clause (never a count of signers, a count of people or a reading that fails closed).
-    const far = !unlisted && found.subjects.length === 0 && found.classes.every((cls) => domainOf(cls) === 'documents') && !peopleWordAfterFigure(tokens, i + 1) ? farSubjectsBefore(tokens, text, i) : [];
+    const far = !unlisted && found.subjects.length === 0 && found.classes.every((cls) => FAR_CLASSES.has(cls)) && !peopleWordAfterFigure(tokens, i + 1) ? farSubjectsBefore(tokens, text, i) : [];
     out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: far.length > 0 ? far : found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(clauseWithDays, quotes)) ? { people: true as const } : {}) });
   });
   return out;

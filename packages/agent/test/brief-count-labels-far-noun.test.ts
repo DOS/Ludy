@@ -78,6 +78,16 @@ describe('a far noun in any other shape is read as on dev', () => {
   });
 });
 
+// (the Codex review of #12025) A count of other currencies is of no kind of invoice or obligation: the far noun speaks only for the overdue, open and pending counts, so these honest sentences are read as on dev.
+describe('a count of other currencies is no count of the far noun', () => {
+  const CURRENCY = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; +1 other currency; 5 open invoices; 2 overdue; overdue: 8.000.000 VND; oldest overdue due: 2026-10-30; last paid: 2026-09-15';
+  it('keeps "1 loại tiền khác" after a far noun over the receivable that holds it, as on dev', () => {
+    for (const text of ['Hóa đơn của Khách sạn Biển Xanh hiện có 1 loại tiền khác.', 'Hóa đơn của Khách sạn Biển Xanh hiện có 1 other currency.', 'Nghĩa vụ của Tiệm Bánh Nắng Mai hiện có 1 loại tiền khác.', 'Về hóa đơn của Khách sạn Biển Xanh hiện có 1 tiền tệ khác.']) {
+      for (const form of both(text)) expect(paired(form, [CURRENCY]), form).toBe(true);
+    }
+  });
+});
+
 // Measured and closed by the strict shape (the security review of #12025): these were dropped by the first rule, with their honest neighbours, and are read as on dev now. They stay `it.todo`; a later design with its own measurement may take them.
 describe('closed by the strict shape (#12015)', () => {
   it.todo('(#12015) "Tổng hợp nghĩa vụ của công ty Bột Sạch tháng mười hiện còn 2 quá hạn." over the receivable that holds 2: the noun is not the first word and a month stands between; read as on dev (kept)');
