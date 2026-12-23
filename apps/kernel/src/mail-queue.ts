@@ -379,6 +379,10 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
   // A job queued before the switch went on leaves its mail queued, untouched; the sweep queues it again once released.
   if (deps.workerDb && (await mailHeld(deps.workerDb))) return { action: 'none', reason: 'held' };
   const resolved = await resolveOrgMailer(deps, job.orgId, job.messageId);
+  // Intentional pause-and-resume (mirroring mailHeld and api_guard_paused_at): leave email.* rows queued
+  // while BYO is in auth_error, missing a verified domain, or facing broker/key skew rather than falling back
+  // to platform credentials or burning recipients; configure/disconnect immediately resumes mail_queued_due.
+  // Non-email.* templates (e.g. hr.payslip_email) always resolve to 'platform' and are never paused here.
   if (resolved.kind === 'byo_paused') {
     return { action: 'none', reason: resolved.reason };
   }

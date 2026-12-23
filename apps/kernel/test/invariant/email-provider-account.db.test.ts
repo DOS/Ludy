@@ -184,10 +184,11 @@ suite('BYO email provider accounts invariants (#11940)', () => {
         [orgId, adminUser, 'admin', member, 'member', viewer, 'viewer'],
       );
     });
+    const domain = `byo-${orgId.slice(-12)}.example.test`;
     if (!options?.skipVerifiedDomain) {
-      await seedVerifiedDomain(orgId, owner, `byo-${orgId.slice(0, 8)}.example.test`, { setDefault: true });
+      await seedVerifiedDomain(orgId, owner, domain, { setDefault: true });
     }
-    return { orgId, owner, adminUser, member, viewer };
+    return { orgId, owner, adminUser, member, viewer, domain };
   }
 
   beforeAll(async () => {
@@ -242,7 +243,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
   });
 
   it('enforces owner + fresh MFA step-up, read boundaries, MACHINERY zero grants, idempotency, and zero secret leakage', async () => {
-    const { orgId, owner, adminUser, member, viewer } = await makeOrg();
+    const { orgId, owner, adminUser, member, viewer, domain } = await makeOrg();
     const apiKeySecret = `re_live_secret_${randomBytes(12).toString('hex')}`;
     const webhookSecret = `whsec_${randomBytes(24).toString('base64')}`;
 
@@ -454,7 +455,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
         expect(String(input)).toBe('https://api.resend.com/domains');
         expect(init?.method).toBe('GET');
         return new Response(
-          JSON.stringify({ data: [{ name: `byo-${orgId.slice(0, 8)}.example.test`, status: 'verified' }] }),
+          JSON.stringify({ data: [{ name: domain, status: 'verified' }] }),
           { status: 200 },
         );
       },
@@ -834,6 +835,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       workerDb,
       worker,
       platformMailer,
+      vault1,
     );
     expect(sweptWhilePaused.some((j) => j.messageId === msg3.id)).toBe(false);
 
@@ -915,6 +917,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       workerDb,
       worker,
       platformMailer,
+      vault1,
     );
     expect(sweptAfterSesAmbig.some((j) => j.messageId === sesMsg.id)).toBe(false);
 
@@ -1273,6 +1276,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       workerDb,
       worker,
       platformMailer,
+      vault1,
     );
     expect(sweptAfterKeyRot.some((j) => j.messageId === rotMsg.id)).toBe(false);
     const retryAfterKeyRot = await runMailJob(
