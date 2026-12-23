@@ -17,6 +17,7 @@ import {
   MEETING_LINK_PAGE,
   MEETING_LINK_SUGGEST_MAX,
   MEETING_LINK_TARGETS_MAX,
+  SERIES_TASK_STATUSES,
   TRANSCRIPT_SEGMENTS_MAX,
   zMeetingLinkTargets,
   zMeetingLinkTargetsInput,
@@ -477,6 +478,22 @@ export const meetingsOfTarget = defineQuery({
       .where(`l.${column}`, '=', targetId)
       // A meeting past its text date is gone from its day, not from the nightly job's run (#2579).
       .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]))
+      // Only the meetings with an open item (#12260): a published item, not dismissed, whose task is absent or still in a status the cards list as open: the predicate of `readOpenItems`, in this transaction (the
+      // caller's own context, so a task the caller may not read has no visible status and keeps its item open, as the card shows it). It is one more AND, so it can only drop rows from the answer.
+      .$if(input.onlyOpenItems === true, (qb) =>
+        qb.where(
+          sql<boolean>`EXISTS (
+            SELECT 1
+            FROM "ludy_meetings"."action_item" AS "oi"
+            LEFT JOIN "ludy_kernel"."task" AS "ot" ON ot.org_id = oi.org_id AND ot.id = oi.task_id
+            WHERE oi.org_id = l.org_id
+              AND oi.meeting_id = m.id
+              AND oi.stage = 'published'
+              AND oi.status <> 'dismissed'
+              AND (ot.status IS NULL OR ot.status = ANY(${sql.val([...SERIES_TASK_STATUSES])}::text[]))
+          )`,
+        ),
+      )
       // Keyset paging (#9579): the rows strictly after `before` in (the meeting's day, the link id) descending. Both filters above and the row policies hold on every page, so an unreadable meeting is
       // never a row and never shortens a page; the order is total because a link id is unique.
       .$if(input.keyset?.before !== undefined, (qb) => {

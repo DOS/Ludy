@@ -212,6 +212,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.custom_field.fill_approved',
+    tool: 'ludy_crm_custom_field_fill_propose',
+    title: 'Propose filling CRM custom field values with citations',
+    description:
+      'Proposes filling 1 to 10 typed custom field values on ONE existing CRM Contact, Company, or Deal (`entityType`: "contact" | "company" | "deal", `entityId`, and `values`: array of `{ fieldId, value, citation, sourceKind?, sourceId? }` using field definitions from `ludy_crm_custom_fields`). Every entry must cite the source fact (`citation`) and match the field type (text, integer/decimal string, YYYY-MM-DD date, boolean, or exact select option key). A person approves in Ludy before any value is saved; human-verified values are never overwritten by AI proposals (refused with VERIFIED_VALUE_PROTECTED).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'social.post.submit_approved',
     tool: 'ludy_post_submit',
     title: 'Propose sending a post to review',

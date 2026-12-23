@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   BIO_INQUIRY_PROVIDER,
+  LANDING_PAGE_PROVIDER,
   CONVERSATION_CALL_STALE_MS,
   CONVERSATION_DRAFT_MAX,
   CONVERSATION_PROVIDER_RULES,
@@ -68,6 +69,7 @@ import {
   type ConversationLeadIngested,
   zConversationLeadExists,
   zConversationLeadIngest,
+  zConversationLandingPageLeadIngest,
   zConversationAttachmentAiBegin,
   zConversationAttachmentAiEnqueue,
   zConversationAttachmentAiRecord,
@@ -1501,6 +1503,272 @@ export const conversationBioInquiryIngest = defineCommand({
       .executeTakeFirst();
     ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
     return { ...result, conversationId: conv?.id ?? null };
+  },
+});
+
+// The org's virtual campaign landing page channel (#12123): made on first public form submission. Carries no credential.
+async function landingPageConnectionId(ctx: CommandContext): Promise<string> {
+  const find = () =>
+    ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', LANDING_PAGE_PROVIDER)
+      .where('status', '<>', 'revoked')
+      .orderBy('connected_at')
+      .limit(1)
+      .executeTakeFirst();
+  const existing = await find();
+  if (existing) return existing.id;
+  const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('created_by').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+  await ctx.trx
+    .insertInto('ludy_kernel.channel_connection')
+    .values({
+      org_id: ctx.orgId,
+      provider: LANDING_PAGE_PROVIDER,
+      external_account_id: 'landing_page',
+      display_name: 'Trang đích thu lead',
+      status: 'active',
+      connected_by: org.created_by,
+      connected_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .onConflict((oc) => oc.columns(['org_id', 'provider', 'external_account_id']).where('status', '<>', 'revoked').doNothing())
+    .execute();
+  const made = await find();
+  if (!made) throw new DomainError('LANDING_PAGE_CONNECTION', 409, 'Không mở được kênh nhận lead từ trang đích');
+  return made.id;
+}
+
+// Public campaign landing page lead submission claimed by the worker (#12123):
+// - Idempotent per (org, submissionId) via advisory lock and external_thread_id = 'lp:<submissionId>'.
+// - Deterministically matches an existing CRM contact (party) by normalized phone_key or email, or creates a new person
+//   party (`source_trust: 'external'`), works 100% with AI off.
+// - Creates a read-only `lead` conversation (`sender_unverified = true`) so Dy wakes via engage.lead_new.
+// - Stores form answers and UTM attribution as one tainted inbound message; zero visitor PII reaches audit_event.
+export const conversationLandingPageLeadIngest = defineCommand({
+  name: 'kernel.conversation.landing_page_lead_ingest',
+  input: zConversationLandingPageLeadIngest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<ConversationLeadIngested> => {
+    requireSystem(ctx);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.conversation.lp:${ctx.orgId}:${input.submissionId}`}, 0))`.execute(ctx.trx);
+    const connectionId = await landingPageConnectionId(ctx);
+    const threadId = `lp:${input.submissionId}`;
+    const messageId = `lp-msg:${input.submissionId}`;
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'party_id', 'lead_form_name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('kind', '=', 'lead')
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    if (existing) {
+      return {
+        stored: 0,
+        duplicates: 1,
+        conversationId: existing.id,
+        partyId: existing.party_id,
+        partyCreated: false,
+        formName: existing.lead_form_name,
+      };
+    }
+
+    const cleanName = input.name?.trim() || null;
+    const cleanPhone = input.phone?.trim() || null;
+    const cleanEmail = input.email?.trim().toLowerCase() || null;
+    const cleanCompany = input.company?.trim() || null;
+    const cleanNote = input.note?.trim() || null;
+    const pKey = cleanPhone ? phoneKey(cleanPhone) : null;
+
+    let partyId: string | null = null;
+    let partyCreated = false;
+    if (pKey) {
+      const byPhone = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('duplicate_of', 'is', null)
+        .where('erased_at', 'is', null)
+        .where(sql<boolean>`ludy_kernel.phone_key(phone) = ${pKey}`)
+        .orderBy('updated_at', 'desc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (byPhone) partyId = byPhone.id;
+    }
+    if (!partyId && cleanEmail) {
+      const byEmail = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('duplicate_of', 'is', null)
+        .where('erased_at', 'is', null)
+        .where(sql<boolean>`pg_catalog.lower(pg_catalog.btrim(email)) = ${cleanEmail}`)
+        .orderBy('updated_at', 'desc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (byEmail) partyId = byEmail.id;
+    }
+    if (!partyId) {
+      const partyName = (cleanName ?? cleanPhone ?? cleanEmail ?? 'Khách từ trang đích').slice(0, 200);
+      const createdParty = await createPartyAs(
+        ctx,
+        {
+          kind: 'person',
+          name: partyName,
+          phone: cleanPhone,
+          email: cleanEmail,
+          taxCode: null,
+          address: null,
+          jobTitle: null,
+          website: null,
+        },
+        'external',
+      );
+      partyId = createdParty.partyId;
+      partyCreated = true;
+    }
+
+    const accountScope = 'landing_page';
+    const displayName = cleanName ? cleanName.slice(0, 200) : null;
+    await ctx.trx
+      .insertInto('ludy_kernel.conversation_identity')
+      .values({
+        org_id: ctx.orgId,
+        provider: LANDING_PAGE_PROVIDER,
+        account_scope: accountScope,
+        external_user_id: threadId,
+        display_name: displayName,
+        party_id: partyId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .onConflict((oc) =>
+        oc.columns(['org_id', 'provider', 'account_scope', 'external_user_id']).doUpdateSet({
+          party_id: partyId,
+          ...(displayName ? { display_name: displayName } : {}),
+          updated_at: ctx.now,
+        }),
+      )
+      .execute();
+    const identity = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_identity')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', LANDING_PAGE_PROVIDER)
+      .where('account_scope', '=', accountScope)
+      .where('external_user_id', '=', threadId)
+      .executeTakeFirstOrThrow();
+
+    const sentAt = new Date(input.consentedAt);
+    const safeSentAt = Number.isFinite(sentAt.getTime()) ? sentAt : ctx.now;
+    const formName = input.pageTitle.trim().slice(0, 300);
+    const adName = (input.utmCampaign?.trim() || input.sourceTag?.trim() || input.slug).slice(0, 300);
+
+    // Acquire the org-level routing advisory lock before inserting/locking the new lead conversation row.
+    await lockOrgRoutingIfEnabled(ctx);
+    const conversation = await ctx.trx
+      .insertInto('ludy_kernel.conversation')
+      .values({
+        org_id: ctx.orgId,
+        channel_connection_id: connectionId,
+        kind: 'lead',
+        external_thread_id: threadId,
+        external_post_id: null,
+        identity_id: identity.id,
+        party_id: partyId,
+        subject: null,
+        sender_unverified: true,
+        referral_ad_id: null,
+        lead_form_name: formName,
+        lead_ad_name: adName,
+        lead_form_id: input.slug.slice(0, 64),
+        status: 'new',
+        last_seq: 1,
+        last_inbound_at: safeSentAt,
+        last_message_at: safeSentAt,
+        reply_window_until: null,
+        opened_at: ctx.now,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    const bodyLines: string[] = [`Trang đích: ${formName} (/p/${input.slug})`];
+    if (cleanName) bodyLines.push(`Họ tên: ${cleanName}`);
+    if (cleanPhone) bodyLines.push(`Số điện thoại: ${cleanPhone}`);
+    if (cleanEmail) bodyLines.push(`Email: ${cleanEmail}`);
+    if (cleanCompany) bodyLines.push(`Công ty: ${cleanCompany}`);
+    if (cleanNote) bodyLines.push(`Ghi chú: ${cleanNote}`);
+    const utmParts = [
+      input.utmSource ? `utm_source=${input.utmSource}` : null,
+      input.utmMedium ? `utm_medium=${input.utmMedium}` : null,
+      input.utmCampaign ? `utm_campaign=${input.utmCampaign}` : null,
+      input.utmContent ? `utm_content=${input.utmContent}` : null,
+      input.utmTerm ? `utm_term=${input.utmTerm}` : null,
+      input.referrerHost ? `referrer=${input.referrerHost}` : null,
+    ].filter((part): part is string => part !== null);
+    if (utmParts.length > 0) bodyLines.push(`Nguồn: ${utmParts.join(' · ')}`);
+
+    const leadBody = bodyLines.join('\n').slice(0, 20_000);
+    await ctx.trx
+      .insertInto('ludy_kernel.conversation_message')
+      .values({
+        org_id: ctx.orgId,
+        conversation_id: conversation.id,
+        channel_connection_id: connectionId,
+        kind: 'lead',
+        seq: 1,
+        direction: 'in',
+        external_message_id: messageId,
+        sent_at: safeSentAt,
+        received_at: ctx.now,
+        author_kind: 'contact',
+        body: leadBody,
+        author_identity_id: identity.id,
+        send_state: null,
+        tainted: true,
+        email_refs: [],
+        sender_verified: null,
+      })
+      .execute();
+
+    const routedLead = await autoAssignInboundConversation(ctx, {
+      conversationId: conversation.id,
+      channelProvider: LANDING_PAGE_PROVIDER,
+      channelConnectionId: connectionId,
+      conversationKind: 'lead',
+      inboundText: leadBody,
+      currentAssigneeUserId: null,
+      assignmentManual: false,
+    });
+    await routeNewConversation(ctx, conversation.id, routedLead.assigneeUserId, 1);
+
+    ctx.audit({
+      submission_id: input.submissionId,
+      page_id: input.pageId,
+      conversation_id: conversation.id,
+      party_id: partyId,
+      party_created: partyCreated,
+      consent_version: input.consentVersion,
+      email_marketing_consent: input.emailMarketingConsent,
+      stored: 1,
+    });
+    return {
+      stored: 1,
+      duplicates: 0,
+      conversationId: conversation.id,
+      partyId,
+      partyCreated,
+      formName,
+    };
   },
 });
 
@@ -9913,6 +10181,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
   return [
     conversationAddressIssue,
     conversationBioInquiryIngest,
+    conversationLandingPageLeadIngest,
     conversationEmailIngest,
     conversationIngest,
     conversationLeadIngest,

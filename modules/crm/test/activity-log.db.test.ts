@@ -334,7 +334,7 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
         ...crmQueries,
         defineQuery({
           name: 'meetings.link.by_target',
-          input: z.strictObject({ kind: z.string(), targetId: z.uuid(), limit: z.number().optional(), keyset: z.unknown().optional() }),
+          input: z.strictObject({ kind: z.string(), targetId: z.uuid(), limit: z.number().optional(), keyset: z.unknown().optional(), onlyOpenItems: z.boolean().optional() }),
           access: ['owner', 'admin', 'member'],
           handler: async (_ctx, queryInput) =>
             queryInput.targetId === deal.id
@@ -542,7 +542,47 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
     expect(dealAfterEraseParty1.items.some((i) => i.source === 'activity' && i.activity.partyId === party1)).toBe(false);
   });
 
-  it('asks a full page per call with the tasks filter even for a limit of 1, and walks the keyset pages below the first until a meeting with an open item turns up (#9579)', async () => {
+  type ByTargetCall = { limit?: number | undefined; keyset?: { before?: { at: string; linkId: string } | undefined } | undefined; onlyOpenItems?: boolean | undefined };
+
+  it('asks the source for the meetings with an open item under the tasks filter, so one small page finds the open meeting behind 1,200 without one (#12260), and does not under the other filters', async () => {
+    const o = await org();
+    const party = await createParty(o, 'Công ty Ba');
+    const deal = await exec<Deal>(o, 'crm.deal.create', { partyId: party, title: 'Cơ hội nhiều họp', amount: '10000000', expectedClose: null });
+    const hex = (n: number): string => n.toString(16).padStart(12, '0');
+    const at = (n: number): string => new Date(Date.UTC(2030, 5, 1, 12, 0, 0) - n * 60_000).toISOString().replace('Z', '000Z');
+    // 1,200 linked meetings, newest first; only the oldest has an open item.
+    const all = Array.from({ length: 1200 }, (_, n) => ({ linkId: `01900000-0000-7000-8000-${hex(n)}`, sortAt: at(n), openItems: n === 1199 ? 1 : 0 }));
+    const rowOf = (r: { linkId: string; sortAt: string; openItems: number }, n: number) => ({ linkId: r.linkId, meetingId: `01900000-0000-7000-8001-${hex(n)}`, title: r.openItems > 0 ? 'Họp có việc mở' : `Họp ${n}`, startedAt: r.sortAt, sortAt: r.sortAt, status: 'ready', visibility: 'org', recorderUserId: o.owner, decisions: 0, openItems: r.openItems });
+    const calls: ByTargetCall[] = [];
+    const source = defineQuery({
+      name: 'meetings.link.by_target',
+      input: z.strictObject({ kind: z.string(), targetId: z.uuid(), limit: z.number().optional(), keyset: z.strictObject({ before: z.strictObject({ at: z.string(), linkId: z.string() }).optional() }).optional(), onlyOpenItems: z.boolean().optional() }),
+      access: ['owner', 'admin', 'member'],
+      handler: async (_ctx, queryInput) => {
+        calls.push({ limit: queryInput.limit, keyset: queryInput.keyset, onlyOpenItems: queryInput.onlyOpenItems });
+        const before = queryInput.keyset?.before;
+        return all
+          .map((r, n) => ({ r, n }))
+          .filter(({ r }) => (before === undefined ? true : r.sortAt < before.at || (r.sortAt === before.at && r.linkId < before.linkId)) && (queryInput.onlyOpenItems !== true || r.openItems > 0))
+          .slice(0, queryInput.limit ?? 50)
+          .map(({ r, n }) => rowOf(r, n));
+      },
+    });
+    const rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({ commands: [...kernelCommands, ...crmCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, source] });
+    const tasks = await rt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'tasks', limit: 1 }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(tasks.items.filter((i) => i.source === 'ai_meeting').map((i) => (i.source === 'ai_meeting' ? i.title : ''))).toEqual(['Họp có việc mở']);
+    // One call, a page of limit + 1, with the flag: the 1,199 meetings without an open item are never read.
+    expect(calls).toEqual([{ limit: 2, keyset: {}, onlyOpenItems: true }]);
+    calls.length = 0;
+    await rt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'all', limit: 1 }, { actor: asUser(o.owner), orgId: o.orgId });
+    // The other filters do not send the flag, so their answer is unchanged.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual({ limit: 2, keyset: {} });
+    // `toEqual` ignores a key that is undefined, so the absence of the flag is pinned on its own: not true, not false.
+    expect(calls[0]!.onlyOpenItems).toBeUndefined();
+  });
+
+  it('still finds a meeting with an open item behind pages of 50 when the source answers without applying the flag (a guard for an answer that ignored it, #9579)', async () => {
     const o = await org();
     const party = await createParty(o, 'Công ty Ba');
     const deal = await exec<Deal>(o, 'crm.deal.create', { partyId: party, title: 'Cơ hội nhiều họp', amount: '10000000', expectedClose: null });
@@ -561,7 +601,7 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
       openItems,
     });
     const first = Array.from({ length: 50 }, (_, n) => row(n, 0));
-    const calls: Array<{ limit?: number | undefined; keyset?: { before?: { at: string; linkId: string } | undefined } | undefined }> = [];
+    const calls: ByTargetCall[] = [];
     const rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
       commands: [...kernelCommands, ...crmCommands],
       queries: [
@@ -569,7 +609,7 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
         ...crmQueries,
         defineQuery({
           name: 'meetings.link.by_target',
-          input: z.strictObject({ kind: z.string(), targetId: z.uuid(), limit: z.number().optional(), keyset: z.strictObject({ before: z.strictObject({ at: z.string(), linkId: z.string() }).optional() }).optional() }),
+          input: z.strictObject({ kind: z.string(), targetId: z.uuid(), limit: z.number().optional(), keyset: z.strictObject({ before: z.strictObject({ at: z.string(), linkId: z.string() }).optional() }).optional(), onlyOpenItems: z.boolean().optional() }),
           access: ['owner', 'admin', 'member'],
           handler: async (_ctx, queryInput) => {
             calls.push({ limit: queryInput.limit, keyset: queryInput.keyset });
@@ -580,10 +620,9 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
     });
     const page = await rt.query<CrmDealTimeline>('crm.deal.timeline', { dealId: deal.id, filter: 'tasks', limit: 1 }, { actor: asUser(o.owner), orgId: o.orgId });
     expect(page.items.filter((i) => i.source === 'ai_meeting').map((i) => (i.source === 'ai_meeting' ? i.title : ''))).toEqual(['Họp có việc mở']);
-    // A full page of 50 for the first call (not limit + 1 = 2), then the page below its last row.
+    // The first answer (50 rows, no open item) is dropped by the guard, and the page below its last row has the match.
     expect(calls).toHaveLength(2);
-    expect(calls[0]).toEqual({ limit: 50, keyset: {} });
-    expect(calls[1]).toEqual({ limit: 50, keyset: { before: { at: at(49), linkId: first[49]!.linkId } } });
+    expect(calls[1]).toEqual({ limit: 2, keyset: { before: { at: at(49), linkId: first[49]!.linkId } } });
   });
 
   it('finds and erases/redacts linked-person, soft-deleted, and free-text activity PII under kernel.personal_data.*', async () => {

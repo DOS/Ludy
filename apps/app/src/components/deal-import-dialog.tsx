@@ -9,6 +9,7 @@ import { useTranslations } from 'use-intl';
 import {
   DEAL_IMPORT_MAX_BYTES,
   DEAL_IMPORT_MAX_ROWS,
+  type CrmCustomFieldRejectedCell,
   type DealImportCsvResult,
   type DealImportErrorCode,
   type DealImportRowResult,
@@ -37,6 +38,7 @@ import {
   DEAL_IMPORT_FIELDS,
   DEAL_SAMPLE_FILENAME,
   buildDealSampleCsv,
+  foldHeader,
   parseDealCsvFile,
   previewDealCsvRows,
   rejectsCsv,
@@ -80,6 +82,7 @@ interface CombinedSummary {
     status: 'skipped_duplicate' | 'error';
     errorCode: DealImportErrorCode;
   }[];
+  customFieldRejects: CrmCustomFieldRejectedCell[];
 }
 
 function UploadIcon({ className }: { className?: string }) {
@@ -192,6 +195,7 @@ function combineSummary(
     errorRows,
     skippedRows: serverResult.duplicateRows + errorRows,
     failedRows,
+    customFieldRejects: serverResult.customFieldRejects ?? [],
   };
 }
 
@@ -211,6 +215,7 @@ function DealImportDialogBody({
   onClose: () => void;
 }) {
   const t = useTranslations('deals');
+  const tCf = useTranslations('crmCustomFields');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
   const fileInputId = useId();
@@ -248,11 +253,22 @@ function DealImportDialogBody({
     ? (pipelineStagesQuery.data ?? [])
     : stagesForPipeline(stages, selectedPipelineId);
 
+  const dealCustomFieldsQuery = useQuery({
+    ...orpc.crm.crmCustomFields.list.queryOptions({ input: { entityType: 'deal' } }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const dealCustomFields = useMemo(
+    () => (Array.isArray(dealCustomFieldsQuery.data) ? dealCustomFieldsQuery.data : []),
+    [dealCustomFieldsQuery.data],
+  );
+
   const [step, setStep] = useState<Step>('upload');
   const [dragging, setDragging] = useState(false);
   const [filename, setFilename] = useState<string>('');
   const [parsed, setParsed] = useState<ParsedCsv | null>(null);
   const [mapping, setMapping] = useState<(DealImportField | null)[]>([]);
+  const [customFieldMapping, setCustomFieldMapping] = useState<(string | null)[]>([]);
   const [fileError, setFileError] = useState<{ code: DealCsvFileError; rowCount?: number } | null>(null);
   const [createMissingParties, setCreateMissingParties] = useState(true);
   const [skipDuplicates, setSkipDuplicates] = useState(true);
@@ -266,8 +282,8 @@ function DealImportDialogBody({
 
   const preview = useMemo(() => {
     if (!parsed) return null;
-    return previewDealCsvRows(parsed.rows, mapping, effectiveStages, baseCurrency);
-  }, [parsed, mapping, effectiveStages, baseCurrency]);
+    return previewDealCsvRows(parsed.rows, mapping, effectiveStages, baseCurrency, customFieldMapping, dealCustomFields, parsed.numeric);
+  }, [parsed, mapping, effectiveStages, baseCurrency, customFieldMapping, dealCustomFields]);
 
   const fieldLabel = (field: DealImportField): string => t(`importCsv.fields.${field}`);
   const reasonLabel = (code: DealImportErrorCode): string => t(`importCsv.reasons.${code}`);
@@ -304,6 +320,19 @@ function DealImportDialogBody({
     setFilename(file.name);
     setParsed(res.parsed);
     setMapping(res.mapping);
+    const takenCf = new Set<string>();
+    setCustomFieldMapping(
+      res.parsed.header.map((colHeader, idx) => {
+        if (res.mapping[idx] !== null) return null;
+        const folded = foldHeader(colHeader);
+        const match = dealCustomFields.find(
+          (def) => !takenCf.has(def.id) && (foldHeader(def.name) === folded || def.key === folded.replace(/\s+/g, '_')),
+        );
+        if (!match) return null;
+        takenCf.add(match.id);
+        return match.id;
+      }),
+    );
     setSummary(null);
     setStep('map');
   };
@@ -321,7 +350,21 @@ function DealImportDialogBody({
     void handleFile(file);
   };
 
-  const updateMapping = (colIndex: number, nextField: DealImportField | null) => {
+  const updateMapping = (colIndex: number, rawValue: string) => {
+    if (rawValue.startsWith('cf:')) {
+      const cfKey = rawValue.slice(3);
+      setMapping((prev) => prev.map((current, idx) => (idx === colIndex ? null : current)));
+      setCustomFieldMapping((prev) =>
+        prev.map((current, idx) => {
+          if (idx === colIndex) return cfKey;
+          if (current === cfKey) return null;
+          return current;
+        }),
+      );
+      return;
+    }
+    const nextField = rawValue === '' ? null : (rawValue as DealImportField);
+    setCustomFieldMapping((prev) => prev.map((current, idx) => (idx === colIndex ? null : current)));
     setMapping((prev) =>
       prev.map((current, idx) => {
         if (idx === colIndex) return nextField;
@@ -331,6 +374,13 @@ function DealImportDialogBody({
     );
   };
 
+  const chunkProgressRef = useRef<{
+    runKey: string;
+    nextIndex: number;
+    merged: DealImportCsvResult;
+    mergedCfRejects: CrmCustomFieldRejectedCell[];
+  } | null>(null);
+
   const importMutation = useMutation({
     mutationFn: async () => {
       if (!preview) throw new Error('missing preview');
@@ -338,12 +388,86 @@ function DealImportDialogBody({
       const validPayloads = snapshotItems.filter((it) => it.errorCode === null).map((it) => it.payload);
       onPendingChange(true);
       try {
-        const result = await client.crm.deals.importCsv({
-          rows: validPayloads,
+        const CHUNK_BYTE_BUDGET = 450_000;
+        const encoder = new TextEncoder();
+        const baseRequest = {
+          rows: [] as typeof validPayloads,
           createMissingParties,
           skipDuplicates,
           ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}),
-        });
+        };
+        const headerBytes = encoder.encode(JSON.stringify(baseRequest)).byteLength;
+        const chunks: (typeof validPayloads)[] = [];
+        let currentChunk: typeof validPayloads = [];
+        let currentBytes = headerBytes;
+        for (const payload of validPayloads) {
+          const rowBytes = encoder.encode(JSON.stringify(payload)).byteLength + 1;
+          if (currentChunk.length > 0 && currentBytes + rowBytes > CHUNK_BYTE_BUDGET) {
+            chunks.push(currentChunk);
+            currentChunk = [];
+            currentBytes = headerBytes;
+          }
+          currentChunk.push(payload);
+          currentBytes += rowBytes;
+        }
+        if (currentChunk.length > 0 || chunks.length === 0) {
+          chunks.push(currentChunk);
+        }
+
+        const runKey = JSON.stringify({ chunks, createMissingParties, skipDuplicates, selectedPipelineId });
+        const progress =
+          chunkProgressRef.current && chunkProgressRef.current.runKey === runKey
+            ? chunkProgressRef.current
+            : {
+                runKey,
+                nextIndex: 0,
+                merged: {
+                  totalRows: 0,
+                  createdDeals: 0,
+                  createdCompanies: 0,
+                  createdContacts: 0,
+                  linkedContacts: 0,
+                  skippedRows: 0,
+                  duplicateRows: 0,
+                  errorRows: 0,
+                  rows: [],
+                },
+                mergedCfRejects: [],
+              };
+        chunkProgressRef.current = progress;
+
+        for (let idx = progress.nextIndex; idx < chunks.length; idx++) {
+          const chunkRows = chunks[idx]!;
+          try {
+            const part = await client.crm.deals.importCsv({
+              rows: chunkRows,
+              createMissingParties,
+              skipDuplicates,
+              ...(selectedPipelineId ? { pipelineId: selectedPipelineId } : {}),
+            });
+            progress.merged.totalRows += part.totalRows;
+            progress.merged.createdDeals += part.createdDeals;
+            progress.merged.createdCompanies += part.createdCompanies;
+            progress.merged.createdContacts += part.createdContacts;
+            progress.merged.linkedContacts += part.linkedContacts;
+            progress.merged.skippedRows += part.skippedRows;
+            progress.merged.duplicateRows += part.duplicateRows;
+            progress.merged.errorRows += part.errorRows;
+            progress.merged.rows.push(...part.rows);
+            if (part.customFieldRejects && part.customFieldRejects.length > 0) {
+              progress.mergedCfRejects.push(...part.customFieldRejects);
+            }
+            progress.nextIndex = idx + 1;
+          } catch (error) {
+            if (progress.nextIndex > 0) refreshDeals();
+            throw error;
+          }
+        }
+        chunkProgressRef.current = null;
+        const result: DealImportCsvResult =
+          progress.mergedCfRejects.length > 0
+            ? { ...progress.merged, customFieldRejects: progress.mergedCfRejects }
+            : progress.merged;
         return { result, snapshotItems };
       } finally {
         onPendingChange(false);
@@ -520,6 +644,8 @@ function DealImportDialogBody({
                 {parsed.header.map((colHeader, idx) => {
                   const sampleVal = parsed.rows[0]?.[idx] ?? '';
                   const current = mapping[idx] ?? null;
+                  const currentCf = customFieldMapping[idx] ?? null;
+                  const selectValue = current ?? (currentCf ? `cf:${currentCf}` : '');
                   return (
                     <div key={`${colHeader}-${idx}`} className="rounded-lg border border-border/70 bg-card p-2.5">
                       <label className="block space-y-1">
@@ -529,11 +655,10 @@ function DealImportDialogBody({
                         <NativeSelect
                           aria-label={t('importCsv.map.selectAria', { column: colHeader || String(idx + 1) })}
                           data-testid={`deal-import-map-col-${idx}`}
-                          value={current ?? ''}
+                          value={selectValue}
                           disabled={importMutation.isPending}
                           onChange={(e) => {
-                            const next = e.target.value === '' ? null : (e.target.value as DealImportField);
-                            updateMapping(idx, next);
+                            updateMapping(idx, e.target.value);
                           }}
                           className="w-full text-xs max-md:min-h-11"
                         >
@@ -543,6 +668,15 @@ function DealImportDialogBody({
                               {fieldLabel(field)}
                             </option>
                           ))}
+                          {dealCustomFields.length > 0 && (
+                            <optgroup label={tCf('csv.groupLabel')}>
+                              {dealCustomFields.map((def) => (
+                                <option key={def.id} value={`cf:${def.id}`}>
+                                  {def.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
                         </NativeSelect>
                       </label>
                       {sampleVal && (
@@ -555,6 +689,15 @@ function DealImportDialogBody({
                 })}
               </div>
             </section>
+
+            {preview.customFieldWarnings.length > 0 && (
+              <p role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
+                {tCf('csv.previewWarnings', {
+                  count: String(preview.customFieldWarnings.length),
+                  rows: [...new Set(preview.customFieldWarnings.map((w) => w.rowNo))].slice(0, 8).join(', '),
+                })}
+              </p>
+            )}
 
             <section aria-label={t('importCsv.map.optionsHeading')} className="grid gap-3 rounded-lg border border-border/70 bg-muted/20 p-3.5 sm:grid-cols-2">
               {hasMultiplePipelines && (
@@ -730,6 +873,15 @@ function DealImportDialogBody({
                 </p>
               </div>
             </div>
+
+            {summary.customFieldRejects.length > 0 && (
+              <p role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
+                {tCf('csv.rejectedSummary', {
+                  count: String(summary.customFieldRejects.length),
+                  rows: [...new Set(summary.customFieldRejects.map((r) => r.rowNo))].slice(0, 8).join(', '),
+                })}
+              </p>
+            )}
 
             {summary.failedRows.length > 0 && (
               <div className="space-y-2.5">
