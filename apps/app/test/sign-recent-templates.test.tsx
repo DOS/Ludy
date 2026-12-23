@@ -106,6 +106,7 @@ describe('selectRecentTemplates & isSaveAsReusableTemplateEligible (#12008)', ()
     expect(isSaveAsReusableTemplateEligible({ status: 'completed', sourceKind: 'hr_contract', canWrite: true })).toBe(false);
     expect(isSaveAsReusableTemplateEligible({ status: 'completed', sourceKind: 'meeting_minutes', canWrite: true })).toBe(false);
     expect(isSaveAsReusableTemplateEligible({ status: 'completed', sourceKind: 'external_archived', canWrite: true })).toBe(false);
+    expect(isSaveAsReusableTemplateEligible({ status: 'completed', sourceKind: 'crm_quote', canWrite: true })).toBe(false);
     expect(isSaveAsReusableTemplateEligible({ status: 'completed', sourceKind: 'standalone', canWrite: false })).toBe(false);
   });
 });

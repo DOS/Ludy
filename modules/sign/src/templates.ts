@@ -6162,6 +6162,14 @@ export const templateCreateFromEnvelope = defineCommand({
       );
     }
 
+    if (env.source_kind === 'crm_quote') {
+      throw new DomainError(
+        'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+        409,
+        'Quote-generated envelopes contain deal-specific customer values in the PDF and cannot be converted into reusable templates',
+      );
+    }
+
     if (
       env.status !== 'draft' &&
       env.status !== 'sent' &&
@@ -6372,28 +6380,35 @@ export const templateCreateFromEnvelope = defineCommand({
     const seedFileIds = Array.from(new Set(docSeeds.map((s) => s.fileId)));
     const seedSha256s = Array.from(new Set(docSeeds.map((s) => s.sourceSha256)));
     if (seedFileIds.length > 0) {
-      const extDirect = await ctx.trx
+      const restrictedDirect = await ctx.trx
         .selectFrom('ludy_sign.envelope')
-        .select(['id'])
+        .select(['source_kind'])
         .where('org_id', '=', ctx.orgId)
-        .where('source_kind', '=', 'external_archived')
+        .where('source_kind', 'in', ['external_archived', 'crm_quote'])
         .where('source_file_id', 'in', seedFileIds)
         .limit(1)
         .executeTakeFirst();
-      const extDoc = extDirect
-        ? extDirect
+      const restrictedDoc = restrictedDirect
+        ? restrictedDirect
         : await ctx.trx
             .selectFrom('ludy_sign.envelope_document as ed')
             .innerJoin('ludy_sign.envelope as e', (join) =>
               join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
             )
-            .select(['e.id'])
+            .select(['e.source_kind'])
             .where('ed.org_id', '=', ctx.orgId)
-            .where('e.source_kind', '=', 'external_archived')
+            .where('e.source_kind', 'in', ['external_archived', 'crm_quote'])
             .where('ed.file_id', 'in', seedFileIds)
             .limit(1)
             .executeTakeFirst();
-      if (extDoc) {
+      if (restrictedDoc) {
+        if (restrictedDoc.source_kind === 'crm_quote') {
+          throw new DomainError(
+            'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+            409,
+            'Quote-generated envelopes contain deal-specific customer values in the PDF and cannot be converted into reusable templates',
+          );
+        }
         throw new DomainError(
           'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED',
           409,
@@ -6509,9 +6524,9 @@ export const templateCreateFromEnvelope = defineCommand({
     const piiTokens: string[] = [];
     const piiDigitTokens: string[] = [];
     for (const s of envSigners) {
-      const name = s.name?.trim().toLowerCase();
+      const name = s.name?.trim().normalize('NFC').toLowerCase();
       if (name && name.length >= 3) piiTokens.push(name);
-      const email = s.email?.trim().toLowerCase();
+      const email = s.email?.trim().normalize('NFC').toLowerCase();
       if (email && email.length >= 3) piiTokens.push(email);
       const phoneDigits = s.phone?.replace(/\D+/g, '') ?? '';
       if (phoneDigits.length >= 7) {
@@ -6523,7 +6538,7 @@ export const templateCreateFromEnvelope = defineCommand({
     }
     const sanitizeFieldLabel = (label: string | null): string | null => {
       if (!label) return null;
-      const lower = label.toLowerCase();
+      const lower = label.normalize('NFC').toLowerCase();
       if (piiTokens.some((tok) => lower.includes(tok))) return null;
       const digits = label.replace(/\D+/g, '');
       if (digits.length >= 7 && piiDigitTokens.some((tok) => digits.includes(tok))) return null;

@@ -5,6 +5,7 @@
 //   - Preserves field coordinates, types, required flags, validation masks, options, and role structure
 //   - Strictly strips signer PII (names, emails, phones, personal role labels, fixed user_ids, filled values, signatures, invite text)
 //   - Enforces hr_contract and meeting_minutes confidentiality boundaries + cross-tenant RLS + viewer read-only
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -589,12 +590,23 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       `UPDATE ludy_sign.envelope SET pending_merge_values_json = NULL WHERE org_id = $1::uuid AND id = $2::uuid`,
       [orgA, pendingMergeEnv.envelopeId],
     );
-    await adminPool!.query(
-      `UPDATE ludy_sign.signing_event
-         SET payload_json = jsonb_set(COALESCE(payload_json, '{}'::jsonb), '{pendingDocxMerge}', 'true'::jsonb)
-       WHERE org_id = $1::uuid AND envelope_id = $2::uuid AND event_type = 'envelope_created'`,
-      [orgA, pendingMergeEnv.envelopeId],
-    );
+    const client = await adminPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SET LOCAL session_replication_role = 'replica'");
+      await client.query(
+        `UPDATE ludy_sign.signing_event
+           SET payload_json = jsonb_set(COALESCE(payload_json, '{}'::jsonb), '{pendingDocxMerge}', 'true'::jsonb)
+         WHERE org_id = $1::uuid AND envelope_id = $2::uuid AND event_type = 'envelope_created'`,
+        [orgA, pendingMergeEnv.envelopeId],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
     await expect(
       runtime.execute(
         'sign.template.create_from_envelope',
@@ -611,10 +623,10 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     );
     await adminPool!.query(
       `INSERT INTO ludy_sign.signing_event (
-         org_id, envelope_id, seq, event_type, actor_type, document_sha256, prev_event_hash, event_hash, payload_json
+         org_id, envelope_id, seq, event_type, actor_type, actor_label, document_sha256, prev_event_hash, event_hash, payload_json
        )
        VALUES (
-         $1::uuid, $2::uuid, 99, 'document_inspected', 'system', $3, repeat('0', 64), repeat('a', 64),
+         $1::uuid, $2::uuid, 99, 'document_inspected', 'system', 'system', $3, repeat('0', 64), repeat('a', 64),
          '{"mergedFromDocxSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'::jsonb
        )`,
       [orgA, pendingMergeEnv.envelopeId, pdf.sha256],
@@ -623,6 +635,40 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       runtime.execute(
         'sign.template.create_from_envelope',
         { envelopeId: dupMergedEnv.envelopeId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+
+    // Quote-generated envelopes (direct and duplicated sharing the file) are refused with 409.
+    const quotePdf = await ingestPdf(ownerA, orgA, 'crm-quote-pdf');
+    const quoteEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      {
+        title: 'Bao gia khach hang A',
+        sourceKind: 'crm_quote',
+        sourceId: randomUUID(),
+        sourceFileId: quotePdf.fileId,
+        routingMode: 'parallel',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: quoteEnv.envelopeId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
+
+    const dupQuoteEnv = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Copied Quote PDF', sourceKind: 'standalone', sourceFileId: quotePdf.fileId, routingMode: 'parallel' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await expect(
+      runtime.execute(
+        'sign.template.create_from_envelope',
+        { envelopeId: dupQuoteEnv.envelopeId },
         { actor: asUser(ownerA), orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES', status: 409 });
@@ -670,7 +716,13 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
     const hrPdf = await ingestPdf(ownerA, orgA, 'hr-confidential');
     const hrEnv = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
-      { title: 'HDLD confidential', sourceKind: 'hr_contract', sourceFileId: hrPdf.fileId, routingMode: 'parallel' },
+      {
+        title: 'HDLD confidential',
+        sourceKind: 'hr_contract',
+        sourceId: randomUUID(),
+        sourceFileId: hrPdf.fileId,
+        routingMode: 'parallel',
+      },
       { actor: asUser(ownerA), orgId: orgA },
     );
 
