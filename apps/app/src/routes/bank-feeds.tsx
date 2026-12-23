@@ -7,7 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BankFeedAccountView, LegalEntity } from '@ludy/kernel-contract';
+import { isGlobalPack, isInternationalRegime, vietnamToday, type BankFeedAccountView, type LegalEntity } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -413,11 +413,13 @@ function AccountRow({
   row,
   bankAccounts,
   entities,
+  international,
 }: {
   connection: Connection;
   row: FeedAccountRow;
   bankAccounts: readonly ChartAccount[];
   entities: readonly LegalEntity[];
+  international?: boolean | undefined;
 }) {
   const t = useTranslations('bankFeeds');
   const f = useFormat();
@@ -431,7 +433,11 @@ function AccountRow({
   const feedFromId = useId();
   const fields = useFieldErrors<'bankAccount'>(() => (bankAccount ? null : t('bankAccountNeeded')));
   const several = entities.length > 1;
-  const choices = bankAccountChoices(bankAccounts, mapped?.bankAccount);
+  const choices = bankAccountChoices(
+    bankAccounts,
+    mapped?.bankAccount,
+    international !== undefined ? { international } : undefined,
+  );
   const map = useMutation(orpc.bankFeeds.map.mutationOptions({ onSuccess: () => refreshAccounts() }));
   const unmap = useMutation(
     orpc.bankFeeds.unmap.mutationOptions({
@@ -535,7 +541,11 @@ function AccountRow({
             </Button>
           </div>
           <FieldError id={bankId}>{fields.of('bankAccount')}</FieldError>
-          {choices.length === 0 && <p className="text-xs text-subtle-foreground">{t('noBankAccounts')}</p>}
+          {choices.length === 0 && (
+            <p className="text-xs text-subtle-foreground">
+              {international ? t('noBankAccountsIntl') : t('noBankAccounts')}
+            </p>
+          )}
         </form>
       )}
       {mapped && (
@@ -709,11 +719,13 @@ function ConnectionItem({
   mapped,
   bankAccounts,
   entities,
+  international,
 }: {
   connection: Connection;
   mapped: readonly BankFeedAccountView[];
   bankAccounts: readonly ChartAccount[];
   entities: readonly LegalEntity[];
+  international?: boolean | undefined;
 }) {
   const t = useTranslations('bankFeeds');
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
@@ -846,7 +858,7 @@ function ConnectionItem({
         <ul className="mt-1 divide-y">
           {visibleRows.map((row) => (
             // Keyed by the mapping too, so the form starts from a mapping made or removed since.
-            <AccountRow key={`${row.externalAccountId}:${row.mapped?.id ?? ''}:${row.mapped?.bankAccount ?? ''}:${row.mapped?.feedFrom ?? ''}`} connection={connection} row={row} bankAccounts={bankAccounts} entities={entities} />
+            <AccountRow key={`${row.externalAccountId}:${row.mapped?.id ?? ''}:${row.mapped?.bankAccount ?? ''}:${row.mapped?.feedFrom ?? ''}`} connection={connection} row={row} bankAccounts={bankAccounts} entities={entities} international={international} />
           ))}
         </ul>
       )}
@@ -882,9 +894,27 @@ function ReadOnlyList({ accounts }: { accounts: readonly BankFeedAccountView[] }
 }
 
 // The caller draws it only when the deployment offers a bank feed (lib/bank-feeds.ts bankFeedOffered).
-export function BankFeedsCard({ role, offers = { sandbox: true, tingee: false } }: { role: Role; offers?: FeedOffers }) {
+export function BankFeedsCard({
+  role,
+  offers = { sandbox: true, tingee: false },
+  isGlobal,
+  orgSlug,
+}: {
+  role: Role;
+  offers?: FeedOffers;
+  isGlobal?: boolean | undefined;
+  orgSlug?: string | undefined;
+}) {
   const t = useTranslations('bankFeeds');
+  const todayYmd = vietnamToday();
   const canManage = role === 'owner' || role === 'admin';
+  const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: canManage });
+  const orgMatchesSlug =
+    orgSlug === undefined || org.data?.slug === undefined || org.data.slug === orgSlug;
+  const isGlobalOrg =
+    isGlobal !== undefined
+      ? isGlobal && orgMatchesSlug
+      : Boolean(org.data && orgMatchesSlug && isGlobalPack(org.data));
   // A mapped account is pulled by the worker a moment after it is mapped, so ask again for two minutes while one has not
   // been synced yet; later changes show on the next visit or when the window is focused again.
   const accounts = useQuery({
@@ -894,8 +924,30 @@ export function BankFeedsCard({ role, offers = { sandbox: true, tingee: false } 
         : false),
   });
   const connections = useQuery({ ...orpc.bankFeeds.connections.queryOptions(), enabled: canManage });
-  const chart = useQuery({ ...orpc.accounts.list.queryOptions(), enabled: canManage });
   const entities = useQuery({ ...orpc.legalEntities.list.queryOptions(), enabled: canManage });
+  const defaultEntity = (entities.data ?? []).find((e) => e.isDefault) ?? entities.data?.[0];
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: defaultEntity?.id ? { legalEntityId: defaultEntity.id } : {},
+    }),
+    enabled: canManage && isGlobalOrg && orgMatchesSlug && !entities.isLoading,
+  });
+  const activeIntlRegime =
+    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+      ? booksEffective.data.regime
+      : null;
+  const explicitInternational =
+    isGlobal !== undefined || (org.data !== undefined && orgMatchesSlug)
+      ? isGlobalOrg || activeIntlRegime !== null
+      : undefined;
+  const chart = useQuery({
+    ...(isGlobalOrg
+      ? orpc.accounts.list.queryOptions({
+          input: defaultEntity?.id ? { legalEntityId: defaultEntity.id } : { date: todayYmd },
+        })
+      : orpc.accounts.list.queryOptions()),
+    enabled: canManage && orgMatchesSlug && (!isGlobalOrg || !entities.isLoading),
+  });
   if (!canManage) {
     // Nothing to change and nothing mapped: nothing to show. A read that failed is not "nothing mapped": say so.
     if (accounts.data) return accounts.data.length > 0 ? <ReadOnlyList accounts={accounts.data} /> : null;
@@ -926,7 +978,7 @@ export function BankFeedsCard({ role, offers = { sandbox: true, tingee: false } 
           ) : (
             <ul className="mt-3 divide-y">
               {(connections.data ?? []).map((c) => (
-                <ConnectionItem key={c.id} connection={c} mapped={mappedOf(accounts.data ?? [], c.id)} bankAccounts={chart.data ?? []} entities={entities.data ?? []} />
+                <ConnectionItem key={c.id} connection={c} mapped={mappedOf(accounts.data ?? [], c.id)} bankAccounts={chart.data ?? []} entities={entities.data ?? []} international={explicitInternational} />
               ))}
             </ul>
           )}
