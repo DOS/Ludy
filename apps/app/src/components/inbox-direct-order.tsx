@@ -48,9 +48,9 @@ type DirectLineDraft = {
   unit: string;
   quantity: string;
   unitPrice: string;
-  // True while unitPrice holds a canonical dot-decimal the system filled in (stock last-sold price or AI draft), which
-  // must not be re-read as a typed locale string: "1.125" VND is not 1125 (#12309). Cleared once the user edits it.
-  unitPriceCanonical?: boolean;
+  // The canonical dot-decimal the system filled in (stock last-sold price or AI draft). While the field still shows
+  // exactly that text, also after an edit was undone, it is not re-read as a locale string: "1.125" VND is not 1125 (#12309).
+  systemUnitPrice?: string;
   vatRate: string;
   stockItemId: string | null;
   stockSku: string | null;
@@ -126,7 +126,7 @@ function parseUnitPriceInput(raw: string, minorUnits: number): string | null {
 }
 
 function resolveLineUnitPrice(line: DirectLineDraft, minorUnits: number): string | null {
-  if (line.unitPriceCanonical && PRICE_DECIMAL.test(line.unitPrice)) return line.unitPrice;
+  if (line.unitPrice === line.systemUnitPrice && PRICE_DECIMAL.test(line.unitPrice)) return line.unitPrice;
   return parseUnitPriceInput(line.unitPrice, minorUnits);
 }
 
@@ -449,7 +449,7 @@ export function InboxDirectOrderSection({
       unit: built.unit ?? '',
       quantity: built.quantity,
       unitPrice: built.unitPrice,
-      unitPriceCanonical: true,
+      systemUnitPrice: built.unitPrice,
       vatRate: defaultVat,
       stockItemId: built.stockItemId,
       stockSku: built.stockSku,
@@ -484,7 +484,7 @@ export function InboxDirectOrderSection({
           unit: l.unit ?? '',
           quantity: l.quantity,
           unitPrice: l.unitPrice ?? '',
-          unitPriceCanonical: true,
+          systemUnitPrice: l.unitPrice ?? '',
           vatRate: l.vatRate ?? defaultVat,
           stockItemId: l.stockItemId ?? null,
           stockSku: l.stockSku ?? null,
@@ -850,7 +850,7 @@ export function InboxDirectOrderSection({
                       placeholder={t('linePricePlaceholder', { currency: orgCurrency })}
                       inputMode="decimal"
                       value={line.unitPrice}
-                      onChange={(e) => updateLine(line.key, { unitPrice: e.target.value, unitPriceCanonical: false })}
+                      onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })}
                       data-testid={`inbox-order-line-price-${index}`}
                     />
                     <NativeSelect

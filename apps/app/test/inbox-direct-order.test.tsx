@@ -533,6 +533,14 @@ describe('InboxDirectOrderSection (#12121)', () => {
         await flushAsync();
       });
     }
+    // Editing and then undoing the edit must not change what the same text means.
+    const price = findByTestId(container, 'inbox-order-line-price-0')!;
+    for (const value of ['1.1259', '1.125']) {
+      await act(async () => {
+        setFakeInputValue(price, value);
+        await flushAsync();
+      });
+    }
     await act(async () => {
       findByTestId(container, 'inbox-direct-order-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       await flushAsync();

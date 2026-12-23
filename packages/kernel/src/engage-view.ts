@@ -1377,7 +1377,7 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
       summaryParts.push(cite ? `${head}: ${change} ("${cite.slice(0, 80)}")${warnSuffix}` : `${head}: ${change}${warnSuffix}`);
     }
     if (summaryParts.length > 0) {
-      // Never cut: the card hides the raw `values` when this is present, so a cut here would hide a write from the
+      // The joined list is never cut: the card hides the raw `values` when this is present, so a cut here would hide a write from the
       // approver (#12309). The size is bounded by the proposal itself (10 entries of bounded values and citations).
       out.push({ label: 'customFieldUpdates', value: markHiddenText(summaryParts.join('\n')) });
     }
