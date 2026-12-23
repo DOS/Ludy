@@ -29,14 +29,22 @@ export interface SignAuditTimelinePanelProps {
   readonly onCopyText?: ((text: string) => Promise<boolean>) | undefined;
 }
 
-const KNOWN_TRANSLATED_EVENT_TYPES: ReadonlySet<string> = new Set([
+const KNOWN_TRANSLATED_EVENT_TYPES = [
   'signer_auto_reminded',
   'reminder_schedule_updated',
   'signer_reminded',
   'send_scheduled',
   'send_schedule_cancelled',
   'scheduled_send_failed',
-]);
+] as const;
+
+type KnownTranslatedEventType = (typeof KNOWN_TRANSLATED_EVENT_TYPES)[number];
+
+const KNOWN_TRANSLATED_EVENT_TYPE_SET: ReadonlySet<string> = new Set(KNOWN_TRANSLATED_EVENT_TYPES);
+
+function isKnownTranslatedEventType(value: string): value is KnownTranslatedEventType {
+  return KNOWN_TRANSLATED_EVENT_TYPE_SET.has(value);
+}
 
 const COPY_FEEDBACK_RESET_MS = 3000;
 
@@ -58,11 +66,15 @@ export function SignAuditTimelinePanel({
   const [liveMessage, setLiveMessage] = useState('');
   const lastAnnouncedRef = useRef('');
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (feedbackTimerRef.current !== null) {
         clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
       }
     };
   }, []);
@@ -78,7 +90,7 @@ export function SignAuditTimelinePanel({
       if (isExpiryExtendedAuditEvent(ev)) {
         return t('evidence.events.expiryExtended');
       }
-      if (KNOWN_TRANSLATED_EVENT_TYPES.has(ev.eventType)) {
+      if (isKnownTranslatedEventType(ev.eventType)) {
         return t(`evidence.events.${ev.eventType}`);
       }
       return ev.eventType;
@@ -119,6 +131,8 @@ export function SignAuditTimelinePanel({
       ok = false;
     }
 
+    if (!isMountedRef.current) return;
+
     const baseMessage = ok
       ? t('evidence.timelineSummaryCopied')
       : t('evidence.timelineSummaryCopyFailed');
@@ -130,7 +144,11 @@ export function SignAuditTimelinePanel({
     setCopyStatus(ok ? 'copied' : 'failed');
     setLiveMessage(nextMessage);
 
+    if (feedbackTimerRef.current !== null) {
+      clearTimeout(feedbackTimerRef.current);
+    }
     feedbackTimerRef.current = setTimeout(() => {
+      if (!isMountedRef.current) return;
       setCopyStatus('idle');
       setLiveMessage('');
       feedbackTimerRef.current = null;

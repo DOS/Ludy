@@ -107,6 +107,11 @@ function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
   return container.querySelector(`[data-testid="${testId}"]`);
 }
 
+function dispatchClick(node: FakeDomNode | null): void {
+  expect(node).not.toBeNull();
+  node!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
 describe('audit-timeline-filter pure helpers (#12291)', () => {
   it('categorizes eSign audit events into deterministic operational buckets', () => {
     expect(categorizeAuditEvent('signer_otp_verified')).toBe('signing_otp');
@@ -189,7 +194,7 @@ describe('audit-timeline-filter pure helpers (#12291)', () => {
     expect(summary).toContain('Mã chứng thư: LUDY-CERT-2026-001');
     expect(summary).toContain('Mã niêm phong SHA-256 (rút gọn): a1b2c3d4e5f6');
     expect(summary).toContain('[Ký tại quầy]');
-    expect(summary).not.toContain('—');
+    expect(summary).not.toContain('\u2014');
 
     // Chronological order (#1 before #2 before #7)
     const idx1 = summary.indexOf('#1 |');
@@ -222,13 +227,15 @@ describe('audit-timeline-filter pure helpers (#12291)', () => {
     expect(summary).toContain('#6 |');
     expect(summary).toContain('#7 |');
     expect(summary).not.toContain('#2 |');
-    expect(summary).not.toContain('—');
+    expect(summary).not.toContain('\u2014');
   });
 
   it('sanitizes control characters and redacts accidental token/OTP/PIN fragments in text', () => {
     expect(
-      sanitizeAuditSummaryText('Line1\nFake #99 | token=abc123 otp:654321 pin=1234 Bearer eyJabc /-/sign/secretTok'),
-    ).toBe('Line1 Fake #99 | [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]');
+      sanitizeAuditSummaryText(
+        'Line1\nFake #99 | token=abc123 otp:654321 pin=1234 Bearer eyJabc /-/sign/secretTok /-/sign#fragTok /-/sign/d#directTok',
+      ),
+    ).toBe('Line1 Fake #99 | [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]');
     expect(formatSealedShaShortCode(SAMPLE_SEALED_SHA)).toBe('a1b2c3d4e5f6');
     expect(formatSealedShaShortCode('not-hex!')).toBeNull();
     expect(formatSealedShaShortCode(null)).toBeNull();
@@ -236,8 +243,15 @@ describe('audit-timeline-filter pure helpers (#12291)', () => {
 });
 
 describe('SignAuditTimelinePanel SSR and mounted DOM (#12291)', () => {
-  afterEach(() => {
+  let harness: ReturnType<typeof createScopedDomHarness> | null = null;
+
+  afterEach(async () => {
+    if (harness) {
+      await harness.teardownScopedDom();
+      harness = null;
+    }
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('renders bilingual VI and EN filter chips with live counts, >=44px tap targets, and preserved event testids', () => {
@@ -298,9 +312,13 @@ describe('SignAuditTimelinePanel SSR and mounted DOM (#12291)', () => {
   });
 
   it('filters timeline rows interactively on chip click, supports empty-category reset, and copies clean summary', async () => {
-    const harness = createScopedDomHarness();
-    harness.installScopedDom();
-    const container = harness.container;
+    harness = createScopedDomHarness();
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
     const copiedPayloads: string[] = [];
     const onCopyText = vi.fn(async (text: string) => {
       copiedPayloads.push(text);
@@ -311,126 +329,104 @@ describe('SignAuditTimelinePanel SSR and mounted DOM (#12291)', () => {
       (ev) => categorizeAuditEvent(ev) !== 'payment_seal',
     );
 
-    const root = createRoot(container as unknown as Element);
-    try {
-      await act(async () => {
-        root.render(
-          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
-            <SignAuditTimelinePanel
-              envelopeTitle="Hop dong dich vu"
-              envelopeStatus="completed"
-              certificateCode="LUDY-2026-009"
-              sealedSha256={SAMPLE_SEALED_SHA}
-              events={eventsWithoutPayment}
-              onCopyText={onCopyText}
-            />
-          </IntlProvider>,
-        );
-      });
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <SignAuditTimelinePanel
+            envelopeTitle="Hop dong dich vu"
+            envelopeStatus="completed"
+            certificateCode="LUDY-2026-009"
+            sealedSha256={SAMPLE_SEALED_SHA}
+            events={eventsWithoutPayment}
+            onCopyText={onCopyText}
+          />
+        </IntlProvider>,
+      );
+    });
 
-      expect(byTestId(container, 'sign-audit-filter-count-all')?.textContent).toBe('5');
-      expect(byTestId(container, 'sign-audit-filter-count-signing_otp')?.textContent).toBe('2');
-      expect(byTestId(container, 'sign-audit-filter-count-comments_revisions')?.textContent).toBe('2');
-      expect(byTestId(container, 'sign-audit-filter-count-payment_seal')?.textContent).toBe('0');
+    expect(byTestId(container, 'sign-audit-filter-count-all')?.textContent).toBe('5');
+    expect(byTestId(container, 'sign-audit-filter-count-signing_otp')?.textContent).toBe('2');
+    expect(byTestId(container, 'sign-audit-filter-count-comments_revisions')?.textContent).toBe('2');
+    expect(byTestId(container, 'sign-audit-filter-count-payment_seal')?.textContent).toBe('0');
 
-      // Click Ký & OTP chip
-      const signingChip = byTestId(container, 'sign-audit-filter-chip-signing_otp');
-      expect(signingChip).not.toBeNull();
-      await act(async () => {
-        signingChip!.click();
-      });
+    // Click Ký & OTP chip
+    await act(async () => {
+      dispatchClick(byTestId(container, 'sign-audit-filter-chip-signing_otp'));
+    });
 
-      expect(byTestId(container, 'sign-audit-filter-chip-signing_otp')?.getAttribute('aria-pressed')).toBe('true');
-      expect(byTestId(container, 'sign-audit-filter-chip-all')?.getAttribute('aria-pressed')).toBe('false');
-      expect(byTestId(container, 'sign-audit-event-row-2')).not.toBeNull();
-      expect(byTestId(container, 'sign-audit-event-row-5')).not.toBeNull();
-      expect(byTestId(container, 'sign-audit-event-row-3')).toBeNull();
+    expect(byTestId(container, 'sign-audit-filter-chip-signing_otp')?.getAttribute('aria-pressed')).toBe('true');
+    expect(byTestId(container, 'sign-audit-filter-chip-all')?.getAttribute('aria-pressed')).toBe('false');
+    expect(byTestId(container, 'sign-audit-event-row-2')).not.toBeNull();
+    expect(byTestId(container, 'sign-audit-event-row-5')).not.toBeNull();
+    expect(byTestId(container, 'sign-audit-event-row-3')).toBeNull();
 
-      // Click 1-click Copy Summary while filtered to signing_otp
-      const copyBtn = byTestId(container, 'sign-audit-copy-summary-btn');
-      expect(copyBtn).not.toBeNull();
-      await act(async () => {
-        copyBtn!.click();
-      });
+    // Click 1-click Copy Summary while filtered to signing_otp
+    await act(async () => {
+      dispatchClick(byTestId(container, 'sign-audit-copy-summary-btn'));
+    });
 
-      expect(onCopyText).toHaveBeenCalledTimes(1);
-      expect(copiedPayloads[0]).toContain('Bộ lọc: Ký & OTP (2 sự kiện)');
-      expect(copiedPayloads[0]).toContain('a1b2c3d4e5f6');
-      expect(copiedPayloads[0]).not.toContain('654321');
-      expect(copiedPayloads[0]).not.toContain('sig_secret_999');
-      expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('data-copied')).toBe('');
-      expect(byTestId(container, 'sign-audit-copy-status')?.textContent).toBe('Đã sao chép tóm tắt lịch sử.');
+    expect(onCopyText).toHaveBeenCalledTimes(1);
+    expect(copiedPayloads[0]).toContain('Bộ lọc: Ký & OTP (2 sự kiện)');
+    expect(copiedPayloads[0]).toContain('a1b2c3d4e5f6');
+    expect(copiedPayloads[0]).not.toContain('654321');
+    expect(copiedPayloads[0]).not.toContain('sig_secret_999');
+    expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('data-copied')).toBe('');
+    expect(byTestId(container, 'sign-audit-copy-status')?.textContent).toBe('Đã sao chép tóm tắt lịch sử.');
 
-      // Click empty category chip (payment_seal) and reset back to all
-      const paymentChip = byTestId(container, 'sign-audit-filter-chip-payment_seal');
-      await act(async () => {
-        paymentChip!.click();
-      });
-      expect(byTestId(container, 'sign-audit-timeline-empty')).not.toBeNull();
+    // Click empty category chip (payment_seal) and reset back to all
+    await act(async () => {
+      dispatchClick(byTestId(container, 'sign-audit-filter-chip-payment_seal'));
+    });
+    expect(byTestId(container, 'sign-audit-timeline-empty')).not.toBeNull();
 
-      const resetBtn = byTestId(container, 'sign-audit-reset-filter-btn');
-      expect(resetBtn).not.toBeNull();
-      await act(async () => {
-        resetBtn!.click();
-      });
-      expect(byTestId(container, 'sign-audit-filter-chip-all')?.getAttribute('aria-pressed')).toBe('true');
-      expect(byTestId(container, 'sign-audit-event-row-1')).not.toBeNull();
-    } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      await harness.teardownScopedDom();
-    }
+    await act(async () => {
+      dispatchClick(byTestId(container, 'sign-audit-reset-filter-btn'));
+    });
+    expect(byTestId(container, 'sign-audit-filter-chip-all')?.getAttribute('aria-pressed')).toBe('true');
+    expect(byTestId(container, 'sign-audit-event-row-1')).not.toBeNull();
   });
 
   it('surfaces clipboard-failure feedback visibly and keeps copy button interactive for retry', async () => {
-    const harness = createScopedDomHarness();
-    harness.installScopedDom();
-    const container = harness.container;
+    harness = createScopedDomHarness();
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
     const onCopyText = vi
       .fn<(text: string) => Promise<boolean>>()
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
 
-    const root = createRoot(container as unknown as Element);
-    try {
-      await act(async () => {
-        root.render(
-          <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
-            <SignAuditTimelinePanel
-              envelopeTitle="Service Contract"
-              envelopeStatus="completed"
-              sealedSha256={SAMPLE_SEALED_SHA}
-              events={SAMPLE_EVENTS}
-              onCopyText={onCopyText}
-            />
-          </IntlProvider>,
-        );
-      });
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <SignAuditTimelinePanel
+            envelopeTitle="Service Contract"
+            envelopeStatus="completed"
+            sealedSha256={SAMPLE_SEALED_SHA}
+            events={SAMPLE_EVENTS}
+            onCopyText={onCopyText}
+          />
+        </IntlProvider>,
+      );
+    });
 
-      const copyBtn = byTestId(container, 'sign-audit-copy-summary-btn');
-      expect(copyBtn).not.toBeNull();
+    // First click fails
+    await act(async () => {
+      dispatchClick(byTestId(container, 'sign-audit-copy-summary-btn'));
+    });
+    expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('data-failed')).toBe('');
+    expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('disabled')).toBeNull();
+    expect(byTestId(container, 'sign-audit-copy-status')?.textContent).toContain('Could not copy to clipboard');
 
-      // First click fails
-      await act(async () => {
-        copyBtn!.click();
-      });
-      expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('data-failed')).toBe('');
-      expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('disabled')).toBeNull();
-      expect(byTestId(container, 'sign-audit-copy-status')?.textContent).toContain('Could not copy to clipboard');
-
-      // Retry succeeds
-      await act(async () => {
-        copyBtn!.click();
-      });
-      expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('data-copied')).toBe('');
-      expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('data-failed')).toBeNull();
-      expect(byTestId(container, 'sign-audit-copy-status')?.textContent).toContain('Audit timeline summary copied.');
-    } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      await harness.teardownScopedDom();
-    }
+    // Retry succeeds
+    await act(async () => {
+      dispatchClick(byTestId(container, 'sign-audit-copy-summary-btn'));
+    });
+    expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('data-copied')).toBe('');
+    expect(byTestId(container, 'sign-audit-copy-summary-btn')?.getAttribute('data-failed')).toBeNull();
+    expect(byTestId(container, 'sign-audit-copy-status')?.textContent).toContain('Audit timeline summary copied.');
   });
 });

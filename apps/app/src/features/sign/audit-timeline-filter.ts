@@ -120,10 +120,31 @@ const SUMMARY_CATEGORY_LABELS: Record<AuditTimelineLocale, Record<AuditTimelineC
 const SECRET_FRAGMENT_PATTERNS: readonly RegExp[] = [
   /\b(?:bearer)\s+[A-Za-z0-9._~+/-]+=*/gi,
   /\b(?:token|access_token|refresh_token|sign_token|secret|otp|otp_code|passcode|pin|pin_code)\s*[:=]\s*[^\s,;]+/gi,
-  /\/-\/sign(?:\/d)?\/[A-Za-z0-9._~-]+/gi,
+  /\/-\/sign(?:\/d)?[#/][A-Za-z0-9._~-]+/gi,
 ];
 
 const SEALED_SHA_SHORT_LENGTH = 12;
+
+const AUDIT_TIMESTAMP_FORMATTERS: Record<AuditTimelineLocale, Intl.DateTimeFormat> = {
+  vi: new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }),
+  en: new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }),
+};
 
 /**
  * Classifies an authorized eSign audit event into one of the three operational filter buckets
@@ -235,16 +256,7 @@ export function formatAuditEventTimestamp(iso: string, locale: AuditTimelineLoca
   if (!Number.isFinite(parsed)) {
     return sanitizeAuditSummaryText(iso);
   }
-  const formatter = new Intl.DateTimeFormat(locale === 'vi' ? 'vi-VN' : 'en-GB', {
-    timeZone: 'Asia/Ho_Chi_Minh',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  return formatter.format(new Date(parsed));
+  return AUDIT_TIMESTAMP_FORMATTERS[locale].format(new Date(parsed));
 }
 
 function compareEventsChronologically(a: SignAuditTimelineEvent, b: SignAuditTimelineEvent): number {
