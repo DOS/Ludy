@@ -3,6 +3,7 @@
 // Self-contained under apps/kernel/src so Docker images (which exclude docs/) serve the spec
 // with validated host-aware `servers` derived strictly from config allowlists, never raw Host headers.
 import {
+  EMAIL_API_MAX_SCHEDULE_DAYS,
   EMAIL_LINT_CODES,
   EMAIL_TEMPLATE_LOCALES,
   EMAIL_WEBHOOK_DELIVERY_EVENT_TYPES,
@@ -116,6 +117,7 @@ function buildWebhookOperations(): Record<EmailWebhookDeliveryEventType, Record<
               ...(eventType === 'email.bounced'
                 ? { bounceType: { type: 'string', enum: ['hard', 'soft'] } }
                 : {}),
+              tags: { $ref: '#/components/schemas/EmailTagList' },
             };
     entries[eventType] = {
       post: {
@@ -164,10 +166,10 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
   openapi: '3.1.0',
   info: {
     title: 'Ludy External Email API',
-    version: '1.2.0',
+    version: '1.3.0',
     summary: 'Scoped transactional Email REST API and signed outbound delivery webhooks',
     description:
-      'External Email API v1.2 for transactional email sending, delivery status lookup, published template and sender domain discovery, CRM contact upsert, consent subscriptions, static audience membership, sequence enrollment, and HMAC-SHA256 signed delivery webhooks.',
+      'External Email API v1.3 for single and batch transactional email sending, scheduled delivery and cancellation, custom ASCII attribution tags, delivery status and org suppression lookup, published template and sender domain discovery, CRM contact upsert, consent subscriptions, static audience membership, sequence enrollment, and HMAC-SHA256 signed delivery webhooks.',
     license: {
       name: 'AGPL-3.0-only',
       identifier: 'AGPL-3.0-only',
@@ -187,7 +189,7 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
           operationId: 'sendTransactionalEmail',
           summary: 'Queue a transactional email',
           description:
-            'Requires scope `email:send` and a required `Idempotency-Key` header. Accepts either a published transactional template (`templateSlug` or `templateId`) or inline structured content (`subject` plus `text` or `blocks`). Raw HTML is forbidden.',
+            'Requires scope `email:send` and a required `Idempotency-Key` header. Accepts either a published transactional template (`templateSlug` or `templateId`) or inline structured content (`subject` plus `text` or `blocks`), plus optional `sendAt` (ISO-8601 up to 30 days ahead) and up to 5 safe ASCII `tags`. Raw HTML is forbidden.',
           parameters: [{ $ref: '#/components/parameters/IdempotencyKeyRequired' }],
           requestBody: {
             required: true,
@@ -223,13 +225,55 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
           },
         },
       },
+      '/api/v1/email/send-batch': {
+        post: {
+          tags: ['Transactional'],
+          operationId: 'sendTransactionalEmailBatch',
+          summary: 'Queue or schedule a batch of 1 to 100 transactional emails',
+          description:
+            'Requires scope `email:send` and a required `Idempotency-Key` header. Accepts 1 to 100 transactional email items (up to 512 KiB total), returning per-item `{ index, id, status, error }` while enforcing verified sender domain policy, suppression checks, atomic daily send quota, optional `sendAt`, and custom ASCII `tags`.',
+          parameters: [{ $ref: '#/components/parameters/IdempotencyKeyRequired' }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/EmailSendBatchRequest' },
+              },
+            },
+          },
+          responses: {
+            '202': {
+              description: 'Batch processed with per-item queued, scheduled, suppressed, or error statuses',
+              headers: {
+                'Idempotency-Replayed': { $ref: '#/components/headers/IdempotencyReplayed' },
+                'X-RateLimit-Limit': { $ref: '#/components/headers/RateLimitLimit' },
+                'X-RateLimit-Remaining': { $ref: '#/components/headers/RateLimitRemaining' },
+                'X-RateLimit-Reset': { $ref: '#/components/headers/RateLimitReset' },
+              },
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/EmailSendBatchResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '409': { $ref: '#/components/responses/Conflict' },
+            '413': { $ref: '#/components/responses/PayloadTooLarge' },
+            '422': { $ref: '#/components/responses/UnprocessableEntity' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
       '/api/v1/email/messages/{id}': {
         get: {
           tags: ['Transactional'],
           operationId: 'getEmailMessage',
           summary: 'Get transactional email message status',
           description:
-            'Requires scope `email:read`. Returns delivery status, attempt count, error code, and ordered mail events for a message sent via `/api/v1/email/send`.',
+            'Requires scope `email:read`. Returns delivery status, optional `scheduledAt`, custom `tags`, attempt count, error code, and ordered mail events for a message sent via `/api/v1/email/send` or `/api/v1/email/send-batch`.',
           parameters: [{ $ref: '#/components/parameters/MessageIdParam' }],
           responses: {
             '200': {
@@ -244,6 +288,90 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
             '401': { $ref: '#/components/responses/Unauthorized' },
             '403': { $ref: '#/components/responses/Forbidden' },
             '404': { $ref: '#/components/responses/NotFound' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/messages/{id}/cancel': {
+        post: {
+          tags: ['Transactional'],
+          operationId: 'cancelScheduledEmailMessage',
+          summary: 'Cancel a scheduled transactional email before dispatch',
+          description:
+            'Requires scope `email:send`. Atomically transitions a still-scheduled transactional API message from `scheduled` to `cancelled`. Returns `409` if the message is already queued, sending, sent, delivered, failed, or cancelled.',
+          parameters: [{ $ref: '#/components/parameters/MessageIdParam' }],
+          responses: {
+            '200': {
+              description: 'Scheduled message cancelled before dispatch',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/EmailMessageCancelResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '409': { $ref: '#/components/responses/Conflict' },
+            '429': { $ref: '#/components/responses/TooManyRequests' },
+          },
+        },
+      },
+      '/api/v1/email/suppressions': {
+        get: {
+          tags: ['Discovery'],
+          operationId: 'listEmailSuppressions',
+          summary: 'List active organization email suppressions (masked hash prefixes)',
+          description:
+            'Requires scope `email:read`. Returns paginated active organization suppressions with masked recipient hash prefixes (never raw email addresses or cross-tenant rows).',
+          parameters: [
+            {
+              name: 'scope',
+              in: 'query',
+              required: false,
+              description: 'Filter by suppression scope (`all` or `marketing`)',
+              schema: { type: 'string', enum: ['all', 'marketing'] },
+            },
+            {
+              name: 'reason',
+              in: 'query',
+              required: false,
+              description: 'Filter by suppression reason',
+              schema: {
+                type: 'string',
+                enum: ['hard_bounce', 'complaint', 'unsubscribe_all', 'manual', 'provider', 'erasure'],
+              },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              required: false,
+              description: 'Maximum suppressions to return (1 to 100, default 25)',
+              schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              required: false,
+              description: 'Pagination offset (0 to 5000, default 0)',
+              schema: { type: 'integer', minimum: 0, maximum: 5000, default: 0 },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Paginated active organization suppressions',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/EmailSuppressionsListResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/BadRequest' },
+            '401': { $ref: '#/components/responses/Unauthorized' },
+            '403': { $ref: '#/components/responses/Forbidden' },
+            '404': { $ref: '#/components/responses/NotFound' },
+            '422': { $ref: '#/components/responses/UnprocessableEntity' },
             '429': { $ref: '#/components/responses/TooManyRequests' },
           },
         },
@@ -640,7 +768,7 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
           content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
         },
         PayloadTooLarge: {
-          description: 'Request body exceeded 64 KiB',
+          description: 'Request body exceeded route payload size limit (64 KiB default, 512 KiB for send-batch, 4 KiB for cancel)',
           content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
         },
         UnprocessableEntity: {
@@ -704,6 +832,12 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
             fromLocalPart: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,62}$' },
             fromName: { type: 'string', minLength: 1, maxLength: 120 },
             replyTo: { type: 'string', format: 'email', maxLength: 320 },
+            sendAt: {
+              type: 'string',
+              format: 'date-time',
+              description: `Optional ISO-8601 UTC/offset timestamp up to ${EMAIL_API_MAX_SCHEDULE_DAYS} days in the future for scheduled dispatch.`,
+            },
+            tags: { $ref: '#/components/schemas/EmailTagList' },
             templateSlug: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{1,63}$' },
             templateId: { type: 'string', format: 'uuid' },
             variables: {
@@ -739,6 +873,12 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
             fromLocalPart: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,62}$' },
             fromName: { type: 'string', minLength: 1, maxLength: 120 },
             replyTo: { type: 'string', format: 'email', maxLength: 320 },
+            sendAt: {
+              type: 'string',
+              format: 'date-time',
+              description: `Optional ISO-8601 UTC/offset timestamp up to ${EMAIL_API_MAX_SCHEDULE_DAYS} days in the future for scheduled dispatch.`,
+            },
+            tags: { $ref: '#/components/schemas/EmailTagList' },
             subject: { type: 'string', minLength: 1, maxLength: 240 },
             preheader: { type: 'string', maxLength: 240 },
             locale: { $ref: '#/components/schemas/EmailTemplateLocale' },
@@ -746,22 +886,143 @@ const EMAIL_API_V1_OPENAPI_STATIC: Omit<EmailApiOpenApiDocument, 'servers'> = {
             blocks: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object' } },
           },
         },
+        EmailTag: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['name', 'value'],
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]{1,64}$' },
+            value: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_.:/-]{1,64}$' },
+          },
+        },
+        EmailTagList: {
+          type: 'array',
+          maxItems: 5,
+          items: { $ref: '#/components/schemas/EmailTag' },
+        },
         EmailSendResponse: {
           type: 'object',
           additionalProperties: false,
           required: ['messageId', 'status', 'suppressed', 'queuedAt'],
           properties: {
             messageId: { type: 'string', format: 'uuid' },
-            status: { type: 'string', enum: ['queued', 'suppressed'] },
+            status: { type: 'string', enum: ['queued', 'scheduled', 'suppressed'] },
             suppressed: { type: 'boolean' },
             queuedAt: { type: 'string', format: 'date-time' },
+            scheduledAt: { type: 'string', format: 'date-time' },
+            tags: { $ref: '#/components/schemas/EmailTagList' },
+          },
+        },
+        EmailSendBatchRequest: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['items'],
+          properties: {
+            items: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 100,
+              items: { $ref: '#/components/schemas/EmailSendRequest' },
+            },
+          },
+        },
+        EmailSendBatchItemResult: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['index', 'id', 'status', 'error'],
+          properties: {
+            index: { type: 'integer', minimum: 0 },
+            id: { type: ['string', 'null'], format: 'uuid' },
+            status: { type: 'string', enum: ['queued', 'scheduled', 'suppressed', 'error'] },
+            error: {
+              oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/ErrorResponse' }],
+            },
+          },
+        },
+        EmailSendBatchResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['results', 'total', 'accepted', 'scheduled', 'suppressed', 'failed', 'queuedAt'],
+          properties: {
+            results: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/EmailSendBatchItemResult' },
+            },
+            total: { type: 'integer', minimum: 1, maximum: 100 },
+            accepted: { type: 'integer', minimum: 0 },
+            scheduled: { type: 'integer', minimum: 0 },
+            suppressed: { type: 'integer', minimum: 0 },
+            failed: { type: 'integer', minimum: 0 },
+            queuedAt: { type: 'string', format: 'date-time' },
+          },
+        },
+        EmailMessageCancelResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['message'],
+          properties: {
+            message: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'status', 'scheduledAt', 'cancelledAt'],
+              properties: {
+                id: { type: 'string', format: 'uuid' },
+                status: { type: 'string', const: 'cancelled' },
+                scheduledAt: { type: ['string', 'null'], format: 'date-time' },
+                cancelledAt: { type: 'string', format: 'date-time' },
+              },
+            },
+          },
+        },
+        EmailSuppressionItem: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['id', 'recipientHashPrefix', 'scope', 'reason', 'createdAt'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            recipientHashPrefix: { type: 'string', pattern: '^[0-9a-f]{12}\\.\\.\\.$' },
+            scope: { type: 'string', enum: ['all', 'marketing'] },
+            reason: {
+              type: 'string',
+              enum: ['hard_bounce', 'complaint', 'unsubscribe_all', 'manual', 'provider', 'erasure'],
+            },
+            createdAt: { type: 'string', format: 'date-time' },
+          },
+        },
+        EmailSuppressionsListResponse: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['suppressions', 'total', 'limit', 'offset'],
+          properties: {
+            suppressions: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/EmailSuppressionItem' },
+            },
+            total: { type: 'integer', minimum: 0 },
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+            offset: { type: 'integer', minimum: 0, maximum: 5000 },
           },
         },
         EmailMessageDetailResponse: {
           type: 'object',
           required: ['message'],
           properties: {
-            message: { type: 'object' },
+            message: {
+              type: 'object',
+              required: ['id', 'status', 'attempts', 'errorCode', 'createdAt', 'scheduledAt', 'sentAt', 'updatedAt', 'tags', 'events'],
+              properties: {
+                id: { type: 'string', format: 'uuid' },
+                status: { type: 'string' },
+                attempts: { type: 'integer', minimum: 0 },
+                errorCode: { type: ['string', 'null'] },
+                createdAt: { type: 'string', format: 'date-time' },
+                scheduledAt: { type: ['string', 'null'], format: 'date-time' },
+                sentAt: { type: ['string', 'null'], format: 'date-time' },
+                updatedAt: { type: 'string', format: 'date-time' },
+                tags: { $ref: '#/components/schemas/EmailTagList' },
+                events: { type: 'array', items: { type: 'object' } },
+              },
+            },
           },
         },
         EmailTemplatesListResponse: {

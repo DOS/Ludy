@@ -267,18 +267,18 @@ const PUBLIC: Record<string, string> = {
     'Accounting Partner Connect Slice 2 reconciliation proposal submission (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, zero direct ledger posting (approval queue via Runtime.execute()), synchronous partner_access_audit logging',
   '/partner/v1/proposals':
     'Accounting Partner Connect Slice 2 partner proposals status list (#11760, graduated from Step 0 #11765, Refs #11267, ADR-0070): ES256 partner OAuth 2.1 token, finance:partner:propose scope, live partner_grant + org_app_on(finance) SQL gate, bounded pagination, synchronous partner_access_audit logging',
+  '/api/v1/email/send-batch':
+    'external Email API v1.3 batch transactional send (#11819, graduated from Step 0 #11821): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, required Idempotency-Key, per-IP + per-key rate limits, 512 KB cap, 1..100 items, verified sender domain policy, suppression refusal, atomic daily cap, optional sendAt and tags via ludy_email.api_v1_resolve_batch_context and ludy_email.api_v1_send_batch',
+  '/api/v1/email/messages/:id/cancel':
+    'external Email API v1.3 scheduled transactional message cancel (#11819, graduated from Step 0 #11821): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, and atomically cancels only source = email.api_v1 rows in status = scheduled (409 otherwise) via ludy_email.api_v1_message_cancel',
+  '/api/v1/email/suppressions':
+    'external Email API v1.3 org-scoped suppression list read (#11819, graduated from Step 0 #11821): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns paginated active org suppressions with masked hash prefixes (never raw PII) via ludy_email.api_v1_suppressions_list',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/v1/email/send-batch':
-    'external Email API v1.3 batch transactional send (#11819, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, required Idempotency-Key, per-IP + per-key rate limits, 512 KB cap, 1..100 items, verified sender domain policy, suppression refusal, atomic daily cap, optional sendAt and tags via ludy_email.api_v1_resolve_batch_context and ludy_email.api_v1_send_batch',
-  '/api/v1/email/messages/:id/cancel':
-    'external Email API v1.3 scheduled transactional message cancel (#11819, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, and atomically cancels only source = email.api_v1 rows in status = scheduled (409 otherwise) via ludy_email.api_v1_message_cancel',
-  '/api/v1/email/suppressions':
-    'external Email API v1.3 org-scoped suppression list read (#11819, Step 0): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, no-store/no-referrer/nosniff headers, and returns paginated active org suppressions with masked hash prefixes (never raw PII) via ludy_email.api_v1_suppressions_list',
   '/api/projects/portal/defect':
     'public Projects client portal warranty defect intake (#11829, Wave 37C Step 0b #11836): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, allow_defect_intake = true, optional OTP cookie/header when allowed_emails is set, per-IP + per-token-hash rate limits before portalBodyLimit, and writes exclusively via ludy_projects.portal_defect_submit with origin = portal_defect, tainted = true, and advisory-locked 100-ticket cap',
   '/api/projects/portal/defect/photo':

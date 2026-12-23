@@ -3,7 +3,9 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  zEmailApiTags,
   zEmailMessageListInput,
+  type EmailApiTag,
   type EmailEventKind,
   type EmailMessageListResult,
   type EmailMessageLogItem,
@@ -31,7 +33,9 @@ interface MessageRow {
   error_code: string | null;
   created_at: Date;
   updated_at: Date;
+  scheduled_at: Date | null;
   sent_at: Date | null;
+  tags: unknown;
 }
 
 interface EventRow {
@@ -89,7 +93,9 @@ export const emailMessageList = defineQuery({
         'm.error_code',
         'm.created_at',
         'm.updated_at',
+        'm.scheduled_at',
         'm.sent_at',
+        'm.tags',
       ])
       .orderBy('m.created_at', 'desc')
       .orderBy('m.id', 'desc')
@@ -115,6 +121,8 @@ export const emailMessageList = defineQuery({
 
     const messages: EmailMessageLogItem[] = rows.map((row) => {
       const ev = latestEvents.get(row.id);
+      const parsedTags = zEmailApiTags.safeParse(row.tags);
+      const tags: EmailApiTag[] = parsedTags.success ? parsedTags.data : [];
       return {
         id: row.id,
         stream: row.stream,
@@ -128,7 +136,9 @@ export const emailMessageList = defineQuery({
         errorCode: row.error_code,
         createdAt: row.created_at.toISOString(),
         updatedAt: row.updated_at.toISOString(),
+        scheduledAt: row.scheduled_at ? row.scheduled_at.toISOString() : null,
         sentAt: row.sent_at ? row.sent_at.toISOString() : null,
+        tags,
         lastEvent: ev
           ? {
               id: ev.id,

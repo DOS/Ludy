@@ -122,7 +122,7 @@ describe('Email E4 UI panels (#541)', () => {
 
   it('renders message log statuses and recipient rows in English and Vietnamese', () => {
     const data: EmailMessageListResult = {
-      total: 2,
+      total: 3,
       messages: [
         {
           id: '22222222-2222-2222-2222-222222222222',
@@ -137,7 +137,9 @@ describe('Email E4 UI panels (#541)', () => {
           errorCode: null,
           createdAt: '2026-10-20T01:00:00.000Z',
           updatedAt: '2026-10-20T01:01:00.000Z',
+          scheduledAt: null,
           sentAt: '2026-10-20T01:01:00.000Z',
+          tags: [],
           lastEvent: {
             id: '33333333-3333-3333-3333-333333333333',
             kind: 'delivered',
@@ -158,7 +160,27 @@ describe('Email E4 UI panels (#541)', () => {
           errorCode: '550',
           createdAt: '2026-10-20T02:00:00.000Z',
           updatedAt: '2026-10-20T02:01:00.000Z',
+          scheduledAt: null,
           sentAt: '2026-10-20T02:01:00.000Z',
+          tags: [],
+          lastEvent: null,
+        },
+        {
+          id: '55555555-5555-5555-5555-555555555555',
+          stream: 'transactional',
+          source: 'email.api_v1',
+          templateKey: 'email.api_v1',
+          templateVersion: 1,
+          toAddress: 'scheduled@example.test',
+          status: 'scheduled',
+          attempts: 0,
+          provider: null,
+          errorCode: null,
+          createdAt: '2026-10-20T03:00:00.000Z',
+          updatedAt: '2026-10-20T03:00:00.000Z',
+          scheduledAt: '2026-10-21T03:00:00.000Z',
+          sentAt: null,
+          tags: [{ name: 'service', value: 'billing' }],
           lastEvent: null,
         },
       ],
@@ -169,10 +191,14 @@ describe('Email E4 UI panels (#541)', () => {
     expect(viHtml).toContain('alice@example.test');
     expect(viHtml).toContain('Đã tới hộp thư');
     expect(viHtml).toContain('Bị trả lại');
+    expect(viHtml).toContain('Đã hẹn gửi');
+    expect(viHtml).toContain('service:billing');
 
     const enHtml = renderWithIntl('en', <EmailMessagesPanel />);
     expect(enHtml).toContain('Delivered');
     expect(enHtml).toContain('Bounced');
+    expect(enHtml).toContain('Scheduled');
+    expect(enHtml).toContain('service:billing');
   });
 
   it('validates preview iframe URLs against configured userContentUrl or expected server/page origin', () => {
