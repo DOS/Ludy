@@ -286,6 +286,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/webhooks/mail/org/:provider/:webhookKey':
+    'per-org BYO email provider signed delivery webhook (#11940, Step 0): validates provider allowlist (resend|ses|postmark) and 32-hex webhookKey before per-IP rate limit and 512 KiB body cap, sets Cache-Control: no-store, gates via ludy_email.provider_account_webhook_lookup (org_app_on(email) + active tenant + webhook_configured = true) + runtime.appOn(..., email) + entitledTo(..., email) -> opaque 404, verifies provider signature/auth with CredentialBroker-sealed per-org webhook secret before JSON.parse, and enqueues events strictly bound to the authenticated org_id via ludy_email.provider_event_enqueue',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
