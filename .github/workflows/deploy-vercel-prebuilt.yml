@@ -263,6 +263,8 @@ jobs:
         if: steps.order.outputs.action == 'deploy' || steps.order.outputs.action == 'verify-only'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PREBUILT_PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}
           APP: ${{ matrix.app }}
           TARGET: ${{ steps.check.outputs.deploy_target }}
           DEPLOY_URL: ${{ steps.deploy.outputs.url }}

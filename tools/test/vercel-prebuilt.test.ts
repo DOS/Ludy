@@ -3,12 +3,14 @@
 // ancestor-skip ordering guard, deployment status handling, and scheduled web freshness evaluation.
 import { describe, expect, it, vi } from 'vitest';
 import {
+  APPS,
   Refusal,
   decideDeployOrder,
   deploymentSucceeded,
   deploymentTask,
   evaluateFreshness,
   firstParentCommits,
+  gitFreshnessDiff,
   parseProjects,
   plan,
 } from '../deploy/vercel-prebuilt.mjs';
@@ -308,6 +310,82 @@ describe('freshness evaluation (evaluateFreshness)', () => {
     expect(res.ok).toBe(true);
   });
 
+  it('does not fail an up-to-date app when the other app failed in the same matrix push run', () => {
+    const res = evaluateFreshness({
+      app: 'app',
+      branch: 'dev',
+      host: 'beta-app.ludy.vn',
+      httpOk: true,
+      httpStatus: 200,
+      latestPushRun: {
+        id: 200,
+        conclusion: 'failure',
+        startedAt: '2026-12-22T18:00:00Z',
+        updatedAt: '2026-12-22T18:05:00Z',
+      },
+      lastDeployedAt: '2026-12-22T18:03:00Z',
+      deployedSha: SHA_C2,
+      branchHeadSha: SHA_C2,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.reason).toBe('up-to-date');
+  });
+
+  it('handles large promotions (>250 commits inside grace window and >300 unrelated files) via gitFreshnessDiff', () => {
+    const now = 1_800_000_000;
+    const recentMergeEpoch = now - 600; // 10 minutes ago (inside 2h grace window)
+
+    // 350 unrelated files that do not touch web -> no-app-changes, even above GitHub Compare's 300-file cap.
+    const unrelated350 = Array.from({ length: 350 }, (_, i) => `modules/crm/file-${i}.ts`).join('\0');
+    const diffUnrelated = gitFreshnessDiff({
+      spec: APPS.web,
+      deployedSha: SHA_C0,
+      branchHeadSha: SHA_C2,
+      nowEpochSeconds: now,
+      exec: (_cmd: string, args: string[]) => (args[0] === 'diff' ? unrelated350 : ''),
+    });
+    expect(diffUnrelated.oldestUndeployedTouchAgeSeconds).toBeNull();
+    const resUnrelated = evaluateFreshness({
+      app: 'web',
+      branch: 'main',
+      host: 'ludy.vn',
+      httpOk: true,
+      httpStatus: 200,
+      deployedSha: SHA_C0,
+      branchHeadSha: SHA_C2,
+      undeployedFiles: diffUnrelated.undeployedFiles,
+      oldestUndeployedTouchAgeSeconds: diffUnrelated.oldestUndeployedTouchAgeSeconds,
+      maxLagSeconds: 7200,
+    });
+    expect(resUnrelated.ok).toBe(true);
+    expect(resUnrelated.reason).toBe('no-app-changes');
+
+    // Large promotion touching web that merged 10 minutes ago -> within-grace-window, not false red.
+    const diffRecentWeb = gitFreshnessDiff({
+      spec: APPS.web,
+      deployedSha: SHA_C0,
+      branchHeadSha: SHA_C2,
+      nowEpochSeconds: now,
+      exec: (_cmd: string, args: string[]) =>
+        args[0] === 'diff' ? `${unrelated350}\0apps/web/app/page.tsx` : `${SHA_C2}\t${recentMergeEpoch}\n`,
+    });
+    expect(diffRecentWeb.oldestUndeployedTouchAgeSeconds).toBe(600);
+    const resRecentWeb = evaluateFreshness({
+      app: 'web',
+      branch: 'main',
+      host: 'ludy.vn',
+      httpOk: true,
+      httpStatus: 200,
+      deployedSha: SHA_C0,
+      branchHeadSha: SHA_C2,
+      undeployedFiles: diffRecentWeb.undeployedFiles,
+      oldestUndeployedTouchAgeSeconds: diffRecentWeb.oldestUndeployedTouchAgeSeconds,
+      maxLagSeconds: 7200,
+    });
+    expect(resRecentWeb.ok).toBe(true);
+    expect(resRecentWeb.reason).toBe('within-grace-window');
+  });
+
   it('fails when undeployed app changes lag beyond 2 hours and passes when within grace or unrelated', () => {
     const stale = evaluateFreshness({
       app: 'app',
@@ -323,22 +401,6 @@ describe('freshness evaluation (evaluateFreshness)', () => {
     });
     expect(stale.ok).toBe(false);
     expect(stale.reason).toBe('stale-deployment');
-
-    const truncatedStale = evaluateFreshness({
-      app: 'app',
-      branch: 'dev',
-      host: 'beta-app.ludy.vn',
-      httpOk: true,
-      httpStatus: 200,
-      deployedSha: SHA_C0,
-      branchHeadSha: SHA_C2,
-      undeployedFiles: ['docs/a.md'],
-      filesTruncated: true,
-      oldestUndeployedTouchAgeSeconds: 7500,
-      maxLagSeconds: 7200,
-    });
-    expect(truncatedStale.ok).toBe(false);
-    expect(truncatedStale.reason).toBe('stale-deployment');
 
     const withinGrace = evaluateFreshness({
       app: 'app',

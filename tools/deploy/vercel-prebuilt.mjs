@@ -390,9 +390,43 @@ export function decideDeployOrder({ sha, liveSha, relation, allowSameSha = false
   return refuse(`unexpected commit comparison relation: ${JSON.stringify(relation)}`);
 }
 
+export function watchPathspecs(spec) {
+  return spec.watch.map((pattern) => {
+    if (pattern.endsWith('/**')) return pattern.slice(0, -3);
+    if (pattern.includes('*')) return `:(glob)${pattern}`;
+    return pattern;
+  });
+}
+
+// Computes exact undeployed files and the oldest first-parent commit touching `spec` in `deployedSha..branchHeadSha`
+// using local git (no GitHub Compare 250-commit or 300-file truncation limits).
+export function gitFreshnessDiff({ spec, deployedSha, branchHeadSha, nowEpochSeconds = Math.floor(Date.now() / 1000), exec = execFileSync }) {
+  const diffOut = exec('git', ['diff', '--name-only', '--no-renames', '-z', deployedSha, branchHeadSha], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const undeployedFiles = diffOut.split('\0').filter(Boolean);
+  if (appsTouchedBy(undeployedFiles, [spec]).length === 0) {
+    return { undeployedFiles, oldestUndeployedTouchAgeSeconds: null };
+  }
+  const logOut = exec(
+    'git',
+    ['log', '--first-parent', '--reverse', '--format=%H\t%ct', `${deployedSha}..${branchHeadSha}`, '--', ...watchPathspecs(spec)],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+  );
+  const firstLine = logOut.split('\n').find((line) => line.trim() !== '');
+  if (!firstLine) {
+    return { undeployedFiles, oldestUndeployedTouchAgeSeconds: 0 };
+  }
+  const [, rawEpoch = ''] = firstLine.split('\t');
+  const commitEpoch = Number.parseInt(rawEpoch, 10);
+  const age = Number.isFinite(commitEpoch) ? Math.max(0, nowEpochSeconds - commitEpoch) : 0;
+  return { undeployedFiles, oldestUndeployedTouchAgeSeconds: age };
+}
+
 // Pure freshness evaluation for a web/app target (#11932): fails when the live host is unreachable, the latest
-// completed non-cancelled push deploy failed (without a newer successful deployment of THIS app), or an undeployed
-// change touching the app has been waiting longer than `maxLagSeconds` (default 2 hours).
+// completed non-cancelled push deploy failed (without this app already at branch HEAD or having a newer successful
+// deployment), or an undeployed change touching the app has been waiting longer than `maxLagSeconds` (default 2 hours).
 export function evaluateFreshness({
   app,
   branch,
@@ -404,7 +438,6 @@ export function evaluateFreshness({
   deployedSha = null,
   branchHeadSha = '',
   undeployedFiles = null,
-  filesTruncated = false,
   oldestUndeployedTouchAgeSeconds = null,
   tooFarBehind = false,
   maxLagSeconds = 7200,
@@ -417,10 +450,17 @@ export function evaluateFreshness({
       message: `${host} returned HTTP ${httpStatus || 'error'} (expected 2xx)`,
     };
   }
+  if (deployedSha && branchHeadSha && deployedSha === branchHeadSha) {
+    return {
+      ok: true,
+      reason: 'up-to-date',
+      message: `${host} (${spec.name}) is up to date with ${branch} HEAD ${branchHeadSha.slice(0, 8)}`,
+    };
+  }
   if (latestPushRun && latestPushRun.conclusion && !['success', 'cancelled', 'skipped'].includes(latestPushRun.conclusion)) {
-    const pushTime = latestPushRun.updatedAt ? Date.parse(latestPushRun.updatedAt) : Number.NaN;
+    const pushTime = Date.parse(latestPushRun.startedAt || latestPushRun.updatedAt || '');
     const recoveryTime = lastDeployedAt ? Date.parse(lastDeployedAt) : Number.NaN;
-    const recoveredByDeploy = Number.isFinite(pushTime) && Number.isFinite(recoveryTime) && recoveryTime > pushTime;
+    const recoveredByDeploy = Number.isFinite(pushTime) && Number.isFinite(recoveryTime) && recoveryTime >= pushTime;
     if (!recoveredByDeploy) {
       return {
         ok: false,
@@ -436,13 +476,6 @@ export function evaluateFreshness({
       message: `${host} is reachable (HTTP ${httpStatus}); no recorded prebuilt deployment yet for ${spec.name} on ${branch}`,
     };
   }
-  if (branchHeadSha && deployedSha === branchHeadSha) {
-    return {
-      ok: true,
-      reason: 'up-to-date',
-      message: `${host} (${spec.name}) is up to date with ${branch} HEAD ${branchHeadSha.slice(0, 8)}`,
-    };
-  }
   if (tooFarBehind) {
     return {
       ok: false,
@@ -450,7 +483,7 @@ export function evaluateFreshness({
       message: `${host} (${spec.name}) at ${deployedSha.slice(0, 8)} is too far behind ${branch} HEAD ${branchHeadSha.slice(0, 8)}`,
     };
   }
-  if (!filesTruncated && Array.isArray(undeployedFiles) && appsTouchedBy(undeployedFiles, [spec]).length === 0) {
+  if (Array.isArray(undeployedFiles) && appsTouchedBy(undeployedFiles, [spec]).length === 0) {
     return {
       ok: true,
       reason: 'no-app-changes',
@@ -1059,12 +1092,26 @@ async function checkOrder({ app, ref, sha, target, host, event, projects, repo, 
   };
 }
 
-async function recordDeploy({ app, ref, sha, target, url, host, repo, token }) {
+async function recordDeploy({ app, ref, sha, target, url, host, repo, token, vercelToken, projects }) {
   const spec = parseApps(app)[0];
   if (targetFor(spec, ref) !== target) refuse(`${spec.name} cannot deploy to ${target} from ${ref}`);
   if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
   const branch = branchFromRef(ref);
   if (!branch) refuse(`ref is not a branch: ${JSON.stringify(ref)}`);
+  // When VERCEL_TOKEN and projects config are provided with a host, confirm Vercel actually serves `sha` on that host
+  // before recording success (guards against Instant Rollback or stalled domain assignment).
+  if (vercelToken && projects && host) {
+    const project = projectOf(projects, spec);
+    let liveSha = null;
+    for (let attempt = 1; attempt <= 6; attempt += 1) {
+      liveSha = await fetchLiveVercelSha({ token: vercelToken, orgId: projects.orgId, projectId: project.projectId, target, host });
+      if (liveSha === sha) break;
+      if (attempt < 6) await sleep(3000);
+    }
+    if (liveSha !== sha) {
+      refuse(`${host} is serving ${liveSha ?? 'unknown'} instead of deployed commit ${sha}`);
+    }
+  }
   const env = environmentFor(target);
   const task = deploymentTask(spec.name, target);
   const shortSha = sha.slice(0, 8);
@@ -1129,7 +1176,13 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
     const runs = Array.isArray(runsData?.workflow_runs) ? runsData.workflow_runs : [];
     const pushRun = runs.find((r) => r.event === 'push' && r.conclusion !== 'cancelled' && r.conclusion !== 'skipped');
     if (pushRun) {
-      latestPushRun = { id: pushRun.id, conclusion: pushRun.conclusion, htmlUrl: pushRun.html_url, updatedAt: pushRun.updated_at };
+      latestPushRun = {
+        id: pushRun.id,
+        conclusion: pushRun.conclusion,
+        htmlUrl: pushRun.html_url,
+        startedAt: pushRun.run_started_at || pushRun.created_at,
+        updatedAt: pushRun.updated_at,
+      };
     }
   }
 
@@ -1138,7 +1191,6 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
   const lastDeployedAt = lastRecord?.createdAt ?? null;
   let branchHeadSha = '';
   let undeployedFiles = null;
-  let filesTruncated = false;
   let oldestUndeployedTouchAgeSeconds = null;
   let tooFarBehind = false;
 
@@ -1146,51 +1198,15 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
     const { data: branchCommit } = await githubApi(repo, `/commits/${encodeURIComponent(branch)}`, { token });
     branchHeadSha = typeof branchCommit?.sha === 'string' ? branchCommit.sha : '';
     if (branchHeadSha && branchHeadSha !== deployedSha) {
-      const { status, data: cmp } = await githubApi(repo, `/compare/${deployedSha}...${branchHeadSha}`, { token, allowNotFound: true });
-      if (status === 404 || !cmp) {
+      try {
+        execFileSync('git', ['fetch', '--no-tags', '--filter=blob:none', 'origin', branch], { stdio: 'ignore' });
+        execFileSync('git', ['cat-file', '-e', `${deployedSha}^{commit}`], { stdio: 'ignore' });
+        execFileSync('git', ['cat-file', '-e', `${branchHeadSha}^{commit}`], { stdio: 'ignore' });
+        const diff = gitFreshnessDiff({ spec, deployedSha, branchHeadSha });
+        undeployedFiles = diff.undeployedFiles;
+        oldestUndeployedTouchAgeSeconds = diff.oldestUndeployedTouchAgeSeconds;
+      } catch {
         tooFarBehind = true;
-      } else if (cmp.status === 'ahead' || cmp.status === 'diverged') {
-        const files = Array.isArray(cmp.files) ? cmp.files.map((f) => f.filename).filter(Boolean) : [];
-        undeployedFiles = files;
-        // GitHub Compare API caps `files` at 300 entries; do not trust a negative match when truncated.
-        filesTruncated = files.length >= 300;
-        const commits = Array.isArray(cmp.commits) ? cmp.commits : [];
-        const totalCommits = typeof cmp.total_commits === 'number' ? cmp.total_commits : commits.length;
-        const touched = filesTruncated || appsTouchedBy(files, [spec]).length > 0;
-        if (touched) {
-          if (commits.length === 0 || totalCommits > commits.length) {
-            tooFarBehind = true;
-          } else {
-            // Walk first-parent commits so `dev -> main` merge commits are aged by when they landed on `main`.
-            const chain = firstParentCommits(commits, branchHeadSha, deployedSha);
-            const now = Date.now();
-            const aged = chain.map((c) => {
-              const epoch = Date.parse(c?.commit?.committer?.date || c?.commit?.author?.date || '');
-              const age = Number.isFinite(epoch) ? Math.max(0, Math.floor((now - epoch) / 1000)) : 0;
-              return { sha: c.sha, age };
-            });
-            const oldCommits = aged.filter((c) => c.age > maxLagSeconds);
-            if (oldCommits.length === 0) {
-              oldestUndeployedTouchAgeSeconds = aged[0]?.age ?? 0;
-            } else if (oldCommits.length > 30) {
-              // Too many old undeployed commits to inspect individually; treat as stale.
-              oldestUndeployedTouchAgeSeconds = oldCommits[0].age;
-            } else {
-              for (const c of oldCommits) {
-                const { data: detail } = await githubApi(repo, `/commits/${c.sha}`, { token });
-                const commitFiles = Array.isArray(detail?.files) ? detail.files.map((f) => f.filename).filter(Boolean) : [];
-                if (commitFiles.length >= 300 || appsTouchedBy(commitFiles, [spec]).length > 0) {
-                  oldestUndeployedTouchAgeSeconds = c.age;
-                  break;
-                }
-              }
-              // If none of the old commits touched this app, the touching commit is within the grace window.
-              if (oldestUndeployedTouchAgeSeconds === null) {
-                oldestUndeployedTouchAgeSeconds = aged.find((c) => c.age <= maxLagSeconds)?.age ?? 0;
-              }
-            }
-          }
-        }
       }
     }
   }
@@ -1206,7 +1222,6 @@ async function checkFreshness({ app, branch, host, maxLagSeconds, repo, token, s
     deployedSha,
     branchHeadSha,
     undeployedFiles,
-    filesTruncated,
     oldestUndeployedTouchAgeSeconds,
     tooFarBehind,
     maxLagSeconds,
@@ -1322,6 +1337,8 @@ async function main(argv) {
       host: a.host ?? '',
       repo: process.env.GITHUB_REPOSITORY ?? '',
       token: process.env.GITHUB_TOKEN ?? '',
+      vercelToken: process.env.VERCEL_TOKEN ?? '',
+      projects: process.env.VERCEL_PREBUILT_PROJECTS_JSON ? parseProjects(process.env.VERCEL_PREBUILT_PROJECTS_JSON) : null,
     });
     console.log(JSON.stringify(out));
   } else if (command === 'check-freshness') {
