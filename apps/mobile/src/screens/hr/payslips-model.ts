@@ -458,6 +458,41 @@ export function resolveGlobalPayslipDeductions(
   };
 }
 
+export interface PayslipsSectionPacks {
+  screenPack: HrLocalizationPack;
+  detailPack: HrLocalizationPack;
+  variancePack: HrLocalizationPack;
+  ytdPack: HrLocalizationPack;
+}
+
+/**
+ * Resolves localization packs independently for each section of HrPayslipsView so
+ * viewing an archived historical VN payslip in a migrated Global org keeps VN statutory
+ * breakdown strictly on that detail card without reverting the screen header, current
+ * latest-period variance card (`variance.current.localizationPack`), or YTD summary
+ * back to Vietnam statutory labels.
+ */
+export function resolvePayslipsSectionPacks(params: {
+  orgLocalizationPack?: HrLocalizationPack | null;
+  detailLocalizationPack?: HrLocalizationPack | null;
+  varianceCurrentLocalizationPack?: HrLocalizationPack | null;
+}): PayslipsSectionPacks {
+  const orgPack = resolveHrLocalizationPack(params.orgLocalizationPack);
+  const detailPack = resolveHrLocalizationPack(params.detailLocalizationPack, orgPack);
+  const variancePack = resolveHrLocalizationPack(
+    params.varianceCurrentLocalizationPack,
+    orgPack,
+  );
+  const screenPack = isGlobalHrPack(orgPack) ? 'global' : variancePack;
+  const ytdPack = isGlobalHrPack(orgPack) ? 'global' : variancePack;
+  return {
+    screenPack,
+    detailPack,
+    variancePack,
+    ytdPack,
+  };
+}
+
 export function getVisibleVarianceComponentRows(
   pack: HrLocalizationPack,
 ): ReadonlyArray<{

@@ -12,6 +12,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY, FOLLOWUP_RECIPIENTS_MAX, FOLLOWUP_SENDS_PER_MEETING_PER_DAY, type FollowupDraft, type FollowupSent, type TranslationSource } from '@ludy/kernel-contract';
 import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import { emailQueries } from '@ludy/mod-email';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { renderFollowupMail } from '../src/followup-mail.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -92,6 +93,26 @@ suite('the follow-up email of a meeting (#2590)', () => {
       [orgId, meetingId],
     ).then((r) => r.rows);
 
+  // A test of its own: a fresh org (its own owner, the recorder, the attendee and `other` as members), so what it adds (members, a sender domain, a linked contact) never reaches another test (#12169).
+  async function inOwnOrg<T>(fn: () => Promise<T>): Promise<T> {
+    const saved = orgId;
+    try {
+      const subject = `owner-${randomUUID()}`;
+      users[subject] = await upsertIdentity(createDb(pool), { issuer: 'followup', subject, email: `${subject}@followup.test`, name: null });
+      orgId = (await createOrg(runtime, asUser(subject), 'Công ty Riêng')).orgId;
+      await sqlAdmin("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member')", [orgId, users.recorder, users.attendee, users.other]);
+      return await fn();
+    } finally {
+      orgId = saved;
+    }
+  }
+  // A member of the current org with an address of their own and a role, who reads the meeting.
+  async function addReader(meetingId: string, key: string, email: string, role: 'owner' | 'admin' | 'member' | 'viewer'): Promise<void> {
+    users[key] = await upsertIdentity(createDb(pool), { issuer: 'followup', subject: key, email, name: null });
+    await sqlAdmin('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, users[key], role]);
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), meetingId, users[key]]);
+  }
+
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -108,7 +129,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
     pool = createPool({ connectionString: url.toString(), max: 4 });
     runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...meetingsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...emailQueries],
     });
     for (const key of ['owner', 'recorder', 'attendee', 'other']) {
       users[key] = await upsertIdentity(createDb(pool), { issuer: 'followup', subject: key, email: `${key}@followup.test`, name: null });
@@ -242,6 +263,94 @@ suite('the follow-up email of a meeting (#2590)', () => {
     const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND detail ->> 'meetingId' = $2", [orgId, m]);
     expect(audit.rows[0]?.detail).toMatchObject({ recipientCount: 2, outsiders: 1 });
   });
+
+  it('flags a recipient on a domain outside the org: a linked contact is labelled and needs no tick, a reader on free mail and a typed address do (#12169)', () =>
+    inOwnOrg(async () => {
+      const m = await seedPublished(['attendee']);
+      const FREE_MAIL = ['lan.free', 'gmail.com'].join('@');
+      const partyId = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Khách Ngoài Miền', 'organization', 'Khach+Biz@Ngoai-Mien.test') RETURNING id", [orgId])).rows[0]!.id;
+      await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: partyId });
+      // A member on free mail: a reader of this meeting, but their domain is no own domain of the org.
+      await addReader(m, 'freemail', FREE_MAIL, 'member');
+
+      const draft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
+      // The own domains are the members' domains, free mail left out; domains only, never an address.
+      expect(draft.internalDomains).toEqual(['followup.test']);
+      // Every recipient on a domain outside the org carries the label, the linked contact too.
+      expect(Object.fromEntries(draft.recipients.map((r) => [r.email, [r.kind, r.external]]))).toEqual({
+        'attendee@followup.test': ['attendee', false],
+        [FREE_MAIL]: ['attendee', true],
+        'khach+biz@ngoai-mien.test': ['party', true],
+      });
+      // No change for a reader on the org's domain: no tick.
+      expect(await send(m, { recipients: ['attendee@followup.test'] })).toMatchObject({ queued: 1 });
+      // The free-mail reader and a typed address outside the org are refused until each is ticked, whatever the client sent; a tick on another address does not cover them.
+      expect(await refuses(send(m, { recipients: [FREE_MAIL] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+      expect(await refuses(send(m, { recipients: ['typed@ngoai-khac.test'] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+      expect(await refuses(send(m, { recipients: [FREE_MAIL, 'typed@ngoai-khac.test'], confirmedOutsiders: [FREE_MAIL] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+      expect(await refuses(send(m, { recipients: [FREE_MAIL], confirmedOutsiders: ['typed@ngoai-khac.test'] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+      expect((await mails(m)).map((r) => r.to_address)).toEqual(['attendee@followup.test']);
+      // The linked contact on another domain goes out with no tick.
+      expect(await send(m, { recipients: ['khach+biz@ngoai-mien.test'] })).toMatchObject({ queued: 1 });
+      expect(await send(m, { recipients: [FREE_MAIL, 'typed@ngoai-khac.test'], confirmedOutsiders: [FREE_MAIL, 'Typed@Ngoai-Khac.test'] })).toMatchObject({ queued: 2 });
+      expect((await mails(m)).map((r) => r.to_address).sort()).toEqual(['attendee@followup.test', 'khach+biz@ngoai-mien.test', 'typed@ngoai-khac.test', FREE_MAIL].sort());
+    }));
+
+  it('counts only the domains of members who are not viewers as the org\'s own: a viewer reader on another domain needs the tick, a member on the org\'s domain needs none (#12169)', () =>
+    inOwnOrg(async () => {
+      const m = await seedPublished(['attendee']);
+      const AGENCY = 'contractor@agency.test';
+      await addReader(m, 'agency', AGENCY, 'viewer');
+      // Another member added with the full member role on a domain of its own: that is the org's own choice, so the domain is the org's.
+      await addReader(m, 'partner', 'pm@partner-co.test', 'member');
+      const draft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
+      expect(draft.internalDomains).toEqual(['followup.test', 'partner-co.test']);
+      expect(Object.fromEntries(draft.recipients.map((r) => [r.email, r.external]))).toEqual({ 'attendee@followup.test': false, [AGENCY]: true, 'pm@partner-co.test': false });
+      expect(await send(m, { recipients: ['attendee@followup.test', 'pm@partner-co.test'] })).toMatchObject({ queued: 2 });
+      // The viewer on a domain that is not free mail is refused until ticked, and a tick for another address does not cover it.
+      expect(await refuses(send(m, { recipients: [AGENCY] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+      expect(await refuses(send(m, { recipients: [AGENCY], confirmedOutsiders: ['pm@partner-co.test'] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+      expect(await send(m, { recipients: [AGENCY], confirmedOutsiders: [AGENCY] })).toMatchObject({ queued: 1 });
+      // The refusal row counts the flagged readers apart from the addresses outside the meeting, and holds no address.
+      const refused = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND outcome = 'failed' AND detail ->> 'code' = 'RECIPIENT_NOT_CONFIRMED' ORDER BY occurred_at", [orgId]);
+      expect(refused.rows[0]?.detail).toMatchObject({ outsiders: 0, domainFlagged: 1 });
+      expect(JSON.stringify(refused.rows)).not.toContain('agency.test');
+      const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND detail ->> 'meetingId' = $2 ORDER BY occurred_at DESC", [orgId, m]);
+      expect(audit.rows[0]?.detail).toMatchObject({ recipientCount: 1, outsiders: 0, domainFlagged: 1 });
+    }));
+
+  it('counts a verified sender domain of the email module as the org\'s own, and leaves it out when there is none (#12169)', () =>
+    inOwnOrg(async () => {
+      const m = await seedPublished(['attendee']);
+      const BRAND = 'desk@brand-mail.test';
+      await addReader(m, 'brand', BRAND, 'viewer');
+      // With the email module registered and no sender domain (and no deployment sender), its query refuses: the refusal is read as "no sender domain", and the viewer's domain is outside.
+      const before = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
+      expect(before.internalDomains).toEqual(['followup.test']);
+      expect(before.recipients.find((r) => r.email === BRAND)?.external).toBe(true);
+      expect(await refuses(send(m, { recipients: [BRAND] }))).toBe('RECIPIENT_NOT_CONFIRMED');
+      // A verified sender domain, as the domain check leaves it. The guard on the table lets only the check write that state, so this test, which reads what the check left and does not run it, steps the guard aside for this one row.
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+          await c.query(
+            `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key, txt_ok, spf_ok, dkim_ok, dmarc_present, verified_at, checked_at)
+             VALUES ($1, 'brand-mail.test', 'verified', $2, 'ludy1', $3, true, true, true, true, now(), now())`,
+            [orgId, '0123456789abcdef0123456789abcdef', 'A'.repeat(120)],
+          );
+          await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+          await c.query('COMMIT');
+        } catch (error) {
+          await c.query('ROLLBACK');
+          throw error;
+        }
+      });
+      const after = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
+      expect(after.internalDomains).toEqual(['brand-mail.test', 'followup.test']);
+      expect(after.recipients.find((r) => r.email === BRAND)?.external).toBe(false);
+      expect(await send(m, { recipients: [BRAND] })).toMatchObject({ queued: 1 });
+    }));
 
   it('records a suppressed address as suppressed and never queues it', async () => {
     const m = await seedPublished(['attendee']);

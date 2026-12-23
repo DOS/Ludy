@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MODULE_SCREENS } from '@ludy/kernel-contract';
+import { ALL_NAV, isShellItemHidden, type NavItem } from '../src/lib/apps.ts';
+import { installedItems } from '../src/lib/modules.ts';
+import { reconcileShellCacheUser } from '../src/lib/shell-cache.ts';
+import {
+  APP_RAIL_PINS_STORAGE_PREFIX,
+  appRailPinsStorageKey,
+  clearAppRailPins,
+  isCanonicalPinnablePath,
+  readAppRailPins,
+  reorderAppRailPin,
+  resolvePinnedNavItems,
+  subscribeAppRailPins,
+  toggleAppRailPin,
+  unpinAppRailItem,
+  useAppRailPins,
+  type AppRailPinsScope,
+} from '../src/lib/app-rail-pins.ts';
+
+function createMemoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    map,
+    get length() {
+      return map.size;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    clear() {
+      map.clear();
+    },
+  };
+}
+
+function SsrPinsProbe({ scope }: { scope: Omit<AppRailPinsScope, 'storage'> }) {
+  const pins = useAppRailPins(scope);
+  return createElement('div', { 'data-count': pins.length }, pins.join(','));
+}
+
+describe('app-rail-pins', () => {
+  let mockStorage: ReturnType<typeof createMemoryStorage>;
+  let storageListeners: Set<(event: StorageEvent) => void>;
+
+  beforeEach(() => {
+    mockStorage = createMemoryStorage();
+    storageListeners = new Set();
+    vi.stubGlobal('window', {
+      localStorage: mockStorage,
+      addEventListener: (type: string, listener: (event: StorageEvent) => void) => {
+        if (type === 'storage') storageListeners.add(listener);
+      },
+      removeEventListener: (type: string, listener: (event: StorageEvent) => void) => {
+        if (type === 'storage') storageListeners.delete(listener);
+      },
+    });
+    clearAppRailPins();
+  });
+
+  afterEach(() => {
+    clearAppRailPins();
+    vi.unstubAllGlobals();
+  });
+
+  it('defaults to 0 pinned items and renders empty during SSR', () => {
+    const scope = { orgId: 'org-1', userId: 'user-1' };
+    expect(readAppRailPins(scope)).toEqual([]);
+    toggleAppRailPin(scope, '/$slug/tasks');
+    const html = renderToStaticMarkup(createElement(SsrPinsProbe, { scope }));
+    expect(html).toBe('<div data-count="0"></div>');
+  });
+
+  it('pins and unpins sub-apps with no artificial 5-item cap and deduplicates', () => {
+    const scope = { orgId: 'org-1', userId: 'user-1' };
+    const eightSubApps: NavItem['to'][] = [
+      '/$slug/tasks',
+      '/$slug/projects',
+      '/$slug/notes',
+      '/$slug/meetings',
+      '/$slug/social/inbox',
+      '/$slug/deals',
+      '/$slug/contacts',
+      '/$slug/inbox',
+    ];
+
+    for (const path of eightSubApps) {
+      toggleAppRailPin(scope, path);
+    }
+    expect(readAppRailPins(scope)).toEqual(eightSubApps);
+
+    // Toggling an already-pinned item unpins it.
+    toggleAppRailPin(scope, '/$slug/deals');
+    expect(readAppRailPins(scope)).toEqual(eightSubApps.filter((p) => p !== '/$slug/deals'));
+
+    // Dedicated unpin removes an item and is a no-op if absent.
+    unpinAppRailItem(scope, '/$slug/tasks');
+    unpinAppRailItem(scope, '/$slug/tasks');
+    expect(readAppRailPins(scope)).toEqual(eightSubApps.filter((p) => p !== '/$slug/deals' && p !== '/$slug/tasks'));
+  });
+
+  it('strictly accepts only canonical org-relative sub-app NavItem.to paths', () => {
+    const scope = { orgId: 'org-1', userId: 'user-1' };
+    const invalidPaths = [
+      'https://evil.example.com/phish',
+      '//evil.example.com/phish',
+      '/acme/tasks',
+      '/$slug/settings',
+      '/$slug/overview',
+      '/$slug/../admin',
+      '',
+    ];
+
+    for (const bad of invalidPaths) {
+      expect(isCanonicalPinnablePath(bad), bad).toBe(false);
+      toggleAppRailPin(scope, bad as NavItem['to']);
+    }
+    expect(readAppRailPins(scope)).toEqual([]);
+
+    // Corrupt or tampered localStorage payload strips invalid and duplicate entries.
+    const key = appRailPinsStorageKey(scope)!;
+    mockStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 1,
+        items: ['https://evil.com', '/$slug/tasks', '/$slug/tasks', '/$slug/settings', '/$slug/deals'],
+      }),
+    );
+    expect(readAppRailPins(scope)).toEqual(['/$slug/tasks', '/$slug/deals']);
+  });
+
+  it('reorders pinned items up and down, respecting boundaries and hidden items', () => {
+    const scope = { orgId: 'org-1', userId: 'user-1' };
+    toggleAppRailPin(scope, '/$slug/tasks');
+    toggleAppRailPin(scope, '/$slug/deals');
+    toggleAppRailPin(scope, '/$slug/inbox');
+
+    // Boundary no-ops.
+    expect(reorderAppRailPin(scope, '/$slug/tasks', 'up')).toEqual(['/$slug/tasks', '/$slug/deals', '/$slug/inbox']);
+    expect(reorderAppRailPin(scope, '/$slug/inbox', 'down')).toEqual(['/$slug/tasks', '/$slug/deals', '/$slug/inbox']);
+
+    // Move up / down.
+    expect(reorderAppRailPin(scope, '/$slug/inbox', 'up')).toEqual(['/$slug/tasks', '/$slug/inbox', '/$slug/deals']);
+    expect(reorderAppRailPin(scope, '/$slug/tasks', 'down')).toEqual(['/$slug/inbox', '/$slug/tasks', '/$slug/deals']);
+
+    // Skipping hidden items when visiblePaths is provided (e.g., middle item disabled by apps_off).
+    const visibleOnly = new Set<string>(['/$slug/inbox', '/$slug/deals']);
+    expect(reorderAppRailPin(scope, '/$slug/deals', 'up', visibleOnly)).toEqual([
+      '/$slug/deals',
+      '/$slug/inbox',
+      '/$slug/tasks',
+    ]);
+  });
+
+  it('isolates pinned items per user and per org and wipes on user switch', () => {
+    const u1OrgA = { orgId: 'org-a', userId: 'user-1' };
+    const u1OrgB = { orgId: 'org-b', userId: 'user-1' };
+    const u2OrgA = { orgId: 'org-a', userId: 'user-2' };
+
+    toggleAppRailPin(u1OrgA, '/$slug/tasks');
+    toggleAppRailPin(u1OrgB, '/$slug/deals');
+    toggleAppRailPin(u2OrgA, '/$slug/inbox');
+
+    expect(readAppRailPins(u1OrgA)).toEqual(['/$slug/tasks']);
+    expect(readAppRailPins(u1OrgB)).toEqual(['/$slug/deals']);
+    expect(readAppRailPins(u2OrgA)).toEqual(['/$slug/inbox']);
+
+    // Switching authenticated user via reconcileShellCacheUser wipes persisted pins.
+    reconcileShellCacheUser('user-1', { onUserSwitch: () => clearAppRailPins() });
+    expect(readAppRailPins(u1OrgA)).toEqual(['/$slug/tasks']);
+    const switched = reconcileShellCacheUser('user-2', { onUserSwitch: () => clearAppRailPins() });
+    expect(switched).toBe(true);
+    expect(readAppRailPins(u1OrgA)).toEqual([]);
+    expect(readAppRailPins(u1OrgB)).toEqual([]);
+    expect(readAppRailPins(u2OrgA)).toEqual([]);
+  });
+
+  it('filters pinned items against apps_off, role visibility, and isGlobalPack without losing saved prefs', () => {
+    const scope = { orgId: 'org-1', userId: 'user-1' };
+    toggleAppRailPin(scope, '/$slug/tasks');
+    toggleAppRailPin(scope, '/$slug/deals');
+    toggleAppRailPin(scope, '/$slug/hr/employees');
+    toggleAppRailPin(scope, '/$slug/vat');
+
+    const allModules = Object.keys(MODULE_SCREENS);
+    const fullManagerNav = installedItems(allModules, ALL_NAV).filter(
+      (n) => !isShellItemHidden(n, { manager: true, hrMember: true, showAiConnections: true, isGlobalPack: false }),
+    );
+    expect(resolvePinnedNavItems(readAppRailPins(scope), fullManagerNav).map((i) => i.to)).toEqual([
+      '/$slug/tasks',
+      '/$slug/deals',
+      '/$slug/hr/employees',
+      '/$slug/vat',
+    ]);
+
+    // Turn off crm module (apps_off), downgrade role to member (hides HR employees), and enable Global Pack (hides VN VAT).
+    const restrictedModules = allModules.filter((m) => m !== 'crm');
+    const restrictedMemberNav = installedItems(restrictedModules, ALL_NAV).filter(
+      (n) => !isShellItemHidden(n, { manager: false, hrMember: true, showAiConnections: false, isGlobalPack: true }),
+    );
+    expect(resolvePinnedNavItems(readAppRailPins(scope), restrictedMemberNav).map((i) => i.to)).toEqual([
+      '/$slug/tasks',
+    ]);
+
+    // Saved preferences remain intact when modules/permissions return.
+    expect(readAppRailPins(scope)).toEqual(['/$slug/tasks', '/$slug/deals', '/$slug/hr/employees', '/$slug/vat']);
+  });
+
+  it('syncs changes across tabs via window storage events', () => {
+    const scope = { orgId: 'org-1', userId: 'user-1' };
+    const key = appRailPinsStorageKey(scope)!;
+    const listener = vi.fn();
+    const unsubscribe = subscribeAppRailPins(scope, listener);
+
+    mockStorage.setItem(key, JSON.stringify({ version: 1, items: ['/$slug/social/inbox'] }));
+    for (const onStorage of storageListeners) {
+      onStorage({
+        key,
+        newValue: mockStorage.getItem(key),
+        storageArea: mockStorage,
+      } as unknown as StorageEvent);
+    }
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(readAppRailPins(scope)).toEqual(['/$slug/social/inbox']);
+
+    // Unrelated storage key does not trigger listener.
+    for (const onStorage of storageListeners) {
+      onStorage({
+        key: 'unrelated-key',
+        newValue: '1',
+        storageArea: mockStorage,
+      } as unknown as StorageEvent);
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Full storage clear (key === null) notifies listeners and resets snapshot.
+    mockStorage.clear();
+    for (const onStorage of storageListeners) {
+      onStorage({
+        key: null,
+        newValue: null,
+        storageArea: mockStorage,
+      } as unknown as StorageEvent);
+    }
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(readAppRailPins(scope)).toEqual([]);
+
+    unsubscribe();
+    expect(storageListeners.size).toBe(0);
+  });
+
+  it('falls back to in-memory state when localStorage.setItem throws', () => {
+    const scope = { orgId: 'org-quota', userId: 'user-1' };
+    const failingStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {},
+    };
+    const scoped = { ...scope, storage: failingStorage };
+    expect(toggleAppRailPin(scoped, '/$slug/tasks')).toEqual(['/$slug/tasks']);
+    expect(readAppRailPins(scoped)).toEqual(['/$slug/tasks']);
+    expect(APP_RAIL_PINS_STORAGE_PREFIX).toBe('ludy-app-rail-pins-v1:');
+  });
+});

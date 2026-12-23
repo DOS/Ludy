@@ -146,7 +146,18 @@ export function DealBulkBar({
   };
 
   const count = selectedDeals.length;
-  const selectedStage = stages.find((s) => s.id === targetStageId) ?? null;
+  const activePipelines = activePipelinesOf(pipelines);
+  const selectableStages = activeStagesOf(stages, pipelines);
+  const selectedStage = selectableStages.find((s) => s.id === targetStageId) ?? null;
+  const selectedStagePipeline =
+    activePipelines.length >= 2 && selectedStage?.pipelineId
+      ? (activePipelines.find((p) => p.id === selectedStage.pipelineId) ?? null)
+      : null;
+  const selectedStageTarget = selectedStage
+    ? selectedStagePipeline
+      ? `${selectedStagePipeline.name} · ${selectedStage.name}`
+      : selectedStage.name
+    : '';
   const selectedMember =
     targetOwnerChoice && targetOwnerChoice !== UNASSIGNED_SENTINEL
       ? (members.find((m) => m.userId === targetOwnerChoice) ?? null)
@@ -367,11 +378,10 @@ export function DealBulkBar({
                       >
                         <option value="">{t('bulk.stagePlaceholder')}</option>
                         {(() => {
-                          const active = activePipelinesOf(pipelines);
-                          const hasTagged = stages.some((s) => Boolean(s.pipelineId));
-                          if (active.length >= 2 && hasTagged) {
-                            return active.map((pipeline) => {
-                              const groupStages = stages.filter((s) => s.pipelineId === pipeline.id);
+                          const hasTagged = selectableStages.some((s) => Boolean(s.pipelineId));
+                          if (activePipelines.length >= 2 && hasTagged) {
+                            return activePipelines.map((pipeline) => {
+                              const groupStages = selectableStages.filter((s) => s.pipelineId === pipeline.id);
                               if (groupStages.length === 0) return null;
                               return (
                                 <optgroup key={pipeline.id} label={pipeline.name}>
@@ -384,7 +394,7 @@ export function DealBulkBar({
                               );
                             });
                           }
-                          return activeStagesOf(stages, pipelines).map((stage) => (
+                          return selectableStages.map((stage) => (
                             <option key={stage.id} value={stage.id}>
                               {stage.name}
                             </option>
@@ -467,7 +477,7 @@ export function DealBulkBar({
                   className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground"
                 >
                   {modalAction === 'move_stage' && selectedStage
-                    ? t('bulk.confirmSummary.move_stage', { count, target: selectedStage.name })
+                    ? t('bulk.confirmSummary.move_stage', { count, target: selectedStageTarget })
                     : modalAction === 'reassign_owner'
                       ? t('bulk.confirmSummary.reassign_owner', { count, target: targetOwnerLabel })
                       : clearCloseDate

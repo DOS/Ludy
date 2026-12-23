@@ -69,38 +69,39 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.public_submit_change_request(text,integer,text,text) graduated to CHECKED below.
   // #11935 (CRM public quote decline and revision request, graduated from Step 0 #11943): ludy_crm.quote_link_decline graduated to CHECKED below.
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): ludy_email.provider_account_webhook_lookup and provider_event_enqueue graduated to CHECKED below.
-  // #12051 (Projects Wave 38A Step 0): Client Portal visual deliverable proofing public definers enforcing org_app_on(org_id, 'projects') + publicPageAllowed in projects-portal.ts.
+  // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.portal_proof_{file,pin_create,decide} graduated to CHECKED below.
+  // #12123 (Wave D3 Step 0): one-page campaign landing page (/p/<slug>) public view, hero image, and lead submission definers enforcing org_app_on(org_id, 'social') + publicPageAllowed in landing-page-http.ts.
   {
-    fn: 'ludy_projects.portal_proof_file(text,uuid,text)',
-    app: 'projects',
+    fn: 'ludy_social.landing_page_view(text)',
+    app: 'social',
     mode: 'direct',
     entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
+    callerFile: 'landing-page-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#12051 (Wave 38A Step 0: Client Portal visual proof revision file metadata definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, and publicPageAllowed in projects-portal.ts)',
+    reason: '#12123 (Wave D3 Step 0: public campaign landing page view definer enforcing org_app_on(org_id, social), active tenant, published status, and publicPageAllowed in landing-page-http.ts)',
     expires: '2027-07-31',
   },
   {
-    fn: 'ludy_projects.portal_proof_pin_create(text,uuid,uuid,integer,numeric,numeric,text,text,text,text)',
-    app: 'projects',
+    fn: 'ludy_social.landing_page_file(text,uuid)',
+    app: 'social',
     mode: 'direct',
     entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
+    callerFile: 'landing-page-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#12051 (Wave 38A Step 0: Client Portal visual proof coordinate pin creation definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, tainted = true, bounded caps, and publicPageAllowed in projects-portal.ts)',
+    reason: '#12123 (Wave D3 Step 0: public campaign landing page hero image lookup definer enforcing org_app_on(org_id, social), active tenant, published status, and publicPageAllowed in landing-page-http.ts)',
     expires: '2027-07-31',
   },
   {
-    fn: 'ludy_projects.portal_proof_decide(text,uuid,uuid,text,text,text,text,text)',
-    app: 'projects',
+    fn: 'ludy_social.landing_page_submit(text,jsonb)',
+    app: 'social',
     mode: 'direct',
     entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
+    callerFile: 'landing-page-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#12051 (Wave 38A Step 0: Client Portal visual proof revision decision definer enforcing org_app_on(org_id, projects), portal_visible = true, revision-pinned approval or changes_requested, optional OTP verification, tainted = true, and publicPageAllowed in projects-portal.ts)',
+    reason: '#12123 (Wave D3 Step 0: public campaign landing page lead submission definer enforcing org_app_on(org_id, social), active tenant, published status, advisory-locked hourly and queue backlog caps, PII-free consent/attribution recording, and publicPageAllowed in landing-page-http.ts)',
     expires: '2027-07-31',
   },
 ];
@@ -376,6 +377,10 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.portal_defect_submit(text,text,text,text,text,uuid,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_defect_photo_preflight(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_defect_photo_commit(text,uuid,text,text,text,text,bigint,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'projects') + publicPageAllowed in projects-portal.ts.
+  { fn: 'ludy_projects.portal_proof_file(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_proof_pin_create(text,uuid,uuid,integer,numeric,numeric,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_proof_decide(text,uuid,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.

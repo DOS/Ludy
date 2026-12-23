@@ -293,6 +293,13 @@ export function DealsPage() {
         ? { pipelineId: listOrAnalyticsPipelineId }
         : {};
   const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: stagesQueryInput }));
+  // When the Deals list is filtered to a single pipeline in a multi-pipeline org, load all pipelines' stages
+  // for DealBulkBar so users can bulk-move deals across active pipelines without clearing the filter (#12026).
+  const needsAllStagesForBulk = canEdit && view === 'list' && hasMultiplePipelines && Boolean(listOrAnalyticsPipelineId);
+  const allStages = useQuery({
+    ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
+    enabled: needsAllStagesForBulk,
+  });
   // The first member to open the screen in an org with no pipeline gets the default stages.
   const setup = useMutation(
     orpc.crm.pipeline.setup.mutationOptions({
@@ -498,6 +505,7 @@ export function DealsPage() {
   );
   const head = [selectAllHeader, t('columns.title'), t('columns.party'), t('columns.stage'), t('columns.amount'), t('columns.expectedClose'), t('columns.owner'), ...(canEdit ? [''] : [])];
   const stageList = stages.data ?? [];
+  const bulkStageList = needsAllStagesForBulk ? (allStages.data ?? stageList) : stageList;
 
   return (
     <div
@@ -687,7 +695,7 @@ export function DealsPage() {
                 selectedDeals={selectedDeals}
                 cappedAtMax={cappedAtMax}
                 canEdit={canEdit}
-                stages={stageList}
+                stages={bulkStageList}
                 pipelines={activePipelines}
                 members={members}
                 orgSlug={slug}

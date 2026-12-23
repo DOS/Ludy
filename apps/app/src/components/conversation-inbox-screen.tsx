@@ -10,7 +10,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from '../lib/toast.ts';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { CONVERSATION_BULK_MAX, CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS, type ConversationBulkResolveAction, type ConversationBulkResult, type ConversationDetail, type ConversationStatus } from '@ludy/kernel-contract';
+import { CONVERSATION_BULK_MAX, CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS, type ConversationBulkResolveAction, type ConversationBulkResult, type ConversationChannelFacet, type ConversationDetail, type ConversationInboxFacets, type ConversationStatus } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -45,9 +45,13 @@ import { ConversationListItem, ConversationThread, applyOptimisticConversationAs
 import { activeOrg, activeOrgEpoch, isSameOrgEpoch } from './conversation-drafts.tsx';
 import { useIntentSuggestions } from './conversation-intent.tsx';
 import { ContactPanel } from './conversation-contact-panel.tsx';
+import { ChannelCornerBadge } from './conversation-avatar.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
+import { readCrmDrawerPreference, resolveCrmDrawerOpen, writeCrmDrawerPreference } from '../lib/inbox-crm-drawer.ts';
+import { installedModules } from '../lib/org-modules.ts';
 
 const SEARCH_PAUSE_MS = 300;
+const INBOX_WIDE_2XL_UP = '(min-width: 96rem)';
 
 // The member's own status: taking new conversations (told about a new one first) or away. It changes nothing about what they can read or answer.
 export function AvailabilityControl({ paused = false }: { paused?: boolean } = {}) {
@@ -540,6 +544,274 @@ function InboxBulkActionBar({
   );
 }
 
+function InboxFacetRail({
+  slug,
+  status,
+  search,
+  facets,
+  facetsLoaded,
+  facetsError,
+  onRetryFacets,
+  showCounts,
+  canWrite,
+  crmEnabled,
+  onChange,
+}: {
+  slug: string;
+  status: ConversationStatus;
+  search: InboxSearch;
+  facets: ConversationInboxFacets | undefined;
+  facetsLoaded: boolean;
+  facetsError: boolean;
+  onRetryFacets: () => void;
+  showCounts: boolean;
+  canWrite: boolean;
+  crmEnabled: boolean;
+  onChange: (next: { [K in keyof InboxSearch]?: InboxSearch[K] | undefined }) => void;
+}) {
+  const ti = useTranslations('conversations.inbox');
+  const tNav = useTranslations('nav');
+  const statusListRef = useRef<HTMLDivElement>(null);
+  const byAssignee = facets?.byAssignee;
+  const byStatus = facets?.byStatus;
+  const viewAllTotal = typeof byStatus?.[status] === 'number' ? byStatus[status] : undefined;
+  const channels: readonly ConversationChannelFacet[] = Array.isArray(facets?.byChannel) ? facets.byChannel : [];
+
+  const rowClass = (active: boolean) =>
+    cn(
+      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+      TOUCH_BUTTON,
+      active
+        ? 'bg-primary/10 font-medium text-foreground'
+        : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+    );
+
+  const countPill = (value: number | undefined, testId?: string) =>
+    showCounts && typeof value === 'number' ? (
+      <span
+        data-testid={testId}
+        className="shrink-0 text-xs text-muted-foreground tabular-nums"
+      >
+        {value}
+      </span>
+    ) : null;
+
+  return (
+    <aside
+      aria-label={ti('facets.label')}
+      data-testid="inbox-facets"
+      className="ludy-pane flex min-h-0 min-w-0 flex-col overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs"
+    >
+      <div className="scroll-fade-y flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-2.5">
+        <div className="space-y-1">
+          <p className="px-2.5 text-xs font-semibold text-muted-foreground">
+            {ti('facets.views')}
+          </p>
+          <nav aria-label={ti('facets.views')} className="space-y-0.5">
+            <button
+              type="button"
+              data-testid="inbox-facet-view-all"
+              aria-pressed={!search.assignee}
+              className={rowClass(!search.assignee)}
+              onClick={() => onChange({ assignee: undefined })}
+            >
+              <span className="truncate">{ti('facets.viewAll')}</span>
+              {countPill(viewAllTotal, 'inbox-facet-view-all-count')}
+            </button>
+            <button
+              type="button"
+              data-testid="inbox-facet-view-me"
+              aria-pressed={search.assignee === 'me'}
+              className={rowClass(search.assignee === 'me')}
+              onClick={() => onChange({ assignee: 'me' })}
+            >
+              <span className="truncate">{ti('facets.viewMe')}</span>
+              {countPill(byAssignee?.me, 'inbox-facet-view-me-count')}
+            </button>
+            <button
+              type="button"
+              data-testid="inbox-facet-view-unassigned"
+              aria-pressed={search.assignee === 'none'}
+              className={rowClass(search.assignee === 'none')}
+              onClick={() => onChange({ assignee: 'none' })}
+            >
+              <span className="truncate">{ti('facets.viewUnassigned')}</span>
+              {countPill(byAssignee?.unassigned, 'inbox-facet-view-unassigned-count')}
+            </button>
+          </nav>
+        </div>
+
+        <div className="space-y-1">
+          <p className="px-2.5 text-xs font-semibold text-muted-foreground">
+            {ti('facets.statuses')}
+          </p>
+          <div ref={statusListRef} role="tablist" aria-label={ti('facets.statuses')} aria-orientation="vertical" className="space-y-0.5">
+            {STATUSES.map((s, idx) => {
+              const labelKey =
+                s === 'new' ? 'facets.statusNew' : s === 'pending' ? 'facets.statusPending' : 'facets.statusResolved';
+              const value = byStatus?.[s];
+              return (
+                <button
+                  key={s}
+                  type="button"
+                  role="tab"
+                  aria-selected={status === s}
+                  tabIndex={status === s ? 0 : -1}
+                  data-testid={`conversation-tab-${s}`}
+                  className={rowClass(status === s)}
+                  onClick={() => onChange({ status: s === 'new' ? undefined : s })}
+                  onKeyDown={(e) => {
+                    let nextIdx: number | null = null;
+                    if (e.key === 'ArrowDown') nextIdx = (idx + 1) % STATUSES.length;
+                    else if (e.key === 'ArrowUp') nextIdx = (idx - 1 + STATUSES.length) % STATUSES.length;
+                    else if (e.key === 'Home') nextIdx = 0;
+                    else if (e.key === 'End') nextIdx = STATUSES.length - 1;
+                    if (nextIdx === null) return;
+                    e.preventDefault();
+                    const nextStatus = STATUSES[nextIdx]!;
+                    onChange({ status: nextStatus === 'new' ? undefined : nextStatus });
+                    statusListRef.current?.querySelector<HTMLElement>(`[data-testid="conversation-tab-${nextStatus}"]`)?.focus();
+                  }}
+                >
+                  <span className="truncate">{ti(labelKey)}</span>
+                  {countPill(value, `inbox-facet-status-${s}-count`)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <p className="px-2.5 text-xs font-semibold text-muted-foreground">
+            {ti('facets.channels')}
+          </p>
+          <nav aria-label={ti('facets.channels')} className="space-y-0.5">
+            <button
+              type="button"
+              data-testid="inbox-facet-channel-all"
+              aria-pressed={!search.channel}
+              className={rowClass(!search.channel)}
+              onClick={() => onChange({ channel: undefined })}
+            >
+              <span className="truncate">{ti('facets.channelAll')}</span>
+            </button>
+            {channels.map((ch) => {
+              const active = search.channel === ch.connectionId;
+              const unread = typeof ch.unreadCount === 'number' ? ch.unreadCount : 0;
+              const open = typeof ch.openCount === 'number' ? ch.openCount : 0;
+              return (
+                <button
+                  key={ch.connectionId}
+                  type="button"
+                  data-testid={`inbox-facet-channel-${ch.connectionId}`}
+                  aria-pressed={active}
+                  className={rowClass(active)}
+                  onClick={() => onChange({ channel: active ? undefined : ch.connectionId })}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <ChannelCornerBadge provider={ch.provider} className="size-4" />
+                    <span className="truncate">{ch.displayName}</span>
+                  </span>
+                  {showCounts && (unread > 0 || open > 0) && (
+                    <span className="flex shrink-0 items-center gap-1 tabular-nums">
+                      {unread > 0 ? (
+                        <span
+                          data-testid={`inbox-facet-channel-${ch.connectionId}-unread`}
+                          aria-label={ti('facets.unreadBadge', { count: String(unread) })}
+                          className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-xs leading-none font-semibold text-primary-foreground"
+                        >
+                          {unread}
+                        </span>
+                      ) : (
+                        <span
+                          data-testid={`inbox-facet-channel-${ch.connectionId}-open`}
+                          aria-label={ti('facets.openBadge', { count: String(open) })}
+                          className="text-xs text-muted-foreground"
+                        >
+                          {open}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            {channels.length === 0 && facetsError && (
+              <button
+                type="button"
+                data-testid="inbox-facets-retry"
+                className={cn(
+                  'mt-1 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                  TOUCH_BUTTON,
+                )}
+                onClick={onRetryFacets}
+              >
+                <span className="truncate">{ti('retry')}</span>
+              </button>
+            )}
+            {channels.length === 0 && facetsLoaded && !facetsError && canWrite && (
+              <Link
+                to="/$slug/social/channels"
+                params={{ slug }}
+                data-testid="inbox-facets-connect-channel"
+                className={cn(
+                  'mt-1 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-muted/70',
+                  TOUCH_BUTTON,
+                )}
+              >
+                <NavIcon name="add" className="size-3.5" />
+                <span className="truncate">{ti('connectChannel')}</span>
+              </Link>
+            )}
+          </nav>
+        </div>
+      </div>
+      {crmEnabled && (
+        <div className="shrink-0 border-t border-border/60 p-2">
+          <p className="mb-1 px-2 text-xs font-semibold text-muted-foreground">
+            {ti('facets.crmLinks')}
+          </p>
+          <div className="grid grid-cols-3 gap-1">
+            <Link
+              to="/$slug/contacts"
+              params={{ slug }}
+              className={cn(
+                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                TOUCH_BUTTON,
+              )}
+            >
+              <NavIcon name="contacts" className="size-3.5" />
+              <span className="truncate">{tNav('contactsMenu')}</span>
+            </Link>
+            <Link
+              to="/$slug/deals"
+              params={{ slug }}
+              className={cn(
+                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                TOUCH_BUTTON,
+              )}
+            >
+              <NavIcon name="deals" className="size-3.5" />
+              <span className="truncate">{tNav('deals')}</span>
+            </Link>
+            <Link
+              to="/$slug/bookings"
+              params={{ slug }}
+              className={cn(
+                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                TOUCH_BUTTON,
+              )}
+            >
+              <NavIcon name="bookings" className="size-3.5" />
+              <span className="truncate">{tNav('bookings')}</span>
+            </Link>
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+}
+
 export function InboxScreen({ search, onSearch, covered = false }: { search: InboxSearch; onSearch: (next: InboxSearch) => void; covered?: boolean }) {
   const t = useTranslations('conversations');
   const ti = useTranslations('conversations.inbox');
@@ -550,13 +822,43 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   useEffect(() => {
     if (!covered) setActivated(true);
   }, [covered]);
+  const split = useMediaQuery(INBOX_SPLIT_UP);
+  const wide2xl = useMediaQuery(INBOX_WIDE_2XL_UP);
+  const [crmDrawerPref, setCrmDrawerPref] = useState<boolean | null>(() => readCrmDrawerPreference());
+  const crmDrawerOpen = resolveCrmDrawerOpen(crmDrawerPref, wide2xl);
+  const crmDrawerId = useId();
+  const toggleCrmDrawer = () => {
+    const next = !crmDrawerOpen;
+    setCrmDrawerPref(next);
+    writeCrmDrawerPreference(next);
+  };
+  const workspaceRef = useRef<HTMLDivElement>(null);
   // The Inbox's own channel filter lists the messaging-only channels too (WhatsApp never publishes, so every other list leaves it out).
   const channels = useQuery({ ...orpc.channels.list.queryOptions({ input: { includeMessaging: true } }), enabled: activated && !covered });
+  // Optional org-level overdue-reply highlight threshold (#12124, Wave D4; works 100% with AI off).
+  const routingSettings = useQuery({
+    ...orpc.conversations.routingSettings.queryOptions({ input: {} }),
+    enabled: activated && !covered,
+    staleTime: 60_000,
+  });
+  const overdueReplyMinutes = routingSettings.data?.overdueReplyMinutes ?? null;
+  const [overdueNowMs, setOverdueNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (overdueReplyMinutes === null || covered) return;
+    setOverdueNowMs(Date.now());
+    const id = window.setInterval(() => setOverdueNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, [overdueReplyMinutes, covered]);
   const streamLive = useStreamLive();
-  const countsActive = activated && !covered;
+  const countsActive = activated && !covered && !split;
+  const facetsActive = activated && !covered && split;
   const refetchCountsRef = useRef<(() => Promise<unknown>) | null>(null);
+  const refetchFacetsRef = useRef<(() => Promise<unknown>) | null>(null);
   const pageVisible = useDocumentVisible(() => {
-    if (countsActive && !streamLive) void refetchCountsRef.current?.();
+    if (!streamLive) {
+      if (facetsActive) void refetchFacetsRef.current?.();
+      else if (countsActive) void refetchCountsRef.current?.();
+    }
   });
   const list = useConversationPages(inboxListInput(search), { enabled: activated, paused: covered });
   const older = useOlderSearch(inboxListInput(search), activated && !covered);
@@ -570,13 +872,35 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   });
   refetchCountsRef.current = () => counts.refetch({ cancelRefetch: false });
   const verifyingCounts = useVerifyOnUnpause(
-    covered || !activated,
+    !countsActive,
     (cancelExisting) => verifySharedRefetch(countsOptions.queryKey, () => counts.refetch({ cancelRefetch: false }), cancelExisting),
-    activated,
+    activated && !split,
     false,
     countsOptions.queryKey,
     undefined,
     counts.data !== undefined,
+  );
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const facetsPlaceholderOrgRef = useRef<string>(slug);
+  const facetsOptions = orpc.conversations.inboxFacets.queryOptions({ input: { ...inboxCountsInput(search), status } });
+  const facets = useQuery({
+    ...facetsOptions,
+    enabled: facetsActive,
+    placeholderData: (previousData) => (facetsPlaceholderOrgRef.current === slug ? previousData : undefined),
+    refetchInterval: conversationPollInterval({ active: facetsActive, streamLive, pageVisible, intervalMs: POLL_MS }),
+    refetchOnWindowFocus: facetsActive,
+    refetchOnReconnect: facetsActive,
+  });
+  facetsPlaceholderOrgRef.current = slug;
+  refetchFacetsRef.current = () => facets.refetch({ cancelRefetch: false });
+  const verifyingFacets = useVerifyOnUnpause(
+    !facetsActive,
+    (cancelExisting) => verifySharedRefetch(facetsOptions.queryKey, () => facets.refetch({ cancelRefetch: false }), cancelExisting),
+    activated && split,
+    false,
+    facetsOptions.queryKey,
+    undefined,
+    facets.data !== undefined,
   );
   const { userId, members, canWrite, canWriteDirect } = useMe();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -601,7 +925,6 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const openId = activated ? (search.c ?? (listReady ? items[0]?.id : undefined) ?? null) : null;
   // From xl the list and the conversation sit side by side; below it one shows at a time (the screen renders one layout, not both with one hidden, so
   // the thread behind the list is not mounted and does not mark itself read): the list, or the conversation after a tap or a link that names one.
-  const split = useMediaQuery(INBOX_SPLIT_UP);
   const [reading, setReading] = useState(search.c !== undefined);
   // The thread the screen itself opened for good (below): it is not "opened" by the reader, so the list stays first on a phone.
   const autoOpened = useRef<string | null>(null);
@@ -957,7 +1280,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const first = listReady ? items[0]?.id : undefined;
   // A thread the reader may no longer read has just gone: it is not opened again from the list that still holds it until the next poll.
   const gone = useRef<string | null>(null);
-  const requestStatusTabFocus = usePendingStatusTabFocus(listRef, status, showList && !covered);
+  const requestStatusTabFocus = usePendingStatusTabFocus(workspaceRef, status, showList && !covered);
   // The open thread is gone (the reader may not read it, or its customer was erased): leave it and move focus to the status tabs if focus lived in the thread or fell to body (#2358).
   const leave = () => {
     const doc = readingRef.current?.ownerDocument ?? (typeof document === 'undefined' ? undefined : document);
@@ -992,7 +1315,6 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   // Neither empty text is drawn until that list has answered (or failed, when the ordinary empty text stands): a list that finishes first must not say "all clear" to an org
   // with no channel for a moment.
   const emptyReady = listReady && (everyChannel.data !== undefined || everyChannel.isError);
-  const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: activated });
   const orderHintId = useId();
   const activeFilterCount =
@@ -1001,7 +1323,17 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     (search.assignee ? 1 : 0) +
     (search.intent ? 1 : 0) +
     (canWrite && status === 'new' && search.order === 'intent' ? 1 : 0);
-  const selectedChannelName = search.channel ? channelList.find((c) => c.id === search.channel)?.displayName ?? search.channel : null;
+  const everyChannelList = (everyChannel.data ?? []).filter((c) => c.status !== 'revoked');
+  const selectedChannelName = search.channel
+    ? facets.data?.byChannel?.find((c) => c.connectionId === search.channel)?.displayName ??
+      everyChannelList.find((c) => c.id === search.channel)?.displayName ??
+      channelList.find((c) => c.id === search.channel)?.displayName ??
+      search.channel
+    : null;
+  const filterChannelOptions =
+    search.channel && !channelList.some((c) => c.id === search.channel)
+      ? [...channelList, { id: search.channel, displayName: selectedChannelName ?? search.channel }]
+      : channelList;
   const activeChips: FilterChip[] = [];
   if (selectedChannelName) {
     activeChips.push({
@@ -1051,11 +1383,46 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     });
   }
   const showNoChannels = !hideList && emptyReady && items.length === 0 && noChannels && !search.q && status === 'new';
+  const facetsLoaded = facets.isSuccess && !facets.isPlaceholderData;
+  const showFacetCounts =
+    activated && !covered && !verifyingFacets && !list.verifying && !facets.isError && !facets.isPlaceholderData && facets.data !== undefined;
+  const crmEnabled = installedModules().includes('crm');
   const paneClass = 'min-h-0 min-w-0';
+  const crmToggleButton = (
+    <Button
+      type="button"
+      variant={crmDrawerOpen ? 'secondary' : 'outline'}
+      size="sm"
+      aria-expanded={crmDrawerOpen}
+      aria-controls={crmDrawerId}
+      aria-label={crmDrawerOpen ? ti('crmDrawer.hide') : ti('crmDrawer.show')}
+      data-testid="inbox-crm-drawer-toggle"
+      className={cn('h-7 gap-1.5 rounded-lg px-2.5 text-xs', TOUCH_BUTTON)}
+      onClick={toggleCrmDrawer}
+    >
+      <NavIcon name="appCrm" className="size-3.5" />
+      <span>{ti('crmDrawer.toggle')}</span>
+    </Button>
+  );
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="inbox" data-reading={reading}>
-      {/* Soft tinted workspace canvas with clean elevated surfaces (Intercom/Crisp split-pane pattern, #8796). */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-x-clip bg-muted/40 xl:grid xl:grid-cols-[316px_minmax(0,1fr)] xl:gap-2.5 xl:overflow-hidden xl:p-2.5 2xl:grid-cols-[340px_minmax(0,1fr)]">
+    <div ref={workspaceRef} className="flex min-h-0 flex-1 flex-col" data-testid="inbox" data-reading={reading}>
+      {/* 3-column Customer Inbox workspace on desktop (Col 1: 210px facets, Col 2: 304px-320px list, Col 3: 1fr thread + toggleable CRM drawer; #12162). */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-x-clip bg-muted/40 xl:grid xl:grid-cols-[210px_304px_minmax(0,1fr)] xl:gap-2.5 xl:overflow-hidden xl:p-2.5 2xl:grid-cols-[210px_320px_minmax(0,1fr)]">
+        {split && (
+          <InboxFacetRail
+            slug={slug}
+            status={status}
+            search={search}
+            facets={facets.data}
+            facetsLoaded={facetsLoaded}
+            facetsError={facets.isError}
+            onRetryFacets={() => void facets.refetch()}
+            showCounts={showFacetCounts}
+            canWrite={canWrite}
+            crmEnabled={crmEnabled}
+            onChange={change}
+          />
+        )}
         {showList && (
         <section
           ref={listRef}
@@ -1067,18 +1434,20 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
           }}
         >
           <div className="shrink-0 space-y-2 border-b border-border/60 p-3">
-            <Tabs value={status} onValueChange={(v) => change({ status: v === 'new' ? undefined : (v as InboxSearch['status']) })}>
-              <TabsList className="w-full">
-                {STATUSES.map((s) => (
-                  <TabsTrigger key={s} value={s} className="text-xs" data-testid={`conversation-tab-${s}`}>
-                    {t(`status.${s}`)}
-                    {activated && !covered && !verifyingCounts && !list.verifying && !counts.isError && counts.data ? (
-                      <span className="ml-1 text-xs text-muted-foreground tabular-nums">{counts.data[s]}</span>
-                    ) : null}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
+            {!split && (
+              <Tabs value={status} onValueChange={(v) => change({ status: v === 'new' ? undefined : (v as InboxSearch['status']) })}>
+                <TabsList className="w-full">
+                  {STATUSES.map((s) => (
+                    <TabsTrigger key={s} value={s} className="text-xs" data-testid={`conversation-tab-${s}`}>
+                      {t(`status.${s}`)}
+                      {activated && !covered && !verifyingCounts && !list.verifying && !counts.isError && counts.data ? (
+                        <span className="ml-1 text-xs text-muted-foreground tabular-nums">{counts.data[s]}</span>
+                      ) : null}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+            )}
             <FilterBar
               role="search"
               aria-label={ti('filters.label')}
@@ -1160,7 +1529,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                         data-testid="inbox-channel"
                       >
                         <option value="">{ti('filters.channelAll')}</option>
-                        {channelList.map((c) => (
+                        {filterChannelOptions.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.displayName}
                           </option>
@@ -1400,6 +1769,8 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                         key={c.id}
                         conversation={c}
                         open={c.id === openId}
+                        overdueReplyMinutes={overdueReplyMinutes}
+                        nowMs={overdueNowMs}
                         selectable={canWrite}
                         selected={isSelected}
                         selectionDisabled={bulkBusy || (!isSelected && selectedIds.size >= CONVERSATION_BULK_MAX)}
@@ -1470,7 +1841,9 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
             paneClass,
             'flex flex-1 flex-col',
             openId
-              ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_17.5rem] xl:gap-2.5 xl:overflow-hidden 2xl:grid-cols-[minmax(0,1fr)_19rem]'
+              ? crmDrawerOpen
+                ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_18rem] xl:gap-2.5 xl:overflow-hidden 2xl:grid-cols-[minmax(0,1fr)_19.5rem]'
+                : 'xl:overflow-hidden'
               : 'overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs',
             !readingVisible && 'hidden',
           )}
@@ -1488,6 +1861,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                 <ConversationThread
                   key={openId}
                   conversationId={openId}
+                  headerActions={split ? crmToggleButton : undefined}
                   paused={covered || !readingVisible}
                   verifyOnMount={deferredInitialOpen}
                   onGone={leave}
@@ -1495,9 +1869,16 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                   onOpenConversation={(id) => onSearch({ ...search, c: id })}
                 />
               </div>
-              <div className="min-h-0 min-w-0 border-t border-border/70 bg-card xl:overflow-y-auto xl:overscroll-contain xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs">
-                <ContactPanel key={openId} conversationId={openId} paused={covered || !readingVisible} verifyOnMount={deferredInitialOpen} onOpen={(id) => onSearch({ ...search, c: id })} onErased={leaveAfterErase} />
-              </div>
+              {(!split || crmDrawerOpen) && (
+                <aside
+                  id={crmDrawerId}
+                  aria-label={ti('crmDrawer.label')}
+                  data-testid="inbox-crm-drawer"
+                  className="min-h-0 min-w-0 border-t border-border/70 bg-card xl:overflow-y-auto xl:overscroll-contain xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs"
+                >
+                  <ContactPanel key={openId} conversationId={openId} paused={covered || !readingVisible} verifyOnMount={deferredInitialOpen} onOpen={(id) => onSearch({ ...search, c: id })} onErased={leaveAfterErase} />
+                </aside>
+              )}
             </>
           ) : split && showNoChannels ? (
             <NoChannelsEmpty slug={slug} address={org.data?.conversationAddress ?? null} canConnect={canWrite} />

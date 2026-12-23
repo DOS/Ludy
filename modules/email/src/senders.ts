@@ -29,6 +29,7 @@ import {
   vietnamToday,
   type EmailApiGuardEvaluateResult,
   type EmailApiGuardResumeResult,
+  type EmailByoProvider,
   type EmailDeliverabilityHealth,
   type EmailDmarcPolicy,
   type EmailFrom,
@@ -51,11 +52,15 @@ import { readOrgEmailLocale } from './org-locale.ts';
 import {
   MAX_SENDER_DOMAINS_PER_ORG,
   RECHECK_MIN_SECONDS,
+  effectiveSpfInclude,
+  effectiveSpfOk,
   expectedRecords,
+  hasPendingSpfRecheck,
   marketingEligible,
   nextStatus,
   normalizeDomain,
   resolveFrom,
+  spfCheckedIncludeToken,
   spfIncludeOf,
   type DomainEvaluation,
   type SenderDomainState,
@@ -111,6 +116,7 @@ interface Row {
   dkim_public_key: string;
   txt_ok: boolean | null;
   spf_ok: boolean | null;
+  spf_checked_include: string | null;
   dkim_ok: boolean | null;
   dmarc_present: boolean | null;
   dmarc_policy: EmailDmarcPolicy | null;
@@ -123,14 +129,25 @@ interface Row {
 }
 
 const COLUMNS = [
-  'id', 'domain', 'status', 'is_default', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error',
+  'id', 'domain', 'status', 'is_default', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'spf_checked_include', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error',
   'held_elsewhere', 'verified_at', 'failing_since', 'checked_at', 'created_at',
 ] as const;
 
 const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
 
-export function senderDomainView(row: Row): EmailSenderDomain {
-  const found = { verify: row.txt_ok, spf: row.spf_ok, dkim: row.dkim_ok, dmarc: row.dmarc_present } as const;
+export function senderDomainView(
+  row: Row,
+  spfInclude: string | null = spfIncludeOf(),
+  hasByoProvider = false,
+): EmailSenderDomain {
+  const spfOk = effectiveSpfOk({
+    checkedAt: row.checked_at,
+    spfOk: row.spf_ok,
+    spfCheckedInclude: row.spf_checked_include,
+    effectiveInclude: spfInclude,
+    hasByoProvider,
+  });
+  const found = { verify: row.txt_ok, spf: spfOk, dkim: row.dkim_ok, dmarc: row.dmarc_present } as const;
   // A check that could not read leaves the flags as they were; they show as found or not found only when the last check read them.
   return {
     id: row.id,
@@ -138,18 +155,32 @@ export function senderDomainView(row: Row): EmailSenderDomain {
     status: row.status,
     isDefault: row.is_default,
     dmarcPolicy: row.dmarc_policy,
-    records: expectedRecords({ domain: row.domain, verifyToken: row.verify_token, dkimSelector: row.dkim_selector, dkimPublicKey: row.dkim_public_key }).map((r) => ({
+    records: expectedRecords(
+      { domain: row.domain, verifyToken: row.verify_token, dkimSelector: row.dkim_selector, dkimPublicKey: row.dkim_public_key },
+      spfInclude,
+    ).map((r) => ({
       ...r,
       ok: row.checked_at === null ? null : found[r.purpose],
     })),
     checkError: row.check_error,
     heldElsewhere: row.held_elsewhere,
-    marketingReady: marketingEligible({ status: row.status, spfOk: row.spf_ok, dkimOk: row.dkim_ok, dmarcPresent: row.dmarc_present }),
+    marketingReady: marketingEligible({ status: row.status, spfOk, dkimOk: row.dkim_ok, dmarcPresent: row.dmarc_present }, spfInclude),
     verifiedAt: iso(row.verified_at),
     failingSince: iso(row.failing_since),
     checkedAt: iso(row.checked_at),
     createdAt: row.created_at.toISOString(),
   };
+}
+
+// Reads the member-readable active BYO provider mirror on ludy_email.marketing_setting so every org role
+// (owner, admin, member, system) evaluates the same effective SPF include without hitting provider_account RLS.
+async function orgByoProviderOf(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<EmailByoProvider | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_email.marketing_setting')
+    .select(['byo_provider'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return (row?.byo_provider as EmailByoProvider | null | undefined) ?? null;
 }
 
 async function domainsOf(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<Row[]> {
@@ -181,8 +212,9 @@ export const emailSenderDomainAdd = defineCommand({
       .returning(COLUMNS)
       .executeTakeFirstOrThrow();
     await sql`SELECT ludy_email.dkim_key_put(${inserted.id}::uuid, ${input.credential.keyId}, decode(${input.credential.envelope}, 'base64'))`.execute(ctx.trx);
+    const byoProvider = await orgByoProviderOf(ctx);
     ctx.audit({ domain });
-    return senderDomainView(inserted as Row);
+    return senderDomainView(inserted as Row, effectiveSpfInclude(byoProvider), byoProvider !== null);
   },
 });
 
@@ -236,7 +268,7 @@ export const emailSenderDomainRecordCheck = defineCommand({
   access: 'system',
   writes: [
     tableWrite(emailManifest.tables, 'ludy_email', 'sender_domain', [
-      'status', 'is_default', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error', 'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'next_check_at', 'updated_at',
+      'status', 'is_default', 'txt_ok', 'spf_ok', 'spf_checked_include', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error', 'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'next_check_at', 'updated_at',
     ]),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', [
       'org_id', 'id', 'user_id', 'kind', 'dedupe_key', 'event_id', 'subject_type', 'subject_id', 'detail', 'created_at',
@@ -245,13 +277,36 @@ export const emailSenderDomainRecordCheck = defineCommand({
   handler: async (ctx, input): Promise<{ status: SenderDomainStatus }> => {
     const row = await ctx.trx
       .selectFrom('ludy_email.sender_domain')
-      .select(['domain', 'status', 'is_default', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'verified_at', 'failing_since', 'unavailable_since'])
+      .select(['domain', 'status', 'is_default', 'txt_ok', 'spf_ok', 'spf_checked_include', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'verified_at', 'failing_since', 'unavailable_since'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forUpdate()
       .executeTakeFirst();
     if (!row) throw notFound();
     const previous = row.status as SenderDomainStatus;
+    if (input.spfCheckedInclude !== undefined) {
+      const currentByo = await activeProviderAccountOf(ctx);
+      const currentInclude = effectiveSpfInclude(currentByo?.provider ?? null);
+      if (spfCheckedIncludeToken(input.spfCheckedInclude) !== spfCheckedIncludeToken(currentInclude)) {
+        // In-flight DNS check evaluated an outdated SPF include (provider switched, connected, or disconnected
+        // while the check was running): do not apply its stale status or extend next_check_at; reschedule now.
+        await ctx.trx
+          .updateTable('ludy_email.sender_domain')
+          .set({ next_check_at: ctx.now, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.id)
+          .execute();
+        ctx.audit({
+          domain: row.domain,
+          previous,
+          status: previous,
+          staleSpfInclude: true,
+        });
+        return { status: previous };
+      }
+    }
+    const recordedSpfInclude =
+      input.spfCheckedInclude !== undefined ? spfCheckedIncludeToken(input.spfCheckedInclude) : null;
     const evaluation: DomainEvaluation = {
       txtOk: input.txtOk,
       spfOk: input.spfOk,
@@ -286,6 +341,7 @@ export const emailSenderDomainRecordCheck = defineCommand({
           is_default: nextIsDefault,
           txt_ok: input.txtChecked === true ? evaluation.txtOk : row.txt_ok,
           spf_ok: input.spfChecked === true ? evaluation.spfOk : row.spf_ok,
+          spf_checked_include: input.spfChecked === true ? recordedSpfInclude : row.spf_checked_include,
           dkim_ok: input.dkimChecked === true ? evaluation.dkimOk : row.dkim_ok,
           dmarc_present: input.dmarcChecked === true ? evaluation.dmarcPresent : row.dmarc_present,
           dmarc_policy: input.dmarcChecked === true ? resolvedDmarcPolicy : row.dmarc_policy,
@@ -321,6 +377,10 @@ export const emailSenderDomainRecordCheck = defineCommand({
         is_default: nextIsDefault,
         txt_ok: input.txtChecked === false ? null : evaluation.txtOk,
         spf_ok: input.spfChecked === false ? null : evaluation.spfOk,
+        // Non-unavailable branch (unavailable branch above preserves row.spf_checked_include): store the
+        // attempted include even when spfChecked === false so 24h/1h backoff is preserved; undefined only
+        // occurs from pre-migration workers during rolling deploys and intentionally writes NULL for reclaim.
+        spf_checked_include: recordedSpfInclude,
         dkim_ok: input.dkimChecked === false ? null : evaluation.dkimOk,
         dmarc_present: input.dmarcChecked === false ? null : evaluation.dmarcPresent,
         dmarc_policy: input.dmarcChecked === false ? null : resolvedDmarcPolicy,
@@ -386,8 +446,9 @@ export const emailSenderDomainSetDefault = defineCommand({
       throw new DomainError('SENDER_DOMAIN_NOT_VERIFIED', 422, 'Chỉ tên miền đã xác minh mới có thể đặt làm mặc định');
     }
     if (row.is_default) {
+      const byoProvider = await orgByoProviderOf(ctx);
       ctx.audit({ domain: row.domain, alreadyDefault: true });
-      return senderDomainView(row);
+      return senderDomainView(row, effectiveSpfInclude(byoProvider), byoProvider !== null);
     }
     await ctx.trx
       .updateTable('ludy_email.sender_domain')
@@ -403,8 +464,9 @@ export const emailSenderDomainSetDefault = defineCommand({
       .where('id', '=', input.id)
       .returning(COLUMNS)
       .executeTakeFirstOrThrow()) as Row;
+    const byoProvider = await orgByoProviderOf(ctx);
     ctx.audit({ domain: updated.domain });
-    return senderDomainView(updated);
+    return senderDomainView(updated, effectiveSpfInclude(byoProvider), byoProvider !== null);
   },
 });
 
@@ -746,6 +808,7 @@ export const emailDeliverabilityHealth = defineQuery({
 
     const activeByo = await activeProviderAccountOf(ctx);
     const byoSummary = providerAccountByoSummary(activeByo);
+    const effectiveInclude = effectiveSpfInclude(activeByo?.provider ?? null);
 
     return {
       marketing: {
@@ -797,13 +860,7 @@ export const emailDeliverabilityHealth = defineQuery({
         mailProvider: activeByo ? activeByo.provider : configuredMailProvider(),
         complaintsSupported: activeByo ? activeByo.webhook_configured : complaintsSupported(),
         requireVerifiedDomain: apiRequiresVerifiedDomain(),
-        spfInclude: activeByo
-          ? activeByo.provider === 'ses'
-            ? 'amazonses.com'
-            : activeByo.provider === 'postmark'
-              ? 'spf.mtasv.net'
-              : null
-          : spfIncludeOf(),
+        spfInclude: effectiveInclude,
         byoProvider: byoSummary,
       },
       domains: domainRows.map((d) => ({
@@ -812,7 +869,13 @@ export const emailDeliverabilityHealth = defineQuery({
         status: d.status,
         isDefault: d.is_default,
         effectiveDefault: defaultId !== null && d.id === defaultId,
-        spfOk: d.spf_ok,
+        spfOk: effectiveSpfOk({
+          checkedAt: d.checked_at,
+          spfOk: d.spf_ok,
+          spfCheckedInclude: d.spf_checked_include,
+          effectiveInclude,
+          hasByoProvider: activeByo !== null,
+        }),
         dkimOk: d.dkim_ok,
         dmarcPresent: d.dmarc_present,
         dmarcPolicy: effectiveDmarcPolicy(d.dmarc_present, d.dmarc_policy),
@@ -825,7 +888,12 @@ export const emailSenderDomainList = defineQuery({
   name: 'email.sender_domain.list',
   input: z.strictObject({}),
   access: MANAGERS,
-  handler: async (ctx): Promise<EmailSenderDomainList> => ({ domains: (await domainsOf(ctx)).map(senderDomainView) }),
+  handler: async (ctx): Promise<EmailSenderDomainList> => {
+    const rows = await domainsOf(ctx);
+    const byoProvider = await orgByoProviderOf(ctx);
+    const spfInclude = effectiveSpfInclude(byoProvider);
+    return { domains: rows.map((row) => senderDomainView(row, spfInclude, byoProvider !== null)) };
+  },
 });
 
 const addressOf = (sender: string): string => /<([^<>@\s]+@[^<>\s]+)>\s*$/.exec(sender)?.[1] ?? sender.trim();
@@ -840,25 +908,39 @@ export const emailSenderFrom = defineQuery({
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
     const fallback = deploymentSender();
     const rows = await domainsOf(ctx);
+    const byoProvider = input.stream === 'marketing' ? await orgByoProviderOf(ctx) : null;
+    const spfInclude = effectiveSpfInclude(byoProvider);
     const domains: SenderDomainState[] = rows.map((r) => ({
       domain: r.domain,
       status: r.status,
       isDefault: r.is_default,
-      spfOk: r.spf_ok,
+      spfOk:
+        input.stream === 'marketing'
+          ? effectiveSpfOk({
+              checkedAt: r.checked_at,
+              spfOk: r.spf_ok,
+              spfCheckedInclude: r.spf_checked_include,
+              effectiveInclude: spfInclude,
+              hasByoProvider: byoProvider !== null,
+            })
+          : r.spf_ok,
       dkimOk: r.dkim_ok,
       dmarcPresent: r.dmarc_present,
     }));
     if (input.stream !== 'marketing' && !domains.some((d) => d.status === 'verified') && !fallback) {
       throw new DomainError('MAIL_NOT_CONFIGURED', 503, 'Máy chủ này chưa cấu hình địa chỉ gửi thư');
     }
-    const decision = resolveFrom({
-      stream: input.stream,
-      orgName: tenant?.name ?? '',
-      orgReplyTo: input.replyTo ?? null,
-      ...(input.localPart ? { localPart: input.localPart } : {}),
-      deploymentFrom: fallback ? addressOf(fallback) : '',
-      domains,
-    });
+    const decision = resolveFrom(
+      {
+        stream: input.stream,
+        orgName: tenant?.name ?? '',
+        orgReplyTo: input.replyTo ?? null,
+        ...(input.localPart ? { localPart: input.localPart } : {}),
+        deploymentFrom: fallback ? addressOf(fallback) : '',
+        domains,
+      },
+      spfInclude,
+    );
     return decision.ok
       ? { ok: true, address: decision.address, name: decision.name, replyTo: decision.replyTo, domain: decision.domain, code: null }
       : { ok: false, address: null, name: null, replyTo: null, domain: null, code: decision.code };
@@ -896,6 +978,45 @@ export const emailSenderTransactionalFrom = defineQuery({
   },
 });
 
+const zEmailMarketingSpfPendingInput = z.strictObject({ messageId: z.string().uuid() });
+
+// System-only guard called by the mail worker before transitioning a queued marketing mail to `sending`.
+// While a verified DMARC-ready domain's SPF result is temporarily pending recheck after connecting,
+// switching, or disconnecting a BYO provider, leave queued marketing rows untouched in `queued` rather
+// than burning them as terminal TEMPLATE_DATA failures (#12104).
+export const emailSenderMarketingSpfPending = defineQuery({
+  name: 'email.sender.marketing_spf_pending',
+  input: zEmailMarketingSpfPendingInput,
+  access: 'system',
+  handler: async (ctx, input): Promise<{ pending: boolean }> => {
+    const msg = await ctx.trx
+      .selectFrom('ludy_kernel.mail_message')
+      .select(['stream', 'template_key'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!msg || msg.stream !== 'marketing' || !msg.template_key.startsWith('email.')) return { pending: false };
+    const rows = await domainsOf(ctx);
+    const activeByo = await activeProviderAccountOf(ctx);
+    const byoProvider = activeByo?.provider ?? null;
+    const spfInclude = effectiveSpfInclude(byoProvider);
+    return {
+      pending: hasPendingSpfRecheck(
+        rows.map((r) => ({
+          status: r.status,
+          checkedAt: r.checked_at,
+          spfOk: r.spf_ok,
+          spfCheckedInclude: r.spf_checked_include,
+          dkimOk: r.dkim_ok,
+          dmarcPresent: r.dmarc_present,
+        })),
+        spfInclude,
+        byoProvider !== null,
+      ),
+    };
+  },
+});
+
 export const senderCommands = [
   emailSenderDomainAdd,
   emailSenderDomainCheck,
@@ -905,4 +1026,4 @@ export const senderCommands = [
   emailApiGuardEvaluate,
   emailApiGuardResume,
 ];
-export const senderQueries = [emailSenderDomainList, emailSenderFrom, emailSenderTransactionalFrom, emailDeliverabilityHealth];
+export const senderQueries = [emailSenderDomainList, emailSenderFrom, emailSenderTransactionalFrom, emailDeliverabilityHealth, emailSenderMarketingSpfPending];

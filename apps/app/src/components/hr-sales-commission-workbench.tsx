@@ -267,6 +267,41 @@ export function canApproveCommissionLine(
   return { allowed: true, reason: 'ok' };
 }
 
+export interface CommissionRejectGuardContext {
+  currentEmployeeId: string | null;
+  isSoleOwnerOpc: boolean;
+  payrollMonthLocked: boolean;
+}
+
+export interface CommissionRejectGuardResult {
+  allowed: boolean;
+  reason: 'ok' | 'sole_owner_opc' | 'not_draft' | 'payroll_locked' | 'self_rejection_blocked';
+}
+
+/**
+ * Mirrors backend `commissionStatementReject`: blocks beneficiary self-rejection (unless
+ * sole-owner OPC), while allowing non-beneficiary draft creators to reject as well as cancel.
+ */
+export function canRejectCommissionLine(
+  line: Pick<HrCommissionStatementLineView, 'status' | 'employeeId'>,
+  ctx: CommissionRejectGuardContext,
+): CommissionRejectGuardResult {
+  if (line.status !== 'draft') {
+    return { allowed: false, reason: 'not_draft' };
+  }
+  if (ctx.payrollMonthLocked) {
+    return { allowed: false, reason: 'payroll_locked' };
+  }
+  const isSelfEmployee = ctx.currentEmployeeId !== null && line.employeeId === ctx.currentEmployeeId;
+  if (isSelfEmployee) {
+    if (ctx.isSoleOwnerOpc) {
+      return { allowed: true, reason: 'sole_owner_opc' };
+    }
+    return { allowed: false, reason: 'self_rejection_blocked' };
+  }
+  return { allowed: true, reason: 'ok' };
+}
+
 export interface DeterministicCommissionFlags {
   unpaidOrderRiskCount: number;
   clawbackOrDuplicateCount: number;
@@ -687,10 +722,15 @@ export function HrSalesCommissionWorkbench({
   const [clawbackCreateResult, setClawbackCreateResult] =
     useState<HrCommissionClawbackCreateResult | null>(null);
 
-  // Per-row decision notes, sync/export/brief state, and highlighted original line
+  // Per-row decision notes, sync/export/brief state, and inspected original line drawer
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
   const [highlightedLineId, setHighlightedLineId] = useState<string | null>(null);
-  const [pendingJumpLineId, setPendingJumpLineId] = useState<string | null>(null);
+  const [inspectedOriginTarget, setInspectedOriginTarget] = useState<{
+    originalLineId: string;
+    clawbackLineId: string;
+    employeeId: string;
+    legalEntityId: string;
+  } | null>(null);
   const [syncResult, setSyncResult] = useState<HrCommissionSyncPayrollResult | null>(null);
   const [exportNotice, setExportNotice] = useState<{
     filename: string;
@@ -706,6 +746,7 @@ export function HrSalesCommissionWorkbench({
   const prevDepartmentRef = useRef<string>(departmentFilter);
   const prevAttrScopeRef = useRef<string>(`${attrPlanId}|${attrBasisOverride}`);
   const scrolledOnReadyRef = useRef<boolean>(false);
+  const lastFocusedOriginKeyRef = useRef<string | null>(null);
 
   // Reset transient state cleanly when switching legal entity.
   useEffect(() => {
@@ -721,7 +762,7 @@ export function HrSalesCommissionWorkbench({
     setManualClawbackOfLineId('');
     setManualFormError(null);
     setHighlightedLineId(null);
-    setPendingJumpLineId(null);
+    setInspectedOriginTarget(null);
     setPreviewResult(null);
     setGenerateResult(null);
     setClawbackScanResult(null);
@@ -937,10 +978,59 @@ export function HrSalesCommissionWorkbench({
     ...ONCE,
   });
 
+  const inspectedOriginFromTable = inspectedOriginTarget
+    ? (lineById.get(inspectedOriginTarget.originalLineId) ?? null)
+    : null;
+
+  // Fetch the referenced original line in isolation without modifying active table filters when
+  // a clawback points to an approved commission line from an earlier month or filtered-out view.
+  const inspectedOriginQuery = useQuery({
+    ...orpc.hr.commission.statement.list.queryOptions({
+      input: {
+        ...(isAdmin && (inspectedOriginTarget?.legalEntityId || effectiveLegalEntityId)
+          ? { legalEntityId: inspectedOriginTarget?.legalEntityId || effectiveLegalEntityId }
+          : {}),
+        ...(inspectedOriginTarget ? { employeeId: inspectedOriginTarget.employeeId } : {}),
+        status: 'approved',
+        lineKind: 'commission',
+        limit: 500,
+      },
+    }),
+    enabled:
+      inspectedOriginTarget !== null &&
+      inspectedOriginFromTable === null &&
+      listOverride === undefined,
+    ...ONCE,
+  });
+
+  const inspectedOriginLine = useMemo<HrCommissionStatementLineView | null>(() => {
+    if (!inspectedOriginTarget) return null;
+    if (inspectedOriginFromTable) return inspectedOriginFromTable;
+    return (
+      inspectedOriginQuery.data?.items.find((l) => l.id === inspectedOriginTarget.originalLineId) ??
+      null
+    );
+  }, [inspectedOriginFromTable, inspectedOriginQuery.data?.items, inspectedOriginTarget]);
+
+  const manualClawbackSourcesLoading =
+    listOverride === undefined &&
+    manualFormOpen &&
+    manualLineKind === 'clawback' &&
+    targetManualEmployeeId !== '' &&
+    manualClawbackSourcesQuery.isLoading;
+
+  const manualClawbackSourcesError =
+    listOverride === undefined &&
+    manualFormOpen &&
+    manualLineKind === 'clawback' &&
+    targetManualEmployeeId !== ''
+      ? manualClawbackSourcesQuery.error
+      : null;
+
   const approvedPositiveLinesForManualEmployee = useMemo(() => {
     if (!targetManualEmployeeId) return [];
     const sourcePool =
-      listOverride !== undefined ? items : (manualClawbackSourcesQuery.data?.items ?? items);
+      listOverride !== undefined ? items : (manualClawbackSourcesQuery.data?.items ?? []);
     return sourcePool.filter(
       (l) =>
         l.employeeId === targetManualEmployeeId &&
@@ -1261,7 +1351,7 @@ export function HrSalesCommissionWorkbench({
       const scopeAtRequest = briefScopeKeyRef.current;
       const result = await client.hr.commission.brief({
         ...(isAdmin && effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
-        ...(validMonth ? { periodMonth: trimmedMonth } : {}),
+        periodMonth: trimmedMonth,
         ...(isAdmin && departmentFilter ? { departmentId: departmentFilter } : {}),
         lang: locale,
       });
@@ -1485,24 +1575,47 @@ export function HrSalesCommissionWorkbench({
   };
 
   useEffect(() => {
-    if (!pendingJumpLineId || isStaleListData) return;
-    if (!items.some((l) => l.id === pendingJumpLineId)) return;
-    if (focusLineElement(pendingJumpLineId)) {
-      setPendingJumpLineId(null);
-    }
-  }, [pendingJumpLineId, isStaleListData, items]);
-
-  const jumpToOriginalLine = (originalLineId: string) => {
-    setHighlightedLineId(originalLineId);
-    if (focusLineElement(originalLineId)) {
-      setPendingJumpLineId(null);
+    if (!inspectedOriginTarget) {
+      lastFocusedOriginKeyRef.current = null;
       return;
     }
-    // Original line is likely in a prior month or hidden by status/kind filters: widen filters and jump once loaded.
-    setPendingJumpLineId(originalLineId);
-    setPeriodMonth('');
-    setStatusFilter('');
-    setLineKindFilter('');
+    const focusKey = `${inspectedOriginTarget.clawbackLineId}:${inspectedOriginTarget.originalLineId}`;
+    if (lastFocusedOriginKeyRef.current === focusKey) return;
+    lastFocusedOriginKeyRef.current = focusKey;
+    if (inspectedOriginFromTable) return;
+    if (typeof document === 'undefined') return;
+    const drawerEl = document.getElementById('hr-commission-origin-detail-drawer');
+    if (!drawerEl) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof drawerEl.scrollIntoView === 'function') {
+      drawerEl.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+    }
+    if (typeof drawerEl.focus === 'function') {
+      drawerEl.focus({ preventScroll: true });
+    }
+  }, [inspectedOriginTarget, inspectedOriginFromTable]);
+
+  const inspectOriginalLine = (clawbackLine: HrCommissionStatementLineView) => {
+    if (!clawbackLine.clawbackOfLineId) return;
+    if (inspectedOriginTarget?.clawbackLineId === clawbackLine.id) {
+      setInspectedOriginTarget(null);
+      setHighlightedLineId(null);
+      return;
+    }
+    const originalLineId = clawbackLine.clawbackOfLineId;
+    setHighlightedLineId(originalLineId);
+    if (lineById.has(originalLineId)) {
+      focusLineElement(originalLineId);
+    }
+    setInspectedOriginTarget({
+      originalLineId,
+      clawbackLineId: clawbackLine.id,
+      employeeId: clawbackLine.employeeId,
+      legalEntityId: clawbackLine.legalEntityId,
+    });
   };
 
   // In department_self mode, silently hide if caller is not a department manager (403)
@@ -1525,6 +1638,17 @@ export function HrSalesCommissionWorkbench({
   const selectedClawbackCount = (clawbackScanResult?.candidates ?? []).filter(
     (c) => !c.hasExistingClawback && selectedClawbacks[c.sourceLineId],
   ).length;
+
+  const lyBriefMatchesActiveMonth =
+    lyBrief !== null && validMonth && lyBrief.periodMonth === trimmedMonth;
+  const lyBriefMarginSpikeWarn =
+    lyBriefMatchesActiveMonth &&
+    lyBrief.checks.some(
+      (c) => c.code === 'commission_pool_margin_spike' && c.severity === 'warn',
+    );
+  const showMarginSpikeWarning =
+    validMonth &&
+    (lyBriefMatchesActiveMonth ? lyBriefMarginSpikeWarn : deterministicFlags.marginSpikeFlagged);
 
   const fallbackSource = previewResult ?? generateResult;
   const showAppsOffBanner =
@@ -1622,8 +1746,12 @@ export function HrSalesCommissionWorkbench({
               variant="outline"
               className={PHONE_TARGET}
               loading={lyBriefMut.isPending}
-              disabled={lyBriefMut.isPending}
-              onClick={() => lyBriefMut.mutate()}
+              disabled={!validMonth || lyBriefMut.isPending}
+              aria-describedby={!validMonth ? 'hr-commission-ly-brief-month-hint' : undefined}
+              onClick={() => {
+                if (!validMonth) return;
+                lyBriefMut.mutate();
+              }}
               data-testid="hr-commission-ly-brief-btn"
             >
               {t('lyBriefBtn')}
@@ -1631,6 +1759,16 @@ export function HrSalesCommissionWorkbench({
           )}
         </div>
       </div>
+
+      {isVndOrg && !validMonth && (
+        <p
+          id="hr-commission-ly-brief-month-hint"
+          className="text-xs text-muted-foreground"
+          data-testid="hr-commission-ly-brief-month-hint"
+        >
+          {t('lyBriefMonthRequiredHint')}
+        </p>
+      )}
 
       {!isVndOrg && (
         <div
@@ -2704,22 +2842,52 @@ export function HrSalesCommissionWorkbench({
                   <Label htmlFor="hr-comm-manual-orig" className="text-xs">
                     {t('manualClawbackOriginalLabel')}
                   </Label>
-                  <NativeSelect
-                    id="hr-comm-manual-orig"
-                    className={PHONE_SELECT_TARGET}
-                    value={manualClawbackOfLineId}
-                    onChange={(e) => setManualClawbackOfLineId(e.target.value)}
-                    data-testid="hr-commission-manual-original-select"
-                  >
-                    <NativeSelectOption value="">{t('selectOriginalLineOption')}</NativeSelectOption>
-                    {approvedPositiveLinesForManualEmployee.map((orig) => (
-                      <NativeSelectOption key={orig.id} value={orig.id}>
-                        {(orig.sourceOrderNumber ?? orig.periodMonth) +
-                          ' - ' +
-                          f.money(orig.commissionAmountVnd, 'VND')}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
+                  {manualClawbackSourcesLoading ? (
+                    <p
+                      role="status"
+                      className="text-xs text-muted-foreground"
+                      data-testid="hr-commission-manual-original-loading"
+                    >
+                      {t('manualClawbackSourcesLoading')}
+                    </p>
+                  ) : manualClawbackSourcesError ? (
+                    <div
+                      className="space-y-1"
+                      data-testid="hr-commission-manual-original-error"
+                    >
+                      <ErrorText>{renderDomainError(manualClawbackSourcesError)}</ErrorText>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className={PHONE_TARGET}
+                        disabled={manualClawbackSourcesQuery.isFetching}
+                        onClick={() => {
+                          void manualClawbackSourcesQuery.refetch();
+                        }}
+                        data-testid="hr-commission-manual-original-retry"
+                      >
+                        {t('retryBtn')}
+                      </Button>
+                    </div>
+                  ) : (
+                    <NativeSelect
+                      id="hr-comm-manual-orig"
+                      className={PHONE_SELECT_TARGET}
+                      value={manualClawbackOfLineId}
+                      onChange={(e) => setManualClawbackOfLineId(e.target.value)}
+                      data-testid="hr-commission-manual-original-select"
+                    >
+                      <NativeSelectOption value="">{t('selectOriginalLineOption')}</NativeSelectOption>
+                      {approvedPositiveLinesForManualEmployee.map((orig) => (
+                        <NativeSelectOption key={orig.id} value={orig.id}>
+                          {(orig.sourceOrderNumber ?? orig.periodMonth) +
+                            ' - ' +
+                            f.money(orig.commissionAmountVnd, 'VND')}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="hr-comm-manual-refund" className="text-xs">
@@ -2781,7 +2949,12 @@ export function HrSalesCommissionWorkbench({
               size="sm"
               className={PHONE_TARGET}
               loading={createManualMut.isPending}
-              disabled={activePeriodLocked || createManualMut.isPending}
+              disabled={
+                activePeriodLocked ||
+                createManualMut.isPending ||
+                (manualLineKind === 'clawback' &&
+                  (manualClawbackSourcesLoading || Boolean(manualClawbackSourcesError)))
+              }
               data-testid="hr-commission-manual-submit-btn"
             >
               {t('manualSubmitBtn')}
@@ -2973,13 +3146,7 @@ export function HrSalesCommissionWorkbench({
           {t('checkClawbackBadge', { count: String(deterministicFlags.clawbackOrDuplicateCount) })}
         </Badge>
         <Badge
-          variant={
-            (lyBrief?.checks.find((c) => c.code === 'commission_pool_margin_spike')?.severity ===
-              'warn') ||
-            (!lyBrief && deterministicFlags.marginSpikeFlagged)
-              ? 'warning'
-              : 'outline'
-          }
+          variant={showMarginSpikeWarning ? 'warning' : 'outline'}
           data-testid="hr-commission-check-margin"
         >
           {t('checkMarginBadge', { pct: deterministicFlags.commissionMarginPct })}
@@ -2996,6 +3163,13 @@ export function HrSalesCommissionWorkbench({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-medium text-foreground">{t('lyBriefTitle')}</span>
+              <Badge
+                variant="secondary"
+                className="tabular-nums"
+                data-testid="hr-commission-ly-brief-period-badge"
+              >
+                {lyBrief.periodMonth}
+              </Badge>
               <Badge variant="proposal" data-testid="hr-commission-ly-brief-tainted-badge">
                 {t('lyBriefDraftBadge')}
               </Badge>
@@ -3277,6 +3451,130 @@ export function HrSalesCommissionWorkbench({
       {rejectMut.error && <ErrorText>{renderDomainError(rejectMut.error)}</ErrorText>}
       {cancelMut.error && <ErrorText>{renderDomainError(cancelMut.error)}</ErrorText>}
 
+      {/* Inline Cross-Month Original Commission Line Inspector (preserves active table filters) */}
+      {inspectedOriginTarget && (
+        <div
+          id="hr-commission-origin-detail-drawer"
+          role="region"
+          aria-label={t('originDetailTitle')}
+          tabIndex={-1}
+          className="space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs outline-none"
+          data-testid="hr-commission-origin-detail-drawer"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-foreground">{t('originDetailTitle')}</h3>
+              {inspectedOriginLine && (
+                <Badge
+                  variant="secondary"
+                  className="tabular-nums"
+                  data-testid="hr-commission-origin-detail-period"
+                >
+                  {t('originDetailPeriod', { period: inspectedOriginLine.periodMonth })}
+                </Badge>
+              )}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={PHONE_TARGET}
+              onClick={() => {
+                setInspectedOriginTarget(null);
+                setHighlightedLineId(null);
+              }}
+              data-testid="hr-commission-origin-detail-close"
+            >
+              {t('closePanelBtn')}
+            </Button>
+          </div>
+
+          {inspectedOriginLine === null && inspectedOriginQuery.isLoading ? (
+            <p
+              role="status"
+              className="text-muted-foreground"
+              data-testid="hr-commission-origin-detail-loading"
+            >
+              {t('originDetailLoading')}
+            </p>
+          ) : inspectedOriginLine === null && inspectedOriginQuery.error ? (
+            <div data-testid="hr-commission-origin-detail-error">
+              <LoadError
+                error={inspectedOriginQuery.error}
+                refetch={inspectedOriginQuery.refetch}
+                isFetching={inspectedOriginQuery.isFetching}
+              />
+            </div>
+          ) : inspectedOriginLine === null ? (
+            <p
+              className="text-muted-foreground"
+              data-testid="hr-commission-origin-detail-not-found"
+            >
+              {t('originDetailNotFound', { ref: inspectedOriginTarget.originalLineId.slice(0, 8) })}
+            </p>
+          ) : (
+            <div className="space-y-2" data-testid="hr-commission-origin-detail-body">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-foreground">
+                  {inspectedOriginLine.employeeName ?? inspectedOriginLine.employeeId}
+                </span>
+                <span className="text-muted-foreground tabular-nums">
+                  {[
+                    inspectedOriginLine.sourceOrderNumber ??
+                      t(`sourceKinds.${inspectedOriginLine.sourceKind}`),
+                    inspectedOriginLine.departmentName,
+                    inspectedOriginLine.orderDate ? f.date(inspectedOriginLine.orderDate) : null,
+                    inspectedOriginLine.planName,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+                <Badge variant={LINE_STATUS_BADGE[inspectedOriginLine.status]}>
+                  {t(`statuses.${inspectedOriginLine.status}`)}
+                </Badge>
+                <Badge variant={SETTLEMENT_BADGE[inspectedOriginLine.settlementState]}>
+                  {t(`settlementStates.${inspectedOriginLine.settlementState}`)}
+                </Badge>
+                {inspectedOriginLine.payrollRunId !== null && (
+                  <Badge variant="outline">{t('syncedBadge')}</Badge>
+                )}
+              </div>
+              <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <div>
+                  <dt className="text-muted-foreground">{t('colEligibleRevenue')}</dt>
+                  <dd className="font-semibold text-foreground tabular-nums">
+                    <MoneyText>{f.money(inspectedOriginLine.eligibleRevenueVnd, 'VND')}</MoneyText>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t('colRateAttainment')}</dt>
+                  <dd className="font-semibold text-foreground tabular-nums">
+                    {inspectedOriginLine.effectiveRatePct}%
+                    {inspectedOriginLine.quotaAttainmentPct !== null
+                      ? ` · ${t('attainmentShort', { pct: inspectedOriginLine.quotaAttainmentPct })}`
+                      : ''}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t('colCommission')}</dt>
+                  <dd className="font-semibold text-foreground tabular-nums">
+                    <MoneyText>{f.money(inspectedOriginLine.commissionAmountVnd, 'VND')}</MoneyText>
+                  </dd>
+                </div>
+              </dl>
+              {inspectedOriginLine.note && (
+                <p className="text-muted-foreground">{inspectedOriginLine.note}</p>
+              )}
+              {inspectedOriginLine.decisionNote && (
+                <p className="text-muted-foreground">
+                  {t('decisionNotePrefix', { note: inspectedOriginLine.decisionNote })}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Statement Lines Table */}
       {trimmedMonth !== '' && !validMonth ? (
         <p className="text-xs text-warning" role="status" data-testid="hr-commission-invalid-month-hint">
@@ -3323,11 +3621,27 @@ export function HrSalesCommissionWorkbench({
                   d.managerUserId !== beneficiaryUserId &&
                   d.managerUserId !== line.createdBy,
               );
+            const lineHasOtherDeptManagerForReject =
+              line.departmentId !== null &&
+              departments.some(
+                (d) =>
+                  d.id === line.departmentId &&
+                  d.managerUserId !== null &&
+                  d.managerUserId !== currentUserId &&
+                  d.managerUserId !== beneficiaryUserId,
+              );
             const effectiveSoleOwnerForLine = isSoleOwnerOpc && !lineHasOtherDeptManager;
+            const effectiveSoleOwnerForReject =
+              isSoleOwnerOpc && !lineHasOtherDeptManagerForReject;
             const approveGuard = canApproveCommissionLine(line, {
               currentUserId,
               currentEmployeeId,
               isSoleOwnerOpc: effectiveSoleOwnerForLine,
+              payrollMonthLocked: lineLocked,
+            });
+            const rejectGuard = canRejectCommissionLine(line, {
+              currentEmployeeId,
+              isSoleOwnerOpc: effectiveSoleOwnerForReject,
               payrollMonthLocked: lineLocked,
             });
             const noteText = decisionNotes[line.id] ?? '';
@@ -3344,7 +3658,7 @@ export function HrSalesCommissionWorkbench({
               !lineLocked &&
               line.status === 'draft' &&
               line.payrollRunId === null &&
-              (!isSelfBeneficiary || effectiveSoleOwnerForLine);
+              (!isSelfBeneficiary || effectiveSoleOwnerForReject);
 
             return (
               <TableRow
@@ -3376,7 +3690,13 @@ export function HrSalesCommissionWorkbench({
                           size="xs"
                           variant="link"
                           className={`${PHONE_TARGET} px-0 text-xs text-warning`}
-                          onClick={() => jumpToOriginalLine(line.clawbackOfLineId!)}
+                          aria-expanded={inspectedOriginTarget?.clawbackLineId === line.id}
+                          aria-controls={
+                            inspectedOriginTarget?.clawbackLineId === line.id
+                              ? 'hr-commission-origin-detail-drawer'
+                              : undefined
+                          }
+                          onClick={() => inspectOriginalLine(line)}
                           data-testid="hr-commission-clawback-origin-link"
                         >
                           {t('clawbackOriginLink', {
@@ -3489,12 +3809,7 @@ export function HrSalesCommissionWorkbench({
                             variant="outline"
                             className={PHONE_TARGET}
                             loading={rejectMut.isPending && rejectMut.variables?.lineId === line.id}
-                            disabled={
-                              !trimmedNote ||
-                              lineLocked ||
-                              approveGuard.reason === 'self_approval_blocked' ||
-                              rowBusy
-                            }
+                            disabled={!trimmedNote || !rejectGuard.allowed || rowBusy}
                             onClick={() =>
                               rejectMut.mutate({ lineId: line.id, decisionNote: trimmedNote })
                             }
@@ -3522,7 +3837,9 @@ export function HrSalesCommissionWorkbench({
                             className="text-xs text-warning"
                             data-testid="hr-commission-self-approval-blocked-hint"
                           >
-                            {t('selfApprovalBlockedHint')}
+                            {rejectGuard.allowed
+                              ? t('creatorSelfApprovalBlockedHint')
+                              : t('selfApprovalBlockedHint')}
                           </p>
                         )}
                         {approveGuard.reason === 'sole_owner_opc' && (
@@ -3533,7 +3850,7 @@ export function HrSalesCommissionWorkbench({
                             {t('soleOwnerOpcHint')}
                           </p>
                         )}
-                        {!trimmedNote && approveGuard.reason !== 'self_approval_blocked' && (
+                        {!trimmedNote && rejectGuard.allowed && (
                           <p className="text-xs text-muted-foreground">{t('rejectNoteRequiredHint')}</p>
                         )}
                       </>

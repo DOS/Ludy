@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
+import { computeStatutoryProbationEndOn } from '../src/labor-contracts.ts';
 import {
   calculateBudgetVariance,
   calculateEmployerStatutoryBurden,
@@ -169,18 +170,20 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
       expect(m1.totalCashOutflowVnd).toBe('43225000');
       expect(m1.budgetVarianceVnd).toBe('36775000');
 
-      // Month 2 (2026-12): emp-1 raised to 24M (burden 5.64M), emp-leaving gone,
-      // offer-1 starts probation 85% * 20M = 17M (uninsured -> burden 0)
-      // Total gross = 41M, burden = 5.64M, cash outflow = 46.64M
+      // Month 2 (2026-12, 31 days): emp-1 raised to 24M (burden 5.64M), emp-leaving gone,
+      // offer-1 starts 2026-12-01 with 1-month probation capped at 30 calendar days (2026-12-30),
+      // so days 1..30 at 17M + day 31 at 20M formal => round((510M + 20M) / 31) = 17,096,774,
+      // transitioning to formal/insured on 2026-12-31 (burden 4.7M).
+      // Total gross = 41,096,774, burden = 10,340,000, cash outflow = 51,436,774.
       const m2 = res.months[1]!;
       expect(m2.month).toBe('2026-12');
       expect(m2.activeHeadcount).toBe(1);
       expect(m2.committedOfferHeadcount).toBe(1);
       expect(m2.activeGrossVnd).toBe('24000000');
       expect(m2.activeEmployerBurdenVnd).toBe('5640000');
-      expect(m2.committedOfferGrossVnd).toBe('17000000');
-      expect(m2.committedOfferEmployerBurdenVnd).toBe('0');
-      expect(m2.totalCashOutflowVnd).toBe('46640000');
+      expect(m2.committedOfferGrossVnd).toBe('17096774');
+      expect(m2.committedOfferEmployerBurdenVnd).toBe('4700000');
+      expect(m2.totalCashOutflowVnd).toBe('51436774');
 
       // Month 3 (2027-01): Tet payout cliff month!
       // emp-1 (24M, burden 5.64M) + offer-1 formal (20M, burden 4.7M) + plan-1 (2 * 10M = 20M, burden 2 * 2.35M = 4.7M)
@@ -201,7 +204,7 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
 
       expect(res.totals.peakMonth).toBe('2027-01');
       expect(res.totals.peakCashOutflowVnd).toBe('143040000');
-      expect(res.totals.totalCashOutflowVnd).toBe('232905000');
+      expect(res.totals.totalCashOutflowVnd).toBe('237701774');
     });
 
     it('skips months before active employee startOn and prorates the joining month while keeping full insurable basis', () => {
@@ -377,6 +380,233 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
       expect(jan.committedOfferEmployerBurdenVnd).toBe('4700000');
     });
 
+    it('aligns committed offer probation end with Labor Code 2019 Art. 25 30-day statutory caps (2027-01-01 + 1 month -> 2027-01-30, formal/insured on 2027-01-31)', () => {
+      expect(computeStatutoryProbationEndOn('2027-01-01', 1)).toBe('2027-01-30');
+      expect(computeStatutoryProbationEndOn('2027-01-01', 2)).toBe('2027-03-01');
+      expect(computeStatutoryProbationEndOn('2027-01-01', 3)).toBe('2027-03-01');
+      expect(computeStatutoryProbationEndOn('2027-01-01', 3, 'enterprise_manager')).toBe('2027-03-31');
+      expect(computeStatutoryProbationEndOn('2027-01-01', 2, 'intermediate_technical')).toBe('2027-01-30');
+      // 'other' tier caps at 6 working days (default Mon-Sat skips Sun 2027-01-03 => 2027-01-07,
+      // and skips Sun 2027-03-28 from Thu 2027-03-25 => Wed 2027-03-31).
+      expect(computeStatutoryProbationEndOn('2027-01-01', 1, 'other')).toBe('2027-01-07');
+      expect(computeStatutoryProbationEndOn('2027-03-25', 1, 'other')).toBe('2027-03-31');
+      expect(computeStatutoryProbationEndOn('2027-01-01', 0)).toBeNull();
+      expect(computeStatutoryProbationEndOn(null, 1)).toBeNull();
+
+      const oneMonth = projectPayrollCashOutflow({
+        startMonth: '2027-01',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-jan-1m',
+            // 2027-01-01 + 1 month = 30 calendar days inclusive => probation ends 2027-01-30;
+            // 2027-01-31 is 1 formal/insured day => round((17M * 30 + 20M * 1) / 31) = 17,096,774,
+            // formal insured burden = 20M * 23.5% = 4,700,000.
+            startOn: '2027-01-01',
+            monthlyGrossVnd: '20000000',
+            probationMonths: 1,
+            probationWagePct: '85',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+        ],
+      });
+
+      const jan = oneMonth.months[0]!;
+      expect(jan.month).toBe('2027-01');
+      expect(jan.committedOfferGrossVnd).toBe('17096774');
+      expect(jan.committedOfferEmployerBurdenVnd).toBe('4700000');
+
+      const feb = oneMonth.months[1]!;
+      expect(feb.month).toBe('2027-02');
+      expect(feb.committedOfferGrossVnd).toBe('20000000');
+      expect(feb.committedOfferEmployerBurdenVnd).toBe('4700000');
+
+      // Default college_or_above tier caps probationMonths: 3 at 60 calendar days (2027-03-01);
+      // enterprise_manager tier allows up to 180 calendar days (3 * 30 = 90 days => 2027-03-31).
+      const defaultCapped = projectPayrollCashOutflow({
+        startMonth: '2027-01',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-jan-3m-default',
+            startOn: '2027-01-01',
+            monthlyGrossVnd: '20000000',
+            probationMonths: 3,
+            probationWagePct: '85',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+        ],
+      });
+      expect(defaultCapped.months[0]!.committedOfferGrossVnd).toBe('17000000');
+      expect(defaultCapped.months[0]!.committedOfferEmployerBurdenVnd).toBe('0');
+      expect(defaultCapped.months[1]!.committedOfferGrossVnd).toBe('17000000');
+      expect(defaultCapped.months[1]!.committedOfferEmployerBurdenVnd).toBe('0');
+      // 2027-03 (31 days): 1 day probation (2027-03-01) + 30 formal days => round(617M / 31) = 19,903,226.
+      expect(defaultCapped.months[2]!.committedOfferGrossVnd).toBe('19903226');
+      expect(defaultCapped.months[2]!.committedOfferEmployerBurdenVnd).toBe('4700000');
+
+      const managerTier = projectPayrollCashOutflow({
+        startMonth: '2027-01',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-jan-3m-manager',
+            startOn: '2027-01-01',
+            monthlyGrossVnd: '20000000',
+            probationMonths: 3,
+            probationRoleTier: 'enterprise_manager',
+            probationWagePct: '85',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+        ],
+      });
+      expect(managerTier.months[0]!.committedOfferGrossVnd).toBe('17000000');
+      expect(managerTier.months[0]!.committedOfferEmployerBurdenVnd).toBe('0');
+      expect(managerTier.months[1]!.committedOfferGrossVnd).toBe('17000000');
+      expect(managerTier.months[1]!.committedOfferEmployerBurdenVnd).toBe('0');
+      expect(managerTier.months[2]!.committedOfferGrossVnd).toBe('17000000');
+      expect(managerTier.months[2]!.committedOfferEmployerBurdenVnd).toBe('0');
+
+      // 'other' tier starting Thu 2027-03-25 spans Sun 2027-03-28 => 6 working days end Wed 2027-03-31:
+      // all 7 active days in March stay in uninsured probation (round(17M * 7 / 31) = 3,838,710, burden 0).
+      const otherTier = projectPayrollCashOutflow({
+        startMonth: '2027-03',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-mar-other',
+            startOn: '2027-03-25',
+            monthlyGrossVnd: '20000000',
+            probationMonths: 1,
+            probationRoleTier: 'other',
+            probationWagePct: '85',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+        ],
+      });
+      expect(otherTier.months[0]!.committedOfferGrossVnd).toBe('3838710');
+      expect(otherTier.months[0]!.committedOfferEmployerBurdenVnd).toBe('0');
+      expect(otherTier.months[1]!.committedOfferGrossVnd).toBe('20000000');
+      expect(otherTier.months[1]!.committedOfferEmployerBurdenVnd).toBe('4700000');
+
+      // Global localization pack keeps calendar-month probation (does not apply VN Art. 25 60-day cap).
+      const globalThreeMonth = projectPayrollCashOutflow({
+        startMonth: '2027-01',
+        horizonMonths: 3,
+        localizationPack: 'global',
+        currency: 'USD',
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-global-3m',
+            startOn: '2027-01-01',
+            monthlyGrossVnd: '6000.00',
+            probationMonths: 3,
+            probationWagePct: '85',
+          },
+        ],
+      });
+      expect(globalThreeMonth.months[0]!.committedOfferGrossVnd).toBe('5100.00');
+      expect(globalThreeMonth.months[1]!.committedOfferGrossVnd).toBe('5100.00');
+      expect(globalThreeMonth.months[2]!.committedOfferGrossVnd).toBe('5100.00');
+      expect(globalThreeMonth.months[2]!.committedOfferEmployerBurdenVnd).toBe('0');
+    });
+
+    it('honors explicit committed offer probationEndOn override over probationMonths and rejects invalid probationRoleTier', () => {
+      const fullMonthOverride = projectPayrollCashOutflow({
+        startMonth: '2027-01',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-override-full-jan',
+            // Explicit probationEndOn overrides probationMonths: 2 (60-day cap) to end 2027-01-31.
+            startOn: '2027-01-01',
+            monthlyGrossVnd: '20000000',
+            probationMonths: 2,
+            probationEndOn: '2027-01-31',
+            probationWagePct: '85',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+        ],
+      });
+      expect(fullMonthOverride.months[0]!.committedOfferGrossVnd).toBe('17000000');
+      expect(fullMonthOverride.months[0]!.committedOfferEmployerBurdenVnd).toBe('0');
+      expect(fullMonthOverride.months[1]!.committedOfferGrossVnd).toBe('20000000');
+      expect(fullMonthOverride.months[1]!.committedOfferEmployerBurdenVnd).toBe('4700000');
+
+      const midMonthOverride = projectPayrollCashOutflow({
+        startMonth: '2027-01',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: 'offer-override-mid-jan',
+            // 15 days probation (17M) + 16 days formal (20M) => round(575M / 31) = 18,548,387.
+            startOn: '2027-01-01',
+            monthlyGrossVnd: '20000000',
+            probationMonthlyGrossVnd: '17000000',
+            probationMonths: 2,
+            probationEndOn: '2027-01-15',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+          {
+            id: 'offer-override-before-start',
+            // Explicit probationEndOn earlier than startOn => treated as immediately formal (22/31 days of 20M = 14,193,548).
+            startOn: '2027-01-10',
+            monthlyGrossVnd: '20000000',
+            probationMonths: 1,
+            probationEndOn: '2027-01-05',
+            probationInsured: false,
+            insured: true,
+            region: 'I',
+          },
+        ],
+      });
+      expect(midMonthOverride.months[0]!.committedOfferGrossVnd).toBe('32741935'); // 18,548,387 + 14,193,548
+      expect(midMonthOverride.months[0]!.committedOfferEmployerBurdenVnd).toBe('9400000'); // 4,700,000 + 4,700,000
+
+      expect(() =>
+        projectPayrollCashOutflow({
+          startMonth: '2027-01',
+          horizonMonths: 3,
+          activeEmployees: [],
+          committedOffers: [
+            {
+              id: 'offer-bad-tier',
+              startOn: '2027-01-01',
+              monthlyGrossVnd: '20000000',
+              probationMonths: 1,
+              probationRoleTier: 'invalid_tier' as 'college_or_above',
+            },
+          ],
+        }),
+      ).toThrow(/unknown probationRoleTier/);
+    });
+
     it('supports 6 and 12 month horizons cleanly for a 1-person OPC', () => {
       const six = projectPayrollCashOutflow({
         startMonth: '2026-07',
@@ -493,8 +723,45 @@ describe('payroll budget & cash-outflow forecast calculator (Stage 39D, #11135)'
         revenueVnd: '0',
         targetPayrollPctOfRevenue: '30',
       });
+      expect(zeroRev.revenueVnd).toBe('0');
       expect(zeroRev.payrollPctOfRevenue).toBeNull();
+      expect(zeroRev.variancePctPoints).toBeNull();
       expect(zeroRev.exceedsTarget).toBe(false);
+
+      const negRev = calculatePayrollRevenueRatio({
+        payrollCostVnd: '50000000',
+        revenueVnd: '-100000000',
+        targetPayrollPctOfRevenue: '30',
+      });
+      expect(negRev.revenueVnd).toBe('-100000000');
+      expect(negRev.payrollPctOfRevenue).toBeNull();
+      expect(negRev.targetPayrollPctOfRevenue).toBe('30.00');
+      expect(negRev.variancePctPoints).toBeNull();
+      expect(negRev.exceedsTarget).toBe(false);
+
+      const negUsdRev = calculatePayrollRevenueRatio({
+        payrollCostVnd: '12000.00',
+        revenueVnd: '-25000.50',
+        targetPayrollPctOfRevenue: '25',
+        currency: 'USD',
+      });
+      expect(negUsdRev.revenueVnd).toBe('-25000.50');
+      expect(negUsdRev.payrollPctOfRevenue).toBeNull();
+      expect(negUsdRev.exceedsTarget).toBe(false);
+
+      const negZeroRev = calculatePayrollRevenueRatio({
+        payrollCostVnd: '50000000',
+        revenueVnd: '-0.2',
+      });
+      expect(negZeroRev.revenueVnd).toBe('0');
+      expect(negZeroRev.payrollPctOfRevenue).toBeNull();
+
+      expect(() =>
+        calculatePayrollRevenueRatio({
+          payrollCostVnd: '50000000',
+          revenueVnd: 'not-a-number',
+        }),
+      ).toThrow(/decimal amount/);
     });
   });
 });

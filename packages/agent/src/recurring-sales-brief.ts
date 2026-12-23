@@ -26,11 +26,15 @@ export interface RecurringSalesBriefFacts {
   overdueUnissuedDraftCount: number;
   failedRunCount: number;
   currency?: string | undefined;
+  localizationPack?: 'vn' | 'global' | undefined;
 }
 
 export type RecurringSalesBriefResult =
   | { kind: 'sentence'; text: string }
-  | { kind: 'none'; code: 'QUIET' | 'EMPTY' | 'TOO_LONG' | 'FIGURES' | 'LINK' | 'ADVICE' | 'PROMISE' | 'UNHEDGED' };
+  | {
+      kind: 'none';
+      code: 'QUIET' | 'EMPTY' | 'TOO_LONG' | 'FIGURES' | 'LINK' | 'ADVICE' | 'PROMISE' | 'UNHEDGED' | 'VN_TERMS';
+    };
 
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
 
@@ -49,18 +53,20 @@ export function recurringSalesBriefQuiet(facts: RecurringSalesBriefFacts): boole
 export function recurringSalesBriefFallbackText(facts: RecurringSalesBriefFacts): string | null {
   if (recurringSalesBriefQuiet(facts)) return null;
   const vi = facts.language === 'vi';
+  const isGlobal = facts.localizationPack === 'global';
+  const enDraftLabel = isGlobal ? 'recurring invoice draft(s)' : 'recurring e-invoice draft(s)';
   const parts: string[] = [];
   if (facts.overdueUnissuedDraftCount > 0) {
     parts.push(
       vi
         ? `${facts.overdueUnissuedDraftCount} bản nháp hóa đơn định kỳ quá ngày lập chưa phát hành`
-        : `${facts.overdueUnissuedDraftCount} overdue unissued recurring e-invoice draft(s)`,
+        : `${facts.overdueUnissuedDraftCount} overdue unissued ${enDraftLabel}`,
     );
   } else if (facts.unissuedDraftCount > 0) {
     parts.push(
       vi
         ? `${facts.unissuedDraftCount} bản nháp hóa đơn định kỳ chờ kiểm tra và phát hành`
-        : `${facts.unissuedDraftCount} unissued recurring e-invoice draft(s) awaiting review`,
+        : `${facts.unissuedDraftCount} unissued ${enDraftLabel} awaiting review`,
     );
   }
   if (facts.dueWithinHorizonCount > 0) {
@@ -103,9 +109,15 @@ export function recurringSalesBriefFactsText(facts: RecurringSalesBriefFacts): s
   ].join('\n');
 }
 
-export function recurringSalesBriefInstructions(language: 'vi' | 'en'): string {
+export function recurringSalesBriefInstructions(
+  language: 'vi' | 'en',
+  localizationPack?: 'vn' | 'global' | undefined,
+): string {
+  const isGlobal = localizationPack === 'global';
+  const draftNoun = isGlobal ? 'invoice drafts' : 'e-invoice drafts';
   return [
-    `You are Ly, the accounting coworker of a small business, named in the screen. You write 1 to ${RECURRING_SALES_BRIEF_SENTENCES_MAX} short plain sentences summarizing upcoming recurring sales invoice schedules and unissued or overdue e-invoice drafts waiting for human review.`,
+    `You are Ly, the accounting coworker of a small business, named in the screen. You write 1 to ${RECURRING_SALES_BRIEF_SENTENCES_MAX} short plain sentences summarizing upcoming recurring sales invoice schedules and unissued or overdue ${draftNoun} waiting for human review.`,
+    ...(isGlobal ? ['Do not use Vietnam e-invoice terminology such as "e-invoice" or "hóa đơn điện tử".'] : []),
     `Write in ${LANGUAGE[language]}, at most ${RECURRING_SALES_BRIEF_SENTENCES_MAX} sentences and at most ${RECURRING_SALES_BRIEF_MAX} characters in all, with no headings, lists, markdown or emoji.`,
     'Write NO number and NO date at all: no digit, no amount, no percent, no month or day name, no number in words. The KPI tiles and schedule list beside your note show every figure, so refer to upcoming billing, unissued drafts, overdue drafts, and failed runs in words only.',
     'Use hedged phrasing ("appears to have", "may need review" / "có dấu hiệu", "nên rà soát sớm", "có thể cần kiểm tra"). Never claim an invoice was already issued automatically, and never use certainty or promise words ("will", "guaranteed", "definitely", "sẽ", "chắc chắn").',
@@ -130,6 +142,9 @@ const HEDGED_EN =
 
 const sentencesIn = (text: string): number => text.split(/(?<=[.!?…])\s+|\n+/u).filter((s) => s.trim() !== '').length;
 
+const GLOBAL_FORBIDDEN_VN_TERMS =
+  /(?<![\p{L}])(?:e[-\u2010-\u2015\s]?invoic(?:es?|ing)|hóa\s+đơn\s+điện\s+tử|HĐĐT)(?![\p{L}])/iu;
+
 /** Validates model output against strict deterministic guards. Pure: no model call here. */
 export function checkRecurringSalesBrief(
   facts: RecurringSalesBriefFacts,
@@ -142,6 +157,9 @@ export function checkRecurringSalesBrief(
     return { kind: 'none', code: 'TOO_LONG' };
   }
   const read = text.normalize('NFKC');
+  if (facts.localizationPack === 'global' && GLOBAL_FORBIDDEN_VN_TERMS.test(read)) {
+    return { kind: 'none', code: 'VN_TERMS' };
+  }
   if (/\p{Nd}/u.test(read) || CASH_FORECAST_CHECKS.DATE_WORDS.test(read) || CASH_FORECAST_CHECKS.MAY_MONTH.test(read)) {
     return { kind: 'none', code: 'FIGURES' };
   }

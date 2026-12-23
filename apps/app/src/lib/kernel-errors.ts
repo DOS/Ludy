@@ -4,7 +4,7 @@
 // the fallback for codes not listed here. test/kernel-errors.test.ts checks that every code the kernel raises is
 // either listed here or named there as one the SPA never shows.
 import type { Locale } from '../i18n/locale.ts';
-import type { Translate } from '../i18n/runtime.ts';
+import { ensureLocaleChunksLoaded, isLocaleChunkLoaded, type Translate } from '../i18n/runtime.ts';
 
 // The language the kernel writes its messages in.
 export const KERNEL_LOCALE: Locale = 'vi';
@@ -1599,6 +1599,17 @@ export const KERNEL_ERROR_CODES = [
   'PROJECT_SNAG_NOT_FOUND',
   'PROJECT_SNAG_TASK_ALREADY_LINKED',
   'PROJECT_SNAG_WORK_ORDER_ALREADY_LINKED',
+  'PROJECT_PROOFS_MAX',
+  'PROJECT_PROOF_ALREADY_APPROVED',
+  'PROJECT_PROOF_ARCHIVED',
+  'PROJECT_PROOF_NOT_FOUND',
+  'PROJECT_PROOF_NO_REVISION',
+  'PROJECT_PROOF_PINS_MAX',
+  'PROJECT_PROOF_PIN_NOT_FOUND',
+  'PROJECT_PROOF_PIN_TASK_ALREADY_LINKED',
+  'PROJECT_PROOF_REVISIONS_MAX',
+  'PROJECT_PROOF_REVISION_NOT_FOUND',
+  'PROJECT_PROOF_REVISION_STALE',
   'PROJECT_WARRANTIES_MAX',
   'PROJECT_WARRANTY_CLIENT_PARTY_REQUIRED',
   'PROJECT_WARRANTY_CLOSED',
@@ -3622,6 +3633,11 @@ export const KERNEL_ERROR_CODES = [
   'EINVOICE_CURRENCY_UNSUPPORTED',
   'PROJECT_BUDGET_CURRENCY_UNSUPPORTED',
   'SHIPPING_CURRENCY_UNSUPPORTED',
+  // Inbox smart routing & team auto-assignment rules (#12124, Wave D4).
+  'ROUTING_CHANNEL_MISMATCH',
+  'ROUTING_MEMBER_NOT_ELIGIBLE',
+  'ROUTING_RULES_LIMIT',
+  'ROUTING_RULE_NOT_FOUND',
 ] as const;
 
 export type KernelErrorCode = (typeof KERNEL_ERROR_CODES)[number];
@@ -4040,6 +4056,12 @@ function ruleOf(code: KernelErrorCode, details: unknown): KernelErrorRule | null
 export function kernelErrorMessage(code: string, details: unknown, t: Translate, options: { server: string | null }): string | null {
   if (!isKernelErrorCode(code)) return null;
   if (options.server && !LIBRARY_CODES.has(code)) return options.server;
+  // Load the heavy kernelErrors catalog on demand (also warmed on idle after first render in main.tsx, #12172);
+  // callers fall back to generic/server text while the chunk is still in flight.
+  if (!isLocaleChunkLoaded('kernel-errors')) {
+    void ensureLocaleChunksLoaded(['kernel-errors']).catch(() => {});
+    return null;
+  }
   const rule = ruleOf(code, details);
   return rule ? t(`kernelErrors.rules.${rule}`) : t(`kernelErrors.codes.${code}`);
 }

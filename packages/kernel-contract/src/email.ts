@@ -222,6 +222,7 @@ export const zEmailSenderDomainRecordCheck = z.strictObject({
   id: zId,
   txtOk: z.boolean(),
   spfOk: z.boolean(),
+  spfCheckedInclude: z.string().max(253).nullable().optional(),
   dkimOk: z.boolean(),
   dmarcPresent: z.boolean(),
   dmarcPolicy: z.enum(EMAIL_DMARC_POLICIES).nullable().optional(),

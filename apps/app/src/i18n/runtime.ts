@@ -8,12 +8,16 @@ import {
   SOURCE_CATALOGS,
   getLoadedSourceCatalog,
   isSourceCatalogLoaded,
+  isSourceChunkLoaded,
   loadSourceCatalog,
+  loadSourceChunks,
+  subscribeSourceCatalog,
   type SourceMessages,
 } from './catalog-source.ts';
+import type { LocaleChunkId } from './chunk-manifest.ts';
 import { LEGACY_LOCALE_STORAGE_KEY, LOCALE_STORAGE_KEY, isLocale, resolveLocale, type Locale } from './locale.ts';
 
-export { SOURCE_CATALOGS, type SourceMessages };
+export { SOURCE_CATALOGS, type SourceMessages, type LocaleChunkId };
 
 // The messages use-intl is given: the source catalog with the product name filled in at runtime (brand.ts).
 // At the type level, branded placeholders are stripped lazily per leaf in use-intl-types.d.ts (#11923).
@@ -27,11 +31,35 @@ export function isLocaleLoaded(locale: Locale = activeLocale()): boolean {
   return isSourceCatalogLoaded(locale);
 }
 
-export function ensureLocaleLoaded(locale: Locale = activeLocale()): Promise<SourceMessages> {
-  return loadSourceCatalog(locale);
+export function isLocaleChunkLoaded(chunkId: LocaleChunkId, locale: Locale = activeLocale()): boolean {
+  return isSourceChunkLoaded(locale, chunkId);
+}
+
+export function ensureLocaleLoaded(locale: Locale = activeLocale(), pathname?: string): Promise<SourceMessages> {
+  return loadSourceCatalog(locale, pathname);
+}
+
+export function ensureLocaleChunksLoaded(
+  chunkIds: readonly LocaleChunkId[],
+  locale: Locale = activeLocale(),
+): Promise<SourceMessages> {
+  return loadSourceChunks(locale, chunkIds);
 }
 
 const filled = new Map<Locale, { brand: string; messages: Messages }>();
+let version = 0;
+const catalogListeners = new Set<() => void>();
+
+export function catalogVersion(): number {
+  return version;
+}
+
+export function subscribeCatalog(listener: () => void): () => void {
+  catalogListeners.add(listener);
+  return () => {
+    catalogListeners.delete(listener);
+  };
+}
 
 // The catalog of a locale with the current product name, made once per locale and name.
 export function catalog(locale: Locale): Messages {
@@ -104,6 +132,10 @@ function applyLocale(locale: Locale): void {
   void loadSourceCatalog(locale)
     .then(() => {
       if (desired !== locale) return;
+      if (!isSourceCatalogLoaded(locale)) {
+        applyLocale(locale);
+        return;
+      }
       commitLocale(locale);
     })
     .catch(() => {
@@ -150,6 +182,15 @@ export type Translate = ReturnType<typeof translatorFor>;
 const translators = new Map<Locale, Translate>();
 // A new product name makes new translators.
 subscribeBrand(() => translators.clear());
+// A newly loaded lazy locale chunk invalidates cached branded catalogs and translators (#12172).
+subscribeSourceCatalog((locale) => {
+  filled.delete(locale);
+  translators.delete(locale);
+  if (locale === active || active === null) {
+    version += 1;
+    for (const listener of catalogListeners) listener();
+  }
+});
 
 // A translator for the active locale, for code outside React components. One per locale, made on first use.
 export function translator(): Translate {

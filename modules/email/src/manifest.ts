@@ -46,7 +46,7 @@ export const emailManifest = defineModule({
         'guard_paused_at', 'guard_pause_reason', 'guard_complaint_rate', 'guard_bounce_rate',
         'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason',
         'api_guard_paused_at', 'api_guard_pause_reason', 'api_guard_resumed_at',
-        'api_guard_complaint_rate', 'api_guard_bounce_rate', 'byo_complaints_supported', 'created_at', 'updated_at',
+        'api_guard_complaint_rate', 'api_guard_bounce_rate', 'byo_complaints_supported', 'byo_provider', 'created_at', 'updated_at',
       ]),
       // Single-use SHA-256 hashes of pending double opt-in confirmation tokens: definer-only machinery (signup_form_* and opt_in_token_put), never raw tokens.
       opt_in_token: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'consent_event_id', 'mail_id', 'to_hash', 'token_sha256', 'source', 'consent_text_version', 'expires_at', 'consumed_at', 'created_at']),
@@ -94,7 +94,7 @@ export const emailManifest = defineModule({
       // A domain an org sends from and what the last DNS check found. verify_token is the value of the proof-of-control TXT record, published in
       // DNS by design, so internal.
       sender_domain: columns([
-        'org_id', 'id', 'domain', 'status', 'is_default', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error',
+        'org_id', 'id', 'domain', 'status', 'is_default', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'spf_checked_include', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error',
         'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'check_requested_at', 'next_check_at', 'created_by', 'created_at', 'updated_at',
       ]),
       // Hosted email signup forms served orglessly at /-/f/<slug>.

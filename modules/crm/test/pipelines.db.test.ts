@@ -16,6 +16,7 @@ import {
   type Board,
   type Deal,
   type DealAnalytics,
+  type DealBulkUpdateResult,
   type DealForecast,
   type PipelineStage,
   type SalesPipeline,
@@ -361,5 +362,151 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     const dealB = await exec<Deal>(orgB, 'crm.deal.create', { partyId: partyB, title: 'Org B Deal', amount: '300000', expectedClose: null, pipelineId: pB2.id });
     expect(dealB.pipelineId).toBe(pB2.id);
     expect((await query<Board>(orgA, 'crm.deal.board', { pipelineId: pA2.id })).columns.flatMap((c) => c.cards).map((d) => d.id)).not.toContain(dealB.id);
+  });
+
+  it('preserves closed_at (and lost_reason unless replaced) on cross-pipeline won-to-won and lost-to-lost moves, both single and bulk (#12026)', async () => {
+    const o = await makeOrg();
+    const partyId = await makeParty(o, 'Công ty Bảo Lưu');
+
+    const p1Stages = await exec<PipelineStage[]>(o, 'crm.pipeline.setup', {});
+    const p1Id = p1Stages[0]!.pipelineId!;
+    const p1Open = p1Stages.find((s) => s.kind === 'open')!;
+    const p1Won = p1Stages.find((s) => s.kind === 'won')!;
+    const p1Lost = p1Stages.find((s) => s.kind === 'lost')!;
+
+    const p2 = await exec<SalesPipeline>(o, 'crm.pipeline.create', { name: 'Quy trình B2B' });
+    const p2Stages = await query<PipelineStage[]>(o, 'crm.stage.list', { pipelineId: p2.id });
+    const p2Open = p2Stages.find((s) => s.kind === 'open')!;
+    const p2Won = p2Stages.find((s) => s.kind === 'won')!;
+    const p2Lost = p2Stages.find((s) => s.kind === 'lost')!;
+
+    const historicalWonAt = '2026-10-15T08:00:00.000Z';
+    const historicalLostAt = '2026-10-10T09:00:00.000Z';
+
+    // --- Single crm.deal.move ---
+    const dWon = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Single Won', amount: '5000000', expectedClose: null, pipelineId: p1Id });
+    const dWonClosed = await exec<Deal>(o, 'crm.deal.move', { dealId: dWon.id, stageId: p1Won.id, version: dWon.version });
+    await adminPool.query(`UPDATE ludy_crm.deal SET closed_at = $3::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, dWon.id, historicalWonAt]);
+
+    // won -> won cross-pipeline preserves original closed_at (revenue attribution month does not shift).
+    const dWonCross = await exec<Deal>(o, 'crm.deal.move', { dealId: dWon.id, stageId: p2Won.id, version: dWonClosed.version });
+    expect(dWonCross.pipelineId).toBe(p2.id);
+    expect(dWonCross.stageId).toBe(p2Won.id);
+    expect(dWonCross.closedAt).toBe(historicalWonAt);
+    expect(dWonCross.lostReason).toBeNull();
+
+    // won -> lost cross-pipeline stamps a fresh closed_at and records lostReason.
+    const dWonToLost = await exec<Deal>(o, 'crm.deal.move', { dealId: dWon.id, stageId: p1Lost.id, version: dWonCross.version, lostReason: 'Hủy hợp đồng' });
+    expect(dWonToLost.stageKind).toBe('lost');
+    expect(dWonToLost.closedAt).not.toBe(historicalWonAt);
+    expect(dWonToLost.lostReason).toBe('Hủy hợp đồng');
+
+    // lost -> lost cross-pipeline without new lostReason preserves both closed_at and lostReason.
+    const dLost = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Single Lost', amount: '3000000', expectedClose: null, pipelineId: p1Id });
+    const dLostClosed = await exec<Deal>(o, 'crm.deal.move', { dealId: dLost.id, stageId: p1Lost.id, version: dLost.version, lostReason: 'Giá cao' });
+    await adminPool.query(`UPDATE ludy_crm.deal SET closed_at = $3::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, dLost.id, historicalLostAt]);
+
+    const dLostCrossKeep = await exec<Deal>(o, 'crm.deal.move', { dealId: dLost.id, stageId: p2Lost.id, version: dLostClosed.version });
+    expect(dLostCrossKeep.pipelineId).toBe(p2.id);
+    expect(dLostCrossKeep.stageId).toBe(p2Lost.id);
+    expect(dLostCrossKeep.closedAt).toBe(historicalLostAt);
+    expect(dLostCrossKeep.lostReason).toBe('Giá cao');
+
+    // lost -> lost cross-pipeline with a new lostReason replaces lostReason while preserving closed_at.
+    const dLostCrossReplace = await exec<Deal>(o, 'crm.deal.move', { dealId: dLost.id, stageId: p1Lost.id, version: dLostCrossKeep.version, lostReason: 'Chọn đối thủ' });
+    expect(dLostCrossReplace.closedAt).toBe(historicalLostAt);
+    expect(dLostCrossReplace.lostReason).toBe('Chọn đối thủ');
+
+    // lost -> won cross-pipeline stamps a fresh closed_at and clears lostReason.
+    const dLostToWon = await exec<Deal>(o, 'crm.deal.move', { dealId: dLost.id, stageId: p2Won.id, version: dLostCrossReplace.version });
+    expect(dLostToWon.stageKind).toBe('won');
+    expect(dLostToWon.closedAt).not.toBe(historicalLostAt);
+    expect(dLostToWon.lostReason).toBeNull();
+
+    // closed -> open clears closed_at and lostReason.
+    const dReopened = await exec<Deal>(o, 'crm.deal.move', { dealId: dLost.id, stageId: p1Open.id, version: dLostToWon.version });
+    expect(dReopened.closedAt).toBeNull();
+    expect(dReopened.lostReason).toBeNull();
+
+    // --- Bulk crm.deal.bulk_update (move_stage) with mixed batches ---
+    const bWon = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Bulk Won', amount: '4000000', expectedClose: null, pipelineId: p1Id });
+    await exec<Deal>(o, 'crm.deal.move', { dealId: bWon.id, stageId: p1Won.id, version: bWon.version });
+    const bulkWonAt = '2026-09-01T10:00:00.000Z';
+    await adminPool.query(`UPDATE ludy_crm.deal SET closed_at = $3::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, bWon.id, bulkWonAt]);
+
+    const bLost = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Bulk Lost To Won', amount: '2000000', expectedClose: null, pipelineId: p1Id });
+    await exec<Deal>(o, 'crm.deal.move', { dealId: bLost.id, stageId: p1Lost.id, version: bLost.version, lostReason: 'Ngân sách' });
+    const bulkLostAt = '2026-09-02T10:00:00.000Z';
+    await adminPool.query(`UPDATE ludy_crm.deal SET closed_at = $3::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, bLost.id, bulkLostAt]);
+
+    const bOpen = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Bulk Open To Won', amount: '1000000', expectedClose: null, pipelineId: p1Id });
+
+    const bulkToWonRes = await exec<DealBulkUpdateResult>(o, 'crm.deal.bulk_update', {
+      action: 'move_stage',
+      dealIds: [bWon.id, bLost.id, bOpen.id],
+      stageId: p2Won.id,
+    });
+    expect(bulkToWonRes.updatedIds).toEqual([bWon.id, bLost.id, bOpen.id].sort());
+
+    const bWonAfter = await query<Deal>(o, 'crm.deal.get', { dealId: bWon.id });
+    const bLostAfter = await query<Deal>(o, 'crm.deal.get', { dealId: bLost.id });
+    const bOpenAfter = await query<Deal>(o, 'crm.deal.get', { dealId: bOpen.id });
+    expect(bWonAfter.closedAt).toBe(bulkWonAt);
+    expect(bWonAfter.lostReason).toBeNull();
+    expect(bLostAfter.closedAt).not.toBeNull();
+    expect(bLostAfter.closedAt).not.toBe(bulkLostAt);
+    expect(bLostAfter.lostReason).toBeNull();
+    expect(bOpenAfter.closedAt).not.toBeNull();
+    expect(bOpenAfter.lostReason).toBeNull();
+
+    // Mixed batch moving to p2Lost without lostReason: existing lost keeps closed_at + lost_reason, while won/open stamp new closed_at and null lost_reason.
+    const lLost = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Bulk Lost Keep', amount: '6000000', expectedClose: null, pipelineId: p1Id });
+    await exec<Deal>(o, 'crm.deal.move', { dealId: lLost.id, stageId: p1Lost.id, version: lLost.version, lostReason: 'Chưa đúng thời điểm' });
+    const lLostAt = '2026-08-15T10:00:00.000Z';
+    await adminPool.query(`UPDATE ludy_crm.deal SET closed_at = $3::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, lLost.id, lLostAt]);
+
+    const lWon = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Bulk Won To Lost', amount: '7000000', expectedClose: null, pipelineId: p1Id });
+    await exec<Deal>(o, 'crm.deal.move', { dealId: lWon.id, stageId: p1Won.id, version: lWon.version });
+    const lWonAt = '2026-08-16T10:00:00.000Z';
+    await adminPool.query(`UPDATE ludy_crm.deal SET closed_at = $3::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, lWon.id, lWonAt]);
+
+    const lOpen = await exec<Deal>(o, 'crm.deal.create', { partyId, title: 'Bulk Open To Lost', amount: '8000000', expectedClose: null, pipelineId: p1Id });
+
+    await exec<DealBulkUpdateResult>(o, 'crm.deal.bulk_update', {
+      action: 'move_stage',
+      dealIds: [lLost.id, lWon.id, lOpen.id],
+      stageId: p2Lost.id,
+    });
+    const lLostAfter = await query<Deal>(o, 'crm.deal.get', { dealId: lLost.id });
+    const lWonAfter = await query<Deal>(o, 'crm.deal.get', { dealId: lWon.id });
+    const lOpenAfter = await query<Deal>(o, 'crm.deal.get', { dealId: lOpen.id });
+    expect(lLostAfter.closedAt).toBe(lLostAt);
+    expect(lLostAfter.lostReason).toBe('Chưa đúng thời điểm');
+    expect(lWonAfter.closedAt).not.toBeNull();
+    expect(lWonAfter.closedAt).not.toBe(lWonAt);
+    expect(lWonAfter.lostReason).toBeNull();
+    expect(lOpenAfter.closedAt).not.toBeNull();
+    expect(lOpenAfter.lostReason).toBeNull();
+
+    // Bulk lost -> lost with explicit lostReason replaces lostReason while preserving closed_at.
+    await exec<DealBulkUpdateResult>(o, 'crm.deal.bulk_update', {
+      action: 'move_stage',
+      dealIds: [lLost.id],
+      stageId: p1Lost.id,
+      lostReason: 'Cập nhật lý do',
+    });
+    const lLostReplaced = await query<Deal>(o, 'crm.deal.get', { dealId: lLost.id });
+    expect(lLostReplaced.closedAt).toBe(lLostAt);
+    expect(lLostReplaced.lostReason).toBe('Cập nhật lý do');
+
+    // Bulk closed -> open clears closed_at and lostReason.
+    await exec<DealBulkUpdateResult>(o, 'crm.deal.bulk_update', {
+      action: 'move_stage',
+      dealIds: [lLost.id],
+      stageId: p2Open.id,
+    });
+    const lReopened = await query<Deal>(o, 'crm.deal.get', { dealId: lLost.id });
+    expect(lReopened.closedAt).toBeNull();
+    expect(lReopened.lostReason).toBeNull();
   });
 });

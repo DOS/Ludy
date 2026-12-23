@@ -688,12 +688,14 @@ export function globalPayrollBriefAiReasonMessageKey(
 
 /**
  * Resolves all 3 Ly deterministic llmCost: 0 Global Payroll checks along with explicit
- * `unavailable` flags when upstream bank-summary, close-hub, or run totals have not loaded
- * yet, preventing false all-clear badges while queries are pending or failed.
+ * `unavailable` flags when upstream bank-summary, server Global brief (`>= 25%` same-currency
+ * variance outlier rule), or run totals have not loaded yet, preventing false all-clear or
+ * mismatched >20% Close Hub badges before `hr.payroll.globalBrief` runs.
  */
 export function resolveGlobalPayrollCheckDisplayItems(params: {
   brief?: HrGlobalPayrollBriefResult | null;
   missingPayoutCount?: number | null;
+  /** Optional `>= 25%` Global variance outlier count (never pass Close Hub's >20% `varianceAnomalyCount`). */
   varianceAnomalyCount?: number | null;
   run?: HrPayrollRunSummary | null;
 }): GlobalPayrollCheckDisplayItem[] {
@@ -756,15 +758,15 @@ export function resolveGlobalPayrollCheckDisplayItems(params: {
         llmCost: 0,
         aliases: [],
         summaryVi: !varianceKnown
-          ? 'Chưa có dữ liệu kiểm tra biến động thực lĩnh (đang tải hoặc lỗi truy vấn).'
+          ? 'Chưa có dữ liệu kiểm tra biến động thực lĩnh (+/-25%); chạy Ly rà soát trước chi lương để đánh giá.'
           : varianceCount > 0
-            ? `Có ${varianceCount} nhân sự có biến động thực lĩnh trên 20% hoặc dòng bị từ chối cần kiểm tra.`
-            : 'Chưa ghi nhận biến động thực lĩnh trên 20% hoặc dòng bị từ chối trong kỳ.',
+            ? `Phát hiện ${varianceCount} nhân sự có thực lĩnh biến động từ +/-25% so với kỳ Toàn cầu đã duyệt trước đó cùng tiền tệ.`
+            : 'Không có nhân sự nào biến động thực lĩnh từ +/-25% so với kỳ Toàn cầu đã duyệt trước đó cùng tiền tệ.',
         summaryEn: !varianceKnown
-          ? 'Net variance check data is unavailable (still loading or failed to load).'
+          ? 'Net variance (+/-25%) check is unavailable until Ly pre-payout review runs.'
           : varianceCount > 0
-            ? `${varianceCount} employee(s) have a net pay variance over 20% or refused lines to review.`
-            : 'No net pay variances over 20% or refused lines detected in the close hub.',
+            ? `${varianceCount} employee(s) have a net pay variance of +/-25% or more vs the prior approved Global run in the same currency.`
+            : 'No employee net pay shifted by +/-25% or more vs the prior approved Global run in the same currency.',
       },
     },
     global_vn_statutory_leak_guard: {

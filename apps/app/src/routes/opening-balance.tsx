@@ -8,6 +8,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
@@ -15,7 +16,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { OpeningInvoiceCarryOverBanner } from '../components/opening-invoice-carryover-banner.tsx';
 import { OpeningInvoiceDraftPanel } from '../components/opening-invoice-draft-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, ErrorText, fieldErrorId, fieldHintId, Notice, PageHeader, PageSkeleton } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, ErrorText, fieldErrorId, fieldHintId, Notice, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { buildTemplate, canImportOpeningBalance, sheetToRows, type SheetProblem } from '../lib/opening-balance.ts';
@@ -98,7 +99,19 @@ function OpeningBalanceForm() {
   const download = () =>
     saveBytes(buildTemplate((accounts.data ?? []).filter((a) => a.active)), t('templateFile', { org: getCurrentOrg() ?? 'org' }));
 
-  if (org.isLoading) return <PageSkeleton body="list" />;
+  if (org.isPending) {
+    return (
+      <div className="space-y-4" data-testid="opening-balance-skeleton">
+        <div className="mb-6 space-y-2">
+          <Skeleton className="h-6 w-56 max-w-full" />
+          <Skeleton className="h-4 w-80 max-w-full" />
+        </div>
+        <CardSkeleton className="min-h-[124px]" />
+        <CardSkeleton className="min-h-[136px]" />
+        <CardSkeleton className="min-h-[140px]" />
+      </div>
+    );
+  }
   if (!allowed) {
     return (
       <>
@@ -119,12 +132,12 @@ function OpeningBalanceForm() {
   return (
     <>
       <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
-      <div className="space-y-4">
+      <div className="accounting-entry-reveal space-y-4">
         <OpeningInvoiceCarryOverBanner />
         <Card className="block p-4">
           <h2 className="text-sm font-medium text-foreground">{t('stepTemplate')}</h2>
           <p className="mt-1 text-sm text-muted-foreground">{t('templateHint')}</p>
-          <Button className="mt-3" variant="outline" onClick={download} disabled={!accounts.data}>
+          <Button className="mt-3 max-md:min-h-11" variant="outline" onClick={download} disabled={!accounts.data}>
             {t('downloadTemplate')}
           </Button>
         </Card>
@@ -143,6 +156,7 @@ function OpeningBalanceForm() {
                   setAsOf(next);
                 }}
                 className="mt-1 w-44"
+                inputClassName="max-md:min-h-11"
               />
             </label>
             <label className="text-xs">
@@ -153,18 +167,22 @@ function OpeningBalanceForm() {
                 type="file"
                 accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 onChange={(e) => void choose(e.target.files?.[0])}
-                className="mt-1 w-72"
+                className="mt-1 w-72 max-md:min-h-11"
               />
             </label>
           </div>
-          {file.status === 'reading' && <p className="mt-3 text-sm text-muted-foreground">{t('reading')}</p>}
+          {file.status === 'reading' && (
+            <p className="mt-3 text-sm text-muted-foreground" role="status" aria-live="polite">
+              {t('reading')}
+            </p>
+          )}
           {file.status === 'problem' && (
-            <div className="mt-3">
+            <div className="accounting-panel-reveal mt-3">
               <ErrorText id={fieldErrorId(fileId)}>{t(`fileProblems.${file.problem}`, { max: OPENING_BALANCE_MAX_ROWS })}</ErrorText>
             </div>
           )}
           {file.status === 'read' && file.extraColumns && (
-            <div className="mt-3">
+            <div className="accounting-panel-reveal mt-3">
               <Notice>{t('extraColumns')}</Notice>
             </div>
           )}
@@ -176,12 +194,17 @@ function OpeningBalanceForm() {
         </Card>
 
         {input && (
-          <Card className="block p-4">
+          <Card className="accounting-panel-reveal accounting-below-fold block p-4">
             <h2 className="text-sm font-medium text-foreground">{t('stepPreview')}</h2>
             {preview.isLoading ? (
-              <p className="mt-3 text-sm text-muted-foreground">{t('checking')}</p>
+              <div className="mt-3 space-y-3" data-testid="opening-balance-preview-skeleton">
+                <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
+                  {t('checking')}
+                </p>
+                <TableSkeleton columns={5} rows={5} rowClassName="min-h-11 py-2" />
+              </div>
             ) : preview.error ? (
-              <div className="mt-3">
+              <div className="accounting-panel-reveal mt-3">
                 <ErrorText>{errorMessage(preview.error)}</ErrorText>
               </div>
             ) : data ? (
@@ -192,13 +215,18 @@ function OpeningBalanceForm() {
                     <ErrorText key={code}>
                       {t(`entryErrors.${code}`, { date: f.date(code === 'OPENING_EXISTS' ? data.openingEntry?.entryDate : data.firstEntryDate) })}{' '}
                       {code === 'OPENING_EXISTS' && data.openingEntry && (
-                        <Link to="/$slug/journal" params={{ slug }} hash={`entry-${data.openingEntry.id}`} className="text-link underline">
+                        <Link
+                          to="/$slug/journal"
+                          params={{ slug }}
+                          hash={`entry-${data.openingEntry.id}`}
+                          className="inline-flex items-center rounded-sm text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                        >
                           {t('viewEntry')}
                         </Link>
                       )}
                     </ErrorText>
                   ))}
-                <p className="text-sm text-foreground">
+                <p className="text-sm text-foreground" role="status" aria-live="polite" data-testid="opening-balance-live-status">
                   {t('totals', { debit: f.money(data.totals.debit), credit: f.money(data.totals.credit) })}{' '}
                   {data.totals.difference !== '0' && <span className="text-destructive">{t('difference', { difference: f.money(data.totals.difference) })}</span>}
                 </p>
@@ -206,58 +234,69 @@ function OpeningBalanceForm() {
                 {skipped > 0 && <p className="text-xs text-subtle-foreground">{t('skipped', { count: skipped })}</p>}
                 {rowsWithErrors > 0 && <p className="text-sm text-destructive">{t('rowsWithErrors', { count: rowsWithErrors })}</p>}
                 {shown.length > 0 && (
-                  <DataTable numeric={[2, 3]} head={[t('columns.row'), t('columns.account'), t('columns.debit'), t('columns.credit'), t('columns.status')]}>
-                    {shown.map((r) => (
-                      <TableRow key={r.rowNo} className="hover:bg-transparent">
-                        <TableCell className="text-subtle-foreground tabular-nums">{r.rowNo}</TableCell>
-                        <TableCell>
-                          <span className="font-mono text-foreground">{r.accountCode}</span> <span className="text-muted-foreground">{r.accountName}</span>
-                          {(r.partyTaxCode || r.partyName) && (
-                            <span className="block text-xs text-subtle-foreground">
-                              {[r.partyTaxCode, r.partyName].filter(Boolean).join(' · ')}
-                            </span>
-                          )}
-                          {(r.invoiceNumber || r.issueDate || r.dueDate) && (
-                            <span className="block text-xs text-subtle-foreground">
-                              {[
-                                r.invoiceNumber,
-                                r.issueDate ? (/^\d{4}-\d{2}-\d{2}$/.test(r.issueDate) ? f.date(r.issueDate) : r.issueDate) : null,
-                                r.dueDate
-                                  ? t('dueDateLabel', { date: /^\d{4}-\d{2}-\d{2}$/.test(r.dueDate) ? f.date(r.dueDate) : r.dueDate })
-                                  : null,
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">{r.debit && r.debit !== '0' ? f.money(r.debit) : ''}</TableCell>
-                        <TableCell className="text-right tabular-nums">{r.credit && r.credit !== '0' ? f.money(r.credit) : ''}</TableCell>
-                        <TableCell>
-                          {r.errors.length === 0 ? (
-                            <Badge variant="secondary">{t('rowOk')}</Badge>
-                          ) : (
-                            <ul className="space-y-0.5 text-xs text-destructive">
-                              {r.errors.map((code) => (
-                                <li key={code}>{t(`rowErrors.${code}`)}</li>
-                              ))}
-                            </ul>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </DataTable>
+                  <div className="accounting-table-region">
+                    <DataTable numeric={[2, 3]} head={[t('columns.row'), t('columns.account'), t('columns.debit'), t('columns.credit'), t('columns.status')]}>
+                      {shown.map((r) => (
+                        <TableRow key={r.rowNo} className="hover:bg-transparent">
+                          <TableCell className="text-subtle-foreground tabular-nums">{r.rowNo}</TableCell>
+                          <TableCell>
+                            <span className="font-mono text-foreground">{r.accountCode}</span> <span className="text-muted-foreground">{r.accountName}</span>
+                            {(r.partyTaxCode || r.partyName) && (
+                              <span className="block text-xs text-subtle-foreground">
+                                {[r.partyTaxCode, r.partyName].filter(Boolean).join(' · ')}
+                              </span>
+                            )}
+                            {(r.invoiceNumber || r.issueDate || r.dueDate) && (
+                              <span className="block text-xs text-subtle-foreground">
+                                {[
+                                  r.invoiceNumber,
+                                  r.issueDate ? (/^\d{4}-\d{2}-\d{2}$/.test(r.issueDate) ? f.date(r.issueDate) : r.issueDate) : null,
+                                  r.dueDate
+                                    ? t('dueDateLabel', { date: /^\d{4}-\d{2}-\d{2}$/.test(r.dueDate) ? f.date(r.dueDate) : r.dueDate })
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">{r.debit && r.debit !== '0' ? f.money(r.debit) : ''}</TableCell>
+                          <TableCell className="text-right tabular-nums">{r.credit && r.credit !== '0' ? f.money(r.credit) : ''}</TableCell>
+                          <TableCell>
+                            {r.errors.length === 0 ? (
+                              <Badge variant="secondary" className="accounting-status-badge">
+                                {t('rowOk')}
+                              </Badge>
+                            ) : (
+                              <ul className="space-y-0.5 text-xs text-destructive">
+                                {r.errors.map((code) => (
+                                  <li key={code}>{t(`rowErrors.${code}`)}</li>
+                                ))}
+                              </ul>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </DataTable>
+                  </div>
                 )}
                 {post.data ? (
-                  <Notice>
-                    {t('posted')}{' '}
-                    <Link to="/$slug/journal" params={{ slug }} hash={`entry-${post.data.journalEntryId}`} className="underline">
-                      {t('viewEntry')}
-                    </Link>
-                  </Notice>
+                  <div className="accounting-panel-reveal">
+                    <Notice>
+                      {t('posted')}{' '}
+                      <Link
+                        to="/$slug/journal"
+                        params={{ slug }}
+                        hash={`entry-${post.data.journalEntryId}`}
+                        className="inline-flex items-center rounded-sm underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                      >
+                        {t('viewEntry')}
+                      </Link>
+                    </Notice>
+                  </div>
                 ) : (
                   data.ok && (
-                    <Alert>
+                    <Alert className="accounting-panel-reveal">
                       <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
                         <span>{data.invoices > 0 ? t('readyWithInvoices', { lines: data.lines, invoices: data.invoices }) : t('ready', { lines: data.lines })}</span>
                         <ConfirmDialog
@@ -290,7 +329,11 @@ function OpeningBalanceForm() {
                   )
                 )}
                 {/* After a fresh code, the refused request is sent again as it was, under the same idempotency key. */}
-                {stepUp && <StepUpPrompt action={t('stepUp')} onVerified={() => post.variables && post.mutate(post.variables)} onCancel={() => post.reset()} />}
+                {stepUp && (
+                  <div className="accounting-panel-reveal">
+                    <StepUpPrompt action={t('stepUp')} onVerified={() => post.variables && post.mutate(post.variables)} onCancel={() => post.reset()} />
+                  </div>
+                )}
                 {post.error && !stepUp && <ErrorText>{errorMessage(post.error)}</ErrorText>}
               </div>
             ) : null}

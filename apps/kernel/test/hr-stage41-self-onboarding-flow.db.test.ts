@@ -29,6 +29,7 @@ import {
   type HrPreboardingAiReadinessResult,
   type HrPreboardingInviteApproveResult,
   type HrPreboardingInviteCreated,
+  type HrPreboardingInviteSummary,
   type HrRunWritten,
   type HrWritten,
 } from '@ludy/kernel-contract';
@@ -1173,5 +1174,132 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     });
     expect(JSON.stringify(glFeedBoth)).not.toContain('Global Only Missing Bank');
     expect(JSON.stringify(glFeedBoth)).not.toContain('Global Missing Tax And Id');
+  });
+
+  it('filters hr.preboarding.invite.list by inviteKind in SQL before LIMIT 200 (#12146)', async () => {
+    const vn = await setupOrg({ global: false });
+    const vnHttp = makeHttp(vn);
+
+    const emp = await vn.exec<HrWritten>(vn.owner, 'hr.payroll.employee.add', {
+      displayName: 'Tran Van Loc SQL',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '15000000',
+      },
+    });
+
+    // 1) Older submitted employee_self_onboarding invite
+    const empSubmittedInv = await vn.exec<HrPreboardingInviteCreated>(
+      vn.owner,
+      'hr.preboarding.invite.create',
+      {
+        employeeId: emp.employeeId,
+        inviteKind: 'employee_self_onboarding',
+        requestedFields: ['taxCode'],
+      },
+    );
+    const empSubRes = await vnHttp.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: empSubmittedInv.token,
+        displayName: 'Tran Van Loc SQL',
+        pdplConsentAccepted: true,
+        taxCode: '8234567001',
+      }),
+    });
+    expect(empSubRes.status).toBe(200);
+
+    // 2) Pending employee_self_onboarding invite for the same employee
+    const empPendingInv = await vn.exec<HrPreboardingInviteCreated>(
+      vn.owner,
+      'hr.preboarding.invite.create',
+      {
+        employeeId: emp.employeeId,
+        inviteKind: 'employee_self_onboarding',
+        requestedFields: ['bankPayout'],
+      },
+    );
+
+    // 3) Backdate the employee self-onboarding invite and insert 205 newer submitted candidate invites
+    //    so an unfiltered LIMIT 200 query would crowd out the employee_self_onboarding invite.
+    await withAdmin(async (c) => {
+      const entityRes = await c.query<{ legal_entity_id: string }>(
+        `SELECT legal_entity_id FROM ludy_hr.preboarding_invite WHERE org_id = $1 AND id = $2`,
+        [vn.orgId, empSubmittedInv.inviteId],
+      );
+      const legalEntityId = entityRes.rows[0]!.legal_entity_id;
+
+      await c.query(
+        `UPDATE ludy_hr.preboarding_invite
+            SET created_at = NOW() - interval '2 days'
+          WHERE org_id = $1 AND id = $2`,
+        [vn.orgId, empSubmittedInv.inviteId],
+      );
+
+      await c.query(
+        `INSERT INTO ludy_hr.preboarding_invite (
+           org_id, legal_entity_id, invite_kind, token_hash, status,
+           expires_at, display_name, submitted_at, created_at, updated_at
+         )
+         SELECT
+           $1::uuid,
+           $2::uuid,
+           'candidate',
+           md5(($1::uuid)::text || ':cand:' || g::text) || md5(':hash:' || g::text || ':' || ($2::uuid)::text),
+           'submitted',
+           NOW() + interval '7 days',
+           'Candidate ' || g::text,
+           NOW() - ((206 - g) * interval '1 second'),
+           NOW() - ((206 - g) * interval '1 second'),
+           NOW()
+         FROM generate_series(1, 205) AS g`,
+        [vn.orgId, legalEntityId],
+      );
+    });
+
+    // Unfiltered submitted list hits LIMIT 200 and crowds out the older employee_self_onboarding invite
+    const unfiltered = await vn.query<HrPreboardingInviteSummary[]>(
+      vn.admin,
+      'hr.preboarding.invite.list',
+      { status: 'submitted' },
+    );
+    expect(unfiltered).toHaveLength(200);
+    expect(unfiltered.some((row) => row.id === empSubmittedInv.inviteId)).toBe(false);
+
+    // Filtering by inviteKind: 'employee_self_onboarding' applies in SQL before LIMIT 200
+    const selfOnlySubmitted = await vn.query<HrPreboardingInviteSummary[]>(
+      vn.admin,
+      'hr.preboarding.invite.list',
+      { status: 'submitted', inviteKind: 'employee_self_onboarding' },
+    );
+    expect(selfOnlySubmitted.map((row) => row.id)).toEqual([empSubmittedInv.inviteId]);
+    expect(selfOnlySubmitted.every((row) => row.inviteKind === 'employee_self_onboarding')).toBe(true);
+
+    // Filtering by inviteKind: 'candidate' excludes employee_self_onboarding invites
+    const candidateOnlySubmitted = await vn.query<HrPreboardingInviteSummary[]>(
+      vn.admin,
+      'hr.preboarding.invite.list',
+      { status: 'submitted', inviteKind: 'candidate' },
+    );
+    expect(candidateOnlySubmitted).toHaveLength(200);
+    expect(candidateOnlySubmitted.every((row) => row.inviteKind === 'candidate')).toBe(true);
+    expect(candidateOnlySubmitted.some((row) => row.id === empSubmittedInv.inviteId)).toBe(false);
+
+    // Filtering by employeeId + status: 'pending' + inviteKind: 'employee_self_onboarding' returns only pending links for that employee
+    const pendingForEmp = await vn.query<HrPreboardingInviteSummary[]>(
+      vn.admin,
+      'hr.preboarding.invite.list',
+      {
+        employeeId: emp.employeeId,
+        status: 'pending',
+        inviteKind: 'employee_self_onboarding',
+      },
+    );
+    expect(pendingForEmp.map((row) => row.id)).toEqual([empPendingInv.inviteId]);
+    expect(pendingForEmp[0]?.status).toBe('pending');
+    expect(pendingForEmp[0]?.inviteKind).toBe('employee_self_onboarding');
   });
 });

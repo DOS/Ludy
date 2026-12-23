@@ -126,6 +126,7 @@ export const zHrPreboardingInviteList = z.strictObject({
   candidateId: zId.optional(),
   jobOfferId: zId.optional(),
   employeeId: zId.optional(),
+  inviteKind: z.enum(HR_PREBOARDING_INVITE_KINDS).optional(),
 });
 export type HrPreboardingInviteList = z.input<typeof zHrPreboardingInviteList>;
 

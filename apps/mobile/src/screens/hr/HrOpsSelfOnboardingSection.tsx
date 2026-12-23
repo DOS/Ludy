@@ -44,10 +44,12 @@ import {
   approveSelfOnboardingInvite,
   createSelfOnboardingInvite,
   loadHrSelfOnboardingEmployees,
-  loadHrSelfOnboardingInvites,
+  loadPendingSelfOnboardingInvitesForEmployee,
+  loadSubmittedSelfOnboardingInvites,
   quickAddEmployeeAndGenerateLink,
   rejectSelfOnboardingInvite,
   revealSelfOnboardingInviteDetail,
+  revokeSelfOnboardingInvite,
   verifyAmbiguousEmployeeAdd,
 } from './self-onboarding-actions.ts';
 import {
@@ -55,9 +57,11 @@ import {
   canCommitVolatileSecretWrite,
   canManageHrSelfOnboarding,
   canReviewSelfOnboardingInvite,
+  canRevokeSelfOnboardingInvite,
   contractTypeLabelKey,
   createEmptySelfOnboardingVolatileState,
   dependentRelationshipLabelKey,
+  filterPendingSelfOnboardingInvites,
   filterSubmittedSelfOnboardingInvites,
   formatPreboardingShareMessage,
   getVisibleMaskedIndicators,
@@ -68,7 +72,9 @@ import {
   HR_SELF_ONBOARDING_VN_REGIONS,
   hrSelfOnboardingEmployeesQueryKey,
   hrSelfOnboardingInvitesQueryKey,
+  hrSelfOnboardingPendingInvitesQueryKey,
   hrSelfOnboardingScopeKey,
+  isPendingSelfOnboardingInviteExpired,
   normalizeQuickAddWage,
   payrollBlockingFieldLabelKey,
   profileDocMissingLabelKey,
@@ -85,7 +91,6 @@ import {
   type AmbiguousEmployeeMatch,
   type EphemeralPreboardingLink,
   type HrEmployeeListResult,
-  type HrEmployeeSummary,
   type HrPreboardingInviteDetail,
   type HrPreboardingInviteListResult,
   type HrPreboardingInviteSummary,
@@ -161,6 +166,11 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   const [rosterFilter, setRosterFilter] = useState<HrSelfOnboardingRosterFilter>('all');
   const [rosterExpanded, setRosterExpanded] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [pendingInvitesTarget, setPendingInvitesTarget] = useState<{
+    employeeId: string;
+    displayName: string;
+    hitLimit: boolean;
+  } | null>(null);
   const [ambiguousAddConfirm, setAmbiguousAddConfirm] = useState<{
     hint: AmbiguousEmployeeDraftHint;
     status: 'checking' | 'verified' | 'failed';
@@ -325,6 +335,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     if (prevActiveRef.current && !isActive) {
       purgeSelfOnboardingQueriesForTrigger(qc, 'tab-leave');
       wipeVolatileSecrets({ preservePendingRetry: true });
+      setPendingInvitesTarget(null);
       setActionError(null);
       setActionSuccess(null);
     }
@@ -378,6 +389,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       setRosterFilter('all');
       setRosterExpanded(false);
       setQuickAddOpen(false);
+      setPendingInvitesTarget(null);
       resetQuickAddDraft();
       setActionError(null);
       setActionSuccess(null);
@@ -390,6 +402,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     return session.subscribe(() => {
       if (!isTenantScopeCurrent()) {
         purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked');
+        setPendingInvitesTarget(null);
         resetQuickAddDraft();
         wipeVolatileSecrets({ resetLocks: true });
       }
@@ -453,7 +466,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       if (!isAppActiveRef.current || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
       }
-      const outcome = await loadHrSelfOnboardingInvites(actionDeps, role, 'submitted');
+      const outcome = await loadSubmittedSelfOnboardingInvites(actionDeps, role);
       if (signal.aborted || !isAppActiveRef.current || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
       }
@@ -477,6 +490,46 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     gcTime: 0,
   });
 
+  const pendingTargetEmployeeId = pendingInvitesTarget?.employeeId ?? null;
+  const pendingInvitesQuery = useQuery<HrPreboardingInviteListResult, QueryError>({
+    queryKey: hrSelfOnboardingPendingInvitesQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      pendingTargetEmployeeId ?? '',
+    ),
+    queryFn: async ({ signal }) => {
+      if (!pendingTargetEmployeeId || !isAppActiveRef.current || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      const outcome = await loadPendingSelfOnboardingInvitesForEmployee(
+        actionDeps,
+        pendingTargetEmployeeId,
+        role,
+      );
+      if (signal.aborted || !isAppActiveRef.current || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+        }
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked');
+          onScopeRevoked?.(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: queryEnabled && pendingTargetEmployeeId !== null,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
   const employees = employeesQuery.data ?? [];
   const visibleEmployees = useMemo(
     () =>
@@ -488,6 +541,16 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     () => filterSubmittedSelfOnboardingInvites(invitesQuery.data ?? []),
     [invitesQuery.data],
   );
+  const pendingInvitesForTarget = useMemo(
+    () =>
+      pendingTargetEmployeeId
+        ? filterPendingSelfOnboardingInvites(pendingInvitesQuery.data ?? [], pendingTargetEmployeeId)
+        : [],
+    [pendingInvitesQuery.data, pendingTargetEmployeeId],
+  );
+  const pendingTargetVisibleInRoster =
+    pendingInvitesTarget !== null &&
+    visibleEmployees.some((emp) => emp.id === pendingInvitesTarget.employeeId);
 
   // Strictly owner/admin only; render nothing for member or viewer.
   if (!canManage) {
@@ -502,6 +565,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     }
     if (reason === 'module-disabled' || reason === 'auth') {
       purgeSelfOnboardingQueriesForTrigger(qc, 'session-revoked');
+      setPendingInvitesTarget(null);
       resetQuickAddDraft();
       wipeVolatileSecrets({ resetLocks: true });
       onScopeRevoked?.(reason);
@@ -750,6 +814,21 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
             await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
             onDecided?.();
           }
+          if (outcome.reason === 'invite-limit') {
+            setPendingInvitesTarget({
+              employeeId: outcome.employeeId,
+              displayName: submittedDisplayName,
+              hitLimit: true,
+            });
+            void qc.invalidateQueries({
+              queryKey: hrSelfOnboardingPendingInvitesQueryKey(
+                serverUrl,
+                orgSlug,
+                userId,
+                outcome.employeeId,
+              ),
+            });
+          }
         }
         handleActionFailure(outcome.reason);
         return;
@@ -786,7 +865,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
     }
   }
 
-  async function handleGenerateLinkForEmployee(emp: HrEmployeeSummary) {
+  async function handleGenerateLinkForEmployee(emp: { id: string; displayName: string }) {
     if (busyActionRef.current !== null || isReadOnly) return;
     const actionKey = `link:${emp.id}`;
     busyActionRef.current = actionKey;
@@ -807,7 +886,16 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       );
       if (!mountedRef.current || scopeRef.current !== callScope) return;
       if (!outcome.ok) {
-        if (
+        if (outcome.reason === 'invite-limit') {
+          setPendingInvitesTarget({
+            employeeId: emp.id,
+            displayName: emp.displayName,
+            hitLimit: true,
+          });
+          void qc.invalidateQueries({
+            queryKey: hrSelfOnboardingPendingInvitesQueryKey(serverUrl, orgSlug, userId, emp.id),
+          });
+        } else if (
           outcome.reason === 'conflict' ||
           outcome.reason === 'not-found' ||
           outcome.reason === 'employee-ended'
@@ -848,11 +936,80 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
       updateVolatile((prev) => ({
         ...prev,
         quickAddLink: link,
+        pendingRetryEmployee:
+          prev.pendingRetryEmployee?.employeeId === emp.id ? null : prev.pendingRetryEmployee,
       }));
+      setPendingInvitesTarget((prev) =>
+        prev && prev.employeeId === emp.id ? { ...prev, hitLimit: false } : prev,
+      );
       setActionSuccess(
         t('hr.selfOnboarding.quickAdd.linkCreatedSuccess', { name: emp.displayName }),
       );
       await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+    } finally {
+      if (busyActionRef.current === actionKey) {
+        busyActionRef.current = null;
+      }
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setBusyActionKey(null);
+      }
+    }
+  }
+
+  function handleTogglePendingInvites(emp: { id: string; displayName: string }) {
+    setActionError(null);
+    setActionSuccess(null);
+    setPendingInvitesTarget((prev) =>
+      prev && prev.employeeId === emp.id
+        ? null
+        : { employeeId: emp.id, displayName: emp.displayName, hitLimit: false },
+    );
+  }
+
+  async function handleRevokePendingInvite(invite: HrPreboardingInviteSummary) {
+    if (
+      busyActionRef.current !== null ||
+      isReadOnly ||
+      !canRevokeSelfOnboardingInvite(role, invite)
+    ) {
+      return;
+    }
+    const actionKey = `revoke:${invite.id}`;
+    busyActionRef.current = actionKey;
+    const callScope = scopeRef.current;
+    setBusyActionKey(actionKey);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const outcome = await revokeSelfOnboardingInvite(actionDeps, invite.id, role);
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!outcome.ok) {
+        if (outcome.reason === 'conflict' || outcome.reason === 'not-found') {
+          void qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+        }
+        handleActionFailure(outcome.reason);
+        return;
+      }
+      if (volatileRef.current.quickAddLink?.inviteId === invite.id) {
+        wipeEpochRef.current += 1;
+        updateVolatile((prev) => ({
+          ...prev,
+          quickAddLink: prev.quickAddLink?.inviteId === invite.id ? null : prev.quickAddLink,
+        }));
+      }
+      const revokedActiveSlot = !isPendingSelfOnboardingInviteExpired(invite);
+      if (revokedActiveSlot) {
+        setPendingInvitesTarget((prev) => (prev ? { ...prev, hitLimit: false } : null));
+      }
+      setActionSuccess(
+        t(
+          revokedActiveSlot
+            ? 'hr.selfOnboarding.pending.revokedSuccess'
+            : 'hr.selfOnboarding.pending.revokedExpiredSuccess',
+        ),
+      );
+      await qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
+      onDecided?.();
     } finally {
       if (busyActionRef.current === actionKey) {
         busyActionRef.current = null;
@@ -1024,6 +1181,145 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   const activeLink = volatile.quickAddLink;
   const pendingRetry = volatile.pendingRetryEmployee;
 
+  function renderPendingInvitesPanel(target: {
+    employeeId: string;
+    displayName: string;
+    hitLimit: boolean;
+  }) {
+    const isSendingFresh = busyActionKey === `link:${target.employeeId}`;
+    const anyBusy = busyActionKey !== null;
+
+    return (
+      <View
+        style={[
+          styles.card,
+          {
+            borderColor: target.hitLimit ? palette.warning : palette.border,
+            backgroundColor: palette.surface,
+            gap: 8,
+          },
+        ]}
+      >
+        <View style={styles.row}>
+          <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+            {t('hr.selfOnboarding.pending.heading', {
+              name: target.displayName,
+              count: String(pendingInvitesForTarget.length),
+            })}
+          </Text>
+        </View>
+
+        {target.hitLimit ? (
+          <Banner tone="warn">
+            <Body tone="warning">{t('hr.selfOnboarding.pending.limitHint')}</Body>
+          </Banner>
+        ) : null}
+
+        {isReadOnly ? (
+          <Banner tone="warn">
+            <Body tone="warning">{t('hr.selfOnboarding.offlineReadOnly')}</Body>
+          </Banner>
+        ) : pendingInvitesQuery.isPending ||
+        (pendingInvitesQuery.isError && pendingInvitesQuery.error.message === 'stale-session') ? (
+          <View style={{ paddingVertical: 8, alignItems: 'center', gap: 6 }}>
+            <ActivityIndicator accessibilityLabel={t('hr.selfOnboarding.pending.loading')} />
+            <Body tone="muted">{t('hr.selfOnboarding.pending.loading')}</Body>
+          </View>
+        ) : pendingInvitesQuery.isError ? (
+          <Banner tone="danger">
+            <Body tone="danger">
+              {t(selfOnboardingFailureMessageKey(pendingInvitesQuery.error.reason ?? 'refused'))}
+            </Body>
+            <SecondaryButton
+              label={t('home.retry')}
+              onPress={() => void pendingInvitesQuery.refetch()}
+            />
+          </Banner>
+        ) : pendingInvitesForTarget.length === 0 ? (
+          <Banner tone="info">
+            <Body tone="muted">{t('hr.selfOnboarding.pending.empty')}</Body>
+          </Banner>
+        ) : (
+          <View style={{ gap: 8 }}>
+            {pendingInvitesForTarget.map((invite) => {
+              const expired = isPendingSelfOnboardingInviteExpired(invite);
+              const isRevoking = busyActionKey === `revoke:${invite.id}`;
+              return (
+                <View
+                  key={`pending:${invite.id}`}
+                  style={[
+                    styles.card,
+                    {
+                      borderColor: palette.border,
+                      backgroundColor: palette.background,
+                      gap: 6,
+                    },
+                  ]}
+                >
+                  <View style={styles.row}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={[styles.meta, { color: palette.text }]}>
+                        {t('hr.selfOnboarding.pending.createdAt', {
+                          date: formatDateTimeShort(invite.createdAt, locale),
+                        })}
+                      </Text>
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.selfOnboarding.pending.expiresAt', {
+                          date: formatDateTimeShort(invite.expiresAt, locale),
+                        })}
+                      </Text>
+                    </View>
+                    <Badge
+                      tone={expired ? 'warn' : 'info'}
+                      label={t(
+                        expired
+                          ? 'hr.selfOnboarding.pending.expiredBadge'
+                          : 'hr.selfOnboarding.pending.activeBadge',
+                      )}
+                    />
+                  </View>
+                  <DangerButton
+                    label={
+                      isRevoking
+                        ? t('hr.selfOnboarding.pending.revoking')
+                        : t('hr.selfOnboarding.pending.revokeBtn')
+                    }
+                    busy={isRevoking}
+                    disabled={isReadOnly || anyBusy}
+                    onPress={() => void handleRevokePendingInvite(invite)}
+                  />
+                </View>
+              );
+            })}
+          </View>
+        )}
+
+        <View style={styles.actionsRow}>
+          <PrimaryButton
+            label={
+              isSendingFresh
+                ? t('hr.selfOnboarding.roster.sendingLink')
+                : t('hr.selfOnboarding.pending.sendFreshLinkBtn')
+            }
+            busy={isSendingFresh}
+            disabled={isReadOnly || anyBusy}
+            onPress={() =>
+              void handleGenerateLinkForEmployee({
+                id: target.employeeId,
+                displayName: target.displayName,
+              })
+            }
+          />
+          <SecondaryButton
+            label={t('hr.selfOnboarding.pending.closeBtn')}
+            disabled={anyBusy}
+            onPress={() => setPendingInvitesTarget(null)}
+          />
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View
       style={[
@@ -1082,6 +1378,11 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
           <Body>{actionSuccess}</Body>
         </Banner>
       ) : null}
+
+      {/* Fallback Pending-Invites Revoke Sheet when target employee is not visible in the current roster page */}
+      {pendingInvitesTarget && !pendingTargetVisibleInRoster
+        ? renderPendingInvitesPanel(pendingInvitesTarget)
+        : null}
 
       {/* Volatile One-Time Magic Link Share Banner (memory only, never persisted) */}
       {activeLink ? (
@@ -1796,6 +2097,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
                 .filter((part): part is string => Boolean(part && part.trim().length > 0))
                 .join(' · ');
               const isSendingLink = busyActionKey === `link:${emp.id}`;
+              const isPendingPanelOpen = pendingInvitesTarget?.employeeId === emp.id;
 
               return (
                 <View
@@ -1876,18 +2178,43 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
                     ))}
                   </View>
 
-                  {!completeness.isComplete ? (
-                    <SecondaryButton
-                      label={
-                        isSendingLink
-                          ? t('hr.selfOnboarding.roster.sendingLink')
-                          : t('hr.selfOnboarding.roster.sendLinkBtn')
-                      }
-                      busy={isSendingLink}
-                      disabled={isReadOnly || busyActionKey !== null}
-                      onPress={() => void handleGenerateLinkForEmployee(emp)}
-                    />
+                  {!completeness.isComplete ||
+                  completeness.hasPendingInvite ||
+                  completeness.isPendingReview ||
+                  isPendingPanelOpen ? (
+                    <View style={styles.actionsRow}>
+                      {!completeness.isComplete ? (
+                        <SecondaryButton
+                          label={
+                            isSendingLink
+                              ? t('hr.selfOnboarding.roster.sendingLink')
+                              : t('hr.selfOnboarding.roster.sendLinkBtn')
+                          }
+                          busy={isSendingLink}
+                          disabled={isReadOnly || busyActionKey !== null}
+                          onPress={() => void handleGenerateLinkForEmployee(emp)}
+                        />
+                      ) : null}
+                      {completeness.hasPendingInvite ||
+                      completeness.isPendingReview ||
+                      isPendingPanelOpen ? (
+                        <SecondaryButton
+                          label={
+                            isPendingPanelOpen
+                              ? t('hr.selfOnboarding.pending.hideBtn')
+                              : t('hr.selfOnboarding.pending.manageBtn')
+                          }
+                          expanded={isPendingPanelOpen}
+                          disabled={isReadOnly || busyActionKey !== null}
+                          onPress={() => handleTogglePendingInvites(emp)}
+                        />
+                      ) : null}
+                    </View>
                   ) : null}
+
+                  {isPendingPanelOpen && pendingInvitesTarget
+                    ? renderPendingInvitesPanel(pendingInvitesTarget)
+                    : null}
                 </View>
               );
             })}
