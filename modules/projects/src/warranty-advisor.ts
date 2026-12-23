@@ -150,10 +150,10 @@ const EXCLUSION_GENERIC_WORDS = new Set([
 ]);
 
 const EXCLUSION_TRIGGER_RE =
-  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?<!(?:khấu|khau|giảm|giam|phòng|phong|diệt|diet|khử|khu|loại|loai)\s+)(?:trừ|tru)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:nằm|nam)\s+trong\s+(?:(?:phạm\s+vi|pham\s+vi)\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:(?:nằm|nam)\s+)?(?:ngoài|ngoai)\s+(?:phạm\s+vi|pham\s+vi)(?:\s+(?:bảo\s+hành|bao\s+hanh))?|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?<!(?:khấu|khau|giảm|giam|phòng|phong|diệt|diet|khử|khu|loại|loai)\s+)(?:trừ|tru)|(?:out\s+of|outside)\s+(?:(?:the\s+|active\s+)?warranty\s+)?(?:scope|coverage)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
 
 const PREDICATE_EXCLUSION_RE =
-  /^(?:(?:không|khong)\s+(?:áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:(?:bị|bi|được|duoc)\s+)?(?:loại\s+trừ|loai\s+tru)|not\s+(?:covered|included)|excluded)$/iu;
+  /^(?:(?:không|khong)\s+(?:áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:nằm|nam)\s+trong\s+(?:(?:phạm\s+vi|pham\s+vi)\s+)?(?:bảo\s+hành|bao\s+hanh)|(?:được|duoc)\s+(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:(?:nằm|nam)\s+)?(?:ngoài|ngoai)\s+(?:phạm\s+vi|pham\s+vi)(?:\s+(?:bảo\s+hành|bao\s+hanh))?|(?:(?:bị|bi|được|duoc)\s+)?(?:loại\s+trừ|loai\s+tru)|(?:out\s+of|outside)\s+(?:(?:the\s+|active\s+)?warranty\s+)?(?:scope|coverage)|not\s+(?:covered|included)|excluded)$/iu;
 const POSITIVE_COVERAGE_VERB_RE =
   /(?<![\p{L}\p{N}])(?:bảo\s+hành|bao\s+hanh|covered|includes?|phạm\s+vi|pham\s+vi|scope)(?![\p{L}\p{N}])/iu;
 const SUBJECT_CLAUSE_DELIM_RE =
@@ -287,10 +287,13 @@ export function splitWarrantyScopeClauses(rawScope: string): {
     const afterStripped = after.replace(/[*_`:\s.!?]+/g, '');
     const isColonLeadIn = /:\s*[*_`]*$/.test(after.trim());
     const isBareHeading = cleanBefore === '' && afterStripped === '';
+    const isHardWrappedObjectTrigger =
+      !PREDICATE_EXCLUSION_RE.test(firstMatch[0]) && afterStripped === '';
 
-    // Only enter block mode when the line ends in ":" or is a bare heading (never for
-    // subject-first sentences like "Bóng đèn không bảo hành").
-    if (isColonLeadIn || isBareHeading) {
+    // Enter block mode when the line ends in ":", is a bare heading, or ends right after an
+    // object-taking exclusion trigger ("Hệ thống điện, không bao gồm\nbóng đèn và công tắc."),
+    // never for subject-first predicate sentences like "Bóng đèn không bảo hành".
+    if (isColonLeadIn || isBareHeading || isHardWrappedObjectTrigger) {
       if (cleanBefore) positiveParts.push(cleanBefore);
       excludedParts.push(`${firstMatch[0]}${after}`);
       if (isBullet) {
@@ -309,10 +312,12 @@ export function splitWarrantyScopeClauses(rawScope: string): {
     // ("Phạm vi: dây điện, trừ bóng đèn.") and subject-first predicate triggers
     // ("Bóng đèn không bảo hành.", "Light bulbs are not covered. Electrical wiring is covered.").
     let segment = line;
+    let endsWithContinuationComma = false;
     while (segment.trim()) {
       const triggerMatch = EXCLUSION_TRIGGER_RE.exec(segment);
       if (!triggerMatch) {
         positiveParts.push(segment);
+        endsWithContinuationComma = false;
         break;
       }
       const segBefore = segment.slice(0, triggerMatch.index);
@@ -358,7 +363,9 @@ export function splitWarrantyScopeClauses(rawScope: string): {
 
       const endMatch = INLINE_SENTENCE_END_RE.exec(segAfter);
       if (!endMatch) {
-        excludedParts.push(`${excludedLead}${segAfter}`);
+        const excludedChunk = `${excludedLead}${segAfter}`;
+        excludedParts.push(excludedChunk);
+        endsWithContinuationComma = /,\s*$/.test(excludedChunk);
         break;
       }
       const endPos = endMatch.index + endMatch[0].length;
@@ -369,6 +376,10 @@ export function splitWarrantyScopeClauses(rawScope: string): {
     if (isBullet) {
       mode = 'bullet_children';
       parentIndent = indent;
+      allowSameIndentUnordered = false;
+    } else if (endsWithContinuationComma) {
+      mode = 'heading_lines';
+      seenBlockContent = true;
       allowSameIndentUnordered = false;
     }
   }

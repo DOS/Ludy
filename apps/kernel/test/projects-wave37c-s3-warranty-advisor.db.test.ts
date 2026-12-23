@@ -993,6 +993,30 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         excludedSnagTitle: 'Hỏng công tắc và bóng đèn phòng họp',
         coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
       },
+      {
+        // Heading "Ngoài phạm vi bảo hành:" followed by bullets
+        scopeMd: 'Hệ thống dây dẫn điện.\nNgoài phạm vi bảo hành:\n- Bóng đèn\n- Công tắc',
+        excludedSnagTitle: 'Bóng đèn phòng họp bị cháy',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
+      },
+      {
+        // Subject-first "nằm ngoài phạm vi bảo hành" and "không nằm trong phạm vi bảo hành"
+        scopeMd: 'Hệ thống dây dẫn điện. Bóng đèn nằm ngoài phạm vi bảo hành. Công tắc không nằm trong phạm vi bảo hành.',
+        excludedSnagTitle: 'Hỏng công tắc hành lang',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
+      },
+      {
+        // EN "Out of warranty scope:" heading and subject-first "out of scope"
+        scopeMd: 'Electrical wiring covered.\nOut of warranty scope:\n- Light bulbs\nWall switches are out of scope.',
+        excludedSnagTitle: 'Broken wall switches in lobby',
+        coveredSnagTitle: 'Damaged electrical wiring on floor 2',
+      },
+      {
+        // Hard-wrapped object-taking trigger across newline
+        scopeMd: 'Hệ thống dây dẫn điện, không bao gồm\nbóng đèn và công tắc.',
+        excludedSnagTitle: 'Bóng đèn phòng họp bị cháy',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
+      },
     ].entries()) {
       const fmtProj = await exec<{ projectId: string }>(
         orgId,
