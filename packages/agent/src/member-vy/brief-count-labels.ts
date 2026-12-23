@@ -166,7 +166,7 @@ const WORDINGS: ReadonlyArray<readonly [SentenceClass, ReadonlyArray<string>]> =
   ['all_signed', ['deu ky', 'deu da ky', 'ky het', 'da ky het', 'all signed']],
   ['signed', ['da ky', 'ky roi', 'ky xong', 'ky duoc', 'signed']],
   ['pending', ['viec cho', 'viec dang cho', 'viec can lam', 'viec con lai', 'viec chua xong', 'nghia vu', 'pending', 'obligations', 'obligation']],
-  ['open_docs', ['hoa don', 'mo', 'chua tra', 'chua thanh toan', 'invoices', 'invoice', 'bills', 'bill', 'unpaid']],
+  ['open_docs', ['hoa don', 'cong no', 'chung tu', 'mo', 'chua tra', 'chua thanh toan', 'invoices', 'invoice', 'bills', 'bill', 'unpaid']],
   ['other_currencies', ['loai tien khac', 'tien te khac', 'other currencies', 'other currency']],
   ['signers', ['tong', 'signers', 'signer']],
   ['signing', ['nguoi ky', 'ben ky']],
@@ -219,19 +219,31 @@ function tokensOf(clause: string): Token[] {
   return tokens;
 }
 
-function phraseAt(tokens: readonly Token[], at: number): { cls: SentenceClass; length: number } | null {
-  for (const [cls, phrase] of PHRASES) {
+// A soft noun ("công nợ", "chứng từ") is a wording only to `foundIn` (`soft`): every other reader of the wordings (the people words, the orphan stretch, the orphan classes and subjects, a title) sees the list of dev, so a word that follows "người", "bên" or "chữ ký" is no head noun
+// there and no helper counts a soft noun by accident (the security review of #12022).
+function phraseIn(list: ReadonlyArray<readonly [SentenceClass, readonly string[]]>, tokens: readonly Token[], at: number): { cls: SentenceClass; length: number } | null {
+  for (const [cls, phrase] of list) {
     if (phrase.every((word, k) => tokens[at + k] !== undefined && !tokens[at + k]!.figure && !tokens[at + k]!.barrier && tokens[at + k]!.text === word)) return { cls, length: phrase.length };
   }
   return null;
 }
+function phraseAt(tokens: readonly Token[], at: number, soft = false): { cls: SentenceClass; length: number } | null {
+  return phraseIn(soft ? PHRASES : VISIBLE_PHRASES, tokens, at);
+}
 
 // A head noun of the documents ("hóa đơn", "invoice", "bill"): the words around it say which ones ("hóa đơn quá hạn", "hóa đơn mở"), so any other wording of the clause wins over it, and among those the nearest.
 // "nghĩa vụ" (an obligation) is a head noun too: "1 nghĩa vụ quá hạn" is an overdue one (#11388).
-const NOUNS = new Set(['hoa don', 'nghia vu', 'invoices', 'invoice', 'bills', 'bill']);
+// (#11407) "công nợ" (a debt of a customer or to a supplier) and "chứng từ" (an accounting document) are said of the invoices and bills: a count with one of them is of that kind of fact, as with "hóa đơn", so a number that only an obligation holds no longer passes it.
+// "khoản" (an item: an expense, a debt), "đơn" (an order, and a part of "hóa đơn") and "hợp đồng" (the word of the signing domain) are NOT head nouns: they are said of too many kinds, and stay the fallback (measured on the gold sentences and the test files of the checks, #11407).
+// "việc" (a task) is not one either: it stands in "việc thanh toán ...", "làm việc", "công việc" and "xong việc" next to a count of invoices, and read as the obligations it dropped honest sentences (the review of the first head of #12022); a count of "việc" in the counted position needs its own measurement.
+const NOUNS = new Set(['hoa don', 'cong no', 'chung tu', 'nghia vu', 'invoices', 'invoice', 'bills', 'bill']);
+// "công nợ" and "chứng từ" are read as head nouns only as the counted noun right after the figure, and only where NO other head noun stands in the window: next to "hóa đơn" or "nghĩa vụ" ("Có 1 nghĩa vụ gửi chứng từ quá hạn."), in another clause ("Còn 1 nghĩa vụ quá hạn, cần gửi chứng từ.") or in an orphan stretch they are the object of a verb, and the sentence is read exactly as it was on dev (#11407, the reviews of #12022). The figure must be a DIGIT as written: after a count in words ("hai công nợ quá hạn") the clause is read as on dev too (`spokenBeforeSoftNoun`, the strict design).
+const SOFT_NOUNS = new Set(['cong no', 'chung tu']);
+// The wordings without the soft nouns, built once: every reader but the counted-noun reader walks this list, so it costs nothing per call.
+const VISIBLE_PHRASES = PHRASES.filter(([, phrase]) => !(phrase.length === 2 && SOFT_NOUNS.has(`${phrase[0]} ${phrase[1]}`)));
 /** What a head noun counts: a count of "hóa đơn" is a count of invoices and bills, a count of "nghĩa vụ" of obligations, whatever qualifier stands beside it. */
 export type Subject = 'invoices' | 'obligations';
-const SUBJECT_OF_NOUN: Readonly<Record<string, Subject>> = { 'hoa don': 'invoices', invoices: 'invoices', invoice: 'invoices', bills: 'invoices', bill: 'invoices', 'nghia vu': 'obligations' };
+const SUBJECT_OF_NOUN: Readonly<Record<string, Subject>> = { 'hoa don': 'invoices', 'cong no': 'invoices', 'chung tu': 'invoices', invoices: 'invoices', invoice: 'invoices', bills: 'invoices', bill: 'invoices', 'nghia vu': 'obligations' };
 // The counts of a fact that a subject may be: nothing of the other kind, and no count of people who sign.
 const SUBJECT_KINDS: Readonly<Record<Subject, ReadonlySet<FactClass>>> = {
   invoices: new Set<FactClass>(['open_invoices', 'unpaid_bills', 'overdue_invoices']),
@@ -253,6 +265,8 @@ interface Found {
   readonly noun: boolean;
   /** What the head noun counts, when this wording is one. */
   readonly subject?: Subject;
+  /** A head noun that is only read when no other head noun stands in the window (see `SOFT_NOUNS`). */
+  readonly soft?: boolean;
   /** A wording of an orphan stretch (see `orphanAfter`): read only where it is about what the rest of the window is about. */
   readonly orphan?: boolean;
   /** The wording stands in front of the figure. */
@@ -330,12 +344,12 @@ function foundIn(tokens: readonly Token[], from: number, to: number, figureAt: n
       at += notDue - 1;
       continue;
     }
-    const hit = phraseAt(tokens, at);
+    const hit = phraseAt(tokens, at, true);
     if (hit === null) continue;
     const noun = NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' '));
     const weak = tokens[at]!.text === 'tong' && tokens[at - 1]?.text !== 'tren';
     const subject = noun ? SUBJECT_OF_NOUN[tokens.slice(at, at + hit.length).map((t) => t.text).join(' ')] : undefined;
-    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}), ...(!noun && negatedAt(tokens, at, hit.length) ? { negated: true } : {}) });
+    out.push({ cls: hit.cls, distance: at > figureAt ? at - figureAt : figureAt - (at + hit.length - 1), noun, ...(at < figureAt ? { before: true } : {}), ...(weak ? { weak } : {}), ...(subject !== undefined ? { subject } : {}), ...(noun && SOFT_NOUNS.has(tokens.slice(at, at + hit.length).map((t) => t.text).join(' ')) ? { soft: true } : {}), ...(!noun && negatedAt(tokens, at, hit.length) ? { negated: true } : {}) });
   }
 }
 
@@ -387,6 +401,8 @@ function orphanAfter(tokens: readonly Token[], from: number, out: Found[]): void
     const hit = token.barrier ? null : phraseAt(tokens, k);
     if (hit === null) continue;
     const phrase = tokens.slice(k, k + hit.length).map((t) => t.text).join(' ');
+    // A soft noun is never read in an orphan stretch (it is no head noun there: "..., đang chờ chứng từ").
+    if (SOFT_NOUNS.has(phrase)) continue;
     // A head noun of the stretch gives no class, only the kind of fact the count is of ("2 quá hạn nhưng là nghĩa vụ").
     if (!NOUNS.has(phrase)) found.push({ cls: hit.cls, distance: k - from + 1, noun: false, orphan: true, ...(negatedAt(tokens, k, hit.length) ? { negated: true } : {}) });
     else found.push({ cls: hit.cls, distance: k - from + 1, noun: true, subject: SUBJECT_OF_NOUN[phrase] as Subject, orphan: true });
@@ -489,7 +505,7 @@ function plainNounWindow(tokens: readonly Token[], from: number, restEmpty: bool
   }
   return true;
 }
-function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false, restEmpty = false): Around {
+function around(tokens: readonly Token[], i: number, afterFrom: number, quantifier = true, near = false, restEmpty = false, noSoft = false): Around {
   const found: Found[] = [];
   foundIn(tokens, afterFrom, afterFrom + (near ? AFTER_WORD : AFTER) - 1, i, found);
   let from = Math.max(0, i - (near ? BEFORE_WORD : BEFORE));
@@ -502,6 +518,11 @@ function around(tokens: readonly Token[], i: number, afterFrom: number, quantifi
   if (!near) orphanAfter(tokens, afterFrom, found);
   const ownAfter = found.some((hit) => !hit.noun);
   if (from < i && !(cutByFigure && ownAfter)) foundIn(tokens, from, i - 1, i, found);
+  // A soft head noun counts only as the counted noun RIGHT AFTER the figure of its own clause ("Còn 2 công nợ quá hạn"); never before the figure, further after it, or in a clause with no figure.
+  for (let n = found.length - 1; n >= 0; n -= 1) if (found[n]!.soft === true && (found[n]!.before === true || found[n]!.distance !== 1)) found.splice(n, 1);
+  // A soft head noun is read only in a window of qualifiers of its own kind ("quá hạn", "mở"): next to another head noun ("nghĩa vụ gửi chứng từ"), next to a wording that is of the other kind ("việc chờ gửi chứng từ": the pending tasks of an obligation) or where a digit
+  // word is only being read as a count (`near`: "chứng từ sau buổi họp" is no "chứng từ 6"), it is no head noun and the window is read as on dev.
+  if (near || noSoft || found.some((hit) => hit.soft !== true && (hit.noun || (hit.cls !== 'overdue' && hit.cls !== 'open_docs')))) for (let n = found.length - 1; n >= 0; n -= 1) if (found[n]!.soft === true) found.splice(n, 1);
   // The wordings of the window itself: "tổng" alone is no word of signing unless a signing wording stands beside it, and an orphan stretch counts only where it is about what the window is about.
   const own = found.filter((hit) => hit.orphan !== true);
   const signingFamily = (cls: SentenceClass): boolean => domainOf(cls) === 'signing';
@@ -590,7 +611,7 @@ export function orphanSubjectsOf(clause: string): Subject[] {
     if (token.barrier) continue;
     const hit = phraseAt(tokens, at);
     const phrase = hit === null ? '' : tokens.slice(at, at + hit.length).map((t) => t.text).join(' ');
-    if (NOUNS.has(phrase)) subjects.add(SUBJECT_OF_NOUN[phrase] as Subject);
+    if (NOUNS.has(phrase) && !SOFT_NOUNS.has(phrase)) subjects.add(SUBJECT_OF_NOUN[phrase] as Subject);
   }
   return [...subjects];
 }
@@ -642,7 +663,7 @@ function quotesTitle(clauseText: string, quotes: readonly string[]): boolean {
 }
 
 /** The counts of one clause of a sentence (dates already taken out), each with every class its wordings give it, ['unknown'] when no wording is on the list. `clauseWithDays`: the same clause with its dates in place, the only text a title quote is compared with (the title as typed keeps its dates, so a date is never taken out of one side only). `restEmpty`: no other clause follows it in the sentence (see `plainNounWindow`). Linear in the clause. */
-export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = [], clauseWithDays: string = clause): SentenceCount[] {
+export function sentenceCountsOf(clause: string, restEmpty = false, quotes: readonly string[] = [], clauseWithDays: string = clause, noSoft = false): SentenceCount[] {
   const text = safeNormalize(clause, 'NFKC');
   const tokens = tokensOf(clause);
   const out: SentenceCount[] = [];
@@ -653,7 +674,7 @@ export function sentenceCountsOf(clause: string, restEmpty = false, quotes: read
     for (const connector of FRACTION_CONNECTORS) {
       const next = i + 1 + connector.length;
       if (connector.every((word, k) => tokens[i + 1 + k] !== undefined && !tokens[i + 1 + k]!.figure && !tokens[i + 1 + k]!.barrier && tokens[i + 1 + k]!.text === word) && tokens[next]?.count === true) {
-        const found = around(tokens, i, next + 1, false);
+        const found = around(tokens, i, next + 1, false, false, false, noSoft);
         const classes = found.classes;
         const family = (cls: SentenceClass): boolean => cls === 'signed' || cls === 'all_signed' || cls === 'signers' || cls === 'signing';
         const pair = classes.some(family);
@@ -669,7 +690,7 @@ export function sentenceCountsOf(clause: string, restEmpty = false, quotes: read
     }
     // The raw text from the end of the figure to the end of the clause holds only letters, blanks and one trailing "." or "!" (a symbol makes no token: "quá hạn ✗" is no plain window; a question is no claim).
     const plainText = restEmpty && /^[\p{L}\p{M}\s]*[.!]?\s*$/u.test(text.slice(tokens[i]!.end));
-    const found = around(tokens, i, i + 1, true, false, plainText);
+    const found = around(tokens, i, i + 1, true, false, plainText, noSoft);
     const unlisted = found.classes.length === 0;
     out.push({ value: noZeros(token.text), classes: unlisted ? ['unknown'] : found.classes, subjects: found.subjects, ...(unlisted && peopleWordAfterFigure(tokens, i + 1) && !(afterTitleHead(tokens, i) && quotesTitle(clauseWithDays, quotes)) ? { people: true as const } : {}) });
   });
@@ -736,6 +757,24 @@ export function spokenCountsAsDigits(text: string): string {
   }
   pieces.push(read.slice(at));
   return pieces.join('');
+}
+
+/**
+ * Whether a clause writes a count in WORDS right before "công nợ" or "chứng từ" ("hai công nợ quá hạn", "cả ba chứng từ mở"). Those two nouns are read as head nouns only after a count written as a digit (see `SOFT_NOUNS`), so the clause
+ * is read as on dev: `noSoft` of `sentenceCountsOf`. Linear.
+ */
+export function spokenBeforeSoftNoun(clause: string): boolean {
+  const tokens = tokensOf(clause);
+  for (let k = 0; k + 2 < tokens.length; k += 1) {
+    const word = tokens[k]!;
+    // The words `spokenCountsAsDigits` reads as a count: a digit word as spelled, and "mười" (10, also in "mười hai").
+    if (word.figure || word.barrier || !((DIGIT_WORDS[word.text] !== undefined && spelledAsDigitWord(word)) || word.raw === 'mười')) continue;
+    const first = tokens[k + 1]!;
+    const second = tokens[k + 2]!;
+    if (first.figure || first.barrier || second.figure || second.barrier) continue;
+    if (SOFT_NOUNS.has(`${first.text} ${second.text}`)) return true;
+  }
+  return false;
 }
 
 const COMPATIBLE: Readonly<Record<SentenceClass, readonly FactClass[]>> = {
