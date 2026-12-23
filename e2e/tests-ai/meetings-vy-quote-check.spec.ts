@@ -9,6 +9,7 @@ import { SCENARIO_TOKENS } from '../fake-model/fixtures.ts';
 import { exec, sql } from '../lib/db.ts';
 import { publishOutcome, runsOf, seedMeeting } from '../lib/meetings-seed.ts';
 import { openApp } from '../lib/app-nav.ts';
+import { openMenu } from '../lib/finance-nav.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 test('quote-check: dirty form disables button, Vy flags grounded discrepancy with meeting link, and ungrounded answer fails closed (#6337)', async ({ page }) => {
@@ -21,9 +22,8 @@ test('quote-check: dirty form disables button, Vy flags grounded discrepancy wit
   const meetingId = seedMeeting(slug, email, 'Họp chốt giảm giá gói CRM', { visibility: 'org' });
   publishOutcome(meetingId, ['Chốt giảm giá 10% cho Gói CRM tiêu chuẩn.'], []);
 
-  const nav = page.getByRole('navigation');
   await openApp(page, 'CRM');
-  await nav.getByRole('link', { name: 'Deals' }).click();
+  await openMenu(page, 'Deals');
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
   await page.getByRole('button', { name: 'Thêm deal' }).click();

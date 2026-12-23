@@ -232,6 +232,7 @@ export const zHrCommissionStatementSummary = z.object({
   cancelledCount: z.number().int().nonnegative(),
   syncedCount: z.number().int().nonnegative(),
   unsyncedApprovedCount: z.number().int().nonnegative(),
+  eligibleRevenueVnd: z.string(),
   grossCommissionVnd: z.string(),
   totalClawbackVnd: z.string(),
   rawNetVnd: z.string(),

@@ -1678,7 +1678,7 @@ export function EmailPage() {
       ) : (
         <div className="space-y-6">
           <EmailDeliverabilityHealthCard />
-          <EmailProviderSettingsCard />
+          <EmailProviderSettingsCard onProviderChanged={() => setWatchUntil(Date.now() + WATCH_MS)} />
           <EmailSuppressionsCard />
           <Card padding="md">
             <AddDomain />

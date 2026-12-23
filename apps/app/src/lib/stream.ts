@@ -233,6 +233,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       if (path === 'conversations.list') return options?.input?.olderPage === undefined;
       if (
         path === 'conversations.counts' ||
+        path === 'conversations.inboxFacets' ||
         path === 'conversations.postCounts' ||
         path === 'conversations.youtubeComments' ||
         path === 'conversations.workloadDigest'
