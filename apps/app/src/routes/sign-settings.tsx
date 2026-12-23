@@ -633,6 +633,7 @@ export function SignSettingsView({
                           <Button
                             type="button"
                             size="sm"
+                            className="min-h-11 sm:min-h-8"
                             loading={isBusy}
                             disabled={
                               !settings.brokerAvailable ||
@@ -656,6 +657,7 @@ export function SignSettingsView({
                               type="button"
                               size="sm"
                               variant="outline"
+                              className="min-h-11 sm:min-h-8"
                               loading={isBusy}
                               onClick={() => onDisableConnection?.(conn.id, provider)}
                             >
@@ -680,7 +682,7 @@ export function SignSettingsView({
                                 inputMode="numeric"
                                 autoComplete="one-time-code"
                                 maxLength={16}
-                                className="min-h-11 w-40"
+                                className="min-h-11 w-full sm:w-40"
                                 placeholder={t('misaOtpPlaceholder')}
                                 value={misaOtpCode}
                                 onChange={(e) => setMisaOtpCode(e.target.value)}
@@ -689,7 +691,7 @@ export function SignSettingsView({
                               <Button
                                 type="button"
                                 size="sm"
-                                className="min-h-11"
+                                className="min-h-11 w-full sm:w-auto"
                                 loading={isBusy}
                                 disabled={misaOtpCode.trim().length < 4}
                                 onClick={() => {
