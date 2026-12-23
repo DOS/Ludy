@@ -14,9 +14,11 @@ import {
   CIT_RATE_FIRST_YEAR,
   PAYROLL_PAYMENT_COMMAND,
   PAYROLL_POSTING_COMMAND,
+  voucherCode,
   zId,
   zMonth,
   type VatFilingPeriod,
+  type VoucherType,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
@@ -32,10 +34,12 @@ import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import {
   CIT_DECREE_441_EFFECTIVE_TAX_YEAR,
+  DECREE_441_SCAN_CAP,
   evaluateCitDecree441Exceptions,
   findCitDecree441PurchaseCandidates,
   isCashPayrollOrBonusCandidate,
   isExcludedPayrollRemittanceKind,
+  sliceDecree441ScanRows,
   type CitDecree441CashPayrollInput,
   type CitDecree441CashPurchaseInput,
 } from './domain/cit-non-cash-decree-441.ts';
@@ -58,6 +62,7 @@ import {
   type ManagerialPnlReport,
   type ManagerialPnlSkuInput,
   type TaxRiskAuditReport,
+  type TaxRiskDecree441Candidate,
   type TaxRiskPair7Facts,
 } from './domain/tax-risk-audit.ts';
 import {
@@ -88,7 +93,6 @@ import { vatLedgerTie } from './vat-ledger-tie.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const INVOICE_SOURCE = 'finance.purchase_document';
 const BREAKDOWN_SQL_CAP = 500;
-const DECREE_441_SCAN_CAP = 1000;
 
 export const zTaxRiskAuditPeriodInput = z.object({
   month: zMonth,
@@ -716,10 +720,14 @@ async function readCitDecree441Candidates(
   purchaseAmount: string;
   payrollCount: number;
   payrollAmount: string;
+  candidates: TaxRiskDecree441Candidate[];
+  truncated: boolean;
 }> {
   const [voucherRes, purchaseDocRes] = await Promise.all([
     sql<{
       id: string;
+      voucher_type: VoucherType;
+      number: number;
       voucher_date: string;
       amount: string;
       party_id: string | null;
@@ -739,6 +747,8 @@ async function readCitDecree441Candidates(
     }>`
       SELECT
         v.id::text AS id,
+        v.voucher_type,
+        v.number,
         pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date,
         v.amount::text AS amount,
         COALESCE(p.duplicate_of, v.party_id)::text AS party_id,
@@ -797,10 +807,11 @@ async function readCitDecree441Candidates(
         AND v.voucher_date <= ${b.last}::date
         AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
       ORDER BY v.voucher_date DESC, v.id ASC
-      LIMIT ${DECREE_441_SCAN_CAP}`.execute(ctx.trx),
+      LIMIT ${DECREE_441_SCAN_CAP + 1}`.execute(ctx.trx),
     sql<{
       id: string;
       invoice_date: string;
+      invoice_series: string;
       invoice_number: string;
       currency: string;
       vat_amount: string;
@@ -816,6 +827,7 @@ async function readCitDecree441Candidates(
       SELECT
         d.id::text AS id,
         pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD') AS invoice_date,
+        d.invoice_series,
         d.invoice_number,
         d.currency,
         d.vat_amount::text AS vat_amount,
@@ -849,18 +861,25 @@ async function readCitDecree441Candidates(
           WHERE v.org_id = d.org_id AND v.document_id = d.id
         )
       ORDER BY d.invoice_date DESC, d.id ASC
-      LIMIT ${DECREE_441_SCAN_CAP}`.execute(ctx.trx),
+      LIMIT ${DECREE_441_SCAN_CAP + 1}`.execute(ctx.trx),
   ]);
+
+  const slicedVouchers = sliceDecree441ScanRows(voucherRes.rows, DECREE_441_SCAN_CAP);
+  const slicedDocs = sliceDecree441ScanRows(purchaseDocRes.rows, DECREE_441_SCAN_CAP);
+  const truncated = slicedVouchers.truncated || slicedDocs.truncated;
+  const voucherRows = slicedVouchers.rows;
+  const purchaseDocRows = slicedDocs.rows;
 
   const docSettlements = await readVerifiedBankSettlementsByDoc(
     ctx,
     entity,
-    purchaseDocRes.rows.map((d) => d.id),
+    purchaseDocRows.map((d) => d.id),
   );
 
   const docPurchases: CitDecree441CashPurchaseInput[] = [];
   const docPartyById = new Map<string, string | null>();
-  for (const d of purchaseDocRes.rows) {
+  const docMetaById = new Map<string, { reference: string; counterparty: string | null }>();
+  for (const d of purchaseDocRows) {
     const isVnd = d.currency.trim().toUpperCase() === 'VND';
     const vndAmount = isVnd
       ? d.total
@@ -875,6 +894,13 @@ async function readCitDecree441Candidates(
     const hasVerifiedBankSettlement =
       docSettlements.paidByCheck.has(d.id) || (totalDec.greaterThan(0) && settledDec.greaterThanOrEqualTo(totalDec));
     const isForm01TndnDocument = d.invoice_number.trim() === '' && money(d.vat_amount).isZero();
+    const series = d.invoice_series.trim();
+    const num = d.invoice_number.trim();
+    const reference = series && num ? `${series}-${num}` : num || series || '01/TNDN';
+    docMetaById.set(d.id, {
+      reference,
+      counterparty: d.party_name?.trim() || null,
+    });
     docPartyById.set(d.id, d.party_id);
     docPurchases.push({
       id: d.id,
@@ -904,8 +930,13 @@ async function readCitDecree441Candidates(
 
   const payrollPayments: CitDecree441CashPayrollInput[] = [];
   const voucherPurchases: CitDecree441CashPurchaseInput[] = [];
+  const voucherMetaById = new Map<string, { reference: string; counterparty: string | null }>();
 
-  for (const v of voucherRes.rows) {
+  for (const v of voucherRows) {
+    voucherMetaById.set(v.id, {
+      reference: voucherCode(v.voucher_type, Number(v.number)),
+      counterparty: v.party_name?.trim() || v.person_name?.trim() || null,
+    });
     if (isExcludedPayrollRemittanceKind(v.payroll_payment_kind)) continue;
 
     const debit334 = money(v.debit_334_amount);
@@ -967,11 +998,63 @@ async function readCitDecree441Candidates(
     purchases: [...docPurchases, ...voucherPurchases],
     payrollPayments,
   });
+
+  const candidates: TaxRiskDecree441Candidate[] = [
+    ...evaluated.purchaseCandidates.map((c): TaxRiskDecree441Candidate => {
+      const docMeta = docMetaById.get(c.id);
+      const voucherMeta = voucherMetaById.get(c.id);
+      const sourceKind: 'cash_voucher' | 'purchase_document' = docMeta ? 'purchase_document' : 'cash_voucher';
+      const meta = docMeta ?? voucherMeta;
+      return {
+        id: c.id,
+        findingCode: 'cit_decree441_cash_purchase_review',
+        sourceKind,
+        reference: meta?.reference ?? '01/TNDN',
+        transactionDate: c.transactionDate,
+        counterparty: meta?.counterparty ?? null,
+        amount: c.amount,
+        groupDayTotal: c.groupDayTotal,
+        category: c.category,
+        triggerReason: c.triggerReason,
+        legalRefId: c.legalRefId,
+      };
+    }),
+    ...evaluated.payrollCandidates.map((c): TaxRiskDecree441Candidate => {
+      const meta = voucherMetaById.get(c.id);
+      return {
+        id: c.id,
+        findingCode: 'cit_decree441_cash_payroll_review',
+        sourceKind: 'cash_voucher',
+        reference: meta?.reference ?? 'PC',
+        transactionDate: c.transactionDate,
+        counterparty: meta?.counterparty ?? null,
+        amount: c.amount,
+        groupDayTotal: c.groupDayTotal,
+        category: c.category,
+        triggerReason: c.triggerReason,
+        legalRefId: c.legalRefId,
+      };
+    }),
+  ].sort((a, bItem) => {
+    if (a.transactionDate !== bItem.transactionDate) {
+      return bItem.transactionDate.localeCompare(a.transactionDate);
+    }
+    if (a.findingCode !== bItem.findingCode) {
+      return a.findingCode.localeCompare(bItem.findingCode);
+    }
+    if (a.reference !== bItem.reference) {
+      return a.reference.localeCompare(bItem.reference);
+    }
+    return a.id.localeCompare(bItem.id);
+  });
+
   return {
     purchaseCount: evaluated.purchaseCandidateCount,
     purchaseAmount: evaluated.purchaseCandidateTotal,
     payrollCount: evaluated.payrollCandidateCount,
     payrollAmount: evaluated.payrollCandidateTotal,
+    candidates,
+    truncated,
   };
 }
 
@@ -1188,7 +1271,14 @@ async function readCitDeductibilityProvisionalFacts(
       : Promise.resolve({ rows: [] as { entry_date: string; debit: string; description: string }[] }),
     year >= CIT_DECREE_441_EFFECTIVE_TAX_YEAR
       ? readCitDecree441Candidates(ctx, entity, b)
-      : Promise.resolve({ purchaseCount: 0, purchaseAmount: '0', payrollCount: 0, payrollAmount: '0' }),
+      : Promise.resolve({
+          purchaseCount: 0,
+          purchaseAmount: '0',
+          payrollCount: 0,
+          payrollAmount: '0',
+          candidates: [] as TaxRiskDecree441Candidate[],
+          truncated: false,
+        }),
   ]);
 
   const ytdRow = ytdRes.rows[0];
@@ -1244,6 +1334,8 @@ async function readCitDeductibilityProvisionalFacts(
     decree441PurchaseCandidateAmount: decree441Res.purchaseAmount,
     decree441PayrollCandidateCount: decree441Res.payrollCount,
     decree441PayrollCandidateAmount: decree441Res.payrollAmount,
+    decree441Candidates: decree441Res.candidates,
+    decree441Truncated: decree441Res.truncated,
   };
 }
 

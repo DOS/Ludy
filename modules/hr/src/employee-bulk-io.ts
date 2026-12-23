@@ -17,8 +17,10 @@ import {
   HR_PAY_FUNCTIONS,
   HR_REGIONS,
   isCalendarDate,
+  isValidVietnamTaxCode,
   tableWrite,
   zHrAccountNumber,
+  zHrBankCode,
   zHrBirthDate,
   zHrBulkExportInput,
   zHrBulkImportCommitInput,
@@ -598,6 +600,12 @@ export const employeeBulkPreview = defineQuery({
       );
     }
 
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('localization_pack')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const isGlobal = tenant?.localization_pack === 'global';
     const leScope = await callerLeScope(ctx);
     const entities = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
@@ -803,8 +811,12 @@ export const employeeBulkPreview = defineQuery({
       let taxCode: string | undefined;
       if (taxRaw) {
         const parsedTax = zHrTaxCode.safeParse(taxRaw);
-        if (!parsedTax.success) {
-          addErr('taxCode', 'invalid_tax_code', 'Mã số thuế cá nhân phải gồm 10 hoặc 12 chữ số');
+        if (!parsedTax.success || (!isGlobal && !isValidVietnamTaxCode(parsedTax.data))) {
+          addErr(
+            'taxCode',
+            'invalid_tax_code',
+            isGlobal ? 'Mã số thuế không hợp lệ (4-30 ký tự chữ/số)' : 'Mã số thuế cá nhân phải gồm 10 hoặc 12 chữ số',
+          );
         } else {
           taxCode = parsedTax.data;
         }
@@ -824,7 +836,14 @@ export const employeeBulkPreview = defineQuery({
       const bankCodeRaw = (row.bankCode ?? '').trim().toUpperCase();
       let bankCode: string | undefined;
       if (bankCodeRaw) {
-        if (!isBankCode(bankCodeRaw)) {
+        if (isGlobal) {
+          const parsedBank = zHrBankCode.safeParse(bankCodeRaw);
+          if (!parsedBank.success) {
+            addErr('bankCode', 'unknown_bank_code', `Mã ngân hàng "${bankCodeRaw}" không hợp lệ`);
+          } else {
+            bankCode = parsedBank.data;
+          }
+        } else if (!isBankCode(bankCodeRaw)) {
           addErr('bankCode', 'unknown_bank_code', `Mã ngân hàng "${bankCodeRaw}" chưa có trong danh sách`);
         } else {
           bankCode = bankCodeRaw;
@@ -1121,6 +1140,12 @@ export const employeeBulkCommit = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrBulkImportCommitResult> => {
     const actorUserId = userOf(ctx.actor);
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('localization_pack')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const isGlobal = tenant?.localization_pack === 'global';
     const leScope = await callerLeScope(ctx);
     const entities = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
@@ -1143,7 +1168,12 @@ export const employeeBulkCommit = defineCommand({
         throw new DomainError('FORBIDDEN', 403, `Dòng ${row.rowNumber}: pháp nhân nằm ngoài phạm vi quản lý của bạn`);
       }
 
-      requireKnownBank(row.bankCode);
+      if (!isGlobal) {
+        requireKnownBank(row.bankCode);
+        if (row.taxCode !== undefined && !isValidVietnamTaxCode(row.taxCode)) {
+          throw new DomainError('VALIDATION', 422, `Dòng ${row.rowNumber}: mã số thuế cá nhân phải gồm 10 hoặc 12 chữ số`);
+        }
+      }
       const dept =
         row.departmentId === undefined ? null : await resolveDepartment(ctx, row.departmentId, row.legalEntityId);
       const prepared = prepareEmploymentTerms(row.employment, dept?.payFunction ?? 'admin');
