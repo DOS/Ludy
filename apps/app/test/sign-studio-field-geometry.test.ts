@@ -307,6 +307,26 @@ describe('studio-field-geometry (#12134)', () => {
         ).toBeNull();
       }
     });
+
+    it('ignores Arrow keys when focus is on interactive controls like buttons, tabs, or sliders', () => {
+      const interactiveTargets = [
+        { tagName: 'BUTTON' },
+        { tagName: 'DIV', getAttribute: (name: string) => (name === 'role' ? 'tab' : null) },
+        { tagName: 'DIV', getAttribute: (name: string) => (name === 'role' ? 'slider' : null) },
+      ];
+      for (const target of interactiveTargets) {
+        expect(
+          matchStudioFieldShortcut({
+            key: 'ArrowRight',
+            ctrlKey: false,
+            metaKey: false,
+            shiftKey: false,
+            altKey: false,
+            target,
+          }),
+        ).toBeNull();
+      }
+    });
   });
 
   describe('i18n parity for selectionBar', () => {

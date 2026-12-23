@@ -332,10 +332,33 @@ export function matchFieldWidth<T extends StudioFieldGeometryItem>(
   });
 }
 
+const ARROW_INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
+  'tab',
+  'combobox',
+  'menuitem',
+  'slider',
+]);
+
+function isArrowInteractiveControl(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    tagName?: unknown;
+    getAttribute?: ((name: string) => string | null) | undefined;
+  };
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (tag === 'BUTTON') return true;
+  if (typeof el.getAttribute === 'function') {
+    const role = el.getAttribute('role');
+    if (role && ARROW_INTERACTIVE_ROLES.has(role)) return true;
+  }
+  return false;
+}
+
 /**
  * Matches Prepare Studio field keyboard shortcuts (`Ctrl/Cmd+D` duplicate, `Arrow` fine nudge,
  * `Shift+Arrow` coarse nudge, `Delete`/`Backspace` remove) while strictly ignoring events whose
- * target is an `<input>`, `<textarea>`, `<select>`, or `contenteditable` element.
+ * target is an `<input>`, `<textarea>`, `<select>`, or `contenteditable` element, and ignoring
+ * Arrow keys on interactive toolbar/sidebar controls (`button`, `tab`, `combobox`, `menuitem`, `slider`).
  */
 export function matchStudioFieldShortcut(event: {
   readonly key: string;
@@ -358,6 +381,10 @@ export function matchStudioFieldShortcut(event: {
 
   if (event.key === 'Delete' || event.key === 'Backspace') {
     return { type: 'delete' };
+  }
+
+  if (event.key.startsWith('Arrow') && isArrowInteractiveControl(event.target)) {
+    return null;
   }
 
   switch (event.key) {

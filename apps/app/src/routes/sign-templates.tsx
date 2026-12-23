@@ -4990,7 +4990,7 @@ export function SignTemplatesPage() {
             const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
             updateFieldsDraft((prev) => {
               const source = prev.find((f) => f.localId === sourceLocalId);
-              if (!source) return prev;
+              if (!source) return [...prev];
               const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
               const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
               const clone = cloneFieldPlacement(source);
