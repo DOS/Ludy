@@ -191,11 +191,11 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
         );
         await postVoucherJe(pitRemitVoucherId, '2026-12-25', 'Nop thue TNCN', '3335', '4000000');
 
-        // BHXH insurance remittance (payroll_payment_kind = 'insurance') must NOT be flagged as payroll or purchase
+        // BHXH insurance remittance (Dr 3383) must NOT be flagged as payroll or purchase
         await c.query(
           `INSERT INTO ludy_finance.cash_voucher (
-             org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, payroll_payment_kind, created_by
-           ) VALUES ($1, $2, $3, 'cash_payment', 4, '2026-12-26', '1111', $4, 'Nop BHXH thang 12', '6000000', 'insurance', $5)`,
+             org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
+           ) VALUES ($1, $2, $3, 'cash_payment', 4, '2026-12-26', '1111', $4, 'Nop BHXH thang 12', '6000000', $5)`,
           [orgId, insuranceVoucherId, companyEntity, employeePartyId, owner],
         );
         await postVoucherJe(insuranceVoucherId, '2026-12-26', 'Nop BHXH thang 12', '3383', '6000000');
@@ -246,7 +246,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
           [orgId, indDocJeId],
         );
         await c.query(
-          `INSERT INTO ludy_finance.input_vat_check (org_id, id, legal_entity_id, document_id, outcome, decided_by, created_at)
+          `INSERT INTO ludy_finance.input_vat_check (org_id, id, legal_entity_id, document_id, outcome, marked_by, created_at)
            VALUES ($1, $2, $3, $4, 'paid_by_bank', $5, '2026-12-21T01:00:00Z'),
                   ($1, $6, $3, $4, 'cleared', $5, '2026-12-21T02:00:00Z')`,
           [orgId, randomUUID(), companyEntity, indPurchaseDocId, owner, randomUUID()],
@@ -259,7 +259,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
         );
         await postVoucherJe(indSettle331VoucherId, '2026-12-20', 'Thanh toan cong no 331', '331', '6000000');
 
-        // 6M individual purchase_document with TM/CK fully settled via paid supplier_payment -> NOT flagged as cash purchase
+        // 6M individual purchase_document with TM/CK marked paid_by_bank -> NOT flagged as cash purchase
         await c.query(
           `INSERT INTO ludy_finance.purchase_document (
              org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date,
@@ -283,10 +283,9 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
           [orgId, bankPaidDocJeId],
         );
         await c.query(
-          `INSERT INTO ludy_finance.supplier_payment (
-             org_id, id, legal_entity_id, purchase_document_id, party_id, amount, currency, status, created_by
-           ) VALUES ($1, $2, $3, $4, $5, '6000000', 'VND', 'paid', $6)`,
-          [orgId, randomUUID(), companyEntity, bankPaidDocId, bankPaidSellerId, owner],
+          `INSERT INTO ludy_finance.input_vat_check (org_id, id, legal_entity_id, document_id, outcome, marked_by, created_at)
+           VALUES ($1, $2, $3, $4, 'paid_by_bank', $5, '2026-12-20T01:00:00Z')`,
+          [orgId, randomUUID(), companyEntity, bankPaidDocId, owner],
         );
 
         // Two 3M purchase_documents on different days (neither flagged) + one 6M Dr 331 cash voucher -> 6M voucher IS flagged
