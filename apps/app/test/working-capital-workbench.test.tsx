@@ -639,10 +639,14 @@ describe('WorkingCapitalWorkbench (#10961)', () => {
     expect(htmlVi).toContain('Xuất CSV tuổi nợ');
     expect(htmlVi).toContain('data-testid="working-capital-export-watchlist-csv"');
     expect(htmlVi).toContain('Xuất CSV cảnh báo tín dụng');
-    expect(htmlVi).toContain('min-h-11');
+    const agingBtnVi = /<button[^>]*data-testid="working-capital-export-aging-csv"[^>]*>/.exec(htmlVi)?.[0] ?? '';
     const watchlistBtnVi = /<button[^>]*data-testid="working-capital-export-watchlist-csv"[^>]*>/.exec(htmlVi)?.[0] ?? '';
+    expect(agingBtnVi).not.toBe('');
+    expect(agingBtnVi).toContain('min-h-11');
+    expect(agingBtnVi).not.toMatch(/\sdisabled(?:=""|(?=[\s>]))/);
     expect(watchlistBtnVi).not.toBe('');
-    expect(watchlistBtnVi).not.toMatch(/\bdisabled\b/);
+    expect(watchlistBtnVi).toContain('min-h-11');
+    expect(watchlistBtnVi).not.toMatch(/\sdisabled(?:=""|(?=[\s>]))/);
     expect(htmlVi).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
 
     const noWatchlist: FinanceWorkingCapitalOut = {
@@ -662,7 +666,7 @@ describe('WorkingCapitalWorkbench (#10961)', () => {
     expect(htmlEn).toContain('Export watchlist CSV');
     const watchlistBtnEn = /<button[^>]*data-testid="working-capital-export-watchlist-csv"[^>]*>/.exec(htmlEn)?.[0] ?? '';
     expect(watchlistBtnEn).not.toBe('');
-    expect(watchlistBtnEn).toMatch(/\bdisabled\b/);
+    expect(watchlistBtnEn).toMatch(/\sdisabled(?:=""|(?=[\s>]))/);
   });
 });
 
@@ -695,7 +699,6 @@ const EN_AGING_LABELS: WorkingCapitalAgingCsvLabels = {
     scopeAr: en.financeOverview.workingCapital.export.agingCsv.scopeAr,
     scopeAp: en.financeOverview.workingCapital.export.agingCsv.scopeAp,
     scopeBoth: en.financeOverview.workingCapital.export.agingCsv.scopeBoth,
-    scopePeriod: en.financeOverview.workingCapital.export.agingCsv.scopePeriod,
   },
 };
 
@@ -717,6 +720,8 @@ const EN_WATCHLIST_LABELS: CreditWatchlistCsvLabels = {
   reasons: en.financeOverview.workingCapital.watchlist.reasons,
   truncatedRowLabel: en.financeOverview.workingCapital.export.watchlistCsv.rowMetadataTruncated,
   truncatedNotice: en.financeOverview.workingCapital.export.watchlistCsv.truncatedBody,
+  arScanTruncatedRowLabel: en.financeOverview.workingCapital.export.watchlistCsv.rowMetadataArScanTruncated,
+  arScanTruncatedNotice: en.financeOverview.workingCapital.export.watchlistCsv.arScanTruncatedBody,
 };
 
 describe('working-capital-csv (#12111)', () => {
@@ -770,6 +775,20 @@ describe('working-capital-csv (#12111)', () => {
     );
     expect(completeCsv).not.toContain('Metadata:');
 
+    // Watchlist-only truncation must NOT mark AR/AP aging summary as partial
+    const watchlistOnlyTruncated: FinanceWorkingCapitalOut = {
+      ...completeData,
+      truncated: true,
+      watchlistSummary: { ...completeData.watchlistSummary, truncated: true },
+    };
+    const watchlistOnlyAgingCsv = buildWorkingCapitalAgingCsv(
+      watchlistOnlyTruncated,
+      'VND',
+      EN_AGING_LABELS,
+    );
+    expect(watchlistOnlyAgingCsv.slice(1).split('\r\n')).toHaveLength(11);
+    expect(watchlistOnlyAgingCsv).not.toContain('Metadata:');
+
     // Partial & estimated dataset: explicit metadata rows appended for BOTH truncated and estimatedDueDates
     const partialData: FinanceWorkingCapitalOut = {
       ...SAMPLE_WORKBENCH,
@@ -793,11 +812,11 @@ describe('working-capital-csv (#12111)', () => {
       '2026-11,2026-11-25,USD,Metadata: Partial data (truncated),,,,,Scan cap reached; totals may be partial. (AR 131)',
     );
     expect(partialLines[12]).toBe(
-      '2026-11,2026-11-25,USD,Metadata: Estimated due dates,,,,,Missing invoice due dates fell back to issue dates. (AR 131 & AP 331)',
+      '2026-11,2026-11-25,USD,Metadata: Estimated due dates,,,,,Missing invoice due dates were estimated as invoice date plus standard payment terms. (AR 131 & AP 331)',
     );
   });
 
-  it('builds Credit Watchlist CSV with formula-safe names, UUID redaction, decimal precision, negative margins, and truncation disclosure', () => {
+  it('builds Credit Watchlist CSV with formula-safe names, UUID redaction, decimal precision, negative margins, and scoped truncation disclosures', () => {
     const watchlistData: FinanceWorkingCapitalOut = {
       ...SAMPLE_WORKBENCH,
       watchlist: [
@@ -837,9 +856,37 @@ describe('working-capital-csv (#12111)', () => {
     // Raw UUID customer name must never leak into CSV
     expect(lines[2]).toContain(',Unnamed customer,High risk,20000000,20000000,40,,Overdue >30d; Overdue ratio >= 30%,VND');
     expect(csv).not.toContain(CUSTOMER_B_ID);
-    // Truncated watchlist disclosure row
+    // Display-limit-only watchlist disclosure row
     expect(lines[3]).toBe(
-      '2026-11,2026-11-25,Metadata: Partial watchlist (truncated),,,,,,Watchlist capped at display limit; not all flagged customers are included.,VND',
+      '2026-11,2026-11-25,Metadata: Partial watchlist (display limit),,,,,,Watchlist capped at display limit; not all flagged customers are included.,VND',
+    );
+
+    // AP-only truncation must NOT label the customer watchlist as partial
+    const apOnlyTruncated: FinanceWorkingCapitalOut = {
+      ...SAMPLE_WORKBENCH,
+      truncated: true,
+      arAging: { ...SAMPLE_WORKBENCH.arAging, truncated: false },
+      apAging: { ...SAMPLE_WORKBENCH.apAging, truncated: true },
+      watchlistSummary: { ...SAMPLE_WORKBENCH.watchlistSummary, truncated: false },
+    };
+    const apOnlyCsv = buildCreditWatchlistCsv(apOnlyTruncated, 'VND', EN_WATCHLIST_LABELS);
+    expect(apOnlyCsv.slice(1).split('\r\n')).toHaveLength(3);
+    expect(apOnlyCsv).not.toContain('Metadata:');
+
+    // AR-only scan truncation must report AR scan cap (not display limit)
+    const arOnlyTruncated: FinanceWorkingCapitalOut = {
+      ...SAMPLE_WORKBENCH,
+      truncated: true,
+      arAging: { ...SAMPLE_WORKBENCH.arAging, truncated: true },
+      apAging: { ...SAMPLE_WORKBENCH.apAging, truncated: false },
+      watchlistSummary: { ...SAMPLE_WORKBENCH.watchlistSummary, truncated: false },
+    };
+    const arOnlyLines = buildCreditWatchlistCsv(arOnlyTruncated, 'VND', EN_WATCHLIST_LABELS)
+      .slice(1)
+      .split('\r\n');
+    expect(arOnlyLines).toHaveLength(4);
+    expect(arOnlyLines[3]).toBe(
+      '2026-11,2026-11-25,Metadata: Partial AR scan (truncated),,,,,,AR scan cap reached; exported overdue/open balances and flagged customers may be partial.,VND',
     );
   });
 
@@ -916,10 +963,14 @@ describe('working-capital-csv (#12111)', () => {
       vi.advanceTimersByTime(1000);
       expect(revokedUrls).toEqual(['blob:working-capital-test']);
     } finally {
-      Object.defineProperty(globalThis, 'document', {
-        configurable: true,
-        value: origDocument,
-      });
+      if (origDocument === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          value: origDocument,
+        });
+      }
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
       vi.useRealTimers();

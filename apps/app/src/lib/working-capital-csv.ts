@@ -44,7 +44,6 @@ export interface WorkingCapitalAgingCsvLabels {
     scopeAr: string;
     scopeAp: string;
     scopeBoth: string;
-    scopePeriod: string;
   };
 }
 
@@ -66,6 +65,8 @@ export interface CreditWatchlistCsvLabels {
   reasons: Readonly<Record<CreditRiskWatchlistRowOut['reasons'][number], string>>;
   truncatedRowLabel: string;
   truncatedNotice: string;
+  arScanTruncatedRowLabel: string;
+  arScanTruncatedNotice: string;
 }
 
 /**
@@ -120,24 +121,22 @@ function resolveCsvPartyName(partyName: string | null | undefined, fallbackLabel
   return trimmed;
 }
 
-function resolveScopeText(
+function resolveAgingScopeText(
   arFlag: boolean,
   apFlag: boolean,
   notes: WorkingCapitalAgingCsvLabels['notes'],
 ): string {
   if (arFlag && apFlag) return notes.scopeBoth;
-  if (arFlag) return notes.scopeAr;
-  if (apFlag) return notes.scopeAp;
-  return notes.scopePeriod;
+  return arFlag ? notes.scopeAr : notes.scopeAp;
 }
 
 /**
  * Builds a formula-safe UTF-8 BOM RFC 4180 CSV for AR (131) vs AP (331) Aging Summary,
  * including all 5 buckets, shares, undated/advances lines, and explicit metadata rows
- * whenever data is truncated or uses estimated due dates.
+ * whenever AR or AP aging data is truncated or uses estimated due dates.
  */
 export function buildWorkingCapitalAgingCsv(
-  data: Pick<FinanceWorkingCapitalOut, 'period' | 'asOf' | 'arAging' | 'apAging' | 'truncated'>,
+  data: Pick<FinanceWorkingCapitalOut, 'period' | 'asOf' | 'arAging' | 'apAging'>,
   bookCurrency: string,
   labels: WorkingCapitalAgingCsvLabels,
 ): string {
@@ -200,9 +199,9 @@ export function buildWorkingCapitalAgingCsv(
   pushRow(labels.rows.totalOpenBalance, data.arAging.totalOpen, '', data.apAging.totalOpen, '');
   pushRow(labels.rows.advances, data.arAging.advances, '', data.apAging.advances, '');
 
-  const isTruncated = data.truncated || data.arAging.truncated || data.apAging.truncated;
-  if (isTruncated) {
-    const scope = resolveScopeText(data.arAging.truncated, data.apAging.truncated, labels.notes);
+  const isAgingTruncated = data.arAging.truncated || data.apAging.truncated;
+  if (isAgingTruncated) {
+    const scope = resolveAgingScopeText(data.arAging.truncated, data.apAging.truncated, labels.notes);
     pushRow(
       labels.rows.metadataTruncated,
       '',
@@ -215,7 +214,7 @@ export function buildWorkingCapitalAgingCsv(
 
   const hasEstimatedDueDates = data.arAging.estimatedDueDates || data.apAging.estimatedDueDates;
   if (hasEstimatedDueDates) {
-    const scope = resolveScopeText(
+    const scope = resolveAgingScopeText(
       data.arAging.estimatedDueDates,
       data.apAging.estimatedDueDates,
       labels.notes,
@@ -235,12 +234,13 @@ export function buildWorkingCapitalAgingCsv(
 
 /**
  * Builds a formula-safe UTF-8 BOM RFC 4180 CSV for the Credit-Risk Watchlist,
- * guarding against UUID leaks, float drift, formula injection, and undisclosed truncation.
+ * guarding against UUID leaks, float drift, formula injection, and undisclosed truncation
+ * (distinguishing AR scan cap from the watchlist display limit; unaffected by AP-only truncation).
  */
 export function buildCreditWatchlistCsv(
   data: Pick<
     FinanceWorkingCapitalOut,
-    'period' | 'asOf' | 'watchlist' | 'watchlistSummary' | 'truncated'
+    'period' | 'asOf' | 'arAging' | 'watchlist' | 'watchlistSummary'
   >,
   bookCurrency: string,
   labels: CreditWatchlistCsvLabels,
@@ -289,7 +289,7 @@ export function buildCreditWatchlistCsv(
     );
   }
 
-  if (data.truncated || data.watchlistSummary.truncated) {
+  if (data.watchlistSummary.truncated) {
     lines.push(
       [
         sanitizeWorkingCapitalCsvCell(data.period),
@@ -301,6 +301,23 @@ export function buildCreditWatchlistCsv(
         '',
         '',
         sanitizeWorkingCapitalCsvCell(labels.truncatedNotice),
+        sanitizeWorkingCapitalCsvCell(currency),
+      ].join(','),
+    );
+  }
+
+  if (data.arAging.truncated) {
+    lines.push(
+      [
+        sanitizeWorkingCapitalCsvCell(data.period),
+        sanitizeWorkingCapitalCsvCell(data.asOf),
+        sanitizeWorkingCapitalCsvCell(labels.arScanTruncatedRowLabel),
+        '',
+        '',
+        '',
+        '',
+        '',
+        sanitizeWorkingCapitalCsvCell(labels.arScanTruncatedNotice),
         sanitizeWorkingCapitalCsvCell(currency),
       ].join(','),
     );
@@ -361,17 +378,18 @@ export function downloadWorkingCapitalCsv(filename: string, csvContent: string):
   const safeFilename = sanitizeCsvFilename(filename);
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = safeFilename;
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
+  let anchor: HTMLAnchorElement | null = null;
   let clicked = false;
   try {
+    anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = safeFilename;
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
     anchor.click();
     clicked = true;
   } finally {
-    anchor.parentNode?.removeChild(anchor);
+    anchor?.parentNode?.removeChild(anchor);
     if (clicked) {
       setTimeout(() => {
         URL.revokeObjectURL(url);

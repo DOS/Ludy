@@ -723,7 +723,6 @@ export function WorkingCapitalWorkbench({
         scopeAr: t('export.agingCsv.scopeAr'),
         scopeAp: t('export.agingCsv.scopeAp'),
         scopeBoth: t('export.agingCsv.scopeBoth'),
-        scopePeriod: t('export.agingCsv.scopePeriod'),
       },
     });
     const filename = workingCapitalAgingCsvFilename(data.period, data.asOf, slug);
@@ -759,6 +758,8 @@ export function WorkingCapitalWorkbench({
       },
       truncatedRowLabel: t('export.watchlistCsv.rowMetadataTruncated'),
       truncatedNotice: t('export.watchlistCsv.truncatedBody'),
+      arScanTruncatedRowLabel: t('export.watchlistCsv.rowMetadataArScanTruncated'),
+      arScanTruncatedNotice: t('export.watchlistCsv.arScanTruncatedBody'),
     });
     const filename = creditWatchlistCsvFilename(data.period, data.asOf, slug);
     downloadWorkingCapitalCsv(filename, csv);
