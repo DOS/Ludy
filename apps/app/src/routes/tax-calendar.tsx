@@ -517,7 +517,7 @@ export function TaxCalendarPage() {
       <InternationalTaxCalendarView
         slug={slug}
         countryCode={org.data?.countryCode ?? booksEffective.data?.countryPreset.countryCode}
-        baseCurrency={org.data?.baseCurrency ?? booksEffective.data?.countryPreset.currency}
+        baseCurrency={org.data?.baseCurrency ?? booksEffective.data?.countryPreset.defaultCurrency}
         regime={activeIntlRegime}
         fiscalYearEndMonth={fyEndMonth}
       />

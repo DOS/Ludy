@@ -164,7 +164,12 @@ describe('International accounting UX parity (#11956)', () => {
         for (const locale of ['en', 'vi'] as const) {
           const html = await renderInRouter(
             locale,
-            <InternationalReportsHero slug="acme-global" regime={regime} onExportExcel={() => undefined} />,
+            <InternationalReportsHero
+              slug="acme-global"
+              regime={regime}
+              period="2026-05"
+              onExportExcel={() => undefined}
+            />,
           );
           expect(html).toContain(meta.displayLabel);
           expect(html).toContain(meta.statementTitles.balanceSheet);
@@ -174,7 +179,7 @@ describe('International accounting UX parity (#11956)', () => {
           expect(html).toContain('data-testid="finance-reports-intl-export-xlsx"');
           expect(html).toContain('4000-8999');
           expect(html).toContain('1000-8999');
-          expect(html).toContain('/acme-global/ledger?report=statements');
+          expect(html).toContain('/acme-global/ledger?report=statements&amp;period=2026-05');
           expect(html).not.toMatch(VN_JARGON);
           expect(html).not.toMatch(COWORKER_CHAT_JARGON);
         }

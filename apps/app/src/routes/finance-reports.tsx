@@ -45,18 +45,22 @@ function currentMonthPeriod(): string {
 export function InternationalReportsHero({
   slug,
   regime,
+  period,
   onExportExcel,
   isExportingExcel = false,
   exportExcelError = null,
 }: {
   slug: string;
   regime: InternationalAccountingRegime;
+  period?: string | undefined;
   onExportExcel?: (() => void) | undefined;
   isExportingExcel?: boolean | undefined;
   exportExcelError?: string | null | undefined;
 }) {
   const t = useTranslations('financeReports');
   const meta = ACCOUNTING_STANDARD_META[regime];
+  const statementsSearch = period ? { report: 'statements' as const, period } : { report: 'statements' as const };
+  const trialBalanceSearch = period ? { report: 'trialBalance' as const, period } : { report: 'trialBalance' as const };
   return (
     <section
       aria-labelledby="finance-reports-intl-heading"
@@ -85,7 +89,7 @@ export function InternationalReportsHero({
             <Link
               to="/$slug/ledger"
               params={{ slug }}
-              search={{ report: 'statements' }}
+              search={statementsSearch}
               className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
               data-testid="finance-reports-intl-open-statements"
             >
@@ -111,7 +115,7 @@ export function InternationalReportsHero({
           <Link
             to="/$slug/ledger"
             params={{ slug }}
-            search={{ report: 'statements' }}
+            search={statementsSearch}
             className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="finance-reports-intl-card-bs"
           >
@@ -121,7 +125,7 @@ export function InternationalReportsHero({
           <Link
             to="/$slug/ledger"
             params={{ slug }}
-            search={{ report: 'statements' }}
+            search={statementsSearch}
             className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="finance-reports-intl-card-is"
           >
@@ -131,7 +135,7 @@ export function InternationalReportsHero({
           <Link
             to="/$slug/ledger"
             params={{ slug }}
-            search={{ report: 'statements' }}
+            search={statementsSearch}
             className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="finance-reports-intl-card-cf"
           >
@@ -141,7 +145,7 @@ export function InternationalReportsHero({
           <Link
             to="/$slug/ledger"
             params={{ slug }}
-            search={{ report: 'trialBalance' }}
+            search={trialBalanceSearch}
             className="flex min-h-11 flex-col justify-between gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="finance-reports-intl-card-tb"
           >
@@ -161,6 +165,7 @@ function ReportCard({
   slug,
   pinned,
   isInternational,
+  hideVnTemplateExport,
   onTogglePin,
   onExport,
 }: {
@@ -168,6 +173,7 @@ function ReportCard({
   slug: string;
   pinned: boolean;
   isInternational: boolean;
+  hideVnTemplateExport: boolean;
   onTogglePin: (reportId: string) => void;
   onExport: (voucherKind: ExportTemplateVoucherKind) => void;
 }) {
@@ -195,7 +201,7 @@ function ReportCard({
         >
           {t('openReport')}
         </ReportTargetLink>
-        {!isInternational && (
+        {!hideVnTemplateExport && (
           <Button
             type="button"
             variant="outline"
@@ -330,7 +336,7 @@ export function FinanceReportsPage() {
             <Link
               to="/$slug/ledger"
               params={{ slug }}
-              search={{ report: 'statements' }}
+              search={{ report: 'statements', period: statementsPeriod }}
               className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), 'min-h-11')}
               data-testid="finance-reports-intl-header-statements"
             >
@@ -351,10 +357,27 @@ export function FinanceReportsPage() {
         }
       />
 
+      {isGlobalOrg && booksEffective.isError && (
+        <div className="mb-6" data-testid="finance-reports-regime-error">
+          <LoadError
+            error={booksEffective.error}
+            refetch={() => void booksEffective.refetch()}
+            isFetching={booksEffective.isFetching}
+          />
+        </div>
+      )}
+
+      {isGlobalOrg && (!entity.ready || booksEffective.isPending) && (
+        <div className="mb-6" data-testid="finance-reports-regime-loading">
+          <TableSkeleton rows={4} columns={3} />
+        </div>
+      )}
+
       {activeIntlRegime && (
         <InternationalReportsHero
           slug={slug}
           regime={activeIntlRegime}
+          period={statementsPeriod}
           onExportExcel={() => exportIntlXlsx.mutate()}
           isExportingExcel={exportIntlXlsx.isPending}
           exportExcelError={
@@ -401,7 +424,9 @@ export function FinanceReportsPage() {
       )}
 
       <div className="mb-6 space-y-3">
-        {isGlobalOrg && !activeIntlRegime && <GlobalFinanceInfoNote />}
+        {isGlobalOrg && !booksEffective.isPending && !booksEffective.isError && !activeIntlRegime && (
+          <GlobalFinanceInfoNote />
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Input
             type="search"
@@ -492,6 +517,7 @@ export function FinanceReportsPage() {
                     slug={slug}
                     pinned
                     isInternational={hasIntlCoa}
+                    hideVnTemplateExport={isGlobalOrg}
                     onTogglePin={handleTogglePin}
                     onExport={handleOpenExport}
                   />
@@ -517,6 +543,7 @@ export function FinanceReportsPage() {
                     slug={slug}
                     pinned={pinnedSet.has(report.id)}
                     isInternational={hasIntlCoa}
+                    hideVnTemplateExport={isGlobalOrg}
                     onTogglePin={handleTogglePin}
                     onExport={handleOpenExport}
                   />
