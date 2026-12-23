@@ -828,20 +828,36 @@ export async function syncVnPreboardingDependents(
     .where('employee_id', '=', params.employeeId)
     .where('ended_on', 'is', null)
     .execute();
-  const dedupeKey = (name: string, relation: string, birthDate: string | null) =>
-    `${name.trim().toLowerCase()}|${relation}|${birthDate ?? ''}`;
-  const seen = new Set<string>(
-    existingDeps.map((d) => dedupeKey(d.display_name, d.relation, toIsoDate(d.birth_date))),
-  );
+  const baseKey = (name: string, relation: string) => `${name.trim().toLowerCase()}|${relation}`;
+  const seenDatesByBase = new Map<string, Set<string | null>>();
+  const recordSeen = (key: string, birthIso: string | null) => {
+    let dates = seenDatesByBase.get(key);
+    if (!dates) {
+      dates = new Set<string | null>();
+      seenDatesByBase.set(key, dates);
+    }
+    dates.add(birthIso);
+  };
+  const isDuplicateDependent = (key: string, birthIso: string | null): boolean => {
+    const dates = seenDatesByBase.get(key);
+    if (!dates || dates.size === 0) return false;
+    // Treat same normalized name + relation as duplicate whenever either birth date is unknown,
+    // inserting a second row only when both birth dates are known and differ.
+    if (birthIso === null || dates.has(null)) return true;
+    return dates.has(birthIso);
+  };
+  for (const d of existingDeps) {
+    recordSeen(baseKey(d.display_name, d.relation), toIsoDate(d.birth_date));
+  }
   const registeredOn = toIsoDate(params.expectedStartDate) ?? vietnamDay(ctx.now);
   let dependentsCreated = 0;
   for (const dep of submittedDependents) {
     const cleanName = dep.fullName.trim();
     if (!cleanName) continue;
     const birthIso = dep.birthDate ?? null;
-    const key = dedupeKey(cleanName, dep.relationship, birthIso);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const key = baseKey(cleanName, dep.relationship);
+    if (isDuplicateDependent(key, birthIso)) continue;
+    recordSeen(key, birthIso);
     await ctx.trx
       .insertInto('ludy_hr.payroll_dependent')
       .values({

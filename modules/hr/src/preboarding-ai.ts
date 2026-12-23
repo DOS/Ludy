@@ -14,6 +14,7 @@ import {
   type HrPreboardingAiReadinessItem,
   type HrPreboardingAiState,
   type HrPreboardingReadinessStatus,
+  type HrPreboardingRequestableField,
   type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { defineCommand, defineQuery } from '@ludy/kernel-runtime';
@@ -25,6 +26,7 @@ import {
   vietnamDay,
 } from './employees.ts';
 import { evaluateEmployeeCompleteness } from './onboarding-completeness.ts';
+import { parseRequestedFieldsJson } from './preboarding.ts';
 
 const PREBOARDING_FETCH_LIMIT = 200;
 const EXPIRES_SOON_MS = 48 * 3_600_000;
@@ -110,6 +112,7 @@ export const preboardingAiReadinessSource = defineQuery({
         'pi.welcome_note',
         'pi.expected_start_date',
         'pi.bank_code',
+        'pi.requested_fields',
         'pi.dependents_json',
         'pi.pdpl_consent_at',
         'pi.created_at',
@@ -324,10 +327,21 @@ export const preboardingAiReadinessSource = defineQuery({
       const expectedStartDate = toIsoDate(row.expected_start_date);
       const daysUntilStart = expectedStartDate ? daysBetweenIsoDays(todayVn, expectedStartDate) : null;
 
-      const missingCccd = !row.has_national_id;
-      const missingTaxId = !row.has_tax_code;
-      const missingBank = isGlobal ? !row.has_bank_account : !(row.has_bank_account && row.bank_code);
-      const missingInsurance = isGlobal ? false : !row.has_insurance_number;
+      const requestedFields = parseRequestedFieldsJson(row.requested_fields);
+      const requestedSet =
+        inviteKind === 'employee_self_onboarding' && requestedFields && requestedFields.length > 0
+          ? new Set<HrPreboardingRequestableField>(requestedFields)
+          : null;
+      const fieldExpected = (field: HrPreboardingRequestableField): boolean =>
+        requestedSet === null || requestedSet.has(field);
+
+      const missingCccd = fieldExpected('nationalId') && !row.has_national_id;
+      const missingTaxId = fieldExpected('taxCode') && !row.has_tax_code;
+      const missingBank =
+        fieldExpected('bankPayout') &&
+        (isGlobal ? !row.has_bank_account : !(row.has_bank_account && row.bank_code));
+      const missingInsurance =
+        !isGlobal && fieldExpected('insuranceNumber') && !row.has_insurance_number;
       const missingConsent = row.pdpl_consent_at === null;
       const ocrPending = status === 'pending' || missingCccd;
       const readyToApprove =

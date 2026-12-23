@@ -290,6 +290,7 @@ export async function syncPreboardingEmployeeForHire(
 ): Promise<{
   employeeId: string;
   reusedExistingEmployee: boolean;
+  dependentsCreated: number;
 }> {
   const { invite } = params;
   const requestedSet =
@@ -504,15 +505,18 @@ export async function syncPreboardingEmployeeForHire(
       .execute();
   }
 
-  if (fieldAllowed('dependents')) {
-    await syncVnPreboardingDependents(ctx, {
-      legalEntityId: params.legalEntityId,
-      employeeId,
-      dependentsJson: invite.dependents_json,
-      expectedStartDate: invite.expected_start_date,
-      actorUserId: params.userId,
-    });
-  }
+  // Sync submitted VN dependents only when transitioning an unapproved submission,
+  // never re-applying dependents from an already-approved invite (which could resurrect ended rows).
+  const dependentsCreated =
+    invite.status === 'submitted' && fieldAllowed('dependents')
+      ? await syncVnPreboardingDependents(ctx, {
+          legalEntityId: params.legalEntityId,
+          employeeId,
+          dependentsJson: invite.dependents_json,
+          expectedStartDate: invite.expected_start_date,
+          actorUserId: params.userId,
+        })
+      : 0;
 
   if (!invite.hasOwnEmployeeLink || invite.status !== 'approved' || invite.employee_id !== employeeId || stagingRef !== null) {
     await ctx.trx
@@ -542,7 +546,7 @@ export async function syncPreboardingEmployeeForHire(
     await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
   }
 
-  return { employeeId, reusedExistingEmployee };
+  return { employeeId, reusedExistingEmployee, dependentsCreated };
 }
 
 export const candidateHirePreview = defineQuery({

@@ -2303,6 +2303,7 @@ export const candidateHire = defineCommand({
     let reusedExistingEmployee = false;
     let syncedPreboardingInviteId: string | null = null;
     let hasSyncedSealedPii = false;
+    let dependentsCreated = 0;
 
     if (preboardingInvite !== null) {
       const synced = await syncPreboardingEmployeeForHire(ctx, {
@@ -2318,6 +2319,7 @@ export const candidateHire = defineCommand({
       });
       employeeId = synced.employeeId;
       reusedExistingEmployee = synced.reusedExistingEmployee;
+      dependentsCreated = synced.dependentsCreated;
       syncedPreboardingInviteId = preboardingInvite.id;
       hasSyncedSealedPii = preboardingInvite.hasSealedPii;
     } else {
@@ -2392,6 +2394,7 @@ export const candidateHire = defineCommand({
       syncedPreboardingInviteId,
       hasSyncedSealedPii,
       reusedExistingEmployee,
+      ...(dependentsCreated > 0 ? { dependentsCreated } : {}),
     });
 
     return {

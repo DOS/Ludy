@@ -356,6 +356,95 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       'Nguyen Me Hai',
     ]);
 
+    // Null birth date dedupe: HR records a dependent with no birthDate, employee submits same person with birthDate
+    // (plus duplicate with null birthDate in same submission) -> approval must NOT insert a second active row
+    await vn.exec(vn.owner, 'hr.payroll.dependent.add', {
+      employeeId: vnEmp.employeeId,
+      displayName: 'Nguyen Be Khong Ngay Sinh',
+      relation: 'child',
+      registeredOn: '2026-01-01',
+    });
+    const invNullDob = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
+      employeeId: vnEmp.employeeId,
+      inviteKind: 'employee_self_onboarding',
+      requestedFields: ['dependents'],
+    });
+    const subNullDob = await vnHttp.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: invNullDob.token,
+        displayName: 'Nguyen Thi Phu Thuoc',
+        pdplConsentAccepted: true,
+        dependents: [
+          { fullName: 'Nguyen Be Khong Ngay Sinh', relationship: 'child', birthDate: '2022-05-05' },
+          { fullName: 'Nguyen Be Khong Ngay Sinh', relationship: 'child' },
+        ],
+      }),
+    });
+    expect(subNullDob.status).toBe(200);
+    await vn.exec<HrPreboardingInviteApproveResult>(vn.admin, 'hr.preboarding.invite.approve', {
+      inviteId: invNullDob.inviteId,
+    });
+    const nullDobDeps = await withAdmin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_dependent
+          WHERE org_id = $1 AND employee_id = $2 AND display_name = 'Nguyen Be Khong Ngay Sinh' AND ended_on IS NULL`,
+        [vn.orgId, vnEmp.employeeId],
+      ),
+    );
+    expect(nullDobDeps.rows).toHaveLength(1);
+
+    // Approve -> end dependent -> candidate.hire must NOT resurrect the ended dependent
+    const cand = await vn.exec<{ candidateId: string }>(vn.owner, 'hr.recruiting.candidate.add', {
+      displayName: 'Le Thi Tuyen Dung',
+      agreedWage: '16000000',
+      plannedStartOn: '2026-02-01',
+    });
+    const candInv = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
+      candidateId: cand.candidateId,
+      displayName: 'Le Thi Tuyen Dung',
+      inviteKind: 'candidate',
+    });
+    const candSub = await vnHttp.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: candInv.token,
+        displayName: 'Le Thi Tuyen Dung',
+        pdplConsentAccepted: true,
+        dependents: [{ fullName: 'Le Be Da Ket Thuc', relationship: 'child', birthDate: '2019-08-08' }],
+      }),
+    });
+    expect(candSub.status).toBe(200);
+    const candApproved = await vn.exec<HrPreboardingInviteApproveResult>(vn.admin, 'hr.preboarding.invite.approve', {
+      inviteId: candInv.inviteId,
+    });
+    const candDepsBeforeEnd = await withAdmin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_dependent
+          WHERE org_id = $1 AND employee_id = $2 AND ended_on IS NULL`,
+        [vn.orgId, candApproved.employeeId],
+      ),
+    );
+    expect(candDepsBeforeEnd.rows).toHaveLength(1);
+    await vn.exec(vn.owner, 'hr.payroll.dependent.end', {
+      dependentId: candDepsBeforeEnd.rows[0]!.id,
+      endedOn: '2026-02-15',
+    });
+    await vn.exec(vn.owner, 'hr.recruiting.candidate.hire', {
+      candidateId: cand.candidateId,
+      allowDirectHire: true,
+    });
+    const candDepsAfterHire = await withAdmin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_dependent
+          WHERE org_id = $1 AND employee_id = $2 AND ended_on IS NULL`,
+        [vn.orgId, candApproved.employeeId],
+      ),
+    );
+    expect(candDepsAfterHire.rows).toHaveLength(0);
+
     // Global org must NEVER auto-create VN payroll_dependent rows even if dependents_json were populated
     const gl = await setupOrg({ global: true });
     const glHttp = makeHttp(gl);
@@ -751,6 +840,10 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
       llmCost: 0,
     });
     expect(vnOff.employees?.[0]?.payrollBlockingMissing).toContain('insuranceNumber');
+    // Partial-fill self-onboarding invites only count fields they actually requested as missing:
+    // vnSubmittedInv requested ['bankPayout', 'taxCode'] (both submitted); vnStaleInv requested ['nationalId'] only.
+    expect(vnOff.counts.missingCccdCount).toBe(1);
+    expect(vnOff.counts.missingInsuranceCount).toBe(0);
 
     // --- Global Org ---
     const gl = await setupOrg({ global: true });
