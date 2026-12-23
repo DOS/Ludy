@@ -970,12 +970,34 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     expect(container.querySelector('[data-testid="post-hub-review-chat_post"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="post-hub-all-done"]')).toBeNull();
 
+    // A queued post that fails must stay pending (never falsely mark chat_post or allDone) and invalidate preview.
+    const channelId = '11111111-1111-4111-8111-111111111119';
+    await act(async () => {
+      state.client.setQueryData(['meetings', 'chat', 'status', { meetingId: MEETING_ID, channelId }], {
+        state: 'queued',
+        code: null,
+      });
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="post-hub-all-done"]')).toBeNull();
+
+    await act(async () => {
+      state.client.setQueryData(['meetings', 'chat', 'status', { meetingId: MEETING_ID, channelId }], {
+        state: 'failed',
+        code: 'CHANNEL_SERVER_ERROR',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="post-hub-all-done"]')).toBeNull();
+    expect(state.invalidatedKeys.some((key) => JSON.stringify(key).includes('preview'))).toBe(true);
+
     // Once PostOutcome polls meetings.chat.status and observes 'sent', chat_post transitions to done.
     await act(async () => {
-      state.client.setQueryData(
-        ['meetings', 'chat', 'status', { meetingId: MEETING_ID, channelId: '11111111-1111-4111-8111-111111111119' }],
-        { state: 'sent', code: null },
-      );
+      state.client.setQueryData(['meetings', 'chat', 'status', { meetingId: MEETING_ID, channelId }], {
+        state: 'sent',
+        code: null,
+      });
       await Promise.resolve();
       await Promise.resolve();
     });

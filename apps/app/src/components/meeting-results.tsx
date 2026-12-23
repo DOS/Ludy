@@ -1980,6 +1980,10 @@ export function usePostMeetingHubData({
     ...orpc.meetings.payPromise.check.queryOptions({ input: { meetingId } }),
     enabled: false,
   });
+  const payPromiseStatusQuery = useQuery({
+    ...orpc.meetings.payPromise.status.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
   const chatChannelsQuery = useQuery({
     ...orpc.meetings.chat.channels.queryOptions({ input: {} }),
     enabled: false,
@@ -1997,6 +2001,8 @@ export function usePostMeetingHubData({
     if (!canQueryChatPreview || typeof queryClient.getQueryCache !== 'function') return;
     const cache = queryClient.getQueryCache();
     const statusBaseKey = orpc.meetings.chat.status.key();
+    const terminalStates = new Set(['sent', 'failed', 'dropped', 'ambiguous']);
+    const lastChannelState = new Map<string, string>();
     const keyPartMatches = (expected: unknown, actual: unknown): boolean => {
       if (expected === actual) return true;
       if (Array.isArray(expected) && Array.isArray(actual) && expected.length === actual.length) {
@@ -2004,40 +2010,46 @@ export function usePostMeetingHubData({
       }
       return false;
     };
-    const matchMeetingStatus = (queryKey: readonly unknown[], data: unknown): 'sent' | 'queued' | null => {
+    const readMeetingStatus = (
+      queryKey: readonly unknown[],
+      data: unknown,
+    ): { channelId: string; state: string } | null => {
       if (!Array.isArray(statusBaseKey) || queryKey.length <= statusBaseKey.length) return null;
       for (let i = 0; i < statusBaseKey.length; i += 1) {
         if (!keyPartMatches(statusBaseKey[i], queryKey[i])) return null;
       }
       const tail = queryKey[statusBaseKey.length] as
-        | { meetingId?: unknown; input?: { meetingId?: unknown } | undefined }
+        | { meetingId?: unknown; channelId?: unknown; input?: { meetingId?: unknown; channelId?: unknown } | undefined }
         | undefined;
       const keyMeetingId = tail?.meetingId ?? tail?.input?.meetingId;
       if (keyMeetingId !== meetingId) return null;
+      const rawChannelId = tail?.channelId ?? tail?.input?.channelId;
+      const channelId = typeof rawChannelId === 'string' && rawChannelId !== '' ? rawChannelId : '__default__';
       const state = (data as { state?: unknown } | undefined)?.state;
-      if (state === 'sent' || state === 'queued') return state;
-      return null;
+      if (typeof state !== 'string' || state === '') return null;
+      return { channelId, state };
     };
-    const scanCache = () => {
+    const recomputePostedFromCache = () => {
+      let hasSent = false;
       for (const entry of cache.findAll({ queryKey: statusBaseKey })) {
-        const matched = matchMeetingStatus(entry.queryKey, entry.state.data);
-        if (matched !== null) {
-          setChatStatusPosted(true);
-          return;
-        }
+        const parsed = readMeetingStatus(entry.queryKey, entry.state.data);
+        if (!parsed) continue;
+        lastChannelState.set(parsed.channelId, parsed.state);
+        if (parsed.state === 'sent') hasSent = true;
       }
+      setChatStatusPosted(hasSent);
     };
-    scanCache();
+    recomputePostedFromCache();
     const unsubscribe = cache.subscribe((event) => {
       if (event.type !== 'updated') return;
-      const matched = matchMeetingStatus(event.query.queryKey, event.query.state.data);
-      if (matched !== null) {
-        setChatStatusPosted(true);
-        if (matched === 'sent') {
-          void queryClient.invalidateQueries({
-            queryKey: orpc.meetings.chat.preview.key({ input: { meetingId } }),
-          });
-        }
+      const parsed = readMeetingStatus(event.query.queryKey, event.query.state.data);
+      if (!parsed) return;
+      const prev = lastChannelState.get(parsed.channelId);
+      recomputePostedFromCache();
+      if (prev !== parsed.state && terminalStates.has(parsed.state)) {
+        void queryClient.invalidateQueries({
+          queryKey: orpc.meetings.chat.preview.key({ input: { meetingId } }),
+        });
       }
     });
     return unsubscribe;
@@ -2130,7 +2142,10 @@ export function usePostMeetingHubData({
   const hasPayPromise = Boolean(
     payPromiseParties.length > 0 && payPromiseProposal !== null && !payPromiseHandled,
   );
-  const hasPayPromiseCard = payPromiseParties.length > 0;
+  const hasPayPromiseCard = Boolean(
+    payPromiseParties.length > 0 &&
+      (payPromiseProposal !== null || payPromiseStatusQuery.data?.enabled === true),
+  );
 
   const canEmailFollowup =
     isRecorder &&
@@ -2150,8 +2165,7 @@ export function usePostMeetingHubData({
 
   const chatPreviewChannels = chatPreviewQuery.data?.channels ?? [];
   const chatPosted =
-    chatStatusPosted ||
-    chatPreviewChannels.some((channel) => channel.last === 'sent' || channel.last === 'busy');
+    chatStatusPosted || chatPreviewChannels.some((channel) => channel.last === 'sent');
   const hasChatWebhook = Boolean(
     isRecorder &&
       hasPublishedAny &&
