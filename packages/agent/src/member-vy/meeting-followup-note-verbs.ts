@@ -104,7 +104,8 @@ function pendingAt(text: string, at: number, length: number, use: Use): boolean 
   // "yet to reject", "still have to reject", "still need to reject", "are still to reject" (and "yet to be rejected"), 
   let last = n - 1;
   if (at1(last) === 'be') last -= 1;
-  if (at1(last) === 'to' && (at1(last - 1) === 'yet' || at1(last - 1) === 'still' || (STILL_AUX.has(at1(last - 1)) && at1(last - 2) === 'still'))) return true;
+  // Only a plain verb: a negated frame ("don't still have to cancel", "are not yet to") keeps dev's reading.
+  if (use === 'plain' && at1(last) === 'to' && (at1(last - 1) === 'yet' || at1(last - 1) === 'still' || (STILL_AUX.has(at1(last - 1)) && at1(last - 2) === 'still'))) return true;
   // "have not yet rejected": a bare "not" right before the "yet", after a subject and only do/have/be forms, (a clause with another negation word is not read at all).
   const notWord = at1(n - 2);
   if (at1(n - 1) === 'yet' && (notWord === 'not' || (notWord.endsWith("n't") && !NEGATED_MODALS.has(notWord)))) {

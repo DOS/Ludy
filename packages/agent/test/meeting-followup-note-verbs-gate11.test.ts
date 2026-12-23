@@ -82,6 +82,12 @@ describe('"yet to" forms of one verb are one thing, and nothing else changes (#1
       `We shouldn't yet cancel ${o}.`,
       `We have not yet had to cancel ${o}.`,
       `We did not really cancel ${o} yet.`,
+      // A negated frame around "still have to" / "yet to" is no pending form (the third review of #12275).
+      `We don't still have to cancel ${o}.`,
+      `We won't still have to cancel ${o}.`,
+      `We are not still to cancel ${o}.`,
+      `We never have yet to cancel ${o}.`,
+      `We are not yet to cancel ${o}.`,
     ];
     for (const decision of [`We still have to cancel ${o}.`, `We have yet to cancel ${o}.`, `We are still to cancel ${o}.`]) {
       for (const note of notes) {
