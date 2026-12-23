@@ -239,6 +239,132 @@ describe('incremental afterSeq cursor and delta merge (#8202)', () => {
     expect(capped.messages.at(-1)?.seq).toBe(CONVERSATION_DETAIL_MESSAGES_MAX + 1);
   });
 
+  it('preserves, merges, prunes, and drops erased co-commenter authorAvatars across incremental polls (#11991)', () => {
+    const primaryId = '00000000-0000-4000-8000-000000000010';
+    const co1 = '00000000-0000-4000-8000-000000000011';
+    const co2 = '00000000-0000-4000-8000-000000000012';
+    const co3 = '00000000-0000-4000-8000-000000000013';
+    const png1 = 'data:image/png;base64,AAAA';
+    const png2 = 'data:image/png;base64,BBBB';
+    const png3 = 'data:image/png;base64,CCCC';
+    const thread = summary({
+      kind: 'comment_thread',
+      contact: { identityId: primaryId, displayName: 'Chủ bài', avatarDataUrl: png1, idTail: '0010', partyId: null, partyName: null },
+    });
+
+    const prev = makeDetail(
+      [
+        msg(1, { authorIdentityId: primaryId }),
+        msg(2, { authorIdentityId: co1 }),
+        msg(3, { authorIdentityId: co2 }),
+      ],
+      { conversation: thread, authorAvatars: { [co1]: png1, [co2]: png2 } },
+    );
+
+    // 1. Empty delta preserves existing co-commenter avatars.
+    const emptyDelta = makeDetail([], { conversation: thread });
+    expect(mergeConversationDetail(prev, emptyDelta, 3).authorAvatars).toEqual({ [co1]: png1, [co2]: png2 });
+
+    // 2. Single-author delta merges new author avatar while keeping earlier co-commenters.
+    const addDelta = makeDetail([msg(4, { authorIdentityId: co3 })], {
+      conversation: thread,
+      authorAvatars: { [co3]: png3 },
+    });
+    const mergedAdded = mergeConversationDetail(prev, addDelta, 3);
+    expect(mergedAdded.authorAvatars).toEqual({ [co1]: png1, [co2]: png2, [co3]: png3 });
+
+    // 3. Delta message from a co-commenter without an entry in delta.authorAvatars drops their erased/cleared avatar.
+    const erasedDelta = makeDetail([msg(5, { authorIdentityId: co2 })], { conversation: thread });
+    const mergedErased = mergeConversationDetail(mergedAdded, erasedDelta, 4);
+    expect(mergedErased.authorAvatars).toEqual({ [co1]: png1, [co3]: png3 });
+
+    // 4. Pruning when maxMessages drops an author's messages removes their stale avatar entry.
+    const pruned = mergeConversationDetail(mergedAdded, makeDetail([msg(5, { authorIdentityId: co3 })], { conversation: thread, authorAvatars: { [co3]: png3 } }), 4, 2);
+    expect(pruned.messages.map((m) => m.seq)).toEqual([4, 5]);
+    expect(pruned.authorAvatars).toEqual({ [co3]: png3 });
+  });
+
+  it('preserves contact avatar across incremental polls when avatarVersion matches, clears on erasure, and refetches on version change (#11991)', async () => {
+    const png1 = 'data:image/png;base64,AAAA';
+    const png2 = 'data:image/png;base64,BBBB';
+    const v1 = '2026-12-23T05:00:00.000Z';
+    const v2 = '2026-12-23T05:10:00.000Z';
+    const calls: Array<{ conversationId: string; afterSeq?: number }> = [];
+    let cached: ConversationDetail | undefined;
+
+    // 1. Initial full fetch returns avatarDataUrl + avatarVersion.
+    cached = await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([msg(1)], {
+          conversation: summary({
+            lastSeq: 1,
+            contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: png1, avatarVersion: v1, idTail: '1234', partyId: null, partyName: null },
+          }),
+        });
+      },
+    });
+    expect(calls).toEqual([{ conversationId: 'c1' }]);
+    expect(cached.conversation.contact.avatarDataUrl).toBe(png1);
+
+    // 2. Incremental poll omits avatarDataUrl while keeping the same avatarVersion -> no full refetch, cached avatar preserved.
+    cached = await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([], {
+          conversation: summary({
+            lastSeq: 1,
+            contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: null, avatarVersion: v1, idTail: '1234', partyId: null, partyName: null },
+          }),
+        });
+      },
+    });
+    expect(calls).toEqual([{ conversationId: 'c1' }, { conversationId: 'c1', afterSeq: 1 }]);
+    expect(cached.conversation.contact.avatarDataUrl).toBe(png1);
+
+    // 3. Incremental poll reports a new non-null avatarVersion -> triggers one full refetch to load updated bytes.
+    cached = await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        if (input.afterSeq !== undefined) {
+          return makeDetail([], {
+            conversation: summary({
+              lastSeq: 1,
+              contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: null, avatarVersion: v2, idTail: '1234', partyId: null, partyName: null },
+            }),
+          });
+        }
+        return makeDetail([msg(1)], {
+          conversation: summary({
+            lastSeq: 1,
+            contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: png2, avatarVersion: v2, idTail: '1234', partyId: null, partyName: null },
+          }),
+        });
+      },
+    });
+    expect(calls.slice(-2)).toEqual([{ conversationId: 'c1', afterSeq: 1 }, { conversationId: 'c1' }]);
+    expect(cached.conversation.contact.avatarDataUrl).toBe(png2);
+
+    // 4. Incremental poll reports avatarVersion: null (contact erased) -> clears avatarDataUrl immediately without full refetch.
+    cached = await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([], {
+          conversation: summary({
+            lastSeq: 1,
+            contact: { identityId: 'ct1', displayName: 'Lan', avatarDataUrl: null, avatarVersion: null, idTail: '1234', partyId: null, partyName: null },
+          }),
+        });
+      },
+    });
+    expect(calls.at(-1)).toEqual({ conversationId: 'c1', afterSeq: 1 });
+    expect(cached.conversation.contact.avatarDataUrl).toBeNull();
+  });
+
   it('sends afterSeq on subsequent polls, falls back to full fetch on seq regression or forceFull/resync', async () => {
     const calls: Array<{ conversationId: string; afterSeq?: number }> = [];
     let cached: ConversationDetail | undefined;

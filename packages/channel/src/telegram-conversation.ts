@@ -9,7 +9,7 @@
 // connection holds, and the `secret_token` Telegram echoes in X-Telegram-Bot-Api-Secret-Token is not stored anywhere but derived from the
 // hook under a key of the deployment (telegramHookSecret), so the route can check it before it reads the body or asks the database.
 import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { ConversationNoticeError, type ConversationAdapter, type ConversationBusinessLookupInput, type ConversationBusinessLookupResult, type ConversationBusinessState, type ConversationCallResult, type ConversationChatHookInfoResult, type ConversationChatHookInput, type ConversationChatHookResult, type ConversationMediaInput, type ConversationMediaResult, type ConversationNotice, type ConversationReplyInput, type InboundConversationEvent } from './conversation.ts';
+import { ConversationNoticeError, type ConversationAdapter, type ConversationBusinessLookupInput, type ConversationBusinessLookupResult, type ConversationBusinessState, type ConversationCallResult, type ConversationChatHookInfoResult, type ConversationChatHookInput, type ConversationChatHookResult, type ConversationMediaInput, type ConversationMediaResult, type ConversationNotice, type ConversationProfileInput, type ConversationProfileResult, type ConversationReplyInput, type InboundConversationEvent } from './conversation.ts';
 import { TELEGRAM_HOSTS, TELEGRAM_TEXT_MAX, TelegramClient, TelegramError, telegramSecretOf } from './telegram.ts';
 import { mediaHostAllowed } from './zalo-conversation.ts';
 import { allowlistedFetch, type Fetch } from './oauth.ts';
@@ -94,6 +94,10 @@ const FILE_ID = /^[A-Za-z0-9_-]{1,300}$/;
 const FILE_PATH = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}){0,3}$/;
 // A photo lists a handful of sizes (four or five in practice); more than this is no photo of Telegram's.
 const PHOTO_SIZES_MAX = 20;
+// Raw avatar download cap (#11991), matching AVATAR_FETCH_MAX_BYTES in apps/kernel/src/channel-avatar-fetch.ts.
+const TELEGRAM_AVATAR_MAX_BYTES = 98_304;
+const TELEGRAM_AVATAR_TIMEOUT_MS = 5_000;
+const TELEGRAM_USER_ID = /^\d{1,20}$/;
 
 const TEXT_MAX = 20_000;
 const NAME_MAX = 200;
@@ -461,6 +465,87 @@ export class TelegramConversations implements ConversationAdapter {
     return { kind: 'ok', bytes };
   }
 
+  // Reads one customer's smallest suitable Telegram profile photo (#11991) via `getUserProfilePhotos` + `getFile` and downloads
+  // bounded bytes directly from `https://api.telegram.org/file/bot<token>/<file_path>` so the bot token never leaves this adapter.
+  // The worker sniffs real raster magic bytes (PNG/JPEG/WebP) and enforces the final data-URL byte ceiling.
+  async profile(input: ConversationProfileInput): Promise<ConversationProfileResult> {
+    const s = telegramSecretOf(input.secret);
+    if (!s) return { kind: 'failed', retry: false, code: 'TELEGRAM_NO_TOKEN' };
+    if (!TELEGRAM_USER_ID.test(input.contactId)) return { kind: 'ok', displayName: null };
+    const maxBytes = Math.min(Math.max(1, input.avatarMaxBytes ?? TELEGRAM_AVATAR_MAX_BYTES), TELEGRAM_AVATAR_MAX_BYTES);
+    const parsedId = Number(input.contactId);
+    const userId = Number.isSafeInteger(parsedId) ? parsedId : input.contactId;
+    let photosAnswer: { total_count?: unknown; photos?: unknown } | null;
+    try {
+      photosAnswer = await this.client.call<{ total_count?: unknown; photos?: unknown } | null>(s.botToken, 'getUserProfilePhotos', { user_id: userId, limit: 1 });
+    } catch (error) {
+      return telegramProfileFailure(error);
+    }
+    const firstSet = Array.isArray(photosAnswer?.photos) && Array.isArray(photosAnswer.photos[0]) ? photosAnswer.photos[0] : [];
+    let preferred: { id: string; pixels: number } | null = null;
+    let fallback: { id: string; pixels: number } | null = null;
+    for (const rawSize of firstSet.slice(0, PHOTO_SIZES_MAX)) {
+      const size = objectOf(rawSize);
+      if (!size) continue;
+      const id = typeof size.file_id === 'string' && FILE_ID.test(size.file_id) ? size.file_id : null;
+      const width = typeof size.width === 'number' && Number.isSafeInteger(size.width) && size.width > 0 ? size.width : null;
+      const height = typeof size.height === 'number' && Number.isSafeInteger(size.height) && size.height > 0 ? size.height : null;
+      if (!id || !width || !height) continue;
+      if (typeof size.file_size === 'number' && size.file_size > maxBytes) continue;
+      const pixels = width * height;
+      if (width >= 64 && height >= 64 && (preferred === null || pixels < preferred.pixels)) {
+        preferred = { id, pixels };
+      }
+      if (fallback === null || pixels < fallback.pixels) {
+        fallback = { id, pixels };
+      }
+    }
+    const chosen = preferred ?? fallback;
+    if (!chosen) return { kind: 'ok', displayName: null };
+    let located: { file_size?: unknown; file_path?: unknown } | null;
+    try {
+      located = await this.client.call<{ file_size?: unknown; file_path?: unknown } | null>(s.botToken, 'getFile', { file_id: chosen.id });
+    } catch (error) {
+      return telegramProfileFailure(error);
+    }
+    const declaredSize = typeof located?.file_size === 'number' ? located.file_size : null;
+    if (declaredSize !== null && declaredSize > maxBytes) return { kind: 'ok', displayName: null };
+    const path = typeof located?.file_path === 'string' ? located.file_path : '';
+    if (!FILE_PATH.test(path)) return { kind: 'ok', displayName: null };
+    let response: Response;
+    try {
+      response = await allowlistedFetch(TELEGRAM_HOSTS, input.fileFetch ?? this.fetchImpl, TELEGRAM_AVATAR_TIMEOUT_MS)(
+        `https://${TELEGRAM_HOSTS[0]}/file/bot${s.botToken}/${path}`,
+        { method: 'GET' },
+      );
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === 'too_large') return { kind: 'ok', displayName: null };
+      return { kind: 'failed', retry: transientEgress(error), code: 'TG_AVATAR_FETCH' };
+    }
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: 'failed', retry: false, code: 'TELEGRAM_TOKEN_REFUSED' };
+    }
+    if (response.status === 429 || response.status >= 500) {
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: 'failed', retry: true, code: `TELEGRAM_${response.status}` };
+    }
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: 'ok', displayName: null };
+    }
+    const contentLength = Number(response.headers.get('content-length') ?? '');
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: 'ok', displayName: null };
+    }
+    const read = await readBoundedBytes(response, maxBytes);
+    if (read.kind === 'stream_error') return { kind: 'failed', retry: true, code: 'TG_AVATAR_STREAM' };
+    if (read.kind !== 'ok') return { kind: 'ok', displayName: null };
+    return { kind: 'ok', displayName: null, avatarBytes: read.bytes };
+  }
+
   // Points the bot's webhook at the connection's hook, or takes it away. On: refused before any call when another connection of the org holds the
   // same bot, when the deployment's address is not https (Telegram only takes https) or when there is no key to derive the secret from.
   async chatHook(input: ConversationChatHookInput): Promise<ConversationChatHookResult> {
@@ -528,6 +613,61 @@ export class TelegramConversations implements ConversationAdapter {
     if (state.id !== input.businessConnectionId) return { kind: 'failed', retry: false, code: 'TG_BUSINESS_MISMATCH' };
     return { kind: 'ok', state };
   }
+}
+
+function telegramProfileFailure(error: unknown): ConversationProfileResult {
+  if (!(error instanceof TelegramError)) return { kind: 'failed', retry: true, code: 'NETWORK' };
+  if (error.status === 401 || error.status === 404) return { kind: 'failed', retry: false, code: 'TELEGRAM_TOKEN_REFUSED' };
+  // Privacy restriction, blocked bot, or unknown user: treat as definitive no-avatar so we never retry-storm.
+  if (error.status === 400 || error.status === 403) return { kind: 'ok', displayName: null };
+  if (error.status === 429 || error.status >= 500) return { kind: 'failed', retry: true, code: `TELEGRAM_${error.status}` };
+  return { kind: 'failed', retry: false, code: `TELEGRAM_${error.status}` };
+}
+
+type BoundedBytesResult =
+  | { kind: 'ok'; bytes: Uint8Array }
+  | { kind: 'empty' }
+  | { kind: 'oversize' }
+  | { kind: 'stream_error' };
+
+async function readBoundedBytes(response: Response, maxBytes: number): Promise<BoundedBytesResult> {
+  if (!response.body) {
+    try {
+      const buf = new Uint8Array(await response.arrayBuffer());
+      if (buf.byteLength === 0) return { kind: 'empty' };
+      if (buf.byteLength > maxBytes) return { kind: 'oversize' };
+      return { kind: 'ok', bytes: buf };
+    } catch {
+      return { kind: 'stream_error' };
+    }
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { kind: 'oversize' };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return { kind: 'stream_error' };
+  }
+  if (total === 0) return { kind: 'empty' };
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { kind: 'ok', bytes: out };
 }
 
 function businessLookupFailure(error: unknown): ConversationBusinessLookupResult {
