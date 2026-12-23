@@ -991,6 +991,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             // Reuse original incurredOn across retries so a retry after midnight never causes IDEMPOTENCY_MISMATCH.
             const incurredOn = woAcceptIncurredOnByIdRef.current.get(wo.id) ?? todayIso;
             woAcceptIncurredOnByIdRef.current.set(wo.id, incurredOn);
+            const budgetLineDirty = woFormDirtyRef.current.budgetLineId;
+            const explicitBudgetLineId = budgetLineDirty ? woAcceptBudgetLineId : undefined;
             const fingerprint = JSON.stringify({
               projectId: targetProjectId,
               workOrderId: wo.id,
@@ -998,7 +1000,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
               vat: woAcceptVat,
               incurredOn,
               billable: woAcceptBillable,
-              budgetLineId: woAcceptBudgetLineId,
+              budgetLineDirty,
+              budgetLineId: explicitBudgetLineId ?? null,
               note: woDecisionNote.trim(),
               requestPayable,
               createVendor,
@@ -1021,7 +1024,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                 vatRate: woAcceptVat,
                 incurredOn,
                 billable: woAcceptBillable,
-                budgetLineId: woAcceptBudgetLineId,
+                budgetLineId: explicitBudgetLineId,
                 decisionNote: woDecisionNote,
                 createFinancePayableProposal: requestPayable,
                 createVendorPartyIfMissing: createVendor,

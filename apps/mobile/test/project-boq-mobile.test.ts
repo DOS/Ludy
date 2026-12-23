@@ -1258,12 +1258,48 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
         updatedAt: '2026-12-23T01:00:00.000Z',
         submissions: [],
       } as unknown as Parameters<typeof syncWorkOrderDetailIntoSnapshot>[1]);
-      expect(unlinked.workOrders[0]?.budgetLineId).toBeNull();
+      expect(unlinked).not.toBeNull();
+      expect(unlinked?.workOrders[0]?.budgetLineId).toBeNull();
     }
 
     const crypto = fakeCrypto(9);
     const stepUp = allowStepUp();
 
+    // Untouched BOQ picker omits budgetLineId so server inherits current work-order assignment.
+    const untouchedAcceptRes = await acceptWorkOrderOnServer({
+      client: fieldOpsClient,
+      stepUp,
+      crypto,
+      projectId: 'proj-1',
+      workOrderId: 'wo-1',
+      currency: 'VND',
+      acceptedAmount: '50000000',
+      budgetLineId: undefined,
+      createFinancePayableProposal: false,
+      stepUpPrompt: 'confirm',
+    });
+    expect(untouchedAcceptRes.ok).toBe(true);
+    const untouchedCall = acceptMock.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+    expect(untouchedCall).toBeDefined();
+    expect(Object.prototype.hasOwnProperty.call(untouchedCall, 'budgetLineId')).toBe(false);
+
+    // Explicitly clearing BOQ picker sends budgetLineId: null.
+    const clearedAcceptRes = await acceptWorkOrderOnServer({
+      client: fieldOpsClient,
+      stepUp,
+      crypto,
+      projectId: 'proj-1',
+      workOrderId: 'wo-1',
+      currency: 'VND',
+      acceptedAmount: '50000000',
+      budgetLineId: null,
+      createFinancePayableProposal: false,
+      stepUpPrompt: 'confirm',
+    });
+    expect(clearedAcceptRes.ok).toBe(true);
+    expect(acceptMock).toHaveBeenCalledWith(expect.objectContaining({ budgetLineId: null }));
+
+    // Explicitly selecting a BOQ line sends that budgetLineId.
     const acceptRes = await acceptWorkOrderOnServer({
       client: fieldOpsClient,
       stepUp,
