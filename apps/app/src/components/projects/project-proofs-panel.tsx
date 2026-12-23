@@ -21,6 +21,7 @@ import {
   PROJECT_PROOF_DECISION_NOTE_MAX,
   PROJECT_PROOF_DESCRIPTION_MAX,
   PROJECT_PROOF_KINDS,
+  PROJECT_PROOF_LIST_LIMIT_MAX,
   PROJECT_PROOF_PIN_BODY_MAX,
   PROJECT_PROOF_REVISION_NOTES_MAX,
   PROJECT_PROOF_TITLE_MAX,
@@ -442,7 +443,7 @@ export function ProjectProofsPanel({
       projectId,
       ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
       includeArchived: statusFilter === 'archived',
-      limit: 100,
+      limit: PROJECT_PROOF_LIST_LIMIT_MAX,
       offset: 0,
     }),
     [projectId, statusFilter],
@@ -1696,6 +1697,10 @@ export function ProjectProofsPanel({
             if (!open) setMetadataDialog(null);
           }}
           onSaved={(saved) => {
+            if (metadataDialog.mode === 'create') {
+              setStatusFilter('all');
+              setKindFilter('all');
+            }
             pendingProofIdRef.current = saved.id;
             pendingRevisionIdRef.current = null;
             setSelectedProofId(saved.id);

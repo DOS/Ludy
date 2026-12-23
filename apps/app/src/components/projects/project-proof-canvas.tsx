@@ -20,6 +20,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import {
+  clampPercentToDecimalString,
   isProofImageMime,
   isProofPdfMime,
   isSafeProofAllowedMime,
@@ -124,6 +125,8 @@ export function ProjectProofCanvas({
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pinButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const draftPinButtonRef = useRef<HTMLButtonElement | null>(null);
+  const focusDraftPinRef = useRef(false);
 
   const safeMime = isSafeProofAllowedMime(revision.contentType);
   const isImage = safeMime && isProofImageMime(revision.contentType);
@@ -278,7 +281,36 @@ export function ProjectProofCanvas({
     [onSelectPin, visiblePins],
   );
 
+  const handleDraftPinKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>) => {
+      if (!draftPin || !canPlaceOnCurrentPage) return;
+      const step = event.shiftKey ? 5 : 1;
+      let dx = 0;
+      let dy = 0;
+      if (event.key === 'ArrowLeft') dx = -step;
+      else if (event.key === 'ArrowRight') dx = step;
+      else if (event.key === 'ArrowUp') dy = -step;
+      else if (event.key === 'ArrowDown') dy = step;
+      else return;
+
+      event.preventDefault();
+      const x = Number.parseFloat(draftPin.xPct);
+      const y = Number.parseFloat(draftPin.yPct);
+      const nextX = clampPercentToDecimalString((Number.isFinite(x) ? x : 50) + dx);
+      const nextY = clampPercentToDecimalString((Number.isFinite(y) ? y : 50) + dy);
+      onPlacePin({ pageNo: clampedPage, xPct: nextX, yPct: nextY });
+    },
+    [draftPin, canPlaceOnCurrentPage, clampedPage, onPlacePin],
+  );
+
   const showDraftPin = draftPin !== null && draftPin.pageNo === clampedPage;
+
+  useEffect(() => {
+    if (showDraftPin && focusDraftPinRef.current) {
+      focusDraftPinRef.current = false;
+      draftPinButtonRef.current?.focus();
+    }
+  }, [showDraftPin]);
 
   return (
     <div className="space-y-2.5" data-testid={testIdPrefix}>
@@ -344,7 +376,10 @@ export function ProjectProofCanvas({
               variant="outline"
               size="sm"
               className="min-h-11 md:min-h-8"
-              onClick={() => onPlacePin({ pageNo: clampedPage, xPct: '50.0000', yPct: '50.0000' })}
+              onClick={() => {
+                focusDraftPinRef.current = true;
+                onPlacePin({ pageNo: clampedPage, xPct: '50.0000', yPct: '50.0000' });
+              }}
               data-testid={`${testIdPrefix}-keyboard-pin-btn`}
             >
               <ProjectIcon name="plus" className="size-3.5" />
@@ -511,14 +546,21 @@ export function ProjectProofCanvas({
             })}
 
             {showDraftPin && (
-              <div
-                aria-label={labels.draftPinAria}
+              <button
+                ref={draftPinButtonRef}
+                type="button"
+                data-proof-pin-marker="true"
+                aria-label={`${labels.draftPinAria} (${draftPin.xPct}%, ${draftPin.yPct}%)`}
                 data-testid={`${testIdPrefix}-draft-pin`}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={handleDraftPinKeyDown}
                 style={{ left: `${draftPin.xPct}%`, top: `${draftPin.yPct}%` }}
-                className="pointer-events-none absolute z-30 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-card bg-destructive text-xs font-bold text-primary-foreground shadow-sm"
+                className="absolute z-30 flex size-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-9"
               >
-                +
-              </div>
+                <span className="flex size-7 items-center justify-center rounded-full border-2 border-card bg-destructive text-xs font-bold text-primary-foreground shadow-sm">
+                  +
+                </span>
+              </button>
             )}
           </div>
         )}

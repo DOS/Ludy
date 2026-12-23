@@ -1601,6 +1601,215 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
     expect(container.querySelector('[data-testid="portal-proof-decision-success"]')).toBeNull();
     expect(container.querySelector('[data-testid="portal-proof-decision-bar"]')).not.toBeNull();
   });
+
+  it('recovers from 409 PROJECT_PROOF_REVISION_STALE by jumping to the refreshed latest revision', async () => {
+    const container = domHarness.createContainer();
+    const onRefresh = vi.fn();
+    const initialProof = makePortalProof();
+    const REV_3_ID = '00000000-0000-4000-8000-000000000303';
+    const loadedRevisionIds: string[] = [];
+
+    const staleFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (url === '/api/projects/portal/proof/file') {
+        loadedRevisionIds.push(String(body.revisionId ?? ''));
+        return new Response(new Blob(['img'], { type: 'image/png' }), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url === '/api/projects/portal/proof/decide') {
+        return new Response(JSON.stringify({ error: 'PROJECT_PROOF_REVISION_STALE' }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(null, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <PortalProofingSection
+            proofs={[initialProof]}
+            allowProofFeedback={true}
+            token={PORTAL_TOKEN}
+            defaultAuthorName="Chị Lan"
+            onRefresh={onRefresh}
+            doFetch={staleFetch}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    // Submit Approve against v2 -> server replies 409 PROJECT_PROOF_REVISION_STALE
+    await act(async () => {
+      container.querySelector('[data-testid="portal-proof-approve-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="portal-proof-decision-confirm-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="portal-proof-decision-error"]')).not.toBeNull();
+
+    // Parent refresh delivers v3 prepended ahead of v2
+    const refreshedProof: ProjectPortalPublicProof = {
+      ...initialProof,
+      revisions: [
+        {
+          id: REV_3_ID,
+          revisionNo: 3,
+          filename: 'phoi-canh-phong-khach-v3.png',
+          contentType: 'image/png',
+          sizeBytes: 310_000,
+          pageCount: 1,
+          notes: 'Bản cập nhật v3',
+          createdAt: '2026-12-23T09:00:00Z',
+          pins: [],
+        },
+        ...initialProof.revisions,
+      ],
+    };
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <PortalProofingSection
+            proofs={[refreshedProof]}
+            allowProofFeedback={true}
+            token={PORTAL_TOKEN}
+            defaultAuthorName="Chị Lan"
+            onRefresh={onRefresh}
+            doFetch={staleFetch}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    expect(loadedRevisionIds).toContain(REV_3_ID);
+    expect(container.querySelector('[data-testid="portal-proof-decision-error"]')).toBeNull();
+    expect(container.querySelector('[data-testid="portal-proof-decision-bar"]')).not.toBeNull();
+  });
+
+  it('allows keyboard users to move the draft pin with Arrow and Shift+Arrow keys', async () => {
+    const container = domHarness.createContainer();
+    const placed: Array<{ pageNo: number; xPct: string; yPct: string }> = [];
+    const baseRevision = makeRevision({
+      id: REV_2_ID,
+      revisionNo: 2,
+      filename: 'keyboard-move.png',
+      contentType: 'image/png',
+      pageCount: 1,
+    });
+    const labels = {
+      canvasAria: 'Khung bản duyệt',
+      clickToPinHint: 'Nhấp để ghim',
+      readOnlyHint: 'Chỉ xem',
+      loadingPreview: 'Đang tải',
+      loadErrorFallback: 'Lỗi tải',
+      retryBtn: 'Thử lại',
+      downloadBtn: 'Tải xuống',
+      unsupportedPreview: 'Không hỗ trợ',
+      pdfPageLabel: (p: number, total: number) => `Trang ${p}/${total}`,
+      pdfPrevPageAria: 'Trang trước',
+      pdfNextPageAria: 'Trang sau',
+      pdfPageSelectAria: 'Chọn trang',
+      pdfFallbackTitle: 'Không dựng được trang',
+      pdfFallbackHint: 'Tải xuống tệp',
+      pinMarkerAria: (n: number, author: string, snippet: string) => `#${n} ${author} ${snippet}`,
+      draftPinAria: 'Vị trí ghim mới',
+      addPinKeyboardBtn: 'Thêm ghim',
+    };
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    let currentDraft: { pageNo: number; xPct: string; yPct: string } | null = {
+      pageNo: 1,
+      xPct: '50.0000',
+      yPct: '50.0000',
+    };
+    const renderCanvas = () =>
+      root.render(
+        wrap(
+          'vi',
+          <ProjectProofCanvas
+            revision={baseRevision}
+            blobUrl="blob:keyboard-move"
+            loading={false}
+            error={null}
+            pins={[]}
+            selectedPinId={null}
+            draftPin={currentDraft}
+            activePage={1}
+            canPin={true}
+            onPageChange={() => undefined}
+            onSelectPin={() => undefined}
+            onPlacePin={(coords) => {
+              placed.push(coords);
+              currentDraft = coords;
+            }}
+            labels={labels}
+            testIdPrefix="kbd-pin-canvas"
+          />,
+        ),
+      );
+
+    await act(async () => {
+      renderCanvas();
+      await flushAsync();
+    });
+
+    const draftBtn = container.querySelector('[data-testid="kbd-pin-canvas-draft-pin"]');
+    expect(draftBtn).not.toBeNull();
+    await act(async () => {
+      draftBtn!.dispatchEvent({
+        type: 'keydown',
+        key: 'ArrowRight',
+        shiftKey: false,
+        bubbles: true,
+        cancelable: true,
+        preventDefault: () => undefined,
+      });
+      renderCanvas();
+      await flushAsync();
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="kbd-pin-canvas-draft-pin"]')!.dispatchEvent({
+        type: 'keydown',
+        key: 'ArrowUp',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+        preventDefault: () => undefined,
+      });
+      renderCanvas();
+      await flushAsync();
+    });
+
+    expect(placed).toEqual([
+      { pageNo: 1, xPct: '51.0000', yPct: '50.0000' },
+      { pageNo: 1, xPct: '51.0000', yPct: '45.0000' },
+    ]);
+  });
 });
 
 describe('Wave 38A Slice 2: i18n parity, error codes, and UI guardrails', () => {

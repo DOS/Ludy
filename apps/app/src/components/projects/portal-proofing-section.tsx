@@ -174,6 +174,7 @@ export function PortalProofingSection({
   const tRef = useRef(t);
   tRef.current = t;
   const mountedRef = useRef(true);
+  const jumpToLatestFromRef = useRef<{ proofId: string; revisionId: string } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -187,6 +188,7 @@ export function PortalProofingSection({
   }, [defaultAuthorName]);
 
   useEffect(() => {
+    jumpToLatestFromRef.current = null;
     setLocalPinsByRevision({});
     setLocalDecisionByProof({});
     setDraftPin(null);
@@ -236,6 +238,22 @@ export function PortalProofingSection({
   }, [activeProof, selectedRevisionId]);
 
   useEffect(() => {
+    const jump = jumpToLatestFromRef.current;
+    if (jump && activeProof && activeProof.id === jump.proofId) {
+      const latest = activeProof.revisions[0] ?? null;
+      if (latest && latest.id !== jump.revisionId) {
+        jumpToLatestFromRef.current = null;
+        setSelectedRevisionId(latest.id);
+        setActivePage(1);
+        setSelectedPinId(null);
+        setDraftPin(null);
+        setPinBody('');
+        setPinError(null);
+        setPinSuccess(null);
+        setDecisionError(null);
+        return;
+      }
+    }
     if (!activeRevision) return;
     if (activeRevision.id !== selectedRevisionId) {
       setSelectedRevisionId(activeRevision.id);
@@ -243,7 +261,7 @@ export function PortalProofingSection({
       setSelectedPinId(null);
       setDraftPin(null);
     }
-  }, [activeRevision, selectedRevisionId]);
+  }, [activeProof, activeRevision, selectedRevisionId]);
 
   // Fetch active revision blob strictly via POST /api/projects/portal/proof/file + revoke on cleanup.
   useEffect(() => {
@@ -569,8 +587,11 @@ export function PortalProofingSection({
       if (res.kind === 'staleRevision') {
         setDecisionError(t('errors.staleRevision'));
         setPendingDecision(null);
-        // Clear selection so the revision sync effect jumps to the latest revision on refresh.
-        setSelectedRevisionId('');
+        // Remember the stale revision so the sync effect jumps to the refreshed latest revision once loaded.
+        jumpToLatestFromRef.current = {
+          proofId: submittedProofId,
+          revisionId: submittedRevisionId,
+        };
         onRefresh?.();
         return;
       }
@@ -670,6 +691,7 @@ export function PortalProofingSection({
                 role="tab"
                 aria-selected={isSelected}
                 onClick={() => {
+                  jumpToLatestFromRef.current = null;
                   setSelectedProofId(item.id);
                   setSelectedRevisionId(item.revisions[0]?.id ?? '');
                   setActivePage(1);
@@ -743,6 +765,7 @@ export function PortalProofingSection({
                     variant={rev.id === activeRevision?.id ? 'default' : 'outline'}
                     className="min-h-11 font-mono md:min-h-8"
                     onClick={() => {
+                      jumpToLatestFromRef.current = null;
                       setSelectedRevisionId(rev.id);
                       setActivePage(1);
                       setSelectedPinId(null);
