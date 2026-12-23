@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { numberWordsGrounded } from '../../src/member-vy/meeting-grounding.ts';
 
 const MARKS = ['\ufe0f', '\ufe0e', '\u0308', '\u034f', '\u20e3', '\u180b', '\u200b\ufe0f', '\u0300\ufe0f', '\u200b', '\u2060'];
-const STRIP_RE = /[\ufe0e\ufe0f\u034f\u20e3\u180b\u200b\u2060\u0308\u0300]/gu;
+const STRIP_RE = /\ufe0e|\ufe0f|\u034f|\u20e3|\u180b|\u200b|\u2060|\u0308|\u0300/gu;
 const TENS = ['hai mươi', 'ba mươi', 'bốn mươi', 'năm mươi', 'sáu mươi', 'chín mươi', 'một trăm', 'ba trăm', 'hai nghìn'];
 const FORMS = ['NFC', 'NFD'] as const;
 
