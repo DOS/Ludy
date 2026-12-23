@@ -68,63 +68,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11829 (Projects Wave 37C Slice 1, graduated from Step 0b #11836): ludy_projects.portal_defect_{submit,photo_preflight,photo_commit} graduated to CHECKED below.
   // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.public_submit_change_request(text,integer,text,text) graduated to CHECKED below.
   // #11935 (CRM public quote decline and revision request, graduated from Step 0 #11943): ludy_crm.quote_link_decline graduated to CHECKED below.
-  // #11940 (Wave C5b per-org BYO email provider accounts, Step 0): orgless ludy_app webhook lookup and org-bound event enqueue definers enforcing org_app_on(org_id, 'email') + runtime.appOn(..., 'email') + entitledTo(..., 'email') in email-provider-webhook.ts.
-  {
-    fn: 'ludy_email.provider_account_webhook_lookup(text,text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-provider-webhook.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11940 (Step 0: orgless BYO email provider webhook account lookup definer enforcing org_app_on(org_id, email), active tenant, active account with webhook_configured = true, and runtime.appOn(..., email) + entitledTo(..., email) in email-provider-webhook.ts)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_email.provider_event_enqueue(uuid,text,jsonb)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-provider-webhook.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11940 (Step 0: org-scoped BYO email provider webhook event enqueue definer enforcing org_app_on(org_id, email), active tenant, active provider_account with webhook_configured = true, backlog caps, and runtime.appOn(..., email) + entitledTo(..., email) in email-provider-webhook.ts)',
-    expires: '2027-07-31',
-  },
-  // #12051 (Projects Wave 38A Step 0): Client Portal visual deliverable proofing public definers enforcing org_app_on(org_id, 'projects') + publicPageAllowed in projects-portal.ts.
-  {
-    fn: 'ludy_projects.portal_proof_file(text,uuid,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12051 (Wave 38A Step 0: Client Portal visual proof revision file metadata definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, and publicPageAllowed in projects-portal.ts)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_projects.portal_proof_pin_create(text,uuid,uuid,integer,numeric,numeric,text,text,text,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12051 (Wave 38A Step 0: Client Portal visual proof coordinate pin creation definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, tainted = true, bounded caps, and publicPageAllowed in projects-portal.ts)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_projects.portal_proof_decide(text,uuid,uuid,text,text,text,text,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12051 (Wave 38A Step 0: Client Portal visual proof revision decision definer enforcing org_app_on(org_id, projects), portal_visible = true, revision-pinned approval or changes_requested, optional OTP verification, tainted = true, and publicPageAllowed in projects-portal.ts)',
-    expires: '2027-07-31',
-  },
+  // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): ludy_email.provider_account_webhook_lookup and provider_event_enqueue graduated to CHECKED below.
+  // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.portal_proof_{file,pin_create,decide} graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -200,21 +145,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   ],
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
-  [
-    'ludy_email.provider_account_secret_put(uuid,text,bytea)',
-    'sealed-context owner-only definer (requires ctx_org_id, ctx_user_id, ctx_agent_id() IS NULL, active tenant, owner role, and matching provider_account in ctx_org_id); reachable only via Runtime.execute(email.provider.configure) after MODULE_OFF, entitlement, and fresh MFA (#11940)',
-    { reason: '#11940 (Wave C5b per-org BYO email provider sealed credential put definer, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_email.provider_account_secret_get(uuid)',
-    'sealed-context owner-only definer (requires ctx_org_id, ctx_user_id, ctx_agent_id() IS NULL, active tenant, and owner role); returns sealed (key_id, envelope) only inside ctx_org_id for email.provider.test and secret preservation on metadata update (#11940)',
-    { reason: '#11940 (Wave C5b per-org BYO email provider sealed credential get definer, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_email.provider_account_secret_drop(uuid)',
-    'sealed-context owner-only definer (requires ctx_org_id, ctx_user_id, ctx_agent_id() IS NULL, active tenant, and owner role); deletes sealed secret row in ctx_org_id (#11940)',
-    { reason: '#11940 (Wave C5b per-org BYO email provider sealed credential drop definer, Step 1 PR pending)', expires: '2027-07-31' },
-  ],
+  // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): all 3 ludy_email.provider_account_secret_{put,get,drop} definers graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -375,6 +306,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.api_v1_templates_list(text,text,text,integer,integer)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_template_get(text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_domains_list(text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.provider_account_webhook_lookup(text,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-provider-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.provider_event_enqueue(uuid,text,jsonb)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-provider-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.public_page_org(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.todo_feed_events(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-todo-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.note_share_link_view(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
@@ -410,6 +343,10 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.portal_defect_submit(text,text,text,text,text,uuid,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_defect_photo_preflight(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_defect_photo_commit(text,uuid,text,text,text,text,bigint,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'projects') + publicPageAllowed in projects-portal.ts.
+  { fn: 'ludy_projects.portal_proof_file(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_proof_pin_create(text,uuid,uuid,integer,numeric,numeric,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_proof_decide(text,uuid,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -444,6 +381,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_email.opt_in_token_put(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.personal_data_erase_opt_in_tokens(uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_email.personal_data_erase_unsubscribe_revocations(uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_email.provider_account_secret_drop(uuid)', 'sealed-context owner-only definer (requires ctx_org_id, ctx_user_id, ctx_agent_id() IS NULL, active tenant, and owner role); deletes sealed secret rows in ctx_org_id (#11940)'],
+  ['ludy_email.provider_account_secret_get(uuid)', 'sealed-context owner-only definer (requires ctx_org_id, ctx_user_id, ctx_agent_id() IS NULL, active tenant, and owner role); returns sealed (purpose, key_id, envelope) rows only inside ctx_org_id for email.provider.test and secret preservation on metadata update (#11940)'],
+  ['ludy_email.provider_account_secret_put(uuid,text,bytea)', 'sealed-context owner-only definer (requires ctx_org_id, ctx_user_id, ctx_agent_id() IS NULL, active tenant, owner role, and matching provider_account in ctx_org_id); stores purpose-separated sealed credential envelopes via Runtime.execute(email.provider.configure) after MODULE_OFF, entitlement, and fresh MFA (#11940)'],
   ['ludy_email.unsubscribe_token_revoke(text,uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id or system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.webhook_create(uuid,text,text[],boolean,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
   ['ludy_email.webhook_delete(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],

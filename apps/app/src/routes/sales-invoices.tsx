@@ -704,7 +704,8 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
                   <Input
                     id={`${id}-v${index}`}
                     list={`${id}-intl-tax-rates`}
-                    value={line.vatRate ?? ''}
+                    // A draft made by a recurring schedule stores a rate outside the Vietnam list as KHAC:<ratio>%.
+                    value={(line.vatRate ?? '').replace(/^KHAC:(?=[\d.]+%$)/, '')}
                     maxLength={20}
                     placeholder="0%"
                     aria-invalid={bad(at('vatRate'))}

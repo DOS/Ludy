@@ -6,6 +6,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { buildOutboundHeaders, isSafeSenderAddress } from './headers.ts';
 import {
+  type EmailProviderHealthCheckResult,
   type MailErrorKind,
   type MailEvent,
   type MailEventKind,
@@ -17,6 +18,7 @@ import {
 } from './types.ts';
 
 const POSTMARK_API_URL = 'https://api.postmarkapp.com/email';
+const POSTMARK_SERVER_API_URL = 'https://api.postmarkapp.com/server';
 const POSTMARK_ALLOWED_HOSTS: ReadonlySet<string> = new Set(['api.postmarkapp.com']);
 const DEFAULT_SEND_TIMEOUT_MS = 10_000;
 const MAX_ID = 255;
@@ -694,4 +696,67 @@ export function createPostmarkProvider(options: PostmarkOptions): MailProvider {
       ? { parseWebhook: (request: WebhookRequest, now?: number) => parsePostmarkWebhook(webhookOptions, request, now) }
       : {}),
   };
+}
+
+/**
+ * Verifies a Postmark Server API Token with a read-only GET https://api.postmarkapp.com/server call.
+ * Never logs or returns raw credentials or provider error messages.
+ */
+export async function testPostmarkConnection(options: {
+  serverToken: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<EmailProviderHealthCheckResult> {
+  if (!isPrintableHeaderToken(options.serverToken)) {
+    return { ok: false, status: 'auth_error', code: 'POSTMARK_INVALID_TOKEN' };
+  }
+  const url = new URL(POSTMARK_SERVER_API_URL);
+  if (url.protocol !== 'https:' || !POSTMARK_ALLOWED_HOSTS.has(url.hostname) || url.port !== '' || url.pathname !== '/server') {
+    throw new Error('Postmark requests go to api.postmarkapp.com only');
+  }
+  const fetchImpl = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SEND_TIMEOUT_MS;
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        accept: 'application/json',
+        'x-postmark-server-token': options.serverToken,
+      },
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      status: 'error',
+      code: error instanceof Error && error.name === 'TimeoutError' ? 'POSTMARK_TIMEOUT' : 'POSTMARK_NETWORK',
+    };
+  }
+  if (response.ok) {
+    await cancelResponseBody(response);
+    return { ok: true, status: 'ok', code: 'POSTMARK_OK' };
+  }
+  if (response.status >= 300 && response.status < 400) {
+    await cancelResponseBody(response);
+    return { ok: false, status: 'error', code: 'POSTMARK_REDIRECT' };
+  }
+  if (response.status === 401 || response.status === 403) {
+    await cancelResponseBody(response);
+    return { ok: false, status: 'auth_error', code: `POSTMARK_${response.status}` };
+  }
+  if (response.status === 422) {
+    const body = await readBoundedJson(response, MAX_ERROR_BODY_BYTES);
+    const rawCode = body?.ErrorCode;
+    const errorCode =
+      typeof rawCode === 'number' && Number.isInteger(rawCode) && rawCode > 0 && rawCode <= 999_999 ? rawCode : undefined;
+    const code = errorCode !== undefined ? `POSTMARK_422_${errorCode}` : 'POSTMARK_422';
+    if (errorCode === 10 || errorCode === 405) {
+      return { ok: false, status: 'auth_error', code };
+    }
+    return { ok: false, status: 'error', code };
+  }
+  await cancelResponseBody(response);
+  return { ok: false, status: 'error', code: `POSTMARK_${response.status}` };
 }

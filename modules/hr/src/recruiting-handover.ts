@@ -19,7 +19,7 @@ import {
   type HrPreboardingRequestableField,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { PROBATION_CAPS, addCalendarDaysIso, money, type ProbationRoleTier } from '@ludy/l10n-vn';
+import { computeStatutoryProbationEndOn, money, type ProbationRoleTier } from '@ludy/l10n-vn';
 import {
   ACCOUNT_PLACE,
   IDENTITY_PLACE,
@@ -79,12 +79,7 @@ export function computeSuggestedProbationEndOn(
   probationMonths: number | null | undefined,
   probationRoleTier: ProbationRoleTier = 'college_or_above',
 ): string | null {
-  if (!startOn || probationMonths === null || probationMonths === undefined || probationMonths < 1) {
-    return null;
-  }
-  const maxDays = PROBATION_CAPS[probationRoleTier].maxDays;
-  const cappedDays = Math.min(probationMonths * 30, maxDays);
-  return addCalendarDaysIso(startOn, cappedDays - 1);
+  return computeStatutoryProbationEndOn(startOn, probationMonths, probationRoleTier);
 }
 
 export interface HandoverOfferRow {

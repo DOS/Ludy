@@ -143,14 +143,21 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
                 >
                   {summarizeMutation.isPending ? t('summarizingButton') : t('summarizeButton')}
                 </AiActionButton>
-                {summaryNotice ? (
-                  <p className="text-xs text-muted-foreground" data-testid="change-requests-ai-notice">
-                    {summaryNotice}
-                  </p>
-                ) : null}
+                <div role="status" aria-live="polite">
+                  {summaryNotice ? (
+                    <p
+                      className="text-xs text-muted-foreground"
+                      data-testid="change-requests-ai-notice"
+                    >
+                      {summaryNotice}
+                    </p>
+                  ) : summaryText ? (
+                    <span className="sr-only">{t('summaryTitle')}</span>
+                  ) : null}
+                </div>
                 {summaryText ? (
                   <ProposalSurface className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="space-y-0.5">
                         <CoworkerAttribution coworker="gm" />
                         <p className="text-xs font-medium text-foreground">{t('summaryTitle')}</p>
@@ -203,12 +210,12 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
                   </div>
 
                   {item.clauseExcerpt ? (
-                    <blockquote className="border-l-2 border-border pl-2.5 text-xs italic text-muted-foreground">
+                    <blockquote className="break-words border-l-2 border-border pl-2.5 text-xs italic text-muted-foreground">
                       {item.clauseExcerpt}
                     </blockquote>
                   ) : null}
 
-                  <p className="whitespace-pre-wrap text-xs text-foreground">{item.comment}</p>
+                  <p className="whitespace-pre-wrap break-words text-xs text-foreground">{item.comment}</p>
 
                   {canWrite && item.status === 'open' ? (
                     <div className="flex flex-wrap gap-2 pt-1">

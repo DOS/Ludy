@@ -6,7 +6,8 @@ import { expect, type Page } from '@playwright/test';
 
 // The rail shows the English product names in every language (#11989); specs may still ask for an app by its Vietnamese name.
 const APP_DISPLAY_NAME: Record<string, string> = {
-  'Tin nhắn': 'Messenger',
+  'Tin nhắn': 'Chat',
+  Messenger: 'Chat',
   'Cộng tác': 'Teamwork',
   'Tài chính': 'Finance',
   'Nhân sự': 'HRM',

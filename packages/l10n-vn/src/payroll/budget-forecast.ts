@@ -4,6 +4,11 @@
 // capped at 20x reference level & 20x regional minimum wage + 2% KPCD), 3/6/12-month
 // cash-outflow projection (with 13th-month Tet accrual & cliff month), "+1 hire" what-if
 // simulator, budget variance, and payroll-to-revenue ratio calculator.
+import {
+  PROBATION_ROLE_TIERS,
+  computeStatutoryProbationEndOn,
+  type ProbationRoleTier,
+} from '../labor-contracts.ts';
 import { money, type Money } from '../money.ts';
 import { PayrollRefusedError, type RuleRef } from './calculator.ts';
 import {
@@ -138,6 +143,8 @@ export interface BudgetForecastCommittedOffer {
   region?: Region;
   /** Probation length in whole months (0..12, defaults to 0). */
   probationMonths?: number;
+  /** Optional Labor Code 2019 Art. 25 role tier used when deriving probation end from probationMonths (defaults to 'college_or_above', 60 calendar days). */
+  probationRoleTier?: ProbationRoleTier | undefined;
   /** Optional explicit probation end date YYYY-MM-DD (takes precedence over probationMonths so offer projection matches hire handover caps). */
   probationEndOn?: string | null | undefined;
   /** Probation wage percent of full gross (VN Labor Code Art. 26: >= 85%, defaults to '85'). */
@@ -384,7 +391,7 @@ function addMonthsToYm(ym: string, offset: number): string {
   return `${String(target.getUTCFullYear()).padStart(YEAR_WIDTH, '0')}-${CALENDAR_MONTHS[target.getUTCMonth()]!}`;
 }
 
-function computeProbationEnd(
+function computeCalendarProbationEnd(
   start: { year: number; month: number; day: number; monthKey: string },
   probationMonths: number,
 ): { year: number; month: number; day: number; monthKey: string } {
@@ -401,6 +408,25 @@ function computeProbationEnd(
   const day = endDate.getUTCDate();
   const monthKey = `${String(year).padStart(YEAR_WIDTH, '0')}-${CALENDAR_MONTHS[month - 1]!}`;
   return { year, month, day, monthKey };
+}
+
+function computeProbationEnd(
+  start: { year: number; month: number; day: number; monthKey: string },
+  startIso: string,
+  probationMonths: number,
+  localizationPack: BudgetLocalizationPack,
+  probationRoleTier: ProbationRoleTier = 'college_or_above',
+): { year: number; month: number; day: number; monthKey: string } {
+  if (localizationPack === 'global') {
+    return computeCalendarProbationEnd(start, probationMonths);
+  }
+  // Aligns Vietnam fallback probation end with Labor Code 2019 Art. 25 statutory day caps
+  // (Math.min(probationMonths * 30, PROBATION_CAPS[tier].maxDays), matching recruiting-handover).
+  const endIso = computeStatutoryProbationEndOn(startIso, probationMonths, probationRoleTier);
+  if (endIso === null) {
+    throw invalid('could not compute probation end date');
+  }
+  return validateIsoDate('probationEndOn', endIso);
 }
 
 function percentOfDong(base: Decimal, percent: string): Decimal {
@@ -668,6 +694,12 @@ export function projectPayrollCashOutflow(
     if (!Number.isInteger(probationMonths) || probationMonths < 0 || probationMonths > CALENDAR_MONTHS.length) {
       throw invalid(`committedOffers[${offer.id}].probationMonths must be an integer between 0 and 12`);
     }
+    const probationRoleTier: ProbationRoleTier = offer.probationRoleTier ?? 'college_or_above';
+    if (!PROBATION_ROLE_TIERS.includes(probationRoleTier)) {
+      throw invalid(
+        `committedOffers[${offer.id}].probationRoleTier unknown probationRoleTier ${String(probationRoleTier)}`,
+      );
+    }
     const probationWagePct = parseNonNegative(`committedOffers[${offer.id}].probationWagePct`, offer.probationWagePct ?? '85');
     if (probationWagePct.greaterThan(PERCENT_SCALE)) {
       throw invalid(`committedOffers[${offer.id}].probationWagePct must not exceed 100`);
@@ -687,7 +719,7 @@ export function projectPayrollCashOutflow(
           ? explicitProbationEnd
           : null
         : probationMonths > 0
-          ? computeProbationEnd(start, probationMonths)
+          ? computeProbationEnd(start, offer.startOn, probationMonths, localizationPack, probationRoleTier)
           : null;
     return {
       id: offer.id,

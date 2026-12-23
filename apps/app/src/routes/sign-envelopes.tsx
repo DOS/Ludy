@@ -2,7 +2,7 @@
 // eSign envelopes list route (/$slug/sign/envelopes): upload PDF, filter status tabs, copy Zalo link, remind, download (#3325).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -55,6 +55,7 @@ import {
   type CounterpartyCompareEnvelopeOption,
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
+import { SignMonthlyValueStrip } from '../components/sign/SignMonthlyValueStrip.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -145,6 +146,12 @@ import {
   isEnvelopeScheduled,
   type SignSidebarShortcutSearch,
 } from '../lib/sign-dashboard-layout.ts';
+import {
+  computeEnvelopeQuickViewCounts,
+  filterEnvelopesByQuickView,
+  parseEnvelopeQuickViewParam,
+  type EnvelopeQuickView,
+} from '../features/sign/envelope-quick-views.ts';
 
 const AuditDossierDialog = lazy(() =>
   import('../components/sign/audit-dossier-dialog.tsx').then((m) => ({ default: m.AuditDossierDialog })),
@@ -873,6 +880,7 @@ export function readInitialWorkspaceFilters(): {
   scheduledOnly: boolean;
   expiringSoonOnly: boolean;
   waitingView: WaitingSubView;
+  quickView: EnvelopeQuickView;
   createRequested: boolean;
 } {
   if (typeof window === 'undefined' || !window.location) {
@@ -884,6 +892,7 @@ export function readInitialWorkspaceFilters(): {
       scheduledOnly: false,
       expiringSoonOnly: false,
       waitingView: 'envelopes',
+      quickView: 'all',
       createRequested: false,
     };
   }
@@ -896,7 +905,9 @@ export function readInitialWorkspaceFilters(): {
   const stuckOnly = params.get('stuck48h') === '1' || params.get('stuck48h') === 'true';
   const scheduledOnly = params.get('scheduled') === '1' || params.get('scheduled') === 'true';
   const expiringSoonOnly = params.get('expiringSoon') === '1' || params.get('expiringSoon') === 'true';
-  const waitingView: WaitingSubView = params.get('view') === 'signers' ? 'signers' : 'envelopes';
+  const rawView = params.get('view');
+  const waitingView: WaitingSubView = rawView === 'signers' ? 'signers' : 'envelopes';
+  const quickView: EnvelopeQuickView = parseEnvelopeQuickViewParam(rawView);
   const createRequested = params.get('create') === '1' || params.get('create') === 'true';
   return {
     tab,
@@ -906,6 +917,7 @@ export function readInitialWorkspaceFilters(): {
     scheduledOnly,
     expiringSoonOnly,
     waitingView,
+    quickView,
     createRequested,
   };
 }
@@ -918,6 +930,7 @@ export function syncWorkspaceFiltersToUrl(filters: {
   scheduledOnly?: boolean | undefined;
   expiringSoonOnly?: boolean | undefined;
   waitingView?: WaitingSubView | undefined;
+  quickView?: EnvelopeQuickView | undefined;
 }): void {
   if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
   const url = new URL(window.location.href);
@@ -939,8 +952,12 @@ export function syncWorkspaceFiltersToUrl(filters: {
   else url.searchParams.delete('starred');
   if (filters.stuckOnly) url.searchParams.set('stuck48h', '1');
   else url.searchParams.delete('stuck48h');
+  const isAnalyticalTab =
+    filters.tab === 'renewals' || filters.tab === 'counterparties' || filters.tab === 'receivables';
   if (filters.tab === 'waiting' && filters.waitingView === 'signers') {
     url.searchParams.set('view', 'signers');
+  } else if (!isAnalyticalTab && filters.quickView && filters.quickView !== 'all') {
+    url.searchParams.set('view', filters.quickView);
   } else {
     url.searchParams.delete('view');
   }
@@ -2662,9 +2679,13 @@ export function SignEnvelopesPage() {
   const navigate = useNavigate();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
 
+  const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
   const initialFilters = readInitialWorkspaceFilters();
   const [tab, setTab] = useState<EnvelopeFilterTab>(initialFilters.tab);
   const [waitingView, setWaitingView] = useState<WaitingSubView>(initialFilters.waitingView);
+  const [quickView, setQuickView] = useState<EnvelopeQuickView>(
+    initialFilters.quickView === 'deposit_pending' && !renewalsSupported ? 'all' : initialFilters.quickView,
+  );
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
   const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
@@ -2780,6 +2801,7 @@ export function SignEnvelopesPage() {
       setCreateInitialSelfSign(false);
       setScheduledOnly(false);
       setExpiringSoonOnly(false);
+      setQuickView('all');
       pendingCreateFromUrlRef.current = false;
     }
     setBulkTargetFolderId('');
@@ -3007,9 +3029,10 @@ export function SignEnvelopesPage() {
       scheduledOnly,
       expiringSoonOnly,
       waitingView,
+      quickView,
     });
     setSelectedEnvelopeIds(new Set());
-  }, [tab, activeFolderId, starredOnly, stuckOnly, scheduledOnly, expiringSoonOnly, waitingView]);
+  }, [tab, activeFolderId, starredOnly, stuckOnly, scheduledOnly, expiringSoonOnly, waitingView, quickView]);
 
   useEffect(() => {
     setDashboardNowMs(Date.now());
@@ -3042,6 +3065,7 @@ export function SignEnvelopesPage() {
         return;
       }
       setStuckOnly(false);
+      setQuickView('all');
       if (detail.folder) {
         setActiveFolderId(detail.folder);
         setStarredOnly(false);
@@ -3077,6 +3101,9 @@ export function SignEnvelopesPage() {
       setScheduledOnly(next.scheduledOnly);
       setExpiringSoonOnly(next.expiringSoonOnly);
       setWaitingView(next.waitingView);
+      setQuickView(
+        next.quickView === 'deposit_pending' && !renewalsSupported ? 'all' : next.quickView,
+      );
       if (next.createRequested && canWriteSign) {
         setDroppedFile(null);
         setCreateOpen(true);
@@ -3175,7 +3202,6 @@ export function SignEnvelopesPage() {
     queryFn: () => fetchEnvelopesForTab('all'),
   });
 
-  const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
   const locale = useLocale();
   const [radarFilter, setRadarFilter] = useState<RadarFilterKind>('all');
   const [vyBrief, setVyBrief] = useState<SignRenewalBriefResult | null>(null);
@@ -3416,7 +3442,7 @@ export function SignEnvelopesPage() {
     archiveYear === 'all' || archiveYears.includes(archiveYear) ? archiveYear : 'all';
   const hasArchiveFilter =
     effectiveArchiveYear !== 'all' || archiveQuarter !== 'all' || archiveFiling !== 'all' || archiveOrigin !== 'all';
-  const displayedEnvelopes = isCompletedTab
+  const baseEnvelopes = isCompletedTab
     ? filterArchiveEnvelopes(filtered, {
         year: effectiveArchiveYear,
         quarter: archiveQuarter,
@@ -3426,6 +3452,25 @@ export function SignEnvelopesPage() {
     : filtered;
   const renewalItems: readonly SignObligationRenewalListItem[] = renewalsQuery.data?.items ?? [];
   const depositItems: readonly SignRadarDepositItem[] = renewalsQuery.data?.deposits ?? [];
+  const depositPendingEnvelopeIds = useMemo(
+    () => new Set(depositItems.map((dep) => dep.envelopeId)),
+    [depositItems],
+  );
+  const quickViewOptions = useMemo(
+    () => ({
+      nowMs: dashboardNowMs,
+      depositPendingEnvelopeIds,
+    }),
+    [dashboardNowMs, depositPendingEnvelopeIds],
+  );
+  const quickViewCounts = useMemo(
+    () => computeEnvelopeQuickViewCounts(baseEnvelopes, quickViewOptions),
+    [baseEnvelopes, quickViewOptions],
+  );
+  const displayedEnvelopes = useMemo(
+    () => filterEnvelopesByQuickView(baseEnvelopes, quickView, quickViewOptions),
+    [baseEnvelopes, quickView, quickViewOptions],
+  );
   const radarSummary = renewalsQuery.data?.summary;
   const overviewEnvelopes = tab === 'all' ? items : (allEnvelopesQuery.data?.items ?? items);
   const dashboardCounts = computeDashboardStatusCounts(
@@ -4248,6 +4293,7 @@ export function SignEnvelopesPage() {
                 active={isActive}
                 onClick={() => {
                   setStuckOnly(false);
+                  setQuickView('all');
                   if (card.key === 'scheduled') {
                     const nextScheduled = !(tab === 'actionNeeded' && scheduledOnly);
                     setExpiringSoonOnly(false);
@@ -4295,7 +4341,10 @@ export function SignEnvelopesPage() {
         onToggleStuckOnly={() => {
           setStuckOnly((prev) => {
             const next = !prev;
-            if (next && tab === 'renewals') setTab('all');
+            if (next) {
+              setQuickView('all');
+              if (tab === 'renewals') setTab('all');
+            }
             return next;
           });
         }}
@@ -4325,6 +4374,13 @@ export function SignEnvelopesPage() {
           );
         }}
         pendingZaloEnvelopeId={pendingRowAction?.kind === 'zaloRemind' ? pendingRowAction.id : null}
+      />
+
+      <SignMonthlyValueStrip
+        monthlyValue={renewalsQuery.data?.monthlyValue}
+        renewals={renewalItems}
+        deposits={depositItems}
+        envelopes={allEnvelopesQuery.data?.items}
       />
 
       <SignFoldersBar
@@ -4477,6 +4533,7 @@ export function SignEnvelopesPage() {
               onValueChange={(next) => {
                 setScheduledOnly(false);
                 setExpiringSoonOnly(false);
+                setQuickView('all');
                 setTab(next as EnvelopeFilterTab);
               }}
             >
@@ -4533,6 +4590,7 @@ export function SignEnvelopesPage() {
             stuckOnly ||
             scheduledOnly ||
             expiringSoonOnly ||
+            quickView !== 'all' ||
             (isCompletedTab && hasArchiveFilter)
           }
           onClearAll={() => {
@@ -4542,11 +4600,92 @@ export function SignEnvelopesPage() {
             setStuckOnly(false);
             setScheduledOnly(false);
             setExpiringSoonOnly(false);
+            setQuickView('all');
             resetArchiveFilters();
             setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
           }}
           clearLabel={t('filters.clearAll')}
         />
+
+      {!isRenewalsTab && !isCounterpartiesTab && !isReceivablesTab && !(isWaitingTab && waitingView === 'signers') ? (
+        <div
+          role="group"
+          aria-label={t('quickViews.groupLabel')}
+          data-testid="sign-quick-views-bar"
+          className="flex flex-wrap items-center gap-1.5 border-b border-border bg-muted/20 px-4 py-2.5"
+        >
+          {(
+            [
+              { key: 'all', label: t('quickViews.all') },
+              { key: 'awaiting', label: t('quickViews.awaiting') },
+              { key: 'stalled', label: t('quickViews.stalled') },
+              { key: 'change_requested', label: t('quickViews.changeRequested') },
+              ...(renewalsSupported
+                ? [{ key: 'deposit_pending', label: t('quickViews.depositPending') } as const]
+                : []),
+              { key: 'expiring', label: t('quickViews.expiring') },
+            ] as ReadonlyArray<{ key: EnvelopeQuickView; label: string }>
+          ).map((chip) => {
+            const isActive = quickView === chip.key;
+            const depositCountUnavailable =
+              chip.key === 'deposit_pending' &&
+              !renewalsQuery.data &&
+              (renewalsQuery.isLoading || renewalsQuery.isError);
+            const countDisplay = depositCountUnavailable ? '-' : String(quickViewCounts[chip.key]);
+            return (
+              <Button
+                key={chip.key}
+                type="button"
+                size="sm"
+                variant={isActive ? 'secondary' : 'ghost'}
+                aria-pressed={isActive}
+                data-testid={`sign-quick-view-${chip.key}`}
+                className={cn(
+                  'min-h-11 gap-1.5 rounded-full px-3',
+                  isActive
+                    ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                    : 'border border-border/70 bg-background text-foreground hover:bg-muted',
+                )}
+                onClick={() => {
+                  const nextView: EnvelopeQuickView = isActive && chip.key !== 'all' ? 'all' : chip.key;
+                  setQuickView(nextView);
+                  setLiveAnnouncement(
+                    nextView === 'all'
+                      ? t('dashboardV2.announceFiltersCleared')
+                      : t('dashboardV2.announceStatusSelected', { label: chip.label }),
+                  );
+                }}
+              >
+                <span>{chip.label}</span>
+                <span
+                  data-testid={`sign-quick-view-count-${chip.key}`}
+                  className={cn(
+                    'rounded-full px-1.5 py-0.5 text-xs font-medium tabular-nums',
+                    isActive ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground',
+                  )}
+                >
+                  {countDisplay}
+                </span>
+              </Button>
+            );
+          })}
+          {quickView !== 'all' ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-testid="sign-quick-view-clear"
+              className="min-h-11 px-2.5 text-muted-foreground hover:text-foreground"
+              onClick={() => {
+                setQuickView('all');
+                setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
+              }}
+            >
+              {t('quickViews.clear')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       <div ref={listContainerRef} className="p-4">
         {isRenewalsTab ? (
@@ -4613,7 +4752,13 @@ export function SignEnvelopesPage() {
         ) : (
         <>
           {isWaitingTab ? (
-            <WaitingViewToggle value={waitingView} onChange={setWaitingView} />
+            <WaitingViewToggle
+              value={waitingView}
+              onChange={(next) => {
+                if (next === 'signers') setQuickView('all');
+                setWaitingView(next);
+              }}
+            />
           ) : null}
           {isWaitingTab && waitingView === 'signers' ? (
             <SignSignerProgressPanel slug={slug} canWriteSign={canWriteSign} />
@@ -4752,11 +4897,20 @@ export function SignEnvelopesPage() {
               />
             </Suspense>
           ) : null}
-          {envelopesQuery.isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
+          {envelopesQuery.isLoading || (quickView === 'deposit_pending' && renewalsQuery.isLoading) ? (
+            <TableSkeleton columns={5} rows={4} />
+          ) : null}
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
+          {!envelopesQuery.isError && quickView === 'deposit_pending' && renewalsQuery.isError ? (
+            <ErrorText>{errorMessage(renewalsQuery.error)}</ErrorText>
+          ) : null}
 
-          {!envelopesQuery.isLoading && !envelopesQuery.isError && displayedEnvelopes.length === 0 ? (
-            overviewEnvelopes.length === 0 && !hasListSubFilter && tab === 'all' ? (
+          {!envelopesQuery.isLoading &&
+          !(quickView === 'deposit_pending' && renewalsQuery.isLoading) &&
+          !envelopesQuery.isError &&
+          !(quickView === 'deposit_pending' && renewalsQuery.isError) &&
+          displayedEnvelopes.length === 0 ? (
+            overviewEnvelopes.length === 0 && !hasListSubFilter && tab === 'all' && quickView === 'all' ? (
               <SignEmptyOnboarding
                 slug={slug}
                 canWriteSign={canWriteSign}

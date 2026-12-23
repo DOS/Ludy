@@ -39,7 +39,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(desktopSidebar).toHaveCount(0);
   const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
   await expect(toggleBtn).toHaveCount(0);
-  await expect(appRail.getByRole('link', { name: 'Messenger' })).toBeVisible();
+  await expect(appRail.getByRole('link', { name: 'Chat' })).toBeVisible();
   await expect(appRail.getByRole('link', { name: 'Teamwork' })).toBeVisible();
 
   const switcherY = Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1);
@@ -108,7 +108,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     await link.click();
     await page.waitForLoadState('networkidle');
     const urlPath = new URL(page.url()).pathname;
-    const isRailOnlyRoute = urlPath.endsWith('/overview') || urlPath.endsWith('/messenger') || urlPath.endsWith('/vy') || /^\/[^/]+\/inbox$/.test(urlPath);
+    const isRailOnlyRoute = urlPath.endsWith('/overview') || urlPath.endsWith('/messenger') || urlPath.endsWith('/vy');
     if (isRailOnlyRoute) {
       await expect(desktopSidebar).toHaveCount(0);
       links.add(urlPath);

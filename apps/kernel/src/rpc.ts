@@ -64,7 +64,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -90,6 +90,11 @@ import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
+import {
+  attachProviderGetWebhookUrl,
+  configureEmailProviderAccount,
+  testEmailProviderAccount,
+} from './email-provider-rpc.ts';
 import { makeMessengerOutgoingWebhookSecret } from './messenger-hook.ts';
 import {
   makeMessengerIncomingWebhookCredentials,
@@ -1454,6 +1459,9 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Per-org and deployment-wide rate limits on live outbound BYO email provider health checks (#11940).
+  const emailProviderTestsPerOrg = new RateLimiter({ perMinute: 10, ...connectClock });
+  const emailProviderTestsAll = new RateLimiter({ perMinute: 60, maxKeys: 1, ...connectClock });
   // Per-org cap on manual channel avatar backfill requests (#9013).
   const avatarSyncsPerOrg = new RateLimiter({ perMinute: 6, ...connectClock });
   // Per-org cap on deterministic GNT XML/PDF tax receipt parse requests (#10904).
@@ -12115,6 +12123,56 @@ export function createRpcHandler(
       deliverabilityHealth: os.email.deliverabilityHealth.handler(({ context }) =>
         inEmail(context, (orgId, actor) => runtime.query('email.deliverability.health', {}, { actor, orgId })),
       ),
+      providerGet: os.email.providerGet.handler(({ context }) =>
+        inEmail(context, async (orgId, actor) => {
+          const result = await runtime.query<EmailProviderGetResult>('email.provider.get', {}, { actor, orgId });
+          return attachProviderGetWebhookUrl(result, channels?.apiUrl ?? channels?.publicUrl ?? '');
+        }),
+      ),
+      providerConfigure: os.email.providerConfigure.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          configureEmailProviderAccount({
+            runtime,
+            broker: channels?.broker,
+            orgId,
+            actor,
+            input,
+            apiBaseUrl: channels?.apiUrl ?? channels?.publicUrl ?? '',
+          }),
+        ),
+      ),
+      providerTest: os.email.providerTest.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          testEmailProviderAccount({
+            runtime,
+            broker: channels?.broker,
+            orgId,
+            actor,
+            idempotencyKey: input.idempotencyKey,
+            apiBaseUrl: channels?.apiUrl ?? channels?.publicUrl ?? '',
+            beforeOutbound: () => {
+              const orgLimit = emailProviderTestsPerOrg.take(orgId);
+              if (!orgLimit.allowed) {
+                throw new DomainError('RATE_LIMITED', 429, 'Bạn vừa kiểm tra kết nối quá nhiều lần, vui lòng thử lại sau một phút');
+              }
+              const globalLimit = emailProviderTestsAll.take('all');
+              if (!globalLimit.allowed) {
+                emailProviderTestsPerOrg.refund(orgId);
+                throw new DomainError('RATE_LIMITED', 429, 'Hệ thống đang bận kiểm tra kết nối nhà cung cấp email, vui lòng thử lại sau ít phút');
+              }
+            },
+          }),
+        ),
+      ),
+      providerDisconnect: os.email.providerDisconnect.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          runtime.execute<EmailProviderDisconnectResult>(
+            'email.provider.disconnect',
+            {},
+            { actor, orgId, idempotencyKey: input.idempotencyKey },
+          ),
+        ),
+      ),
       resumeApiGuard: os.email.resumeApiGuard.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) =>
           runtime.execute('email.api_guard.resume', {}, { actor, orgId, idempotencyKey: input.idempotencyKey }),
@@ -12752,6 +12810,21 @@ export function createRpcHandler(
               clickedLinksCount = positive.length;
               topLinkClicks = positive.slice(0, 3).map((link) => link.totalClicks);
             }
+            let byoProvider:
+              | { provider: 'resend' | 'ses' | 'postmark'; status: 'active' | 'auth_error'; webhookConfigured: boolean }
+              | undefined;
+            if (role === 'owner' || role === 'admin') {
+              const providerState = await runtime
+                .query<EmailProviderGetResult>('email.provider.get', {}, { actor, orgId })
+                .catch(() => null);
+              if (providerState?.account) {
+                byoProvider = {
+                  provider: providerState.account.provider,
+                  status: providerState.account.status,
+                  webhookConfigured: providerState.account.webhookConfigured,
+                };
+              }
+            }
             summaryResult = await emailWriter.summarizeCampaign({
               campaignName: detail.campaign.name,
               status: detail.campaign.status,
@@ -12783,6 +12856,7 @@ export function createRpcHandler(
                     abVariantBClicks: detail.analytics.ab.variantB.clicked,
                   }
                 : { abEnabled: detail.campaign.abEnabled, abWinner: detail.campaign.abWinner }),
+              ...(byoProvider ? { byoProvider } : {}),
             });
           } catch (error: unknown) {
             refuseBudget(error);
@@ -16096,6 +16170,17 @@ export function createRpcHandler(
             );
           }),
         ),
+      },
+      proofs: {
+        list: os.projects.proofs.list.handler(projectsQuery('projects.proof.list')),
+        get: os.projects.proofs.get.handler(projectsQuery('projects.proof.get')),
+        create: os.projects.proofs.create.handler(projectsCommand('projects.proof.create')),
+        update: os.projects.proofs.update.handler(projectsCommand('projects.proof.update')),
+        pinCreate: os.projects.proofs.pinCreate.handler(projectsCommand('projects.proof.pin_create')),
+        pinResolve: os.projects.proofs.pinResolve.handler(projectsCommand('projects.proof.pin_resolve')),
+        pinLinkTask: os.projects.proofs.pinLinkTask.handler(projectsCommand('projects.proof.pin_link_task')),
+        decide: os.projects.proofs.decide.handler(projectsCommand('projects.proof.decide')),
+        archive: os.projects.proofs.archive.handler(projectsCommand('projects.proof.archive')),
       },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>

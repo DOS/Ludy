@@ -199,13 +199,13 @@ const PENDING_TABLES = new Set<string>([
   // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
   // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_daily_usage graduated to active MACHINERY RLS checks.
   // #11938 Step 0 -> Step 1: ludy_crm.pipeline graduated to active RLS checks.
+  // #12122 (Wave D2, step 0): tenant-scoped CRM custom field definitions (with explicit PDPL data_class) and typed entity values (with human/ai_accepted provenance). Land before their migration.
+  'ludy_crm.custom_field_definition',
+  'ludy_crm.custom_field_value',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
-  // #11940 (Wave C5b, Step 0): per-org opt-in BYO email provider config (Resend, Amazon SES, Postmark), MACHINERY sealed secret store, and MACHINERY org-scoped webhook event queue. Land before their migration.
-  'ludy_email.provider_account',
-  'ludy_email.provider_account_secret',
-  'ludy_email.provider_event_pending',
+  // #11940 (Wave C5b, graduated from Step 0 #11996): ludy_email.provider_account, ludy_email.provider_account_secret (MACHINERY), and ludy_email.provider_event_pending (MACHINERY) graduated to active RLS checks.
   'ludy_email.signup_form',
   'ludy_email.subscription',
   // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).
@@ -295,10 +295,7 @@ const PENDING_TABLES = new Set<string>([
   // #11385 Step 0 (#11384) -> Slice 1 (Wave 36C): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11763 Step 0 (#11746) -> Slice 1 (Wave 37A): ludy_projects.project_budget_line graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11829 Step 0 (#11799) -> Slice 1 (Wave 37C): ludy_projects.project_snag and ludy_projects.project_warranty graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_warranty).
-  // #12051 (Projects Wave 38A Step 0): visual deliverable proofing headers, revision snapshots, and coordinate markup pins under #2604 project_visibility + user/system read + briefing_sealed_closed. Land before their tables.
-  'ludy_projects.project_deliverable_proof',
-  'ludy_projects.project_deliverable_proof_pin',
-  'ludy_projects.project_deliverable_proof_revision',
+  // #12078 Step 0 (#12051) -> Slice 1 (Wave 38A): ludy_projects.project_deliverable_proof, project_deliverable_proof_revision, and project_deliverable_proof_pin graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -1500,6 +1497,8 @@ let bankAccountNumber = 0;
 let stagePosition = 1;
 // Position 1 is left to the org's default pipeline, which seeding a stage may create (#11938).
 let pipelinePosition = 2;
+// Each CRM custom field definition takes the next display position (#12122).
+let customFieldPosition = 1;
 // A staged import row's number is unique per batch (#2229): each factory row takes the next one.
 let importRowNo = 1;
 // An org's weekly digest is marked sent once per ISO week (#1104): each row its own year.
@@ -2603,6 +2602,59 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by_user_id: o.owner,
       },
     }),
+    update: { set: 'updated_at = updated_at' },
+  },
+  // #12122 (Wave D2, step 0): tenant-scoped CRM custom field definition for contacts, companies, and deals with explicit PDPL data_class (`internal` or `pii`). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.custom_field_definition': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        entity_type: 'company',
+        key: `rls_cf_${tag()}`,
+        name: `RLS field ${tag()}`,
+        field_type: 'text',
+        data_class: 'internal',
+        position: customFieldPosition++,
+        created_by: o.owner,
+      },
+    }),
+    update: { set: 'name = name' },
+  },
+  // #12122 (Wave D2, step 0): typed CRM custom field values on contacts, companies, and deals with provenance (`human` | `ai_accepted`). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.custom_field_value': {
+    make: (o) => {
+      const fieldId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.custom_field_definition',
+            values: {
+              org_id: o.id,
+              id: fieldId,
+              entity_type: 'company',
+              key: `rls_cfv_${tag()}`,
+              name: `RLS value field ${tag()}`,
+              field_type: 'text',
+              data_class: 'internal',
+              position: customFieldPosition++,
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          field_id: fieldId,
+          entity_type: 'company',
+          entity_id: o.party,
+          party_id: o.party,
+          text_value: 'RLS matrix custom value',
+          source: 'human',
+          updated_by: o.owner,
+        },
+      };
+    },
     update: { set: 'updated_at = updated_at' },
   },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write

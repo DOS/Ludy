@@ -58,6 +58,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_cycle',
       'project_cycle_snapshot',
       'project_cycle_task_history',
+      'project_deliverable_proof',
+      'project_deliverable_proof_pin',
+      'project_deliverable_proof_revision',
       'project_expense',
       'project_goal',
       'project_goal_link',
@@ -238,6 +241,17 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.filename).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.uploader_ip_hash).toBe('sensitive');
     expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.decision_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.decided_by_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_revision.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_revision.notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_revision.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_pin.body).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_pin.author_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_pin.status).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
@@ -262,6 +276,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_comms_read', table: 'project_comms_read', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_thread', table: 'project_comms_thread', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_custom_field', table: 'project_custom_field', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_deliverable_proof', table: 'project_deliverable_proof', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_deliverable_proof_pin', table: 'project_deliverable_proof_pin', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_deliverable_proof_revision', table: 'project_deliverable_proof_revision', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_expense', table: 'project_expense', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
@@ -287,7 +304,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 233 commands and 155 queries with consistent module prefix', () => {
+  it('exports all 241 commands and 158 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -466,6 +483,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.set_owner',
       'projects.project.set_status',
       'projects.project.update',
+      'projects.proof.archive',
+      'projects.proof.create',
+      'projects.proof.decide',
+      'projects.proof.pin_create',
+      'projects.proof.pin_link_task',
+      'projects.proof.pin_resolve',
+      'projects.proof.revision_add',
+      'projects.proof.update',
       'projects.recurring.advance',
       'projects.retainer.batch_month_end_rollover',
       'projects.retainer.batch_request_billing_proposals',
@@ -691,6 +716,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.get',
       'projects.project.list',
       'projects.project.titles',
+      'projects.proof.get',
+      'projects.proof.list',
+      'projects.proof.revision_download_meta',
       'projects.retainer.advisor_inputs',
       'projects.retainer.month_end_brief_inputs',
       'projects.retainer.month_end_console',
@@ -841,6 +869,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.material.issue' ||
         command.name === 'projects.material.return' ||
         command.name === 'projects.snag.link_task' ||
+        command.name === 'projects.proof.pin_link_task' ||
         command.name === 'projects.warranty.request_retention_release' ||
         command.name === 'projects.warranty.spawn_maintenance_task'
       ) {

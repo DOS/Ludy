@@ -1,5 +1,6 @@
 import type { Dictionary } from './vi';
 import { N, team } from './roster';
+import { GITHUB_URL } from './site';
 
 // English copy. The example company, its vendors, amounts and document numbers stay Vietnamese: they are the sample
 // documents a Vietnamese business would see.
@@ -34,8 +35,8 @@ export const en: Dictionary = {
       cta: 'Learn more',
       footer: [
         { icon: 'ai' as const, title: 'AI Coworker Team', desc: `${N.gm} coordinates across apps while ${N.finance}, ${N.sales} and ${N.marketing} run domain work.`, link: 'Explore AI team', target: '#agents' },
-        { icon: 'docker' as const, title: 'Self-Hosted Open Source', desc: 'Run on your own server with one docker compose command.', link: 'View on GitHub', target: '#oss' },
-        { icon: 'price' as const, title: 'Simple SME Pricing', desc: 'Start free with sensible defaults, upgrade as you grow.', link: 'View pricing', target: '#pricing' }
+        { icon: 'docker' as const, title: 'Self-Hosted Open Source', desc: 'Run on your own server with one docker compose command.', link: 'View on GitHub', target: GITHUB_URL },
+        { icon: 'price' as const, title: 'Simple SME Pricing', desc: 'Start free with sensible defaults, upgrade as you grow.', link: 'View pricing', target: '#bang-gia' }
       ]
     },
     

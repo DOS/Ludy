@@ -83,6 +83,7 @@ export const PROTECTED_PATHS = [
   [/^apps\/kernel\/src\/(media-ticket|email-preview-ticket|stream)\.ts$/, 'ticket and SSE stream edge'],
   [/^apps\/kernel\/src\/credentials\.ts$/, 'credential broker'],
   [/^apps\/kernel\/src\/credential-reseal\.ts$/, 'credential and key rotation resealer'],
+  [/^apps\/kernel\/src\/email-provider-rpc\.ts$/, 'BYO email provider credential sealing and health check'],
   [/^apps\/kernel\/src\/meeting-platform-credential\.ts$/, 'meeting platform OAuth credential lifecycle'],
   [/^apps\/kernel\/src\/export-seal\.ts$/, 'export sealing'],
   [/^apps\/kernel\/src\/media-seal\.ts$/, 'media sealing'],

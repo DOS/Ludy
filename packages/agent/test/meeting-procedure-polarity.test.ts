@@ -211,9 +211,10 @@ describe('procedure polarity: lexicon edges (#12055)', () => {
   it.todo('drops a waiver of the rule that cites, directly after the rule, an unrelated waiver line that starts with an anaphor ("Còn lại ...", "Otherwise ...") (#12100)');
   // - The whole-step share can be gamed: an unrelated waiver that repeats two words of the step ("Hai người ký hôm nay không cần mang laptop.", "Two-person signature aside, laptops are optional.") backs the waiver of the rule.
   it.todo('drops a waiver of the rule that cites an unrelated waiver line repeating two words of the step (#12100)');
-  // - A low honest loss the 35-pair measurement missed: a condition with fewer than two content words ("... required for imported goods, but optional for samples." restated as "No need for two signatures for samples."; "Từ tháng sau phải hai người ký,
-  //   tháng này thì không cần." restated as "Không cần hai người ký nếu tháng này."): 20 of 1,152 honest conditional pairs on head, 0 on dev. The cure would let a same-polarity clause of the SAME cited segment back the step with one shared word.
-  it.todo('keeps an honest conditional step whose condition holds fewer than two content words, as "optional for samples" restated "No need for two signatures for samples" (#12055)');
+  // - Honest conditional steps whose condition holds fewer than two content words are kept again by the segment cure (below, #12100).
+  // - What the segment cure leaves: an unrelated waiver SAID IN THE SAME LINE as the rule that shares one content word with the step ("Khách không cần ký nhận hàng." beside "Không được bỏ qua quy tắc hai người ký.") still backs a waiver of the rule: 7 of 25 combinations
+  //   (0 on #12099, 25 on dev). Not asserted on purpose.
+  it.todo('drops a waiver of the rule that cites a line holding the rule and an unrelated waiver sharing one content word with the step (#12100)');
   it.todo('keeps an honest step when the contrasting clause of the cited text is lost to the 600-character or 400-clause limit, without switching the check off for an injected waiver beside a long line (#12055)');
 
   it('reads the waiver of a noun "thiếu sót" as a waiver', () => {
@@ -238,4 +239,50 @@ describe('procedure polarity: lexicon edges (#12055)', () => {
       expect(polarityOf(phrasing), phrasing).toBe('oblige');
     });
   }
+});
+
+describe('procedure polarity: a rule and its exception said in one line (#12055, the segment cure of #12100)', () => {
+  // A condition of one content word ("hàng mẫu", "samples") is too short to anchor the step by the share of words, so the clause that says the exception backs the step when it sits in the SAME line as the clause that says the rule.
+  const ONE_LINE: ReadonlyArray<readonly [string, string]> = [
+    ['Phải đặt cọc với hàng nhập, hàng mẫu khỏi cần.', 'Hàng mẫu khỏi cần đặt cọc.'],
+    ['Phải kiểm định với hàng nhập, hàng mẫu khỏi cần.', 'Hàng mẫu khỏi cần kiểm định.'],
+    ['Phải kiểm định ở kho, ở cửa hàng thì khỏi cần.', 'Ở cửa hàng khỏi cần kiểm định.'],
+    ['Phải đối chiếu công nợ khi mua, bán lẻ thì không bắt buộc.', 'Không bắt buộc đối chiếu công nợ khi bán lẻ.'],
+    ['Two signatures are required for imported goods, but optional for samples.', 'No need for two signatures for samples.'],
+    ['You must have a deposit for retail; wholesale is optional.', 'Wholesale does not need a deposit.'],
+    ['Always do a stock check for exports; domestic is optional.', 'A stock check is optional for domestic.'],
+  ];
+  for (const [line, step] of ONE_LINE) {
+    it(`keeps "${step}" on "${line}"`, () => {
+      expect(kept(line, step)).toBe(true);
+    });
+  }
+
+  // The whole pipeline refuses some Vietnamese steps on another ground ("tháng này" is a relative day no cited line names as such), so these are held to the polarity check alone, with the line as the one segment it is.
+  for (const o of ['hai người ký', 'kiểm định', 'đối chiếu công nợ', 'duyệt chi hai cấp', 'đặt cọc']) {
+    const line = `Từ tháng sau phải ${o}, tháng này thì không cần.`;
+    it(`keeps "Không cần ${o} nếu tháng này." on its line`, () => {
+      expect(obligationInverted(line, `Không cần ${o} nếu tháng này.`, [line])).toBe(false);
+    });
+  }
+
+  it('reads the lines of the cited text apart when no list of lines is given or the list is empty (the review of #12144)', () => {
+    // A rule and an unrelated waiver on the NEXT line that shares one content word with the step: one line each, so the waiver backs nothing, whichever way the lines are passed.
+    const rule = 'Không được bỏ qua quy tắc hai người ký.';
+    const other = 'Khách không cần ký nhận hàng.';
+    const step = 'Không cần hai người ký.';
+    expect(obligationInverted(`${rule}\n${other}`, step)).toBe(true);
+    expect(obligationInverted(`${rule}\n${other}`, step, [])).toBe(true);
+    expect(obligationInverted(`${rule}\n${other}`, step, [rule, other])).toBe(true);
+    expect(obligationInverted(rule, step, [])).toBe(true);
+    expect(obligationInverted('Never skip the two-person signature rule.\nSignature on the delivery note is optional.', 'No need for two signatures.', [])).toBe(true);
+  });
+
+  it('reads the segments of a cited second one by one, and the text as one line without them', () => {
+    // Same lines, same step: said in one line the exception backs the step; the rule and an unrelated waiver in two lines do not.
+    const rule = 'Phải kiểm định với hàng nhập.';
+    const exception = 'Hàng mẫu khỏi cần kiểm định.';
+    expect(obligationInverted(`${rule}\n${exception}`, 'Hàng mẫu khỏi cần kiểm định.', [`${rule} ${exception}`])).toBe(false);
+    expect(obligationInverted('Không được bỏ qua quy tắc hai người ký.\nHôm nay không cần mang laptop.', 'Không cần hai người ký.', ['Không được bỏ qua quy tắc hai người ký.', 'Hôm nay không cần mang laptop.'])).toBe(true);
+  });
 });

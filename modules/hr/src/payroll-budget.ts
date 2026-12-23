@@ -2976,7 +2976,9 @@ async function computeBudgetForecastSnapshotInner(
         ? Math.min(12, offer.probation_months)
         : 0;
     const offerProbationEndOn =
-      probationMonths > 0 ? computeSuggestedProbationEndOn(startOn, probationMonths) : null;
+      probationMonths > 0 && localizationPack === 'vn'
+        ? computeSuggestedProbationEndOn(startOn, probationMonths)
+        : null;
     let probationMonthlyGrossVnd: string | null = null;
     if (probationMonths > 0 && offer.probation_wage !== null) {
       const probGross = roundBudgetAmount(
