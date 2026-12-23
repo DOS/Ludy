@@ -47,6 +47,7 @@ import { LegalEntitiesCard } from '../legal-entities.tsx';
 import { MisaGoodsCodesCard } from '../misa-goods-codes.tsx';
 import { WorkingHoursCard } from '../working-hours.tsx';
 import { AddressField, ContactEmailField, OrgLocaleField, OrgSlugField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
+import { CrmCustomFieldsSettings } from '../../components/crm-custom-fields-settings.tsx';
 import { Anchor, SettingsFrame, SettingsSection } from './frame.tsx';
 import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
@@ -205,6 +206,7 @@ export function SettingsAppsPage() {
 // process and the quotes are owners' and admins', with the crm module (the wake rules also with social); the member's own working hours and the booking pages' event types (crm) are everyone's.
 const SALES_SECTION_CARDS = {
   sales: [SETTINGS_CARD.salesProcess, 'conversation-routing', 'whatsapp-templates'],
+  customFields: [SETTINGS_CARD.crmCustomFields],
   quotes: [SETTINGS_CARD.quoteSettings],
   bookings: [SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes],
 } as const;
@@ -223,7 +225,11 @@ export function SettingsSalesPage() {
         const crm = modules.includes('crm');
         const showSales = canManage && (crm || modules.includes('social'));
         const showQuotes = canManage && crm;
-        const shown = [...(showSales ? (['sales'] as const) : []), ...(showQuotes ? (['quotes'] as const) : []), 'bookings' as const];
+        const shown = [
+          ...(showSales ? (['sales'] as const) : []),
+          ...(showQuotes ? (['customFields', 'quotes'] as const) : []),
+          'bookings' as const,
+        ];
         // The section a link names opens, and nothing else: opening a booking card does not build the sales process, which sets up the default stages when it shows. With no link, the sections are closed (three
         // open cards are 1248 px tall at 1440 wide, over the page rule) unless the page has one section only, which is open.
         const first = namedSection(SALES_SECTION_CARDS, hash, shown) ?? (shown.length === 1 ? shown[0] : null);
@@ -245,6 +251,11 @@ export function SettingsSalesPage() {
                 <ZaloBroadcastPanel key={`zalo-broadcast:${org.slug}`} isOwner={org.role === 'owner'} />
                 {/* WhatsApp Business outbound templates under monthly VND cap (#9795): server-owned fixed templates, PDPL consent, Dy proposals, and AI-off send controls. */}
                 {crm && <WhatsAppTemplatesCard key={`whatsapp-templates:${org.slug}`} canManage={canManage} />}
+              </SettingsSection>
+            )}
+            {showQuotes && (
+              <SettingsSection id="crm-custom-fields" title={root('crmCustomFields.sectionTitle')} cards={SALES_SECTION_CARDS.customFields} defaultOpen={first === 'customFields'}>
+                <CrmCustomFieldsSettings key={`crm-custom-fields:${org.slug}`} canManage={canManage} />
               </SettingsSection>
             )}
             {showQuotes && (

@@ -324,7 +324,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 39 (#11760, graduated from step 0b #11785): Accounting Partner Connect Slice 2 reconciliation proposal apply command (`finance.partner_reconciliation.apply`).
     // 40 (#11438, graduated from step 0 #11834): Finance staff advance refund approval (`finance.advance_request.refund_approve`).
     // 41 (#12121, graduated from step 0 #12139): the proposal-only twin that creates a direct Sales Order from an Inbox conversation (`crm.sales_order.create_direct_approved`).
-    // 42 (#12122, step 0): the proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal (`crm.custom_field.fill_approved`); exact conditional pin: +1 once registered, then pinned strictly in Step 1.
+    // 42 (#12122, graduated from step 0 #12140): the proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal (`crm.custom_field.fill_approved`).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -341,8 +341,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'finance.partner_reconciliation.apply')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'finance.advance_request.refund_approve')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.create_direct_approved')).toBe(true);
-    const hasCrmCustomFieldFill = registeredPolicies.some((p) => p.command === 'crm.custom_field.fill_approved');
-    const expectedPolicyVersion = 41 + Number(hasCrmCustomFieldFill);
+    expect(registeredPolicies.some((p) => p.command === 'crm.custom_field.fill_approved')).toBe(true);
+    const expectedPolicyVersion = 42;
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

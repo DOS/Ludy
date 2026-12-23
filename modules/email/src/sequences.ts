@@ -1569,13 +1569,14 @@ export const emailSequenceDispatchEnrollment = defineCommand({
       return { action: 'stopped_unsubscribed' };
     }
 
-    // 2. Live mail suppression check (marketing or all).
+    // 2. Live mail suppression check (marketing or all; a follow-up email stop, scope `followup`, is no bar to a sequence, #12195).
     const hash = await mailAddressHash(ctx, cp.value_norm);
     const activeSup = await ctx.trx
       .selectFrom('ludy_kernel.mail_suppression')
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', '=', hash)
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .limit(1)
       .executeTakeFirst();
@@ -2271,6 +2272,7 @@ export const emailSequenceEnroll = defineCommand({
         FROM ludy_kernel.mail_suppression ms
        WHERE ms.org_id = ${ctx.orgId}::uuid
          AND ms.to_hash = ${hash}
+         AND ms.scope <> 'followup'
          AND ms.lifted_at IS NULL
        ORDER BY
          CASE
@@ -2584,6 +2586,7 @@ export const emailSequenceEnrollForCrmTrigger = defineCommand({
         .select(['to_hash'])
         .where('org_id', '=', ctx.orgId)
         .where('to_hash', 'in', [...uniqueHashes])
+        .where('scope', '<>', 'followup')
         .where('lifted_at', 'is', null)
         .execute();
       for (const s of supRows) suppressedHashes.add(s.to_hash);
