@@ -348,12 +348,14 @@ export {
 import {
   projectWarrantyAdvisorQueries,
   projectWarrantyAdvisorSource,
+  splitWarrantyScopeClauses,
   stripWarrantyAdvisorPii,
   type ProjectWarrantyAdvisorSource,
 } from './warranty-advisor.ts';
 export {
   projectWarrantyAdvisorQueries,
   projectWarrantyAdvisorSource,
+  splitWarrantyScopeClauses,
   stripWarrantyAdvisorPii,
   type ProjectWarrantyAdvisorSource,
 };

@@ -435,7 +435,8 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
       ),
     ).toBeNull();
 
-    // PII, URL, autonomous send claim, assistant word, em dash, foreign currency
+    // PII, URL, autonomous send claim, assistant word, em dash, foreign currency (including attached symbols),
+    // and unqualified free-coverage claim on out_of_warranty
     const poisonedDrafts = [
       'Liên hệ khach@example.com để nhận báo giá SNAG-001.',
       'Gọi số 0912345678 để xác nhận lịch SNAG-001.',
@@ -444,6 +445,9 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
       'Tôi là trợ lý AI hỗ trợ kiểm tra lỗi SNAG-001.',
       'Phiếu WAR-002 đã hết hạn — cần lập phụ lục mới.',
       'Dự toán dự kiến tính bằng USD cho lỗi SNAG-001.',
+      'Chi phí dự kiến là $500 cho lỗi SNAG-001.',
+      'Chi phí dự kiến là 500€ cho lỗi SNAG-001.',
+      'Hạng mục SNAG-001 thuộc phạm vi bảo hành và sẽ được sửa chữa miễn phí.',
     ];
     for (const draft of poisonedDrafts) {
       expect(

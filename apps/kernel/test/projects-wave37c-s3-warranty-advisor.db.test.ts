@@ -33,6 +33,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import {
   projectsCommands,
   projectsQueries,
+  splitWarrantyScopeClauses,
   stripWarrantyAdvisorPii,
   type ProjectWarrantyAdvisorSource,
 } from '@ludy/mod-projects';
@@ -896,6 +897,85 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       expect(varSource.deterministicCoverageVerdict).toBe('needs_inspection');
       expect(varSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
     }
+
+    // 4n. Semicolon exclusion lists, unbulleted blocks after ":", inline numbered lists,
+    // mixed bullet lists preserving sibling covered bullets, and O(N) 8,000-char timing guard
+    for (const [idx, fmt] of [
+      {
+        scopeMd: 'Hệ thống dây dẫn điện; không bao gồm bóng đèn; công tắc; ổ cắm',
+        excludedSnagTitle: 'Hỏng công tắc điện tại hành lang',
+        coveredSnagTitle: 'Sự cố dây dẫn điện phòng kỹ thuật',
+      },
+      {
+        scopeMd: 'Hệ thống dây dẫn điện\n\nKhông bao gồm:\nBóng đèn\nCông tắc\n\nChống thấm sàn mái',
+        excludedSnagTitle: 'Hỏng công tắc tại phòng khách',
+        coveredSnagTitle: 'Thấm nước sàn mái sân thượng',
+      },
+      {
+        scopeMd: 'Hệ thống dây dẫn điện. Không bao gồm: 1. Bóng đèn 2. Công tắc',
+        excludedSnagTitle: 'Hỏng công tắc phòng họp',
+        coveredSnagTitle: 'Chập dây dẫn điện khu vực bếp',
+      },
+      {
+        scopeMd: '- Hệ thống dây dẫn điện\n- Không bao gồm bóng đèn\n- Chống thấm sàn mái',
+        excludedSnagTitle: 'Bóng đèn phòng họp bị cháy',
+        coveredSnagTitle: 'Thấm nước sàn mái khu vực sân thượng',
+      },
+    ].entries()) {
+      const fmtProj = await exec<{ projectId: string }>(
+        orgId,
+        owner.userId,
+        'projects.project.create',
+        { name: `Du an exclusion format ${idx + 1}`, budgetCurrency: 'VND' },
+      );
+      await exec<ProjectWarrantyMutateResult>(orgId, owner.userId, 'projects.warranty.create', {
+        projectId: fmtProj.projectId,
+        title: `Bao hanh format ${idx + 1}`,
+        scopeMd: fmt.scopeMd,
+        warrantyStartOn: shiftVnDate(-30),
+        warrantyEndOn: shiftVnDate(180),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      });
+      const exclSnag = await exec<ProjectSnagMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.snag.create',
+        { projectId: fmtProj.projectId, title: fmt.excludedSnagTitle, severity: 'minor' },
+      );
+      const exclSource = await query<ProjectWarrantyAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.warranty.advisor_source',
+        { projectId: fmtProj.projectId, snagId: exclSnag.snag.id, locale: 'vi' },
+      );
+      expect(exclSource.deterministicCoverageVerdict).toBe('needs_inspection');
+      expect(exclSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
+
+      const covSnag = await exec<ProjectSnagMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.snag.create',
+        { projectId: fmtProj.projectId, title: fmt.coveredSnagTitle, severity: 'major' },
+      );
+      const covSource = await query<ProjectWarrantyAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.warranty.advisor_source',
+        { projectId: fmtProj.projectId, snagId: covSnag.snag.id, locale: 'vi' },
+      );
+      expect(covSource.deterministicCoverageVerdict).toBe('in_warranty');
+      expect(covSource.verifiedFlagCodes).not.toContain('OUT_OF_SCOPE_SIGNAL');
+    }
+
+    // ReDoS regression guard: 8,000-character adversarial input runs in linear time (< 50 ms)
+    const adversarialScope = `${'except '.repeat(380)}${' '.repeat(5300)}x`;
+    const startedAt = performance.now();
+    const splitRes = splitWarrantyScopeClauses(adversarialScope);
+    expect(performance.now() - startedAt).toBeLessThan(50);
+    expect(splitRes.excludedScope.length).toBeGreaterThan(0);
 
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>

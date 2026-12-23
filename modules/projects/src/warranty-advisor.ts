@@ -140,28 +140,137 @@ const EXCLUSION_GENERIC_WORDS = new Set([
   'hao', 'mon', 'nhien', 'dap', 'roi', 'tru', 'dung', 'phat', 'sinh',
 ]);
 
-const WARRANTY_EXCLUSION_BLOCK_RE =
-  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^\r\n]*:?[*_` \t]*(?:\r?\n[ \t]*)*(?:\r?\n[ \t]*(?:[-*•+]|\d+[.)])[ \t]+[^\r\n]*)+/giu;
+const EXCLUSION_TRIGGER_RE =
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))(?![\p{L}\p{N}])/iu;
 
-const WARRANTY_EXCLUSION_CLAUSE_RE =
-  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclusions?|exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^.;!\r\n]*/giu;
+const BULLET_PREFIX_RE = /^(?:[-*•+]|\d+[.)])\s+/;
+const MARKDOWN_HEADING_RE = /^#{1,6}\s+/;
+const INLINE_SENTENCE_END_RE = /(?<!\d)\.(?=\s|$)|!/;
 
-function splitWarrantyScopeClauses(rawScope: string): {
+// Linear O(N) line-by-line parser separating positive scope text from excluded scope clauses/blocks.
+// Handles semicolon lists, inline numbered lists (1. ... 2. ...), unbulleted blocks after headings
+// ending in ":", markdown headings/bold headings, and nested bullet lists without regex ReDoS.
+export function splitWarrantyScopeClauses(rawScope: string): {
   positiveScope: string;
   excludedScope: string;
 } {
+  const positiveParts: string[] = [];
   const excludedParts: string[] = [];
-  const afterBlocks = rawScope.normalize('NFC').replace(WARRANTY_EXCLUSION_BLOCK_RE, (match) => {
-    excludedParts.push(match);
-    return '\n';
-  });
-  const positiveScope = afterBlocks.replace(WARRANTY_EXCLUSION_CLAUSE_RE, (match) => {
-    excludedParts.push(match);
-    return ' ';
-  });
+  const lines = rawScope.normalize('NFC').split(/\r?\n/);
+
+  let mode: 'none' | 'heading_bullets' | 'heading_lines' | 'bullet_children' = 'none';
+  let seenBlockContent = false;
+  let parentIndent = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const indent = line.length - line.trimStart().length;
+    const isBullet = BULLET_PREFIX_RE.test(trimmed);
+    const isHeadingLine =
+      MARKDOWN_HEADING_RE.test(trimmed) ||
+      (!isBullet && /:\s*[*_`]*$/.test(trimmed) && !EXCLUSION_TRIGGER_RE.test(trimmed));
+
+    if (mode !== 'none') {
+      if (trimmed === '') {
+        if (mode === 'heading_bullets' && !seenBlockContent) {
+          continue;
+        }
+        mode = 'none';
+        seenBlockContent = false;
+        continue;
+      }
+      if (mode === 'bullet_children') {
+        if (isBullet && indent > parentIndent) {
+          excludedParts.push(trimmed);
+          continue;
+        }
+        mode = 'none';
+      } else if (mode === 'heading_bullets') {
+        if (isBullet) {
+          seenBlockContent = true;
+          excludedParts.push(trimmed);
+          continue;
+        }
+        if (!seenBlockContent && !isHeadingLine && !EXCLUSION_TRIGGER_RE.test(trimmed)) {
+          mode = 'heading_lines';
+          seenBlockContent = true;
+          excludedParts.push(trimmed);
+          continue;
+        }
+        mode = 'none';
+        seenBlockContent = false;
+      } else if (mode === 'heading_lines') {
+        if (!isHeadingLine && !EXCLUSION_TRIGGER_RE.test(trimmed)) {
+          excludedParts.push(trimmed);
+          continue;
+        }
+        mode = 'none';
+        seenBlockContent = false;
+      }
+    }
+
+    if (trimmed === '') continue;
+
+    const firstMatch = EXCLUSION_TRIGGER_RE.exec(line);
+    if (!firstMatch) {
+      positiveParts.push(line);
+      continue;
+    }
+
+    const before = line.slice(0, firstMatch.index);
+    const after = line.slice(firstMatch.index + firstMatch[0].length);
+    const afterStripped = after.replace(/[*_`:\s]+/g, '');
+
+    if (afterStripped === '') {
+      const cleanBefore = before.replace(/^[#*\s_-]+|[#*\s_-]+$/g, '');
+      if (cleanBefore) positiveParts.push(cleanBefore);
+      excludedParts.push(firstMatch[0]);
+      if (isBullet) {
+        mode = 'bullet_children';
+        parentIndent = indent;
+      } else {
+        mode = 'heading_bullets';
+        seenBlockContent = false;
+      }
+      continue;
+    }
+
+    // Inline exclusion clause(s) on this line: keep everything before the trigger in positiveScope,
+    // move the clause (continuing through ";" and inline "1. ... 2. ...") to excludedScope, and
+    // scan any subsequent sentence on the same line.
+    if (before.trim()) positiveParts.push(before);
+    let cursor = after;
+    let triggerText = firstMatch[0];
+    while (true) {
+      const endMatch = INLINE_SENTENCE_END_RE.exec(cursor);
+      if (!endMatch) {
+        excludedParts.push(`${triggerText}${cursor}`);
+        break;
+      }
+      const endPos = endMatch.index + endMatch[0].length;
+      excludedParts.push(`${triggerText}${cursor.slice(0, endPos)}`);
+      const rest = cursor.slice(endPos);
+      if (!rest.trim()) break;
+      const nextTrigger = EXCLUSION_TRIGGER_RE.exec(rest);
+      if (!nextTrigger) {
+        positiveParts.push(rest);
+        break;
+      }
+      const between = rest.slice(0, nextTrigger.index);
+      if (between.trim()) positiveParts.push(between);
+      triggerText = nextTrigger[0];
+      cursor = rest.slice(nextTrigger.index + nextTrigger[0].length);
+    }
+
+    if (isBullet) {
+      mode = 'bullet_children';
+      parentIndent = indent;
+    }
+  }
+
   return {
-    positiveScope,
-    excludedScope: excludedParts.join(' '),
+    positiveScope: positiveParts.join('\n'),
+    excludedScope: excludedParts.join('\n'),
   };
 }
 
@@ -701,7 +810,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
         FROM ludy_projects.project_warranty
         WHERE org_id = ${ctx.orgId}
           AND project_id = ${input.projectId}
-        ORDER BY warranty_end_on DESC, seq_no ASC
+        ORDER BY (id = ${snagRow.warranty_id}::uuid) DESC NULLS LAST, warranty_end_on DESC, seq_no ASC
         LIMIT ${PROJECT_WARRANTY_ADVISOR_WARRANTIES_SCAN_MAX}
       `.execute(ctx.trx),
       sql<RawMemberRow>`

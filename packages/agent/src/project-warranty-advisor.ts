@@ -254,10 +254,36 @@ const WARRANTY_AUTONOMOUS_CLAIM_RE =
   /(?:đã\s+(?:tự\s+động\s+)?(?:gửi\s+(?:email|tin\s+nhắn|phản\s+hồi|báo\s+giá)|cập\s+nhật\s+(?:kết\s+luận|bảo\s+hành|lỗi)|tạo\s+(?:lệnh\s+thầu\s+phụ|phụ\s+lục|báo\s+giá|phiếu)|chấp\s+thuận|phê\s+duyệt|thanh\s+toán|giải\s+ngân|chuyển\s+khoản)|(?:have|has)\s+(?:automatically\s+)?(?:sent\s+(?:the\s+)?(?:email|reply|message|quote)|updated\s+(?:the\s+)?(?:snag|verdict|warranty)|created\s+(?:the\s+)?(?:work\s+order|change\s+order|quote)|approved|dispatched|paid|released))/iu;
 
 const CURRENCY_PATTERNS: Record<ProjectWarrantyAdvisorCurrencyAgent, RegExp> = {
-  VND: /(?:(?<![\p{L}\p{N}])(?:VND|VNĐ|₫)(?![\p{L}\p{N}])|(?:\d|nghìn|ngàn|triệu|tỷ|tỉ)\s+đồng(?![\p{L}\p{N}]))/iu,
-  USD: /(?<![\p{L}\p{N}])(?:USD|US\$|\$)(?![\p{L}\p{N}])/iu,
-  EUR: /(?<![\p{L}\p{N}])(?:EUR|€)(?![\p{L}\p{N}])/iu,
+  VND: /(?:₫|(?<![\p{L}])(?:VND|VNĐ)(?![\p{L}])|(?:\d|nghìn|ngàn|triệu|tỷ|tỉ)\s+đồng(?![\p{L}\p{N}]))/iu,
+  USD: /(?:\$|US\$|(?<![\p{L}])USD(?![\p{L}]))/iu,
+  EUR: /(?:€|(?<![\p{L}])EUR(?![\p{L}]))/iu,
 };
+
+const FREE_WARRANTY_CLAIM_RE =
+  /(?:thuộc\s+phạm\s+vi\s+bảo\s+hành|được\s+bảo\s+hành\s+miễn\s+phí|sửa\s+chữa\s+miễn\s+phí|miễn\s+phí\s+bảo\s+hành|qualifies\s+for\s+(?:free\s+)?warranty|covered\s+under\s+(?:the\s+)?warranty|free\s+of\s+charge|at\s+no\s+cost)/giu;
+const NEGATION_OR_CONDITIONAL_RE =
+  /(?<![\p{L}\p{N}])(?:không|khong|ngoài|ngoai|chưa|chua|liệu|lieu|nếu|neu|xác\s+minh|kiểm\s+tra|đánh\s+giá|not|outside|whether|if|verify|confirm|assess|determine)(?![\p{L}\p{N}])/iu;
+
+function hasUnqualifiedFreeCoverageClaim(text: string): boolean {
+  FREE_WARRANTY_CLAIM_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = FREE_WARRANTY_CLAIM_RE.exec(text)) !== null) {
+    const start = Math.max(0, match.index - 40);
+    const prefix = text.slice(start, match.index);
+    const clauseStart = Math.max(
+      prefix.lastIndexOf('.'),
+      prefix.lastIndexOf('!'),
+      prefix.lastIndexOf('?'),
+      prefix.lastIndexOf(';'),
+      prefix.lastIndexOf('\n'),
+    );
+    const sameClausePrefix = clauseStart >= 0 ? prefix.slice(clauseStart + 1) : prefix;
+    if (!NEGATION_OR_CONDITIONAL_RE.test(sameClausePrefix)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const DECIMAL_SCALED4_RE = /^(\d{1,14})(?:\.(\d{1,4}))?$/;
 // Strictly within contract zPositiveQtyDecimal's 10-integer-digit limit and realistic for labor/lot quotes.
@@ -783,6 +809,12 @@ export function verifyProjectWarrantyAdvisorOutput(
     input.currency,
   );
   if (!cleanCoverageRationale || !cleanClientReplyDraft) return null;
+  if (
+    output.coverageVerdict !== 'in_warranty' &&
+    hasUnqualifiedFreeCoverageClaim(cleanClientReplyDraft)
+  ) {
+    return null;
+  }
 
   if (
     !Array.isArray(output.highlights) ||
