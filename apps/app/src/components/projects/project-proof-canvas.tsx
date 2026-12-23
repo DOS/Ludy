@@ -130,22 +130,31 @@ export function ProjectProofCanvas({
   const isPdf = safeMime && isProofPdfMime(revision.contentType);
 
   const [pdfDoc, setPdfDoc] = useState<PdfDocumentHandle | null>(null);
-  const [pdfRenderFailed, setPdfRenderFailed] = useState(false);
+  const [pdfDocLoadFailed, setPdfDocLoadFailed] = useState(false);
+  const [pdfFailedPage, setPdfFailedPage] = useState<number | null>(null);
+  const [pdfRenderedKey, setPdfRenderedKey] = useState<string | null>(null);
+  const [imageLoadedKey, setImageLoadedKey] = useState<string | null>(null);
 
   const totalPages = Math.max(1, pdfDoc?.pageCount ?? revision.pageCount);
   const clampedPage = Math.min(Math.max(1, activePage), totalPages);
+  const currentPdfKey = `${revision.id}:${clampedPage}`;
+  const currentImageKey = blobUrl ? `${revision.id}:${blobUrl}` : null;
 
   // Load PDF bytes through Ludy's CSP-safe, zero-WASM pdf.js helper (sign-pdf.ts).
   useEffect(() => {
     if (!isPdf || !blob) {
       setPdfDoc(null);
-      setPdfRenderFailed(false);
+      setPdfDocLoadFailed(false);
+      setPdfFailedPage(null);
+      setPdfRenderedKey(null);
       return;
     }
 
     let cancelled = false;
     let activeHandle: PdfDocumentHandle | null = null;
-    setPdfRenderFailed(false);
+    setPdfDocLoadFailed(false);
+    setPdfFailedPage(null);
+    setPdfRenderedKey(null);
 
     void blob
       .arrayBuffer()
@@ -164,7 +173,7 @@ export function ProjectProofCanvas({
       .catch(() => {
         if (cancelled) return;
         setPdfDoc(null);
-        setPdfRenderFailed(true);
+        setPdfDocLoadFailed(true);
       });
 
     return () => {
@@ -177,28 +186,47 @@ export function ProjectProofCanvas({
     };
   }, [isPdf, blob, revision.id]);
 
-  // Render the active PDF page to the <canvas> whenever pdfDoc or clampedPage changes.
+  // Render the active PDF page to the always-mounted <canvas> whenever pdfDoc or clampedPage changes.
   useEffect(() => {
     if (!isPdf || !pdfDoc) return;
+    setPdfFailedPage((prev) => (prev === clampedPage ? null : prev));
     const canvas = pdfCanvasRef.current;
     if (!canvas) return;
 
     const controller = new AbortController();
     let cancelled = false;
-    setPdfRenderFailed(false);
+    const renderKey = `${revision.id}:${clampedPage}`;
 
     void pdfDoc
       .renderPage(clampedPage, canvas, PDF_RENDER_SCALE, controller.signal)
+      .then(() => {
+        if (cancelled || controller.signal.aborted) return;
+        // Clear inline pixel width/height set by renderPage so CSS max-h/max-w preserve aspect ratio.
+        canvas.style.width = '';
+        canvas.style.height = '';
+        setPdfFailedPage(null);
+        setPdfRenderedKey(renderKey);
+      })
       .catch(() => {
         if (cancelled || controller.signal.aborted) return;
-        setPdfRenderFailed(true);
+        setPdfRenderedKey((prev) => (prev === renderKey ? null : prev));
+        setPdfFailedPage(clampedPage);
       });
 
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [isPdf, pdfDoc, clampedPage]);
+  }, [isPdf, pdfDoc, clampedPage, revision.id]);
+
+  const showPdfFallback = isPdf && (!blob || pdfDocLoadFailed || pdfFailedPage === clampedPage);
+  const isVisualReady = isImage
+    ? currentImageKey !== null && imageLoadedKey === currentImageKey
+    : isPdf
+      ? !showPdfFallback && pdfRenderedKey === currentPdfKey
+      : false;
+  // Server enforces page_no <= revision.pageCount; prevent placing pins on out-of-range pages.
+  const canPlaceOnCurrentPage = canPlacePin && clampedPage <= revision.pageCount;
 
   const visiblePins = useMemo(
     () => pins.filter((pin) => pin.pageNo === clampedPage),
@@ -207,7 +235,7 @@ export function ProjectProofCanvas({
 
   const handleSurfaceClick = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
-      if (!canPlacePin) return;
+      if (!canPlaceOnCurrentPage || !isVisualReady) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest('button[data-proof-pin-marker="true"]')) {
         return;
@@ -222,7 +250,7 @@ export function ProjectProofCanvas({
       if (!coords) return;
       onPlacePin({ pageNo: clampedPage, xPct: coords.xPct, yPct: coords.yPct });
     },
-    [canPlacePin, clampedPage, onPlacePin],
+    [canPlaceOnCurrentPage, isVisualReady, clampedPage, onPlacePin],
   );
 
   const handlePinKeyDown = useCallback(
@@ -263,7 +291,7 @@ export function ProjectProofCanvas({
             {revision.filename}
           </span>
           <span className="hidden sm:inline">
-            {canPlacePin ? labels.clickToPinHint : labels.readOnlyHint}
+            {canPlaceOnCurrentPage ? labels.clickToPinHint : labels.readOnlyHint}
           </span>
         </div>
 
@@ -310,7 +338,7 @@ export function ProjectProofCanvas({
             </div>
           )}
 
-          {canPlacePin && (
+          {canPlaceOnCurrentPage && (
             <Button
               type="button"
               variant="outline"
@@ -388,8 +416,8 @@ export function ProjectProofCanvas({
             data-page-no={String(clampedPage)}
             className={cn(
               'relative mx-auto w-fit max-w-full select-none',
-              canPlacePin ? 'cursor-crosshair' : 'cursor-default',
-              isPdf && pdfRenderFailed && 'w-full aspect-[4/3] min-h-80 bg-card',
+              canPlaceOnCurrentPage && isVisualReady ? 'cursor-crosshair' : 'cursor-default',
+              showPdfFallback && 'w-full aspect-[4/3] min-h-80 bg-card',
             )}
           >
             {isImage && blobUrl ? (
@@ -397,20 +425,28 @@ export function ProjectProofCanvas({
                 src={blobUrl}
                 alt={revision.filename}
                 draggable={false}
+                onLoad={() => {
+                  if (currentImageKey) setImageLoadedKey(currentImageKey);
+                }}
                 data-testid={`${testIdPrefix}-image`}
                 className="block h-auto max-h-[68vh] w-auto max-w-full"
               />
             ) : isPdf && (blob || blobUrl) ? (
               <div className="relative" data-testid={`${testIdPrefix}-pdf-stage`}>
-                {!pdfRenderFailed && blob ? (
-                  <canvas
-                    ref={pdfCanvasRef}
-                    aria-label={`${revision.filename} (${labels.pdfPageLabel(clampedPage, totalPages)})`}
-                    data-testid={`${testIdPrefix}-pdf-canvas`}
-                    className="block h-auto max-h-[68vh] w-auto max-w-full bg-card"
-                  />
-                ) : (
-                  <div className="flex min-h-72 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+                <canvas
+                  ref={pdfCanvasRef}
+                  aria-label={`${revision.filename} (${labels.pdfPageLabel(clampedPage, totalPages)})`}
+                  data-testid={`${testIdPrefix}-pdf-canvas`}
+                  className={cn(
+                    'block !h-auto max-h-[68vh] !w-auto max-w-full bg-card',
+                    showPdfFallback && 'hidden',
+                  )}
+                />
+                {showPdfFallback && (
+                  <div
+                    className="flex min-h-72 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground"
+                    data-testid={`${testIdPrefix}-pdf-fallback`}
+                  >
                     <ProjectIcon name="file" className="size-6" />
                     <p className="font-medium text-foreground">{labels.pdfFallbackTitle}</p>
                     <p className="max-w-md">{labels.pdfFallbackHint}</p>

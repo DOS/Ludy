@@ -67,6 +67,26 @@ const rpcState = vi.hoisted(() => ({
   pinLinkTaskCalls: [] as Array<Record<string, unknown>>,
   decideCalls: [] as Array<Record<string, unknown>>,
   toastCalls: [] as Array<{ message: unknown; kind: string | undefined }>,
+  pdfRenderPages: [] as number[],
+  pdfFailPages: new Set<number>(),
+  pdfPageCount: 2,
+}));
+
+vi.mock('../src/lib/sign-pdf.ts', () => ({
+  loadPdfDocument: async () => ({
+    pageCount: rpcState.pdfPageCount,
+    getPageSize: async () => ({ width: 595, height: 842 }),
+    renderPage: async (pageNumber: number, canvas: HTMLCanvasElement) => {
+      rpcState.pdfRenderPages.push(pageNumber);
+      if (rpcState.pdfFailPages.has(pageNumber)) {
+        throw new Error('PDF_PAGE_DECODE_ERROR');
+      }
+      canvas.style.width = '744px';
+      canvas.style.height = '1052px';
+      return { width: 744, height: 1052 };
+    },
+    destroy: async () => undefined,
+  }),
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -291,6 +311,9 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
+const { ProjectProofCanvas } = await import(
+  '../src/components/projects/project-proof-canvas.tsx'
+);
 const { ProjectProofsPanel } = await import(
   '../src/components/projects/project-proofs-panel.tsx'
 );
@@ -1377,6 +1400,206 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
       await flushAsync();
     });
     expect(onOtpRequired).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers PDF canvas cleanly when page 1 fails and user navigates to page 2, preserving aspect ratio', async () => {
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    rpcState.pdfRenderPages = [];
+    rpcState.pdfFailPages = new Set([1]);
+    rpcState.pdfPageCount = 2;
+
+    const pdfBlob = new Blob(['%PDF-1.4\n'], { type: 'application/pdf' });
+    const pdfRevision = {
+      id: REV_2_ID,
+      revisionNo: 2,
+      filename: 'drawing-set.pdf',
+      contentType: 'application/pdf' as const,
+      sizeBytes: 42_000,
+      pageCount: 2,
+    };
+    const labels = {
+      canvasAria: 'PDF preview',
+      clickToPinHint: 'Click to pin',
+      readOnlyHint: 'Read only',
+      loadingPreview: 'Loading...',
+      loadErrorFallback: 'Load error',
+      retryBtn: 'Retry',
+      downloadBtn: 'Download',
+      unsupportedPreview: 'Unsupported',
+      pdfPageLabel: (p: number, total: number) => `Page ${p}/${total}`,
+      pdfPrevPageAria: 'Previous',
+      pdfNextPageAria: 'Next',
+      pdfPageSelectAria: 'Page',
+      pdfFallbackTitle: 'PDF fallback',
+      pdfFallbackHint: 'Download PDF',
+      pinMarkerAria: (n: number, author: string, snippet: string) => `#${n} ${author} ${snippet}`,
+      draftPinAria: 'Draft pin',
+      addPinKeyboardBtn: 'Add pin',
+    };
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    let currentPage = 1;
+    const renderCanvas = async (page: number) => {
+      currentPage = page;
+      await act(async () => {
+        root.render(
+          <ProjectProofCanvas
+            revision={pdfRevision}
+            blob={pdfBlob}
+            blobUrl="blob:pdf-1"
+            loading={false}
+            error={null}
+            pins={[]}
+            activePage={currentPage}
+            onPageChange={(next) => {
+              currentPage = next;
+            }}
+            selectedPinId={null}
+            onSelectPin={() => undefined}
+            draftPin={null}
+            canPlacePin={true}
+            onPlacePin={() => undefined}
+            labels={labels}
+            testIdPrefix="pdf-test-canvas"
+          />,
+        );
+        await flushAsync(8);
+      });
+    };
+
+    // Page 1 fails -> fallback shown, canvas still mounted (hidden)
+    await renderCanvas(1);
+    expect(rpcState.pdfRenderPages).toEqual([1]);
+    expect(container.querySelector('[data-testid="pdf-test-canvas-pdf-fallback"]')).not.toBeNull();
+    const canvasEl = container.querySelector('[data-testid="pdf-test-canvas-pdf-canvas"]');
+    expect(canvasEl).not.toBeNull();
+    expect(canvasEl!.getAttribute('class')).toContain('!h-auto');
+    expect(canvasEl!.getAttribute('class')).toContain('!w-auto');
+
+    // Page 2 succeeds -> fallback clears, inline width/height cleared for aspect ratio
+    await renderCanvas(2);
+    expect(rpcState.pdfRenderPages).toEqual([1, 2]);
+    expect(container.querySelector('[data-testid="pdf-test-canvas-pdf-fallback"]')).toBeNull();
+    expect(canvasEl!.style.width).toBe('');
+    expect(canvasEl!.style.height).toBe('');
+  });
+
+  it('clears success notices and draft pin/decision state when switching between proofs in the portal', async () => {
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const proof1 = samplePortalProof({ id: PROOF_1_ID, code: 'PRF-001', title: 'Bản vẽ tầng 1' });
+    const proof2 = samplePortalProof({
+      id: PROOF_2_ID,
+      code: 'PRF-002',
+      seqNo: 2,
+      title: 'Bản vẽ tầng 2',
+      revisions: [
+        {
+          id: REV_1_ID,
+          revisionNo: 1,
+          filename: 'floor2-v1.png',
+          contentType: 'image/png',
+          sizeBytes: 500_000,
+          pageCount: 1,
+          notes: null,
+          createdAt: '2026-12-21T09:00:00Z',
+          pins: [],
+        },
+      ],
+      currentRevisionNo: 1,
+    });
+
+    const multiFetch: typeof fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/projects/portal/proof/file')) {
+        return new Response(new Blob(['png'], { type: 'image/png' }), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url.endsWith('/api/projects/portal/proof/decide')) {
+        return new Response(
+          JSON.stringify({
+            proof: {
+              id: PROOF_1_ID,
+              code: 'PRF-001',
+              status: 'approved',
+              decision: 'approved',
+              decisionRevisionId: REV_2_ID,
+              decisionNote: 'Duyệt tầng 1',
+              decidedVia: 'portal',
+              decidedByName: 'Chị Lan',
+              decidedAt: '2026-12-23T02:05:00Z',
+              tainted: true,
+              updatedAt: '2026-12-23T02:05:00Z',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <PortalProofingSection
+            proofs={[proof1, proof2]}
+            allowProofFeedback={true}
+            token={PORTAL_TOKEN}
+            defaultAuthorName="Chị Lan"
+            doFetch={multiFetch}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    // Approve Proof 1 -> decision success notice renders
+    await act(async () => {
+      container.querySelector('[data-testid="portal-proof-approve-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="portal-proof-decision-confirm-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="portal-proof-decision-success"]')).not.toBeNull();
+
+    // Switch to Proof 2 -> success notice must disappear and Proof 2 decision bar must appear cleanly
+    await act(async () => {
+      container.querySelector(`[data-testid="portal-proof-tab-${PROOF_2_ID}"]`)!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="portal-proof-decision-success"]')).toBeNull();
+    expect(container.querySelector('[data-testid="portal-proof-decision-bar"]')).not.toBeNull();
   });
 });
 

@@ -63,6 +63,34 @@ export interface PortalProofingSectionProps {
 
 const MAX_RENDERED_PORTAL_PINS = 100;
 
+function mergePortalProofDecision(
+  base: ProjectPortalPublicProof,
+  override: ProjectPortalProofDecideResult['proof'] | undefined,
+): ProjectPortalPublicProof {
+  if (!override) return base;
+  // Drop local optimistic decision as soon as server data is equal or newer.
+  const baseTime = Date.parse(base.updatedAt);
+  const overrideTime = Date.parse(override.updatedAt);
+  if (!Number.isNaN(baseTime) && !Number.isNaN(overrideTime) && baseTime >= overrideTime) {
+    return base;
+  }
+  if (base.updatedAt >= override.updatedAt) {
+    return base;
+  }
+  return {
+    ...base,
+    status: override.status,
+    decision: override.decision,
+    decisionRevisionId: override.decisionRevisionId,
+    decisionNote: override.decisionNote,
+    decidedVia: override.decidedVia,
+    decidedByName: override.decidedByName,
+    decidedAt: override.decidedAt,
+    tainted: override.tainted,
+    updatedAt: override.updatedAt,
+  };
+}
+
 export function PortalProofingSection({
   proofs,
   allowProofFeedback,
@@ -137,6 +165,8 @@ export function PortalProofingSection({
   const activeObjectUrlRef = useRef<string | null>(null);
   const activeTokenRef = useRef(token);
   activeTokenRef.current = token;
+  const selectedProofIdRef = useRef(selectedProofId);
+  selectedProofIdRef.current = selectedProofId;
   const onOtpRequiredRef = useRef(onOtpRequired);
   onOtpRequiredRef.current = onOtpRequired;
   const onInvalidLinkRef = useRef(onInvalidLink);
@@ -169,33 +199,25 @@ export function PortalProofingSection({
     setDecisionSuccess(null);
   }, [token]);
 
+  // Reset per-proof drafts, errors, and success notices whenever the client switches proof tabs.
+  useEffect(() => {
+    setActivePage(1);
+    setSelectedPinId(null);
+    setDraftPin(null);
+    setPinBody('');
+    setPinError(null);
+    setPinSuccess(null);
+    setPendingDecision(null);
+    setDecisionNote('');
+    setDecisionError(null);
+    setDecisionSuccess(null);
+  }, [selectedProofId]);
+
   const activeProof: ProjectPortalPublicProof | null = useMemo(() => {
     if (proofs.length === 0) return null;
     const base = proofs.find((p) => p.id === selectedProofId) ?? proofs[0] ?? null;
     if (!base) return null;
-    const override = localDecisionByProof[base.id];
-    if (!override) return base;
-    // Drop local optimistic decision as soon as server data is equal or newer.
-    const baseTime = Date.parse(base.updatedAt);
-    const overrideTime = Date.parse(override.updatedAt);
-    if (!Number.isNaN(baseTime) && !Number.isNaN(overrideTime) && baseTime >= overrideTime) {
-      return base;
-    }
-    if (base.updatedAt >= override.updatedAt) {
-      return base;
-    }
-    return {
-      ...base,
-      status: override.status,
-      decision: override.decision,
-      decisionRevisionId: override.decisionRevisionId,
-      decisionNote: override.decisionNote,
-      decidedVia: override.decidedVia,
-      decidedByName: override.decidedByName,
-      decidedAt: override.decidedAt,
-      tainted: override.tainted,
-      updatedAt: override.updatedAt,
-    };
+    return mergePortalProofDecision(base, localDecisionByProof[base.id]);
   }, [proofs, selectedProofId, localDecisionByProof]);
 
   useEffect(() => {
@@ -400,6 +422,8 @@ export function PortalProofingSection({
     }
 
     const capturedToken = token;
+    const submittedProofId = activeProof.id;
+    const submittedRevisionId = activeRevision.id;
     setPinSubmitting(true);
     setPinError(null);
     setPinSuccess(null);
@@ -407,8 +431,8 @@ export function PortalProofingSection({
       const res = await portalProofPinCreate(
         {
           token: capturedToken,
-          proofId: activeProof.id,
-          revisionId: activeRevision.id,
+          proofId: submittedProofId,
+          revisionId: submittedRevisionId,
           pageNo: draftPin.pageNo,
           xPct: draftPin.xPct,
           yPct: draftPin.yPct,
@@ -421,15 +445,18 @@ export function PortalProofingSection({
       if (res.kind === 'ok') {
         setLocalPinsByRevision((prev) => ({
           ...prev,
-          [activeRevision.id]: [...(prev[activeRevision.id] ?? []), res.pin],
+          [submittedRevisionId]: [...(prev[submittedRevisionId] ?? []), res.pin],
         }));
-        setDraftPin(null);
-        setPinBody('');
-        setSelectedPinId(res.pin.id);
-        setPinSuccess(t('pinSubmittedNotice', { pinNo: String(res.pin.pinNo) }));
-        onPinCreated?.(activeProof.id, res.pin);
+        onPinCreated?.(submittedProofId, res.pin);
+        if (selectedProofIdRef.current === submittedProofId) {
+          setDraftPin(null);
+          setPinBody('');
+          setSelectedPinId(res.pin.id);
+          setPinSuccess(t('pinSubmittedNotice', { pinNo: String(res.pin.pinNo) }));
+        }
         return;
       }
+      if (selectedProofIdRef.current !== submittedProofId) return;
       if (res.kind === 'otpRequired') {
         setPinError(t('errors.otpRequired'));
         onOtpRequired?.();
@@ -461,7 +488,13 @@ export function PortalProofingSection({
         publicErrorMessage(res.code ? { code: res.code } : null, t('errors.pinSubmitFailed')),
       );
     } catch (err) {
-      if (!mountedRef.current || activeTokenRef.current !== capturedToken) return;
+      if (
+        !mountedRef.current ||
+        activeTokenRef.current !== capturedToken ||
+        selectedProofIdRef.current !== submittedProofId
+      ) {
+        return;
+      }
       setPinError(publicErrorMessage(err, t('errors.pinSubmitFailed')));
     } finally {
       if (mountedRef.current && activeTokenRef.current === capturedToken) {
@@ -482,6 +515,8 @@ export function PortalProofingSection({
     }
 
     const capturedToken = token;
+    const submittedProofId = activeProof.id;
+    const submittedRevisionId = activeRevision.id;
     setDecisionSubmitting(true);
     setDecisionError(null);
     setDecisionSuccess(null);
@@ -489,8 +524,8 @@ export function PortalProofingSection({
       const res = await portalProofDecide(
         {
           token: capturedToken,
-          proofId: activeProof.id,
-          revisionId: activeRevision.id,
+          proofId: submittedProofId,
+          revisionId: submittedRevisionId,
           decision: pendingDecision,
           decidedByName: trimmedName,
           decisionNote: decisionNote.trim() ? decisionNote.trim() : null,
@@ -501,18 +536,21 @@ export function PortalProofingSection({
       if (res.kind === 'ok') {
         setLocalDecisionByProof((prev) => ({
           ...prev,
-          [activeProof.id]: res.proof,
+          [submittedProofId]: res.proof,
         }));
-        setPendingDecision(null);
-        setDecisionNote('');
-        setDecisionSuccess(
-          res.proof.decision === 'approved'
-            ? t('decisionApprovedNotice')
-            : t('decisionChangesNotice'),
-        );
         onProofDecided?.(res.proof);
+        if (selectedProofIdRef.current === submittedProofId) {
+          setPendingDecision(null);
+          setDecisionNote('');
+          setDecisionSuccess(
+            res.proof.decision === 'approved'
+              ? t('decisionApprovedNotice')
+              : t('decisionChangesNotice'),
+          );
+        }
         return;
       }
+      if (selectedProofIdRef.current !== submittedProofId) return;
       if (res.kind === 'otpRequired') {
         setDecisionError(t('errors.otpRequired'));
         onOtpRequired?.();
@@ -524,11 +562,15 @@ export function PortalProofingSection({
       }
       if (res.kind === 'alreadyApproved') {
         setDecisionError(t('errors.alreadyApproved'));
+        setPendingDecision(null);
         onRefresh?.();
         return;
       }
       if (res.kind === 'staleRevision') {
         setDecisionError(t('errors.staleRevision'));
+        setPendingDecision(null);
+        // Clear selection so the revision sync effect jumps to the latest revision on refresh.
+        setSelectedRevisionId('');
         onRefresh?.();
         return;
       }
@@ -545,7 +587,13 @@ export function PortalProofingSection({
         publicErrorMessage(res.code ? { code: res.code } : null, t('errors.decisionFailed')),
       );
     } catch (err) {
-      if (!mountedRef.current || activeTokenRef.current !== capturedToken) return;
+      if (
+        !mountedRef.current ||
+        activeTokenRef.current !== capturedToken ||
+        selectedProofIdRef.current !== submittedProofId
+      ) {
+        return;
+      }
       setDecisionError(publicErrorMessage(err, t('errors.decisionFailed')));
     } finally {
       if (mountedRef.current && activeTokenRef.current === capturedToken) {
@@ -612,8 +660,8 @@ export function PortalProofingSection({
           data-testid="portal-proof-tabs"
         >
           {proofs.map((item) => {
-            const override = localDecisionByProof[item.id];
-            const displayStatus = override?.status ?? item.status;
+            const effectiveItem = mergePortalProofDecision(item, localDecisionByProof[item.id]);
+            const displayStatus = effectiveItem.status;
             const isSelected = item.id === activeProof.id;
             return (
               <button
@@ -627,9 +675,13 @@ export function PortalProofingSection({
                   setActivePage(1);
                   setSelectedPinId(null);
                   setDraftPin(null);
-                  setPendingDecision(null);
+                  setPinBody('');
                   setPinError(null);
+                  setPinSuccess(null);
+                  setPendingDecision(null);
+                  setDecisionNote('');
                   setDecisionError(null);
+                  setDecisionSuccess(null);
                 }}
                 data-testid={`portal-proof-tab-${item.id}`}
                 className={cn(
@@ -764,6 +816,12 @@ export function PortalProofingSection({
             </Alert>
           )}
 
+          {decisionError && (
+            <div data-testid="portal-proof-decision-error">
+              <ErrorText>{decisionError}</ErrorText>
+            </div>
+          )}
+
           {activeRevision && (
             <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
               <div className="min-w-0 space-y-3">
@@ -894,11 +952,6 @@ export function PortalProofingSection({
                         {t('decisions.hint', { rev: String(activeRevision.revisionNo) })}
                       </p>
                     </div>
-                    {decisionError && (
-                      <div data-testid="portal-proof-decision-error">
-                        <ErrorText>{decisionError}</ErrorText>
-                      </div>
-                    )}
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"

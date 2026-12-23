@@ -399,6 +399,8 @@ export function ProjectProofsPanel({
   });
   const [blobReloadTick, setBlobReloadTick] = useState(0);
   const activeObjectUrlRef = useRef<string | null>(null);
+  const selectedProofIdRef = useRef<string | null>(selectedProofId);
+  selectedProofIdRef.current = selectedProofId;
   const pendingProofIdRef = useRef<string | null>(null);
   const pendingRevisionIdRef = useRef<string | null>(null);
 
@@ -638,16 +640,20 @@ export function ProjectProofsPanel({
 
   const createPinMutation = useMutation(
     orpc.projects.proofs.pinCreate.mutationOptions({
-      onSuccess: (res) => {
+      onSuccess: (res, vars) => {
         toast(t('toasts.pinCreated', { pinNo: String(res.pin.pinNo) }), 'success');
-        setDraftPin(null);
-        setPinBody('');
-        setPinError(null);
-        setSelectedPinId(res.pin.id);
+        if (vars.proofId === selectedProofIdRef.current) {
+          setDraftPin(null);
+          setPinBody('');
+          setPinError(null);
+          setSelectedPinId(res.pin.id);
+        }
         reloadAll();
       },
-      onError: (err) => {
-        setPinError(errorMessage(err));
+      onError: (err, vars) => {
+        if (vars.proofId === selectedProofIdRef.current) {
+          setPinError(errorMessage(err));
+        }
       },
     }),
   );
@@ -682,20 +688,24 @@ export function ProjectProofsPanel({
 
   const decideMutation = useMutation(
     orpc.projects.proofs.decide.mutationOptions({
-      onSuccess: (res) => {
+      onSuccess: (res, vars) => {
         toast(
           res.proof.decision === 'approved'
             ? t('toasts.decisionApproved')
             : t('toasts.decisionChangesRequested'),
           'success',
         );
-        setPendingDecision(null);
-        setDecisionNote('');
-        setDecisionError(null);
+        if (vars.proofId === selectedProofIdRef.current) {
+          setPendingDecision(null);
+          setDecisionNote('');
+          setDecisionError(null);
+        }
         reloadAll();
       },
-      onError: (err) => {
-        setDecisionError(errorMessage(err));
+      onError: (err, vars) => {
+        if (vars.proofId === selectedProofIdRef.current) {
+          setDecisionError(errorMessage(err));
+        }
       },
     }),
   );
@@ -722,26 +732,31 @@ export function ProjectProofsPanel({
       return;
     }
 
+    const targetProofId = activeProof.id;
     setUploadingRevision(true);
     setUploadError(null);
     try {
       const res = await uploadProjectProofRevision({
         projectId,
-        proofId: activeProof.id,
+        proofId: targetProofId,
         file,
         notes: uploadNotes.trim() ? uploadNotes.trim() : null,
         orgSlug: slug,
         doApiFetch,
       });
-      setUploadNotes('');
-      pendingRevisionIdRef.current = res.revision.id;
-      setSelectedRevisionId(res.revision.id);
-      setActivePage(1);
-      setDraftPin(null);
+      if (selectedProofIdRef.current === targetProofId) {
+        setUploadNotes('');
+        pendingRevisionIdRef.current = res.revision.id;
+        setSelectedRevisionId(res.revision.id);
+        setActivePage(1);
+        setDraftPin(null);
+      }
       toast(t('toasts.revisionUploaded', { rev: String(res.revision.revisionNo) }), 'success');
       reloadAll();
     } catch (err) {
-      setUploadError(errorMessage(err));
+      if (selectedProofIdRef.current === targetProofId) {
+        setUploadError(errorMessage(err));
+      }
     } finally {
       setUploadingRevision(false);
     }
