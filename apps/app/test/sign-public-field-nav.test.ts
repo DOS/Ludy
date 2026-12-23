@@ -97,9 +97,10 @@ describe('Wave 39A: public-sign-field-nav deterministic ordering and progress (#
         attachment: {
           fileId: 'file-1',
           filename: 'cccd.pdf',
-          mimeType: 'application/pdf',
+          contentType: 'application/pdf',
           sizeBytes: 12000,
           sha256: 'abc',
+          uploadedAt: null,
         },
       },
       'f-price': { valueText: '{"packageId":"standard"}' },

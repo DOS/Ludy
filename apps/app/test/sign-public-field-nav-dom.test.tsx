@@ -50,6 +50,27 @@ function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
   return container.querySelector(`[data-testid="${testId}"]`);
 }
 
+function installWindowKeydownDispatcher(): (event: Record<string, unknown>) => void {
+  const listeners = new Set<(event: unknown) => void>();
+  const win = globalThis.window as unknown as {
+    addEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => void;
+    removeEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => void;
+  };
+  const origAdd = win.addEventListener;
+  const origRemove = win.removeEventListener;
+  win.addEventListener = (type, fn, opts) => {
+    if (type === 'keydown' && typeof fn === 'function') listeners.add(fn);
+    origAdd(type, fn, opts);
+  };
+  win.removeEventListener = (type, fn, opts) => {
+    if (type === 'keydown' && typeof fn === 'function') listeners.delete(fn);
+    origRemove(type, fn, opts);
+  };
+  return (event) => {
+    for (const fn of listeners) fn(event);
+  };
+}
+
 const SAMPLE_FIELDS: PublicSignField[] = [
   {
     id: 'f-p2-sig',
@@ -94,7 +115,7 @@ const READY_CEREMONY_VIEW: Extract<PublicSignViewState, { state: 'ready' }> = {
   signerName: 'Nguyễn Văn A',
   roleLabel: 'Bên B',
   signerRole: 'signer',
-  expiresAt: null,
+  expiresAt: '2026-12-31T00:00:00.000Z',
   pageCount: 2,
   fields: SAMPLE_FIELDS,
 };
@@ -182,6 +203,7 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
   it('jumps in (pageNumber, y, x) order on click and Alt+N, and announces missing count on submit attempt in /-/sign', async () => {
     harness = createScopedDomHarness();
     const body = harness.installScopedDom();
+    const dispatchWindowKeydown = installWindowKeydownDispatcher();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     root = createRoot(container as unknown as Element);
@@ -247,7 +269,7 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
 
     // Alt+N -> advances to next incomplete field on page 2 (signature)
     await act(async () => {
-      (globalThis.window as unknown as { dispatchEvent: (e: unknown) => void }).dispatchEvent({
+      dispatchWindowKeydown({
         type: 'keydown',
         altKey: true,
         ctrlKey: false,
@@ -277,6 +299,7 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
   it('ignores Alt+N while signature pad is open and does not skip field B after completing field A', async () => {
     harness = createScopedDomHarness();
     const body = harness.installScopedDom();
+    const dispatchWindowKeydown = installWindowKeydownDispatcher();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     root = createRoot(container as unknown as Element);
@@ -369,7 +392,7 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
     });
 
     await act(async () => {
-      (globalThis.window as unknown as { dispatchEvent: (e: unknown) => void }).dispatchEvent({
+      dispatchWindowKeydown({
         type: 'keydown',
         altKey: true,
         ctrlKey: false,
@@ -434,6 +457,7 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
   it('renders sticky progress pill and jump-nav on /-/sign/d and announces missing count on submit', async () => {
     harness = createScopedDomHarness();
     const body = harness.installScopedDom();
+    const dispatchWindowKeydown = installWindowKeydownDispatcher();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     root = createRoot(container as unknown as Element);
@@ -485,7 +509,7 @@ describe('Wave 39A: Public signing ceremony & direct link field progress pill an
       nameInput?.focus();
     });
     await act(async () => {
-      (globalThis.window as unknown as { dispatchEvent: (e: unknown) => void }).dispatchEvent({
+      dispatchWindowKeydown({
         type: 'keydown',
         altKey: true,
         ctrlKey: false,
