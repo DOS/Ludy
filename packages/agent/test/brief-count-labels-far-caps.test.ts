@@ -20,6 +20,11 @@ describe('a state word in capitals after the head noun does not make the count a
   it('keeps an honest count of invoices behind "Nghĩa vụ ĐÃ KÝ" and the other state words', () => {
     for (const wording of WORDINGS) for (const verb of VERBS) for (const form of both(`Nghĩa vụ ${wording} ${verb} 2 quá hạn.`)) expect(paired(form, [RECEIVABLE(5, 2)]), form).toBe(true);
   });
+  it('keeps "THANH TOÁN" and "HOÀN TẤT" right after the noun, where the pair is the state', () => {
+    for (const verb of VERBS) for (const form of both(`Hóa đơn THANH TOÁN ${verb} 1 quá hạn.`)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+    for (const verb of VERBS) for (const form of both(`Nghĩa vụ THANH TOÁN ${verb} 2 quá hạn.`)) expect(paired(form, [RECEIVABLE(5, 2)]), form).toBe(true);
+    for (const verb of VERBS) for (const form of both(`Hóa đơn HOÀN TẤT ${verb} 1 quá hạn.`)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);
+  });
   it('keeps every single word of the list, alone after the noun, with its marks as written ("KÝ", "KÍ", "HỦY", ...)', () => {
     for (const word of ['ĐÃ', 'GỬI', 'ĐỦ', 'XONG', 'KÝ', 'KÍ', 'DUYỆT', 'CHỜ', 'HẾT', 'HỦY', 'NHẬN', 'PAID', 'DONE', 'OK', 'SENT', 'VOID']) for (const verb of VERBS) {
       for (const form of both(`Hóa đơn ${word} ${verb} 1 quá hạn.`)) expect(paired(form, [OBLIGATION(3, 1)]), form).toBe(true);

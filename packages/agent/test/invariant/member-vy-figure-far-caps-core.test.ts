@@ -57,6 +57,12 @@ describe('a count of obligations or invoices named for a party written in capita
       expectDropped(`Nghĩa vụ của FPT ${word} ${verb} 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
     }
   });
+  it('drops a count named for a party that starts with "THANH" or "HOÀN" without the second word of the state pair', () => {
+    for (const name of ['THANH HƯƠNG', 'THANH BÌNH', 'THANH XUÂN', 'HOÀN KIẾM', 'HOÀN MỸ']) for (const verb of VERBS) {
+      expectDropped(`Hóa đơn ${name} ${verb} 1 quá hạn.`, [OBLIGATION(3, 1)], [OBL]);
+      expectDropped(`Nghĩa vụ ${name} ${verb} 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
+    }
+  });
   it('drops the five names of the detector review', () => {
     for (const name of ['Công ty TNHH HUY HOÀNG', 'NGUYỄN THANH HUY', 'FPT ĐÀ NẴNG', 'Khách sạn MƯỜNG THANH', 'Tiệm Bánh OK']) expectDropped(`Nghĩa vụ của ${name} còn 2 quá hạn.`, [RECEIVABLE(5, 2)], [REC]);
   });
