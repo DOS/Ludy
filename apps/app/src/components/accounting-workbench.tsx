@@ -22,6 +22,7 @@ export interface AccountingWorkbenchProps {
   slug: string;
   legalEntityId?: string | undefined;
   ready: boolean;
+  isGlobalPack?: boolean | undefined;
 }
 
 interface VoucherQuickTile {
@@ -99,7 +100,7 @@ function renderCountBadge(count: number | undefined, isLoading: boolean, isError
   );
 }
 
-export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWorkbenchProps) {
+export function AccountingWorkbench({ slug, legalEntityId, ready, isGlobalPack = false }: AccountingWorkbenchProps) {
   const t = useTranslations('accountingWorkbench');
   const navigate = useNavigate();
   const live = useStreamLive();
@@ -183,32 +184,61 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Card>
         </Link>
 
-        <Link
-          to="/$slug/accounting/month-end"
-          params={{ slug }}
-          className="group block min-h-11 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          data-testid="workbench-card-periodic"
-        >
-          <Card className="flex h-full flex-col justify-between gap-2 p-4 transition-colors group-hover:border-primary/40 group-hover:bg-accent/40">
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-sm font-medium text-foreground">{t('cards.periodic.title')}</span>
-              {renderCountBadge(summary?.periodicReadyCount, summaryQuery.isLoading, summaryQuery.isError)}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {summary
-                ? t('cards.periodic.breakdown', {
-                    assets: String(summary.activeAssetsCount),
-                    prepaid: String(summary.activePrepaidCount),
-                    recurring: String(summary.dueRecurringRulesCount),
-                  })
-                : t('cards.periodic.hint')}
-            </p>
-            <span className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary">
-              {t('cards.periodic.action')}
-              <NavIcon name="chevronRight" className="size-3.5" />
-            </span>
-          </Card>
-        </Link>
+        {isGlobalPack ? (
+          <Link
+            to="/$slug/fixed-assets"
+            params={{ slug }}
+            className="group block min-h-11 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="workbench-card-periodic"
+          >
+            <Card className="flex h-full flex-col justify-between gap-2 p-4 transition-colors group-hover:border-primary/40 group-hover:bg-accent/40">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-sm font-medium text-foreground">{t('cards.periodic.title')}</span>
+                {renderCountBadge(summary?.periodicReadyCount, summaryQuery.isLoading, summaryQuery.isError)}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {summary
+                  ? t('cards.periodic.breakdown', {
+                      assets: String(summary.activeAssetsCount),
+                      prepaid: String(summary.activePrepaidCount),
+                      recurring: String(summary.dueRecurringRulesCount),
+                    })
+                  : t('cards.periodic.hint')}
+              </p>
+              <span className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary">
+                {t('cards.periodic.actionIntl')}
+                <NavIcon name="chevronRight" className="size-3.5" />
+              </span>
+            </Card>
+          </Link>
+        ) : (
+          <Link
+            to="/$slug/accounting/month-end"
+            params={{ slug }}
+            className="group block min-h-11 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="workbench-card-periodic"
+          >
+            <Card className="flex h-full flex-col justify-between gap-2 p-4 transition-colors group-hover:border-primary/40 group-hover:bg-accent/40">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-sm font-medium text-foreground">{t('cards.periodic.title')}</span>
+                {renderCountBadge(summary?.periodicReadyCount, summaryQuery.isLoading, summaryQuery.isError)}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {summary
+                  ? t('cards.periodic.breakdown', {
+                      assets: String(summary.activeAssetsCount),
+                      prepaid: String(summary.activePrepaidCount),
+                      recurring: String(summary.dueRecurringRulesCount),
+                    })
+                  : t('cards.periodic.hint')}
+              </p>
+              <span className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary">
+                {t('cards.periodic.action')}
+                <NavIcon name="chevronRight" className="size-3.5" />
+              </span>
+            </Card>
+          </Link>
+        )}
       </div>
 
       {/* 7 Quick Action Tiles */}
@@ -289,26 +319,44 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
       {/* Utilities Strip */}
       <Card className="p-4">
         <h3 className="mb-3 text-sm font-semibold text-foreground">{t('utilities.title')}</h3>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5" data-testid="workbench-utilities">
-          <Link
-            to="/$slug/portal-invoices"
-            params={{ slug }}
-            className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            data-testid="workbench-utility-portal-sync"
-          >
-            <NavIcon name="portalList" className="text-primary" />
-            <span>{t('utilities.portalSync')}</span>
-          </Link>
+        <div
+          className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5"
+          data-testid="workbench-utilities"
+        >
+          {!isGlobalPack && (
+            <Link
+              to="/$slug/portal-invoices"
+              params={{ slug }}
+              className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="workbench-utility-portal-sync"
+            >
+              <NavIcon name="portalList" className="text-primary" />
+              <span>{t('utilities.portalSync')}</span>
+            </Link>
+          )}
 
-          <Link
-            to="/$slug/journal"
-            params={{ slug }}
-            className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            data-testid="workbench-utility-excel-export"
-          >
-            <NavIcon name="vat" className="text-primary" />
-            <span>{t('utilities.excelExport')}</span>
-          </Link>
+          {isGlobalPack ? (
+            <Link
+              to="/$slug/ledger"
+              params={{ slug }}
+              search={{ report: 'statements' }}
+              className="flex min-h-11 items-center gap-2.5 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="workbench-utility-intl-statements"
+            >
+              <NavIcon name="ledger" className="text-primary" />
+              <span>{t('utilities.intlStatements')}</span>
+            </Link>
+          ) : (
+            <Link
+              to="/$slug/journal"
+              params={{ slug }}
+              className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="workbench-utility-excel-export"
+            >
+              <NavIcon name="vat" className="text-primary" />
+              <span>{t('utilities.excelExport')}</span>
+            </Link>
+          )}
 
           <Link
             to="/$slug/fixed-assets"
@@ -320,15 +368,41 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
             <span>{t('utilities.fixedAssets')}</span>
           </Link>
 
-          <Link
-            to="/$slug/accounting/month-end"
-            params={{ slug }}
-            className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            data-testid="workbench-utility-month-end"
-          >
-            <NavIcon name="monthEndHub" className="text-primary" />
-            <span>{t('utilities.monthEnd')}</span>
-          </Link>
+          {!isGlobalPack && (
+            <Link
+              to="/$slug/accounting/month-end"
+              params={{ slug }}
+              className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="workbench-utility-month-end"
+            >
+              <NavIcon name="monthEndHub" className="text-primary" />
+              <span>{t('utilities.monthEnd')}</span>
+            </Link>
+          )}
+
+          {isGlobalPack && (
+            <Link
+              to="/$slug/accounting/reports"
+              params={{ slug }}
+              className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="workbench-utility-reports-hub"
+            >
+              <NavIcon name="ledger" className="text-primary" />
+              <span>{t('utilities.reportsHub')}</span>
+            </Link>
+          )}
+
+          {isGlobalPack && (
+            <Link
+              to="/$slug/accounting/tax-calendar"
+              params={{ slug }}
+              className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="workbench-utility-tax-calendar"
+            >
+              <NavIcon name="monthEndHub" className="text-primary" />
+              <span>{t('utilities.filingReminders')}</span>
+            </Link>
+          )}
 
           <Link
             to="/$slug/accounting/recovery"
@@ -341,8 +415,9 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Link>
         </div>
       </Card>
-      <DebtOffsetAdvancePanel slug={slug} {...(legalEntityId ? { legalEntityId } : {})}
-          ready={ready} />
+      {!isGlobalPack && (
+        <DebtOffsetAdvancePanel slug={slug} {...(legalEntityId ? { legalEntityId } : {})} ready={ready} />
+      )}
     </section>
   );
 }

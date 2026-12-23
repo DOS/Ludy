@@ -493,9 +493,11 @@ export const EXPORT_TABLES = {
   'projects.project_meta_field_value': { from: 'ludy_projects.project_meta_field_value', omit: [] },
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
   'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
+  'projects.project_snag': { from: 'ludy_projects.project_snag', omit: ['reporter_email_hash'] },
   'projects.project_task': { from: 'ludy_projects.project_task', omit: [] },
   'projects.project_task_field_value': { from: 'ludy_projects.project_task_field_value', omit: [] },
   'projects.project_task_label': { from: 'ludy_projects.project_task_label', omit: [] },
+  'projects.project_warranty': { from: 'ludy_projects.project_warranty', omit: [] },
   'projects.project_work_order': { from: 'ludy_projects.project_work_order', omit: ['token_hash'] },
   'projects.project_work_order_attachment': { from: 'ludy_projects.project_work_order_attachment', omit: ['uploader_ip_hash'] },
   'projects.project_work_order_submission': { from: 'ludy_projects.project_work_order_submission', omit: ['ip_hash'] },
@@ -532,6 +534,10 @@ export const EXPORT_TABLES = {
   'sign.envelope_approval_step': {
     from: '(SELECT eas.* FROM ludy_sign.envelope_approval_step eas WHERE ludy_sign.is_exportable_envelope_id(eas.org_id, eas.envelope_id))',
     omit: [],
+  },
+  'sign.envelope_change_request': {
+    from: '(SELECT ecr.* FROM ludy_sign.envelope_change_request ecr WHERE ludy_sign.is_exportable_envelope_id(ecr.org_id, ecr.envelope_id))',
+    omit: ['signer_identity_hash', 'author_email_hash'],
   },
   'sign.envelope_comment': {
     from: '(SELECT ec.* FROM ludy_sign.envelope_comment ec WHERE ludy_sign.is_exportable_envelope_id(ec.org_id, ec.envelope_id))',

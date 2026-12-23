@@ -9485,3 +9485,142 @@ export const zSignTemplateCatalogImportItemResult = z.strictObject({
   status: z.enum(['draft', 'active']),
 });
 export type SignTemplateCatalogImportItemResult = z.infer<typeof zSignTemplateCatalogImportItemResult>;
+
+// ---------------------------------------------------------------------------
+// Wave 38B Slice 108 (#11871): Counterparty Clause Change-Request Thread before Signing
+// ---------------------------------------------------------------------------
+
+export const SIGN_CHANGE_REQUEST_STATUSES = ['open', 'addressed', 'dismissed'] as const;
+export const zSignChangeRequestStatus = z.enum(SIGN_CHANGE_REQUEST_STATUSES);
+export type SignChangeRequestStatus = z.infer<typeof zSignChangeRequestStatus>;
+
+export const SIGN_CHANGE_REQUEST_RESOLVE_STATUSES = ['addressed', 'dismissed'] as const;
+export const zSignChangeRequestResolveStatus = z.enum(SIGN_CHANGE_REQUEST_RESOLVE_STATUSES);
+export type SignChangeRequestResolveStatus = z.infer<typeof zSignChangeRequestResolveStatus>;
+
+export const SIGN_CHANGE_REQUEST_MAX_PAGE = 500;
+export const SIGN_CHANGE_REQUEST_MAX_EXCERPT = 400;
+export const SIGN_CHANGE_REQUEST_MAX_COMMENT = 2000;
+export const SIGN_CHANGE_REQUEST_MAX_OPEN_PER_SIGNER = 20;
+
+export const zSignPublicChangeRequestInput = z.strictObject({
+  token: zSignToken,
+  pageNumber: z.number().int().min(1).max(SIGN_CHANGE_REQUEST_MAX_PAGE),
+  clauseExcerpt: z.string().max(SIGN_CHANGE_REQUEST_MAX_EXCERPT).optional().default(''),
+  comment: z.string().trim().min(1).max(SIGN_CHANGE_REQUEST_MAX_COMMENT),
+});
+export type SignPublicChangeRequestInput = z.infer<typeof zSignPublicChangeRequestInput>;
+
+export const zSignPublicChangeRequestResult = z.strictObject({
+  id: zId,
+  pageNumber: z.number().int().min(1).max(SIGN_CHANGE_REQUEST_MAX_PAGE),
+  status: zSignChangeRequestStatus,
+  createdAt: z.string(),
+});
+export type SignPublicChangeRequestResult = z.infer<typeof zSignPublicChangeRequestResult>;
+
+export type SignEnvelopeChangeRequestItem = {
+  id: string;
+  envelopeId: string;
+  signerId: string;
+  signerName: string;
+  signerRoleLabel: string;
+  pageNumber: number;
+  clauseExcerpt: string;
+  comment: string;
+  status: SignChangeRequestStatus;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+export const zSignEnvelopeChangeRequestItem: z.ZodType<
+  SignEnvelopeChangeRequestItem,
+  SignEnvelopeChangeRequestItem
+> = z.strictObject({
+  id: zId,
+  envelopeId: zId,
+  signerId: zId,
+  signerName: z.string(),
+  signerRoleLabel: z.string(),
+  pageNumber: z.number().int().min(1).max(SIGN_CHANGE_REQUEST_MAX_PAGE),
+  clauseExcerpt: z.string(),
+  comment: z.string(),
+  status: zSignChangeRequestStatus,
+  resolvedBy: zId.nullable(),
+  resolvedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export type SignEnvelopeChangeRequestsListInput = {
+  envelopeId: string;
+};
+export const zSignEnvelopeChangeRequestsListInput: z.ZodType<
+  SignEnvelopeChangeRequestsListInput,
+  SignEnvelopeChangeRequestsListInput
+> = z.strictObject({
+  envelopeId: zId,
+});
+
+export type SignEnvelopeChangeRequestsListResult = {
+  items: SignEnvelopeChangeRequestItem[];
+  openCount: number;
+};
+export const zSignEnvelopeChangeRequestsListResult: z.ZodType<
+  SignEnvelopeChangeRequestsListResult,
+  SignEnvelopeChangeRequestsListResult
+> = z.strictObject({
+  items: z.array(zSignEnvelopeChangeRequestItem),
+  openCount: z.number().int().min(0),
+});
+
+export type SignEnvelopeChangeRequestResolveInput = {
+  envelopeId: string;
+  requestId: string;
+  status: SignChangeRequestResolveStatus;
+  idempotencyKey?: string | undefined;
+};
+export const zSignEnvelopeChangeRequestResolveInput: z.ZodType<
+  SignEnvelopeChangeRequestResolveInput,
+  SignEnvelopeChangeRequestResolveInput
+> = z.strictObject({
+  envelopeId: zId,
+  requestId: zId,
+  status: zSignChangeRequestResolveStatus,
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+
+export type SignEnvelopeChangeRequestResolveResult = {
+  requestId: string;
+  status: SignChangeRequestResolveStatus;
+  resolvedAt: string;
+};
+export const zSignEnvelopeChangeRequestResolveResult: z.ZodType<
+  SignEnvelopeChangeRequestResolveResult,
+  SignEnvelopeChangeRequestResolveResult
+> = z.strictObject({
+  requestId: zId,
+  status: zSignChangeRequestResolveStatus,
+  resolvedAt: z.string(),
+});
+
+export const zSignEnvelopeChangeRequestsSummarizeInput = z.strictObject({
+  envelopeId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignEnvelopeChangeRequestsSummarizeInput = z.infer<typeof zSignEnvelopeChangeRequestsSummarizeInput>;
+
+export type SignEnvelopeChangeRequestsSummarizeResult = {
+  ai: 'used' | 'off' | 'budget' | 'busy' | 'failed' | 'no_requests';
+  summaryText: string | null;
+  tainted: true;
+};
+export const zSignEnvelopeChangeRequestsSummarizeResult: z.ZodType<
+  SignEnvelopeChangeRequestsSummarizeResult,
+  SignEnvelopeChangeRequestsSummarizeResult
+> = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed', 'no_requests']),
+  summaryText: z.string().nullable(),
+  tainted: z.literal(true),
+});

@@ -169,6 +169,7 @@ export type ProjectViewMode =
   | 'triage'
   | 'analytics'
   | 'portal'
+  | 'snags_warranty'
   | 'notes'
   | 'automations';
 export type ProjectStatusFilter = 'open' | ProjectStatus | 'all';
@@ -184,6 +185,7 @@ const PROJECT_VIEW_MODES = new Set<ProjectViewMode>([
   'triage',
   'analytics',
   'portal',
+  'snags_warranty',
   'notes',
   'automations',
 ]);

@@ -8,6 +8,7 @@ import {
   PROJECT_WORK_ORDER_STATUSES,
   PROJECT_WORK_ORDER_TITLE_MAX,
   type ProjectBudgetCurrency,
+  type ProjectBudgetLine,
   type ProjectStatus,
   type ProjectTaskCard,
   type ProjectWorkOrderItem,
@@ -62,6 +63,7 @@ export interface ProjectWorkOrdersCardProps {
   canView?: boolean | undefined;
   projectCurrency?: ProjectBudgetCurrency | undefined;
   tasks?: readonly ProjectTaskCard[] | undefined;
+  budgetLines?: readonly ProjectBudgetLine[] | undefined;
   scopeActionSlot?: ((ctx: ProjectWorkOrderScopeActionContext) => ReactNode) | undefined;
   auditPanelSlot?: ((ctx: ProjectWorkOrderAuditSlotContext) => ReactNode) | undefined;
   apPendingCount?: number | undefined;
@@ -76,6 +78,7 @@ export function ProjectWorkOrdersCard({
   canView = canManage,
   projectCurrency = 'VND',
   tasks = [],
+  budgetLines,
   scopeActionSlot,
   auditPanelSlot,
   apPendingCount,
@@ -140,6 +143,28 @@ export function ProjectWorkOrdersCard({
     enabled: initialListData === undefined && canView && projectId !== '',
     placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedSlug, () => readLiveOrgSlug()),
   });
+
+  const budgetLinesQuery = useQuery({
+    ...orpc.projects.budgetLines.list.queryOptions({
+      input: { projectId, includeArchived: true },
+    }),
+    enabled: canView && projectId !== '' && budgetLines === undefined,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const resolvedBudgetLines = useMemo<readonly ProjectBudgetLine[]>(
+    () =>
+      budgetLines ??
+      (Array.isArray(budgetLinesQuery.data?.lines) ? budgetLinesQuery.data.lines : []),
+    [budgetLines, budgetLinesQuery.data?.lines],
+  );
+
+  const budgetLineById = useMemo(() => {
+    const map = new Map<string, ProjectBudgetLine>();
+    for (const line of resolvedBudgetLines) map.set(line.id, line);
+    return map;
+  }, [resolvedBudgetLines]);
 
   const rotateMutation = useMutation(orpc.projects.workOrders.rotateLink.mutationOptions());
 
@@ -468,6 +493,20 @@ export function ProjectWorkOrdersCard({
                       {t(`status.${order.status}`)}
                     </Badge>
                     <Badge variant="outline">{t(`vendorKinds.${order.vendorKind}`)}</Badge>
+                    {order.budgetLineId !== null && (
+                      <Badge
+                        variant="secondary"
+                        className="font-mono"
+                        aria-label={
+                          budgetLineById.has(order.budgetLineId)
+                            ? `${budgetLineById.get(order.budgetLineId)!.code} - ${budgetLineById.get(order.budgetLineId)!.name}`
+                            : undefined
+                        }
+                        data-testid={`work-order-budget-line-badge-${order.id}`}
+                      >
+                        {budgetLineById.get(order.budgetLineId)?.code ?? t('budgetLineLinkedFallback')}
+                      </Badge>
+                    )}
 
                     {order.pitReminderRequired && (
                       <Badge variant="warning" data-testid={`work-order-pit-badge-${order.id}`}>
@@ -625,6 +664,7 @@ export function ProjectWorkOrdersCard({
         projectCurrency={projectCurrency}
         financeEnabled={financeEnabled}
         tasks={tasks}
+        budgetLines={resolvedBudgetLines}
         editingWorkOrder={editingOrder}
         onSaved={() => resetPagination()}
         scopeActionSlot={effectiveScopeActionSlot}

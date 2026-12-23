@@ -26,6 +26,7 @@ import {
   CeremonyCommentsDrawer,
   CeremonyCommentsTrigger,
 } from '../components/sign/ceremony-comments-drawer.tsx';
+import { CeremonyChangeRequestModal } from '../components/sign/ceremony-change-request-modal.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import {
   getBrandedCtaAttributes,
@@ -2214,6 +2215,7 @@ export function SignCeremonyPage() {
             submitting={submitting}
             submitError={submitError}
             declineOpen={declineOpen}
+            signingToken={token}
             declineReason={declineReason}
             declining={declining}
             declineError={declineError}
@@ -2483,6 +2485,7 @@ export interface SignCeremonyReadyViewProps {
   onConsentChange: (checked: boolean) => void;
   onSubmit: () => void;
   onDeclineOpenChange: (open: boolean) => void;
+  signingToken?: string | null | undefined;
   onDeclineReasonChange: (reason: string) => void;
   onDeclineSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
   onDelegateOpenChange?: (open: boolean) => void;
@@ -2601,6 +2604,8 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const common = useTranslations('common');
   const [mobileTermsOpen, setMobileTermsOpen] = useState(false);
   const [draftPreviewOpen, setDraftPreviewOpen] = useState(false);
+  const [changeRequestOpen, setChangeRequestOpen] = useState(false);
+  const tChangeRequests = useTranslations('sign.changeRequests');
   const [imageErrors, setImageErrors] = useState<Record<string, string | null>>({});
   const [imageProcessingId, setImageProcessingId] = useState<string | null>(null);
 
@@ -3416,9 +3421,28 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           <Card data-testid="ceremony-attachment-checklist-card">
             <CardHeader className="pb-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 space-y-0.5">
+                <div className="min-w-0 space-y-1">
                   <CardTitle className="text-sm">{t('attachmentChecklistTitle')}</CardTitle>
                   <p className="text-xs text-muted-foreground">{t('attachmentChecklistSubtitle')}</p>
+                  <div
+                    className="inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-1 text-xs font-medium text-foreground"
+                    data-testid="ceremony-attachment-watermark-badge"
+                  >
+                    <svg
+                      viewBox="0 0 20 20"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={1.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-primary"
+                    >
+                      <path d="M10 2.5 4 5v4.5c0 3.7 2.5 6.9 6 8 3.5-1.1 6-4.3 6-8V5l-6-2.5Z" />
+                      <path d="m7.5 10 1.8 1.8 3.4-3.6" />
+                    </svg>
+                    <span>{t('attachmentWatermarkReassurance')}</span>
+                  </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge
@@ -3518,6 +3542,12 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         </Badge>
                       </div>
                       <p className="text-xs text-muted-foreground">{t('attachmentAcceptHint')}</p>
+                      <p
+                        className="text-xs font-medium text-primary"
+                        data-testid={`ceremony-attachment-watermark-hint-${field.id}`}
+                      >
+                        {t('attachmentWatermarkShortNote')}
+                      </p>
                       {isMissingHighlighted && missingReason ? (
                         <p
                           id={`ceremony-field-error-${field.id}`}
@@ -4009,6 +4039,12 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                             ) : (
                               <p className="text-xs text-muted-foreground">{t('attachmentAcceptHint')}</p>
                             )}
+                            <p
+                              className="text-xs font-medium text-primary"
+                              data-testid={`ceremony-attachment-inline-watermark-hint-${field.id}`}
+                            >
+                              {t('attachmentWatermarkShortNote')}
+                            </p>
                             {fieldAttachmentError ? <ErrorText>{fieldAttachmentError}</ErrorText> : null}
                           </>
                         );
@@ -4306,6 +4342,17 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               >
                 {t(isApproverCeremony ? 'approverDeclineButton' : 'declineButton')}
               </Button>
+              {props.signingToken && !isInPerson ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => setChangeRequestOpen(true)}
+                  data-testid="ceremony-change-request-btn"
+                >
+                  {tChangeRequests('triggerButton')}
+                </Button>
+              ) : null}
               {canDelegateCeremony ? (
                 <Button
                   type="button"
@@ -4518,6 +4565,27 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           );
         })()
       ) : null}
+
+      {props.signingToken && !isInPerson ? (() => {
+        let priorPages = 0;
+        let totalPages = 0;
+        for (const doc of packetDocuments) {
+          const docPages = Math.max(1, doc.pageCount ?? 1);
+          if (doc.docIndex < activeDoc.docIndex) {
+            priorPages += docPages;
+          }
+          totalPages += docPages;
+        }
+        return (
+          <CeremonyChangeRequestModal
+            open={changeRequestOpen}
+            onOpenChange={setChangeRequestOpen}
+            token={props.signingToken}
+            currentPage={priorPages + Math.max(1, props.pageNumber)}
+            pageCount={Math.max(1, totalPages)}
+          />
+        );
+      })() : null}
 
       <Dialog open={props.declineOpen} onOpenChange={props.onDeclineOpenChange}>
         <DialogContent className="sm:max-w-md" variant="destructive" closeLabel={common('close')}>

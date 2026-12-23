@@ -498,7 +498,19 @@ export type ExternalMcpActionProposalTable = Refine<
 
 // Outbound mail (Email plan §3.2-3.3, #538): one row per mail, and the addresses an org must not mail.
 export const MAIL_STREAMS = ['system', 'transactional', 'marketing'] as const;
-export const MAIL_STATUSES = ['queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'suppressed', 'failed', 'ambiguous'] as const;
+export const MAIL_STATUSES = [
+  'queued',
+  'scheduled',
+  'sending',
+  'sent',
+  'delivered',
+  'bounced',
+  'complained',
+  'suppressed',
+  'failed',
+  'ambiguous',
+  'cancelled',
+] as const;
 export type MailStatus = (typeof MAIL_STATUSES)[number];
 export type MailMessageTable = Refine<
   G.KernelMailMessageTable,
@@ -1653,6 +1665,8 @@ export const QUOTE_LINE_KINDS = ['item', 'text'] as const;
 export const QUOTE_PAYMENT_STATUSES = ['unpaid', 'proposed', 'paid'] as const;
 export const QUOTE_PAYMENT_PROPOSED_SOURCES = ['bank_feed', 'payment_collection'] as const;
 export const QUOTE_PAYMENT_PAID_SOURCES = ['bank_feed', 'payment_collection', 'manual'] as const;
+export const QUOTE_CUSTOMER_RESPONSE_ACTIONS = ['decline', 'request_revision'] as const;
+export const QUOTE_DECLINE_REASON_CODES = ['price', 'scope', 'timeline', 'other'] as const;
 export type CrmQuoteTable = Refine<
   G.CrmQuoteTable,
   {
@@ -1663,6 +1677,16 @@ export type CrmQuoteTable = Refine<
     payment_proposed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
     payment_dismissed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
     payment_paid_source: (typeof QUOTE_PAYMENT_PAID_SOURCES)[number] | null;
+    customer_response_action: ColumnType<
+      (typeof QUOTE_CUSTOMER_RESPONSE_ACTIONS)[number] | null,
+      (typeof QUOTE_CUSTOMER_RESPONSE_ACTIONS)[number] | null | undefined,
+      never
+    >;
+    customer_response_reason_code: ColumnType<
+      (typeof QUOTE_DECLINE_REASON_CODES)[number] | null,
+      (typeof QUOTE_DECLINE_REASON_CODES)[number] | null | undefined,
+      never
+    >;
   }
 >;
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
@@ -3961,6 +3985,73 @@ export type ProjectsProjectBudgetLineTable = Refine<
   }
 >;
 
+export const PROJECT_WARRANTY_RETENTION_STATUSES = [
+  'none',
+  'held',
+  'release_proposed',
+  'released',
+  'forfeited',
+] as const;
+export type ProjectWarrantyRetentionStatus = (typeof PROJECT_WARRANTY_RETENTION_STATUSES)[number];
+
+export const PROJECT_WARRANTY_MAINTENANCE_CADENCES = [
+  'none',
+  'monthly',
+  'quarterly',
+  'semi_annual',
+  'annual',
+] as const;
+export type ProjectWarrantyMaintenanceCadence = (typeof PROJECT_WARRANTY_MAINTENANCE_CADENCES)[number];
+
+export const PROJECT_WARRANTY_STATUSES = ['active', 'expired', 'closed', 'voided'] as const;
+export type ProjectWarrantyStatus = (typeof PROJECT_WARRANTY_STATUSES)[number];
+
+export type ProjectsProjectWarrantyTable = Refine<
+  G.ProjectsProjectWarrantyTable,
+  {
+    retention_currency: Generated<ProjectBudgetCurrency>;
+    retention_status: Generated<ProjectWarrantyRetentionStatus>;
+    maintenance_cadence: Generated<ProjectWarrantyMaintenanceCadence>;
+    status: Generated<ProjectWarrantyStatus>;
+  }
+>;
+
+export const PROJECT_SNAG_SEVERITIES = ['critical', 'major', 'minor'] as const;
+export type ProjectSnagSeverity = (typeof PROJECT_SNAG_SEVERITIES)[number];
+
+export const PROJECT_SNAG_STATUSES = ['open', 'in_progress', 'fixed', 'verified', 'wont_fix'] as const;
+export type ProjectSnagStatus = (typeof PROJECT_SNAG_STATUSES)[number];
+
+export const PROJECT_SNAG_ORIGINS = ['internal', 'portal_defect'] as const;
+export type ProjectSnagOrigin = (typeof PROJECT_SNAG_ORIGINS)[number];
+
+export const PROJECT_SNAG_COVERAGE_VERDICTS = [
+  'unassessed',
+  'covered',
+  'out_of_scope',
+  'billable_change',
+] as const;
+export type ProjectSnagCoverageVerdict = (typeof PROJECT_SNAG_COVERAGE_VERDICTS)[number];
+
+export const PROJECT_SNAG_PHOTO_CONTENT_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/pdf',
+] as const;
+export type ProjectSnagPhotoContentType = (typeof PROJECT_SNAG_PHOTO_CONTENT_TYPES)[number];
+
+export type ProjectsProjectSnagTable = Refine<
+  G.ProjectsProjectSnagTable,
+  {
+    severity: Generated<ProjectSnagSeverity>;
+    status: Generated<ProjectSnagStatus>;
+    origin: Generated<ProjectSnagOrigin>;
+    coverage_verdict: Generated<ProjectSnagCoverageVerdict>;
+    photo_content_type: ProjectSnagPhotoContentType | null;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -4378,6 +4469,13 @@ export const SIGN_COMMENT_AUTHOR_TYPES = ['signer', 'member'] as const;
 export type SignCommentAuthorType = (typeof SIGN_COMMENT_AUTHOR_TYPES)[number];
 export const SIGN_COMMENT_STATUSES = ['open', 'answered', 'resolved'] as const;
 export type SignCommentStatus = (typeof SIGN_COMMENT_STATUSES)[number];
+
+export const SIGN_CHANGE_REQUEST_STATUSES = ['open', 'addressed', 'dismissed'] as const;
+export type SignChangeRequestStatus = (typeof SIGN_CHANGE_REQUEST_STATUSES)[number];
+
+export interface SignEnvelopeChangeRequestTable extends Omit<G.SignEnvelopeChangeRequestTable, 'status'> {
+  status: Generated<SignChangeRequestStatus>;
+}
 export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
 export type SignDepositAmountMode = (typeof SIGN_DEPOSIT_AMOUNT_MODES)[number];
 export const SIGN_APPROVAL_MODES = ['sequential', 'all', 'any'] as const;
@@ -4927,9 +5025,11 @@ type Refined = Tables<{
   'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
+  'ludy_projects.project_snag': ProjectsProjectSnagTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_field_value': G.ProjectsProjectTaskFieldValueTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
+  'ludy_projects.project_warranty': ProjectsProjectWarrantyTable;
   'ludy_projects.project_work_order': ProjectsProjectWorkOrderTable;
   'ludy_projects.project_work_order_attachment': ProjectsProjectWorkOrderAttachmentTable;
   'ludy_projects.project_work_order_submission': ProjectsProjectWorkOrderSubmissionTable;
@@ -4950,6 +5050,7 @@ type Refined = Tables<{
   'ludy_sign.envelope': SignEnvelopeTable;
   'ludy_sign.envelope_anchor_receipt': SignEnvelopeAnchorReceiptTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
+  'ludy_sign.envelope_change_request': SignEnvelopeChangeRequestTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;

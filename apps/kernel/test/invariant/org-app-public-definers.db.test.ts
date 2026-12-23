@@ -64,118 +64,31 @@ interface PendingEntry {
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11285 (eSign Wave 37C Slice 105): ludy_sign.public_record_page_engagement(text,integer,integer) graduated to CHECKED below.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook_{resolve,post} graduated to CHECKED below.
-  // #11819 (External Email API v1.3, Step 0): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'email') + entitledTo(..., 'email') in email-api-v1.ts.
+  // #11819 (External Email API v1.3, graduated from Step 0 #11821): 5 ludy_email.api_v1_* definers graduated to CHECKED below.
+  // #11829 (Projects Wave 37C Slice 1, graduated from Step 0b #11836): ludy_projects.portal_defect_{submit,photo_preflight,photo_commit} graduated to CHECKED below.
+  // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.public_submit_change_request(text,integer,text,text) graduated to CHECKED below.
+  // #11935 (CRM public quote decline and revision request, graduated from Step 0 #11943): ludy_crm.quote_link_decline graduated to CHECKED below.
+  // #11940 (Wave C5b per-org BYO email provider accounts, Step 0): orgless ludy_app webhook lookup and org-bound event enqueue definers enforcing org_app_on(org_id, 'email') + runtime.appOn(..., 'email') + entitledTo(..., 'email') in email-provider-webhook.ts.
   {
-    fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text,timestamp with time zone,jsonb)',
+    fn: 'ludy_email.provider_account_webhook_lookup(text,text)',
     app: 'email',
     mode: 'direct',
     entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
+    callerFile: 'email-provider-webhook.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#11819 (External Email API v1.3 Step 0: scheduled sendAt and custom tags overload for api_v1_send gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
+    reason: '#11940 (Step 0: orgless BYO email provider webhook account lookup definer enforcing org_app_on(org_id, email), active tenant, active account with webhook_configured = true, and runtime.appOn(..., email) + entitledTo(..., email) in email-provider-webhook.ts)',
     expires: '2027-07-31',
   },
   {
-    fn: 'ludy_email.api_v1_resolve_batch_context(text,text[],uuid[],text[])',
+    fn: 'ludy_email.provider_event_enqueue(uuid,text,jsonb)',
     app: 'email',
     mode: 'direct',
     entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
+    callerFile: 'email-provider-webhook.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#11819 (External Email API v1.3 Step 0: batch sender domain and template resolver gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_email.api_v1_send_batch(text,text,text,jsonb)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11819 (External Email API v1.3 Step 0: idempotent batch transactional send for 1..100 items gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_email.api_v1_message_cancel(text,uuid)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11819 (External Email API v1.3 Step 0: atomic cancel for still-scheduled source = email.api_v1 messages gated by email:send scope, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_email.api_v1_suppressions_list(text,text,text,integer,integer)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11819 (External Email API v1.3 Step 0: paginated org-scoped suppression list read with masked hash prefixes gated by email:read scope, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-  // #11829 (Projects Wave 37C Slice 1, Step 0b #11836): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'projects') + publicPageAllowed in projects-portal.ts.
-  {
-    fn: 'ludy_projects.portal_defect_submit(text,text,text,text,text,uuid,text,text,text,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect intake definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_projects.portal_defect_photo_preflight(text,uuid,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect photo preflight definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_projects.portal_defect_photo_commit(text,uuid,text,text,text,text,bigint,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11836 (Wave 37C Step 0b for #11829: public client portal warranty defect photo commit definer gated by org_app_on(org_id, projects), allow_defect_intake, optional OTP, and publicPageAllowed)',
-    expires: '2027-07-31',
-  },
-  // #11935 (Batch 92 main Step 0): public CRM quote decline and revision request definer enforcing org_app_on(org_id, 'crm') + publicPageAllowed in quote-link.ts.
-  {
-    fn: 'ludy_crm.quote_link_decline(text,text,text,text,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'quote-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11935 (Batch 92 main Step 0: public CRM quote decline and revision request definer gated by org_app_on(org_id, crm) and publicPageAllowed)',
-    expires: '2027-07-31',
-  },
-  // #11871 (Wave 38B Slice 108, Batch 92 main Step 0): public eSign counterparty clause change-request definer enforcing org_app_on(org_id, 'sign') + resolvePublicToken in sign-link.ts.
-  {
-    fn: 'ludy_sign.public_submit_change_request(text,integer,text,text)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#11871 (Wave 38B Slice 108 Batch 92 main Step 0: public eSign clause change-request definer gated by org_app_on(org_id, sign) and resolvePublicToken)',
+    reason: '#11940 (Step 0: org-scoped BYO email provider webhook event enqueue definer enforcing org_app_on(org_id, email), active tenant, active provider_account with webhook_configured = true, backlog caps, and runtime.appOn(..., email) + entitledTo(..., email) in email-provider-webhook.ts)',
     expires: '2027-07-31',
   },
 ];
@@ -253,6 +166,21 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   ],
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
+  [
+    'ludy_email.provider_account_secret_put(uuid,text,bytea)',
+    'sealed-context owner-only definer (requires ctx_org_id, ctx_user_id, ctx_agent_id() IS NULL, active tenant, owner role, and matching provider_account in ctx_org_id); reachable only via Runtime.execute(email.provider.configure) after MODULE_OFF, entitlement, and fresh MFA (#11940)',
+    { reason: '#11940 (Wave C5b per-org BYO email provider sealed credential put definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_email.provider_account_secret_get(uuid)',
+    'sealed-context owner-only definer (requires ctx_org_id, ctx_user_id, ctx_agent_id() IS NULL, active tenant, and owner role); returns sealed (key_id, envelope) only inside ctx_org_id for email.provider.test and secret preservation on metadata update (#11940)',
+    { reason: '#11940 (Wave C5b per-org BYO email provider sealed credential get definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_email.provider_account_secret_drop(uuid)',
+    'sealed-context owner-only definer (requires ctx_org_id, ctx_user_id, ctx_agent_id() IS NULL, active tenant, and owner role); deletes sealed secret row in ctx_org_id (#11940)',
+    { reason: '#11940 (Wave C5b per-org BYO email provider sealed credential drop definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -280,6 +208,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.quote_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.quote_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.quote_link_accept(text,smallint[],text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.quote_link_decline(text,text,text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
@@ -313,6 +242,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.public_verify_certificate(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_record_view(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_record_page_engagement(text,integer,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_submit_change_request(text,integer,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_request_otp(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_request_otp(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_verify_otp(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
@@ -398,7 +328,12 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text,timestamp with time zone,jsonb)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_resolve_batch_context(text,text[],uuid[],text[])', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_send_batch(text,text,text,jsonb)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_message_get(text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_message_cancel(text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_suppressions_list(text,text,text,integer,integer)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_contact_upsert(text,text,text,text,text,text,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_subscription_record(text,text,text,uuid,text,uuid,text,text,jsonb,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_audience_members_mutate(text,uuid,text,uuid[])', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
@@ -437,6 +372,10 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_finance.balance_confirmation_public_respond(text,text,text,text,numeric)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'balance-confirm-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_messenger.incoming_webhook_resolve(text)', app: 'messenger', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'messenger-incoming-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_messenger.incoming_webhook_post(uuid,uuid,uuid,text,text,jsonb,text)', app: 'messenger', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'messenger-incoming-webhook.ts', secdef: true, appExecutable: true },
+  // #11829 (Projects Wave 37C Slice 1, Step 0b #11836): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'projects') + publicPageAllowed in projects-portal.ts.
+  { fn: 'ludy_projects.portal_defect_submit(text,text,text,text,text,uuid,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_defect_photo_preflight(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_defect_photo_commit(text,uuid,text,text,text,text,bigint,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -1668,6 +1607,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         } else if (entry.callerFile === 'messenger-incoming-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;
+        } else if (entry.callerFile === 'email-provider-webhook.ts') {
+          expect(src).toMatch(appOnRe);
+          blockGateRe = appOnRe;
         } else if (entry.callerFile === 'sign-link.ts') {
           blockGateRe = /\b(?:isEntitled|resolvePublicToken)\s*\(/;
         } else if (entry.callerFile === 'sign-direct-link.ts') {
@@ -1685,7 +1627,8 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
           if (
             entry.callerFile === 'projects-github-webhook.ts' ||
             entry.callerFile === 'social-listening-webhook.ts' ||
-            entry.callerFile === 'messenger-incoming-webhook.ts'
+            entry.callerFile === 'messenger-incoming-webhook.ts' ||
+            entry.callerFile === 'email-provider-webhook.ts'
           ) {
             expect(block.body, `${entry.callerFile}:${block.name} must enforce entitledTo for ${qualName}`).toMatch(entitledRe);
           }

@@ -30,6 +30,8 @@ const testState = vi.hoisted(() => ({
   nextPdfResult: null as BankStatementParsePdfResult | null,
   nextPreviewData: null as BankImportPreview | null,
   nextGntResult: null as TaxFilingReceiptParseOut | null,
+  // When set, the GNT parse waits for it, so a test can act while the parse is in flight.
+  gntParseGate: null as Promise<void> | null,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -85,6 +87,7 @@ vi.mock('../src/lib/api.ts', async () => {
         taxFilingReceipts: {
           parse: async (input: Record<string, unknown>) => {
             testState.gntParseCalls.push(input);
+            if (testState.gntParseGate) await testState.gntParseGate;
             if (!testState.nextGntResult) throw new Error('missing mock GNT result');
             return testState.nextGntResult;
           },
@@ -536,6 +539,7 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     testState.nextPdfResult = null;
     testState.nextPreviewData = null;
     testState.nextGntResult = null;
+    testState.gntParseGate = null;
     setActiveLocale('vi');
   });
 
@@ -734,6 +738,131 @@ describe('Wave 7B-2B interactive PDF Bank Upload + 1-Click GNT Auto-Prefill (mou
     });
     expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
     expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+  });
+
+  it('drops an in-flight GNT parse when the user picks a newer file by hand (#10993)', async () => {
+    let releaseParse: () => void = () => undefined;
+    testState.gntParseGate = new Promise<void>((resolve) => {
+      releaseParse = resolve;
+    });
+    testState.nextGntResult = SAMPLE_GNT_RESULT({ receiptNumber: 'GNT-STALE-A', taxPeriod: '2026-Q3' });
+
+    root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <TaxFilingReceiptsPanel
+              receiptsData={EMPTY_RECEIPTS_DATA}
+              month="2026-10"
+              legalEntityId={ENTITY_UUID}
+              slug="acme"
+              canFile={true}
+              today={new Date(2026, 9, 22)}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // File A goes to the auto-prefill control and its parse stays in flight.
+    const gntInput = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a'], 'gnt-a.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntParseCalls.length === 1, 'GNT parse of file A to start');
+    expect(container.querySelector('[data-testid="gnt-prefill-loading"]')).not.toBeNull();
+
+    // File B is picked by hand: the parse of A is canceled at once.
+    const manualInput = container.querySelector('[data-testid="receipt-file-input"]');
+    (manualInput as unknown as { files: File[] }).files = [
+      new File(['<gnt>b</gnt>'], 'manual-b.xml', { type: 'application/xml' }),
+    ];
+    await act(async () => {
+      manualInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="gnt-prefill-loading"]')).toBeNull();
+
+    // The slower parse of A now completes and must change nothing.
+    await act(async () => {
+      releaseParse();
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="gnt-prefill-summary"]')).toBeNull();
+    expect(container.querySelector('[data-testid="receipt-number-input"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="receipt-period-input"]')?.value).toBe('2026-10');
+
+    // Submitting records file B, not file A.
+    await waitUntil(
+      () => container.querySelector('[data-testid="receipt-sha256-preview"]') !== null,
+      'the hash of file B',
+    );
+    await act(async () => {
+      container
+        .querySelector('[data-testid="receipt-upload-form"]')
+        ?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntRecordCalls.length === 1, 'the receipt to be recorded');
+    expect(testState.gntRecordCalls[0]).toMatchObject({
+      fileName: 'manual-b.xml',
+      contentType: 'application/xml',
+      period: '2026-10',
+      receiptNumber: null,
+    });
+  });
+
+  it('drops an in-flight GNT parse when the control unmounts, as on an FCT tab switch (#10993)', async () => {
+    let releaseParse: () => void = () => undefined;
+    testState.gntParseGate = new Promise<void>((resolve) => {
+      releaseParse = resolve;
+    });
+    testState.nextGntResult = SAMPLE_GNT_RESULT();
+    const onPrefilled = vi.fn();
+    const render = (shown: boolean) =>
+      act(async () => {
+        root?.render(
+          <I18nProvider>
+            {shown ? (
+              <GntReceiptAutoPrefill
+                canFile={true}
+                slug="acme"
+                legalEntityId={ENTITY_UUID}
+                parsedResult={null}
+                onPrefilled={onPrefilled}
+                onClear={() => undefined}
+              />
+            ) : null}
+          </I18nProvider>,
+        );
+      });
+
+    root = createRoot(container as unknown as Element);
+    await render(true);
+    const gntInput = container.querySelector('[data-testid="gnt-prefill-file-input"]');
+    (gntInput as unknown as { files: File[] }).files = [
+      new File(['%PDF-1.7 a'], 'gnt-a.pdf', { type: 'application/pdf' }),
+    ];
+    await act(async () => {
+      gntInput?.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => testState.gntParseCalls.length === 1, 'GNT parse to start');
+
+    await render(false);
+    await act(async () => {
+      releaseParse();
+      await flushAsync();
+    });
+    expect(onPrefilled).not.toHaveBeenCalled();
+  });
+
+  it('gives the FCT receipt form the same manual-pick cancellation (#10993)', () => {
+    const fctSrc = readFileSync(join(import.meta.dirname, '..', 'src', 'routes', 'fct.tsx'), 'utf8');
+    const handler = fctSrc.slice(fctSrc.indexOf('const handleReceiptFileChange'));
+    expect(handler.slice(0, handler.indexOf('await '))).toContain('setManualPickCount((n) => n + 1)');
+    expect(fctSrc).toContain('resetKey={`${period}:${manualPickCount}`}');
   });
 
   it('enforces fail-closed RBAC by hiding GNT auto-prefill controls when canFile is false', () => {

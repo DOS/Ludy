@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The sales order inputs and the hand-off schema (#2696, ADR-0050): an accept names a quote and the version the caller read, a date is a day, how the yes arrived is one of
-// five, a cancellation needs a reason, a delivery names a line (and a day, if given) and nothing else, and the hand-off carries decimal strings only.
+// The sales order inputs and the hand-off schema (#2696, #11937, ADR-0050): an accept names a quote and the version the caller read, a date is a day, how the yes arrived is one of
+// seven, a cancellation needs a reason, a delivery names a line (with optional day and positive decimal quantity), an undeliver names a line (with optional deliveryId), and the hand-off carries decimal strings only.
 import { describe, expect, it } from 'vitest';
 import { QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, zQuoteAccept, zQuoteAcceptProposal, zQuoteDecline, zSalesOrder, zSalesOrderCancel, zSalesOrderDeliver, zSalesOrderHandoff, zSalesOrderListQuery, zSalesOrderSummary, zSalesOrderUndeliver } from '../src/crm-sales-orders.ts';
 
@@ -124,10 +124,17 @@ describe('delivery inputs (#2697)', () => {
     expect(zSalesOrderDeliver.safeParse({ orderId: id(), lineNo: 1, deliveredOn: '08/11/2026' }).success).toBe(false);
   });
 
-  it('takes nothing a delivery does not carry: no quantity (whole lines only), no stock item', () => {
-    expect(zSalesOrderDeliver.safeParse({ orderId: id(), lineNo: 1, quantity: '1' }).success).toBe(false);
+  it('accepts positive decimal delivery quantities and optional undeliver deliveryId, and rejects invalid quantities or extra fields (#11937)', () => {
+    expect(zSalesOrderDeliver.safeParse({ orderId: id(), lineNo: 1, quantity: '1' }).success).toBe(true);
+    expect(zSalesOrderDeliver.safeParse({ orderId: id(), lineNo: 1, quantity: '0.123456' }).success).toBe(true);
+    expect(zSalesOrderDeliver.safeParse({ orderId: id(), lineNo: 1, quantity: '0' }).success).toBe(false);
+    expect(zSalesOrderDeliver.safeParse({ orderId: id(), lineNo: 1, quantity: '-1' }).success).toBe(false);
+    expect(zSalesOrderDeliver.safeParse({ orderId: id(), lineNo: 1, quantity: '1.1234567' }).success).toBe(false);
+    expect(zSalesOrderDeliver.safeParse({ orderId: id(), lineNo: 1, quantity: 1 }).success).toBe(false);
     expect(zSalesOrderDeliver.safeParse({ orderId: id(), lineNo: 1, stockItemId: id() }).success).toBe(false);
     expect(zSalesOrderUndeliver.safeParse({ orderId: id(), lineNo: 1 }).success).toBe(true);
+    expect(zSalesOrderUndeliver.safeParse({ orderId: id(), lineNo: 1, deliveryId: id() }).success).toBe(true);
+    expect(zSalesOrderUndeliver.safeParse({ orderId: id(), lineNo: 1, deliveryId: 'not-a-uuid' }).success).toBe(false);
     expect(zSalesOrderUndeliver.safeParse({ orderId: id(), lineNo: 1, deliveredOn: '2026-11-08' }).success).toBe(false);
   });
 });

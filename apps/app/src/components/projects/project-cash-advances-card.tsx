@@ -18,6 +18,7 @@ import {
   PROJECT_EXPENSE_VENDOR_MAX,
   isCalendarDate,
   type ProjectBudgetCurrency,
+  type ProjectBudgetLine,
   type ProjectCashAdvance,
   type ProjectCashAdvanceGetResult,
   type ProjectCashAdvanceListResult,
@@ -123,6 +124,7 @@ export interface ProjectCashAdvancesCardProps {
   projectCurrency?: ProjectBudgetCurrency | undefined;
   members?: readonly ProjectCashAdvancesCardMember[] | undefined;
   financeEnabled?: boolean | undefined;
+  budgetLines?: readonly ProjectBudgetLine[] | undefined;
   initialListData?: ProjectCashAdvanceListResult | undefined;
   initialLiveFinanceStatus?: ProjectCashAdvanceLiveFinanceStatusResult | undefined;
 }
@@ -134,12 +136,25 @@ interface CreateAdvanceDraft {
   amount: string;
   advanceDate: string;
   dueDate: string;
+  budgetLineId: string;
+  note: string;
+}
+
+interface EditAdvanceDraft {
+  purpose: string;
+  recipientUserId: string;
+  recipientName: string;
+  amount: string;
+  advanceDate: string;
+  dueDate: string;
+  budgetLineId: string;
   note: string;
 }
 
 interface SettleReceiptDraft {
   title: string;
   category: ProjectExpenseCategory;
+  budgetLineId: string;
   amount: string;
   incurredOn: string;
   vendorName: string;
@@ -235,6 +250,7 @@ export function ProjectCashAdvancesCard({
   projectCurrency = 'VND',
   members = [],
   financeEnabled,
+  budgetLines,
   initialListData,
   initialLiveFinanceStatus,
 }: ProjectCashAdvancesCardProps) {
@@ -265,16 +281,33 @@ export function ProjectCashAdvancesCard({
     amount: '',
     advanceDate: todayLocalIsoDate(),
     dueDate: '',
+    budgetLineId: '',
     note: '',
   }));
   const [createError, setCreateError] = useState<string | null>(null);
   const createFormRef = useRef<HTMLFormElement>(null);
   const createIdempotencyRef = useRef(createTimeEntryIdempotencyTracker());
 
+  const [editingAdvance, setEditingAdvance] = useState<ProjectCashAdvance | null>(null);
+  const [editDraft, setEditDraft] = useState<EditAdvanceDraft>(() => ({
+    purpose: '',
+    recipientUserId: '',
+    recipientName: '',
+    amount: '',
+    advanceDate: todayLocalIsoDate(),
+    dueDate: '',
+    budgetLineId: '',
+    note: '',
+  }));
+  const [editError, setEditError] = useState<string | null>(null);
+  const editFormRef = useRef<HTMLFormElement>(null);
+  const editIdempotencyRef = useRef(createTimeEntryIdempotencyTracker());
+
   const [settleTarget, setSettleTarget] = useState<ProjectCashAdvance | null>(null);
   const [settleDraft, setSettleDraft] = useState<SettleReceiptDraft>(() => ({
     title: '',
     category: 'equipment',
+    budgetLineId: '',
     amount: '',
     incurredOn: todayLocalIsoDate(),
     vendorName: '',
@@ -331,6 +364,8 @@ export function ProjectCashAdvancesCard({
     setLoadMoreError(null);
     setCreateOpen(false);
     setCreateError(null);
+    setEditingAdvance(null);
+    setEditError(null);
     setSettleTarget(null);
     setSettleError(null);
     setReturnTarget(null);
@@ -359,6 +394,48 @@ export function ProjectCashAdvancesCard({
     ...(initialListData !== undefined ? { initialData: initialListData } : {}),
     placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedSlug, () => readLiveOrgSlug()),
   });
+
+  const budgetLinesQuery = useQuery({
+    ...orpc.projects.budgetLines.list.queryOptions({
+      input: { projectId, includeArchived: true },
+    }),
+    enabled: canView && projectId !== '' && budgetLines === undefined,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const resolvedBudgetLines = useMemo<readonly ProjectBudgetLine[]>(
+    () =>
+      budgetLines ??
+      (Array.isArray(budgetLinesQuery.data?.lines) ? budgetLinesQuery.data.lines : []),
+    [budgetLines, budgetLinesQuery.data?.lines],
+  );
+  const budgetLineById = useMemo(() => {
+    const map = new Map<string, ProjectBudgetLine>();
+    for (const line of resolvedBudgetLines) map.set(line.id, line);
+    return map;
+  }, [resolvedBudgetLines]);
+  const selectableCreateBudgetLines = useMemo(
+    () =>
+      resolvedBudgetLines.filter(
+        (line) => line.status !== 'archived' || line.id === createDraft.budgetLineId,
+      ),
+    [resolvedBudgetLines, createDraft.budgetLineId],
+  );
+  const selectableEditBudgetLines = useMemo(
+    () =>
+      resolvedBudgetLines.filter(
+        (line) => line.status !== 'archived' || line.id === editDraft.budgetLineId,
+      ),
+    [resolvedBudgetLines, editDraft.budgetLineId],
+  );
+  const selectableSettleBudgetLines = useMemo(
+    () =>
+      resolvedBudgetLines.filter(
+        (line) => line.status !== 'archived' || line.id === settleDraft.budgetLineId,
+      ),
+    [resolvedBudgetLines, settleDraft.budgetLineId],
+  );
 
   const data = listQuery.data ?? initialListData;
   const effectiveCurrency = data?.projectCurrency ?? projectCurrency;
@@ -430,6 +507,7 @@ export function ProjectCashAdvancesCard({
   }, [liveStatusData?.items]);
 
   const createAdvance = useMutation(orpc.projects.cashAdvances.create.mutationOptions());
+  const updateAdvance = useMutation(orpc.projects.cashAdvances.update.mutationOptions());
   const settleExpense = useMutation(orpc.projects.cashAdvances.settleExpense.mutationOptions());
   const recordCashReturn = useMutation(orpc.projects.cashAdvances.recordCashReturn.mutationOptions());
   const cancelAdvance = useMutation(orpc.projects.cashAdvances.cancel.mutationOptions());
@@ -543,6 +621,7 @@ export function ProjectCashAdvancesCard({
         purpose,
         recipientName,
         ...(createDraft.recipientUserId !== '' ? { recipientUserId: createDraft.recipientUserId } : {}),
+        ...(createDraft.budgetLineId !== '' ? { budgetLineId: createDraft.budgetLineId } : {}),
         amount: createDraft.amount.trim(),
         advanceDate,
         ...(dueDate !== '' ? { dueDate } : {}),
@@ -563,8 +642,88 @@ export function ProjectCashAdvancesCard({
               amount: '',
               advanceDate: todayLocalIsoDate(),
               dueDate: '',
+              budgetLineId: '',
               note: '',
             });
+          }
+          invalidateCashAdvanceQueries();
+        },
+      },
+    );
+  };
+
+  const handleEditSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!effectiveCanManage || !editingAdvance || updateAdvance.isPending || hasInvalidDate(event.currentTarget)) {
+      return;
+    }
+
+    const purpose = editDraft.purpose.trim();
+    const recipientName = editDraft.recipientName.trim();
+    const advanceDate = editDraft.advanceDate.trim();
+    const dueDate = editDraft.dueDate.trim();
+    const isAmountLocked =
+      editingAdvance.settlementCount > 0 ||
+      money(editingAdvance.settledExpenseAmount).greaterThan(ZERO) ||
+      money(editingAdvance.returnedCashAmount).greaterThan(ZERO) ||
+      editingAdvance.financeAdvanceId !== null ||
+      editingAdvance.financeAdvanceProposalId !== null;
+
+    if (purpose === '') {
+      setEditError(t('titleRequiredError'));
+      focusFirstInvalid(editFormRef.current);
+      return;
+    }
+    if (!isAmountLocked && recipientName === '') {
+      setEditError(t('recipientRequiredError'));
+      focusFirstInvalid(editFormRef.current);
+      return;
+    }
+    if (!isAmountLocked && !isValidExpenseAmountInput(editDraft.amount)) {
+      setEditError(t('amountInvalidError'));
+      focusFirstInvalid(editFormRef.current);
+      return;
+    }
+    if (!isAmountLocked && !isCalendarDate(advanceDate)) {
+      setEditError(t('dateInvalidError'));
+      focusFirstInvalid(editFormRef.current);
+      return;
+    }
+    if (dueDate !== '' && !isCalendarDate(dueDate)) {
+      setEditError(t('dueDateInvalidError'));
+      focusFirstInvalid(editFormRef.current);
+      return;
+    }
+
+    setEditError(null);
+    const originEpoch = getCacheEpoch(queryClient);
+    const originLiveOrg = captureCurrentOrg();
+
+    updateAdvance.mutate(
+      {
+        projectId,
+        advanceId: editingAdvance.id,
+        purpose,
+        budgetLineId: editDraft.budgetLineId === '' ? null : editDraft.budgetLineId,
+        dueDate: dueDate === '' ? null : dueDate,
+        note: editDraft.note.trim() === '' ? null : editDraft.note.trim(),
+        ...(!isAmountLocked
+          ? {
+              recipientUserId: editDraft.recipientUserId === '' ? null : editDraft.recipientUserId,
+              recipientName,
+              amount: editDraft.amount.trim(),
+              advanceDate,
+            }
+          : {}),
+        idempotencyKey: editIdempotencyRef.current.current(),
+      },
+      {
+        onSuccess: () => {
+          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
+          editIdempotencyRef.current.rotate();
+          if (mountedRef.current) {
+            setEditingAdvance(null);
+            resetPagination();
           }
           invalidateCashAdvanceQueries();
         },
@@ -598,10 +757,16 @@ export function ProjectCashAdvancesCard({
     const originEpoch = getCacheEpoch(queryClient);
     const originLiveOrg = captureCurrentOrg();
 
+    const inheritedLineId = settleTarget.budgetLineId ?? '';
+    const hasOverrideBudgetLine = settleDraft.budgetLineId !== inheritedLineId;
+
     settleExpense.mutate(
       {
         projectId,
         advanceId: settleTarget.id,
+        ...(hasOverrideBudgetLine
+          ? { budgetLineId: settleDraft.budgetLineId === '' ? null : settleDraft.budgetLineId }
+          : {}),
         title,
         category: settleDraft.category,
         amount: settleDraft.amount.trim(),
@@ -973,6 +1138,31 @@ export function ProjectCashAdvancesCard({
               />
             </div>
 
+            {(selectableCreateBudgetLines.length > 0 || createDraft.budgetLineId !== '') && (
+              <div className="space-y-1 sm:col-span-2">
+                <Label htmlFor={`${idPrefix}-adv-budget-line`} className="text-xs">
+                  {t('budgetLineLabel')}
+                </Label>
+                <NativeSelect
+                  id={`${idPrefix}-adv-budget-line`}
+                  value={createDraft.budgetLineId}
+                  onChange={(e) => {
+                    createIdempotencyRef.current.rotate();
+                    setCreateDraft((prev) => ({ ...prev, budgetLineId: e.target.value }));
+                  }}
+                  className="w-full text-xs [&>select]:min-h-11"
+                  data-testid="cash-advance-budget-line-select"
+                >
+                  <NativeSelectOption value="">{t('budgetLineNoneOption')}</NativeSelectOption>
+                  {selectableCreateBudgetLines.map((line) => (
+                    <NativeSelectOption key={line.id} value={line.id}>
+                      {line.code} - {line.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
+
             <div className="space-y-1 sm:col-span-2">
               <Label htmlFor={`${idPrefix}-adv-note`} className="text-xs">
                 {t('noteLabel')}
@@ -1157,6 +1347,20 @@ export function ProjectCashAdvancesCard({
                           {t('overdueBadge')}
                         </Badge>
                       )}
+                      {advance.budgetLineId !== null && (
+                        <Badge
+                          variant="secondary"
+                          className="h-5 px-1.5 font-mono text-xs"
+                          aria-label={
+                            budgetLineById.has(advance.budgetLineId)
+                              ? `${budgetLineById.get(advance.budgetLineId)!.code} - ${budgetLineById.get(advance.budgetLineId)!.name}`
+                              : undefined
+                          }
+                          data-testid={`cash-advance-budget-line-badge-${advance.id}`}
+                        >
+                          {budgetLineById.get(advance.budgetLineId)?.code ?? t('budgetLineLinkedFallback')}
+                        </Badge>
+                      )}
                       {effectiveFinanceEnabled && liveItem && (
                         <Badge
                           variant={financeStatusBadgeVariant(liveItem)}
@@ -1280,13 +1484,43 @@ export function ProjectCashAdvancesCard({
                           size="sm"
                           className="min-h-11 px-2.5 text-xs md:min-h-8"
                           onClick={() => {
+                            editIdempotencyRef.current.rotate();
+                            setEditError(null);
+                            updateAdvance.reset();
+                            setSettleTarget(null);
+                            setReturnTarget(null);
+                            setEditingAdvance(advance);
+                            setEditDraft({
+                              purpose: advance.purpose,
+                              recipientUserId: advance.recipientUserId ?? '',
+                              recipientName: advance.recipientName,
+                              amount: advance.amount,
+                              advanceDate: advance.advanceDate,
+                              dueDate: advance.dueDate ?? '',
+                              budgetLineId: advance.budgetLineId ?? '',
+                              note: advance.note ?? '',
+                            });
+                          }}
+                          data-testid={`cash-advance-edit-btn-${advance.id}`}
+                        >
+                          {t('editBtn')}
+                        </Button>
+
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 px-2.5 text-xs md:min-h-8"
+                          onClick={() => {
                             settleIdempotencyRef.current.rotate();
                             setSettleError(null);
+                            setEditingAdvance(null);
                             setReturnTarget(null);
                             setSettleTarget(advance);
                             setSettleDraft({
                               title: '',
                               category: 'equipment',
+                              budgetLineId: advance.budgetLineId ?? '',
                               amount: '',
                               incurredOn: todayLocalIsoDate(),
                               vendorName: '',
@@ -1464,6 +1698,178 @@ export function ProjectCashAdvancesCard({
                   </div>
                 </div>
 
+                {editingAdvance?.id === advance.id && (() => {
+                  const isAmountLocked =
+                    advance.settlementCount > 0 ||
+                    money(advance.settledExpenseAmount).greaterThan(ZERO) ||
+                    money(advance.returnedCashAmount).greaterThan(ZERO) ||
+                    advance.financeAdvanceId !== null ||
+                    advance.financeAdvanceProposalId !== null;
+                  return (
+                    <form
+                      ref={editFormRef}
+                      noValidate
+                      onSubmit={handleEditSubmit}
+                      className="space-y-2.5 rounded-md border border-border bg-background p-3"
+                      data-testid={`cash-advance-edit-form-${advance.id}`}
+                    >
+                      <p className="text-xs font-semibold text-foreground">{t('editFormTitle')}</p>
+                      <div className="grid gap-2.5 sm:grid-cols-2">
+                        <div className="space-y-1 sm:col-span-2">
+                          <Label htmlFor={`${idPrefix}-edit-purpose`} className="text-xs">
+                            {t('titleLabel')}
+                          </Label>
+                          <Input
+                            id={`${idPrefix}-edit-purpose`}
+                            maxLength={PROJECT_CASH_ADVANCE_PURPOSE_MAX}
+                            value={editDraft.purpose}
+                            onChange={(e) => {
+                              editIdempotencyRef.current.rotate();
+                              setEditDraft((prev) => ({ ...prev, purpose: e.target.value }));
+                            }}
+                            className="min-h-11 text-xs"
+                            required
+                          />
+                        </div>
+
+                        {!isAmountLocked && (
+                          <>
+                            <div className="space-y-1">
+                              <Label htmlFor={`${idPrefix}-edit-recipient`} className="text-xs">
+                                {t('recipientNameLabel')}
+                              </Label>
+                              <Input
+                                id={`${idPrefix}-edit-recipient`}
+                                maxLength={PROJECT_CASH_ADVANCE_RECIPIENT_NAME_MAX}
+                                value={editDraft.recipientName}
+                                onChange={(e) => {
+                                  editIdempotencyRef.current.rotate();
+                                  setEditDraft((prev) => ({ ...prev, recipientName: e.target.value }));
+                                }}
+                                className="min-h-11 text-xs"
+                                required
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <Label htmlFor={`${idPrefix}-edit-amount`} className="text-xs">
+                                {t('amountLabel', { currency: advance.currency })}
+                              </Label>
+                              <Input
+                                id={`${idPrefix}-edit-amount`}
+                                type="text"
+                                inputMode="decimal"
+                                value={editDraft.amount}
+                                onChange={(e) => {
+                                  editIdempotencyRef.current.rotate();
+                                  setEditDraft((prev) => ({ ...prev, amount: e.target.value }));
+                                }}
+                                className="min-h-11 text-xs tabular-nums"
+                                required
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <Label htmlFor={`${idPrefix}-edit-date`} className="text-xs">
+                                {t('disbursedOnLabel')}
+                              </Label>
+                              <DateInput
+                                id={`${idPrefix}-edit-date`}
+                                value={editDraft.advanceDate}
+                                inputClassName="min-h-11"
+                                onChange={(val) => {
+                                  editIdempotencyRef.current.rotate();
+                                  setEditDraft((prev) => ({ ...prev, advanceDate: val }));
+                                }}
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        <div className="space-y-1">
+                          <Label htmlFor={`${idPrefix}-edit-due`} className="text-xs">
+                            {t('settlementDueOnLabel')}
+                          </Label>
+                          <DateInput
+                            id={`${idPrefix}-edit-due`}
+                            value={editDraft.dueDate}
+                            inputClassName="min-h-11"
+                            onChange={(val) => {
+                              editIdempotencyRef.current.rotate();
+                              setEditDraft((prev) => ({ ...prev, dueDate: val }));
+                            }}
+                          />
+                        </div>
+
+                        {(selectableEditBudgetLines.length > 0 || editDraft.budgetLineId !== '') && (
+                          <div className="space-y-1 sm:col-span-2">
+                            <Label htmlFor={`${idPrefix}-edit-budget-line`} className="text-xs">
+                              {t('budgetLineLabel')}
+                            </Label>
+                            <NativeSelect
+                              id={`${idPrefix}-edit-budget-line`}
+                              value={editDraft.budgetLineId}
+                              onChange={(e) => {
+                                editIdempotencyRef.current.rotate();
+                                setEditDraft((prev) => ({ ...prev, budgetLineId: e.target.value }));
+                              }}
+                              className="w-full text-xs [&>select]:min-h-11"
+                              data-testid="cash-advance-edit-budget-line-select"
+                            >
+                              <NativeSelectOption value="">{t('budgetLineNoneOption')}</NativeSelectOption>
+                              {selectableEditBudgetLines.map((line) => (
+                                <NativeSelectOption key={line.id} value={line.id}>
+                                  {line.code} - {line.name}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </div>
+                        )}
+
+                        <div className="space-y-1 sm:col-span-2">
+                          <Label htmlFor={`${idPrefix}-edit-note`} className="text-xs">
+                            {t('noteLabel')}
+                          </Label>
+                          <Input
+                            id={`${idPrefix}-edit-note`}
+                            maxLength={PROJECT_CASH_ADVANCE_NOTE_MAX}
+                            value={editDraft.note}
+                            onChange={(e) => {
+                              editIdempotencyRef.current.rotate();
+                              setEditDraft((prev) => ({ ...prev, note: e.target.value }));
+                            }}
+                            className="min-h-11 text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      {editError && <ErrorText>{editError}</ErrorText>}
+                      {updateAdvance.error && <ErrorText>{errorMessage(updateAdvance.error)}</ErrorText>}
+
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 text-xs md:min-h-8"
+                          onClick={() => setEditingAdvance(null)}
+                        >
+                          {t('cancelBtn')}
+                        </Button>
+                        <Button
+                          type="submit"
+                          size="sm"
+                          className="min-h-11 text-xs md:min-h-8"
+                          loading={updateAdvance.isPending}
+                          data-testid="cash-advance-edit-submit-btn"
+                        >
+                          {updateAdvance.isPending ? t('savingBtn') : t('saveBtn')}
+                        </Button>
+                      </div>
+                    </form>
+                  );
+                })()}
+
                 {settleTarget?.id === advance.id && (
                   <form
                     ref={settleFormRef}
@@ -1578,6 +1984,31 @@ export function ProjectCashAdvancesCard({
                         />
                         <span>{tExpenses('billableLabel')}</span>
                       </label>
+
+                      {(selectableSettleBudgetLines.length > 0 || settleDraft.budgetLineId !== '') && (
+                        <div className="space-y-1 sm:col-span-2">
+                          <Label htmlFor={`${idPrefix}-settle-budget-line`} className="text-xs">
+                            {t('settleBudgetLineLabel')}
+                          </Label>
+                          <NativeSelect
+                            id={`${idPrefix}-settle-budget-line`}
+                            value={settleDraft.budgetLineId}
+                            onChange={(e) => {
+                              settleIdempotencyRef.current.rotate();
+                              setSettleDraft((prev) => ({ ...prev, budgetLineId: e.target.value }));
+                            }}
+                            className="w-full text-xs [&>select]:min-h-11"
+                            data-testid="cash-advance-settle-budget-line-select"
+                          >
+                            <NativeSelectOption value="">{t('budgetLineNoneOption')}</NativeSelectOption>
+                            {selectableSettleBudgetLines.map((line) => (
+                              <NativeSelectOption key={line.id} value={line.id}>
+                                {line.code} - {line.name}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      )}
 
                       <div className="space-y-1 sm:col-span-2">
                         <Label htmlFor={`${idPrefix}-settle-note`} className="text-xs">

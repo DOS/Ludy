@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -115,7 +115,7 @@ import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS,
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
 import { wakeMinutesPublished } from './mcp-wake-minutes.ts';
 import { wakeDossierRequested } from './mcp-wake-dossier.ts';
-import { finalizeQuoteSelfAcceptAndWake } from './mcp-wake-quote.ts';
+import { finalizeQuotePublicDeclineAndWake, finalizeQuoteSelfAcceptAndWake } from './mcp-wake-quote.ts';
 import { wakeProposalDecided } from './mcp-wake-proposal.ts';
 import { MCP_WAKE_SWEEP_CRON, MCP_WAKE_SWEEP_EXPIRE_SECONDS, runWakeSweep } from './mcp-wake-sweep.ts';
 import { engageWakeFeed } from './mcp-wake-engage.ts';
@@ -4269,6 +4269,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
       return;
     }
+    // Public quote customer decline / revision-request finalization and zero-PII Dy wake (#11935):
+    // Always records party activity & audit inside Runtime.execute() even when wake/AI is off.
+    if (job.data.type === CRM_QUOTE_PUBLIC_DECLINED_EVENT) {
+      if (!deps.runtime.installed('crm')) return;
+      const done = await finalizeQuotePublicDeclineAndWake(
+        { runtime: deps.runtime, send: wakeBroker && wakeBroker.id !== 'none' ? sendWake : null },
+        { orgId: job.data.orgId, eventId: job.data.eventId },
+      );
+      if (done.recordedActivity || done.stored > 0 || done.dropped) {
+        console.log(
+          `[mcp-wake-quote] ${job.data.eventId.slice(0, 8)} action=${done.action ?? 'none'} reason=${done.reasonCode ?? 'none'} activity=${done.recordedActivity} stored=${done.stored} handedOver=${done.handedOver}${done.dropped ? ' (wake dropped >24h)' : ''}`,
+        );
+      }
+      return;
+    }
     if (job.data.type === PROJECT_AUTOMATION_WAKE_EVENT) {
       if (!deps.runtime.installed('projects') || !wakeBroker || wakeBroker.id === 'none') return;
       const done = await wakeProjectsAutomation({ runtime: deps.runtime, send: sendWake }, { orgId: job.data.orgId, eventId: job.data.eventId });
@@ -6459,6 +6474,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               // Public quote customer self-accept order finalization & Dy wake (#9750): runs even when wake/AI is off.
               if (row.type === CRM_QUOTE_SELF_ACCEPTED_EVENT && deps.runtime.installed('crm')) {
+                await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
+                  retryLimit: NOTIFY_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                });
+              }
+              // Public quote customer decline / revision-request finalization & Dy wake (#11935): runs even when wake/AI is off.
+              if (row.type === CRM_QUOTE_PUBLIC_DECLINED_EVENT && deps.runtime.installed('crm')) {
                 await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
                   singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
                   retryLimit: NOTIFY_RETRY_LIMIT,

@@ -5,7 +5,10 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": {
+      "use-intl": ["./src/i18n/use-intl-types.d.ts"]
+    }
   },
   "include": ["src", "vite.config.ts", "vite-csp.ts"]
 }

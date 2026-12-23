@@ -349,17 +349,33 @@ export {
 export {
   detectKycDocumentKind,
   evaluateDeterministicKycAttachment,
+  extractContractKycExpectations,
   extractVietnamNationalIds,
   extractVietnamTaxCodes,
+  isConfidentialAiExcludedSourceKind,
   maskIdNumberLast4,
   normalizeFoldedVi,
   signKycCommands,
+  signKycProposeAi,
   signKycQueries,
+  signKycSource,
+  type ContractKycExpectations,
   type DeterministicKycEvalInput,
   type DeterministicKycEvalResult,
   type SignKycInspectJobData,
   type SignKycSource,
 } from './kyc.ts';
+export {
+  SIGN_KYC_PDF_MAX_PNG_PIXELS,
+  buildWatermarkedKycAuditPdf,
+  decodePngToRgb,
+  formatKycWatermarkText,
+  formatWatermarkDate,
+  normalizeKycContractRef,
+  parseJpegHeader,
+  type WatermarkedKycAttachmentInput,
+  type WatermarkedKycAuditPdfInput,
+} from './audit-watermark.ts';
 export {
   SIGN_DOCX_MAX_BYTES,
   pdfFilenameFromDocx,
@@ -433,6 +449,11 @@ export {
   type SignDossierDataResult,
 } from './dossier.ts';
 export type { SignCommentDraftSource } from './comments.ts';
+export {
+  signChangeRequestCommands,
+  signChangeRequestQueries,
+  type SignChangeRequestSummarySource,
+} from './change-requests.ts';
 export {
   mapClosedBulkErrorCode,
   signBulkCommands,

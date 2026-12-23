@@ -281,7 +281,7 @@ export function SignStarterGallery({
                   </CardDescription>
                 </CardHeader>
 
-                <CardContent className="flex items-center gap-2 p-3 pt-1">
+                <CardContent className="flex flex-wrap items-center gap-2 p-3 pt-1">
                   <Button
                     type="button"
                     size="sm"

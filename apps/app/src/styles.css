@@ -169,6 +169,10 @@ html.ludy-theme-switching *::after {
   size: A4 portrait;
   margin: 15mm;
 }
+@page warranty-sticker {
+  size: A6 portrait;
+  margin: 6mm;
+}
 @media print {
   .app-shell-header,
   .app-shell-sidebar {
@@ -185,7 +189,8 @@ html.ludy-theme-switching *::after {
   }
   body:has([data-slot='dialog-content'] .balance-confirmation-sheet) #root,
   body:has(.note-print-sheet) #root,
-  body:has(.handover-pack-print-sheet) #root {
+  body:has(.handover-pack-print-sheet) #root,
+  body:has(.warranty-sticker-print-sheet) #root {
     display: none;
   }
   body:has(.voucher-print-sheet) > :not(.voucher-print-sheet) {
@@ -203,7 +208,9 @@ html.ludy-theme-switching *::after {
   body:has(.handover-pack-print-sheet) [data-slot='dialog-overlay'],
   body:has(.handover-pack-print-sheet) [data-slot='dialog-close'],
   body:has(.handover-pack-print-sheet) [data-slot='sheet-overlay'],
-  body:has(.handover-pack-print-sheet) [data-slot='sheet-content'] {
+  body:has(.handover-pack-print-sheet) [data-slot='sheet-content'],
+  body:has(.warranty-sticker-print-sheet) [data-slot='dialog-overlay'],
+  body:has(.warranty-sticker-print-sheet) [data-slot='dialog-close'] {
     display: none !important;
   }
   .balance-confirmation-sheet {
@@ -217,6 +224,12 @@ html.ludy-theme-switching *::after {
   }
   .handover-pack-print-sheet {
     page: handover-pack;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .warranty-sticker-print-sheet {
+    page: warranty-sticker;
     color-scheme: light;
     background: Canvas;
     color: CanvasText;

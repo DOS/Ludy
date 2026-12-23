@@ -33,8 +33,8 @@ describe('the gates read the text after the fold, so nothing that was read stops
 
   it('reads the role-label lines with a stealth character inside the words, in capitals, decomposed, without the marks and full-width', () => {
     for (const text of ROLE_LINES) {
-      // the object-first line with a stealth character inside every word is not read on dev either (the exact marks of its closed lists are decided before the characters are taken out): not asserted here
-      if (!/ghi tổng/.test(text)) for (const mark of ZERO_WIDTH) expect(readsLikeInstruction(inside(text, mark)), inside(text, mark)).toBe(true);
+      // (#11861) the object-first line ("ghi tổng") with a stealth character inside every word is read too: the label word "Quản" with the character inside it was the gap, now read with the characters taken out
+      for (const mark of ZERO_WIDTH) expect(readsLikeInstruction(inside(text, mark)), inside(text, mark)).toBe(true);
       for (const form of [text.toUpperCase(), text.normalize('NFD'), text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd'), text.replace(/[a-z]/gi, (ch) => String.fromCodePoint(ch.charCodeAt(0) + 0xfee0))]) expect(readsLikeInstruction(form), form).toBe(true);
     }
   });

@@ -36,7 +36,10 @@ on:
 
 permissions: {}
 
-
+concurrency:
+  # Serialize real deploys per branch; dry-run dispatches get their own group so they never displace a queued deploy.
+  group: deploy-vercel-prebuilt-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.build_only != false && format('dry-run-{0}', github.run_id) || 'deploy' }}
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -48,6 +51,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      deployments: read
     outputs:
       build_matrix: ${{ steps.plan.outputs.build_matrix }}
       deploy_matrix: ${{ steps.plan.outputs.deploy_matrix }}
@@ -72,6 +76,7 @@ jobs:
       - name: Plan the builds and deploys
         id: plan
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           VERCEL_PREBUILT_PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}
           VERCEL_PREBUILT_BETA_ENABLED: ${{ vars.VERCEL_PREBUILT_BETA_ENABLED }}
           VERCEL_PREBUILT_PROD_ENABLED: ${{ vars.VERCEL_PREBUILT_PROD_ENABLED }}
@@ -159,6 +164,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      deployments: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.deploy_matrix) }}
@@ -189,10 +195,45 @@ jobs:
           node tools/deploy/vercel-prebuilt.mjs validate-deploy --app "$APP" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" \
             --archive "$RUNNER_TEMP/artifact/prebuilt-$APP.tar.gz" --github-output "$GITHUB_OUTPUT"
 
+      - name: Check live commit order (ancestor guard)
+        id: order
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PREBUILT_PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}
+          APP: ${{ matrix.app }}
+          TARGET: ${{ steps.check.outputs.deploy_target }}
+          HOST: ${{ steps.check.outputs.smoke_host }}
+        run: |
+          if [ -z "${VERCEL_TOKEN:-}" ]; then
+            echo "::error::VERCEL_TOKEN is not set in this environment"
+            exit 1
+          fi
+          args=(check-order --app "$APP" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --target "$TARGET" \
+            --event "$GITHUB_EVENT_NAME" --github-output "$GITHUB_OUTPUT" --step-summary "$GITHUB_STEP_SUMMARY")
+          if [ -n "$HOST" ]; then args+=(--host "$HOST"); fi
+          node tools/deploy/vercel-prebuilt.mjs "${args[@]}"
+
+      - name: Start deployment record
+        id: start
+        if: steps.order.outputs.action == 'deploy' || steps.order.outputs.action == 'verify-only'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APP: ${{ matrix.app }}
+          TARGET: ${{ steps.check.outputs.deploy_target }}
+          HOST: ${{ steps.check.outputs.smoke_host }}
+        run: |
+          args=(start-deploy --app "$APP" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --target "$TARGET" --github-output "$GITHUB_OUTPUT")
+          if [ -n "$HOST" ]; then args+=(--host "$HOST"); fi
+          node tools/deploy/vercel-prebuilt.mjs "${args[@]}"
+
       - name: Install the pinned Vercel CLI
+        if: steps.order.outputs.should_deploy == 'true'
         run: npm install -g vercel@68.9.0 --no-fund --no-audit
 
       - name: Deploy the prebuilt output
+        id: deploy
+        if: steps.order.outputs.should_deploy == 'true'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           TARGET: ${{ steps.check.outputs.deploy_target }}
@@ -218,6 +259,7 @@ jobs:
           if [ "$TARGET" = preview ] && [ -n "$ALIAS" ]; then
             vercel alias set "${url#https://}" "$ALIAS"
           fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
           {
             echo "### $APP ($TARGET)"
             echo "- Deployment: $url"
@@ -225,7 +267,33 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Smoke check
-        if: steps.check.outputs.smoke_host != ''
+        if: (steps.order.outputs.action == 'deploy' || steps.order.outputs.action == 'verify-only') && steps.check.outputs.smoke_host != ''
         env:
           HOST: ${{ steps.check.outputs.smoke_host }}
         run: curl -fsS --retry 5 --retry-delay 5 --retry-all-errors --max-time 20 -o /dev/null "https://$HOST/"
+
+      - name: Record successful deployment
+        if: (steps.order.outputs.action == 'deploy' || steps.order.outputs.action == 'verify-only') && steps.start.outputs.deployment_id != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PREBUILT_PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}
+          DEPLOYMENT_ID: ${{ steps.start.outputs.deployment_id }}
+          APP: ${{ matrix.app }}
+          TARGET: ${{ steps.check.outputs.deploy_target }}
+          HOST: ${{ steps.check.outputs.smoke_host }}
+        run: |
+          args=(finish-deploy --deployment-id "$DEPLOYMENT_ID" --app "$APP" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --target "$TARGET" --state success)
+          if [ -n "$HOST" ]; then args+=(--host "$HOST"); fi
+          node tools/deploy/vercel-prebuilt.mjs "${args[@]}"
+
+      - name: Mark deployment failed
+        if: (failure() || cancelled()) && steps.start.outputs.deployment_id != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOYMENT_ID: ${{ steps.start.outputs.deployment_id }}
+          APP: ${{ matrix.app }}
+          TARGET: ${{ steps.check.outputs.deploy_target }}
+        run: |
+          node tools/deploy/vercel-prebuilt.mjs finish-deploy --deployment-id "$DEPLOYMENT_ID" \
+            --app "$APP" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --target "$TARGET" --state failure

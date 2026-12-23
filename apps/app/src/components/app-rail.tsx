@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
@@ -7,6 +8,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { ADMIN_ITEMS, isSettingsPath, TOP_ITEMS, type AppId, type InstalledApp } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
+import { isInboxWorkspacePath } from '../lib/unified-inbox.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
 
 export interface AppRailProps {
@@ -21,6 +23,39 @@ export interface AppRailProps {
   onNavigate?: (() => void) | undefined;
   canUseVy: boolean;
   gmName: string;
+}
+
+type RailLayout = 'icon' | 'stacked' | 'row';
+
+const RAIL_ITEM_CLASS: Record<RailLayout, string> = {
+  // Mobile drawer: icon only, 44px targets; the names are in the menu beside it.
+  icon: 'min-h-[44px] min-w-[44px] justify-center',
+  // Collapsed desktop rail: the icon with its name underneath (#11755).
+  stacked: 'h-11 w-full flex-col justify-center gap-0.5 focus-visible:ring-inset',
+  // Expanded desktop rail.
+  row: 'h-10 w-full gap-3 px-2.5',
+};
+
+/** The inside of one rail item. A stacked item hangs its badge on the icon, so the badge never covers the name. */
+function RailItemBody({ layout, icon, label, badge }: { layout: RailLayout; icon: ReactNode; label: string; badge?: ReactNode }) {
+  if (layout === 'stacked') {
+    return (
+      <>
+        <span className="relative flex shrink-0">
+          {icon}
+          {badge}
+        </span>
+        <span className="w-full truncate text-center text-xs leading-4 font-medium">{label}</span>
+      </>
+    );
+  }
+  return (
+    <>
+      {icon}
+      {layout === 'row' && <span className="truncate text-sm font-medium">{label}</span>}
+      {badge}
+    </>
+  );
 }
 
 export function AppRail({
@@ -51,16 +86,16 @@ export function AppRail({
       pathname === `/${slug}/overview` ||
       pathname === `/${encodedSlug}/overview`);
   const isVyCurrent = isVyWorkspacePath(pathname) || isHomeOrOverview;
+  const isInboxCurrent = isInboxWorkspacePath(pathname);
+  const inboxLabel = t('inboxRail');
+  const rawInboxBadge = badges.inbox;
+  const inboxBadge = rawInboxBadge != null && rawInboxBadge !== 0 && rawInboxBadge !== '' ? rawInboxBadge : null;
+  const inboxAriaLabel = inboxBadge ? `${inboxLabel} (${inboxBadge})` : inboxLabel;
   const settingsSelected = currentAppId === null && isSettingsPath(pathname);
   const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
 
-  const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
-
-  const itemSizeClass = isDrawer
-    ? 'min-h-[44px] min-w-[44px] justify-center'
-    : isCollapsed
-      ? 'h-10 w-10 justify-center'
-      : 'h-10 w-full gap-3 px-2.5';
+  const layout: RailLayout = isDrawer ? 'icon' : isCollapsed ? 'stacked' : 'row';
+  const itemSizeClass = RAIL_ITEM_CLASS[layout];
 
   return (
     <nav
@@ -71,7 +106,7 @@ export function AppRail({
           ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto py-1 pr-1.5'
           : cn(
               'hidden flex-col transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-12 md:flex md:h-[calc(100dvh-3rem)] md:shrink-0',
-              isCollapsed ? 'md:w-12' : 'md:w-[200px]',
+              isCollapsed ? 'md:w-[72px]' : 'md:w-[200px]',
             ),
       )}
       onKeyDown={(e) => {
@@ -103,7 +138,7 @@ export function AppRail({
         className={cn(
           'flex flex-1 flex-col gap-1',
           !isDrawer && 'min-h-0 overflow-y-auto',
-          isDrawer ? 'items-center' : isCollapsed ? 'items-center px-1 py-2' : 'p-2',
+          isDrawer ? 'items-center' : isCollapsed ? 'gap-0.5 px-0.5 py-2 [scrollbar-width:none]' : 'p-2',
         )}
       >
         <Tooltip>
@@ -122,18 +157,73 @@ export function AppRail({
                   isVyCurrent ? 'bg-primary/15 text-primary' : 'text-muted-foreground',
                 )}
               >
-                <NavIcon
-                  name="appAi"
-                  className={cn(
-                    'size-5 shrink-0 transition-colors motion-reduce:transition-none',
-                    isVyCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
-                  )}
+                <RailItemBody
+                  layout={layout}
+                  label={gmName}
+                  icon={
+                    <NavIcon
+                      name="appAi"
+                      className={cn(
+                        'size-5 shrink-0 transition-colors motion-reduce:transition-none',
+                        isVyCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                      )}
+                    />
+                  }
                 />
-                {!isCollapsed && <span className="truncate text-sm font-medium">{gmName}</span>}
               </Link>
             }
           />
           {!isDrawer && isCollapsed && <TooltipContent side="right">{gmName}</TooltipContent>}
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Link
+                to="/$slug/inbox"
+                params={{ slug }}
+                data-testid="rail-inbox-link"
+                aria-current={isInboxCurrent ? 'page' : undefined}
+                aria-label={layout === 'icon' ? inboxAriaLabel : undefined}
+                onClick={onNavigate}
+                className={cn(
+                  'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                  itemSizeClass,
+                  isInboxCurrent ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
+                )}
+              >
+                <RailItemBody
+                  layout={layout}
+                  label={inboxLabel}
+                  icon={
+                    <NavIcon
+                      name="inbox"
+                      className={cn(
+                        'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                        isInboxCurrent ? 'text-primary' : 'group-hover:text-foreground',
+                      )}
+                    />
+                  }
+                  badge={
+                    inboxBadge !== null && (
+                      <span
+                        data-testid="rail-inbox-badge"
+                        className={cn(
+                          'absolute flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar',
+                          layout === 'stacked' ? '-top-1 left-3' : 'right-1.5 top-1.5',
+                        )}
+                        aria-hidden="true"
+                      >
+                        {inboxBadge}
+                      </span>
+                    )
+                  }
+                />
+                {layout !== 'icon' && inboxBadge !== null && <span className="sr-only">{` (${inboxBadge})`}</span>}
+              </Link>
+            }
+          />
+          {!isDrawer && isCollapsed && <TooltipContent side="right">{inboxLabel}</TooltipContent>}
         </Tooltip>
 
         {topItems.map((item) => {
@@ -155,14 +245,19 @@ export function AppRail({
                       isSelected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
                     )}
                   >
-                    <NavIcon
-                      name={menuIcon(item.label)}
-                      className={cn(
-                        'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                        isSelected ? 'text-primary' : 'group-hover:text-foreground',
-                      )}
+                    <RailItemBody
+                      layout={layout}
+                      label={label}
+                      icon={
+                        <NavIcon
+                          name={menuIcon(item.label)}
+                          className={cn(
+                            'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                            isSelected ? 'text-primary' : 'group-hover:text-foreground',
+                          )}
+                        />
+                      }
                     />
-                    {!isCollapsed && <span className="truncate text-sm font-medium">{label}</span>}
                   </Link>
                 }
               />
@@ -172,7 +267,7 @@ export function AppRail({
         })}
 
         {apps.map((a) => {
-          const selected = a.id === currentAppId;
+          const selected = a.id === currentAppId && !isInboxCurrent;
           const showDot = appDots?.[a.id] === true;
           const badgeValues = a.groups
             .flatMap((g) => g.items)
@@ -185,7 +280,7 @@ export function AppRail({
                 : badgeValues[0]
               : null;
 
-          const label = appSwitcherLabel(a.id);
+          const label = t(`apps.${a.id}`);
           const fullAriaLabel = badgeCount
             ? `${label} (${badgeCount})`
             : showDot
@@ -207,22 +302,32 @@ export function AppRail({
                       selected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
                     )}
                   >
-                    <NavIcon
-                      name={APP_ICON[a.id]}
-                      className={cn(
-                        'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                        selected ? 'text-primary' : 'group-hover:text-foreground',
-                      )}
+                    <RailItemBody
+                      layout={layout}
+                      label={label}
+                      icon={
+                        <NavIcon
+                          name={APP_ICON[a.id]}
+                          className={cn(
+                            'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                            selected ? 'text-primary' : 'group-hover:text-foreground',
+                          )}
+                        />
+                      }
+                      badge={
+                        (showDot || badgeCount) && (
+                          <span
+                            className={cn(
+                              'absolute flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar',
+                              layout === 'stacked' ? '-top-1 left-3' : 'right-1.5 top-1.5',
+                            )}
+                            aria-hidden="true"
+                          >
+                            {badgeCount || ''}
+                          </span>
+                        )
+                      }
                     />
-                    {!isCollapsed && <span className="truncate text-sm font-medium">{label}</span>}
-                    {(showDot || badgeCount) && (
-                      <span
-                        className="absolute right-1.5 top-1.5 flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar"
-                        aria-hidden="true"
-                      >
-                        {badgeCount || ''}
-                      </span>
-                    )}
                   </Link>
                 }
               />
@@ -233,7 +338,7 @@ export function AppRail({
       </div>
 
       {!isDrawer && (
-        <div className={cn('flex shrink-0 flex-col gap-1 border-t border-sidebar-border/60', isCollapsed ? 'items-center px-1 py-2' : 'p-2')}>
+        <div className={cn('flex shrink-0 flex-col gap-1 border-t border-sidebar-border/60', isCollapsed ? 'gap-0.5 px-0.5 py-2' : 'p-2')}>
           {ADMIN_ITEMS.map((item) => {
             const label = t(item.label);
             if (item.to !== '/$slug/settings') {
@@ -254,14 +359,19 @@ export function AppRail({
                           isItemCurrent ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
                         )}
                       >
-                        <NavIcon
-                          name={menuIcon(item.label)}
-                          className={cn(
-                            'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                            isItemCurrent ? 'text-primary' : 'group-hover:text-foreground',
-                          )}
+                        <RailItemBody
+                          layout={layout}
+                          label={label}
+                          icon={
+                            <NavIcon
+                              name={menuIcon(item.label)}
+                              className={cn(
+                                'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                                isItemCurrent ? 'text-primary' : 'group-hover:text-foreground',
+                              )}
+                            />
+                          }
                         />
-                        {!isCollapsed && <span className="truncate text-sm font-medium">{label}</span>}
                       </Link>
                     }
                   />
@@ -293,14 +403,19 @@ export function AppRail({
                         settingsSelected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
                       )}
                     >
-                      <NavIcon
-                        name={menuIcon(item.label)}
-                        className={cn(
-                          'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                          settingsSelected ? 'text-primary' : 'group-hover:text-foreground',
-                        )}
+                      <RailItemBody
+                        layout={layout}
+                        label={label}
+                        icon={
+                          <NavIcon
+                            name={menuIcon(item.label)}
+                            className={cn(
+                              'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                              settingsSelected ? 'text-primary' : 'group-hover:text-foreground',
+                            )}
+                          />
+                        }
                       />
-                      {!isCollapsed && <span className="truncate text-sm font-medium">{label}</span>}
                     </a>
                   }
                 />
@@ -316,11 +431,15 @@ export function AppRail({
                   onClick={() => setCollapsed((c) => !c)}
                   aria-label={isCollapsed ? t('expandAppRail') : t('collapseAppRail')}
                   className={cn(
-                    'flex items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                    isCollapsed ? 'h-10 w-10' : 'h-10 w-full',
+                    'group relative flex items-center rounded-xl text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                    itemSizeClass,
                   )}
                 >
-                  <NavIcon name={isCollapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-5" />
+                  <RailItemBody
+                    layout={layout}
+                    label={isCollapsed ? t('expandAppRailShort') : t('collapseAppRailShort')}
+                    icon={<NavIcon name={isCollapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-5 shrink-0" />}
+                  />
                 </button>
               }
             />

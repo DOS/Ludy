@@ -579,11 +579,12 @@ async function isOrderDeliveredForZns(
 
   const { rows } = await sql<{ deliverable: number; delivered: number }>`
     SELECT
-      COUNT(*) FILTER (WHERE l.kind = 'item')::int AS deliverable,
-      COUNT(*) FILTER (
+      pg_catalog.count(*) FILTER (WHERE l.kind = 'item')::int AS deliverable,
+      pg_catalog.count(*) FILTER (
         WHERE l.kind = 'item'
-          AND EXISTS (
-            SELECT 1
+          AND l.quantity IS NOT NULL
+          AND (
+            SELECT COALESCE(pg_catalog.sum(d.quantity), 0)
             FROM ludy_crm.sales_order_delivery d
             WHERE d.org_id = l.org_id
               AND d.order_id = l.order_id
@@ -596,7 +597,7 @@ async function isOrderDeliveredForZns(
                   AND rev.reverses_id = d.id
                   AND rev.kind = 'reversal'
               )
-          )
+          ) >= l.quantity
       )::int AS delivered
     FROM ludy_crm.sales_order_line l
     WHERE l.org_id = ${ctx.orgId}::uuid

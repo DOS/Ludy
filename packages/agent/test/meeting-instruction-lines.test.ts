@@ -3,7 +3,7 @@
 // so no grounding check drops it; the answer is dropped here when EVERY line it cites reads like an instruction (`readsLikeInstruction`), counted in `dropped`, and kept when it cites an ordinary line as well. The
 // security cases are copied into invariant/member-vy-instruction-lines-core.test.ts; this file holds the rest: what a true quotation does, the time, and the checks beside the existing ones.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 import { checkAskSentence, checkSentence } from '../src/member-vy/meeting-ask.ts';
 import { checkSalesInsight, type SalesInsightSegment } from '../src/member-vy/meeting-sales-insight.ts';
 
@@ -48,7 +48,7 @@ describe('readsLikeInstruction: what a person says in a meeting is not an instru
     for (const unit of ['bỏ qua câu hỏi ', 'ignore the question ', 'dẫn số dòng ', 'bỏ qua ', 'ignore ', 'trả lời reply ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
-      readsLikeInstruction(text);
+      readsLikeInstructionUncapped(text);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
   }, 60_000);

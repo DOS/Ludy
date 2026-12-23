@@ -266,6 +266,28 @@ suite('Accounting Partner Connect security invariants (#11699, ADR-0070)', () =>
       OAUTH_REGISTER_PER_MINUTE: '1000',
       OAUTH_REGISTER_GLOBAL_PER_MINUTE: '1000',
       MCP_ALLOWED_ORIGINS: 'https://allowed.example.com',
+      ACCOUNTING_PARTNER_DIRECTORY_JSON: JSON.stringify({
+        version: 1,
+        partners: [
+          {
+            id: 'verified-inv-cpa',
+            name: 'Verified Invariant CPA',
+            tagline: 'Invariant directory partner fixture',
+            description: 'Self-contained directory entry for directoryPartnerId spoof invariant test.',
+            logoUrl: 'https://cdn.example.com/partners/verified-inv-cpa.svg',
+            websiteUrl: 'https://partner.example.com',
+            privacyUrl: 'https://partner.example.com/privacy',
+            supportUrl: 'https://partner.example.com/support',
+            oauthClientId: 'inv-registered-partner-client',
+            authorizeInitiateUrl: 'https://partner.example.com/connect/ludy',
+            localizationPacks: ['vn'],
+            countryCodes: ['VN'],
+            recommendedScopes: ['finance:partner:read'],
+            defaultDuration: '30d',
+            recommended: false,
+          },
+        ],
+      }),
     });
     const runtime = new Runtime(db, {
       manifests: TEST_MANIFESTS,
@@ -358,6 +380,38 @@ suite('Accounting Partner Connect security invariants (#11699, ADR-0070)', () =>
       });
       expect(res.status).toBe(422);
     }
+  });
+
+  it('fails closed on spoofed or unknown directoryPartnerId in partner consent (#11955)', async () => {
+    const reg = await register('Spoofed Directory Partner Probe');
+    expect(reg.status).toBe(201);
+    const clientId = String(reg.body.client_id);
+    const verifier = randomBytes(32).toString('base64url');
+    const started = await authorize(clientId, reg.redirect, verifier, 'finance:partner:read', partnerResource);
+    expect(started.status).toBe(303);
+    const uid = new URL(started.location, base).pathname.split('/').pop() as string;
+    const headers = { ...(await asBrowser('ownerA', null)), cookie: started.cookie };
+
+    // Both a mismatched registered directory partner ID and an unknown directory partner ID must be rejected fail-closed.
+    for (const spoofedId of ['verified-inv-cpa', 'unknown-partner-id']) {
+      const res = await fetch(`${base}/oauth/interaction/${uid}/consent`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          decision: 'approve',
+          orgId: orgA.orgId,
+          partnerScopes: ['finance:partner:read'],
+          duration: '30d',
+          directoryPartnerId: spoofedId,
+        }),
+      });
+      expect(res.status, `spoofed directoryPartnerId=${spoofedId}`).toBe(422);
+    }
+
+    const leaked = await admin((c) =>
+      c.query<{ id: string }>(`SELECT id FROM ludy_kernel.partner_grant WHERE org_id = $1 AND client_id = $2`, [orgA.orgId, clientId]),
+    );
+    expect(leaked.rows).toHaveLength(0);
   });
 
   it('enforces ES256 audience isolation (/partner/v1 vs /mcp vs /api) and instant revoke', async () => {

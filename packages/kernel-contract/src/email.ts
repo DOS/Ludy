@@ -21,7 +21,7 @@ export const EMAIL_DMARC_DISPLAY_POLICIES = ['none', 'quarantine', 'reject', 'mi
 export type EmailDmarcDisplayPolicy = (typeof EMAIL_DMARC_DISPLAY_POLICIES)[number];
 export const EMAIL_DELIVERABILITY_STATUSES = ['healthy', 'warning', 'paused'] as const;
 export type EmailDeliverabilityStatus = (typeof EMAIL_DELIVERABILITY_STATUSES)[number];
-export const EMAIL_MAIL_PROVIDERS = ['ses', 'resend', 'smtp', 'log'] as const;
+export const EMAIL_MAIL_PROVIDERS = ['ses', 'resend', 'postmark', 'smtp', 'log'] as const;
 export type EmailMailProvider = (typeof EMAIL_MAIL_PROVIDERS)[number];
 export const EMAIL_RECORD_PURPOSES = ['verify', 'spf', 'dkim', 'dmarc'] as const;
 export type EmailRecordPurpose = (typeof EMAIL_RECORD_PURPOSES)[number];
@@ -107,6 +107,7 @@ export const EMAIL_CAMPAIGN_MERGE_FIELDS: readonly string[] = [
 
 export const EMAIL_MESSAGE_STATUSES = [
   'queued',
+  'scheduled',
   'sending',
   'sent',
   'delivered',
@@ -115,8 +116,46 @@ export const EMAIL_MESSAGE_STATUSES = [
   'suppressed',
   'failed',
   'ambiguous',
+  'cancelled',
 ] as const;
 export type EmailMessageStatus = (typeof EMAIL_MESSAGE_STATUSES)[number];
+
+export const EMAIL_API_MAX_TAGS = 5 as const;
+export const EMAIL_API_BATCH_MAX_ITEMS = 100 as const;
+export const EMAIL_API_MAX_SCHEDULE_DAYS = 30 as const;
+export const EMAIL_API_TAG_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export const EMAIL_API_TAG_VALUE_RE = /^[A-Za-z0-9_.:/-]{1,64}$/;
+
+export type EmailApiTag = {
+  name: string;
+  value: string;
+};
+const zEmailApiTag: z.ZodType<EmailApiTag, EmailApiTag> = z.strictObject({
+  name: z
+    .string()
+    .regex(EMAIL_API_TAG_NAME_RE, 'Tag name must be 1 to 64 safe ASCII characters (A-Z, a-z, 0-9, _, -)'),
+  value: z
+    .string()
+    .regex(EMAIL_API_TAG_VALUE_RE, 'Tag value must be 1 to 64 safe ASCII characters (A-Z, a-z, 0-9, _, ., :, /, -)'),
+});
+export const zEmailApiTags: z.ZodType<EmailApiTag[], EmailApiTag[]> = z
+  .array(zEmailApiTag)
+  .max(EMAIL_API_MAX_TAGS, `At most ${EMAIL_API_MAX_TAGS} tags are allowed`)
+  .superRefine((tags, ctx) => {
+    const seen = new Set<string>();
+    for (let i = 0; i < tags.length; i += 1) {
+      const name = tags[i]!.name;
+      if (seen.has(name)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [i, 'name'],
+          message: `Duplicate tag name "${name}"`,
+        });
+      } else {
+        seen.add(name);
+      }
+    }
+  });
 
 export const EMAIL_EVENT_KINDS = ['delivered', 'deferred', 'bounce_hard', 'bounce_soft', 'complaint'] as const;
 export type EmailEventKind = (typeof EMAIL_EVENT_KINDS)[number];
@@ -894,7 +933,9 @@ export const zEmailMessageLogItem = z.strictObject({
   errorCode: z.string().nullable(),
   createdAt: z.iso.datetime({ offset: true }),
   updatedAt: z.iso.datetime({ offset: true }),
+  scheduledAt: z.iso.datetime({ offset: true }).nullable(),
   sentAt: z.iso.datetime({ offset: true }).nullable(),
+  tags: z.array(zEmailApiTag),
   lastEvent: zEmailMessageEventSummary.nullable(),
 });
 export type EmailMessageLogItem = z.infer<typeof zEmailMessageLogItem>;
@@ -2104,6 +2145,7 @@ export type EmailApiUsageOverviewInput = z.infer<typeof zEmailApiUsageOverviewIn
 export const zEmailApiUsageCounts = z.strictObject({
   total: z.number().int().min(0),
   queued: z.number().int().min(0),
+  scheduled: z.number().int().min(0),
   sending: z.number().int().min(0),
   sent: z.number().int().min(0),
   delivered: z.number().int().min(0),
@@ -2112,6 +2154,7 @@ export const zEmailApiUsageCounts = z.strictObject({
   failed: z.number().int().min(0),
   suppressed: z.number().int().min(0),
   ambiguous: z.number().int().min(0),
+  cancelled: z.number().int().min(0),
 });
 export type EmailApiUsageCounts = z.infer<typeof zEmailApiUsageCounts>;
 
@@ -2201,6 +2244,7 @@ export type ZEmailWebhookMessagePayloadShape = {
   messageId: string;
   status: 'delivered' | 'bounced' | 'complained';
   bounceType?: EmailWebhookBounceType | undefined;
+  tags?: EmailApiTag[] | undefined;
 };
 export const zEmailWebhookMessagePayload: z.ZodType<
   ZEmailWebhookMessagePayloadShape,
@@ -2213,6 +2257,7 @@ export const zEmailWebhookMessagePayload: z.ZodType<
   messageId: zId,
   status: z.enum(['delivered', 'bounced', 'complained']),
   bounceType: zEmailWebhookBounceType.optional(),
+  tags: zEmailApiTags.optional(),
 });
 
 export type ZEmailWebhookUnsubscribedPayloadShape = {
@@ -2280,6 +2325,10 @@ export function emailWebhookPayload(input: unknown): EmailWebhookPayload {
   if (parsed.eventType !== 'email.bounced' && parsed.bounceType !== undefined) {
     throw new Error(`bounceType is only valid for email.bounced payloads`);
   }
+  const canonicalTags =
+    parsed.tags && parsed.tags.length > 0
+      ? parsed.tags.map((tag) => ({ name: tag.name, value: tag.value }))
+      : undefined;
   return {
     eventId: parsed.eventId,
     eventType: parsed.eventType,
@@ -2288,6 +2337,7 @@ export function emailWebhookPayload(input: unknown): EmailWebhookPayload {
     status: parsed.status,
     messageId: parsed.messageId,
     ...(parsed.bounceType !== undefined ? { bounceType: parsed.bounceType } : {}),
+    ...(canonicalTags !== undefined ? { tags: canonicalTags } : {}),
   };
 }
 
