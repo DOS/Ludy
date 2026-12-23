@@ -16551,6 +16551,88 @@ export const vi = {
       readinessDecisions: '{count, plural, other {# quyết định}}',
       readinessItems: '{count, plural, other {# việc cần làm}}',
     },
+    postHub: {
+      triggerLabel: 'Hộp duyệt sau họp',
+      triggerAriaWithPending: 'Hộp duyệt sau cuộc họp, còn {count, number} mục chờ xử lý',
+      triggerAriaDone: 'Hộp duyệt sau cuộc họp, đã hoàn tất',
+      title: 'Hộp duyệt sau cuộc họp',
+      subtitleAiOn: 'Tổng hợp các bước tiếp theo trên toàn {brand}. Chỉ thực hiện khi bạn duyệt.',
+      subtitleAiOff: 'Tổng hợp các bước tiếp theo (hoạt động đầy đủ khi tắt AI). Chỉ thực hiện khi bạn duyệt.',
+      progressPill: '{completed, number}/{total, number} xong',
+      progressAria: 'Tiến độ sau cuộc họp: đã xong {completed, number} trên {total, number} mục',
+      empty: 'Chưa có mục xử lý sau cuộc họp nào phù hợp với cuộc họp này.',
+      allDone: 'Tất cả các bước sau cuộc họp đã hoàn tất.',
+      tier1Title: 'Duyệt nhanh hành động nội bộ',
+      tier1Hint: 'Chỉ áp dụng cho việc và ghi chú nội bộ. Gửi email, Zalo, ký số hay cập nhật khách hàng luôn cần xem riêng.',
+      batchRunButton: 'Duyệt & thực hiện đã chọn',
+      batchSelectedCount: 'Đã chọn {count, number}',
+      batchSummaryAllOk: 'Đã hoàn tất {succeeded, plural, other {# mục đã chọn}}.',
+      batchSummaryPartial: 'Hoàn tất {succeeded, number}/{total, number} mục; {failed, number} mục cần thử lại.',
+      batchItemSucceeded: 'Thành công',
+      batchItemFailed: 'Thất bại: {reason}',
+      batchActionUnavailable: 'Hành động này chưa sẵn sàng thực hiện tại đây.',
+      batch: {
+        accept_clean_tasks: 'Tạo {count, plural, other {# việc đã rõ ràng}} vào Việc của nhóm',
+        save_minutes_note: 'Lưu biên bản đã xuất bản thành Ghi chú',
+        save_personal_todos: 'Lưu {count, plural, other {# việc cá nhân}} vào Việc của tôi',
+      },
+      tier2Title: 'Cần xem & duyệt theo từng kênh',
+      reviewAction: 'Xem & duyệt',
+      reviewActionAria: 'Xem & duyệt: {item}',
+      vyDraftBadge: 'Hỗ trợ AI',
+      status: {
+        ready: 'Sẵn sàng',
+        done: 'Đã xong',
+        attention: 'Cần chú ý',
+      },
+      items: {
+        open_actions: {
+          title: 'Việc cần làm chờ giao thủ công',
+          desc: 'Còn {count, plural, other {# việc cần làm}} cần chọn người phụ trách hoặc ngày hạn.',
+        },
+        deal_update: {
+          title: 'Cập nhật Deal CRM',
+          desc: 'Xem bước tiếp theo và ghi chú cho cơ hội bán hàng đã gắn.',
+        },
+        portal_update: {
+          title: 'Bản nháp Cổng khách hàng',
+          desc: 'Rà soát bản nháp cập nhật tiến độ trước khi lưu cho dự án.',
+        },
+        next_meeting: {
+          title: 'Đặt lịch họp tiếp theo',
+          desc: 'Tạo khối lịch cá nhân từ ngày hẹn trong biên bản đã xuất bản.',
+        },
+        email_followup: {
+          title: 'Thư cảm ơn sau họp',
+          desc: 'Mở khung soạn email, kiểm tra người nhận và xác nhận trước khi gửi.',
+        },
+        zalo_send: {
+          title: 'Gửi qua Zalo',
+          desc: 'Chọn các mục biên bản đã xuất bản và gửi qua kênh Zalo.',
+        },
+        chat_post: {
+          title: 'Gửi lên Slack / Teams',
+          desc: 'Xem trước tin nhắn tóm tắt và duyệt gửi tới kênh chat đã cấu hình.',
+        },
+        minutes_link: {
+          title: 'Liên kết chia sẻ biên bản',
+          desc: 'Tạo hoặc quản lý liên kết chỉ đọc có thời hạn cho người ngoài tổ chức.',
+          activeCount: 'Đang có {count, plural, other {# liên kết hoạt động}}.',
+        },
+        pay_promise: {
+          title: 'Tạm hoãn nhắc nợ theo cam kết',
+          desc: 'Kiểm tra cam kết thanh toán trong biên bản trước khi tạm hoãn nhắc nợ.',
+        },
+        minutes_esign: {
+          title: 'Ký số biên bản họp',
+          desc: 'Mở hồ sơ ký điện tử từ biên bản đã xuất bản để rà soát người ký.',
+        },
+        hr_attach: {
+          title: 'Gắn vào hồ sơ Nhân sự',
+          desc: 'Xem và xác nhận gắn biên bản vào hồ sơ ứng viên hoặc nhân sự liên quan.',
+        },
+      },
+    },
     // "Chia sẻ biên bản ra ngoài" (#4822): thẻ cài đặt của tổ chức; mặc định tắt, chủ sở hữu hoặc quản trị viên đổi.
     minutesLinkSwitch: {
       title: 'Chia sẻ biên bản ra ngoài',
@@ -17430,6 +17512,10 @@ export const vi = {
       emailCopyFailed: 'Chưa sao chép được nội dung email. Hãy sao chép thủ công từ các ô trên.',
       reload: 'Mở lại bản nháp mới',
       queued: 'Đã xếp hàng gửi {count} thư.',
+      groups: {
+        aiAnalysis: 'Phân tích AI & Biên bản',
+        historySeries: 'Lịch sử & Chuỗi họp',
+      },
     },
     // Who answered the follow-up mail (Meetings #6102): the recorder's own panel under "Soạn thư cảm ơn", from replies that reached Hộp thư with a verified sender.
     followupReplies: {
@@ -18853,6 +18939,14 @@ export const vi = {
         copiedChecklist: 'Đã sao chép việc',
         copiedChecklistStatus: 'Đã sao chép {count, plural, other {# việc cần làm}} vào bộ nhớ tạm.',
         copyFailed: 'Không sao chép được. Hãy thử lại.',
+      },
+      groups: {
+        label: 'Lọc nhóm hành động sau họp',
+        all: 'Tất cả',
+        notes_tasks: 'Ghi chú & Việc cần làm',
+        crm_projects: 'CRM, Dự án & Lịch',
+        delivery: 'Gửi & Chia sẻ',
+        governance: 'Tài chính, Ký số & Nhân sự',
       },
     },
     redaction: {
