@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { EmailFrom, EmailSenderDomain, EmailSenderDomainList } from '@ludy/kernel-contract';
+import type { EmailFrom, EmailSenderDomain, EmailSenderDomainList, EmailTransactionalFrom } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { EMAIL_DKIM_PROVIDER, configureEmail, dnsNames, emailCommands, emailQueries, newDomainMaterial, type DnsTxtReader, type NewDomainMaterial } from '@ludy/mod-email';
 import { resealCredentials } from '../src/credential-reseal.ts';
@@ -79,6 +79,8 @@ suite('email sender domains on PostgreSQL (#540)', () => {
   const list = async (who: Owner) => (await api.query<EmailSenderDomainList>('email.sender_domain.list', {}, { actor: asUser(who.userId), orgId: who.orgId })).domains;
   const find = async (who: Owner, domain: string) => (await list(who)).find((d) => d.domain === domain);
   const from = (who: Owner, stream: 'system' | 'transactional' | 'marketing') => api.query<EmailFrom>('email.sender.from', { stream }, { actor: asUser(who.userId), orgId: who.orgId });
+  // (#12170) The From of the mail worker's transactional templates (the meeting follow-up): read as the system, as the worker does.
+  const workerFrom = (who: Owner) => worker.query<EmailTransactionalFrom>('email.sender.transactional_from', {}, { actor: SYSTEM, orgId: who.orgId });
   // Moves a domain's last check into the past, so the next check or sweep sees it as due or old enough to recheck.
   // The table's guard refuses a change of checked_at outside the system's check, so the test lifts it for this one statement.
   const age = (id: string) =>
@@ -163,6 +165,8 @@ suite('email sender domains on PostgreSQL (#540)', () => {
   });
 
   it('verifies a domain whose records are found, and marketing may use it only with DMARC and SPF or DKIM', async () => {
+    // (#12170) A domain that is still pending is no sender of the worker's transactional mail.
+    expect(await workerFrom(a)).toEqual({ sender: null });
     const found = await record(a, (await find(a, 'example.com'))!.id, GOOD);
     expect(found.status).toBe('verified');
     const verified = await find(a, 'example.com');
@@ -172,6 +176,10 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     expect(verified?.records.map((r) => r.ok)).toEqual([true, true, true, true]);
     expect(await from(a, 'marketing')).toMatchObject({ ok: true, address: 'no-reply@example.com', name: 'Công ty a', domain: 'example.com' });
     expect(await from(a, 'transactional')).toMatchObject({ ok: true, address: 'no-reply@example.com', domain: 'example.com' });
+    // (#12170) The worker's transactional templates get the verified domain with its id and DKIM selector, so the worker signs the mail.
+    expect(await workerFrom(a)).toEqual({
+      sender: { address: 'no-reply@example.com', name: 'Công ty a', domain: 'example.com', senderDomainId: verified!.id, dkimSelector: materials.get(`${a.orgId}:example.com`)!.dkimSelector },
+    });
   });
 
   it('keeps a domain another org verified out of reach: it waits pending until the holder removes it', async () => {
@@ -207,6 +215,8 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     // Marketing is refused; transactional mail goes from the deployment's sender with the org's name and Reply-To.
     expect(await from(b, 'marketing')).toEqual({ ok: false, address: null, name: null, replyTo: null, domain: null, code: 'MARKETING_DOMAIN_REQUIRED' });
     expect(await from(b, 'transactional')).toEqual({ ok: true, address: 'noreply@ludy.test', name: 'Công ty b', replyTo: null, domain: null, code: null });
+    // (#12170) A failing domain never appears as the sender of the worker's transactional mail: the follow-up falls back to the deployment's sender.
+    expect(await workerFrom(b)).toEqual({ sender: null });
     // A failing domain is still held: no other org takes it meanwhile.
     const third = await newOwner('c');
     const rival = await add(third, 'example.com');

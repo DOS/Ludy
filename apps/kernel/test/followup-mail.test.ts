@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The follow-up mail of a meeting (L3, #2590): rendered from the stored words and facts, every text escaped, in the meeting's language, with no link.
 import { describe, expect, it } from 'vitest';
-import { renderFollowupMail } from '../src/followup-mail.ts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { followupMailTemplate, renderFollowupMail } from '../src/followup-mail.ts';
+import type { MailTemplateInput } from '../src/mail-queue.ts';
 
 const MAIL = {
   lang: 'vi',
@@ -138,5 +141,54 @@ describe('renderFollowupMail', () => {
     expect(reverse.html).toContain('<html lang="en">');
     expect(reverse.html).toContain('<div lang="vi">');
     expect(reverse.text).toContain('Tóm tắt:\nChốt giá.');
+  });
+});
+
+// (#12170) The From of the follow-up: the org's own verified sender domain when it has one, else nothing (the deployment's sender, as before).
+describe('followupMailTemplate: the org sender', () => {
+  const SENDER = { address: 'no-reply@example.com', name: 'Công ty A', domain: 'example.com', senderDomainId: '00000000-0000-4000-8000-0000000000d1', dkimSelector: 'ludy1' };
+  const input = (query?: MailTemplateInput['query']): MailTemplateInput => ({
+    orgId: '00000000-0000-4000-8000-0000000000a1',
+    messageId: '00000000-0000-4000-8000-0000000000b1',
+    subject: 'Cảm ơn buổi họp',
+    payload: MAIL,
+    publicUrl: 'https://ludy.test',
+    inboundAddress: null,
+    conversationAddress: 'inbox@reply.test',
+    brand: 'Ludy',
+    execute: async () => ({}) as never,
+    ...(query ? { query } : {}),
+  });
+  const FROM_KEYS = ['fromName', 'fromAddress', 'senderDomainId', 'dkimSelector'] as const;
+
+  it('sends from the verified domain with its DKIM selector, and changes nothing else of the mail', async () => {
+    const calls: Array<[string, unknown]> = [];
+    const out = await followupMailTemplate.render(input((async (name: string, args: unknown) => (calls.push([name, args]), { sender: SENDER })) as MailTemplateInput['query']));
+    const plain = await followupMailTemplate.render(input());
+    expect(calls).toEqual([['email.sender.transactional_from', {}]]);
+    expect(out).toMatchObject({ fromName: 'Công ty A', fromAddress: 'no-reply@example.com', senderDomainId: SENDER.senderDomainId, dkimSelector: 'ludy1', replyTo: 'inbox@reply.test' });
+    // The subject, the text, the html and the Reply-To are the same with and without the org's domain.
+    expect({ subject: out?.subject, text: out?.text, html: out?.html, replyTo: out?.replyTo }).toEqual({ subject: plain?.subject, text: plain?.text, html: plain?.html, replyTo: plain?.replyTo });
+  });
+
+  it('carries no From when the org has no verified domain, the module is not there, the read fails or the answer is not the shape', async () => {
+    const cases: Array<[string, MailTemplateInput['query'] | undefined]> = [
+      ['no verified domain', (async () => ({ sender: null })) as MailTemplateInput['query']],
+      ['no query function', undefined],
+      ['the read throws (the Email app is not installed)', (async () => { throw new Error('UNKNOWN_QUERY'); }) as MailTemplateInput['query']],
+      ['an answer that is not the shape', (async () => ({ sender: { address: 'x@example.com' } })) as MailTemplateInput['query']],
+      ['a null answer', (async () => null) as MailTemplateInput['query']],
+    ];
+    for (const [why, query] of cases) {
+      const out = await followupMailTemplate.render(input(query));
+      expect(out, why).not.toBeNull();
+      for (const key of FROM_KEYS) expect(out, `${why}: ${key}`).not.toHaveProperty(key);
+    }
+  });
+
+  it('is the only mail template of the kernel that reads it: no other mail source changes', () => {
+    const dir = fileURLToPath(new URL('../src/', import.meta.url));
+    const readers = readdirSync(dir).filter((f) => f.endsWith('.ts') && readFileSync(`${dir}${f}`, 'utf8').includes('email.sender.transactional_from'));
+    expect(readers).toEqual(['followup-mail.ts']);
   });
 });
