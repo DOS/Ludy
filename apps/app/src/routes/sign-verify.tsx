@@ -756,27 +756,36 @@ function WorkspaceVerifyNoteCard({
   );
 }
 
+function readWindowHash(): string {
+  return typeof window !== 'undefined' ? (window.location?.hash ?? '') : '';
+}
+
 function SignVerifyPageInner({ orgSlug }: { orgSlug: string }) {
   const t = useTranslations('sign.verify');
   const [certificateCode, setCertificateCode] = useState('');
   const [expectedQrSha256, setExpectedQrSha256] = useState<string | null>(() =>
-    parseVerifySha256Fragment(typeof window !== 'undefined' ? window.location.hash : ''),
+    parseVerifySha256Fragment(readWindowHash()),
   );
   const [verdict, setVerdict] = useState<VerifyVerdict | null>(null);
   const prevOrgSlugRef = useRef(orgSlug);
 
   useEffect(() => {
-    const syncFromHash = () => {
-      const hash = typeof window !== 'undefined' ? window.location.hash : '';
-      if (!hash) return;
+    const syncFromHash = (clearOnEmpty: boolean) => {
+      const hash = readWindowHash();
+      if (!hash) {
+        if (clearOnEmpty) {
+          setExpectedQrSha256(null);
+        }
+        return;
+      }
       const qrSha256 = parseVerifySha256Fragment(hash);
       setExpectedQrSha256(qrSha256);
       if (qrSha256) {
         scrubVerifyCodeHash();
       }
     };
-    syncFromHash();
-    return subscribeToHash(syncFromHash);
+    syncFromHash(false);
+    return subscribeToHash(() => syncFromHash(true));
   }, []);
 
   useEffect(() => {
@@ -827,13 +836,18 @@ export function SignPublicVerifyPage() {
   const [certificateCode, setCertificateCode] = useState<string>(() => readVerifyCodeFromHash() ?? '');
   const [prefilledFromHash, setPrefilledFromHash] = useState<boolean>(() => readVerifyCodeFromHash() !== null);
   const [expectedQrSha256, setExpectedQrSha256] = useState<string | null>(() =>
-    parseVerifySha256Fragment(typeof window !== 'undefined' ? window.location.hash : ''),
+    parseVerifySha256Fragment(readWindowHash()),
   );
 
   useEffect(() => {
-    const syncFromHash = () => {
-      const hash = typeof window !== 'undefined' ? window.location.hash : '';
-      if (!hash) return;
+    const syncFromHash = (clearOnEmpty: boolean) => {
+      const hash = readWindowHash();
+      if (!hash) {
+        if (clearOnEmpty) {
+          setExpectedQrSha256(null);
+        }
+        return;
+      }
       const code = readVerifyCodeFromHash(hash);
       const qrSha256 = parseVerifySha256Fragment(hash);
       if (code) {
@@ -843,8 +857,8 @@ export function SignPublicVerifyPage() {
       setExpectedQrSha256(qrSha256);
       scrubVerifyCodeHash();
     };
-    syncFromHash();
-    return subscribeToHash(syncFromHash);
+    syncFromHash(false);
+    return subscribeToHash(() => syncFromHash(true));
   }, []);
 
   return (

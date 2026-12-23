@@ -219,7 +219,18 @@ describe('SignPublicVerifyPage #sha256= pre-fill mounted DOM behavior (#12010)',
     });
     expect(textOf(findByTestId(env.container, 'verify-qr-expected-sha256'))).toBe(HASH_OTHER);
 
-    // Navigate in same tab to a #code=-only link (no sha256) clears stale QR hash.
+    // Navigate in same tab to an empty hash clears stale QR hash.
+    await act(async () => {
+      env.triggerHashChange('');
+    });
+    expect(findByTestId(env.container, 'verify-qr-sha256-banner')).toBeNull();
+
+    // Navigate back to a valid hash, then to a #code=-only link (no sha256) clears stale QR hash.
+    await act(async () => {
+      env.triggerHashChange(`#sha256=${HASH_MATCH}`);
+    });
+    expect(textOf(findByTestId(env.container, 'verify-qr-expected-sha256'))).toBe(HASH_MATCH);
+
     await act(async () => {
       env.triggerHashChange('#code=CS-9999-AAAA-BBBB');
     });
