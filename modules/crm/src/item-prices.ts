@@ -48,6 +48,54 @@ function uniqueNameKeys(items: readonly ItemPriceRef[]): Set<string> {
   return unique;
 }
 
+interface OrderPriceRow {
+  norm_unit: string | null;
+  unit_price: string;
+  currency: string;
+  order_date: string;
+  confirmed_at_key: string;
+  order_id: string;
+  line_no: number;
+}
+
+interface QuotePriceRow {
+  norm_unit: string | null;
+  unit_price: string;
+  currency: string;
+  status_rank: number;
+  sort_at_key: string;
+  quote_id: string;
+  line_no: number;
+}
+
+/**
+ * Picks the most recent eligible confirmed sales-order line between an exact-unit match and an untyped-unit match
+ * (matching the SQL ORDER BY precedence; breaks exact ties in favor of `exactUnit`).
+ */
+function pickLatestOrderRow<T extends OrderPriceRow>(exactUnit: T | undefined, untypedUnit: T | undefined): T | undefined {
+  if (!exactUnit) return untypedUnit;
+  if (!untypedUnit) return exactUnit;
+  if (exactUnit.order_date !== untypedUnit.order_date) return exactUnit.order_date > untypedUnit.order_date ? exactUnit : untypedUnit;
+  if (exactUnit.confirmed_at_key !== untypedUnit.confirmed_at_key) return exactUnit.confirmed_at_key > untypedUnit.confirmed_at_key ? exactUnit : untypedUnit;
+  if (exactUnit.order_id !== untypedUnit.order_id) return exactUnit.order_id > untypedUnit.order_id ? exactUnit : untypedUnit;
+  if (exactUnit.line_no !== untypedUnit.line_no) return exactUnit.line_no > untypedUnit.line_no ? exactUnit : untypedUnit;
+  return exactUnit;
+}
+
+/**
+ * Picks the highest-precedence / most recent eligible quote line between an exact-unit match and an untyped-unit match
+ * (accepted beats sent, then newest timestamp, quote id, line_no; breaks exact ties in favor of `exactUnit`).
+ */
+function pickLatestQuoteRow<T extends QuotePriceRow>(exactUnit: T | undefined, untypedUnit: T | undefined): T | undefined {
+  if (!exactUnit) return untypedUnit;
+  if (!untypedUnit) return exactUnit;
+  if (exactUnit.status_rank !== untypedUnit.status_rank) return exactUnit.status_rank < untypedUnit.status_rank ? exactUnit : untypedUnit;
+  if (exactUnit.sort_at_key !== untypedUnit.sort_at_key) return exactUnit.sort_at_key > untypedUnit.sort_at_key ? exactUnit : untypedUnit;
+  if (exactUnit.quote_id !== untypedUnit.quote_id) return exactUnit.quote_id > untypedUnit.quote_id ? exactUnit : untypedUnit;
+  if (exactUnit.line_no !== untypedUnit.line_no) return exactUnit.line_no > untypedUnit.line_no ? exactUnit : untypedUnit;
+  return exactUnit;
+}
+
 /**
  * Resolves the latest customer-facing unit price and currency per stock item from CRM records using bounded
  * `DISTINCT ON` SQL queries (at most 1 row returned per item+unit per stage; zero N+1).
@@ -73,17 +121,16 @@ export async function loadLastSoldPrices(
 
   // 1. Confirmed sales order lines linked by stock_item_id (latest 1 row per stock_item_id + normalized unit,
   // accepting only matching unit or untyped unit so a carton/box line never supplies a single-unit price).
-  const { rows: orderIdRows } = await sql<{
-    stock_item_id: string;
-    norm_unit: string | null;
-    unit_price: string;
-    currency: string;
-  }>`
+  const { rows: orderIdRows } = await sql<OrderPriceRow & { stock_item_id: string }>`
     SELECT DISTINCT ON (l.stock_item_id, pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))))
            l.stock_item_id::text AS stock_item_id,
            CASE WHEN l.unit IS NULL OR pg_catalog.btrim(l.unit) = '' THEN NULL ELSE pg_catalog.lower(pg_catalog.btrim(l.unit)) END AS norm_unit,
            l.unit_price::text AS unit_price,
-           o.currency AS currency
+           o.currency AS currency,
+           o.order_date::text AS order_date,
+           COALESCE(to_char(o.confirmed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '') AS confirmed_at_key,
+           o.id::text AS order_id,
+           l.line_no AS line_no
     FROM ludy_crm.sales_order_line l
     INNER JOIN ludy_crm.sales_order o
       ON o.org_id = l.org_id
@@ -96,7 +143,7 @@ export async function loadLastSoldPrices(
     ORDER BY l.stock_item_id,
              pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))),
              o.order_date DESC,
-             o.confirmed_at DESC,
+             o.confirmed_at DESC NULLS LAST,
              o.id DESC,
              l.line_no DESC
   `.execute(ctx.trx);
@@ -105,7 +152,7 @@ export async function loadLastSoldPrices(
     const unitKey = item.unit ? normalizeKey(item.unit) : null;
     const exactUnit = unitKey ? orderIdRows.find((r) => r.stock_item_id === item.id && r.norm_unit === unitKey) : undefined;
     const untypedUnit = orderIdRows.find((r) => r.stock_item_id === item.id && r.norm_unit === null);
-    const matched = exactUnit ?? untypedUnit;
+    const matched = pickLatestOrderRow(exactUnit, untypedUnit);
     if (matched) {
       out.set(item.id, { unitPrice: money(matched.unit_price).toFixed(), currency: matched.currency });
     }
@@ -115,17 +162,16 @@ export async function loadLastSoldPrices(
   const orderMissingByName = items.filter((i) => !out.has(i.id) && canFallbackByName(i));
   if (orderMissingByName.length > 0) {
     const names = [...new Set(orderMissingByName.map((i) => normalizeKey(i.name)))];
-    const { rows: orderNameRows } = await sql<{
-      norm_desc: string;
-      norm_unit: string | null;
-      unit_price: string;
-      currency: string;
-    }>`
+    const { rows: orderNameRows } = await sql<OrderPriceRow & { norm_desc: string }>`
       SELECT DISTINCT ON (pg_catalog.lower(pg_catalog.btrim(l.description)), pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))))
              pg_catalog.lower(pg_catalog.btrim(l.description)) AS norm_desc,
              CASE WHEN l.unit IS NULL OR pg_catalog.btrim(l.unit) = '' THEN NULL ELSE pg_catalog.lower(pg_catalog.btrim(l.unit)) END AS norm_unit,
              l.unit_price::text AS unit_price,
-             o.currency AS currency
+             o.currency AS currency,
+             o.order_date::text AS order_date,
+             COALESCE(to_char(o.confirmed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '') AS confirmed_at_key,
+             o.id::text AS order_id,
+             l.line_no AS line_no
       FROM ludy_crm.sales_order_line l
       INNER JOIN ludy_crm.sales_order o
         ON o.org_id = l.org_id
@@ -139,7 +185,7 @@ export async function loadLastSoldPrices(
       ORDER BY pg_catalog.lower(pg_catalog.btrim(l.description)),
                pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))),
                o.order_date DESC,
-               o.confirmed_at DESC,
+               o.confirmed_at DESC NULLS LAST,
                o.id DESC,
                l.line_no DESC
     `.execute(ctx.trx);
@@ -149,7 +195,7 @@ export async function loadLastSoldPrices(
       const unitKey = item.unit ? normalizeKey(item.unit) : null;
       const exactUnit = unitKey ? orderNameRows.find((r) => r.norm_desc === nameKey && r.norm_unit === unitKey) : undefined;
       const untypedUnit = orderNameRows.find((r) => r.norm_desc === nameKey && r.norm_unit === null);
-      const matched = exactUnit ?? untypedUnit;
+      const matched = pickLatestOrderRow(exactUnit, untypedUnit);
       if (matched) {
         out.set(item.id, { unitPrice: money(matched.unit_price).toFixed(), currency: matched.currency });
       }
@@ -161,17 +207,16 @@ export async function loadLastSoldPrices(
 
   // 3. Accepted/sent quote lines linked by stock_item_id (latest 1 row per stock_item_id + normalized unit).
   const missingIds = [...new Set(missingAfterOrders.map((i) => i.id))];
-  const { rows: quoteIdRows } = await sql<{
-    stock_item_id: string;
-    norm_unit: string | null;
-    unit_price: string;
-    currency: string;
-  }>`
+  const { rows: quoteIdRows } = await sql<QuotePriceRow & { stock_item_id: string }>`
     SELECT DISTINCT ON (l.stock_item_id, pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))))
            l.stock_item_id::text AS stock_item_id,
            CASE WHEN l.unit IS NULL OR pg_catalog.btrim(l.unit) = '' THEN NULL ELSE pg_catalog.lower(pg_catalog.btrim(l.unit)) END AS norm_unit,
            l.unit_price::text AS unit_price,
-           q.currency AS currency
+           q.currency AS currency,
+           (CASE WHEN q.status = 'accepted' THEN 0 ELSE 1 END) AS status_rank,
+           COALESCE(to_char(COALESCE(q.decided_at, q.sent_at, q.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '') AS sort_at_key,
+           q.id::text AS quote_id,
+           l.line_no AS line_no
     FROM ludy_crm.quote_line l
     INNER JOIN ludy_crm.quote q
       ON q.org_id = l.org_id
@@ -185,7 +230,7 @@ export async function loadLastSoldPrices(
     ORDER BY l.stock_item_id,
              pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))),
              (CASE WHEN q.status = 'accepted' THEN 0 ELSE 1 END) ASC,
-             COALESCE(q.decided_at, q.sent_at, q.created_at) DESC,
+             COALESCE(q.decided_at, q.sent_at, q.created_at) DESC NULLS LAST,
              q.id DESC,
              l.line_no DESC
   `.execute(ctx.trx);
@@ -194,7 +239,7 @@ export async function loadLastSoldPrices(
     const unitKey = item.unit ? normalizeKey(item.unit) : null;
     const exactUnit = unitKey ? quoteIdRows.find((r) => r.stock_item_id === item.id && r.norm_unit === unitKey) : undefined;
     const untypedUnit = quoteIdRows.find((r) => r.stock_item_id === item.id && r.norm_unit === null);
-    const matched = exactUnit ?? untypedUnit;
+    const matched = pickLatestQuoteRow(exactUnit, untypedUnit);
     if (matched) {
       out.set(item.id, { unitPrice: money(matched.unit_price).toFixed(), currency: matched.currency });
     }
@@ -204,17 +249,16 @@ export async function loadLastSoldPrices(
   const quoteMissingByName = missingAfterOrders.filter((i) => !out.has(i.id) && canFallbackByName(i));
   if (quoteMissingByName.length > 0) {
     const names = [...new Set(quoteMissingByName.map((i) => normalizeKey(i.name)))];
-    const { rows: quoteNameRows } = await sql<{
-      norm_desc: string;
-      norm_unit: string | null;
-      unit_price: string;
-      currency: string;
-    }>`
+    const { rows: quoteNameRows } = await sql<QuotePriceRow & { norm_desc: string }>`
       SELECT DISTINCT ON (pg_catalog.lower(pg_catalog.btrim(l.description)), pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))))
              pg_catalog.lower(pg_catalog.btrim(l.description)) AS norm_desc,
              CASE WHEN l.unit IS NULL OR pg_catalog.btrim(l.unit) = '' THEN NULL ELSE pg_catalog.lower(pg_catalog.btrim(l.unit)) END AS norm_unit,
              l.unit_price::text AS unit_price,
-             q.currency AS currency
+             q.currency AS currency,
+             (CASE WHEN q.status = 'accepted' THEN 0 ELSE 1 END) AS status_rank,
+             COALESCE(to_char(COALESCE(q.decided_at, q.sent_at, q.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '') AS sort_at_key,
+             q.id::text AS quote_id,
+             l.line_no AS line_no
       FROM ludy_crm.quote_line l
       INNER JOIN ludy_crm.quote q
         ON q.org_id = l.org_id
@@ -229,7 +273,7 @@ export async function loadLastSoldPrices(
       ORDER BY pg_catalog.lower(pg_catalog.btrim(l.description)),
                pg_catalog.lower(pg_catalog.btrim(COALESCE(l.unit, ''))),
                (CASE WHEN q.status = 'accepted' THEN 0 ELSE 1 END) ASC,
-               COALESCE(q.decided_at, q.sent_at, q.created_at) DESC,
+               COALESCE(q.decided_at, q.sent_at, q.created_at) DESC NULLS LAST,
                q.id DESC,
                l.line_no DESC
     `.execute(ctx.trx);
@@ -239,7 +283,7 @@ export async function loadLastSoldPrices(
       const unitKey = item.unit ? normalizeKey(item.unit) : null;
       const exactUnit = unitKey ? quoteNameRows.find((r) => r.norm_desc === nameKey && r.norm_unit === unitKey) : undefined;
       const untypedUnit = quoteNameRows.find((r) => r.norm_desc === nameKey && r.norm_unit === null);
-      const matched = exactUnit ?? untypedUnit;
+      const matched = pickLatestQuoteRow(exactUnit, untypedUnit);
       if (matched) {
         out.set(item.id, { unitPrice: money(matched.unit_price).toFixed(), currency: matched.currency });
       }

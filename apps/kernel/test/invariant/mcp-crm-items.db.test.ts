@@ -383,6 +383,7 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
     // Citing or filtering only one SKU MUST mark `nameUnique: false`, return `lastSoldPrice: null`, and block a reply claiming that price.
     const shirtS = randomUUID();
     const shirtL = randomUUID();
+    const quoteShirt = randomUUID();
     const orderShirt = randomUUID();
     await queryAdmin(
       `INSERT INTO ludy_finance.stock_item (org_id, id, legal_entity_id, code, name, unit, kind, stock_account, trade, active, created_by)
@@ -391,9 +392,14 @@ suite('who reaches crm.mcp.items_list and finance.mcp.stock_items, and reply app
       [a.orgId, shirtS, a.entityId, shirtL, a.owner],
     );
     await queryAdmin(
+      `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, issuer_entity_id, number, revision, status, valid_until, currency, subtotal, vat_amount, total, sent_at, sent_via, buyer_name, seller_name, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, 'BG-2026-0002', 1, 'accepted', '2026-12-31', 'VND', 150000, 0, 150000, now() - interval '1 day', 'link', 'Khách Hàng A', 'Org A', $6, $6)`,
+      [a.orgId, quoteShirt, dealA, partyA, a.entityId, a.owner],
+    );
+    await queryAdmin(
       `INSERT INTO ludy_crm.sales_order (org_id, id, number, quote_id, deal_id, party_id, issuer_entity_id, order_date, currency, status, subtotal, vat_amount, total, buyer_name, created_by, updated_by)
-       VALUES ($1, $2, 'DH-2026-0002', NULL, $3, $4, $5, '2026-12-11', 'VND', 'confirmed', 150000, 0, 150000, 'Khách Hàng A', $6, $6)`,
-      [a.orgId, orderShirt, dealA, partyA, a.entityId, a.owner],
+       VALUES ($1, $2, 'DH-2026-0002', $3, $4, $5, $6, '2026-12-11', 'VND', 'confirmed', 150000, 0, 150000, 'Khách Hàng A', $7, $7)`,
+      [a.orgId, orderShirt, quoteShirt, dealA, partyA, a.entityId, a.owner],
     );
     await queryAdmin(
       `INSERT INTO ludy_crm.sales_order_line (org_id, id, order_id, line_no, kind, description, unit, quantity, unit_price, discount_percent, vat_rate, amount, vat_amount, stock_item_id)

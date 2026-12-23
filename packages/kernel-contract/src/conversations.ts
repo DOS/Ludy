@@ -983,6 +983,8 @@ export const zConversationReplied = z.strictObject({ messageId: zId, seq: z.numb
 export const zConversationPrivateReply = z.strictObject({
   messageId: zId,
   body: z.string().trim().min(1).max(CONVERSATION_FACEBOOK_DIRECT_MAX).refine(noNul, 'NUL character'),
+  // Optional verified stock item IDs read from `ludy_items_list` when an AI coworker drafts a price or stock answer (#6821).
+  citedItemIds: z.array(zId).min(1).max(20).optional(),
 });
 export const zConversationPrivateReplied = z.strictObject({
   conversationId: zId,

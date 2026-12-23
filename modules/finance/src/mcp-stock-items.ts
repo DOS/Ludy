@@ -106,7 +106,9 @@ export const mcpFinanceStockItems = defineQuery({
     const items: McpFinanceStockItem[] = page.map((r) => ({
       id: r.id,
       sku: plainLine(r.code, 80),
-      name: plainLine(r.name, 200),
+      // Preserve full valid stock-item names (up to 300 chars per zStockItemInput) so `crm.mcp.items_list` can
+      // match exact free-text sales-order/quote descriptions before truncating the customer-facing display name to 200.
+      name: plainLine(r.name, 300),
       unit: plainLine(r.unit, 40),
       onHand: plainQuantity(r.on_hand ?? '0'),
       nameUnique: activeNameCounts.get(r.name.trim().toLowerCase()) === 1,

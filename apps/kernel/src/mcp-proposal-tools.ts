@@ -51,7 +51,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_conversation_reply_privately',
     title: 'Propose a private reply to a comment',
     description:
-      'Proposes a private Messenger reply to a customer\'s comment on a Facebook Page post (messageId: the id of the comment message from ludy_conversation; body: the exact text). Allowed by the platform only within seven days of the comment.' + HOW,
+      'Proposes a private Messenger reply to a customer\'s comment on a Facebook Page post (messageId: the id of the comment message from ludy_conversation; body: the exact text; citedItemIds is optional — when answering a price or stock question using ludy_items_list, pass the cited item IDs in citedItemIds so the approval card and approval gate deterministically ground figures against those sources). Allowed by the platform only within seven days of the comment.' + HOW,
   },
   {
     command: 'kernel.conversation.hide_approved',

@@ -1817,13 +1817,14 @@
       },
       "inputProperties": [
         "body",
+        "citedItemIds",
         "messageId"
       ],
       "required": [
         "body",
         "messageId"
       ],
-      "inputSchemaSha256": "0704ab328907eb309a4d288aaa4d72df3c8fbc0181e90674ae46ed13bcdf83ad",
+      "inputSchemaSha256": "7bdbfcdb76b31c3374863ca23650efe0f5db3853e217809f3914a7f07fa19334",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {

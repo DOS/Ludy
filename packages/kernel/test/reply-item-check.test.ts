@@ -1140,5 +1140,61 @@ describe('reply-item-check (#6821)', () => {
     expect(checkReplyItemFigures('Dạ Cà phê Arabica 500g hết hàng rồi ạ.', [COFFEE]).status).toBe('mismatch');
     expect(checkReplyItemFigures('Dạ Cốc hết hàng rồi ạ.', [cupZeroSource]).status).toBe('verified');
     expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, nếu hết hàng shop sẽ báo ạ.', [COFFEE]).status).toBe('verified');
+
+    // 37. PR review regressions: service/schedule availability, explicit currency after multiplier words,
+    // multi-item order totals, negated availability ("không có hàng" / "not in stock"), customer inquiry quantity
+    // ("Anh cần 2 túi"), multi-word units ("hộp lớn"), negated promise disclaimers ("không đảm bảo còn hàng"),
+    // unit-price slash notation ("Cốc: 20/cái."), and spaced percentage discounts ("50 %").
+    const serviceAvail = await evaluateReplyItemGrounding('Our support team is available tomorrow.', undefined, fullCatalogQuery);
+    expect(serviceAvail.checkStatus).toBe('not_applicable');
+    expect(serviceAvail.blocked).toBe(false);
+    const slotAvail = await evaluateReplyItemGrounding('An appointment slot is available on Friday.', undefined, fullCatalogQuery);
+    expect(slotAvail.checkStatus).toBe('not_applicable');
+    expect(slotAvail.blocked).toBe(false);
+
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250 nghìn USD ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250 nghìn VND ạ.', [COFFEE]).status).toBe('verified');
+
+    const teaPriced: VerifiedReplyItemSource = { ...TEA, lastSoldPrice: '180000', currency: 'VND' };
+    expect(
+      checkReplyItemFigures(
+        'Anh đặt 2 túi Cà phê Arabica 500g. Anh đặt 3 hộp Trà xanh hữu cơ. Tổng cộng 540.000đ ạ.',
+        [COFFEE, teaPriced],
+      ).status,
+    ).toBe('mismatch');
+    expect(
+      checkReplyItemFigures(
+        'Anh đặt 2 túi Cà phê Arabica 500g. Anh đặt 3 hộp Trà xanh hữu cơ. Tổng cộng 1.040.000đ ạ.',
+        [COFFEE, teaPriced],
+      ).status,
+    ).toBe('verified');
+
+    expect(checkReplyItemFigures('Cà phê Arabica 500g không có hàng ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g is not in stock.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cốc không có hàng ạ.', [cupZeroSource]).status).toBe('verified');
+    expect(checkReplyItemFigures('Cốc is not in stock.', [cupZeroSource]).status).toBe('verified');
+
+    expect(checkReplyItemFigures('Anh cần 2 túi Cà phê Arabica 500g phải không ạ?', [COFFEE]).status).toBe('no_figures');
+    expect(checkReplyItemFigures('Anh cần 2 túi Cà phê Arabica 500g phải không ạ? Tổng cộng 500.000đ ạ.', [COFFEE]).status).toBe('verified');
+
+    const largeBoxCoffee: VerifiedReplyItemSource = { ...COFFEE, unit: 'hộp lớn' };
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ/hộp lớn ạ.', [largeBoxCoffee]).status).toBe('verified');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g hiện còn 12.5 hộp lớn ạ.', [largeBoxCoffee]).status).toBe('verified');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ/hộp nhỏ ạ.', [largeBoxCoffee]).status).toBe('mismatch');
+
+    const coffeeZero: VerifiedReplyItemSource = { ...COFFEE, onHand: '0' };
+    const negatedDisclaimer = checkReplyItemFigures(
+      'Cà phê Arabica 500g: bên em không đảm bảo còn hàng khi anh chốt đơn ạ.',
+      [coffeeZero],
+    );
+    expect(negatedDisclaimer.status).toBe('no_figures');
+    expect(negatedDisclaimer.stockPromise).toBeNull();
+
+    const cupPricedUsd: VerifiedReplyItemSource = { ...cupZeroSource, onHand: '20', lastSoldPrice: '10', currency: 'USD' };
+    expect(checkReplyItemFigures('Cốc: 20/cái.', [cupPricedUsd]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cốc: 10/cái.', [cupPricedUsd]).status).toBe('verified');
+
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, giảm cho anh 50 % ạ.', [COFFEE]).status).toBe('mismatch');
+    expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, giảm cho anh 50 phần trăm ạ.', [COFFEE]).status).toBe('mismatch');
   });
 });

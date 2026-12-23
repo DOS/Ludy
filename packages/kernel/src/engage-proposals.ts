@@ -67,7 +67,7 @@ export const conversationReplyPrivatelyApproved = defineCommand({
   target: (input) => ({ type: 'kernel.conversation_message', id: input.payload.messageId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
-    const grounding = await evaluateReplyItemGrounding(input.payload.body, undefined, ctx.query);
+    const grounding = await evaluateReplyItemGrounding(input.payload.body, input.payload.citedItemIds, ctx.query);
     if (grounding.blocked) {
       throw new DomainError(
         'REPLY_ITEM_CHECK_FAILED',
