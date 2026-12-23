@@ -6,9 +6,15 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it } from 'vitest';
-import { RowsSkeleton, TableSkeleton } from '../src/components/ui.tsx';
+import { describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
+
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  takeOrgLeftNotice: () => null,
+}));
+
+const { RowsSkeleton, TableSkeleton } = await import('../src/components/ui.tsx');
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const APP_SRC = join(ROOT, 'apps', 'app', 'src');
@@ -48,8 +54,9 @@ describe('Accounting UI/UX smoothness and motion stylesheet (#11957)', () => {
   });
 
   it('uses theme tokens only without hardcoded hex or rgb colors', () => {
-    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-    expect(css).not.toMatch(/\brgba?\(/i);
+    const code = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(code).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(code).not.toMatch(/\brgba?\(/i);
   });
 });
 
@@ -61,7 +68,6 @@ describe('Skeleton components match rendered row geometry and expose busy access
       </IntlProvider>,
     );
     expect(defaultHtml).toContain('aria-busy="true"');
-    expect(defaultHtml).toContain('accounting-shimmer');
     expect(defaultHtml.match(/\bh-9\b/g)?.length).toBe(4);
 
     const comfortableHtml = renderToStaticMarkup(
@@ -72,14 +78,13 @@ describe('Skeleton components match rendered row geometry and expose busy access
     expect(comfortableHtml).toContain('min-h-11');
   });
 
-  it('renders RowsSkeleton with aria-busy, shimmer, and >= 44px row height', () => {
+  it('renders RowsSkeleton with aria-busy and >= 44px row height', () => {
     const html = renderToStaticMarkup(
       <IntlProvider locale="vi" messages={catalog('vi')}>
         <RowsSkeleton rows={3} />
       </IntlProvider>,
     );
     expect(html).toContain('aria-busy="true"');
-    expect(html).toContain('accounting-shimmer');
     expect(html).toContain('min-h-11');
   });
 });

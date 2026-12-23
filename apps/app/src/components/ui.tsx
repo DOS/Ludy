@@ -353,7 +353,7 @@ export function TableSkeleton({
   const t = useTranslations('common');
   const cells = Array.from({ length: columns }, (_, i) => i);
   return (
-    <div aria-busy="true" className={cn('overflow-hidden rounded-xl border bg-card accounting-shimmer', className)}>
+    <div aria-busy="true" className={cn('overflow-hidden rounded-xl border bg-card', className)}>
       <span className="sr-only">{t('loading')}</span>
       <div className="flex h-9 items-center gap-6 bg-muted px-3">
         {cells.map((i) => (
@@ -424,7 +424,7 @@ export function PageSkeleton({ body = 'table', columns }: { body?: 'table' | 'li
 export function RowsSkeleton({ rows = 3, className }: { rows?: number; className?: string }) {
   const t = useTranslations('common');
   return (
-    <div aria-busy="true" className={cn('mt-3 divide-y accounting-shimmer', className)}>
+    <div aria-busy="true" className={cn('mt-3 divide-y', className)}>
       <span className="sr-only">{t('loading')}</span>
       {Array.from({ length: rows }, (_, r) => (
         <div key={r} className="flex min-h-11 items-center gap-6 py-3">
