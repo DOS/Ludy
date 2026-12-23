@@ -283,6 +283,10 @@ const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPoli
   // #11385 (Projects Wave 36C Slice 1, graduated from Step 0 #11384): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #11763 (Projects Wave 37A Slice 1, graduated from Step 0 #11746): ludy_projects.project_budget_line graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #11829 (Projects Wave 37C Slice 1, graduated from Step 0 #11799): ludy_projects.project_snag and ludy_projects.project_warranty graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #12051 (Projects Wave 38A Step 0): visual deliverable proofing tables graduate to BRIEFING_SEALED_CLOSED_POLICIES in Slice 1.
+  { t: "ludy_projects.project_deliverable_proof", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_deliverable_proof_pin", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_deliverable_proof_revision", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,
