@@ -4,86 +4,44 @@
 // 15s timeout, bounded response body). Uses the shop's own sealed API token (opened only in the worker)
 // and never returns or logs the token.
 import { allowlistedFetch, type Fetch } from './oauth.ts';
+import {
+  isoDateOf,
+  parseRetryAfterSeconds,
+  readBoundedJson,
+  SAFE_TRACKING_CODE_RE,
+  SHIPPING_REQUEST_TIMEOUT_MS,
+  SHIPPING_TRACKING_STATUSES,
+  vndDecimalOf,
+  vndIntegerOf,
+  type ShippingCancelShipmentInput,
+  type ShippingCancelShipmentResult,
+  type ShippingCarrierAdapter,
+  type ShippingCreateShipmentInput,
+  type ShippingCreateShipmentItem,
+  type ShippingCreateShipmentResult,
+  type ShippingOrderDetailInput,
+  type ShippingOrderDetailResult,
+  type ShippingQuoteFeeInput,
+  type ShippingQuoteFeeResult,
+  type ShippingTestConnectionInput,
+  type ShippingTestConnectionResult,
+  type ShippingTrackingStatus,
+} from './shipping-common.ts';
 
 export const GHN_HOSTS = ['online-gateway.ghn.vn'] as const;
 const GHN_BASE_URL = 'https://online-gateway.ghn.vn/shiip/public-api/v2';
-const REQUEST_TIMEOUT_MS = 15_000;
-const MAX_BODY_BYTES = 128 * 1024;
 const SHOP_ID_RE = /^[0-9]{1,32}$/;
 
-export interface GhnQuoteFeeInput {
-  token: string;
-  shopId: string;
-  fromDistrictId?: number | null;
-  fromWardCode?: string | null;
-  toDistrictId: number;
-  toWardCode: string;
-  weightGrams: number;
-  serviceTypeId: number;
-  insuranceValueVnd?: string;
-}
-
-export type GhnQuoteFeeResult =
-  | { kind: 'quoted'; quotedFeeVnd: string; expectedDeliveryAt: string | null }
-  | { kind: 'failed'; code: string };
-
-export interface GhnCreateShipmentItem {
-  name: string;
-  quantity: number;
-  weight: number;
-}
-
-export interface GhnCreateShipmentInput {
-  token: string;
-  shopId: string;
-  clientOrderCode: string;
-  fromName?: string | null;
-  fromPhone?: string | null;
-  fromAddress?: string | null;
-  fromDistrictId?: number | null;
-  fromWardCode?: string | null;
-  toName: string;
-  toPhone: string;
-  toAddress: string;
-  toDistrictId: number;
-  toWardCode: string;
-  weightGrams: number;
-  serviceTypeId: number;
-  codAmountVnd: string;
-  insuranceValueVnd?: string;
-  note?: string | null;
-  items: readonly GhnCreateShipmentItem[];
-}
-
-export type GhnCreateShipmentResult =
-  | { kind: 'created'; trackingCode: string; carrierOrderId: string; actualFeeVnd: string | null; expectedDeliveryAt: string | null }
-  | { kind: 'failed'; code: string }
-  | { kind: 'unknown'; code: string };
-
-export const GHN_TRACKING_STATUSES = [
-  'picking',
-  'in_transit',
-  'delivering',
-  'delivery_failed',
-  'delivered',
-  'returning',
-  'returned',
-  'cancelled',
-  'lost',
-] as const;
-export type GhnTrackingStatus = (typeof GHN_TRACKING_STATUSES)[number];
-
-export interface GhnOrderDetailInput {
-  token: string;
-  shopId: string;
-  orderCode: string;
-}
-
-export type GhnOrderDetailResult =
-  | { kind: 'ok'; status: GhnTrackingStatus; updatedAt: string; actualFeeVnd: string | null; codCollectedVnd: string | null }
-  | { kind: 'unmapped'; code: string }
-  | { kind: 'rate_limited'; retryAfterSeconds: number | null; code: string }
-  | { kind: 'failed'; code: string };
+export type GhnQuoteFeeInput = ShippingQuoteFeeInput;
+export type GhnQuoteFeeResult = ShippingQuoteFeeResult;
+export type GhnCreateShipmentItem = ShippingCreateShipmentItem;
+export type GhnCreateShipmentInput = ShippingCreateShipmentInput;
+export type GhnCreateShipmentResult = ShippingCreateShipmentResult;
+export const GHN_TRACKING_STATUSES = SHIPPING_TRACKING_STATUSES;
+export type GhnTrackingStatus = ShippingTrackingStatus;
+export type GhnOrderDetailInput = ShippingOrderDetailInput;
+export type GhnOrderDetailResult = ShippingOrderDetailResult;
+export { parseRetryAfterSeconds, type ShippingCarrierAdapter };
 
 const GHN_STATUS_MAP: Readonly<Record<string, GhnTrackingStatus>> = Object.freeze({
   ready_to_pick: 'picking',
@@ -118,95 +76,6 @@ export function mapGhnTrackingStatus(raw: unknown): GhnTrackingStatus | null {
   return Object.hasOwn(GHN_STATUS_MAP, key) ? (GHN_STATUS_MAP[key] ?? null) : null;
 }
 
-export function parseRetryAfterSeconds(header: string | null): number | null {
-  if (!header) return null;
-  const trimmed = header.trim();
-  if (/^\d+$/.test(trimmed)) {
-    const secs = Number.parseInt(trimmed, 10);
-    if (Number.isFinite(secs) && secs > 0) return Math.min(Math.max(secs, 60), 86_400);
-  }
-  const at = Date.parse(trimmed);
-  if (!Number.isNaN(at)) {
-    const diff = Math.ceil((at - Date.now()) / 1000);
-    if (diff > 0) return Math.min(Math.max(diff, 60), 86_400);
-  }
-  return null;
-}
-
-export interface ShippingCarrierAdapter {
-  readonly carrier: 'ghn';
-  quoteFee(input: GhnQuoteFeeInput): Promise<GhnQuoteFeeResult>;
-  createShipment(input: GhnCreateShipmentInput): Promise<GhnCreateShipmentResult>;
-  getOrderDetail(input: GhnOrderDetailInput): Promise<GhnOrderDetailResult>;
-}
-
-// Parse a non-negative VND decimal string into an integer VND amount for GHN's JSON fields.
-function vndIntegerOf(value: string | undefined): number {
-  if (!value) return 0;
-  const trimmed = value.trim();
-  if (!/^\d+(?:\.\d{1,4})?$/.test(trimmed)) return 0;
-  const [whole = '0'] = trimmed.split('.');
-  const parsed = Number.parseInt(whole, 10);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) return 0;
-  return parsed;
-}
-
-// Format a non-negative integer/decimal VND response from GHN as a 2-decimal string without float arithmetic.
-function vndDecimalOf(value: unknown): string | null {
-  const raw = typeof value === 'number' ? (Number.isFinite(value) && value >= 0 ? String(value) : null) : typeof value === 'string' ? value.trim() : null;
-  if (raw === null || !/^\d+(?:\.\d{1,4})?$/.test(raw)) return null;
-  const [whole = '0', frac = ''] = raw.split('.');
-  return `${whole}.${frac.slice(0, 2).padEnd(2, '0')}`;
-}
-
-function isoDateOf(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
-}
-
-async function readBoundedJson(response: Response): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; code: string }> {
-  const reader = response.body?.getReader();
-  if (!reader) {
-    const text = await response.text();
-    if (Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) return { ok: false, code: 'GHN_BODY_TOO_LARGE' };
-    try {
-      const parsed: unknown = JSON.parse(text);
-      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-        ? { ok: true, data: parsed as Record<string, unknown> }
-        : { ok: false, code: 'GHN_BAD_JSON' };
-    } catch {
-      return { ok: false, code: 'GHN_BAD_JSON' };
-    }
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > MAX_BODY_BYTES) {
-        await reader.cancel().catch(() => {});
-        return { ok: false, code: 'GHN_BODY_TOO_LARGE' };
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return { ok: false, code: 'GHN_NETWORK_ERROR' };
-  }
-  const text = Buffer.concat(chunks).toString('utf8');
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? { ok: true, data: parsed as Record<string, unknown> }
-      : { ok: false, code: 'GHN_BAD_JSON' };
-  } catch {
-    return { ok: false, code: 'GHN_BAD_JSON' };
-  }
-}
-
 export class GhnShippingAdapter implements ShippingCarrierAdapter {
   readonly carrier = 'ghn' as const;
   private readonly fetchFn: Fetch;
@@ -232,7 +101,7 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
       response = await this.fetchFn(`${GHN_BASE_URL}/shipping-order/fee`, {
         method: 'POST',
         redirect: 'manual',
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
         headers: {
           'content-type': 'application/json',
           Token: input.token.trim(),
@@ -247,7 +116,7 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
     if (response.status === 401 || response.status === 403) return { kind: 'failed', code: 'GHN_AUTH_INVALID' };
     if (response.status === 429) return { kind: 'failed', code: 'GHN_RATE_LIMITED' };
     if (response.status >= 500) return { kind: 'failed', code: `GHN_HTTP_${response.status}` };
-    const parsed = await readBoundedJson(response);
+    const parsed = await readBoundedJson(response, 'GHN');
     if (!parsed.ok) return { kind: 'failed', code: parsed.code };
     const apiCode = parsed.data.code;
     if (response.status >= 400 || (apiCode !== undefined && apiCode !== 200)) {
@@ -298,7 +167,7 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
       response = await this.fetchFn(`${GHN_BASE_URL}/shipping-order/create`, {
         method: 'POST',
         redirect: 'manual',
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
         headers: {
           'content-type': 'application/json',
           Token: input.token.trim(),
@@ -313,7 +182,7 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
     if (response.status === 401 || response.status === 403) return { kind: 'failed', code: 'GHN_AUTH_INVALID' };
     if (response.status === 429) return { kind: 'failed', code: 'GHN_RATE_LIMITED' };
     if (response.status >= 500) return { kind: 'unknown', code: `GHN_HTTP_${response.status}` };
-    const parsed = await readBoundedJson(response);
+    const parsed = await readBoundedJson(response, 'GHN');
     if (!parsed.ok) return { kind: 'unknown', code: parsed.code };
     const apiCode = parsed.data.code;
     if (response.status >= 400 || (apiCode !== undefined && apiCode !== 200)) {
@@ -346,7 +215,7 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
       response = await this.fetchFn(`${GHN_BASE_URL}/shipping-order/detail`, {
         method: 'POST',
         redirect: 'manual',
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
         headers: {
           'content-type': 'application/json',
           Token: input.token.trim(),
@@ -367,7 +236,7 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
       };
     }
     if (response.status >= 500) return { kind: 'failed', code: `GHN_HTTP_${response.status}` };
-    const parsed = await readBoundedJson(response);
+    const parsed = await readBoundedJson(response, 'GHN');
     if (!parsed.ok) return { kind: 'failed', code: parsed.code };
     const apiCode = parsed.data.code;
     if (response.status >= 400 || (apiCode !== undefined && apiCode !== 200)) {
@@ -391,6 +260,72 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
       actualFeeVnd,
       codCollectedVnd,
     };
+  }
+
+  async cancelShipment(input: ShippingCancelShipmentInput): Promise<ShippingCancelShipmentResult> {
+    if (!input.token.trim()) return { kind: 'failed', code: 'GHN_TOKEN_MISSING' };
+    if (!SHOP_ID_RE.test(input.shopId.trim())) return { kind: 'failed', code: 'GHN_SHOP_ID_INVALID' };
+    const trackingCode = input.trackingCode.trim();
+    if (!SAFE_TRACKING_CODE_RE.test(trackingCode)) return { kind: 'failed', code: 'GHN_ORDER_CODE_INVALID' };
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${GHN_BASE_URL}/switch-status/cancel`, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
+        headers: {
+          'content-type': 'application/json',
+          Token: input.token.trim(),
+          ShopId: input.shopId.trim(),
+        },
+        body: JSON.stringify({ order_codes: [trackingCode] }),
+      });
+    } catch {
+      return { kind: 'unknown', code: 'GHN_NETWORK_ERROR' };
+    }
+    if (response.status >= 300 && response.status < 400) return { kind: 'failed', code: 'GHN_REDIRECT_BLOCKED' };
+    if (response.status === 401 || response.status === 403) return { kind: 'failed', code: 'GHN_AUTH_INVALID' };
+    if (response.status === 429) return { kind: 'failed', code: 'GHN_RATE_LIMITED' };
+    if (response.status >= 500) return { kind: 'unknown', code: `GHN_HTTP_${response.status}` };
+    const parsed = await readBoundedJson(response, 'GHN');
+    if (!parsed.ok) return { kind: 'unknown', code: parsed.code };
+    const apiCode = parsed.data.code;
+    if (response.status >= 400 || (apiCode !== undefined && apiCode !== 200)) {
+      return { kind: 'failed', code: typeof apiCode === 'number' ? `GHN_API_${apiCode}` : `GHN_HTTP_${response.status}` };
+    }
+    return { kind: 'cancelled' };
+  }
+
+  async testConnection(input: ShippingTestConnectionInput): Promise<ShippingTestConnectionResult> {
+    if (!input.token.trim()) return { status: 'auth_error', code: 'GHN_TOKEN_MISSING' };
+    if (!SHOP_ID_RE.test(input.shopId.trim())) return { status: 'failed', code: 'GHN_SHOP_ID_INVALID' };
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${GHN_BASE_URL}/shop/all`, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
+        headers: {
+          'content-type': 'application/json',
+          Token: input.token.trim(),
+          ShopId: input.shopId.trim(),
+        },
+        body: JSON.stringify({ offset: 0, limit: 50, client_phone: '' }),
+      });
+    } catch {
+      return { status: 'unreachable', code: 'GHN_NETWORK_ERROR' };
+    }
+    if (response.status >= 300 && response.status < 400) return { status: 'failed', code: 'GHN_REDIRECT_BLOCKED' };
+    if (response.status === 401 || response.status === 403) return { status: 'auth_error', code: 'GHN_AUTH_INVALID' };
+    if (response.status === 429) return { status: 'rate_limited', code: 'GHN_RATE_LIMITED' };
+    if (response.status >= 500) return { status: 'unreachable', code: `GHN_HTTP_${response.status}` };
+    const parsed = await readBoundedJson(response, 'GHN');
+    if (!parsed.ok) return { status: 'failed', code: parsed.code };
+    const apiCode = parsed.data.code;
+    if (response.status >= 400 || (apiCode !== undefined && apiCode !== 200)) {
+      return { status: 'auth_error', code: typeof apiCode === 'number' ? `GHN_API_${apiCode}` : 'GHN_AUTH_INVALID' };
+    }
+    return { status: 'ok' };
   }
 }
 

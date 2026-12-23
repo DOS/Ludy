@@ -241,7 +241,7 @@ export const crmWakeShipments = defineQuery({
       FROM ludy_crm.sales_order_shipment s
       JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id
       WHERE s.org_id = ${ctx.orgId}::uuid
-        AND s.carrier = 'ghn'
+        AND s.carrier IN ('ghn', 'ghtk', 'viettel_post')
         AND s.status IN (${sql.join(ENGAGE_WAKE_SHIPMENT_STATUSES.map((st) => sql`${st}`))})
         AND s.status_at IS NOT NULL
         AND s.status_at >= ${since}::timestamptz
@@ -259,7 +259,7 @@ export const crmWakeShipments = defineQuery({
         AND o.confirmed_at >= ${since}::timestamptz
         AND EXISTS (
           SELECT 1 FROM ludy_crm.shipping_carrier_config cfg
-          WHERE cfg.org_id = o.org_id AND cfg.carrier = 'ghn' AND cfg.enabled = true
+          WHERE cfg.org_id = o.org_id AND cfg.carrier IN ('ghn', 'ghtk', 'viettel_post') AND cfg.enabled = true
         )
         AND EXISTS (
           SELECT 1 FROM ludy_crm.sales_order_line l

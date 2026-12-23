@@ -68,9 +68,11 @@ export const QUEUES = {
   // Created by the WhatsApp outbound templates migration (20270601180000, #9795): sends one fixed approved WhatsApp Business template message and sweeps stale queued sends.
   crmWhatsAppTemplateSend: 'crm-whatsapp-template-send',
   crmWhatsAppTemplateStale: 'crm-whatsapp-template-stale',
-  // Created by the GHN shipping migration (20270509030000), tracking migration (20270516040000), and stale-settlement migration (20270525040000): quotes a GHN shipping fee, creates a GHN shipment, polls open GHN tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428).
+  // Created by the shipping migrations (20270509030000, 20270516040000, 20270525040000, 20270606190000): quotes shipping fees, creates/cancels shipments, tests carrier connections, polls tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428, #12305).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
   crmOrderShipmentCreate: 'crm-order-shipment-create',
+  crmOrderShipmentCancel: 'crm-order-shipment-cancel',
+  crmShippingCarrierTest: 'crm-shipping-carrier-test',
   crmOrderShipmentTrack: 'crm-order-shipment-track',
   crmOrderShipmentStale: 'crm-order-shipment-stale',
   // Created by the live calendar check migration (20261113090000): a visitor's booking request or manage ask, decided after the
@@ -298,9 +300,11 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmOrderZnsAuto]: 'none',
   // Sends an approved Zalo OA follower broadcast through channels.publishers.zalo_oa (#8182).
   [QUEUES.zaloBroadcastSend]: CHANNELS,
-  // GHN shipping fee quote, shipment creation, and tracking poll (#6823, #8176): reaches only the host-allowlisted shipping adapter (online-gateway.ghn.vn).
+  // Multi-carrier shipping fee quote, shipment creation/cancellation, carrier connection test, and tracking poll (#6823, #8176, #12305): reaches only host-allowlisted shipping adapters (GHN, GHTK, Viettel Post).
   [QUEUES.crmOrderShipmentQuote]: ['provider:shipping'],
   [QUEUES.crmOrderShipmentCreate]: ['provider:shipping'],
+  [QUEUES.crmOrderShipmentCancel]: ['provider:shipping'],
+  [QUEUES.crmShippingCarrierTest]: ['provider:shipping'],
   [QUEUES.crmOrderShipmentTrack]: ['provider:shipping'],
   // The live check reaches the calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV); the decision itself is a command.
   [QUEUES.crmBookingLive]: ['provider:channel', 'tenant_url'],

@@ -13,6 +13,7 @@ import {
   isEngageCardKind,
   markHiddenText,
   resolveBookingTypeCreateInput,
+  shippingCarrierLabel,
   type BookingTypeCreateProposal,
   type EngageProposalView,
   type OrderZnsNoticeType,
@@ -687,9 +688,10 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       partyPhoneTrust = row.phone_trust;
     }
   }
-  push(out, 'carrier', 'GHN');
+  let carrierLabel = 'GHN';
   if (orderId && shipmentId) {
     const { rows } = await sql<{
+      carrier: string;
       quoted_fee_vnd: string;
       quoted_at: Date | string | null;
       cod_amount_vnd: string;
@@ -698,13 +700,15 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       recipient_phone: string | null;
       recipient_address: string | null;
     }>`
-      SELECT s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at, s.cod_amount_vnd::text AS cod_amount_vnd,
+      SELECT s.carrier, s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at, s.cod_amount_vnd::text AS cod_amount_vnd,
              s.weight_grams, s.recipient_name, s.recipient_phone, s.recipient_address
       FROM ludy_crm.sales_order_shipment s
       WHERE s.org_id = ${orgId}::uuid AND s.id = ${shipmentId}::uuid AND s.order_id = ${orderId}::uuid
       LIMIT 1`.execute(trx);
     const s = rows[0];
     if (s) {
+      carrierLabel = shippingCarrierLabel(s.carrier);
+      push(out, 'carrier', carrierLabel);
       if (s.quoted_at !== null) {
         push(out, 'quotedFee', `${s.quoted_fee_vnd} VND (${new Date(s.quoted_at).toISOString()})`);
       }
@@ -721,7 +725,11 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       ) {
         push(out, 'contactPhoneTrust', 'unverified');
       }
+    } else {
+      push(out, 'carrier', carrierLabel);
     }
+  } else {
+    push(out, 'carrier', carrierLabel);
   }
   return out;
 }

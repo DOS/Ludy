@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Multi-carrier shipping end-to-end DB tests (#12305 Wave E3) on PostgreSQL 17:
+// - Per-carrier config (GHN, GHTK, Viettel Post) with fresh MFA, sealed credentials, and cross-org RLS isolation.
+// - Carrier connection test queue flow (carrier_test_request -> carrier_test_read -> carrier_test_record).
+// - Parallel multi-carrier quote comparison with partial skip/failure isolation and deterministic recommendation.
+// - Single-live shipment enforcement across carriers + local and live shipment cancellation.
+// - Multi-carrier tracking sweep with per-carrier HTTP 429 rate-limit isolation (GHN 429 never blocks GHTK/VTP).
+// - Dy MCP multi-carrier quote -> crm.mcp.order_shipments recommendation (zero PII/tokens) -> approval flow.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { ShippingCarrierAdapter, ShippingOrderDetailResult } from '@ludy/channel';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  shippingCarrierProvider,
+  type McpOrderShipmentsResponse,
+  type OrderShipmentCompareResult,
+  type OrderShipmentView,
+  type ShippingCarrier,
+  type ShippingCarrierConfigView,
+} from '@ludy/kernel-contract';
+import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { sweepShipmentTracking } from '../src/crm-worker.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const SYSTEM = { type: 'system' as const, component: 'test.crm.shipping.multi' };
+
+suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
+  const dbName = `ludy_test_crm_ship_multi_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let workerDb: Db;
+  let app: Runtime;
+  let worker: Runtime;
+  const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+
+  const asUser = (userId: string, mfa = false): UserActor => ({
+    type: 'user',
+    userId,
+    aal: mfa ? 'aal2' : 'aal1',
+    ...(mfa ? { sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) } : {}),
+  });
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  const register = (db: Db, mcpEntry?: 'worker') =>
+    new Runtime(db, { manifests: TEST_MANIFESTS, ...(mcpEntry ? { mcpEntry } : {}) }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
+    });
+
+  beforeAll(async () => {
+    const base = new URL(ADMIN as string);
+    const root = new pg.Client({ connectionString: base.toString() });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const roleUrl = (user: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = user;
+      u.password = password;
+      return u.toString();
+    };
+    appPool = createPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 });
+    workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
+    workerDb = createDb(workerPool);
+    app = register(createDb(appPool));
+    worker = register(workerDb, 'worker');
+  });
+
+  afterAll(async () => {
+    await appPool?.end();
+    await workerPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [dbName]);
+    await root.query(`DROP DATABASE IF EXISTS ${dbName}`);
+    await root.end();
+  });
+
+  async function setupOrg(label: string) {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: `owner-${label}-${randomUUID()}`,
+      email: `owner-${label}@test.local`,
+      name: `Owner ${label}`,
+    });
+    const { orgId } = await createOrg(app, asUser(owner), `Org ${label}`);
+
+    const connectCarrier = async (carrier: ShippingCarrier, shopId: string) => {
+      const provider = shippingCarrierProvider(carrier);
+      const sealed = vault.seal(`${carrier}-secret-${label}`, { orgId, provider, externalAccountId: shopId });
+      const { connectionId } = await app.execute<{ connectionId: string }>(
+        'kernel.channel.connect',
+        {
+          provider,
+          externalAccountId: shopId,
+          displayName: `${carrier.toUpperCase()} ${shopId}`,
+          scopes: ['shipping'],
+          expiresAt: null,
+          credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+        },
+        { actor: asUser(owner, true), orgId },
+      );
+      await app.execute(
+        'crm.shipping.carrier_config_set',
+        {
+          carrier,
+          channelConnectionId: connectionId,
+          shopId,
+          enabled: true,
+          fromAddress: '10 Nguyen Hue',
+          fromProvince: 'TP. Ho Chi Minh',
+          fromDistrict: 'Quan 1',
+          fromProvinceId: 2,
+          fromDistrictId: 1442,
+          fromWardCode: '20101',
+        },
+        { actor: asUser(owner, true), orgId },
+      );
+      return connectionId;
+    };
+
+    const stageId = randomUUID();
+    const partyId = randomUUID();
+    const entityId = randomUUID();
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'Khach Multi')`, [orgId, partyId]);
+      await c.query(`INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position) VALUES ($1, $2, 'Open', 'open', 1)`, [orgId, stageId]);
+      await c.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Cong ty Multi', 'branch', $3)`, [orgId, entityId, owner]);
+    });
+
+    let seq = 0;
+    const makeOrder = async () => {
+      seq += 1;
+      const dealId = randomUUID();
+      const quoteId = randomUUID();
+      const orderId = randomUUID();
+      await admin(async (c) => {
+        await c.query(`INSERT INTO ludy_crm.deal (org_id, id, party_id, title, stage_id, sort_key, created_by) VALUES ($1, $2, $3, $4, $5, 'A', $6)`, [orgId, dealId, partyId, `Deal ${seq}`, stageId, owner]);
+        await c.query(
+          `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total)
+           VALUES ($1, $2, $3, $4, '2031-01-31', $5, 'accepted', $6, now(), 'link', $7, 500000, 0, 500000)`,
+          [orgId, quoteId, dealId, partyId, owner, `BG-2026-M${seq}`, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_crm.sales_order (org_id, id, quote_id, deal_id, party_id, issuer_entity_id, number, order_date, buyer_name, subtotal, vat_amount, total, created_by, confirmed_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, '2026-12-23', 'Khach Multi', 500000, 0, 500000, $8, now())`,
+          [orgId, orderId, quoteId, dealId, partyId, entityId, `DH-2026-M${seq}`, owner],
+        );
+        await c.query(
+          `INSERT INTO ludy_crm.sales_order_line (org_id, id, order_id, line_no, kind, description, quantity, unit_price, vat_rate, amount, vat_amount)
+           VALUES ($1, $2, $3, 1, 'item', 'San pham Multi', 1, 500000, '0%', 500000, 0)`,
+          [orgId, randomUUID(), orderId],
+        );
+      });
+      return orderId;
+    };
+
+    const makeMcpActor = async (): Promise<UserActor> => {
+      const grantId = randomUUID();
+      await admin(async (c) => {
+        await c.query(
+          `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+           VALUES ($1, $2, $3, $4, 'Dy', 'dy.example.org', ARRAY['ludy.read', 'ludy.engage.write'], $5, now(), now() + interval '30 days', $3, 'company')`,
+          [orgId, grantId, owner, `client-${grantId}`, `oauth-${grantId}`],
+        );
+      });
+      return {
+        type: 'user',
+        userId: owner,
+        aal: 'aal1',
+        mcp: { grantId, clientId: 'dy', clientName: 'Dy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+      };
+    };
+
+    return { orgId, owner, connectCarrier, makeOrder, makeMcpActor };
+  }
+
+  function stubAdapter(carrier: ShippingCarrier, responses: Map<string, ShippingOrderDetailResult>): ShippingCarrierAdapter {
+    return {
+      carrier,
+      quoteFee: async () => ({ kind: 'quoted', quotedFeeVnd: '25000.00', expectedDeliveryAt: null }),
+      createShipment: async () => ({ kind: 'created', trackingCode: `${carrier.toUpperCase()}-1`, carrierOrderId: `${carrier.toUpperCase()}-1`, actualFeeVnd: '25000.00', expectedDeliveryAt: null }),
+      cancelShipment: async () => ({ kind: 'cancelled' }),
+      testConnection: async () => ({ status: 'ok' }),
+      getOrderDetail: async ({ orderCode }) => responses.get(orderCode) ?? { kind: 'failed', code: 'NO_MOCK' },
+    };
+  }
+
+  it('supports multi-carrier config, connection test, parallel compare, single-live cross-carrier guard, cancel, isolated tracking, and Dy MCP flow', async () => {
+    const a = await setupOrg('multi-a');
+    const b = await setupOrg('multi-b');
+
+    await a.connectCarrier('ghn', '123456');
+    await a.connectCarrier('ghtk', 'pick-1');
+    await a.connectCarrier('viettel_post', '2002');
+
+    // Cross-org RLS isolation: org B sees zero configured carriers from org A.
+    const configsA = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId });
+    const configsB = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(b.owner), orgId: b.orgId });
+    expect(configsA.filter((c) => c.enabled).map((c) => c.carrier).sort()).toEqual(['ghn', 'ghtk', 'viettel_post']);
+    expect(configsB.every((c) => !c.configured)).toBe(true);
+
+    // Carrier connection test flow.
+    await app.execute('crm.shipping.carrier_test_request', { carrier: 'ghtk' }, { actor: asUser(a.owner), orgId: a.orgId });
+    const testPayload = await worker.query<{ carrier: string; channelConnectionId: string } | null>(
+      'crm.shipping.carrier_test_read',
+      { carrier: 'ghtk' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    expect(testPayload?.carrier).toBe('ghtk');
+    await worker.execute('crm.shipping.carrier_test_record', { carrier: 'ghtk', status: 'ok', errorCode: null }, { actor: SYSTEM, orgId: a.orgId });
+    const afterTest = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(afterTest.find((c) => c.carrier === 'ghtk')?.lastTestStatus).toBe('ok');
+
+    // Parallel quote comparison across all 3 enabled carriers.
+    const order1 = await a.makeOrder();
+    const compared = await app.execute<OrderShipmentCompareResult>(
+      'crm.order.shipment_compare_request',
+      {
+        orderId: order1,
+        recipientName: 'Nguyen Van Multi',
+        recipientPhone: '0901234567',
+        recipientAddress: '55 Xuan Thuy',
+        toProvince: 'Ha Noi',
+        toDistrict: 'Quan Cau Giay',
+        toDistrictId: 1485,
+        toWardCode: '1A0607',
+        weightGrams: 700,
+        codAmountVnd: '500000.00',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    expect(compared.requested.map((r) => r.carrier).sort()).toEqual(['ghn', 'ghtk', 'viettel_post']);
+    expect(compared.skipped).toEqual([]);
+
+    // Settle quotes: GHTK cheapest (24,000), GHN fastest (32,000), Viettel Post failed (isolated).
+    const ghnQuoteId = compared.requested.find((r) => r.carrier === 'ghn')!.shipmentId;
+    const ghtkQuoteId = compared.requested.find((r) => r.carrier === 'ghtk')!.shipmentId;
+    const vtpQuoteId = compared.requested.find((r) => r.carrier === 'viettel_post')!.shipmentId;
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: ghnQuoteId, outcome: 'quoted', quotedFeeVnd: '32000.00', expectedDeliveryAt: '2026-12-25T09:00:00.000Z' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: ghtkQuoteId, outcome: 'quoted', quotedFeeVnd: '24000.00', expectedDeliveryAt: '2026-12-27T09:00:00.000Z' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: vtpQuoteId, outcome: 'failed', errorCode: 'VTP_RATE_LIMITED' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+
+    // Dy MCP read sees enabledCarriers + deterministic recommendation (GHTK, saves 8000.00) with zero PII or tokens.
+    const dyActor = await a.makeMcpActor();
+    const mcpRead = await app.query<McpOrderShipmentsResponse>('crm.mcp.order_shipments', { orderId: order1 }, { actor: dyActor, orgId: a.orgId });
+    expect(mcpRead.enabledCarriers.sort()).toEqual(['ghn', 'ghtk', 'viettel_post']);
+    expect(mcpRead.recommendation?.recommendedCarrier).toBe('ghtk');
+    expect(mcpRead.recommendation?.cheapestCarrier).toBe('ghtk');
+    expect(mcpRead.recommendation?.fastestCarrier).toBe('ghn');
+    expect(mcpRead.recommendation?.savingsVnd).toBe('8000.00');
+    expect(JSON.stringify(mcpRead)).not.toContain('0901234567');
+    expect(JSON.stringify(mcpRead)).not.toContain('ghtk-secret');
+
+    // Create live GHTK shipment; attempting to create GHN shipment on same order is blocked by single-live rule.
+    await app.execute('crm.order.shipment_create', { orderId: order1, shipmentId: ghtkQuoteId }, { actor: asUser(a.owner), orgId: a.orgId });
+    await expect(
+      app.execute('crm.order.shipment_create', { orderId: order1, shipmentId: ghnQuoteId }, { actor: asUser(a.owner), orgId: a.orgId }),
+    ).rejects.toMatchObject({ code: 'ORDER_SHIPMENT_ALREADY_LIVE' });
+
+    // Local cancel of quoted GHN row succeeds immediately; live cancel of created GHTK row queues and settles.
+    const localCancel = await app.execute<{ status: string; remoteCancelQueued: boolean }>(
+      'crm.order.shipment_cancel',
+      { orderId: order1, shipmentId: ghnQuoteId },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    expect(localCancel).toMatchObject({ status: 'cancelled', remoteCancelQueued: false });
+
+    await worker.execute('crm.order.shipment_claim', { shipmentId: ghtkQuoteId }, { actor: SYSTEM, orgId: a.orgId });
+    await worker.execute(
+      'crm.order.shipment_settle',
+      { shipmentId: ghtkQuoteId, outcome: 'created', trackingCode: 'GHTK-LIVE-1', carrierOrderId: 'GHTK-LIVE-1', actualFeeVnd: '24000.00' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+
+    // Per-carrier rate-limit isolation during tracking sweep: GHN 429 must NOT block GHTK tracking in same org.
+    const order2 = await a.makeOrder();
+    const ghnQuote2 = await app.execute<{ shipmentId: string }>(
+      'crm.order.shipment_quote_request',
+      {
+        orderId: order2,
+        carrier: 'ghn',
+        recipientName: 'Khach 2',
+        recipientPhone: '0908888888',
+        recipientAddress: '10 Le Loi',
+        toDistrictId: 1450,
+        toWardCode: '20804',
+        weightGrams: 500,
+        codAmountVnd: '0.00',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await worker.execute('crm.order.shipment_quote_settle', { shipmentId: ghnQuote2.shipmentId, outcome: 'quoted', quotedFeeVnd: '30000.00' }, { actor: SYSTEM, orgId: a.orgId });
+    await app.execute('crm.order.shipment_create', { orderId: order2, shipmentId: ghnQuote2.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId });
+    await worker.execute('crm.order.shipment_claim', { shipmentId: ghnQuote2.shipmentId }, { actor: SYSTEM, orgId: a.orgId });
+    await worker.execute(
+      'crm.order.shipment_settle',
+      { shipmentId: ghnQuote2.shipmentId, outcome: 'created', trackingCode: 'GHN-LIVE-2', carrierOrderId: 'GHN-LIVE-2', actualFeeVnd: '30000.00' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+
+    const sweep = await sweepShipmentTracking({
+      runtime: worker,
+      workerDb,
+      broker: vault,
+      carriers: {
+        ghn: stubAdapter('ghn', new Map([['GHN-LIVE-2', { kind: 'rate_limited', code: 'GHN_RATE_LIMITED', retryAfterSeconds: 300 }]])),
+        ghtk: stubAdapter(
+          'ghtk',
+          new Map([['GHTK-LIVE-1', { kind: 'ok', status: 'in_transit', updatedAt: new Date().toISOString(), actualFeeVnd: '24000.00', codCollectedVnd: null }]]),
+        ),
+        viettel_post: stubAdapter('viettel_post', new Map()),
+      },
+    });
+    expect(sweep.polled).toBe(2);
+    expect(sweep.changed).toBe(1);
+
+    const order1Rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: order1 }, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(order1Rows.find((r) => r.id === ghtkQuoteId)?.status).toBe('in_transit');
+
+    // Live cancel on created GHN row queues remote cancel and settles to cancelled.
+    const liveCancel = await app.execute<{ status: string; remoteCancelQueued: boolean }>(
+      'crm.order.shipment_cancel',
+      { orderId: order2, shipmentId: ghnQuote2.shipmentId },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    expect(liveCancel.remoteCancelQueued).toBe(true);
+    await worker.execute('crm.order.shipment_cancel_settle', { shipmentId: ghnQuote2.shipmentId, outcome: 'cancelled' }, { actor: SYSTEM, orgId: a.orgId });
+    const order2Rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: order2 }, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(order2Rows.find((r) => r.id === ghnQuote2.shipmentId)?.status).toBe('cancelled');
+    expect(order2Rows.find((r) => r.id === ghnQuote2.shipmentId)?.cancelledAt).not.toBeNull();
+  });
+});

@@ -113,6 +113,7 @@ export {
   uniqueEventTypeSlug,
 } from '@ludy/kernel-contract';
 export {
+  ORDER_SHIPMENT_CANCEL_REQUESTED_EVENT,
   ORDER_SHIPMENT_QUEUED_EVENT,
   ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT,
   SHIPMENT_NON_LIVE_STATUSES,
@@ -120,10 +121,13 @@ export {
   SHIPMENT_QUOTE_RETENTION_HOURS,
   SHIPMENT_STALE_ORGS_BATCH,
   SHIPMENT_STALE_TIMEOUT_MINUTES,
+  SHIPPING_CARRIER_TEST_REQUESTED_EVENT,
+  buildOrderShipmentRecommendation,
   mcpOrderShipmentQuote,
   orderShipmentPiiRedact,
   type OrderShipmentTrackTarget,
   type OrderShipmentWorkerPayload,
+  type ShippingCarrierTestPayload,
 } from './shipping.ts';
 import { eventTypeCommands, eventTypeQueries } from './event-types.ts';
 import { importCommands, importQueries } from './import.ts';

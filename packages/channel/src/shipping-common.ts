@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared contract and bounded HTTP/money helpers for Vietnamese shipping carrier adapters
+// (GHN, GHTK, Viettel Post; #6823, #8176, #12305 Wave E3).
+export const SHIPPING_CARRIER_IDS = ['ghn', 'ghtk', 'viettel_post'] as const;
+export type ShippingCarrierId = (typeof SHIPPING_CARRIER_IDS)[number];
+
+export const SHIPPING_REQUEST_TIMEOUT_MS = 15_000;
+export const SHIPPING_MAX_BODY_BYTES = 128 * 1024;
+export const SAFE_TRACKING_CODE_RE = /^[A-Za-z0-9._-]{1,120}$/;
+
+export const SHIPPING_TRACKING_STATUSES = [
+  'picking',
+  'in_transit',
+  'delivering',
+  'delivery_failed',
+  'delivered',
+  'returning',
+  'returned',
+  'cancelled',
+  'lost',
+] as const;
+export type ShippingTrackingStatus = (typeof SHIPPING_TRACKING_STATUSES)[number];
+
+export interface ShippingQuoteFeeInput {
+  token: string;
+  shopId: string;
+  fromProvince?: string | null;
+  fromDistrict?: string | null;
+  fromProvinceId?: number | null;
+  fromDistrictId?: number | null;
+  fromWardCode?: string | null;
+  toProvince?: string | null;
+  toDistrict?: string | null;
+  toProvinceId?: number | null;
+  toDistrictId: number;
+  toWardCode: string;
+  weightGrams: number;
+  serviceTypeId: number;
+  insuranceValueVnd?: string;
+  codAmountVnd?: string;
+}
+
+export type ShippingQuoteFeeResult =
+  | { kind: 'quoted'; quotedFeeVnd: string; expectedDeliveryAt: string | null }
+  | { kind: 'failed'; code: string };
+
+export interface ShippingCreateShipmentItem {
+  name: string;
+  quantity: number;
+  weight: number;
+}
+
+export interface ShippingCreateShipmentInput {
+  token: string;
+  shopId: string;
+  clientOrderCode: string;
+  fromName?: string | null;
+  fromPhone?: string | null;
+  fromAddress?: string | null;
+  fromProvince?: string | null;
+  fromDistrict?: string | null;
+  fromProvinceId?: number | null;
+  fromDistrictId?: number | null;
+  fromWardCode?: string | null;
+  toName: string;
+  toPhone: string;
+  toAddress: string;
+  toProvince?: string | null;
+  toDistrict?: string | null;
+  toProvinceId?: number | null;
+  toDistrictId: number;
+  toWardCode: string;
+  weightGrams: number;
+  serviceTypeId: number;
+  codAmountVnd: string;
+  insuranceValueVnd?: string;
+  note?: string | null;
+  items: readonly ShippingCreateShipmentItem[];
+}
+
+export type ShippingCreateShipmentResult =
+  | { kind: 'created'; trackingCode: string; carrierOrderId: string; actualFeeVnd: string | null; expectedDeliveryAt: string | null }
+  | { kind: 'failed'; code: string }
+  | { kind: 'unknown'; code: string };
+
+export interface ShippingCancelShipmentInput {
+  token: string;
+  shopId: string;
+  trackingCode: string;
+  carrierOrderId?: string | null;
+}
+
+export type ShippingCancelShipmentResult =
+  | { kind: 'cancelled' }
+  | { kind: 'failed'; code: string }
+  | { kind: 'unknown'; code: string };
+
+export interface ShippingOrderDetailInput {
+  token: string;
+  shopId: string;
+  orderCode: string;
+}
+
+export type ShippingOrderDetailResult =
+  | { kind: 'ok'; status: ShippingTrackingStatus; updatedAt: string; actualFeeVnd: string | null; codCollectedVnd: string | null }
+  | { kind: 'unmapped'; code: string }
+  | { kind: 'rate_limited'; retryAfterSeconds: number | null; code: string }
+  | { kind: 'failed'; code: string };
+
+export interface ShippingTestConnectionInput {
+  token: string;
+  shopId: string;
+}
+
+export type ShippingTestConnectionResult =
+  | { status: 'ok' }
+  | { status: 'auth_error' | 'rate_limited' | 'unreachable' | 'failed'; code: string };
+
+export interface ShippingCarrierAdapter {
+  readonly carrier: ShippingCarrierId;
+  quoteFee(input: ShippingQuoteFeeInput): Promise<ShippingQuoteFeeResult>;
+  createShipment(input: ShippingCreateShipmentInput): Promise<ShippingCreateShipmentResult>;
+  cancelShipment?(input: ShippingCancelShipmentInput): Promise<ShippingCancelShipmentResult>;
+  getOrderDetail(input: ShippingOrderDetailInput): Promise<ShippingOrderDetailResult>;
+  testConnection?(input: ShippingTestConnectionInput): Promise<ShippingTestConnectionResult>;
+}
+
+export function parseRetryAfterSeconds(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(secs) && secs > 0) return Math.min(Math.max(secs, 60), 86_400);
+  }
+  const at = Date.parse(trimmed);
+  if (!Number.isNaN(at)) {
+    const diff = Math.ceil((at - Date.now()) / 1000);
+    if (diff > 0) return Math.min(Math.max(diff, 60), 86_400);
+  }
+  return null;
+}
+
+// Parse a non-negative VND decimal string into an integer VND amount for carrier JSON payloads.
+export function vndIntegerOf(value: string | undefined): number {
+  if (!value) return 0;
+  const trimmed = value.trim();
+  if (!/^\d+(?:\.\d{1,4})?$/.test(trimmed)) return 0;
+  const [whole = '0'] = trimmed.split('.');
+  const parsed = Number.parseInt(whole, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return 0;
+  return parsed;
+}
+
+// Format a non-negative integer/decimal VND response from a carrier as a 2-decimal string without float arithmetic.
+export function vndDecimalOf(value: unknown): string | null {
+  const raw = typeof value === 'number' ? (Number.isFinite(value) && value >= 0 ? String(value) : null) : typeof value === 'string' ? value.trim() : null;
+  if (raw === null || !/^\d+(?:\.\d{1,4})?$/.test(raw)) return null;
+  const [whole = '0', frac = ''] = raw.split('.');
+  return `${whole}.${frac.slice(0, 2).padEnd(2, '0')}`;
+}
+
+// Add two non-negative 2-decimal VND strings using exact BigInt minor units (no JS float arithmetic).
+export function addVndDecimals(a: string, b: string): string {
+  const toMinor = (s: string): bigint => {
+    const [w = '0', f = ''] = s.split('.');
+    return BigInt(w) * 100n + BigInt(f.slice(0, 2).padEnd(2, '0'));
+  };
+  const sum = toMinor(a) + toMinor(b);
+  const whole = sum / 100n;
+  const frac = (sum % 100n).toString().padStart(2, '0');
+  return `${whole.toString()}.${frac}`;
+}
+
+export function isoDateOf(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+}
+
+export async function readBoundedJson(
+  response: Response,
+  prefix: string,
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; code: string }> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > SHIPPING_MAX_BODY_BYTES) return { ok: false, code: `${prefix}_BODY_TOO_LARGE` };
+    try {
+      const parsed: unknown = JSON.parse(text);
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? { ok: true, data: parsed as Record<string, unknown> }
+        : { ok: false, code: `${prefix}_BAD_JSON` };
+    } catch {
+      return { ok: false, code: `${prefix}_BAD_JSON` };
+    }
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > SHIPPING_MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, code: `${prefix}_BODY_TOO_LARGE` };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, code: `${prefix}_NETWORK_ERROR` };
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? { ok: true, data: parsed as Record<string, unknown> }
+      : { ok: false, code: `${prefix}_BAD_JSON` };
+  } catch {
+    return { ok: false, code: `${prefix}_BAD_JSON` };
+  }
+}

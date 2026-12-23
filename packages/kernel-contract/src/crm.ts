@@ -455,10 +455,34 @@ export const zBookingSuggestion = z.object({
 });
 export type BookingSuggestion = z.infer<typeof zBookingSuggestion>;
 
-// GHN shipping and shipment tracking from a sales order (#6823, #8176, owner decisions 2026-12-06 and 2026-12-12):
-// - Shop's own GHN API token is sealed in ludy_kernel.credential via kernel.channel.connect (provider = 'shipping_ghn').
+// Multi-carrier shipping and shipment tracking from a sales order (#6823, #8176, #12305, Wave E3):
+// - Shop's own carrier API tokens are sealed in ludy_kernel.credential via kernel.channel.connect
+//   (providers: 'shipping_ghn', 'shipping_ghtk', 'shipping_viettel_post').
 // - Money amounts (quoted/actual fee, COD amount/collected) are decimal strings (VND). COD accounting posting stays out of scope (accountant #61).
-export const zShippingCarrier = z.enum(['ghn']);
+export const SHIPPING_CARRIER_IDS = ['ghn', 'ghtk', 'viettel_post'] as const;
+export const zShippingCarrier = z.enum(SHIPPING_CARRIER_IDS);
+export type ShippingCarrierId = z.infer<typeof zShippingCarrier>;
+export const SHIPPING_CARRIER_TEST_STATUSES = ['ok', 'auth_error', 'rate_limited', 'unreachable', 'failed'] as const;
+export const zShippingCarrierTestStatus = z.enum(SHIPPING_CARRIER_TEST_STATUSES);
+export type ShippingCarrierTestStatus = z.infer<typeof zShippingCarrierTestStatus>;
+
+export function shippingCarrierLabel(carrier: string): string {
+  switch (carrier) {
+    case 'ghn':
+      return 'GHN';
+    case 'ghtk':
+      return 'GHTK';
+    case 'viettel_post':
+      return 'Viettel Post';
+    default:
+      return carrier.toUpperCase();
+  }
+}
+
+export function shippingCarrierProvider(carrier: ShippingCarrierId): string {
+  return `shipping_${carrier}`;
+}
+
 export const SHIPMENT_TRACKING_STATUSES = [
   'picking',
   'in_transit',
@@ -536,18 +560,157 @@ export const zGhnConfigView = z.strictObject({
 });
 export type GhnConfigView = z.infer<typeof zGhnConfigView>;
 
-export const zOrderShipmentQuoteRequest = z.strictObject({
+export const zShippingCarrierConfigSet = z
+  .strictObject({
+    carrier: zShippingCarrier,
+    channelConnectionId: zId,
+    shopId: z.string().trim().min(1).max(64).refine(noNul, 'no NUL character'),
+    enabled: z.boolean(),
+    fromName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+    fromAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').nullable().optional(),
+    fromProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromProvinceId: z.number().int().positive().nullable().optional(),
+    fromDistrictId: z.number().int().positive().nullable().optional(),
+    fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+    defaultServiceTypeId: z.number().int().positive().optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.carrier === 'ghn' && !/^[0-9]{1,32}$/.test(val.shopId)) {
+      ctx.addIssue({ code: 'custom', path: ['shopId'], message: 'ShopId GHN phải là chữ số' });
+    }
+  });
+export type ShippingCarrierConfigSetInput = z.infer<typeof zShippingCarrierConfigSet>;
+
+export const zShippingCarrierConfigConnect = z
+  .strictObject({
+    carrier: zShippingCarrier,
+    apiToken: z.string().trim().min(8).max(1024).refine(noNul, 'no NUL character').optional(),
+    shopId: z.string().trim().min(1).max(64).refine(noNul, 'no NUL character'),
+    enabled: z.boolean(),
+    fromName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+    fromAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').nullable().optional(),
+    fromProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromProvinceId: z.number().int().positive().nullable().optional(),
+    fromDistrictId: z.number().int().positive().nullable().optional(),
+    fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+    defaultServiceTypeId: z.number().int().positive().optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.carrier === 'ghn' && !/^[0-9]{1,32}$/.test(val.shopId)) {
+      ctx.addIssue({ code: 'custom', path: ['shopId'], message: 'ShopId GHN phải là chữ số' });
+    }
+  });
+export type ShippingCarrierConfigConnectInput = z.infer<typeof zShippingCarrierConfigConnect>;
+
+export const zShippingCarrierConfigView = z.strictObject({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  carrier: zShippingCarrier,
+  channelConnectionId: z.string().nullable(),
+  shopId: z.string().nullable(),
+  fromName: z.string().nullable(),
+  fromPhone: z.string().nullable(),
+  fromAddress: z.string().nullable(),
+  fromProvince: z.string().nullable(),
+  fromDistrict: z.string().nullable(),
+  fromProvinceId: z.number().int().nullable(),
+  fromDistrictId: z.number().int().nullable(),
+  fromWardCode: z.string().nullable(),
+  defaultServiceTypeId: z.number().int(),
+  lastTestStatus: zShippingCarrierTestStatus.nullable(),
+  lastTestedAt: z.string().nullable(),
+  lastErrorCode: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+});
+export type ShippingCarrierConfigView = z.infer<typeof zShippingCarrierConfigView>;
+
+export const zShippingCarrierDisable = z.strictObject({
+  carrier: zShippingCarrier,
+});
+export type ShippingCarrierDisableInput = z.infer<typeof zShippingCarrierDisable>;
+
+export const zShippingCarrierTestRequest = z.strictObject({
+  carrier: zShippingCarrier,
+});
+export type ShippingCarrierTestRequestInput = z.infer<typeof zShippingCarrierTestRequest>;
+
+export const zOrderShipmentQuoteRequest = z
+  .strictObject({
+    orderId: zId,
+    carrier: zShippingCarrier.optional(),
+    weightGrams: z.number().int().min(1).max(50_000),
+    serviceTypeId: z.number().int().positive().optional(),
+    codAmountVnd: zNonNegativeMoneyText.optional(),
+    recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
+    recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
+    recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
+    toDistrictId: z.number().int().positive().optional(),
+    toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').optional(),
+    toProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    toDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    toProvinceId: z.number().int().positive().nullable().optional(),
+  })
+  .superRefine((val, ctx) => {
+    const carrier = val.carrier ?? 'ghn';
+    if (carrier === 'ghn') {
+      if (val.toDistrictId === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['toDistrictId'], message: 'Cần mã quận/huyện nhận hàng cho GHN' });
+      }
+      if (!val.toWardCode) {
+        ctx.addIssue({ code: 'custom', path: ['toWardCode'], message: 'Cần mã phường/xã nhận hàng cho GHN' });
+      }
+    } else if (carrier === 'ghtk') {
+      if (!val.toProvince) {
+        ctx.addIssue({ code: 'custom', path: ['toProvince'], message: 'Cần tỉnh/thành nhận hàng cho GHTK' });
+      }
+      if (!val.toDistrict) {
+        ctx.addIssue({ code: 'custom', path: ['toDistrict'], message: 'Cần quận/huyện nhận hàng cho GHTK' });
+      }
+    } else if (carrier === 'viettel_post') {
+      if (!val.toProvinceId && !val.toProvince) {
+        ctx.addIssue({ code: 'custom', path: ['toProvince'], message: 'Cần tỉnh/thành hoặc mã tỉnh nhận hàng cho Viettel Post' });
+      }
+    }
+  });
+export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteRequest>;
+
+export const zOrderShipmentCompareRequest = z.strictObject({
   orderId: zId,
+  carriers: z.array(zShippingCarrier).min(1).max(3).optional(),
   weightGrams: z.number().int().min(1).max(50_000),
   serviceTypeId: z.number().int().positive().optional(),
   codAmountVnd: zNonNegativeMoneyText.optional(),
   recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
   recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
   recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
-  toDistrictId: z.number().int().positive(),
-  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character'),
+  toDistrictId: z.number().int().positive().optional(),
+  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').optional(),
+  toProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  toDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  toProvinceId: z.number().int().positive().nullable().optional(),
 });
-export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteRequest>;
+export type OrderShipmentCompareRequestInput = z.infer<typeof zOrderShipmentCompareRequest>;
+
+export const zOrderShipmentCompareResult = z.strictObject({
+  quotes: z.array(
+    z.strictObject({
+      carrier: zShippingCarrier,
+      shipmentId: z.string(),
+      status: z.literal('quoting'),
+    }),
+  ),
+  skipped: z.array(
+    z.strictObject({
+      carrier: zShippingCarrier,
+      reason: z.string(),
+    }),
+  ),
+});
+export type OrderShipmentCompareResult = z.infer<typeof zOrderShipmentCompareResult>;
 
 export const zOrderShipmentCreate = z.strictObject({
   orderId: zId,
@@ -560,8 +723,44 @@ export const zOrderShipmentCreate = z.strictObject({
   recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').optional(),
   toDistrictId: z.number().int().positive().optional(),
   toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').optional(),
+  toProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  toDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  toProvinceId: z.number().int().positive().nullable().optional(),
 });
 export type OrderShipmentCreateInput = z.infer<typeof zOrderShipmentCreate>;
+
+export const zOrderShipmentCancel = z.strictObject({
+  orderId: zId,
+  shipmentId: zId,
+});
+export type OrderShipmentCancelInput = z.infer<typeof zOrderShipmentCancel>;
+
+export const zOrderShipmentCancelResult = z.strictObject({
+  shipmentId: z.string(),
+  status: z.enum(['cancelled', 'cancel_requested']),
+});
+export type OrderShipmentCancelResult = z.infer<typeof zOrderShipmentCancelResult>;
+
+export const zOrderShipmentRecommendation = z.strictObject({
+  recommendedCarrier: zShippingCarrier.nullable(),
+  recommendedShipmentId: z.string().nullable(),
+  recommendedFeeVnd: z.string().nullable(),
+  recommendedEta: z.string().nullable(),
+  cheapestCarrier: zShippingCarrier.nullable(),
+  cheapestFeeVnd: z.string().nullable(),
+  fastestCarrier: zShippingCarrier.nullable(),
+  fastestEta: z.string().nullable(),
+  savingsVnd: z.string(),
+  comparedCount: z.number().int().min(0),
+  failedCarriers: z.array(zShippingCarrier),
+  pendingCarriers: z.array(zShippingCarrier),
+  summaryVi: z.string(),
+  summaryEn: z.string(),
+  rationale: z.string().optional(),
+  aiUsed: z.boolean().optional(),
+  tainted: z.boolean().optional(),
+});
+export type OrderShipmentRecommendationView = z.infer<typeof zOrderShipmentRecommendation>;
 
 export const zOrderShipmentView = z.strictObject({
   id: z.string(),
@@ -581,6 +780,9 @@ export const zOrderShipmentView = z.strictObject({
   recipientAddress: z.string().nullable(),
   toDistrictId: z.number().int(),
   toWardCode: z.string(),
+  toProvince: z.string().nullable(),
+  toDistrict: z.string().nullable(),
+  toProvinceId: z.number().int().nullable(),
   trackingCode: z.string().nullable(),
   carrierOrderId: z.string().nullable(),
   expectedDeliveryAt: z.string().nullable(),
@@ -590,6 +792,7 @@ export const zOrderShipmentView = z.strictObject({
   settledAt: z.string().nullable(),
   piiRedactedAt: z.string().nullable(),
   lastPolledAt: z.string().nullable(),
+  cancelRequestedAt: z.string().nullable(),
 });
 export type OrderShipmentView = z.infer<typeof zOrderShipmentView>;
 

@@ -671,7 +671,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "d47fb08f58dc82be59b2e4750ae838a57384d57954e8bf1e8438beeed0b89fe0",
-      "outputSchemaSha256": "572fa7ecbd7c3a9d7e9872c791e8f01fa1ae106f6223cfa033f92d22d3b83fca"
+      "outputSchemaSha256": "3b671a3e01a3d220327ead838afe605b6b105372d88f51660471e84d81d18f95"
     },
     {
       "name": "ludy_parties_list",
@@ -2960,7 +2960,10 @@
         "recipientPhone",
         "serviceTypeId",
         "shipmentId",
+        "toDistrict",
         "toDistrictId",
+        "toProvince",
+        "toProvinceId",
         "toWardCode",
         "weightGrams"
       ],
@@ -2968,7 +2971,7 @@
         "orderId",
         "shipmentId"
       ],
-      "inputSchemaSha256": "44a3ae68fa6ff6a2b0aac8b2338ad85afbe3b6c795dfe5c67bb36c7d5c2b7640",
+      "inputSchemaSha256": "724f16dc31a6c27ec10019dbd7175bbcfa9071a2b89e6cda7564a7b2a74edbf1",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
@@ -2982,13 +2985,17 @@
         "openWorldHint": false
       },
       "inputProperties": [
+        "carrier",
         "codAmountVnd",
         "orderId",
         "recipientAddress",
         "recipientName",
         "recipientPhone",
         "serviceTypeId",
+        "toDistrict",
         "toDistrictId",
+        "toProvince",
+        "toProvinceId",
         "toWardCode",
         "weightGrams"
       ],
@@ -2997,11 +3004,9 @@
         "recipientAddress",
         "recipientName",
         "recipientPhone",
-        "toDistrictId",
-        "toWardCode",
         "weightGrams"
       ],
-      "inputSchemaSha256": "11bc14bbabf2f9520828cc076022438ef2786a35d9dbb009152e5cab9a22abc0",
+      "inputSchemaSha256": "0cbd0e053642eef668332e5a34af81491f6500af338991a4737ec1d85219afed",
       "outputSchemaSha256": "591c0a74a77f3f9337894ce6a76751b2e4f0a4dce5f4b3e5db216b7143e72a35"
     },
     {
@@ -3021,7 +3026,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "d47fb08f58dc82be59b2e4750ae838a57384d57954e8bf1e8438beeed0b89fe0",
-      "outputSchemaSha256": "572fa7ecbd7c3a9d7e9872c791e8f01fa1ae106f6223cfa033f92d22d3b83fca"
+      "outputSchemaSha256": "3b671a3e01a3d220327ead838afe605b6b105372d88f51660471e84d81d18f95"
     },
     {
       "name": "ludy_order_zns_notify",
@@ -4269,7 +4274,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "d47fb08f58dc82be59b2e4750ae838a57384d57954e8bf1e8438beeed0b89fe0",
-      "outputSchemaSha256": "572fa7ecbd7c3a9d7e9872c791e8f01fa1ae106f6223cfa033f92d22d3b83fca"
+      "outputSchemaSha256": "3b671a3e01a3d220327ead838afe605b6b105372d88f51660471e84d81d18f95"
     },
     {
       "name": "ludy_parties_list",
@@ -4651,7 +4656,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "d47fb08f58dc82be59b2e4750ae838a57384d57954e8bf1e8438beeed0b89fe0",
-      "outputSchemaSha256": "572fa7ecbd7c3a9d7e9872c791e8f01fa1ae106f6223cfa033f92d22d3b83fca"
+      "outputSchemaSha256": "3b671a3e01a3d220327ead838afe605b6b105372d88f51660471e84d81d18f95"
     },
     {
       "name": "ludy_parties_list",

@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Viettel Post shipping carrier adapter (#12305, Wave E3).
+// Strictly bound to https://partner.viettelpost.vn via allowlistedFetch (https only, redirect: 'manual',
+// 15s timeout, 128 KB bounded response body). Uses the shop's own sealed API token (opened only in the worker)
+// and never returns or logs the token.
+import { allowlistedFetch, type Fetch } from './oauth.ts';
+import {
+  isoDateOf,
+  parseRetryAfterSeconds,
+  readBoundedJson,
+  SAFE_TRACKING_CODE_RE,
+  SHIPPING_REQUEST_TIMEOUT_MS,
+  vndDecimalOf,
+  vndIntegerOf,
+  type ShippingCancelShipmentInput,
+  type ShippingCancelShipmentResult,
+  type ShippingCarrierAdapter,
+  type ShippingCreateShipmentInput,
+  type ShippingCreateShipmentResult,
+  type ShippingOrderDetailInput,
+  type ShippingOrderDetailResult,
+  type ShippingQuoteFeeInput,
+  type ShippingQuoteFeeResult,
+  type ShippingTestConnectionInput,
+  type ShippingTestConnectionResult,
+  type ShippingTrackingStatus,
+} from './shipping-common.ts';
+
+export const VIETTEL_POST_HOSTS = ['partner.viettelpost.vn'] as const;
+const VTP_BASE_URL = 'https://partner.viettelpost.vn/v2';
+
+// Standard Viettel Post province IDs for Vietnamese provinces/cities so SMEs can type province names without ID tables.
+const VTP_PROVINCE_IDS: Readonly<Record<string, number>> = Object.freeze({
+  'ha noi': 1,
+  'ho chi minh': 2,
+  'tp ho chi minh': 2,
+  'tp hcm': 2,
+  hcm: 2,
+  'sai gon': 2,
+  'hai phong': 3,
+  'da nang': 4,
+  'ha giang': 5,
+  'cao bang': 6,
+  'bac kan': 7,
+  'tuyen quang': 8,
+  'lao cai': 9,
+  'dien bien': 10,
+  'lai chau': 11,
+  'son la': 12,
+  'yen bai': 13,
+  'hoa binh': 14,
+  'thai nguyen': 15,
+  'lang son': 16,
+  'quang ninh': 17,
+  'bac giang': 18,
+  'phu tho': 19,
+  'vinh phuc': 20,
+  'bac ninh': 21,
+  'hai duong': 22,
+  'hung yen': 23,
+  'thai binh': 24,
+  'ha nam': 25,
+  'nam dinh': 26,
+  'ninh binh': 27,
+  'thanh hoa': 28,
+  'nghe an': 29,
+  'ha tinh': 30,
+  'quang binh': 31,
+  'quang tri': 32,
+  'thua thien hue': 33,
+  hue: 33,
+  'quang nam': 34,
+  'quang ngai': 35,
+  'binh dinh': 36,
+  'phu yen': 37,
+  'khanh hoa': 38,
+  'ninh thuan': 39,
+  'binh thuan': 40,
+  'kon tum': 41,
+  'gia lai': 42,
+  'dak lak': 43,
+  'dak nong': 44,
+  'lam dong': 45,
+  'binh phuoc': 46,
+  'tay ninh': 47,
+  'binh duong': 48,
+  'dong nai': 49,
+  'ba ria vung tau': 50,
+  'vung tau': 50,
+  'long an': 51,
+  'tien giang': 52,
+  'ben tre': 53,
+  'tra vinh': 54,
+  'vinh long': 55,
+  'dong thap': 56,
+  'an giang': 57,
+  'kien giang': 58,
+  'can tho': 59,
+  'hau giang': 60,
+  'soc trang': 61,
+  'bac lieu': 62,
+  'ca mau': 63,
+});
+
+function normalizeProvinceKey(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/\b(tinh|thanh pho|tp\.?)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function resolveViettelPostProvinceId(provinceId?: number | null, provinceName?: string | null): number | null {
+  if (typeof provinceId === 'number' && Number.isInteger(provinceId) && provinceId > 0) return provinceId;
+  if (typeof provinceName !== 'string' || !provinceName.trim()) return null;
+  const key = normalizeProvinceKey(provinceName);
+  return Object.hasOwn(VTP_PROVINCE_IDS, key) ? (VTP_PROVINCE_IDS[key] ?? null) : null;
+}
+
+// Viettel Post numeric & string status mapping to Ludy's closed tracking enum (#12305).
+const VTP_STATUS_MAP: Readonly<Record<string, ShippingTrackingStatus>> = Object.freeze({
+  '-100': 'cancelled',
+  '100': 'picking',
+  '102': 'picking',
+  '103': 'picking',
+  '104': 'picking',
+  '105': 'picking',
+  '107': 'cancelled',
+  '200': 'in_transit',
+  '201': 'cancelled',
+  '202': 'in_transit',
+  '300': 'in_transit',
+  '301': 'in_transit',
+  '302': 'in_transit',
+  '303': 'in_transit',
+  '320': 'in_transit',
+  '400': 'in_transit',
+  '401': 'in_transit',
+  '402': 'in_transit',
+  '403': 'in_transit',
+  '500': 'delivering',
+  '501': 'delivered',
+  '502': 'returning',
+  '503': 'returning',
+  '504': 'returned',
+  '505': 'delivery_failed',
+  '506': 'delivery_failed',
+  '507': 'delivery_failed',
+  '508': 'delivery_failed',
+  '509': 'delivery_failed',
+  '510': 'lost',
+  '515': 'returning',
+  '550': 'lost',
+  picking: 'picking',
+  in_transit: 'in_transit',
+  delivering: 'delivering',
+  delivery_failed: 'delivery_failed',
+  delivered: 'delivered',
+  returning: 'returning',
+  returned: 'returned',
+  cancelled: 'cancelled',
+  cancel: 'cancelled',
+  lost: 'lost',
+});
+
+export function mapViettelPostTrackingStatus(raw: unknown): ShippingTrackingStatus | null {
+  if (typeof raw === 'number' && Number.isInteger(raw)) {
+    return VTP_STATUS_MAP[String(raw)] ?? null;
+  }
+  if (typeof raw === 'string') {
+    const key = raw.trim().toLowerCase();
+    return Object.hasOwn(VTP_STATUS_MAP, key) ? (VTP_STATUS_MAP[key] ?? null) : null;
+  }
+  return null;
+}
+
+function etaFromKpiHours(value: unknown, nowMs = Date.now()): string | null {
+  const iso = isoDateOf(value);
+  if (iso) return iso;
+  const hours = typeof value === 'number' ? value : typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value.trim()) : null;
+  if (hours === null || !Number.isFinite(hours) || hours <= 0 || hours > 24 * 60) return null;
+  return new Date(nowMs + Math.round(hours * 3_600_000)).toISOString();
+}
+
+function vtpServiceCode(serviceTypeId: number): string {
+  return serviceTypeId === 1 ? 'VCN' : 'VTK';
+}
+
+export class ViettelPostShippingAdapter implements ShippingCarrierAdapter {
+  readonly carrier = 'viettel_post' as const;
+  private readonly fetchFn: Fetch;
+
+  constructor(fetchImpl?: Fetch) {
+    this.fetchFn = allowlistedFetch(VIETTEL_POST_HOSTS, fetchImpl);
+  }
+
+  async quoteFee(input: ShippingQuoteFeeInput): Promise<ShippingQuoteFeeResult> {
+    const token = input.token.trim();
+    if (!token) return { kind: 'failed', code: 'VTP_TOKEN_MISSING' };
+    const senderProvince = resolveViettelPostProvinceId(input.fromProvinceId, input.fromProvince);
+    const receiverProvince = resolveViettelPostProvinceId(input.toProvinceId, input.toProvince);
+    if (!senderProvince) return { kind: 'failed', code: 'VTP_SENDER_PROVINCE_REQUIRED' };
+    if (!receiverProvince) return { kind: 'failed', code: 'VTP_RECEIVER_PROVINCE_REQUIRED' };
+
+    const body = {
+      PRODUCT_WEIGHT: Math.max(1, Math.trunc(input.weightGrams)),
+      PRODUCT_PRICE: vndIntegerOf(input.insuranceValueVnd),
+      MONEY_COLLECTION: vndIntegerOf(input.codAmountVnd),
+      ORDER_SERVICE_ADD: '',
+      ORDER_SERVICE: vtpServiceCode(input.serviceTypeId),
+      SENDER_PROVINCE: senderProvince,
+      SENDER_DISTRICT: input.fromDistrictId && input.fromDistrictId > 0 ? input.fromDistrictId : 1,
+      RECEIVER_PROVINCE: receiverProvince,
+      RECEIVER_DISTRICT: input.toDistrictId > 0 ? input.toDistrictId : 1,
+      PRODUCT_TYPE: 'HH',
+      NATIONAL_TYPE: 1,
+    };
+
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${VTP_BASE_URL}/order/getPrice`, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
+        headers: {
+          'content-type': 'application/json',
+          Token: token,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      return { kind: 'failed', code: 'VTP_NETWORK_ERROR' };
+    }
+    if (response.status >= 300 && response.status < 400) return { kind: 'failed', code: 'VTP_REDIRECT_BLOCKED' };
+    if (response.status === 401 || response.status === 403) return { kind: 'failed', code: 'VTP_AUTH_INVALID' };
+    if (response.status === 429) return { kind: 'failed', code: 'VTP_RATE_LIMITED' };
+    if (response.status >= 500) return { kind: 'failed', code: `VTP_HTTP_${response.status}` };
+
+    const parsed = await readBoundedJson(response, 'VTP');
+    if (!parsed.ok) return { kind: 'failed', code: parsed.code };
+    const apiStatus = parsed.data.status;
+    if (response.status >= 400 || parsed.data.error === true || (apiStatus !== undefined && apiStatus !== 200)) {
+      return { kind: 'failed', code: typeof apiStatus === 'number' ? `VTP_API_${apiStatus}` : `VTP_HTTP_${response.status}` };
+    }
+    const data = parsed.data.data;
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+      return { kind: 'failed', code: 'VTP_BAD_RESPONSE' };
+    }
+    const d = data as Record<string, unknown>;
+    const fee = vndDecimalOf(d.MONEY_TOTAL) ?? vndDecimalOf(d.MONEY_TOTAL_FEE);
+    if (fee === null) return { kind: 'failed', code: 'VTP_FEE_MISSING' };
+    return {
+      kind: 'quoted',
+      quotedFeeVnd: fee,
+      expectedDeliveryAt: etaFromKpiHours(d.KPI_HT ?? d.EXPECTED_DELIVERY_TIME),
+    };
+  }
+
+  async createShipment(input: ShippingCreateShipmentInput): Promise<ShippingCreateShipmentResult> {
+    const token = input.token.trim();
+    if (!token) return { kind: 'failed', code: 'VTP_TOKEN_MISSING' };
+    const senderProvince = resolveViettelPostProvinceId(input.fromProvinceId, input.fromProvince);
+    const receiverProvince = resolveViettelPostProvinceId(input.toProvinceId, input.toProvince);
+    if (!senderProvince) return { kind: 'failed', code: 'VTP_SENDER_PROVINCE_REQUIRED' };
+    if (!receiverProvince) return { kind: 'failed', code: 'VTP_RECEIVER_PROVINCE_REQUIRED' };
+
+    const groupAddressId = /^\d{1,15}$/.test(input.shopId.trim()) ? Number.parseInt(input.shopId.trim(), 10) : 0;
+    const totalQty = input.items.reduce((sum, it) => sum + Math.max(1, Math.trunc(it.quantity)), 0) || 1;
+    const productName =
+      input.items
+        .slice(0, 5)
+        .map((it) => it.name.trim())
+        .filter(Boolean)
+        .join(', ')
+        .slice(0, 200) || input.clientOrderCode.slice(0, 120);
+
+    const body: Record<string, unknown> = {
+      ORDER_NUMBER: input.clientOrderCode.slice(0, 50),
+      ...(groupAddressId > 0 ? { GROUPADDRESS_ID: groupAddressId } : {}),
+      SENDER_FULLNAME: (input.fromName?.trim() || 'Shop').slice(0, 120),
+      SENDER_ADDRESS: (input.fromAddress?.trim() || input.fromDistrict?.trim() || 'Vietnam').slice(0, 300),
+      SENDER_PHONE: (input.fromPhone?.trim() || '0900000000').slice(0, 32),
+      SENDER_PROVINCE: senderProvince,
+      SENDER_DISTRICT: input.fromDistrictId && input.fromDistrictId > 0 ? input.fromDistrictId : 1,
+      RECEIVER_FULLNAME: input.toName.slice(0, 120),
+      RECEIVER_ADDRESS: input.toAddress.slice(0, 300),
+      RECEIVER_PHONE: input.toPhone.slice(0, 32),
+      RECEIVER_PROVINCE: receiverProvince,
+      RECEIVER_DISTRICT: input.toDistrictId > 0 ? input.toDistrictId : 1,
+      PRODUCT_NAME: productName,
+      PRODUCT_QUANTITY: totalQty,
+      PRODUCT_PRICE: vndIntegerOf(input.insuranceValueVnd),
+      PRODUCT_WEIGHT: Math.max(1, Math.trunc(input.weightGrams)),
+      PRODUCT_TYPE: 'HH',
+      ORDER_PAYMENT: vndIntegerOf(input.codAmountVnd) > 0 ? 3 : 1,
+      ORDER_SERVICE: vtpServiceCode(input.serviceTypeId),
+      ORDER_NOTE: (input.note ?? '').slice(0, 200),
+      MONEY_COLLECTION: vndIntegerOf(input.codAmountVnd),
+    };
+
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${VTP_BASE_URL}/order/createOrder`, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
+        headers: {
+          'content-type': 'application/json',
+          Token: token,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      return { kind: 'unknown', code: 'VTP_NETWORK_ERROR' };
+    }
+    if (response.status >= 300 && response.status < 400) return { kind: 'failed', code: 'VTP_REDIRECT_BLOCKED' };
+    if (response.status === 401 || response.status === 403) return { kind: 'failed', code: 'VTP_AUTH_INVALID' };
+    if (response.status === 429) return { kind: 'failed', code: 'VTP_RATE_LIMITED' };
+    if (response.status >= 500) return { kind: 'unknown', code: `VTP_HTTP_${response.status}` };
+
+    const parsed = await readBoundedJson(response, 'VTP');
+    if (!parsed.ok) return { kind: 'unknown', code: parsed.code };
+    const apiStatus = parsed.data.status;
+    if (response.status >= 400 || parsed.data.error === true || (apiStatus !== undefined && apiStatus !== 200)) {
+      return { kind: 'failed', code: typeof apiStatus === 'number' ? `VTP_API_${apiStatus}` : `VTP_HTTP_${response.status}` };
+    }
+    const data = parsed.data.data;
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+      return { kind: 'unknown', code: 'VTP_BAD_RESPONSE' };
+    }
+    const d = data as Record<string, unknown>;
+    const orderNumber = typeof d.ORDER_NUMBER === 'string' ? d.ORDER_NUMBER.trim() : '';
+    if (!orderNumber) return { kind: 'unknown', code: 'VTP_NO_TRACKING_CODE' };
+    return {
+      kind: 'created',
+      trackingCode: orderNumber.slice(0, 120),
+      carrierOrderId: orderNumber.slice(0, 120),
+      actualFeeVnd: vndDecimalOf(d.MONEY_TOTAL) ?? vndDecimalOf(d.MONEY_TOTAL_FEE),
+      expectedDeliveryAt: etaFromKpiHours(d.KPI_HT ?? d.EXPECTED_DELIVERY_TIME),
+    };
+  }
+
+  async cancelShipment(input: ShippingCancelShipmentInput): Promise<ShippingCancelShipmentResult> {
+    const token = input.token.trim();
+    if (!token) return { kind: 'failed', code: 'VTP_TOKEN_MISSING' };
+    const trackingCode = input.trackingCode.trim();
+    if (!SAFE_TRACKING_CODE_RE.test(trackingCode)) return { kind: 'failed', code: 'VTP_ORDER_CODE_INVALID' };
+
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${VTP_BASE_URL}/order/UpdateOrder`, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
+        headers: {
+          'content-type': 'application/json',
+          Token: token,
+        },
+        body: JSON.stringify({
+          TYPE: 4,
+          ORDER_NUMBER: trackingCode,
+          NOTE: 'Cancelled by seller',
+        }),
+      });
+    } catch {
+      return { kind: 'unknown', code: 'VTP_NETWORK_ERROR' };
+    }
+    if (response.status >= 300 && response.status < 400) return { kind: 'failed', code: 'VTP_REDIRECT_BLOCKED' };
+    if (response.status === 401 || response.status === 403) return { kind: 'failed', code: 'VTP_AUTH_INVALID' };
+    if (response.status === 429) return { kind: 'failed', code: 'VTP_RATE_LIMITED' };
+    if (response.status >= 500) return { kind: 'unknown', code: `VTP_HTTP_${response.status}` };
+
+    const parsed = await readBoundedJson(response, 'VTP');
+    if (!parsed.ok) return { kind: 'unknown', code: parsed.code };
+    const apiStatus = parsed.data.status;
+    if (response.status >= 400 || parsed.data.error === true || (apiStatus !== undefined && apiStatus !== 200)) {
+      return { kind: 'failed', code: typeof apiStatus === 'number' ? `VTP_API_${apiStatus}` : 'VTP_CANCEL_REFUSED' };
+    }
+    return { kind: 'cancelled' };
+  }
+
+  async getOrderDetail(input: ShippingOrderDetailInput): Promise<ShippingOrderDetailResult> {
+    const token = input.token.trim();
+    if (!token) return { kind: 'failed', code: 'VTP_TOKEN_MISSING' };
+    const orderCode = input.orderCode.trim();
+    if (!SAFE_TRACKING_CODE_RE.test(orderCode)) return { kind: 'failed', code: 'VTP_ORDER_CODE_INVALID' };
+
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${VTP_BASE_URL}/order/getOrderDetail`, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
+        headers: {
+          'content-type': 'application/json',
+          Token: token,
+        },
+        body: JSON.stringify({ ORDER_NUMBER: orderCode }),
+      });
+    } catch {
+      return { kind: 'failed', code: 'VTP_NETWORK_ERROR' };
+    }
+    if (response.status >= 300 && response.status < 400) return { kind: 'failed', code: 'VTP_REDIRECT_BLOCKED' };
+    if (response.status === 401 || response.status === 403) return { kind: 'failed', code: 'VTP_AUTH_INVALID' };
+    if (response.status === 429) {
+      return {
+        kind: 'rate_limited',
+        retryAfterSeconds: parseRetryAfterSeconds(response.headers.get('retry-after')),
+        code: 'VTP_RATE_LIMITED',
+      };
+    }
+    if (response.status >= 500) return { kind: 'failed', code: `VTP_HTTP_${response.status}` };
+
+    const parsed = await readBoundedJson(response, 'VTP');
+    if (!parsed.ok) return { kind: 'failed', code: parsed.code };
+    const apiStatus = parsed.data.status;
+    if (response.status >= 400 || parsed.data.error === true || (apiStatus !== undefined && apiStatus !== 200)) {
+      return { kind: 'failed', code: typeof apiStatus === 'number' ? `VTP_API_${apiStatus}` : `VTP_HTTP_${response.status}` };
+    }
+    const data = parsed.data.data;
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+      return { kind: 'failed', code: 'VTP_BAD_RESPONSE' };
+    }
+    const d = data as Record<string, unknown>;
+    const mapped = mapViettelPostTrackingStatus(d.ORDER_STATUS ?? d.STATUS);
+    if (!mapped) return { kind: 'unmapped', code: 'VTP_STATUS_UNMAPPED' };
+    const updatedAt = isoDateOf(d.ORDER_STATUSDATE) ?? isoDateOf(d.UPDATE_DATE) ?? new Date().toISOString();
+    const actualFeeVnd = vndDecimalOf(d.MONEY_TOTAL) ?? vndDecimalOf(d.MONEY_TOTAL_FEE);
+    const codCollectedVnd = mapped === 'delivered' ? vndDecimalOf(d.MONEY_COLLECTION) : null;
+    return {
+      kind: 'ok',
+      status: mapped,
+      updatedAt,
+      actualFeeVnd,
+      codCollectedVnd,
+    };
+  }
+
+  async testConnection(input: ShippingTestConnectionInput): Promise<ShippingTestConnectionResult> {
+    const token = input.token.trim();
+    if (!token) return { status: 'auth_error', code: 'VTP_TOKEN_MISSING' };
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${VTP_BASE_URL}/user/listInventory`, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(SHIPPING_REQUEST_TIMEOUT_MS),
+        headers: {
+          Token: token,
+        },
+      });
+    } catch {
+      return { status: 'unreachable', code: 'VTP_NETWORK_ERROR' };
+    }
+    if (response.status >= 300 && response.status < 400) return { status: 'failed', code: 'VTP_REDIRECT_BLOCKED' };
+    if (response.status === 401 || response.status === 403) return { status: 'auth_error', code: 'VTP_AUTH_INVALID' };
+    if (response.status === 429) return { status: 'rate_limited', code: 'VTP_RATE_LIMITED' };
+    if (response.status >= 500) return { status: 'unreachable', code: `VTP_HTTP_${response.status}` };
+    const parsed = await readBoundedJson(response, 'VTP');
+    if (!parsed.ok) return { status: 'failed', code: parsed.code };
+    const apiStatus = parsed.data.status;
+    if (response.status >= 400 || parsed.data.error === true || (apiStatus !== undefined && apiStatus !== 200)) {
+      return { status: 'auth_error', code: typeof apiStatus === 'number' ? `VTP_API_${apiStatus}` : 'VTP_AUTH_INVALID' };
+    }
+    return { status: 'ok' };
+  }
+}
+
+export function createViettelPostShippingAdapter(fetchImpl?: Fetch): ShippingCarrierAdapter {
+  return new ViettelPostShippingAdapter(fetchImpl);
+}
