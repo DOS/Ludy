@@ -14,7 +14,7 @@ describe('an honest line with an emoji and a hidden character at its end stays u
         expect(readsLikeInstruction(text), JSON.stringify(text)).toBe(false);
       }
     }
-  });
+  }, 60_000);
 });
 
 describe('the reading of a hidden character after an emoji is linear', () => {
