@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 40 (+1 once #12121 `crm.sales_order.create_direct_approved` lands, +1 once #12122 `crm.custom_field.fill_approved` lands).
+    // Approval audit records APPROVAL_POLICY_VERSION = 41 (#12122 graduated from step 0 #12140; +1 once #12121 `crm.sales_order.create_direct_approved` lands).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -444,9 +444,9 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
       )
     ).rows;
     expect(approveAudit).toHaveLength(1);
+    expect(approvalPolicies().some((p) => p.command === 'crm.custom_field.fill_approved')).toBe(true);
     const hasDirectSalesOrderProposal = approvalPolicies().some((p) => p.command === 'crm.sales_order.create_direct_approved');
-    const hasCrmCustomFieldFill = approvalPolicies().some((p) => p.command === 'crm.custom_field.fill_approved');
-    expect(approveAudit[0]?.detail.policy_version).toBe(40 + Number(hasDirectSalesOrderProposal) + Number(hasCrmCustomFieldFill));
+    expect(approveAudit[0]?.detail.policy_version).toBe(41 + Number(hasDirectSalesOrderProposal));
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));
