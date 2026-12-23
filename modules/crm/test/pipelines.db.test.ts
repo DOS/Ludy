@@ -333,12 +333,12 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     const createdDefault = await rt.execute<Deal>(
       'crm.mcp.deal_create',
       { partyId: partyA, title: 'Dy Default Deal', amount: '200000', expectedClose: null },
-      { actor: dyActor, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: dyActor, orgId: orgA.orgId },
     );
     const createdB2B = await rt.execute<Deal>(
       'crm.mcp.deal_create',
       { partyId: partyA, title: 'Dy B2B Deal', amount: '800000', expectedClose: null, pipelineId: pA2.id },
-      { actor: dyActor, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      { actor: dyActor, orgId: orgA.orgId },
     );
     expect(createdB2B.pipelineId).toBe(pA2.id);
     expect(createdDefault.pipelineId).not.toBe(pA2.id);
@@ -354,7 +354,7 @@ suite('Multiple sales pipelines per org (#11938)', () => {
 
     // Dy MCP cannot call structural pipeline commands (blocked by MCP scope / userOf).
     await expect(
-      rt.execute('crm.pipeline.create', { name: 'Dy Unauthorized' }, { actor: dyActor, orgId: orgA.orgId, idempotencyKey: randomUUID() }),
+      rt.execute('crm.pipeline.create', { name: 'Dy Unauthorized' }, { actor: dyActor, orgId: orgA.orgId }),
     ).rejects.toBeInstanceOf(DomainError);
 
     // Org B's own deals stay completely isolated.
