@@ -18,6 +18,14 @@ import {
 } from 'react-native';
 import { normalizeServerUrl } from '../../config.ts';
 import {
+  buildMobilePostStripModel,
+  MEETING_DETAIL_MOBILE_TABS,
+  meetingDetailMobileTabLabelKey,
+  resolveInitialMobileMeetingTab,
+  type MeetingDetailMobileTab,
+  type MobilePostStripActionKind,
+} from '../../lib/meeting-detail-sections.ts';
+import {
   AUDIO_SKIP_SECONDS,
   clampAudioSeconds,
   type MeetingAudioActionResult,
@@ -759,6 +767,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const hasUserId = Boolean(userId && userId.trim().length > 0);
 
+  const [activeTab, setActiveTab] = useState<MeetingDetailMobileTab>(() =>
+    resolveInitialMobileMeetingTab(initialSegmentId),
+  );
   const [cachedDetail, setCachedDetail] = useState<CachedMeetingDetail | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
   const [acceptingItemId, setAcceptingItemId] = useState<string | null>(null);
@@ -898,6 +909,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scrollViewRef = useRef<ScrollViewInstance | null>(null);
+  const transcriptPanelYRef = useRef<number | null>(null);
   const transcriptCardYRef = useRef<number | null>(null);
   const segmentListYRef = useRef<number | null>(null);
   const focusedSegmentYRef = useRef<number | null>(null);
@@ -988,6 +1000,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     shareMinutesSeqRef.current += 1;
     confirmAlertOpenRef.current = false;
     confirmAlertSeqRef.current += 1;
+    transcriptPanelYRef.current = null;
     transcriptCardYRef.current = null;
     segmentListYRef.current = null;
     focusedSegmentYRef.current = null;
@@ -996,6 +1009,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     pendingScrollSegmentIdRef.current = null;
     lastScrolledYRef.current = null;
     userScrolledRef.current = false;
+    setActiveTab(resolveInitialMobileMeetingTab(initialSegmentId));
     setCachedDetail(null);
     setCacheLoaded(false);
     setAcceptingItemId(null);
@@ -1319,6 +1333,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const targetSegmentId = isValidUuid(initialSegmentId) ? initialSegmentId : null;
 
   useEffect(() => {
+    if (targetSegmentId) {
+      setActiveTab('transcript');
+    }
     focusedSegmentYRef.current = null;
     lastScrolledYRef.current = null;
     userScrolledRef.current = false;
@@ -1327,6 +1344,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setExtraAfter(0);
     setJumpToken((n) => n + 1);
   }, [targetSegmentId, meetingId]);
+
+  useEffect(() => {
+    if (activeTab !== 'transcript') {
+      transcriptPanelYRef.current = null;
+      transcriptCardYRef.current = null;
+      segmentListYRef.current = null;
+      focusedSegmentYRef.current = null;
+      segmentYMapRef.current = {};
+    }
+  }, [activeTab]);
 
   const liveData = detailQuery.data ?? null;
   const detailErrorReason = detailQuery.isError ? (detailQuery.error.reason ?? null) : null;
@@ -1853,11 +1880,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function maybeScrollToSegmentId(segmentId: string) {
+    if (activeTab !== 'transcript') return false;
     const cardY = transcriptCardYRef.current;
     const listY = segmentListYRef.current;
     const segY = segmentYMapRef.current[segmentId];
     if (cardY === null || listY === null || segY === undefined) return false;
-    const targetY = Math.max(0, cardY + listY + segY - 24);
+    const panelY = transcriptPanelYRef.current ?? 0;
+    const targetY = Math.max(0, panelY + cardY + listY + segY - 24);
     lastAutoScrolledIdRef.current = segmentId;
     scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
     return true;
@@ -1902,6 +1931,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       pendingScrollSegmentIdRef.current = null;
     }
   }, [
+    activeTab,
     transcriptWindow.items,
     isAnyTranscriptFilterActive,
     windowAnchorSegmentId,
@@ -2030,6 +2060,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     const clamped = clampAudioSeconds(seconds, effectiveDuration);
 
     if (scrollToTranscriptSegment && transcriptSegments.length > 0) {
+      setActiveTab('transcript');
       const targetIdx = findNearestTranscriptSegmentIndex(transcriptSegments, clamped);
       const targetSeg = targetIdx >= 0 ? transcriptSegments[targetIdx] : undefined;
       if (targetSeg) {
@@ -2066,6 +2097,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function handleJumpToChapter(startSeconds: number) {
     if (!Number.isFinite(startSeconds) || startSeconds < 0) return;
+    setActiveTab('transcript');
     if (transcriptSegments.length > 0) {
       const targetIdx = findChapterTranscriptSegmentIndex(transcriptSegments, startSeconds);
       const targetSeg = targetIdx >= 0 ? transcriptSegments[targetIdx] : undefined;
@@ -2199,12 +2231,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function maybeScrollToFocusedSegment() {
-    if (!resolvedFocusedSegmentId || userScrolledRef.current) return;
+    if (activeTab !== 'transcript' || !resolvedFocusedSegmentId || userScrolledRef.current) return;
     const cardY = transcriptCardYRef.current;
     const listY = segmentListYRef.current;
     const segY = focusedSegmentYRef.current;
     if (cardY === null || listY === null || segY === null) return;
-    const targetY = Math.max(0, cardY + listY + segY - 24);
+    const panelY = transcriptPanelYRef.current ?? 0;
+    const targetY = Math.max(0, panelY + cardY + listY + segY - 24);
     if (lastScrolledYRef.current !== null && Math.abs(targetY - lastScrolledYRef.current) <= 8) {
       return;
     }
@@ -2215,10 +2248,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   useEffect(() => {
     if (!resolvedFocusedSegmentId || jumpToken === 0) return;
     maybeScrollToFocusedSegment();
-  }, [resolvedFocusedSegmentId, jumpToken]);
+  }, [activeTab, resolvedFocusedSegmentId, jumpToken]);
 
   function handleJumpToFocusedSegment() {
     if (!resolvedFocusedSegmentId) return;
+    setActiveTab('transcript');
     const focusedIndex = transcriptSegments.findIndex((seg) => seg.id === resolvedFocusedSegmentId);
     const nextWindow = buildTranscriptWindow(transcriptSegments, {
       focusedSegmentId: resolvedFocusedSegmentId,
@@ -2331,6 +2365,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function handleViewSegmentInContext(segmentId: string) {
+    setActiveTab('transcript');
     const targetIdx = transcriptSegments.findIndex((seg) => seg.id === segmentId);
     segmentYMapRef.current = resetSegmentYMapForJump(segmentYMapRef.current, segmentId, targetIdx);
     clearAllTranscriptFilters();
@@ -2616,6 +2651,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     resolved: { segmentId: string | null; isExactSegment: boolean; seekSeconds: number },
     seekAudio: boolean,
   ) {
+    setActiveTab('transcript');
     setCitedSegmentId(resolved.isExactSegment ? resolved.segmentId : null);
     setContextJumpSegmentId(null);
     if (resolved.segmentId) {
@@ -4431,6 +4467,57 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }
 
+  const openActionCount = useMemo(
+    () => allActionItems.filter((item) => item.status === 'suggested').length,
+    [allActionItems],
+  );
+  const canJumpNextMeeting = Boolean(
+    effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted,
+  );
+  const canJumpMinutesLink = Boolean(!resultsRestricted && hasPublishedMinutes);
+  const postStripModel = useMemo(
+    () =>
+      buildMobilePostStripModel({
+        isPublished: hasPublishedMinutes,
+        openActionCount,
+        cleanActionCount: cleanItems.length,
+        canFollowupEmail: canShowFollowupEmail,
+        canChatRecap: canShowChatRecap,
+        canCopyMinutes: shareText !== null,
+        canJumpNextMeeting,
+        canJumpMinutesLink,
+      }),
+    [
+      hasPublishedMinutes,
+      openActionCount,
+      cleanItems.length,
+      canShowFollowupEmail,
+      canShowChatRecap,
+      shareText,
+      canJumpNextMeeting,
+      canJumpMinutesLink,
+    ],
+  );
+
+  function handlePostStripAction(kind: MobilePostStripActionKind) {
+    switch (kind) {
+      case 'followup-email':
+        setFollowupSentNotice(null);
+        setFollowupModalOpen(true);
+        return;
+      case 'chat-recap':
+        setChatRecapModalOpen(true);
+        return;
+      case 'copy-minutes':
+        void handleCopyPublishedMinutes();
+        return;
+      case 'next-meeting':
+      case 'minutes-link':
+        setActiveTab('followup');
+        return;
+    }
+  }
+
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <ScrollView
@@ -4721,34 +4808,136 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             ) : null}
           </View>
 
-          <MeetingLabelsCard
-            key={`labels:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-            meetingId={meetingId}
-            initialLabels={
-              cachedOrInitialMeeting && 'labels' in cachedOrInitialMeeting
-                ? cachedOrInitialMeeting.labels
-                : (initialMeeting?.labels ?? [])
-            }
-            serverUrl={serverUrl}
-            orgSlug={orgSlug}
-            userId={userId}
-            role={role}
-            isRecorder={effectiveIsRecorder}
-            isReadOnly={effectiveReadOnly}
-            isDetailPending={detailQuery.isPending && !isReadOnly}
-            hasLiveDetail={Boolean(liveData?.meeting)}
-            onRefreshMeeting={handleRefreshMeetingSettings}
-            onScopeRevoked={handleScopeRevokedFromDraft}
-            onMeetingNotFound={handleMeetingNotFoundFromDraft}
-          />
-
           {minutesView.aiOffNotice ? (
             <Banner tone="info">
               <Body tone="muted">{t('meetings.detail.aiOffNotice')}</Body>
             </Banner>
           ) : null}
 
-          {resultsRestricted ? (
+          <View
+            testID="meeting-detail-tablist"
+            accessibilityRole="tablist"
+            accessibilityLabel={t('meetings.detail.tabs.groupLabel')}
+            style={styles.actionsRow}
+          >
+            {MEETING_DETAIL_MOBILE_TABS.map((tab) => {
+              const selected = activeTab === tab;
+              const label = t(meetingDetailMobileTabLabelKey(tab));
+              return (
+                <Pressable
+                  key={tab}
+                  testID={`meeting-detail-tab-${tab}`}
+                  accessibilityRole="tab"
+                  accessibilityLabel={label}
+                  accessibilityState={{ selected }}
+                  onPress={() => setActiveTab(tab)}
+                  style={{
+                    minHeight: 44,
+                    minWidth: 44,
+                    flexGrow: 1,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: selected ? palette.primary : palette.border,
+                    backgroundColor: selected ? palette.primary : palette.surface,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: '600',
+                      color: selected ? palette.primaryText : palette.text,
+                    }}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View
+            testID="meeting-detail-panel-summary"
+            accessibilityElementsHidden={activeTab !== 'summary'}
+            importantForAccessibility={activeTab === 'summary' ? 'auto' : 'no-hide-descendants'}
+            style={activeTab === 'summary' ? { gap: 12 } : { display: 'none' }}
+          >
+            {!resultsRestricted && postStripModel.visible ? (
+              <View
+                testID="meeting-detail-post-strip"
+                style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 }]}
+              >
+                <View style={styles.row}>
+                  <SectionHeading>{t('meetings.detail.postStrip.title')}</SectionHeading>
+                  <View style={styles.actionsRow}>
+                    <Badge
+                      label={t(
+                        postStripModel.statusKind === 'published'
+                          ? 'meetings.detail.postStrip.statusPublished'
+                          : 'meetings.detail.postStrip.statusDraft',
+                      )}
+                      tone={postStripModel.statusKind === 'published' ? 'success' : 'warn'}
+                    />
+                    {postStripModel.openActionCount > 0 ? (
+                      <Badge
+                        label={t('meetings.detail.postStrip.openActions', {
+                          count: String(postStripModel.openActionCount),
+                        })}
+                        tone="info"
+                      />
+                    ) : null}
+                    {postStripModel.cleanActionCount > 0 ? (
+                      <Badge
+                        label={t('meetings.detail.postStrip.cleanActions', {
+                          count: String(postStripModel.cleanActionCount),
+                        })}
+                        tone="success"
+                      />
+                    ) : null}
+                  </View>
+                </View>
+                {postStripModel.actions.length > 0 ? (
+                  <View style={styles.actionsRow}>
+                    {postStripModel.actions.map((action) => (
+                      <Pressable
+                        key={action.kind}
+                        testID={`meeting-detail-post-action-${action.kind}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={t(action.a11yKey)}
+                        onPress={() => handlePostStripAction(action.kind)}
+                        style={{
+                          minHeight: 44,
+                          minWidth: 44,
+                          borderRadius: 999,
+                          borderWidth: 1,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 14,
+                            fontWeight: '600',
+                            color: palette.text,
+                          }}
+                        >
+                          {t(action.labelKey)}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {resultsRestricted ? (
             <Banner tone="info">
               <Body tone="muted">{t('meetings.detail.resultsRestricted')}</Body>
             </Banner>
@@ -4926,145 +5115,6 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   onScopeRevoked={handleScopeRevokedFromDraft}
                   onMeetingNotFound={handleMeetingNotFoundFromDraft}
                 />
-              ) : null}
-
-              {canShowFollowupRepliesCard ? (
-                <FollowupRepliesCard
-                  key={`followup-replies:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-                  meetingId={meetingId}
-                  serverUrl={serverUrl}
-                  orgSlug={orgSlug}
-                  userId={userId}
-                  role={role}
-                  isRecorder={effectiveIsRecorder}
-                  locale={locale}
-                  aiEnabled={aiEnabled}
-                  isReadOnly={effectiveReadOnly}
-                  accessRevoked={accessRevoked}
-                  onScopeRevoked={handleScopeRevokedFromDraft}
-                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
-                />
-              ) : null}
-
-              {effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted ? (
-                <NextMeetingCard
-                  key={`next-meeting:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-                  meetingId={meetingId}
-                  meetingTitle={meeting.title}
-                  results={results}
-                  serverUrl={serverUrl}
-                  orgSlug={orgSlug}
-                  userId={userId}
-                  role={role}
-                  isRecorder={effectiveIsRecorder}
-                  locale={locale}
-                  isReadOnly={effectiveReadOnly}
-                  resultsRestricted={resultsRestricted}
-                  accessRevoked={accessRevoked}
-                  sharePort={activeSharePort}
-                  onScopeRevoked={handleScopeRevokedFromDraft}
-                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
-                />
-              ) : null}
-
-              {!resultsRestricted && hasPublishedMinutes ? (
-                <MinutesLinkCard
-                  meetingId={meetingId}
-                  meetingTitle={meeting.title}
-                  serverUrl={serverUrl}
-                  orgSlug={orgSlug}
-                  userId={userId}
-                  role={role}
-                  isRecorder={isRecorder}
-                  hasPublishedMinutes={hasPublishedMinutes}
-                  locale={locale}
-                  isReadOnly={effectiveReadOnly}
-                  sharePort={activeSharePort}
-                  onScopeRevoked={handleScopeRevokedFromChild}
-                />
-              ) : null}
-
-              {canReviewRedaction || lastRedactedSummary ? (
-                <View
-                  style={[
-                    styles.card,
-                    { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
-                  ]}
-                >
-                  {lastRedactedSummary ? (
-                    <Banner tone="info">
-                      <View style={{ gap: 6 }}>
-                        <Body>
-                          {t('meetings.detail.redaction.doneSummary', {
-                            count: String(lastRedactedSummary.redactedCount),
-                          })}
-                        </Body>
-                        {lastRedactedSummary.droppedVyResults > 0 ? (
-                          <Body tone="muted">
-                            {t('meetings.detail.redaction.doneVy', {
-                              count: String(lastRedactedSummary.droppedVyResults),
-                            })}
-                          </Body>
-                        ) : null}
-                        {lastRedactedSummary.cancelledVyRuns > 0 ? (
-                          <Body tone="muted">
-                            {t('meetings.detail.redaction.doneVyCancelled', {
-                              count: String(lastRedactedSummary.cancelledVyRuns),
-                            })}
-                          </Body>
-                        ) : null}
-                        {lastRedactedSummary.droppedTranslations > 0 ? (
-                          <Body tone="muted">
-                            {t('meetings.detail.redaction.doneTranslations', {
-                              count: String(lastRedactedSummary.droppedTranslations),
-                            })}
-                          </Body>
-                        ) : null}
-                        {lastRedactedSummary.droppedQueuedMails > 0 ? (
-                          <Body tone="muted">
-                            {t('meetings.detail.redaction.doneMails', {
-                              count: String(lastRedactedSummary.droppedQueuedMails),
-                            })}
-                          </Body>
-                        ) : null}
-                        {lastRedactedSummary.droppedOwnNotes > 0 ? (
-                          <Body tone="muted">
-                            {t('meetings.detail.redaction.doneNotes', {
-                              count: String(lastRedactedSummary.droppedOwnNotes),
-                            })}
-                          </Body>
-                        ) : null}
-                        {lastRedactedSummary.tasksKeepTitle > 0 ? (
-                          <Body tone="warning">
-                            {t('meetings.detail.redaction.doneTasks', {
-                              count: String(lastRedactedSummary.tasksKeepTitle),
-                            })}
-                          </Body>
-                        ) : null}
-                        <Body tone="muted">{t('meetings.detail.redaction.doneExport')}</Body>
-                        <View style={{ alignSelf: 'flex-start' }}>
-                          <SecondaryButton
-                            label={t('meetings.detail.redaction.dismissSummary')}
-                            onPress={() => setLastRedactedSummary(null)}
-                          />
-                        </View>
-                      </View>
-                    </Banner>
-                  ) : null}
-                  {canReviewRedaction ? (
-                    <View style={{ gap: 8 }}>
-                      <SectionHeading>{t('meetings.detail.redaction.cardTitle')}</SectionHeading>
-                      <Body tone="muted">{t('meetings.detail.redaction.cardHint')}</Body>
-                      <View style={{ alignSelf: 'flex-start' }}>
-                        <SecondaryButton
-                          label={t('meetings.detail.redaction.openButton')}
-                          accessibilityLabel={t('meetings.detail.redaction.openButtonA11y')}
-                          onPress={() => setRedactionModalOpen(true)}
-                        />
-                      </View>
-                    </View>
-                  ) : null}
-                </View>
               ) : null}
 
               {isRecorder && role !== 'viewer' ? (
@@ -5342,49 +5392,21 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
             />
           ) : null}
+          </View>
 
-          {role !== 'viewer' ? (
-            <SeriesFollowThroughCard
-              key={`series-follow:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-              meetingId={meetingId}
-              startedAt={meeting.startedAt}
-              createdAt={meeting.createdAt}
-              recorderUserId={meeting.recorderUserId}
-              serverUrl={serverUrl}
-              orgSlug={orgSlug}
-              userId={userId}
-              role={role}
-              locale={locale}
-              isRecorder={effectiveIsRecorder}
-              orgMembers={orgMembers}
-              isReadOnly={effectiveReadOnly}
-              accessRevoked={accessRevoked}
-              hasLiveDetail={Boolean(liveData?.meeting)}
-              onOpenMeeting={onOpenMeeting}
-              onScopeRevoked={handleScopeRevokedFromDraft}
-              onMeetingNotFound={handleMeetingNotFoundFromDraft}
-            />
-          ) : null}
-
-          {role !== 'viewer' ? (
-            <MeetingContextHistoryCard
-              key={`context-history:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-              meetingId={meetingId}
-              serverUrl={serverUrl}
-              orgSlug={orgSlug}
-              userId={userId}
-              role={role}
-              locale={locale}
-              isRecorder={effectiveIsRecorder}
-              orgMembers={orgMembers}
-              isReadOnly={effectiveReadOnly}
-              hasLiveDetail={Boolean(liveData?.meeting)}
-              onOpenMeeting={onOpenMeeting}
-              onScopeRevoked={handleScopeRevokedFromDraft}
-              onMeetingNotFound={handleMeetingNotFoundFromDraft}
-            />
-          ) : null}
-
+          <View
+            testID="meeting-detail-panel-transcript"
+            accessibilityElementsHidden={activeTab !== 'transcript'}
+            importantForAccessibility={activeTab === 'transcript' ? 'auto' : 'no-hide-descendants'}
+            onLayout={(event) => {
+              transcriptPanelYRef.current = event.nativeEvent.layout.y;
+              maybeScrollToFocusedSegment();
+              if (pendingScrollSegmentIdRef.current && maybeScrollToSegmentId(pendingScrollSegmentIdRef.current)) {
+                pendingScrollSegmentIdRef.current = null;
+              }
+            }}
+            style={activeTab === 'transcript' ? { gap: 12 } : { display: 'none' }}
+          >
           {role !== 'viewer' ? (
             <MeetingChaptersCard
               key={`chapters:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
@@ -6258,53 +6280,270 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               </View>
             )}
           </View>
+          </View>
 
-          <MeetingLinksCard
-            key={`links:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-            meetingId={meetingId}
-            hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
-            aiEnabled={aiEnabled}
-            serverUrl={serverUrl}
-            orgSlug={orgSlug}
-            userId={userId}
-            role={role}
-            isRecorder={effectiveIsRecorder}
-            isReadOnly={effectiveReadOnly}
-            isDetailPending={detailQuery.isPending && !isReadOnly}
-            hasLiveDetail={Boolean(liveData?.meeting)}
-            onScopeRevoked={handleScopeRevokedFromDraft}
-            onMeetingNotFound={handleMeetingNotFoundFromDraft}
-          />
+          <View
+            testID="meeting-detail-panel-followup"
+            accessibilityElementsHidden={activeTab !== 'followup'}
+            importantForAccessibility={activeTab === 'followup' ? 'auto' : 'no-hide-descendants'}
+            style={activeTab === 'followup' ? { gap: 12 } : { display: 'none' }}
+          >
+            {!resultsRestricted && results && canShowFollowupRepliesCard ? (
+              <FollowupRepliesCard
+                key={`followup-replies:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                isRecorder={effectiveIsRecorder}
+                locale={locale}
+                aiEnabled={aiEnabled}
+                isReadOnly={effectiveReadOnly}
+                accessRevoked={accessRevoked}
+                onScopeRevoked={handleScopeRevokedFromDraft}
+                onMeetingNotFound={handleMeetingNotFoundFromDraft}
+              />
+            ) : null}
 
-          <MeetingSettingsCard
-            key={`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-            meetingId={meetingId}
-            meetingTitle={meeting.title}
-            visibility={meeting.visibility}
-            summaryTemplate={meeting.summaryTemplate}
-            minutesTemplate={
-              liveData?.meeting.minutesTemplate ??
-              (cachedOrInitialMeeting && 'minutesTemplate' in cachedOrInitialMeeting
-                ? cachedOrInitialMeeting.minutesTemplate
-                : null)
-            }
-            recorderUserId={meeting.recorderUserId}
-            readers={meetingReaders}
-            orgMembers={orgMembers}
-            orgMembersLoading={orgMembersQuery.isPending && shouldLoadOrgMembers}
-            serverUrl={serverUrl}
-            orgSlug={orgSlug}
-            userId={userId}
-            role={role}
-            isRecorder={effectiveIsRecorder}
-            isReadOnly={effectiveReadOnly}
-            isDetailPending={detailQuery.isPending && !isReadOnly}
-            hasLiveDetail={Boolean(liveData?.meeting)}
-            onRefreshMeeting={handleRefreshMeetingSettings}
-            onMeetingDeleted={handleMeetingDeleted}
-            onScopeRevoked={handleScopeRevokedFromDraft}
-            onMeetingNotFound={handleMeetingNotFoundFromDraft}
-          />
+            {!resultsRestricted && results && effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes ? (
+              <NextMeetingCard
+                key={`next-meeting:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                meetingTitle={meeting.title}
+                results={results}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                isRecorder={effectiveIsRecorder}
+                locale={locale}
+                isReadOnly={effectiveReadOnly}
+                resultsRestricted={resultsRestricted}
+                accessRevoked={accessRevoked}
+                sharePort={activeSharePort}
+                onScopeRevoked={handleScopeRevokedFromDraft}
+                onMeetingNotFound={handleMeetingNotFoundFromDraft}
+              />
+            ) : null}
+
+            {!resultsRestricted && results && hasPublishedMinutes ? (
+              <MinutesLinkCard
+                meetingId={meetingId}
+                meetingTitle={meeting.title}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                isRecorder={isRecorder}
+                hasPublishedMinutes={hasPublishedMinutes}
+                locale={locale}
+                isReadOnly={effectiveReadOnly}
+                sharePort={activeSharePort}
+                onScopeRevoked={handleScopeRevokedFromChild}
+              />
+            ) : null}
+
+            {role !== 'viewer' ? (
+              <SeriesFollowThroughCard
+                key={`series-follow:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                startedAt={meeting.startedAt}
+                createdAt={meeting.createdAt}
+                recorderUserId={meeting.recorderUserId}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                locale={locale}
+                isRecorder={effectiveIsRecorder}
+                orgMembers={orgMembers}
+                isReadOnly={effectiveReadOnly}
+                accessRevoked={accessRevoked}
+                hasLiveDetail={Boolean(liveData?.meeting)}
+                onOpenMeeting={onOpenMeeting}
+                onScopeRevoked={handleScopeRevokedFromDraft}
+                onMeetingNotFound={handleMeetingNotFoundFromDraft}
+              />
+            ) : null}
+
+            {role !== 'viewer' ? (
+              <MeetingContextHistoryCard
+                key={`context-history:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                locale={locale}
+                isRecorder={effectiveIsRecorder}
+                orgMembers={orgMembers}
+                isReadOnly={effectiveReadOnly}
+                hasLiveDetail={Boolean(liveData?.meeting)}
+                onOpenMeeting={onOpenMeeting}
+                onScopeRevoked={handleScopeRevokedFromDraft}
+                onMeetingNotFound={handleMeetingNotFoundFromDraft}
+              />
+            ) : null}
+
+            <MeetingLinksCard
+              key={`links:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+              aiEnabled={aiEnabled}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              isRecorder={effectiveIsRecorder}
+              isReadOnly={effectiveReadOnly}
+              isDetailPending={detailQuery.isPending && !isReadOnly}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          </View>
+
+          <View
+            testID="meeting-detail-panel-settings"
+            accessibilityElementsHidden={activeTab !== 'settings'}
+            importantForAccessibility={activeTab === 'settings' ? 'auto' : 'no-hide-descendants'}
+            style={activeTab === 'settings' ? { gap: 12 } : { display: 'none' }}
+          >
+            <MeetingLabelsCard
+              key={`labels:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              initialLabels={
+                cachedOrInitialMeeting && 'labels' in cachedOrInitialMeeting
+                  ? cachedOrInitialMeeting.labels
+                  : (initialMeeting?.labels ?? [])
+              }
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              isRecorder={effectiveIsRecorder}
+              isReadOnly={effectiveReadOnly}
+              isDetailPending={detailQuery.isPending && !isReadOnly}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              onRefreshMeeting={handleRefreshMeetingSettings}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+
+            {!resultsRestricted && results && (canReviewRedaction || lastRedactedSummary) ? (
+              <View
+                style={[
+                  styles.card,
+                  { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+                ]}
+              >
+                {lastRedactedSummary ? (
+                  <Banner tone="info">
+                    <View style={{ gap: 6 }}>
+                      <Body>
+                        {t('meetings.detail.redaction.doneSummary', {
+                          count: String(lastRedactedSummary.redactedCount),
+                        })}
+                      </Body>
+                      {lastRedactedSummary.droppedVyResults > 0 ? (
+                        <Body tone="muted">
+                          {t('meetings.detail.redaction.doneVy', {
+                            count: String(lastRedactedSummary.droppedVyResults),
+                          })}
+                        </Body>
+                      ) : null}
+                      {lastRedactedSummary.cancelledVyRuns > 0 ? (
+                        <Body tone="muted">
+                          {t('meetings.detail.redaction.doneVyCancelled', {
+                            count: String(lastRedactedSummary.cancelledVyRuns),
+                          })}
+                        </Body>
+                      ) : null}
+                      {lastRedactedSummary.droppedTranslations > 0 ? (
+                        <Body tone="muted">
+                          {t('meetings.detail.redaction.doneTranslations', {
+                            count: String(lastRedactedSummary.droppedTranslations),
+                          })}
+                        </Body>
+                      ) : null}
+                      {lastRedactedSummary.droppedQueuedMails > 0 ? (
+                        <Body tone="muted">
+                          {t('meetings.detail.redaction.doneMails', {
+                            count: String(lastRedactedSummary.droppedQueuedMails),
+                          })}
+                        </Body>
+                      ) : null}
+                      {lastRedactedSummary.droppedOwnNotes > 0 ? (
+                        <Body tone="muted">
+                          {t('meetings.detail.redaction.doneNotes', {
+                            count: String(lastRedactedSummary.droppedOwnNotes),
+                          })}
+                        </Body>
+                      ) : null}
+                      {lastRedactedSummary.tasksKeepTitle > 0 ? (
+                        <Body tone="warning">
+                          {t('meetings.detail.redaction.doneTasks', {
+                            count: String(lastRedactedSummary.tasksKeepTitle),
+                          })}
+                        </Body>
+                      ) : null}
+                      <Body tone="muted">{t('meetings.detail.redaction.doneExport')}</Body>
+                      <View style={{ alignSelf: 'flex-start' }}>
+                        <SecondaryButton
+                          label={t('meetings.detail.redaction.dismissSummary')}
+                          onPress={() => setLastRedactedSummary(null)}
+                        />
+                      </View>
+                    </View>
+                  </Banner>
+                ) : null}
+                {canReviewRedaction ? (
+                  <View style={{ gap: 8 }}>
+                    <SectionHeading>{t('meetings.detail.redaction.cardTitle')}</SectionHeading>
+                    <Body tone="muted">{t('meetings.detail.redaction.cardHint')}</Body>
+                    <View style={{ alignSelf: 'flex-start' }}>
+                      <SecondaryButton
+                        label={t('meetings.detail.redaction.openButton')}
+                        accessibilityLabel={t('meetings.detail.redaction.openButtonA11y')}
+                        onPress={() => setRedactionModalOpen(true)}
+                      />
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            <MeetingSettingsCard
+              key={`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              meetingTitle={meeting.title}
+              visibility={meeting.visibility}
+              summaryTemplate={meeting.summaryTemplate}
+              minutesTemplate={
+                liveData?.meeting.minutesTemplate ??
+                (cachedOrInitialMeeting && 'minutesTemplate' in cachedOrInitialMeeting
+                  ? cachedOrInitialMeeting.minutesTemplate
+                  : null)
+              }
+              recorderUserId={meeting.recorderUserId}
+              readers={meetingReaders}
+              orgMembers={orgMembers}
+              orgMembersLoading={orgMembersQuery.isPending && shouldLoadOrgMembers}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              isRecorder={effectiveIsRecorder}
+              isReadOnly={effectiveReadOnly}
+              isDetailPending={detailQuery.isPending && !isReadOnly}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              onRefreshMeeting={handleRefreshMeetingSettings}
+              onMeetingDeleted={handleMeetingDeleted}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          </View>
         </>
       ) : null}
       </ScrollView>
