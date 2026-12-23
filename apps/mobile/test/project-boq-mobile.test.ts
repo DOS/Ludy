@@ -1066,7 +1066,7 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
   });
 
   it('forwards budgetLineId across work order accept, cash advance create/settle, material issue, and field-ops snapshots', async () => {
-    const acceptMock = vi.fn(async () => ({
+    const acceptMock = vi.fn(async (_input: Record<string, unknown>) => ({
       workOrder: {} as never,
       grossTotal: '50000000.0000',
       financeFallbackReason: null,
@@ -1279,9 +1279,9 @@ describe('Field Ops cost-line picker (budgetLineId) wiring & offline cache fallb
       stepUpPrompt: 'confirm',
     });
     expect(untouchedAcceptRes.ok).toBe(true);
-    const untouchedCall = acceptMock.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+    const untouchedCall = acceptMock.mock.calls[0]?.[0];
     expect(untouchedCall).toBeDefined();
-    expect(Object.prototype.hasOwnProperty.call(untouchedCall, 'budgetLineId')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(untouchedCall ?? {}, 'budgetLineId')).toBe(false);
 
     // Explicitly clearing BOQ picker sends budgetLineId: null.
     const clearedAcceptRes = await acceptWorkOrderOnServer({
