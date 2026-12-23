@@ -561,7 +561,7 @@ suite('crm.activity & crm.deal.timeline on PostgreSQL (#9550)', () => {
       openItems,
     });
     const first = Array.from({ length: 50 }, (_, n) => row(n, 0));
-    const calls: Array<{ limit?: number; keyset?: { before?: { at: string; linkId: string } } }> = [];
+    const calls: Array<{ limit?: number | undefined; keyset?: { before?: { at: string; linkId: string } | undefined } | undefined }> = [];
     const rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
       commands: [...kernelCommands, ...crmCommands],
       queries: [
