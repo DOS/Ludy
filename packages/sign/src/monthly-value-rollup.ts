@@ -6,7 +6,7 @@
 
 export const DEFAULT_ROLLUP_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
-export const IN_FLIGHT_VALUE_STATUSES = ['sent', 'in_progress', 'partially_signed'] as const;
+export const IN_FLIGHT_VALUE_STATUSES = ['sent', 'in_progress'] as const;
 
 export interface MonthlyValueRollupEnvelopeItem {
   readonly envelopeId: string;
@@ -163,7 +163,7 @@ export function getMonthKeyInTimeZone(dateInput: Date | string | null | undefine
 }
 
 function isInFlightStatus(status: string): boolean {
-  return status === 'sent' || status === 'in_progress' || status === 'partially_signed';
+  return status === 'sent' || status === 'in_progress';
 }
 
 function isInactiveObligation(item: MonthlyValueRollupEnvelopeItem): boolean {

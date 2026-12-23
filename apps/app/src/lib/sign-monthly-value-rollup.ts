@@ -127,7 +127,7 @@ export function getSignMonthKeyInTimeZone(
 }
 
 function isInFlightStatus(status: string): boolean {
-  return status === 'sent' || status === 'in_progress' || status === 'partially_signed';
+  return status === 'sent' || status === 'in_progress';
 }
 
 function isInactiveObligation(item: SignMonthlyValueEnvelopeItem): boolean {

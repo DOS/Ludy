@@ -88,7 +88,7 @@ describe('monthly-value-rollup', () => {
       },
       {
         envelopeId: 'env-await-eur',
-        status: 'partially_signed',
+        status: 'in_progress',
         sourceKind: 'standalone',
         contractValue: '3200.55',
         currency: 'EUR',

@@ -1609,10 +1609,8 @@ async function loadMonthlyValueRollup(
   const [
     signedRows,
     awaitingInstallmentRows,
-    awaitingDepositRows,
     pendingDepositRows,
     pendingInstallmentRows,
-    settledInstallmentRows,
     excludedHrRow,
   ] = await Promise.all([
     ctx.trx
@@ -1641,56 +1639,62 @@ async function loadMonthlyValueRollup(
       .innerJoin('ludy_sign.envelope as e', (join) =>
         join.onRef('e.org_id', '=', 'i.org_id').onRef('e.id', '=', 'i.envelope_id'),
       )
-      .select(['i.envelope_id', 'i.amount', 'i.currency'])
+      .select([
+        sql<string>`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`.as('currency'),
+        sql<string>`pg_catalog.sum(i.amount)::text`.as('total'),
+        sql<string>`pg_catalog.count(DISTINCT i.envelope_id)::text`.as('cnt'),
+      ])
       .where('i.org_id', '=', ctx.orgId)
       .where('i.status', '=', 'pending')
-      .where('e.status', 'in', ['sent', 'in_progress', 'partially_signed'])
+      .where(sql<boolean>`i.amount > 0`)
+      .where('e.status', 'in', ['sent', 'in_progress'])
       .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`)
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.envelope_deposit as d')
       .innerJoin('ludy_sign.envelope as e', (join) =>
         join.onRef('e.org_id', '=', 'd.org_id').onRef('e.id', '=', 'd.envelope_id'),
       )
-      .select(['d.envelope_id', 'd.amount', 'd.currency'])
-      .where('d.org_id', '=', ctx.orgId)
-      .where('d.amount', 'is not', null)
-      .where('e.status', 'in', ['sent', 'in_progress', 'partially_signed'])
-      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_deposit as d')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'd.org_id').onRef('e.id', '=', 'd.envelope_id'),
-      )
-      .select(['d.envelope_id', 'd.amount', 'd.currency', 'd.memo_token'])
+      .select([
+        sql<string>`COALESCE(NULLIF(UPPER(TRIM(d.currency)), ''), 'VND')`.as('currency'),
+        sql<string>`pg_catalog.sum(d.amount)::text`.as('total'),
+        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      ])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.snapshot_frozen_at', 'is not', null)
       .where('d.amount', 'is not', null)
+      .where(sql<boolean>`d.amount > 0`)
       .where('e.status', '=', 'completed')
       .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.envelope_installment AS si
+          WHERE si.org_id = d.org_id
+            AND si.envelope_id = d.envelope_id
+            AND si.status IN ('paid', 'waived')
+            AND UPPER(TRIM(si.memo_token)) = UPPER(TRIM(d.memo_token))
+        )`,
+      )
+      .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(d.currency)), ''), 'VND')`)
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.envelope_installment as i')
       .innerJoin('ludy_sign.envelope as e', (join) =>
         join.onRef('e.org_id', '=', 'i.org_id').onRef('e.id', '=', 'i.envelope_id'),
       )
-      .select(['i.envelope_id', 'i.amount', 'i.currency'])
+      .select([
+        sql<string>`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`.as('currency'),
+        sql<string>`pg_catalog.sum(i.amount)::text`.as('total'),
+        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      ])
       .where('i.org_id', '=', ctx.orgId)
       .where('i.status', '=', 'pending')
+      .where(sql<boolean>`i.amount > 0`)
       .where('e.status', '=', 'completed')
       .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_installment as i')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'i.org_id').onRef('e.id', '=', 'i.envelope_id'),
-      )
-      .select(['i.envelope_id', 'i.memo_token'])
-      .where('i.org_id', '=', ctx.orgId)
-      .where('i.status', 'in', ['paid', 'waived'])
-      .where('e.status', '=', 'completed')
-      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`)
       .execute(),
     excludedHrQuery.executeTakeFirst(),
   ]);
@@ -1711,75 +1715,33 @@ async function loadMonthlyValueRollup(
     }
   }
 
-  // Awaiting signature: prefer pending installments per envelope when present; else use deposit amount.
   const awaitingMap = new Map<string, { sum: InstanceType<typeof Decimal>; count: number }>();
-  const awaitingInstallmentEnvIds = new Set<string>();
-  const awaitingEnvCurrencies = new Map<string, Set<string>>();
+  let awaitingSignatureCount = 0;
   for (const row of awaitingInstallmentRows) {
+    if (!row.total) continue;
     try {
-      const dec = new Decimal(String(row.amount));
-      if (!dec.isFinite() || dec.lte(0)) continue;
-      const currency = normalizeMonthlyCurrency(row.currency);
-      awaitingInstallmentEnvIds.add(row.envelope_id);
-      let currencies = awaitingEnvCurrencies.get(row.envelope_id);
-      if (!currencies) {
-        currencies = new Set<string>();
-        awaitingEnvCurrencies.set(row.envelope_id, currencies);
+      const dec = new Decimal(row.total);
+      const cnt = Number.parseInt(row.cnt, 10);
+      if (dec.gt(0) && Number.isFinite(cnt) && cnt > 0) {
+        addMonthlyBucket(awaitingMap, normalizeMonthlyCurrency(row.currency), dec, cnt);
+        awaitingSignatureCount += cnt;
       }
-      const isNewForCurrency = !currencies.has(currency);
-      currencies.add(currency);
-      addMonthlyBucket(awaitingMap, currency, dec, isNewForCurrency ? 1 : 0);
     } catch {
       // Ignore malformed rows defensively.
     }
-  }
-  for (const row of awaitingDepositRows) {
-    if (awaitingInstallmentEnvIds.has(row.envelope_id) || row.amount === null) continue;
-    try {
-      const dec = new Decimal(String(row.amount));
-      if (!dec.isFinite() || dec.lte(0)) continue;
-      const currency = normalizeMonthlyCurrency(row.currency);
-      let currencies = awaitingEnvCurrencies.get(row.envelope_id);
-      if (!currencies) {
-        currencies = new Set<string>();
-        awaitingEnvCurrencies.set(row.envelope_id, currencies);
-      }
-      const isNewForCurrency = !currencies.has(currency);
-      currencies.add(currency);
-      addMonthlyBucket(awaitingMap, currency, dec, isNewForCurrency ? 1 : 0);
-    } catch {
-      // Ignore malformed rows defensively.
-    }
-  }
-  const awaitingSignatureCount = awaitingEnvCurrencies.size;
-
-  const settledDepositKeys = new Set<string>();
-  for (const row of settledInstallmentRows) {
-    const memo = typeof row.memo_token === 'string' ? row.memo_token.trim().toUpperCase() : '';
-    if (memo) settledDepositKeys.add(`${row.envelope_id}:${memo}`);
   }
 
   const depositMap = new Map<string, { sum: InstanceType<typeof Decimal>; count: number }>();
   let pendingDepositCount = 0;
-  for (const row of pendingDepositRows) {
-    if (row.amount === null) continue;
-    const memo = typeof row.memo_token === 'string' ? row.memo_token.trim().toUpperCase() : '';
-    if (memo && settledDepositKeys.has(`${row.envelope_id}:${memo}`)) continue;
+  for (const row of [...pendingDepositRows, ...pendingInstallmentRows]) {
+    if (!row.total) continue;
     try {
-      const dec = new Decimal(String(row.amount));
-      if (!dec.isFinite() || dec.lte(0)) continue;
-      addMonthlyBucket(depositMap, normalizeMonthlyCurrency(row.currency), dec, 1);
-      pendingDepositCount += 1;
-    } catch {
-      // Ignore malformed rows defensively.
-    }
-  }
-  for (const row of pendingInstallmentRows) {
-    try {
-      const dec = new Decimal(String(row.amount));
-      if (!dec.isFinite() || dec.lte(0)) continue;
-      addMonthlyBucket(depositMap, normalizeMonthlyCurrency(row.currency), dec, 1);
-      pendingDepositCount += 1;
+      const dec = new Decimal(row.total);
+      const cnt = Number.parseInt(row.cnt, 10);
+      if (dec.gt(0) && Number.isFinite(cnt) && cnt > 0) {
+        addMonthlyBucket(depositMap, normalizeMonthlyCurrency(row.currency), dec, cnt);
+        pendingDepositCount += cnt;
+      }
     } catch {
       // Ignore malformed rows defensively.
     }
