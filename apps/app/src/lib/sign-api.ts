@@ -181,8 +181,13 @@ import {
   type SignPlaybookRulesListResult,
   type SignPlaybookSeverityContract,
   type SignPlaybookVerdictContract,
+  type SignPublicChangeRequestResult,
   type SignPublicCommentItem,
   type SignPublicCommentResult,
+  type SignChangeRequestResolveStatus,
+  type SignEnvelopeChangeRequestResolveResult,
+  type SignEnvelopeChangeRequestsListResult,
+  type SignEnvelopeChangeRequestsSummarizeResult,
   type SignPostSealDraftResult,
   type SignPublicBranding,
   type SignPublicDepositNoticeResult,
@@ -1544,6 +1549,19 @@ export const signApi = {
     language?: 'vi' | 'en' | undefined;
     pages?: Array<{ page: number; text: string }> | undefined;
   }): Promise<SignCommentDraftReplyResult> => client.sign.comment.draft_reply(input),
+  listChangeRequests: (envelopeId: string): Promise<SignEnvelopeChangeRequestsListResult> =>
+    client.sign.changeRequest.list({ envelopeId }),
+  resolveChangeRequest: (input: {
+    envelopeId: string;
+    requestId: string;
+    status: SignChangeRequestResolveStatus;
+  }): Promise<SignEnvelopeChangeRequestResolveResult> =>
+    client.sign.changeRequest.resolve({ ...input, idempotencyKey: crypto.randomUUID() }),
+  summarizeChangeRequests: (input: {
+    envelopeId: string;
+    language?: 'vi' | 'en' | undefined;
+  }): Promise<SignEnvelopeChangeRequestsSummarizeResult> =>
+    client.sign.changeRequest.summarize(input),
   getEnvelopeLineage: (envelopeId: string): Promise<SignEnvelopeLineageResult> =>
     client.sign.envelope.lineage({ envelopeId }),
   getCounterpartyLineage: (input: { search?: string | undefined; limit?: number | undefined } = {}): Promise<SignCounterpartyLineageResult> =>
@@ -3173,6 +3191,19 @@ export const publicSignApi = {
       '/api/sign/decline',
       input,
     ),
+
+  submitChangeRequest: (input: {
+    token: string;
+    pageNumber: number;
+    clauseExcerpt?: string | undefined;
+    comment: string;
+  }) =>
+    postPublicJson<SignPublicChangeRequestResult>('/api/public/sign/change-request', {
+      token: input.token,
+      pageNumber: input.pageNumber,
+      clauseExcerpt: input.clauseExcerpt ?? '',
+      comment: input.comment,
+    }),
 
   delegate: (input: { token: string; delegateName: string; delegateEmail: string; reason: string }) =>
     postPublicJson<{

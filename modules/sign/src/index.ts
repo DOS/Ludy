@@ -434,6 +434,11 @@ export {
 } from './dossier.ts';
 export type { SignCommentDraftSource } from './comments.ts';
 export {
+  signChangeRequestCommands,
+  signChangeRequestQueries,
+  type SignChangeRequestSummarySource,
+} from './change-requests.ts';
+export {
   mapClosedBulkErrorCode,
   signBulkCommands,
   signBulkQueries,

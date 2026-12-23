@@ -388,6 +388,25 @@ export const SIGN_DEPOSIT_PROFILE_TABLE = columns(
   },
 );
 
+export const SIGN_ENVELOPE_CHANGE_REQUEST_TABLE = columns(
+  [
+    'org_id',
+    'id',
+    'envelope_id',
+    'signer_id',
+    'page_number',
+    'status',
+    'resolved_by',
+    'resolved_at',
+    'created_at',
+    'updated_at',
+  ],
+  {
+    clause_excerpt: 'pii',
+    comment: 'pii',
+  },
+);
+
 export const SIGN_ENVELOPE_COMMENT_TABLE = columns(
   [
     'org_id',
@@ -662,6 +681,7 @@ export const signManifest = defineModule({
       envelope: SIGN_ENVELOPE_TABLE,
       envelope_anchor_receipt: SIGN_ENVELOPE_ANCHOR_RECEIPT_TABLE,
       envelope_approval_step: SIGN_ENVELOPE_APPROVAL_STEP_TABLE,
+      envelope_change_request: SIGN_ENVELOPE_CHANGE_REQUEST_TABLE,
       envelope_comment: SIGN_ENVELOPE_COMMENT_TABLE,
       envelope_deposit: SIGN_ENVELOPE_DEPOSIT_TABLE,
       envelope_document: SIGN_ENVELOPE_DOCUMENT_TABLE,

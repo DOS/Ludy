@@ -4950,6 +4950,7 @@ type Refined = Tables<{
   'ludy_sign.envelope': SignEnvelopeTable;
   'ludy_sign.envelope_anchor_receipt': SignEnvelopeAnchorReceiptTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
+  'ludy_sign.envelope_change_request': G.SignEnvelopeChangeRequestTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;

@@ -48,6 +48,7 @@ import {
   type CreatedDocxWarningScope,
   type PendingCreatedDocxNotice,
 } from '../lib/sign-docx-notices.ts';
+import { EnvelopeChangeRequestsCard } from '../components/sign/envelope-change-requests-card.tsx';
 import { EnvelopeCommentsCard } from '../components/sign/envelope-comments-card.tsx';
 import { EnvelopeApprovalCard } from '../components/sign/envelope-approval-card.tsx';
 import { EnvelopeKycCard } from '../components/sign/envelope-kyc-card.tsx';
@@ -4542,6 +4543,28 @@ export function SignEnvelopeDetailPage() {
                 orgName={orgQuery.data?.name}
                 draftScope={currentUserId ? `${slug}:${currentUserId}` : null}
                 canUseAi={Boolean(roleHere && roleHere !== 'viewer')}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          {envelope.status !== 'draft' ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-change-requests`}
+              title={t('changeRequests.cardTitle')}
+              defaultOpen
+              testId="sign-detail-change-requests-section"
+            >
+              <EnvelopeChangeRequestsCard
+                envelopeId={envelope.id}
+                envelopeStatus={envelope.status}
+                sourceKind={envelope.sourceKind}
+                canWrite={Boolean(roleHere && roleHere !== 'viewer')}
+                onOpenRevision={() => setRevisionOpen(true)}
+                onJumpToPage={(targetPage) => {
+                  const clamped = Math.min(Math.max(1, effectivePageCount), Math.max(1, targetPage));
+                  setPageNumber(clamped);
+                  setDetailTab('documents');
+                }}
               />
             </DetailSidebarSection>
           ) : null}

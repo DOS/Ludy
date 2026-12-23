@@ -544,6 +544,7 @@ export interface LudySignSchema {
   'ludy_sign.envelope': SignEnvelopeTable;
   'ludy_sign.envelope_anchor_receipt': SignEnvelopeAnchorReceiptTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
+  'ludy_sign.envelope_change_request': SignEnvelopeChangeRequestTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
@@ -10357,6 +10358,22 @@ export interface SignReminderSettingsTable {
   approval_threshold_enabled: Generated<boolean>;
   approval_threshold_vnd: string | null;
   reminder_templates_json: ColumnType<unknown, string | undefined, string>;
+}
+
+/** ludy_sign.envelope_change_request */
+export interface SignEnvelopeChangeRequestTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  signer_id: string;
+  page_number: number;
+  clause_excerpt: Generated<string>;
+  comment: string;
+  status: Generated<'open' | 'addressed' | 'dismissed'>;
+  resolved_by: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.signer_page_view */

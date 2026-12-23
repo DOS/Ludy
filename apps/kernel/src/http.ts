@@ -542,6 +542,9 @@ import {
   SIGN_ATTACHMENTS_PER_MINUTE,
   SIGN_DELEGATES_PER_MINUTE,
   SIGN_COMMENTS_PER_MINUTE,
+  SIGN_CHANGE_REQUESTS_PER_MINUTE,
+  SIGN_TOKEN_CHANGE_REQUESTS_PER_MINUTE,
+  runSignChangeRequest,
   SIGN_ENGAGEMENT_PER_MINUTE,
   SIGN_TOKEN_ENGAGEMENT_PER_MINUTE,
   runSignPageEngagement,
@@ -926,6 +929,8 @@ export interface HttpDeps {
     tokenComment: RateLimiter;
     engagement: RateLimiter;
     tokenEngagement: RateLimiter;
+    changeRequest: RateLimiter;
+    tokenChangeRequest: RateLimiter;
     attachment: RateLimiter;
     tokenAttachment: RateLimiter;
     attachmentUploads: ConcurrencyLimiter;
@@ -3834,6 +3839,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenCommentLimit = deps.signLimits?.tokenComment ?? new RateLimiter({ perMinute: SIGN_TOKEN_COMMENTS_PER_MINUTE });
     const signEngagementLimit = deps.signLimits?.engagement ?? new RateLimiter({ perMinute: SIGN_ENGAGEMENT_PER_MINUTE });
     const signTokenEngagementLimit = deps.signLimits?.tokenEngagement ?? new RateLimiter({ perMinute: SIGN_TOKEN_ENGAGEMENT_PER_MINUTE });
+    const signChangeRequestLimit = deps.signLimits?.changeRequest ?? new RateLimiter({ perMinute: SIGN_CHANGE_REQUESTS_PER_MINUTE });
+    const signTokenChangeRequestLimit = deps.signLimits?.tokenChangeRequest ?? new RateLimiter({ perMinute: SIGN_TOKEN_CHANGE_REQUESTS_PER_MINUTE });
     const signAttachmentLimit = deps.signLimits?.attachment ?? new RateLimiter({ perMinute: SIGN_ATTACHMENTS_PER_MINUTE });
     const signTokenAttachmentLimit = deps.signLimits?.tokenAttachment ?? new RateLimiter({ perMinute: SIGN_TOKEN_ATTACHMENTS_PER_MINUTE });
     const signAttachmentUploads = deps.signLimits?.attachmentUploads ?? new ConcurrencyLimiter({ total: SIGN_ATTACHMENT_UPLOADS_MAX, perKey: SIGN_ATTACHMENT_UPLOADS_MAX });
@@ -4046,6 +4053,34 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'not_found') return signOpaqueNotFound(c);
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
         return c.body(null, 204);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/public/sign/change-request', signEdgeGuard(signChangeRequestLimit), signBodyLimit(8 * 1024), async (c) => {
+      try {
+        const res = await runSignChangeRequest(
+          runtime,
+          signBilling,
+          await c.req.json().catch(() => null),
+          (hash) => signTokenChangeRequestLimit.take(hash),
+        );
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'limit_reached') {
+          return c.json(
+            {
+              code: 'SIGN_CHANGE_REQUEST_LIMIT_REACHED',
+              message: 'Maximum open change requests reached for this signer',
+            },
+            429,
+          );
+        }
+        if (res.status === 'validation_error') {
+          return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        }
+        return c.json(res.result, 201);
       } catch (error) {
         return problem(c, error);
       }

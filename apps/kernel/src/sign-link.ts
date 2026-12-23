@@ -28,6 +28,7 @@ import {
   sanitizePublicPaymentCollection,
   serializeSignPricingTableComputed,
   validateSignTextFieldValue,
+  zSignPublicChangeRequestInput,
   zSignPublicCommentInput,
   zSignPublicDeclineInput,
   zSignPublicDelegateInput,
@@ -50,6 +51,7 @@ import {
   type SignFieldValidation,
   type SignPublicAttachmentUploadResult,
   type SignPublicBranding,
+  type SignPublicChangeRequestResult,
   type SignPublicCommentItem,
   type SignPublicCommentResult,
   type SignPublicDeclineResult,
@@ -98,6 +100,8 @@ export const SIGN_TOKEN_PASSCODE_VERIFIES_PER_MINUTE = 10;
 export const SIGN_SUBMITS_PER_MINUTE = 20;
 export const SIGN_TOKEN_SUBMITS_PER_MINUTE = 10;
 export const SIGN_DELEGATES_PER_MINUTE = 10;
+export const SIGN_CHANGE_REQUESTS_PER_MINUTE = 20;
+export const SIGN_TOKEN_CHANGE_REQUESTS_PER_MINUTE = 10;
 export const SIGN_TOKEN_DELEGATES_PER_MINUTE = 5;
 export const SIGN_ATTACHMENTS_PER_MINUTE = 15;
 export const SIGN_TOKEN_ATTACHMENTS_PER_MINUTE = 10;
@@ -2754,6 +2758,65 @@ export async function runSignPageEngagement(
 
   if (!recorded) return { status: 'not_found' };
   return { status: 'ok' };
+}
+
+export async function runSignChangeRequest(
+  runtime: Runtime,
+  billing: SignBilling,
+  body: unknown,
+  limitToken?: SignTokenLimiterFn,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'limit_reached' }
+  | { status: 'validation_error'; message: string }
+  | { status: 'ok'; result: SignPublicChangeRequestResult }
+> {
+  if (!body || typeof body !== 'object') {
+    return { status: 'not_found' };
+  }
+  const rawToken = (body as Record<string, unknown>).token;
+  const tokenCheck = zSignToken.safeParse(rawToken);
+  if (!tokenCheck.success) {
+    return { status: 'not_found' };
+  }
+  const tokenHash = tokenHashOf(tokenCheck.data);
+  const decision = limitToken?.(tokenHash);
+  if (decision && !decision.allowed) {
+    return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
+  }
+
+  const resolved = await resolvePublicToken(runtime, billing, tokenHash, false);
+  if (!resolved) return { status: 'not_found' };
+  if (resolved.passcodeRequired) return { status: 'not_found' };
+  if (resolved.requireEmailOtp && !resolved.otpVerifiedAt) return { status: 'not_found' };
+
+  const parsed = zSignPublicChangeRequestInput.safeParse(body);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0];
+    return { status: 'validation_error', message: firstIssue?.message ?? 'Invalid change request payload' };
+  }
+
+  try {
+    const inserted = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ result: SignPublicChangeRequestResult | null }>`
+        SELECT ludy_sign.public_submit_change_request(
+          ${tokenHash}::text,
+          ${parsed.data.pageNumber}::integer,
+          ${parsed.data.clauseExcerpt}::text,
+          ${parsed.data.comment}::text
+        ) AS result
+      `.execute(db);
+      return rows[0]?.result ?? null;
+    });
+    if (!inserted) return { status: 'not_found' };
+    return { status: 'ok', result: inserted };
+  } catch (error: unknown) {
+    if (error instanceof Error && error.message.includes('SIGN_CHANGE_REQUEST_LIMIT_REACHED')) {
+      return { status: 'limit_reached' };
+    }
+    throw error;
+  }
 }
 
 const SIGN_EMBED_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;

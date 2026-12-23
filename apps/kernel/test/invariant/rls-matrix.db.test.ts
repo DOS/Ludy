@@ -288,8 +288,7 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #11871 (eSign Wave 38B Slice 108 Step 0, expires 2027-02-28): counterparty clause change-request thread before signing. Lands before its table.
-  'ludy_sign.envelope_change_request',
+  // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.envelope_change_request graduated to active RLS checks.
   // #11262 (eSign Wave 37 Step 0 -> 37A-2): opt-in external template catalog sources. Lands before its table.
   // #11262 Step 0 -> #11285 (eSign Wave 37C Slice 105): ludy_sign.signer_page_view graduated to active RLS checks.
   // #11262 Step 0 -> #11286 (eSign Wave 37D Slice 106): ludy_sign.org_seal_config graduated to active RLS checks.
