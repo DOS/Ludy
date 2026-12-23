@@ -1008,6 +1008,14 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
       setCustomSlugDraft('');
       setCustomPromptDraft('');
       setRecipeFormError(null);
+    } catch {
+      if (
+        mountedRef.current &&
+        recipeLoadSeqRef.current === seq &&
+        recipeScopeRef.current === activeRecipeScope
+      ) {
+        setRecipeFormError(t('meetings.detail.ask.recipes.error.storageFailed'));
+      }
     } finally {
       if (recipeLoadSeqRef.current === seq && recipeScopeRef.current === activeRecipeScope) {
         recipeActingRef.current = false;
@@ -1065,6 +1073,14 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         return;
       }
       setCustomRecipes(nextCustom);
+    } catch {
+      if (
+        mountedRef.current &&
+        recipeLoadSeqRef.current === seq &&
+        recipeScopeRef.current === activeRecipeScope
+      ) {
+        setRecipeFormError(t('meetings.detail.ask.recipes.error.storageFailed'));
+      }
     } finally {
       if (recipeLoadSeqRef.current === seq && recipeScopeRef.current === activeRecipeScope) {
         recipeActingRef.current = false;

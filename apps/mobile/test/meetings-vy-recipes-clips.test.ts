@@ -318,6 +318,27 @@ describe('Mobile Vy Recipes catalog, validation, and slash filtering (#12058)', 
       expect(afterFailedWrite.recipes[0]?.prompt).toBe(longRecipes[0]?.prompt);
     }
 
+    // Fail-closed when kv.get throws during save so live generation-1 chunks are never overwritten in place
+    let getFailSetCalls = 0;
+    const getFailKv: KeyValue = {
+      get: async () => {
+        throw new Error('simulated transient keychain read failure');
+      },
+      set: async (key, value) => {
+        getFailSetCalls += 1;
+        await kv.set(key, value);
+      },
+      remove: (key) => kv.remove(key),
+    };
+    expect(await saveCustomMobileVyRecipes(getFailKv, scopeA, updatedLong)).toBe(false);
+    expect(getFailSetCalls).toBe(0);
+    const afterFailedGetSave = await loadCustomMobileVyRecipesResult(kv, scopeA);
+    expect(afterFailedGetSave.ok).toBe(true);
+    if (afterFailedGetSave.ok) {
+      expect(afterFailedGetSave.recipes).toHaveLength(MOBILE_VY_CUSTOM_RECIPES_MAX);
+      expect(afterFailedGetSave.recipes[0]?.prompt).toBe(longRecipes[0]?.prompt);
+    }
+
     // Fail-closed when envelope scope does not match (simulated key collision)
     map.set(keyB!, JSON.stringify({ v: 1, scope: 'https://api.example.test:org-alpha:user-1', items: [{ slug: 'leak', label: 'Leak', prompt: 'Should never load across tenant.' }] }));
     expect(await loadCustomMobileVyRecipesResult(kv, scopeB)).toEqual({ ok: false });
@@ -600,7 +621,7 @@ describe('Mobile static invariants and i18n parity for #12058', () => {
     );
 
     // scopeRef.current = write remains strictly inside useEffect in MeetingHighlightsCard.tsx
-    const scopeAssignments = highlightsSrc.match(/scopeRef\.current\s*=/g) ?? [];
+    const scopeAssignments = highlightsSrc.match(/scopeRef\.current\s*=(?!=)/g) ?? [];
     expect(scopeAssignments).toHaveLength(1);
     expect(highlightsSrc).toContain('minHeight: 44');
     expect(askSrc).toContain('minHeight: 48');

@@ -161,20 +161,27 @@ export const BUILT_IN_MOBILE_VY_RECIPE_SLUGS: ReadonlySet<string> = new Set(
   BUILT_IN_RECIPE_SPECS.map((spec) => spec.slug),
 );
 
-function capCodePoints(value: string, maxLength: number): string {
+function capUtf16PreservingSurrogates(value: string, maxUtf16Length: number): string {
   const limit =
-    typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0
-      ? Math.floor(maxLength)
+    typeof maxUtf16Length === 'number' && Number.isFinite(maxUtf16Length) && maxUtf16Length > 0
+      ? Math.floor(maxUtf16Length)
       : 0;
   if (limit <= 0 || value === '') return '';
   let out = '';
-  let count = 0;
   for (const cp of Array.from(value)) {
-    if (count + 1 > limit || out.length + cp.length > limit) break;
+    if (out.length + cp.length > limit) break;
     out += cp;
-    count += 1;
   }
   return out.trim();
+}
+
+function safeNormalizeNfd(value: string): string {
+  if (typeof value.normalize !== 'function') return value;
+  try {
+    return value.normalize('NFD');
+  } catch {
+    return value;
+  }
 }
 
 /**
@@ -184,7 +191,7 @@ function capCodePoints(value: string, maxLength: number): string {
 export function foldMobileRecipeText(raw: unknown): string {
   const scrubbed = sanitizeHermesDisplayLine(raw);
   if (scrubbed === '') return '';
-  const decomposed = scrubbed.normalize('NFD');
+  const decomposed = safeNormalizeNfd(scrubbed);
   let out = '';
   for (let i = 0; i < decomposed.length; i += 1) {
     const code = decomposed.charCodeAt(i);
@@ -280,12 +287,12 @@ export function sanitizeMobileVyRecipeSlug(raw: unknown): string | null {
 export function sanitizeMobileVyRecipePrompt(raw: unknown): string {
   const cleaned = sanitizeHermesDisplayLine(raw).replace(/^\/+/, '').trim();
   if (cleaned === '') return '';
-  return capCodePoints(cleaned, MOBILE_VY_RECIPE_PROMPT_MAX);
+  return capUtf16PreservingSurrogates(cleaned, MOBILE_VY_RECIPE_PROMPT_MAX);
 }
 
 /**
  * Validates a personal custom recipe input (slug sanitized, built-in collision checked,
- * prompt clamped to 6..300 code points, max 10 custom recipes per scope).
+ * prompt clamped to 6..300 UTF-16 code units without splitting surrogate pairs, max 10 per scope).
  */
 export function validateCustomMobileVyRecipe(
   input: CustomMobileVyRecipeInput,
@@ -299,7 +306,7 @@ export function validateCustomMobileVyRecipe(
     return { ok: false, reason: 'reserved-slug' };
   }
   const prompt = sanitizeMobileVyRecipePrompt(input?.prompt);
-  if (Array.from(prompt).length < MOBILE_VY_RECIPE_PROMPT_MIN) {
+  if (prompt.length < MOBILE_VY_RECIPE_PROMPT_MIN) {
     return { ok: false, reason: 'prompt-too-short' };
   }
   const existingIndex = existingCustom.findIndex((item) => item.slug === slug);
@@ -307,7 +314,9 @@ export function validateCustomMobileVyRecipe(
     return { ok: false, reason: 'limit-reached' };
   }
   const rawLabel = sanitizeHermesDisplayLine(input?.label ?? '');
-  const label = rawLabel ? capCodePoints(rawLabel, MOBILE_VY_RECIPE_LABEL_MAX) : `/${slug}`;
+  const label = rawLabel
+    ? capUtf16PreservingSurrogates(rawLabel, MOBILE_VY_RECIPE_LABEL_MAX)
+    : `/${slug}`;
   return {
     ok: true,
     updatedExisting: existingIndex !== -1,
@@ -444,7 +453,7 @@ export function resolveMobileRecipeQuestion(
   if (composed.ok) return composed.question;
   const base = sanitizeMobileVyRecipePrompt(recipe.prompt);
   const extra = sanitizeHermesDisplayLine(extraContext ?? '');
-  return capCodePoints(`${base} (${extra})`, MOBILE_VY_RECIPE_PROMPT_MAX);
+  return capUtf16PreservingSurrogates(`${base} (${extra})`, MOBILE_VY_RECIPE_PROMPT_MAX);
 }
 
 export type ExpandSlashCommandResult =
@@ -600,11 +609,13 @@ function sanitizeStoredCustomRows(rows: unknown): MobileVyRecipe[] {
       continue;
     }
     const prompt = sanitizeMobileVyRecipePrompt(candidate.prompt);
-    if (Array.from(prompt).length < MOBILE_VY_RECIPE_PROMPT_MIN) {
+    if (prompt.length < MOBILE_VY_RECIPE_PROMPT_MIN) {
       continue;
     }
     const rawLabel = sanitizeHermesDisplayLine(candidate.label ?? '');
-    const label = rawLabel ? capCodePoints(rawLabel, MOBILE_VY_RECIPE_LABEL_MAX) : `/${slug}`;
+    const label = rawLabel
+      ? capUtf16PreservingSurrogates(rawLabel, MOBILE_VY_RECIPE_LABEL_MAX)
+      : `/${slug}`;
     seen.add(slug);
     out.push({
       id: `custom:${slug}`,
@@ -742,9 +753,14 @@ export async function saveCustomMobileVyRecipes(
 
   let prevGen: number | null = null;
   let prevChunks = 0;
+  let existingRaw: string | null;
   try {
-    const existingRaw = await kv.get(baseKey);
-    if (existingRaw) {
+    existingRaw = await kv.get(baseKey);
+  } catch {
+    return false;
+  }
+  if (existingRaw) {
+    try {
       const existingParsed = JSON.parse(existingRaw) as Partial<StoredRecipesEnvelope>;
       if (
         existingParsed &&
@@ -767,9 +783,9 @@ export async function saveCustomMobileVyRecipes(
           prevChunks = Math.min(MAX_RECIPE_CHUNKS, existingParsed.chunks);
         }
       }
+    } catch {
+      // Corrupt JSON in existing manifest can be overwritten cleanly on save.
     }
-  } catch {
-    // Best-effort read of previous generation metadata for cleanup.
   }
 
   const cleaned = sanitizeStoredCustomRows(recipes);
