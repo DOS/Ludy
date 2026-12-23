@@ -19,7 +19,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal, money, toMoney } from '@ludy/l10n-vn';
 import type { Locale } from '../i18n/locale.ts';
-import { DEAL_CSV_UTF8_BOM, escapeCsvCell, neutralizeCsvFormula } from './deal-csv-export.ts';
+import { DEAL_CSV_UTF8_BOM, escapeCsvCell } from './deal-csv-export.ts';
 import { showDecimal } from './decimal-input.ts';
 import { isVoucherAmount, minorUnitsOf, normalizeAmount } from './vouchers.ts';
 
@@ -29,8 +29,6 @@ export const ADVANCES_CSV_UTF8_BOM = DEAL_CSV_UTF8_BOM;
 export const NON_CASH_VAT_EFFECTIVE_DATE = '2025-07-01';
 export const NON_CASH_VAT_THRESHOLD_VND = '5000000';
 export const LEGACY_NON_CASH_VAT_THRESHOLD_VND = '20000000';
-
-export { escapeCsvCell, neutralizeCsvFormula };
 
 export const ADVANCE_AGING_FILTERS = ['all', 'open', 'overdue_30d'] as const;
 export type AdvanceAgingFilter = (typeof ADVANCE_AGING_FILTERS)[number];
