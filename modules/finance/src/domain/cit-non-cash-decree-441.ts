@@ -42,6 +42,8 @@ export interface CitDecree441CashPurchaseInput {
   isAgriculturalOrList01Tndn?: boolean | undefined;
   /** True when the transaction is an employee advance (TK 141) rather than a purchase. */
   isEmployeeAdvance?: boolean | undefined;
+  /** False when the voucher journal has no purchase/inventory/expense/AP debit (e.g. 3411 loan, 131 refund, 244 deposit). */
+  hasPurchaseDebitAccount?: boolean | undefined;
   /** True when the purchase document already has verified bank settlement. */
   hasVerifiedBankSettlement?: boolean | undefined;
 }
@@ -158,21 +160,17 @@ const AGRICULTURAL_OR_LIST_01_TNDN_KEYWORDS: readonly string[] = [
   'agricultural',
 ];
 
-const PAYROLL_BONUS_KEYWORDS: readonly string[] = [
-  'chi luong',
-  'tra luong',
-  'thanh toan luong',
-  'tien luong',
-  'tam ung luong',
-  'chi thuong',
-  'tien thuong',
-  'thuong tet',
-  'thuong thang',
-  'luong thang',
-  'payroll',
-  'salary',
-  'bonus',
-];
+const ACCENTED_PAYROLL_BONUS_RE =
+  /(?<![\p{L}\p{N}])(?:chi\s+lương|trả\s+lương|thanh\s+toán\s+lương|tiền\s+lương|tạm\s+ứng\s+lương|lương\s+tháng|chi\s+thưởng|tiền\s+thưởng|thưởng\s+tết|thưởng\s+tháng|thưởng\s+cuối\s+năm)(?![\p{L}\p{N}])/u;
+
+const ENGLISH_PAYROLL_BONUS_RE = /\b(?:payroll|salary|bonus)\b/i;
+
+const UNACCENTED_PAYROLL_BONUS_RE =
+  /\b(?:chi\s+luong|tra\s+luong|thanh\s+toan\s+luong|tien\s+luong|tam\s+ung\s+luong|luong\s+thang|chi\s+thuong|tien\s+thuong|thuong\s+tet|thuong\s+thang|thuong\s+cuoi\s+nam)\b/i;
+
+const NON_PAYROLL_LOOKALIKE_RE = /\b(?:thuong\s+xuyen|so\s+luong|kiem\s+tra\s+luong|luong\s+hang)\b/i;
+
+const HAS_VIETNAMESE_DIACRITICS_RE = /[àáảãạăắằẳẵặâấầẩẫậèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵđ]/i;
 
 const EXCLUDED_PAYROLL_REMITTANCE_KINDS = new Set([
   'insurance',
@@ -195,6 +193,7 @@ export function isExcludedPayrollRemittanceKind(payrollPaymentKind: string | nul
 
 export function isAgriculturalOrList01TndnPurchase(input: CitDecree441CashPurchaseInput): boolean {
   if (input.isEmployeeAdvance === true) return false;
+  if (input.hasPurchaseDebitAccount === false) return false;
   if (input.isAgriculturalOrList01Tndn === true) return true;
   const kind = input.partyKind ? foldText(input.partyKind) : '';
   if (kind.length > 0 && INDIVIDUAL_OR_HOUSEHOLD_KINDS.has(kind)) return true;
@@ -212,8 +211,17 @@ export function isCashPayrollOrBonusCandidate(input: CitDecree441CashPayrollInpu
   }
   if (input.payrollRunId && input.payrollRunId.trim().length > 0) return true;
   if (input.touchesAccount334 === true) return true;
-  const desc = input.description ? foldText(input.description) : '';
-  if (desc.length > 0 && PAYROLL_BONUS_KEYWORDS.some((kw) => desc.includes(kw))) return true;
+  const rawDesc = input.description?.normalize('NFC').toLowerCase().trim() ?? '';
+  if (rawDesc.length === 0) return false;
+  if (ACCENTED_PAYROLL_BONUS_RE.test(rawDesc) || ENGLISH_PAYROLL_BONUS_RE.test(rawDesc)) return true;
+  // For unaccented ASCII-only Vietnamese descriptions, guard against lookalike phrases ("thuong xuyen", "so luong")
+  // and agricultural/01-TNDN purchase signals.
+  if (!HAS_VIETNAMESE_DIACRITICS_RE.test(rawDesc)) {
+    const folded = foldText(rawDesc);
+    if (NON_PAYROLL_LOOKALIKE_RE.test(folded)) return false;
+    if (AGRICULTURAL_OR_LIST_01_TNDN_KEYWORDS.some((kw) => folded.includes(kw))) return false;
+    if (UNACCENTED_PAYROLL_BONUS_RE.test(folded)) return true;
+  }
   return false;
 }
 

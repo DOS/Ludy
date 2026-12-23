@@ -533,6 +533,8 @@ async function readCitDecree441Candidates(
       payroll_payment_kind: string | null;
       supplier_payment_id: string | null;
       debit_334_amount: string;
+      debit_purchase_amount: string;
+      debit_331_amount: string;
       touches_141: boolean;
     }>`
       SELECT
@@ -549,6 +551,8 @@ async function readCitDecree441Candidates(
         v.payroll_payment_kind,
         v.supplier_payment_id::text AS supplier_payment_id,
         COALESCE(je_stats.debit_334_amount, 0)::text AS debit_334_amount,
+        COALESCE(je_stats.debit_purchase_amount, 0)::text AS debit_purchase_amount,
+        COALESCE(je_stats.debit_331_amount, 0)::text AS debit_331_amount,
         COALESCE(je_stats.touches_141, false) AS touches_141
       FROM ludy_finance.cash_voucher v
       LEFT JOIN ludy_kernel.party p
@@ -558,6 +562,14 @@ async function readCitDecree441Candidates(
       LEFT JOIN LATERAL (
         SELECT
           COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '334')}), 0) AS debit_334_amount,
+          COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE
+            ${prefixConditionSql(sql.ref('jl.account_code'), '15')}
+            OR ${prefixConditionSql(sql.ref('jl.account_code'), '21')}
+            OR ${prefixConditionSql(sql.ref('jl.account_code'), '242')}
+            OR ${prefixConditionSql(sql.ref('jl.account_code'), '62')}
+            OR ${prefixConditionSql(sql.ref('jl.account_code'), '64')}
+          ), 0) AS debit_purchase_amount,
+          COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '331')}), 0) AS debit_331_amount,
           COALESCE(pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '141')}), false) AS touches_141
         FROM ludy_finance.journal_entry e
         JOIN ludy_finance.journal_line jl
@@ -608,13 +620,17 @@ async function readCitDecree441Candidates(
         COALESCE(kp.kind, p.kind) AS party_kind,
         COALESCE(kp.name, p.name) AS party_name,
         COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS party_tax_code,
-        EXISTS (
-          SELECT 1
-          FROM ludy_finance.input_vat_check c
-          WHERE c.org_id = d.org_id
-            AND c.legal_entity_id = d.legal_entity_id
-            AND c.document_id = d.id
-            AND c.outcome = 'paid_by_bank'
+        COALESCE(
+          (
+            SELECT c.outcome
+            FROM ludy_finance.input_vat_check c
+            WHERE c.org_id = d.org_id
+              AND c.legal_entity_id = d.legal_entity_id
+              AND c.document_id = d.id
+            ORDER BY c.created_at DESC, c.id DESC
+            LIMIT 1
+          ) = 'paid_by_bank',
+          false
         ) AS paid_by_bank_check
       FROM ludy_finance.purchase_document d
       LEFT JOIN ludy_kernel.party p
@@ -626,6 +642,13 @@ async function readCitDecree441Candidates(
         AND d.direction = 'purchase'
         AND d.invoice_date >= ${b.from}::date
         AND d.invoice_date <= ${b.last}::date
+        AND (
+          pg_catalog.lower(COALESCE(kp.kind, p.kind, '')) IN ('person', 'individual', 'household', 'household_business')
+          OR (pg_catalog.btrim(d.invoice_number) = '' AND d.vat_amount = 0)
+          OR pg_catalog.lower(COALESCE(kp.name, p.name, '')) LIKE '%hộ kinh doanh%'
+          OR pg_catalog.lower(COALESCE(kp.name, p.name, '')) LIKE '%ho kinh doanh%'
+          OR pg_catalog.lower(COALESCE(kp.name, p.name, '')) LIKE '%hkd %'
+        )
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.purchase_document_void v
           WHERE v.org_id = d.org_id AND v.document_id = d.id
@@ -636,6 +659,32 @@ async function readCitDecree441Candidates(
 
   const payrollPayments: CitDecree441CashPayrollInput[] = [];
   const purchases: CitDecree441CashPurchaseInput[] = [];
+  const purchaseDocPartyIds = new Set<string>();
+
+  for (const d of purchaseDocRes.rows) {
+    const isVnd = d.currency.trim().toUpperCase() === 'VND';
+    const vndAmount = isVnd
+      ? d.total
+      : d.exchange_rate !== null
+        ? canonical(money(d.foreign_total ?? d.total).times(money(d.exchange_rate)))
+        : null;
+    if (vndAmount === null) continue;
+    const isForm01TndnDocument = d.invoice_number.trim() === '' && money(d.vat_amount).isZero();
+    if (d.party_id) purchaseDocPartyIds.add(d.party_id);
+    purchases.push({
+      id: d.id,
+      sourceKind: 'purchase_document',
+      transactionDate: d.invoice_date,
+      amount: vndAmount,
+      paymentMethod: d.payment_method,
+      partyId: d.party_id,
+      partyKind: d.party_kind,
+      sellerName: d.party_name,
+      sellerTaxCode: d.party_tax_code,
+      isAgriculturalOrList01Tndn: isForm01TndnDocument,
+      hasVerifiedBankSettlement: d.paid_by_bank_check,
+    });
+  }
 
   for (const v of voucherRes.rows) {
     // Skip non-salary payroll remittances (BHXH, union fees, PIT/tax) completely so they never fall through to purchases.
@@ -657,43 +706,36 @@ async function readCitDecree441Candidates(
     };
     if (isCashPayrollOrBonusCandidate(payrollInput)) {
       payrollPayments.push(payrollInput);
-    } else if (!v.touches_141 && v.supplier_payment_id === null) {
-      purchases.push({
-        id: v.id,
-        sourceKind: 'cash_voucher',
-        transactionDate: v.voucher_date,
-        amount: v.amount,
-        partyId: v.party_id,
-        partyKind: v.party_kind,
-        sellerName: v.party_name ?? v.person_name,
-        sellerTaxCode: v.party_tax_code,
-        description: v.description,
-        isEmployeeAdvance: v.touches_141,
-      });
+      continue;
     }
-  }
 
-  for (const d of purchaseDocRes.rows) {
-    const isVnd = d.currency.trim().toUpperCase() === 'VND';
-    const vndAmount = isVnd
-      ? d.total
-      : d.exchange_rate !== null
-        ? canonical(money(d.foreign_total ?? d.total).times(money(d.exchange_rate)))
+    if (v.touches_141 || v.supplier_payment_id !== null) continue;
+
+    // Only treat cash vouchers as purchase candidates when their journal debits a purchase/inventory/expense
+    // account (15x/21x/242/62x/64x) OR settles AP 331 for a party not already counted via purchase_document.
+    const debitPurchase = money(v.debit_purchase_amount);
+    const debit331 = money(v.debit_331_amount);
+    const settle331WithoutDoc =
+      debit331.greaterThan(0) && (v.party_id === null || !purchaseDocPartyIds.has(v.party_id));
+    const purchaseAmt = debitPurchase.greaterThan(0)
+      ? canonical(debitPurchase)
+      : settle331WithoutDoc
+        ? canonical(debit331)
         : null;
-    if (vndAmount === null) continue;
-    const isForm01TndnDocument = d.invoice_number.trim() === '' && money(d.vat_amount).isZero();
+    if (purchaseAmt === null) continue;
+
     purchases.push({
-      id: d.id,
-      sourceKind: 'purchase_document',
-      transactionDate: d.invoice_date,
-      amount: vndAmount,
-      paymentMethod: d.payment_method,
-      partyId: d.party_id,
-      partyKind: d.party_kind,
-      sellerName: d.party_name,
-      sellerTaxCode: d.party_tax_code,
-      isAgriculturalOrList01Tndn: isForm01TndnDocument,
-      hasVerifiedBankSettlement: d.paid_by_bank_check,
+      id: v.id,
+      sourceKind: 'cash_voucher',
+      transactionDate: v.voucher_date,
+      amount: purchaseAmt,
+      partyId: v.party_id,
+      partyKind: v.party_kind,
+      sellerName: v.party_name ?? v.person_name,
+      sellerTaxCode: v.party_tax_code,
+      description: v.description,
+      isEmployeeAdvance: v.touches_141,
+      hasPurchaseDebitAccount: true,
     });
   }
 

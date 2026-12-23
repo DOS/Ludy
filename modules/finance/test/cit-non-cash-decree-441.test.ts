@@ -301,8 +301,8 @@ describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
       expect(c.legalRefId).toBe(CIT_DECREE_441_LEGAL_REF_ID);
     }
 
-    // Employee advances (TK 141) to individuals must never be misclassified as agricultural/01-TNDN purchases
-    const advExcluded = findCitDecree441PurchaseCandidates([
+    // Employee advances (TK 141) and non-purchase debits (3411 loan, 131 refund) must never be misclassified
+    const excluded = findCitDecree441PurchaseCandidates([
       {
         id: 'adv-141',
         sourceKind: 'cash_voucher',
@@ -313,8 +313,36 @@ describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
         description: 'Tam ung cong tac nhan vien',
         isEmployeeAdvance: true,
       },
+      {
+        id: 'loan-3411',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-20',
+        amount: '8000000',
+        partyId: 'lender-1',
+        partyKind: 'person',
+        description: 'Tra no vay ca nhan',
+        hasPurchaseDebitAccount: false,
+      },
+      {
+        id: 'refund-131',
+        sourceKind: 'cash_voucher',
+        transactionDate: '2026-12-20',
+        amount: '7000000',
+        partyId: 'cust-1',
+        partyKind: 'person',
+        description: 'Hoan tien khach hang',
+        hasPurchaseDebitAccount: false,
+      },
     ]);
-    expect(advExcluded).toHaveLength(0);
+    expect(excluded).toHaveLength(0);
+
+    // Lookalike Vietnamese phrases must never false-positive as cash payroll/bonus
+    const falsePositivePhrases = findCitDecree441PayrollCandidates([
+      { id: 'fp-1', voucherDate: '2026-12-20', amount: '6000000', description: 'Chi thường xuyên văn phòng' },
+      { id: 'fp-2', voucherDate: '2026-12-20', amount: '6000000', description: 'Kiểm tra lượng hàng nhập kho' },
+      { id: 'fp-3', voucherDate: '2026-12-20', amount: '6000000', description: 'Thu mua nông sản, số lượng tháng 12' },
+    ]);
+    expect(falsePositivePhrases).toHaveLength(0);
   });
 
   it('aggregates purchase and payroll totals using decimal strings in evaluateCitDecree441Exceptions', () => {
@@ -399,6 +427,23 @@ describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (
       count: 1,
       amount: '8500000',
       legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+    });
+
+    // Mid-year 2026 (Jan-Nov) clamps Decree 441 legal citation asOfDate to 2026-12-14 so the drawer shows effective
+    const reportMid2026 = attachTaxRiskLegalCitations(
+      evaluateTaxRiskAudit(
+        baseAuditFacts({
+          year: 2026,
+          monthNumber: 6,
+          decree441PurchaseCandidateCount: 1,
+          decree441PurchaseCandidateAmount: '5500000',
+        }),
+      ),
+      '2026-06-30',
+    );
+    expect(reportMid2026.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toMatchObject({
+      legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+      asOfDate: '2026-12-14',
     });
 
     // Pre-2026 does not emit Decree 441 CIT findings

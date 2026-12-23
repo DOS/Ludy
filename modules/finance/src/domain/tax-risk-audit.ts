@@ -18,6 +18,7 @@ import type { CitInterestCarryforwardEntry } from '@ludy/kernel-contract';
 import { canonical } from './money.ts';
 import {
   CIT_DECREE_441_EFFECTIVE_TAX_YEAR,
+  CIT_DECREE_441_ISSUED_DATE,
   CIT_DECREE_441_LEGAL_REF_ID,
 } from './cit-non-cash-decree-441.ts';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
@@ -1176,11 +1177,18 @@ export function attachTaxRiskLegalCitations(
   report: TaxRiskAuditReport,
   asOfDate: string,
 ): TaxRiskAuditReport {
-  const enrich = (finding: TaxRiskFinding): TaxRiskFinding => ({
-    ...finding,
-    legalRefId: finding.legalRefId ?? legalRefIdForTaxRiskCode(finding.code, asOfDate, report.regime),
-    asOfDate: finding.asOfDate ?? asOfDate,
-  });
+  const enrich = (finding: TaxRiskFinding): TaxRiskFinding => {
+    const isDecree441 =
+      finding.code === 'cit_decree441_cash_purchase_review' ||
+      finding.code === 'cit_decree441_cash_payroll_review';
+    const effectiveAsOf =
+      isDecree441 && asOfDate < CIT_DECREE_441_ISSUED_DATE ? CIT_DECREE_441_ISSUED_DATE : asOfDate;
+    return {
+      ...finding,
+      legalRefId: finding.legalRefId ?? legalRefIdForTaxRiskCode(finding.code, effectiveAsOf, report.regime),
+      asOfDate: finding.asOfDate ?? effectiveAsOf,
+    };
+  };
   const pairs = report.pairs.map((pair) => ({
     ...pair,
     findings: pair.findings.map(enrich),
