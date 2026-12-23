@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Who may read `email.sender.transactional_from` (#12170): only the system (the mail worker). The runtime's own rule for a `system` query is run here on every kind of caller, with no database: a user of any
 // role, an MCP grant, an org-chart agent, and a member's Vy (which has its own branch of the rule) are each refused with FORBIDDEN; the system is let through. The database test of the same query
-// (email-sender-transactional-from.db.test.ts) covers the user and the MCP grant against a real database.
+// (../email-sender-transactional-from.db.test.ts) covers the user and the MCP grant against a real database. It sits in the invariant suite because it pins an authorization boundary.
 import { describe, expect, it } from 'vitest';
 import { Runtime, type Actor } from '@ludy/kernel-runtime';
 import { emailQueries } from '@ludy/mod-email';
