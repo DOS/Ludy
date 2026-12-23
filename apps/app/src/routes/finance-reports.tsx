@@ -530,7 +530,7 @@ export function FinanceReportsPage() {
             <section
               key={cat}
               aria-labelledby={`finance-reports-group-${cat}`}
-              className={groupIndex >= 2 ? 'accounting-below-fold' : undefined}
+              className={groupIndex >= 2 ? 'accounting-below-fold -mx-1 px-1' : undefined}
               data-testid={`finance-reports-group-${cat}`}
             >
               <h2 id={`finance-reports-group-${cat}`} className="text-sm font-semibold text-foreground">

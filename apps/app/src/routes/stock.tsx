@@ -535,7 +535,7 @@ function ReportSection({
   const closedAll = rowsClosed || periodClosed;
   const closable = canWrite && valid && closeEntity !== undefined && month < vietnamToday().slice(0, 7) && !closedAll && report.data !== undefined;
   return (
-    <section className="accounting-below-fold mt-10" aria-label={t('reportTitle')} data-testid="stock-report">
+    <section className="accounting-below-fold -mx-1 mt-10 px-1" aria-label={t('reportTitle')} data-testid="stock-report">
       <div className="mb-2 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-medium text-foreground">

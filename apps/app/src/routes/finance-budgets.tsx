@@ -585,11 +585,11 @@ export function FinanceBudgetsPage() {
         />
       ) : budgetsQuery.isPending || !data ? (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <StatStrip columns={4}>
             {[0, 1, 2, 3].map((i) => (
               <CardSkeleton key={i} className="min-h-[112px]" />
             ))}
-          </div>
+          </StatStrip>
           <TableSkeleton columns={canManage ? 7 : 6} rows={7} rowClassName="min-h-11 py-2" />
         </div>
       ) : (
@@ -599,14 +599,16 @@ export function FinanceBudgetsPage() {
           </p>
           <BudgetKpiStrip kpis={data.kpis} />
 
-          <div className="accounting-panel-reveal">
-            <LyBudgetAlertCard
-              legalEntityId={data.legalEntityId}
-              month={data.month}
-              categories={data.categories}
-              version={budgetsQuery.dataUpdatedAt}
-            />
-          </div>
+          {data.categories.some((row) => row.status === 'warning' || row.status === 'over') ? (
+            <div className="accounting-panel-reveal">
+              <LyBudgetAlertCard
+                legalEntityId={data.legalEntityId}
+                month={data.month}
+                categories={data.categories}
+                version={budgetsQuery.dataUpdatedAt}
+              />
+            </div>
+          ) : null}
 
           <Tabs value={tab} onValueChange={handleTabChange}>
             <TabsList className="mb-4">
