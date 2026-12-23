@@ -519,8 +519,10 @@ export function isValidConversationAvatarDataUrl(url: string): boolean {
 export const zConversationContact = z.strictObject({
   identityId: zId.nullable(),
   displayName: z.string().nullable(),
-  // Verified inline raster customer avatar cached server-side (#11991), or null when unavailable.
+  // Verified inline raster customer avatar cached server-side (#11991), populated on thread detail (`conversation.get`) and null on lightweight list responses (`conversation.list`).
   avatarDataUrl: z.string().nullable().optional(),
+  // Cache-busting version token (`avatar_synced_at` ISO timestamp) when an active non-erased avatar exists (#11991); list rows fetch missing avatars once via `conversations.avatars`.
+  avatarVersion: z.string().nullable().optional(),
   idTail: z.string(),
   partyId: zId.nullable(),
   partyName: z.string().nullable(),
@@ -974,6 +976,15 @@ export const zConversationList = z.strictObject({
 });
 export const zConversationListed = z.strictObject({ conversations: z.array(zConversationSummary), more: z.boolean(), searchPartial: z.boolean().optional() });
 export type ConversationListed = z.infer<typeof zConversationListed>;
+
+export const CONVERSATION_AVATARS_BATCH_MAX = 100;
+export const zConversationAvatars = z.strictObject({
+  identityIds: z.array(zId).min(1).max(CONVERSATION_AVATARS_BATCH_MAX),
+});
+export const zConversationAvatarsResult = z.strictObject({
+  avatars: z.record(zId, z.string()),
+});
+export type ConversationAvatarsResult = z.infer<typeof zConversationAvatarsResult>;
 
 export const zConversationCounts = z.strictObject({
   kind: zConversationKind.optional(),

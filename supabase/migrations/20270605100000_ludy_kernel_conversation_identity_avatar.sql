@@ -1,21 +1,25 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Customer avatar caching on ludy_kernel.conversation_identity (#11991):
---   1. Adds avatar_data_url (inline verified raster PNG/JPEG/WebP data URL, <= 131,072 bytes)
---      and avatar_synced_at (last background avatar sync attempt timestamp) to ludy_kernel.conversation_identity,
---      grants ludy_tenant column-level UPDATE on both columns, and adds a partial index for unsynced identities.
+--   1. Adds avatar_data_url (inline verified raster PNG/JPEG/WebP data URL, <= 131,072 bytes),
+--      avatar_synced_at (last completed background avatar sync timestamp), and avatar_first_attempt_at
+--      (first avatar sync attempt timestamp anchoring the bounded 24h CDN retry window) to
+--      ludy_kernel.conversation_identity, grants ludy_tenant column-level UPDATE on all three columns,
+--      and adds a partial index for unsynced identities ordered by request time.
 --   2. Restates ludy_kernel.conversation_identity_erased_guard() (from 20270514020000) to enforce that erased
---      and tombstoned rows always have avatar_data_url IS NULL AND avatar_synced_at IS NULL and forbid mutating
---      either column on erased/tombstone rows.
+--      and tombstoned rows always have avatar_data_url IS NULL AND avatar_synced_at IS NULL AND
+--      avatar_first_attempt_at IS NULL and forbid mutating any of those columns on erased/tombstone rows.
 --   3. Restates ludy_kernel.conversation_sync_due() (from 20270414130000) so the worker selects active identities
---      needing either display_name or avatar sync, skips synthetic commenter:<thread> placeholders, and matches
---      the connection's provider and account_scope.
+--      needing either display_name or avatar sync, skips synthetic commenter:<thread> placeholders, matches
+--      the connection's provider and account_scope, orders untouched rows ahead of retries, and caps each
+--      connection per pass so one large account cannot starve other orgs.
 -- Idempotent; applied files stay untouched.
 
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_kernel.conversation_identity
   ADD COLUMN IF NOT EXISTS avatar_data_url text,
-  ADD COLUMN IF NOT EXISTS avatar_synced_at timestamptz;
+  ADD COLUMN IF NOT EXISTS avatar_synced_at timestamptz,
+  ADD COLUMN IF NOT EXISTS avatar_first_attempt_at timestamptz;
 
 DO $$
 BEGIN
@@ -37,10 +41,10 @@ BEGIN
   END IF;
 END $$;
 
-GRANT UPDATE (avatar_data_url, avatar_synced_at) ON ludy_kernel.conversation_identity TO ludy_tenant;
+GRANT UPDATE (avatar_data_url, avatar_synced_at, avatar_first_attempt_at) ON ludy_kernel.conversation_identity TO ludy_tenant;
 
 CREATE INDEX IF NOT EXISTS conversation_identity_avatar_due_idx
-  ON ludy_kernel.conversation_identity (provider, updated_at DESC, id)
+  ON ludy_kernel.conversation_identity (provider, profile_requested_at ASC NULLS FIRST, created_at, id)
   WHERE avatar_synced_at IS NULL
     AND erased_at IS NULL
     AND external_user_id NOT LIKE 'commenter:%'
@@ -133,7 +137,7 @@ BEGIN
     RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
-  IF NEW.erased_at IS NOT NULL AND (NEW.avatar_data_url IS NOT NULL OR NEW.avatar_synced_at IS NOT NULL) THEN
+  IF NEW.erased_at IS NOT NULL AND (NEW.avatar_data_url IS NOT NULL OR NEW.avatar_synced_at IS NOT NULL OR NEW.avatar_first_attempt_at IS NOT NULL) THEN
     RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
@@ -148,6 +152,7 @@ BEGIN
        OR NEW.party_id IS NOT NULL
        OR NEW.avatar_data_url IS NOT NULL
        OR NEW.avatar_synced_at IS NOT NULL
+       OR NEW.avatar_first_attempt_at IS NOT NULL
        OR EXISTS (
          SELECT 1 FROM ludy_kernel.conversation c
          WHERE c.org_id = OLD.org_id AND c.identity_id = OLD.id
@@ -173,6 +178,7 @@ BEGIN
             OR NEW.party_id IS DISTINCT FROM OLD.party_id
             OR NEW.avatar_data_url IS DISTINCT FROM OLD.avatar_data_url
             OR NEW.avatar_synced_at IS DISTINCT FROM OLD.avatar_synced_at
+            OR NEW.avatar_first_attempt_at IS DISTINCT FROM OLD.avatar_first_attempt_at
           )
         ) THEN
     IF NEW.erased_at IS NOT NULL AND (OLD.erased_at IS NULL OR v_is_tomb_key) THEN
@@ -183,6 +189,7 @@ BEGIN
              OR NEW.party_id IS NOT NULL
              OR NEW.avatar_data_url IS NOT NULL
              OR NEW.avatar_synced_at IS NOT NULL
+             OR NEW.avatar_first_attempt_at IS NOT NULL
            )
          )
          OR NEW.erased_at < v_now - interval '5 minutes' THEN
@@ -215,7 +222,8 @@ BEGIN
          OR NEW.display_name IS DISTINCT FROM OLD.display_name
          OR NEW.party_id IS DISTINCT FROM OLD.party_id
          OR NEW.avatar_data_url IS DISTINCT FROM OLD.avatar_data_url
-         OR NEW.avatar_synced_at IS DISTINCT FROM OLD.avatar_synced_at THEN
+         OR NEW.avatar_synced_at IS DISTINCT FROM OLD.avatar_synced_at
+         OR NEW.avatar_first_attempt_at IS DISTINCT FROM OLD.avatar_first_attempt_at THEN
         RAISE EXCEPTION 'CONVERSATION_ERASE_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
     ELSE
@@ -230,6 +238,7 @@ BEGIN
            OR (NEW.party_id IS DISTINCT FROM OLD.party_id AND (NEW.party_id IS NOT NULL OR NOT v_is_tomb_key OR OLD.erased_at IS NOT NULL))
            OR (NEW.avatar_data_url IS DISTINCT FROM OLD.avatar_data_url AND (NEW.avatar_data_url IS NOT NULL OR NOT v_is_tomb_key OR OLD.erased_at IS NOT NULL))
            OR (NEW.avatar_synced_at IS DISTINCT FROM OLD.avatar_synced_at AND (NEW.avatar_synced_at IS NOT NULL OR NOT v_is_tomb_key OR OLD.erased_at IS NOT NULL))
+           OR (NEW.avatar_first_attempt_at IS DISTINCT FROM OLD.avatar_first_attempt_at AND (NEW.avatar_first_attempt_at IS NOT NULL OR NOT v_is_tomb_key OR OLD.erased_at IS NOT NULL))
            OR NEW.profile_checked_at IS DISTINCT FROM OLD.profile_checked_at
            OR NEW.profile_requested_at IS DISTINCT FROM OLD.profile_requested_at
          ) THEN
@@ -240,6 +249,7 @@ BEGIN
           AND NEW.party_id IS NULL
           AND NEW.avatar_data_url IS NULL
           AND NEW.avatar_synced_at IS NULL
+          AND NEW.avatar_first_attempt_at IS NULL
           AND NEW.profile_checked_at IS NOT DISTINCT FROM OLD.profile_checked_at
           AND NEW.profile_requested_at IS NOT DISTINCT FROM OLD.profile_requested_at
         ) THEN
@@ -284,46 +294,59 @@ BEGIN
    ORDER BY c.history_synced_at NULLS FIRST, c.id
    LIMIT LEAST(GREATEST(p_limit, 1), 200))
   UNION ALL
-  (SELECT 'profile'::text, i.org_id, k.id, i.id
-   FROM ludy_kernel.conversation_identity i
-   JOIN ludy_kernel.tenant t ON t.org_id = i.org_id AND t.status = 'active'
-   JOIN LATERAL (
-     SELECT src.channel_connection_id AS id
-     FROM (
-       SELECT c2.channel_connection_id, c2.updated_at AS activity_at
-       FROM ludy_kernel.conversation c2
-       WHERE c2.org_id = i.org_id AND c2.identity_id = i.id
-       UNION ALL
-       SELECT m2.channel_connection_id, m2.sent_at AS activity_at
-       FROM ludy_kernel.conversation_message m2
-       WHERE m2.org_id = i.org_id AND m2.author_identity_id = i.id
-     ) src
-     JOIN ludy_kernel.channel_connection cc
-       ON cc.org_id = i.org_id
-      AND cc.id = src.channel_connection_id
-      AND cc.status = 'active'
-      AND cc.provider = i.provider
-      AND (
-        i.account_scope = ''
-        OR COALESCE(NULLIF(pg_catalog.btrim(cc.external_account_id), ''), cc.id::text) = i.account_scope
-      )
-     ORDER BY src.activity_at DESC, src.channel_connection_id
-     LIMIT 1
-   ) k ON true
-   WHERE i.provider = ANY (p_profile_providers)
-     AND (
-       (i.display_name IS NULL AND i.profile_checked_at IS NULL)
-       OR i.avatar_synced_at IS NULL
-     )
-     AND i.erased_at IS NULL
-     AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
-     AND i.external_user_id NOT LIKE 'commenter:%'
-     AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
-   ORDER BY
-     CASE WHEN i.display_name IS NULL AND i.profile_checked_at IS NULL THEN 0 ELSE 1 END,
-     CASE WHEN i.display_name IS NULL AND i.profile_checked_at IS NULL THEN i.created_at ELSE NULL END ASC NULLS LAST,
-     i.updated_at DESC,
-     i.id
+  (SELECT 'profile'::text, q.org_id, q.connection_id, q.identity_id
+   FROM (
+     SELECT i.org_id,
+            k.id AS connection_id,
+            i.id AS identity_id,
+            CASE WHEN i.display_name IS NULL AND i.profile_checked_at IS NULL THEN 0 ELSE 1 END AS prio,
+            i.profile_requested_at,
+            i.created_at,
+            pg_catalog.row_number() OVER (
+              PARTITION BY k.id
+              ORDER BY
+                CASE WHEN i.display_name IS NULL AND i.profile_checked_at IS NULL THEN 0 ELSE 1 END,
+                i.profile_requested_at ASC NULLS FIRST,
+                i.created_at ASC,
+                i.id ASC
+            ) AS conn_rn
+     FROM ludy_kernel.conversation_identity i
+     JOIN ludy_kernel.tenant t ON t.org_id = i.org_id AND t.status = 'active'
+     JOIN LATERAL (
+       SELECT src.channel_connection_id AS id
+       FROM (
+         SELECT c2.channel_connection_id, c2.updated_at AS activity_at
+         FROM ludy_kernel.conversation c2
+         WHERE c2.org_id = i.org_id AND c2.identity_id = i.id
+         UNION ALL
+         SELECT m2.channel_connection_id, m2.sent_at AS activity_at
+         FROM ludy_kernel.conversation_message m2
+         WHERE m2.org_id = i.org_id AND m2.author_identity_id = i.id
+       ) src
+       JOIN ludy_kernel.channel_connection cc
+         ON cc.org_id = i.org_id
+        AND cc.id = src.channel_connection_id
+        AND cc.status = 'active'
+        AND cc.provider = i.provider
+        AND (
+          i.account_scope = ''
+          OR COALESCE(NULLIF(pg_catalog.btrim(cc.external_account_id), ''), cc.id::text) = i.account_scope
+        )
+       ORDER BY src.activity_at DESC, src.channel_connection_id
+       LIMIT 1
+     ) k ON true
+     WHERE i.provider = ANY (p_profile_providers)
+       AND (
+         (i.display_name IS NULL AND i.profile_checked_at IS NULL)
+         OR i.avatar_synced_at IS NULL
+       )
+       AND i.erased_at IS NULL
+       AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
+       AND i.external_user_id NOT LIKE 'commenter:%'
+       AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
+   ) q
+   WHERE q.conn_rn <= 5
+   ORDER BY q.prio, q.conn_rn, q.profile_requested_at ASC NULLS FIRST, q.created_at ASC, q.identity_id ASC
    LIMIT LEAST(GREATEST(p_limit, 1), 200));
 END $$;
 

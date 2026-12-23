@@ -2112,8 +2112,15 @@ describe('FacebookPageConversations.profile & InstagramConversations.profile (#1
     expect(await runFb(400, { message: 'Unsupported get request', code: 100 })).toEqual({ kind: 'ok', displayName: null });
     expect(await runFb(403, { message: 'Forbidden', code: 200 })).toEqual({ kind: 'ok', displayName: null });
 
-    // Expired token (190 / 401): non-retryable failure.
+    // Expired token (190 / 401, or HTTP 400 with Graph auth codes 102/463/467): non-retryable META_TOKEN_EXPIRED failure.
     expect(await runFb(401, { message: 'Session expired', code: 190 })).toEqual({ kind: 'failed', retry: false, code: 'META_TOKEN_EXPIRED' });
+    for (const authCode of [102, 463, 467]) {
+      expect(await runFb(400, { message: 'Session invalid', code: authCode }), `code ${authCode}`).toEqual({
+        kind: 'failed',
+        retry: false,
+        code: 'META_TOKEN_EXPIRED',
+      });
+    }
 
     // Rate limit (429, or HTTP 403 with Graph rate-limit codes 4/17/32/613/80001) or server outage (503): retryable failure.
     expect(await runFb(429, { message: 'Too many requests', code: 4 })).toMatchObject({ kind: 'failed', retry: true });

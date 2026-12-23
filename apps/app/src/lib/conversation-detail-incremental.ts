@@ -83,6 +83,45 @@ export function nextConversationAfterSeq(detail: ConversationDetail | undefined)
   return Math.max(0, detail.conversation.lastSeq);
 }
 
+// Preserves cached co-commenter avatars across incremental `afterSeq` polls (#11991):
+// overlays incoming delta avatars, drops any author present in `delta.messages` whose avatar was cleared/erased,
+// and prunes entries no longer referenced by the retained messages (or matching the primary thread contact).
+function mergeAuthorAvatars(
+  prev: ConversationDetail,
+  delta: ConversationDetail,
+  messages: readonly ConversationMessage[],
+): Record<string, string> | undefined {
+  const primaryId = delta.conversation.contact.identityId;
+  const next = new Map<string, string>();
+  if (prev.authorAvatars) {
+    for (const [id, url] of Object.entries(prev.authorAvatars)) next.set(id, url);
+  }
+  const deltaAvatars = delta.authorAvatars;
+  for (const m of delta.messages) {
+    if (m.authorIdentityId && m.authorIdentityId !== primaryId) {
+      if (deltaAvatars && Object.hasOwn(deltaAvatars, m.authorIdentityId)) {
+        next.set(m.authorIdentityId, deltaAvatars[m.authorIdentityId]!);
+      } else {
+        next.delete(m.authorIdentityId);
+      }
+    }
+  }
+  if (deltaAvatars) {
+    for (const [id, url] of Object.entries(deltaAvatars)) {
+      if (id !== primaryId) next.set(id, url);
+    }
+  }
+  const activeIds = new Set<string>();
+  for (const m of messages) {
+    if (m.authorIdentityId && m.authorIdentityId !== primaryId) activeIds.add(m.authorIdentityId);
+  }
+  const out: Record<string, string> = {};
+  for (const [id, url] of next) {
+    if (activeIds.has(id)) out[id] = url;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 // Merges an incremental `conversation.get({ conversationId, afterSeq })` response into the cached detail:
 // - All thread metadata, notes, draft, suggestions, others, reply rules, and consent come fresh from `delta`.
 // - Messages are merged by seq (and deduplicated by id if a merge moved a message), sorted ascending by seq, and
@@ -96,8 +135,10 @@ export function mergeConversationDetail(
   if (afterSeq === undefined || !prev || prev.conversation.id !== delta.conversation.id) {
     return delta;
   }
+  const { authorAvatars: _deltaAuthorAvatars, ...deltaRest } = delta;
   if (delta.messages.length === 0) {
-    return { ...delta, messages: prev.messages };
+    const authorAvatars = mergeAuthorAvatars(prev, delta, prev.messages);
+    return authorAvatars ? { ...deltaRest, messages: prev.messages, authorAvatars } : { ...deltaRest, messages: prev.messages };
   }
   const incomingIds = new Set(delta.messages.map((m) => m.id));
   const bySeq = new Map<number, ConversationMessage>();
@@ -109,7 +150,8 @@ export function mergeConversationDetail(
   }
   const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
   const messages = merged.length > maxMessages ? merged.slice(-maxMessages) : merged;
-  return { ...delta, messages };
+  const authorAvatars = mergeAuthorAvatars(prev, delta, messages);
+  return authorAvatars ? { ...deltaRest, messages, authorAvatars } : { ...deltaRest, messages };
 }
 
 export interface IncrementalDetailFetchDeps {

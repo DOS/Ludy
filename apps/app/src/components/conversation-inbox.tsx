@@ -8,7 +8,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type Re
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -1598,6 +1598,87 @@ export function conversationDetailQueryOptions(conversationId: string, streamLiv
   };
 }
 
+const CONVERSATION_AVATAR_CACHE_MAX = 500;
+const conversationAvatarCache = new Map<string, string>();
+
+function conversationAvatarCacheKey(orgKey: string, c: ConversationSummary): string | null {
+  const id = c.contact.identityId;
+  const ver = c.contact.avatarVersion;
+  if (!id || !ver) return null;
+  // Scope by active org (or connectionId fallback, which is unique per org) + version so org switches and avatar updates never collide.
+  return `${orgKey || c.channel.connectionId}:${id}:${ver}`;
+}
+
+function cacheConversationAvatar(key: string, dataUrl: string): void {
+  if (conversationAvatarCache.has(key)) conversationAvatarCache.delete(key);
+  else if (conversationAvatarCache.size >= CONVERSATION_AVATAR_CACHE_MAX) {
+    const oldest = conversationAvatarCache.keys().next().value;
+    if (oldest !== undefined) conversationAvatarCache.delete(oldest);
+  }
+  conversationAvatarCache.set(key, dataUrl);
+}
+
+// Hydrates Inbox list avatars once per `(org, identityId, avatarVersion)` via `conversations.avatars`,
+// keeping `conversations.list` payloads tiny across 6s polls (#11991).
+function useConversationListAvatars(items: readonly ConversationSummary[], enabled: boolean): ConversationSummary[] {
+  const orgKey = activeOrg() ?? '';
+  const { missingIds, missingKeyById, batchKey } = useMemo(() => {
+    const keyById = new Map<string, string>();
+    const ids: string[] = [];
+    for (const c of items) {
+      if (c.contact.avatarDataUrl) continue;
+      const id = c.contact.identityId;
+      const cacheKey = conversationAvatarCacheKey(orgKey, c);
+      if (!id || !cacheKey || conversationAvatarCache.has(cacheKey) || keyById.has(id)) continue;
+      keyById.set(id, cacheKey);
+      ids.push(id);
+      if (ids.length >= CONVERSATION_AVATARS_BATCH_MAX) break;
+    }
+    ids.sort();
+    return {
+      missingIds: ids,
+      missingKeyById: keyById,
+      batchKey: ids.map((id) => keyById.get(id) ?? id).join('|'),
+    };
+  }, [items, orgKey]);
+
+  const canFetch = enabled && missingIds.length > 0 && typeof client.conversations?.avatars === 'function';
+  const fetched = useQuery({
+    queryKey: ['conversation-list-avatars', orgKey, batchKey],
+    queryFn: () => client.conversations.avatars({ identityIds: missingIds }),
+    enabled: canFetch,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
+  useEffect(() => {
+    const avatars = fetched.data?.avatars;
+    if (!avatars) return;
+    for (const [id, dataUrl] of Object.entries(avatars)) {
+      const cacheKey = missingKeyById.get(id);
+      if (cacheKey && dataUrl) cacheConversationAvatar(cacheKey, dataUrl);
+    }
+  }, [fetched.data, missingKeyById]);
+
+  return useMemo(() => {
+    const fresh = fetched.data?.avatars;
+    let changed = false;
+    const next = items.map((c) => {
+      if (c.contact.avatarDataUrl) return c;
+      const id = c.contact.identityId;
+      const cacheKey = conversationAvatarCacheKey(orgKey, c);
+      if (!id || !cacheKey) return c;
+      const dataUrl = conversationAvatarCache.get(cacheKey) ?? fresh?.[id] ?? null;
+      if (!dataUrl) return c;
+      changed = true;
+      return { ...c, contact: { ...c.contact, avatarDataUrl: dataUrl } };
+    });
+    return changed ? next : (items as ConversationSummary[]);
+  }, [items, orgKey, fetched.data]);
+}
+
 // The threads of a list as pages (#2339): the first page and every older page asked for with "load older", refreshed on
 // `conversation` stream hints while the SSE stream is live and falling back to POLL_MS only while disconnected and the
 // tab is visible (#8202). A page starts after the last thread of the one before it (last message time and id), so a
@@ -1733,7 +1814,8 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
     pages.data !== undefined,
   );
   const mergedItems = useMemo(() => mergeConversationPages(pages.data?.pages ?? []), [pages.data]);
-  const items = accessDenied ? EMPTY_CONVERSATION_PAGES : mergedItems;
+  const hydratedItems = useConversationListAvatars(mergedItems, active && !accessDenied);
+  const items = accessDenied ? EMPTY_CONVERSATION_PAGES : hydratedItems;
   const pageCount = accessDenied ? 0 : (pages.data?.pages.length ?? 0);
   // A search that read all of its window may have missed an older message (#8202): the first page says so.
   const searchPartial = !accessDenied && pages.data?.pages[0]?.searchPartial === true;
@@ -1778,7 +1860,8 @@ export function useOlderSearch(input: ListInput, enabled: boolean) {
       refetchOnReconnect: false,
     })),
   });
-  const items = reads.flatMap((r) => r.data?.conversations ?? []);
+  const rawItems = useMemo(() => reads.flatMap((r) => r.data?.conversations ?? []), [reads]);
+  const items = useConversationListAvatars(rawItems, enabled);
   const loading = reads.some((r) => r.isPending || r.isFetching);
   return {
     items,

@@ -702,7 +702,7 @@ function metaProfileFailure(error: unknown): ConversationProfileResult {
   }
   const res = graphPublishResult(error);
   if (res.kind === 'rejected') {
-    if (res.error === 'token_expired') return { kind: 'failed', retry: false, code: res.code ?? 'META_TOKEN_EXPIRED' };
+    if (res.error === 'token_expired') return { kind: 'failed', retry: false, code: 'META_TOKEN_EXPIRED' };
     if (res.error === 'permission' || res.error === 'bad_request') return { kind: 'ok', displayName: null };
     return { kind: 'failed', retry: true, ...(res.code ? { code: res.code } : {}) };
   }
