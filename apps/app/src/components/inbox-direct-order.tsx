@@ -48,6 +48,9 @@ type DirectLineDraft = {
   unit: string;
   quantity: string;
   unitPrice: string;
+  // True while unitPrice holds a canonical dot-decimal the system filled in (stock last-sold price or AI draft), which
+  // must not be re-read as a typed locale string: "1.125" VND is not 1125 (#12309). Cleared once the user edits it.
+  unitPriceCanonical?: boolean;
   vatRate: string;
   stockItemId: string | null;
   stockSku: string | null;
@@ -122,6 +125,11 @@ function parseUnitPriceInput(raw: string, minorUnits: number): string | null {
   return PRICE_DECIMAL.test(commaDecimal) ? commaDecimal : null;
 }
 
+function resolveLineUnitPrice(line: DirectLineDraft, minorUnits: number): string | null {
+  if (line.unitPriceCanonical && PRICE_DECIMAL.test(line.unitPrice)) return line.unitPrice;
+  return parseUnitPriceInput(line.unitPrice, minorUnits);
+}
+
 function computeDraftTotals(
   lines: readonly DirectLineDraft[],
   currency: string,
@@ -130,7 +138,7 @@ function computeDraftTotals(
   const computed: Array<{ amount: string; vatAmount: string }> = [];
   for (const line of lines) {
     const qty = parseQuantityInput(line.quantity);
-    const price = parseUnitPriceInput(line.unitPrice, minorUnits);
+    const price = resolveLineUnitPrice(line, minorUnits);
     if (!qty || !price) continue;
     const calc = tryComputeLineTotals({
       quantity: qty,
@@ -441,6 +449,7 @@ export function InboxDirectOrderSection({
       unit: built.unit ?? '',
       quantity: built.quantity,
       unitPrice: built.unitPrice,
+      unitPriceCanonical: true,
       vatRate: defaultVat,
       stockItemId: built.stockItemId,
       stockSku: built.stockSku,
@@ -475,6 +484,7 @@ export function InboxDirectOrderSection({
           unit: l.unit ?? '',
           quantity: l.quantity,
           unitPrice: l.unitPrice ?? '',
+          unitPriceCanonical: true,
           vatRate: l.vatRate ?? defaultVat,
           stockItemId: l.stockItemId ?? null,
           stockSku: l.stockSku ?? null,
@@ -498,7 +508,7 @@ export function InboxDirectOrderSection({
     for (const line of lines) {
       const desc = line.description.trim();
       const qty = parseQuantityInput(line.quantity);
-      const price = parseUnitPriceInput(line.unitPrice, orgMinorUnits);
+      const price = resolveLineUnitPrice(line, orgMinorUnits);
       if (!desc) {
         setValidationError(t('lineDescRequired'));
         return;
@@ -840,7 +850,7 @@ export function InboxDirectOrderSection({
                       placeholder={t('linePricePlaceholder', { currency: orgCurrency })}
                       inputMode="decimal"
                       value={line.unitPrice}
-                      onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })}
+                      onChange={(e) => updateLine(line.key, { unitPrice: e.target.value, unitPriceCanonical: false })}
                       data-testid={`inbox-order-line-price-${index}`}
                     />
                     <NativeSelect

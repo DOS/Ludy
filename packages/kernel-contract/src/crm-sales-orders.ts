@@ -278,7 +278,9 @@ export const zSalesOrderCreateDirectProposal = z
     buyerAddress: z.string().trim().min(1).max(500).nullable().optional(),
     buyerEmail: z.string().trim().min(3).max(254).nullable().optional(),
     orderDate: zDate.optional(),
-    currency: zBaseCurrency.optional(),
+    // Required here, optional for a person: a proposal waits for approval, and an omitted currency or VAT rate would be
+    // filled from the org defaults of that later moment, so the approved total could differ from the stored order (#12309).
+    currency: zBaseCurrency,
     acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
     lines: z.array(zDirectOrderLineInput).min(1).max(DIRECT_ORDER_PROPOSAL_LINES_MAX),
   })
@@ -287,6 +289,11 @@ export const zSalesOrderCreateDirectProposal = z
     if (issue) {
       ctx.addIssue({ code: 'custom', message: issue, path: ['lines'] });
     }
+    v.lines.forEach((line, index) => {
+      if (line.kind === 'item' && line.vatRate === undefined) {
+        ctx.addIssue({ code: 'custom', message: 'Đề xuất đơn hàng từ AI phải ghi rõ thuế suất cho từng dòng hàng', path: ['lines', index, 'vatRate'] });
+      }
+    });
   });
 export type SalesOrderCreateDirectProposal = z.infer<typeof zSalesOrderCreateDirectProposal>;
 
