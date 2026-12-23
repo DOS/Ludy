@@ -29,6 +29,7 @@ import {
   rejectSelfOnboardingInvite,
   revealSelfOnboardingInviteDetail,
   revokeSelfOnboardingInvite,
+  verifyAmbiguousEmployeeAdd,
 } from '../src/screens/hr/self-onboarding-actions.ts';
 import {
   buildEmployeeRosterListInput,
@@ -47,6 +48,7 @@ import {
   HR_SELF_ONBOARDING_QUERY_PREFIX,
   HR_SELF_ONBOARDING_ROSTER_FILTERS,
   HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT,
+  HR_SELF_ONBOARDING_VERIFY_LIMIT,
   hrSelfOnboardingEmployeesQueryKey,
   hrSelfOnboardingInvitesQueryKey,
   hrSelfOnboardingScopeKey,
@@ -637,13 +639,65 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
     expect(isAmbiguousEmployeeAddFailure('validation', 422)).toBe(false);
     expect(isAmbiguousEmployeeAddFailure('forbidden', 403)).toBe(false);
 
-    // Matching newly committed employee in refetched roster enables link-only recovery
+    // Dedicated verification loads the unfiltered active roster up to limit: 500 (independent of active pending_review filter)
+    const verifyListSpy = vi
+      .fn()
+      .mockResolvedValueOnce([makeEmployeeSummary({ id: EMP_ID_2, displayName: '  Tran Bao Long ' })])
+      .mockRejectedValueOnce(Object.assign(new Error('still offline'), { name: 'TypeError' }))
+      .mockResolvedValueOnce(
+        Array.from({ length: HR_SELF_ONBOARDING_VERIFY_LIMIT }, (_, idx) =>
+          makeEmployeeSummary({ id: EMP_ID_1, displayName: `Staff ${idx}` }),
+        ),
+      );
+    const verifyClient = {
+      hr: { payroll: { employees: { list: verifyListSpy } } },
+    } as unknown as LudyClient;
+
+    const verified = await verifyAmbiguousEmployeeAdd(
+      { client: verifyClient },
+      'tran bao long',
+      'owner',
+    );
+    expect(verifyListSpy).toHaveBeenNthCalledWith(1, {
+      status: 'active',
+      limit: HR_SELF_ONBOARDING_VERIFY_LIMIT,
+    });
+    expect(verified.ok).toBe(true);
+    if (verified.ok) {
+      expect(verified.value.matches.map((m) => m.id)).toEqual([EMP_ID_2]);
+      expect(verified.value.truncated).toBe(false);
+    }
+
+    // Failed verification refetch keeps create-anyway blocked (returns ok: false)
+    const verifyFailed = await verifyAmbiguousEmployeeAdd(
+      { client: verifyClient },
+      'tran bao long',
+      'owner',
+    );
+    expect(verifyFailed.ok).toBe(false);
+    if (!verifyFailed.ok) {
+      expect(verifyFailed.reason).toBe('offline');
+    }
+
+    // Truncated 500-row response sets truncated: true so UI warns owner that check may be incomplete
+    const verifyTruncated = await verifyAmbiguousEmployeeAdd(
+      { client: verifyClient },
+      'Unseen Staff',
+      'admin',
+    );
+    expect(verifyTruncated.ok).toBe(true);
+    if (verifyTruncated.ok) {
+      expect(verifyTruncated.value.matches).toEqual([]);
+      expect(verifyTruncated.value.truncated).toBe(true);
+    }
+
     const matches = findMatchingEmployeesByDisplayName(
       [makeEmployeeSummary({ id: EMP_ID_2, displayName: '  Tran Bao Long ' })],
       'tran bao long',
     );
     expect(matches.map((m) => m.id)).toEqual([EMP_ID_2]);
     expect(HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT).toBe(10);
+    expect(HR_SELF_ONBOARDING_VERIFY_LIMIT).toBe(500);
   });
 });
 

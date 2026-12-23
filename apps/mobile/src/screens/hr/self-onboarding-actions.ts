@@ -14,6 +14,8 @@ import {
   buildSelfOnboardingInviteCreateInput,
   canManageHrSelfOnboarding,
   classifySelfOnboardingError,
+  findMatchingEmployeesByDisplayName,
+  HR_SELF_ONBOARDING_VERIFY_LIMIT,
   isAmbiguousEmployeeAddFailure,
   type EphemeralPreboardingLink,
   type HrEmployeeAddResult,
@@ -76,6 +78,43 @@ export async function loadHrSelfOnboardingEmployees(
   try {
     const value = await deps.client.hr.payroll.employees.list(buildEmployeeRosterListInput(filter));
     return { ok: true, value };
+  } catch (error) {
+    return mapError(error, deps.onKernelError);
+  }
+}
+
+export interface AmbiguousAddVerificationResult {
+  matches: HrEmployeeListResult;
+  truncated: boolean;
+}
+
+/**
+ * Loads the unfiltered active roster up to the contract maximum (`limit: 500`) after an
+ * ambiguous `employees.add` failure so the UI checks for an already-committed employee
+ * independent of the current roster filter pill.
+ */
+export async function verifyAmbiguousEmployeeAdd(
+  deps: HrSelfOnboardingActionDeps,
+  displayName: string,
+  role: OrgRole,
+): Promise<HrSelfOnboardingOutcome<AmbiguousAddVerificationResult>> {
+  if (!canManageHrSelfOnboarding(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  if (deps.isOffline) {
+    return { ok: false, reason: 'offline' };
+  }
+  try {
+    const rows = await deps.client.hr.payroll.employees.list(
+      buildEmployeeRosterListInput('all', HR_SELF_ONBOARDING_VERIFY_LIMIT),
+    );
+    return {
+      ok: true,
+      value: {
+        matches: findMatchingEmployeesByDisplayName(rows, displayName),
+        truncated: rows.length >= HR_SELF_ONBOARDING_VERIFY_LIMIT,
+      },
+    };
   } catch (error) {
     return mapError(error, deps.onKernelError);
   }

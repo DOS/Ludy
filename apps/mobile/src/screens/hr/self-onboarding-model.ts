@@ -329,6 +329,7 @@ export function findMatchingEmployeesByDisplayName(
 }
 
 export const HR_SELF_ONBOARDING_ROSTER_PREVIEW_LIMIT = 10;
+export const HR_SELF_ONBOARDING_VERIFY_LIMIT = 500;
 
 export function selfOnboardingFailureMessageKey(
   reason: SelfOnboardingFailureReason,
@@ -598,19 +599,21 @@ export function formatPreboardingShareMessage(params: {
 
 export function buildEmployeeRosterListInput(
   filter: HrSelfOnboardingRosterFilter,
+  limit = 200,
 ): HrEmployeeListInput {
+  const safeLimit = Math.max(1, Math.min(HR_SELF_ONBOARDING_VERIFY_LIMIT, Math.trunc(limit)));
   switch (filter) {
     case 'payroll_blocking':
-      return { status: 'active', missing: 'payroll_blocking', limit: 200 };
+      return { status: 'active', missing: 'payroll_blocking', limit: safeLimit };
     case 'docs':
-      return { status: 'active', missing: 'docs', limit: 200 };
+      return { status: 'active', missing: 'docs', limit: safeLimit };
     case 'pending_review':
-      return { status: 'active', onboarding: 'submitted', limit: 200 };
+      return { status: 'active', onboarding: 'submitted', limit: safeLimit };
     case 'complete':
-      return { status: 'active', missing: 'complete', limit: 200 };
+      return { status: 'active', missing: 'complete', limit: safeLimit };
     case 'all':
     default:
-      return { status: 'active', limit: 200 };
+      return { status: 'active', limit: safeLimit };
   }
 }
 

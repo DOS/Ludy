@@ -62,6 +62,7 @@ import {
   type SalaryFreeBranchSummary,
 } from './branch-coverage-model.ts';
 import { DEFAULT_HR_CURRENCY, resolveHrCurrency } from './currency.ts';
+import { hrSelfOnboardingScopeKey } from './self-onboarding-model.ts';
 import {
   loadHrOpsActionFeed,
   loadHrOpsExecutiveDashboard,
@@ -824,6 +825,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     void executiveQuery.refetch();
     void opsBranchSummaryQuery.refetch();
     void opsBranchGapsQuery.refetch();
+    void qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
     if (isBranchCostUnlocked) {
       void opsBranchCostQuery.refetch();
     }
@@ -835,6 +837,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     executiveQuery.refetch,
     opsBranchSummaryQuery.refetch,
     opsBranchGapsQuery.refetch,
+    qc,
+    serverUrl,
+    orgSlug,
     isBranchCostUnlocked,
     opsBranchCostQuery.refetch,
   ]);
