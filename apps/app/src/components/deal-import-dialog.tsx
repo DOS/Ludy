@@ -9,6 +9,7 @@ import { useTranslations } from 'use-intl';
 import {
   DEAL_IMPORT_MAX_BYTES,
   DEAL_IMPORT_MAX_ROWS,
+  type CrmCustomFieldRejectedCell,
   type DealImportCsvResult,
   type DealImportErrorCode,
   type DealImportRowResult,
@@ -81,6 +82,7 @@ interface CombinedSummary {
     status: 'skipped_duplicate' | 'error';
     errorCode: DealImportErrorCode;
   }[];
+  customFieldRejects: CrmCustomFieldRejectedCell[];
 }
 
 function UploadIcon({ className }: { className?: string }) {
@@ -193,6 +195,7 @@ function combineSummary(
     errorRows,
     skippedRows: serverResult.duplicateRows + errorRows,
     failedRows,
+    customFieldRejects: serverResult.customFieldRejects ?? [],
   };
 }
 
@@ -276,8 +279,8 @@ function DealImportDialogBody({
 
   const preview = useMemo(() => {
     if (!parsed) return null;
-    return previewDealCsvRows(parsed.rows, mapping, effectiveStages, baseCurrency, customFieldMapping);
-  }, [parsed, mapping, effectiveStages, baseCurrency, customFieldMapping]);
+    return previewDealCsvRows(parsed.rows, mapping, effectiveStages, baseCurrency, customFieldMapping, dealCustomFields);
+  }, [parsed, mapping, effectiveStages, baseCurrency, customFieldMapping, dealCustomFields]);
 
   const fieldLabel = (field: DealImportField): string => t(`importCsv.fields.${field}`);
   const reasonLabel = (code: DealImportErrorCode): string => t(`importCsv.reasons.${code}`);
@@ -603,6 +606,15 @@ function DealImportDialogBody({
               </div>
             </section>
 
+            {preview.customFieldWarnings.length > 0 && (
+              <p role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
+                {tCf('csv.previewWarnings', {
+                  count: String(preview.customFieldWarnings.length),
+                  rows: [...new Set(preview.customFieldWarnings.map((w) => w.rowNo))].slice(0, 8).join(', '),
+                })}
+              </p>
+            )}
+
             <section aria-label={t('importCsv.map.optionsHeading')} className="grid gap-3 rounded-lg border border-border/70 bg-muted/20 p-3.5 sm:grid-cols-2">
               {hasMultiplePipelines && (
                 <div className="space-y-1 sm:col-span-2">
@@ -777,6 +789,15 @@ function DealImportDialogBody({
                 </p>
               </div>
             </div>
+
+            {summary.customFieldRejects.length > 0 && (
+              <p role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
+                {tCf('csv.rejectedSummary', {
+                  count: String(summary.customFieldRejects.length),
+                  rows: [...new Set(summary.customFieldRejects.map((r) => r.rowNo))].slice(0, 8).join(', '),
+                })}
+              </p>
+            )}
 
             {summary.failedRows.length > 0 && (
               <div className="space-y-2.5">

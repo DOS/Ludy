@@ -10,6 +10,7 @@ import {
   IMPORT_MAX_ROWS,
   IMPORT_PREVIEW_PAGE,
   IMPORT_TAX_LOOKUP_MAX_ROWS,
+  parseCustomFieldCsvCell,
   type ImportCommitted,
   type ImportCompanyState,
   type ImportOnDuplicate,
@@ -511,6 +512,33 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
   const [csv, setCsv] = useState<ParsedCsv | null>(null);
   const [mapping, setMapping] = useState<(ImportField | null)[]>([]);
   const [customFieldMapping, setCustomFieldMapping] = useState<(string | null)[]>([]);
+  const customFieldPreviewWarnings = useMemo(() => {
+    if (!csv || !customFieldMapping.some(Boolean)) return [] as Array<{ rowNo: number; fieldId: string; code: string }>;
+    const defById = new Map(customFields.map((d) => [d.id, d]));
+    const stagedRows = mappedRows(csv.rows, mapping, csv.numeric, isCompanies ? { defaultKind: 'organization' } : undefined);
+    const expectedKind = isCompanies ? 'organization' : 'person';
+    const warnings: Array<{ rowNo: number; fieldId: string; code: string }> = [];
+    csv.rows.forEach((rowCells, rowIdx) => {
+      const rowKind = stagedRows[rowIdx]?.kind ?? expectedKind;
+      customFieldMapping.forEach((cfId, colIdx) => {
+        if (!cfId) return;
+        const val = (rowCells[colIdx] ?? '').trim();
+        if (!val) return;
+        if (rowKind !== expectedKind) {
+          warnings.push({ rowNo: rowIdx + 1, fieldId: cfId, code: 'entity_kind_mismatch' });
+          return;
+        }
+        const def = defById.get(cfId);
+        if (!def) {
+          warnings.push({ rowNo: rowIdx + 1, fieldId: cfId, code: 'unknown_or_mismatched_field' });
+          return;
+        }
+        const parsed = parseCustomFieldCsvCell(def, val.slice(0, 500));
+        if (!parsed.ok) warnings.push({ rowNo: rowIdx + 1, fieldId: cfId, code: parsed.code });
+      });
+    });
+    return warnings;
+  }, [csv, customFieldMapping, customFields, mapping, isCompanies]);
   const [readError, setReadError] = useState<string | null>(null);
   const [staged, setStaged] = useState<ImportPreview | null>(null);
   const [outcome, setOutcome] = useState<ImportOutcome | 'all'>('all');
@@ -871,6 +899,14 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
             ))}
           </DataTable>
           {!nameMapped && <ErrorText>{t('map.nameRequired')}</ErrorText>}
+          {customFieldPreviewWarnings.length > 0 && (
+            <p role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
+              {tCf('csv.previewWarnings', {
+                count: String(customFieldPreviewWarnings.length),
+                rows: [...new Set(customFieldPreviewWarnings.map((w) => w.rowNo))].slice(0, 8).join(', '),
+              })}
+            </p>
+          )}
           {stage.error && <ErrorText>{errorMessage(stage.error)}</ErrorText>}
           <div className="flex flex-wrap gap-2">
             <Button
@@ -966,6 +1002,14 @@ export function ContactImportPage({ mode = 'people' }: { mode?: 'people' | 'comp
                   (done.batch.linkedRows > 0 || done.batch.createdCompanies > 0) &&
                   ` ${t('done.companies', { linked: String(done.batch.linkedRows), made: String(done.batch.createdCompanies) })}`}
               </p>
+              {(done.customFieldRejects?.length ?? 0) > 0 && (
+                <p role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
+                  {tCf('csv.rejectedSummary', {
+                    count: String(done.customFieldRejects?.length ?? 0),
+                    rows: [...new Set((done.customFieldRejects ?? []).map((r) => r.rowNo))].slice(0, 8).join(', '),
+                  })}
+                </p>
+              )}
               {done.skipped.length > 0 && (
                 <Button
                   variant="outline"

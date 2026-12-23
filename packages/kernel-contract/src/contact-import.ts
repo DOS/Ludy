@@ -3,7 +3,7 @@
 // columns, and posts the rows. The server stages them with how each one was classified, the person looks at the preview,
 // and only then commits, which creates the new parties. Nothing is written to `party` before the commit.
 import { z } from 'zod';
-import { zCrmCustomFieldImportCells } from './crm-custom-fields.ts';
+import { zCrmCustomFieldImportCells, zCrmCustomFieldRejectedCell, type CrmCustomFieldRejectedCell } from './crm-custom-fields.ts';
 import { zId } from './schemas.ts';
 
 export const IMPORT_MAX_ROWS = 2000;
@@ -137,6 +137,7 @@ export interface ImportPreview {
 export interface ImportCommitted {
   batch: ImportBatch;
   skipped: { rowNo: number; reason: ImportReason }[];
+  customFieldRejects?: CrmCustomFieldRejectedCell[];
 }
 
 const zIso = z.string();
@@ -180,6 +181,7 @@ export const zImportPreview = z.object({
 export const zImportCommitted = z.object({
   batch: zImportBatch,
   skipped: z.array(z.object({ rowNo: z.number().int(), reason: z.enum(IMPORT_REASONS) })),
+  customFieldRejects: z.array(zCrmCustomFieldRejectedCell).optional(),
 });
 
 export const zImportTaxLookupItem = z.object({

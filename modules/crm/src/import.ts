@@ -719,6 +719,7 @@ export const importCommit = defineCommand({
       }
     }
     const customFieldAssignments: CsvCustomFieldRowAssignment[] = [];
+    const customFieldRejects: Array<{ rowNo: number; fieldId: string; code: string }> = [];
     // The companies of the file go first, so a person's row that names one finds it made, wherever it stands in the file.
     const ordered = [...live.filter((c) => c.kind === 'organization'), ...live.filter((c) => c.kind !== 'organization')];
     for (const c of ordered) {
@@ -756,6 +757,7 @@ export const importCommit = defineCommand({
         const rowCf = customFieldsByRowNo.get(c.rowNo);
         if (rowCf) {
           customFieldAssignments.push({
+            rowNo: c.rowNo,
             entityType: c.kind === 'organization' ? 'company' : 'contact',
             entityId: id,
             cells: rowCf,
@@ -814,6 +816,7 @@ export const importCommit = defineCommand({
             const rowCf = customFieldsByRowNo.get(c.rowNo);
             if (rowCf) {
               customFieldAssignments.push({
+                rowNo: c.rowNo,
                 entityType: locked.kind === 'organization' ? 'company' : 'contact',
                 entityId: locked.id,
                 cells: rowCf,
@@ -826,12 +829,14 @@ export const importCommit = defineCommand({
           if (rowCf) {
             const cfOnly = await applyCsvCustomFieldValues(ctx, userId, [
               {
+                rowNo: c.rowNo,
                 entityType: locked.kind === 'organization' ? 'company' : 'contact',
                 entityId: locked.id,
                 cells: rowCf,
                 fillEmptyOnly: true,
               },
             ]);
+            if (cfOnly.rejected.length > 0) customFieldRejects.push(...cfOnly.rejected);
             if (cfOnly.updatedEntityIds.has(locked.id)) {
               updated++;
               await ctx.activity('kernel.party', locked.id, 'party.import_filled', 'Bổ sung thông tin từ tệp');
@@ -843,8 +848,10 @@ export const importCommit = defineCommand({
       skipped.push({ rowNo: c.rowNo, reason: v.reason ?? 'DUPLICATE_IN_FILE' });
     }
     if (customFieldAssignments.length > 0) {
-      await applyCsvCustomFieldValues(ctx, userId, customFieldAssignments);
+      const cfBatch = await applyCsvCustomFieldValues(ctx, userId, customFieldAssignments);
+      if (cfBatch.rejected.length > 0) customFieldRejects.push(...cfBatch.rejected);
     }
+    customFieldRejects.sort((a, b) => a.rowNo - b.rowNo);
     skipped.sort((a, b) => a.rowNo - b.rowNo);
     await ctx.trx.deleteFrom('ludy_crm.import_row').where('org_id', '=', ctx.orgId).where('batch_id', '=', batch.id).execute();
     await ctx.trx
@@ -854,9 +861,13 @@ export const importCommit = defineCommand({
       .where('id', '=', batch.id)
       .execute();
     // Counts only: the rows held personal data, and audit rows outlive an erasure.
-    ctx.audit({ batchId: batch.id, rows: staged.length, created, updated, notImported: skipped.length, onDuplicate: input.onDuplicate, createCompanies: input.createCompanies, createdCompanies, linked, filled });
+    ctx.audit({ batchId: batch.id, rows: staged.length, created, updated, notImported: skipped.length, onDuplicate: input.onDuplicate, createCompanies: input.createCompanies, createdCompanies, linked, filled, customFieldRejectedCells: customFieldRejects.length });
     const after = await ctx.trx.selectFrom('ludy_crm.import_batch').select(BATCH_COLUMNS).where('org_id', '=', ctx.orgId).where('id', '=', batch.id).executeTakeFirstOrThrow();
-    return { batch: batchView(after), skipped };
+    return {
+      batch: batchView(after),
+      skipped,
+      ...(customFieldRejects.length > 0 ? { customFieldRejects } : {}),
+    };
   },
 });
 

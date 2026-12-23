@@ -5,6 +5,7 @@
 // - Verbatim citation grounding against source snippets and prompt-injection/directive rejection.
 // - Deterministic AI-off, budget-exhausted, and provider-unavailable fallbacks (always tainted: true).
 import { describe, expect, it, vi } from 'vitest';
+import { parseCustomFieldCsvCell, zCrmCustomFieldFillProposal } from '@ludy/kernel-contract';
 import {
   AiBudgetExhaustedError,
   buildDeterministicCrmCustomFieldSuggestions,
@@ -197,5 +198,20 @@ describe('CRM custom fields Dy auto-fill suggestions (#12122)', () => {
     expect(ok.suggestions).toHaveLength(1);
     expect(ok.suggestions[0]?.proposedValue).toBe('trien_lam');
     expect(onUsage).toHaveBeenCalledWith({ inputTokens: 120, outputTokens: 35 });
+  });
+
+  it('rejects ambiguous single-group dot-thousands decimals in CSV import and blank strings in fill proposals', () => {
+    const decimalDef = { fieldType: 'decimal' as const, options: null };
+    expect(parseCustomFieldCsvCell(decimalDef, '1.500')).toEqual({ ok: false, code: 'ambiguous_decimal' });
+    expect(parseCustomFieldCsvCell(decimalDef, '1,500')).toEqual({ ok: true, value: '1500' });
+    expect(parseCustomFieldCsvCell(decimalDef, '12.500,50')).toEqual({ ok: true, value: '12500.5' });
+    expect(parseCustomFieldCsvCell(decimalDef, '0.125')).toEqual({ ok: true, value: '0.125' });
+
+    const blankProposal = zCrmCustomFieldFillProposal.safeParse({
+      entityType: 'contact',
+      entityId: ID_TEXT,
+      values: [{ fieldId: ID_DECIMAL, value: '   ', citation: 'Trích dẫn' }],
+    });
+    expect(blankProposal.success).toBe(false);
   });
 });

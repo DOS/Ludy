@@ -1054,7 +1054,12 @@ async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string
       const cite = typeof item.citation === 'string' ? item.citation.trim() : '';
       summaryParts.push(cite ? `${label}: ${val} ("${cite.slice(0, 80)}")` : `${label}: ${val}`);
     }
-    if (summaryParts.length > 0) push(out, 'customFieldUpdates', summaryParts.join(' | '), 1600);
+    if (summaryParts.length > 0) {
+      const MAX_SUMMARY = 7200;
+      const joined = summaryParts.join('\n');
+      const rendered = joined.length > MAX_SUMMARY ? `${joined.slice(0, MAX_SUMMARY - 3)}...` : joined;
+      push(out, 'customFieldUpdates', rendered, MAX_SUMMARY);
+    }
   }
   if (typeof p.reason === 'string' && p.reason.trim()) push(out, 'fillEvidence', p.reason, 240);
   return out;

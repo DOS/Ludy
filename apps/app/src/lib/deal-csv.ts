@@ -7,7 +7,9 @@ import {
   DEAL_IMPORT_MAX_ROWS,
   DEAL_TITLE_MAX,
   isCalendarDate,
+  parseCustomFieldCsvCell,
   zDealAmount,
+  type CrmCustomFieldDefinition,
   type DealImportErrorCode,
   type DealImportRowInput,
   type PipelineStage,
@@ -332,6 +334,13 @@ export interface DealCsvPreviewRow {
   errorCode: DealImportErrorCode | null;
 }
 
+export interface DealCsvCustomFieldWarning {
+  rowNo: number;
+  fieldId: string;
+  fieldName: string;
+  code: string;
+}
+
 export interface DealCsvPreviewSummary {
   items: DealCsvPreviewRow[];
   validCount: number;
@@ -339,6 +348,7 @@ export interface DealCsvPreviewSummary {
   stageFallbackCount: number;
   // Exact decimal string computed via Decimal from @ludy/l10n-vn.
   totalAmount: string;
+  customFieldWarnings: DealCsvCustomFieldWarning[];
 }
 
 function buildStageLookup(stages: readonly PipelineStage[]) {
@@ -376,8 +386,11 @@ export function previewDealCsvRows(
   stages: readonly PipelineStage[],
   baseCurrency = 'VND',
   customFieldMapping?: readonly (string | null)[],
+  customFieldDefs?: readonly CrmCustomFieldDefinition[],
 ): DealCsvPreviewSummary {
   const resolveStage = buildStageLookup(stages);
+  const defById = new Map((customFieldDefs ?? []).map((d) => [d.id, d]));
+  const customFieldWarnings: DealCsvCustomFieldWarning[] = [];
   const indexOf = (field: DealImportField): number => mapping.indexOf(field);
   const pick = (cells: readonly string[], field: DealImportField): string => {
     const idx = indexOf(field);
@@ -440,7 +453,17 @@ export function previewDealCsvRows(
         const cfKey = customFieldMapping[colIdx];
         if (!cfKey) continue;
         const cellVal = (cells[colIdx] ?? '').trim();
-        if (cellVal !== '') customFields[cfKey] = cellVal.slice(0, 500);
+        if (cellVal !== '') {
+          const sliced = cellVal.slice(0, 500);
+          customFields[cfKey] = sliced;
+          const def = defById.get(cfKey);
+          if (def) {
+            const parsedCf = parseCustomFieldCsvCell(def, sliced);
+            if (!parsedCf.ok) {
+              customFieldWarnings.push({ rowNo, fieldId: cfKey, fieldName: def.name, code: parsedCf.code });
+            }
+          }
+        }
       }
     }
 
@@ -475,6 +498,7 @@ export function previewDealCsvRows(
     errorCount,
     stageFallbackCount,
     totalAmount: total.toFixed(),
+    customFieldWarnings,
   };
 }
 

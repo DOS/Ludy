@@ -65297,6 +65297,8 @@ export const vi = {
     },
     csv: {
       groupLabel: 'Trường tùy chỉnh',
+      previewWarnings: '{count} ô trường tùy chỉnh không đúng định dạng hoặc khác loại bản ghi và sẽ bị bỏ qua khi nhập (dòng: {rows}).',
+      rejectedSummary: '{count} ô trường tùy chỉnh đã bị bỏ qua do không hợp lệ hoặc khác loại bản ghi (dòng: {rows}).',
     },
   },
 } as const;

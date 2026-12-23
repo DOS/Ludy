@@ -185,13 +185,23 @@ export const zCrmCustomFieldImportCells = z
   .refine((obj) => Object.keys(obj).length <= CRM_CUSTOM_FIELD_MAX_ACTIVE, 'too_many_custom_fields');
 export type CrmCustomFieldImportCells = z.infer<typeof zCrmCustomFieldImportCells>;
 
+export const zCrmCustomFieldRejectedCell = z.strictObject({
+  rowNo: z.number().int().min(1),
+  fieldId: zId,
+  code: z.string(),
+});
+export type CrmCustomFieldRejectedCell = z.infer<typeof zCrmCustomFieldRejectedCell>;
+
 export const CRM_CUSTOM_FIELD_SUGGEST_SOURCE_KINDS = ['conversation', 'note', 'dossier', 'profile'] as const;
 export type CrmCustomFieldSuggestSourceKind = (typeof CRM_CUSTOM_FIELD_SUGGEST_SOURCE_KINDS)[number];
 export const zCrmCustomFieldSuggestSourceKind = z.enum(CRM_CUSTOM_FIELD_SUGGEST_SOURCE_KINDS);
 
 export const zCrmCustomFieldFillProposalEntry = z.strictObject({
   fieldId: zId,
-  value: z.union([z.string().max(CRM_CUSTOM_FIELD_TEXT_MAX), z.boolean()]),
+  value: z.union([
+    z.string().max(CRM_CUSTOM_FIELD_TEXT_MAX).refine((v) => v.trim().length > 0, 'non_empty_value'),
+    z.boolean(),
+  ]),
   citation: z.string().trim().min(1).max(240),
   sourceKind: zCrmCustomFieldSuggestSourceKind.optional(),
   sourceId: zId.optional(),
@@ -378,8 +388,13 @@ export function parseCustomFieldCsvCell(
     }
     case 'decimal': {
       const noSpaces = trimmed.replace(/\s+/g, '');
-      // Accept canonical decimal strings (12500.50), comma-grouped thousands with dot decimal (12,500.50),
-      // or unambiguous Vietnamese comma decimal (12500,5 or 12.500,50); reject ambiguous single-group 1.500.
+      // Reject ambiguous single-group dot-thousands like `1.500` (Vietnamese files mean 1500, while canonical decimal means 1.5);
+      // leading-zero decimals like `0.125` stay unambiguous.
+      if (/^-?[1-9]\d{0,2}\.\d{3}$/.test(noSpaces)) {
+        return { ok: false, code: 'ambiguous_decimal' };
+      }
+      // Accept canonical decimal strings (12500.50, 0.125), comma-grouped thousands with optional dot decimal (1,500 or 12,500.50),
+      // or unambiguous Vietnamese comma decimal (12500,5 or 12.500,50).
       let cleaned = noSpaces;
       if (/^-?\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$/.test(noSpaces)) {
         cleaned = noSpaces.replace(/,/g, '');

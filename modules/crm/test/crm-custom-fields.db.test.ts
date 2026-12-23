@@ -375,7 +375,13 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
     });
     expect(zaloDeals.items.map((d) => d.title)).toEqual(['Deal Zalo']);
 
-    // Stage and commit contact CSV import with custom fields.
+    const cfContactBudget = await exec<CrmCustomFieldDefinition>(o, 'crm.custom_field.create', {
+      entityType: 'contact',
+      name: 'Ngân sách CSV',
+      fieldType: 'decimal',
+    });
+
+    // Stage and commit contact CSV import with custom fields (including an ambiguous decimal that must be reported in customFieldRejects).
     const staged = await exec<ImportPreview>(o, 'crm.import.stage', {
       filename: 'contacts.csv',
       rows: [
@@ -387,9 +393,13 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       batchId: staged.batch.id,
       onDuplicate: 'skip',
       createCompanies: false,
-      customFields: [{ rowNo: 1, values: { [cfContactNote.id]: 'Hồ Chí Minh' } }],
+      customFields: [
+        { rowNo: 1, values: { [cfContactNote.id]: 'Hồ Chí Minh', [cfContactBudget.id]: '12.500,50' } },
+        { rowNo: 2, values: { [cfContactBudget.id]: '1.500' } },
+      ],
     });
     expect(committed.batch.createdRows).toBe(2);
+    expect(committed.customFieldRejects).toEqual([{ rowNo: 2, fieldId: cfContactBudget.id, code: 'ambiguous_decimal' }]);
 
     const hcmContacts = await query<{ items: Array<{ name: string }> }>(o, 'crm.contact.list', {
       filters: { v: 1, all: [{ field: `cf:${cfContactNote.id}`, op: 'contains', value: 'ho chi minh' }] },
@@ -514,6 +524,22 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       value: 'hoa.pdpl@example.test',
     });
     expect(found.matches.some((m) => m.table === 'ludy_crm.custom_field_value' && m.count >= 1)).toBe(true);
+
+    // A party holding custom field values cannot flip its kind (would orphan contact/company values and bypass PDPL erase).
+    await expectDomainError(
+      exec(o, 'kernel.party.update', {
+        partyId: contactId,
+        version: 1,
+        name: 'Phạm Hoa',
+        taxCode: null,
+        address: null,
+        email: 'hoa.pdpl@example.test',
+        phone: null,
+        kind: 'organization',
+      }),
+      'PARTY_KIND_LOCKED',
+      409,
+    );
 
     await exec(o, 'kernel.personal_data.erase', {
       value: 'hoa.pdpl@example.test',

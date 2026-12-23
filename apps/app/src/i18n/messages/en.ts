@@ -65291,6 +65291,8 @@ export const en = {
     },
     csv: {
       groupLabel: 'Custom fields',
+      previewWarnings: '{count} custom field cell(s) have invalid values or mismatched record types and will be skipped on import (rows: {rows}).',
+      rejectedSummary: '{count} custom field cell(s) were skipped because of invalid values or mismatched record types (rows: {rows}).',
     },
   },
 } as const satisfies CatalogShape<Messages>;

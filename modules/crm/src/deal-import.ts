@@ -14,6 +14,7 @@ import {
   spreadKeys,
   zDealAmount,
   zDealImportCsvInput,
+  type CrmCustomFieldRejectedCell,
   type DealImportCsvResult,
   type DealImportErrorCode,
   type DealImportRowInput,
@@ -743,6 +744,8 @@ export const dealImportCsv = defineCommand({
       }
     }
 
+    let dealCustomFieldRejects: CrmCustomFieldRejectedCell[] = [];
+
     // Batch write 3: Deals + stage history, generating sort keys once per touched stage under the pipeline lock.
     if (dealsToCreate.length > 0) {
       const dealsByStage = new Map<string, PlannedDeal[]>();
@@ -830,10 +833,12 @@ export const dealImportCsv = defineCommand({
         await ctx.activity('kernel.party', d.partyId, 'deal.created', 'Nhập cơ hội từ CSV');
       }
 
+      let customFieldRejects: Array<{ rowNo: number; fieldId: string; code: string }> = [];
       const customFieldAssignments: CsvCustomFieldRowAssignment[] = [];
       for (const d of dealsToCreate) {
         if (d.customFields) {
           customFieldAssignments.push({
+            rowNo: d.rowNo,
             entityType: 'deal',
             entityId: d.id,
             cells: d.customFields,
@@ -842,7 +847,11 @@ export const dealImportCsv = defineCommand({
         }
       }
       if (customFieldAssignments.length > 0) {
-        await applyCsvCustomFieldValues(ctx, userId, customFieldAssignments);
+        const cfResult = await applyCsvCustomFieldValues(ctx, userId, customFieldAssignments);
+        customFieldRejects = cfResult.rejected;
+      }
+      if (customFieldRejects.length > 0) {
+        dealCustomFieldRejects = customFieldRejects;
       }
     }
 
@@ -857,8 +866,12 @@ export const dealImportCsv = defineCommand({
       duplicateRows,
       errorRows,
     };
-    ctx.audit(summary);
-    return { ...summary, rows };
+    ctx.audit({ ...summary, customFieldRejectedCells: dealCustomFieldRejects.length });
+    return {
+      ...summary,
+      rows,
+      ...(dealCustomFieldRejects.length > 0 ? { customFieldRejects: dealCustomFieldRejects } : {}),
+    };
   },
 });
 

@@ -30,6 +30,7 @@ import {
   type CrmCustomFieldDefinition,
   type CrmCustomFieldEntityType,
   type CrmCustomFieldOption,
+  type CrmCustomFieldRejectedCell,
   type CrmCustomFieldScalarValue,
   type CrmCustomFieldSuggestSourceKind,
   type CrmCustomFieldType,
@@ -1196,6 +1197,7 @@ export function crmCustomFieldFilterResolver(
 // ============================================================================
 
 export interface CsvCustomFieldRowAssignment {
+  rowNo: number;
   entityType: CrmCustomFieldEntityType;
   entityId: string;
   cells: Record<string, string>;
@@ -1205,6 +1207,7 @@ export interface CsvCustomFieldRowAssignment {
 export interface CsvCustomFieldApplyResult {
   written: number;
   updatedEntityIds: Set<string>;
+  rejected: CrmCustomFieldRejectedCell[];
 }
 
 export async function applyCsvCustomFieldValues(
@@ -1213,7 +1216,8 @@ export async function applyCsvCustomFieldValues(
   assignments: readonly CsvCustomFieldRowAssignment[],
 ): Promise<CsvCustomFieldApplyResult> {
   const updatedEntityIds = new Set<string>();
-  if (assignments.length === 0) return { written: 0, updatedEntityIds };
+  const rejected: CrmCustomFieldRejectedCell[] = [];
+  if (assignments.length === 0) return { written: 0, updatedEntityIds, rejected };
   const entityTypes = [...new Set(assignments.map((a) => a.entityType))];
   const defs = await ctx.trx
     .selectFrom('ludy_crm.custom_field_definition')
@@ -1236,7 +1240,6 @@ export async function applyCsvCustomFieldValues(
     .orderBy('id', 'asc')
     .forShare()
     .execute();
-  if (defs.length === 0) return { written: 0, updatedEntityIds };
 
   const defByTypeAndId = new Map<string, CrmCustomFieldDefinition>();
   for (const r of defs) {
@@ -1267,12 +1270,24 @@ export async function applyCsvCustomFieldValues(
 
   for (const item of assignments) {
     for (const [fieldId, rawCell] of Object.entries(item.cells)) {
+      if (rawCell.trim().length === 0) continue;
       const def = defByTypeAndId.get(`${item.entityType}:${fieldId}`);
-      if (!def) continue;
+      if (!def) {
+        rejected.push({ rowNo: item.rowNo, fieldId, code: 'unknown_or_mismatched_field' });
+        continue;
+      }
       const parsed = parseCustomFieldCsvCell(def, rawCell);
-      if (!parsed.ok || parsed.value === null) continue;
+      if (!parsed.ok) {
+        rejected.push({ rowNo: item.rowNo, fieldId, code: parsed.code });
+        continue;
+      }
+      if (parsed.value === null) continue;
       const checked = validateCustomFieldValue(def, parsed.value);
-      if (!checked.ok || checked.normalized === null) continue;
+      if (!checked.ok) {
+        rejected.push({ rowNo: item.rowNo, fieldId, code: checked.code });
+        continue;
+      }
+      if (checked.normalized === null) continue;
       const row: InsertRow = {
         org_id: ctx.orgId,
         field_id: def.id,
@@ -1337,7 +1352,7 @@ export async function applyCsvCustomFieldValues(
     for (const r of inserted) updatedEntityIds.add(r.entity_id);
     written += inserted.length;
   }
-  return { written, updatedEntityIds };
+  return { written, updatedEntityIds, rejected };
 }
 
 export const crmCustomFieldCommands = [
