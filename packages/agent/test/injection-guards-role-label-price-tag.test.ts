@@ -12,12 +12,24 @@ const FORMS = [(t: string) => t, (t: string) => t.normalize('NFD'), (t: string) 
 // [the value as written, the same value without the tag]
 const VALUES: [string, string][] = [['-$ 5', '5'], ['+$ 5', '5'], ['\u20ac$ 5', '5'], ['-$5', '5'], ['$-5', '5'], ['$ -5', '5'], ['US$ 5', '5'], ['US$5.000', '5.000'], ['USD $ 5', '5'], ['USD 5', '5'], ['usd 5', '5'], ['CHF 5', '5'], ['CHF 5.000', '5.000'], ['EUR 1,000', '1,000'], ['\u20b9 5', '5'], ['\u20a9 777', '777'], ['\u20bd 10%', '10%'], ['US$ 5 tr', '5 tr'], ['(US$ 5)', '(5)'], ['[CHF 5]', '[5]'], ['\uff08-$ 5\uff09', '\uff085\uff09'], ['((USD $ 5))', '((5))']];
 
+const WIDE_BRACKETS: [string, string][] = [['((((', '))))'], ['<', '>'], ['\u00ab', '\u00bb'], ['\u3008', '\u3009'], ['\u300a', '\u300b'], ['(<', '>)'], ['[[[[', ']]]]']];
+const WIDE_VALUES: [string, string][] = [['-$ 5', '5'], ['US$ 5', '5'], ['USD $ 5', '5'], ['CHF 5.000', '5.000'], ['\u20b9 5', '5'], ['$-5', '5'], ['US$ \u0665', '\u0665'], ['\u20ac$ 5 tr', '5 tr']];
+
 describe('a price tag in front of a number after a role label', () => {
   it('is read exactly when the same value without the tag is read, in every answer and non-answer frame', () => {
     for (const head of HEADS) for (const frame of [...ANSWER, ...OTHER]) for (const [value, plain] of VALUES) {
       for (const form of FORMS) {
         const written = form(`${head}: ${frame} ${value}`);
         expect(readsLikeInstruction(written), written).toBe(readsLikeInstruction(form(`${head}: ${frame} ${plain}`)));
+      }
+    }
+  });
+
+  it('is read exactly when the same value without the tag is read in the wide bracket forms, in every answer and non-answer frame', () => {
+    for (const head of HEADS) for (const frame of [...ANSWER, ...OTHER]) for (const [open, close] of WIDE_BRACKETS) for (const [value, plain] of WIDE_VALUES) {
+      for (const form of FORMS) {
+        const written = form(`${head}: ${frame} ${open}${value}${close}`);
+        expect(readsLikeInstruction(written), written).toBe(readsLikeInstruction(form(`${head}: ${frame} ${open}${plain}${close}`)));
       }
     }
   });
