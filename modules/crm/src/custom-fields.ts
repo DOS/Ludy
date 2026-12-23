@@ -563,6 +563,8 @@ export const crmCustomFieldSetValues = defineCommand({
       .where('entity_type', '=', input.entityType)
       .where('archived_at', 'is', null)
       .where('id', 'in', fieldIds)
+      .orderBy('id', 'asc')
+      .forShare()
       .execute();
 
     const defById = new Map(defs.map((d) => [d.id, toDefinition(d as DefRow)]));
@@ -1231,6 +1233,8 @@ export async function applyCsvCustomFieldValues(
     .where('org_id', '=', ctx.orgId)
     .where('entity_type', 'in', entityTypes)
     .where('archived_at', 'is', null)
+    .orderBy('id', 'asc')
+    .forShare()
     .execute();
   if (defs.length === 0) return { written: 0, updatedEntityIds };
 

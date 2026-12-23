@@ -625,7 +625,7 @@ export const importCommit = defineCommand({
   sideEffect: 'internal',
   access: IMPORTERS,
   handler: async (ctx, input): Promise<ImportCommitted> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     await expireStale(ctx);
     const batch = await lockBatch(ctx, input.batchId);
     // A second commit changes nothing and answers the first one's counts. The rows that were not imported are not kept (the staged

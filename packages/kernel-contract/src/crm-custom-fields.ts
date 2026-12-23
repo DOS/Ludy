@@ -312,14 +312,24 @@ export function validateCustomFieldValue(
       const trimmed = raw.trim();
       if (trimmed.length === 0) return { ok: true, value: empty, normalized: null };
       if (!CRM_CUSTOM_FIELD_NUMBER_RE.test(trimmed)) return { ok: false, code: 'invalid_number' };
-      return { ok: true, value: { ...empty, numericValue: trimmed }, normalized: trimmed };
+      const neg = trimmed.startsWith('-');
+      const digits = (neg ? trimmed.slice(1) : trimmed).replace(/^0+(?=\d)/, '');
+      const canonical = digits === '0' ? '0' : `${neg ? '-' : ''}${digits}`;
+      return { ok: true, value: { ...empty, numericValue: canonical }, normalized: canonical };
     }
     case 'decimal': {
       if (typeof raw !== 'string') return { ok: false, code: 'expected_decimal_string' };
       const trimmed = raw.trim();
       if (trimmed.length === 0) return { ok: true, value: empty, normalized: null };
       if (!CRM_CUSTOM_FIELD_DECIMAL_RE.test(trimmed)) return { ok: false, code: 'invalid_decimal' };
-      return { ok: true, value: { ...empty, numericValue: trimmed }, normalized: trimmed };
+      const neg = trimmed.startsWith('-');
+      const unsigned = neg ? trimmed.slice(1) : trimmed;
+      const [rawInt, rawFrac] = unsigned.split('.');
+      const intPart = (rawInt ?? '0').replace(/^0+(?=\d)/, '');
+      const fracPart = rawFrac ? rawFrac.replace(/0+$/, '') : '';
+      const body = fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
+      const canonical = body === '0' ? '0' : `${neg ? '-' : ''}${body}`;
+      return { ok: true, value: { ...empty, numericValue: canonical }, normalized: canonical };
     }
     case 'date': {
       if (typeof raw !== 'string') return { ok: false, code: 'expected_date' };

@@ -64,12 +64,13 @@ suite('CRM custom fields RLS, PDPL MCP redaction, and zero-PII audit invariants 
   async function setupOrg(label: string) {
     const db = createDb(pools[0] as pg.Pool);
     const owner = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${label}-owner-${randomUUID().slice(0, 8)}@crm-cf-inv.test`, name: null });
+    const admin = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${label}-admin-${randomUUID().slice(0, 8)}@crm-cf-inv.test`, name: null });
     const member = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${label}-member-${randomUUID().slice(0, 8)}@crm-cf-inv.test`, name: null });
     const viewer = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${label}-viewer-${randomUUID().slice(0, 8)}@crm-cf-inv.test`, name: null });
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${label}`);
     await queryAdmin(
-      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')",
-      [orgId, member, viewer],
+      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')",
+      [orgId, admin, member, viewer],
     );
     await queryAdmin('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [orgId]);
 
@@ -89,7 +90,7 @@ suite('CRM custom fields RLS, PDPL MCP redaction, and zero-PII audit invariants 
       mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Dy', scopes, kind },
     });
 
-    return { orgId, owner, member, viewer, grant, mcpActor };
+    return { orgId, owner, admin, member, viewer, grant, mcpActor };
   }
 
   beforeAll(async () => {
@@ -217,7 +218,71 @@ suite('CRM custom fields RLS, PDPL MCP redaction, and zero-PII audit invariants 
     );
     expect(crossOrgErr.status).toBe(404);
 
-    // 4. Zero raw PII or custom field values in ludy_kernel.audit_event.
+    // 4. Approval-time provenance guard: crm.custom_field.fill_approved refuses overwriting a human-verified value (409),
+    // while canonical decimal equality ('12500.50' === '12500.5') preserves existing human verification without false conflict.
+    const cfBudget = await rt.execute<CrmCustomFieldDefinition>(
+      'crm.custom_field.create',
+      { entityType: 'contact', name: 'Ngân sách dự kiến', fieldType: 'decimal', dataClass: 'internal' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.custom_field.set_values',
+      {
+        entityType: 'contact',
+        entityId: contactA,
+        values: [{ fieldId: cfBudget.id, value: '12500.5' }],
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const engageGrantA = await orgA.grant(orgA.owner, ['ludy.read', 'ludy.engage.write'], 'company');
+    const engageActorA = orgA.mcpActor(orgA.owner, engageGrantA, ['ludy.read', 'ludy.engage.write'], 'company');
+
+    const overwriteProp = await rt.execute<{ proposalId: string; status: string }>(
+      'crm.custom_field.fill_approved',
+      {
+        payload: {
+          entityType: 'contact',
+          entityId: contactA,
+          values: [{ fieldId: cfInternal.id, value: 'Bán lẻ', citation: 'Khách nhắc ngành bán lẻ' }],
+        },
+      },
+      { actor: engageActorA, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(overwriteProp.status).toBe('pending');
+    const overwriteErr = await refusal(
+      rt.execute(
+        'kernel.proposal.approve',
+        { id: overwriteProp.proposalId, revision: 1 },
+        { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect([overwriteErr.code, overwriteErr.status]).toEqual(['VERIFIED_VALUE_PROTECTED', 409]);
+
+    const sameDecimalProp = await rt.execute<{ proposalId: string; status: string }>(
+      'crm.custom_field.fill_approved',
+      {
+        payload: {
+          entityType: 'contact',
+          entityId: contactA,
+          values: [{ fieldId: cfBudget.id, value: '12500.50', citation: 'Ngân sách 12500.50 triệu' }],
+        },
+      },
+      { actor: engageActorA, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(sameDecimalProp.status).toBe('pending');
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: sameDecimalProp.proposalId, revision: 1 },
+      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const persistedBudget = await queryAdmin<{ source: string; human_verified_at: Date | null }>(
+      'SELECT source, human_verified_at FROM ludy_crm.custom_field_value WHERE org_id = $1 AND field_id = $2 AND entity_id = $3',
+      [orgA.orgId, cfBudget.id, contactA],
+    );
+    expect(persistedBudget[0]?.source).toBe('human');
+    expect(persistedBudget[0]?.human_verified_at).not.toBeNull();
+
+    // 5. Zero raw PII or custom field values in ludy_kernel.audit_event.
     const auditRows = await queryAdmin<{ detail: unknown }>(
       'SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1',
       [orgA.orgId],
