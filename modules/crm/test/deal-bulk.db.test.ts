@@ -470,6 +470,48 @@ suite('crm.deal.bulk_update on PostgreSQL (#11030)', () => {
     expect(r2.updatedIds).toHaveLength(4);
   });
 
+  it('does not drop a deal during reassign_owner when a concurrent transaction updates its stage_id while holding the row lock (#12026)', async () => {
+    const o = await createTestOrg();
+    const deal = await makeDeal(o, { title: 'Concurrent Stage Change Deal', ownerUserId: o.owner });
+    const nextStage = o.stages.find((s) => s.kind === 'open' && s.id !== deal.stageId)!;
+
+    // Hold the deal row lock in a separate transaction and change stage_id before committing,
+    // exercising PostgreSQL READ COMMITTED EvalPlanQual recheck on lockDealsInOrder.
+    const lockClient = await adminPool.connect();
+    try {
+      await lockClient.query('BEGIN');
+      await lockClient.query(`UPDATE ludy_crm.deal SET stage_id = $3, version = version + 1 WHERE org_id = $1 AND id = $2`, [
+        o.orgId,
+        deal.id,
+        nextStage.id,
+      ]);
+
+      const bulkPromise = exec<DealBulkUpdateResult>(o, 'crm.deal.bulk_update', {
+        action: 'reassign_owner',
+        dealIds: [deal.id],
+        ownerUserId: o.member,
+      });
+
+      // Wait briefly so reassign_owner is waiting on the deal row lock before we commit the stage change.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await lockClient.query('COMMIT');
+
+      const res = await bulkPromise;
+      expect(res).toEqual({ updatedIds: [deal.id], skippedIds: [] });
+    } catch (err) {
+      await lockClient.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      lockClient.release();
+    }
+
+    const { rows } = await adminPool.query<{ stage_id: string; owner_user_id: string | null }>(
+      `SELECT stage_id, owner_user_id FROM ludy_crm.deal WHERE org_id = $1 AND id = $2`,
+      [o.orgId, deal.id],
+    );
+    expect(rows[0]).toEqual({ stage_id: nextStage.id, owner_user_id: o.member });
+  });
+
   it('enforces DEAL_OWNER_LOCKED_BY_ORDER for members on reassign_owner with atomic rollback, while allowing no-ops, non-confirmed orders, admins, and owners (#11073)', async () => {
     const o = await createTestOrg();
     const quoteLine = {

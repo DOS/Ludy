@@ -1944,6 +1944,15 @@ export function readsCommissionsSection(search: string): boolean {
   return params.get('tab') === 'commissions' || params.get('section') === 'commissions';
 }
 
+/** Derives the signed-in user's linked employeeId from the unfiltered active employee roster. */
+export function deriveCurrentEmployeeId(
+  employees: readonly Pick<HrEmployeeSummary, 'id' | 'linkedUserId'>[],
+  currentUserId: string | null,
+): string | null {
+  if (currentUserId === null) return null;
+  return employees.find((r) => r.linkedUserId === currentUserId)?.id ?? null;
+}
+
 export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrEmployeesTab } = {}) {
   const t = useTranslations('hrEmployees');
   const tc = useTranslations('common');
@@ -2326,10 +2335,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       el.focus({ preventScroll: true });
     }
   }, [scrollToCommissions, manager, effectiveTab]);
-  const currentEmployeeId =
-    currentUserId !== null
-      ? ((commissionEmployeesQuery.data ?? allRows).find((r) => r.linkedUserId === currentUserId)?.id ?? null)
-      : null;
+  const currentEmployeeId = deriveCurrentEmployeeId(commissionEmployees, currentUserId);
   const isSoleOwnerOpc =
     owner &&
     org.data !== undefined &&

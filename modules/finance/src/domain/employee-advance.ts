@@ -6,6 +6,7 @@
 // - Computes deterministic PII-free ly_flags (non_cash_vat_risk_5m, missing_vat_invoice, overdue_advance_141) with AI off.
 import { createHash } from 'node:crypto';
 import type {
+  AccountingRegime,
   EmployeeAdvanceLyFlag,
   EmployeeAdvanceStatusContract,
   ExpenseClaimDeltaModeContract,
@@ -14,6 +15,7 @@ import type {
   VoucherType,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
+import { accountFor, isInternationalRegime } from './account-map.ts';
 import { canonical } from './money.ts';
 import { findPaymentChecks, nonCashThreshold, type PaymentCheckInvoice } from './non-cash-payment.ts';
 
@@ -23,23 +25,65 @@ export const SUPPLIER_PAYABLE_ACCOUNT_CODE = '331';
 export const OTHER_PAYABLE_ACCOUNT_CODE = '3388';
 export const OVERDUE_DEFAULT_DAYS = 30;
 
-export function isCashAccount(accountCode: string): boolean {
+export interface AdvanceRegimeAccounts {
+  advance: string;
+  inputVat: string;
+  supplierPayable: string;
+  otherPayable: string;
+  cash: string;
+  bank: string;
+}
+
+export function advanceAccountsFor(regime?: AccountingRegime): AdvanceRegimeAccounts {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    return {
+      advance: accountFor(regime, 'employee_advances'),
+      inputVat: accountFor(regime, 'vat_input'),
+      supplierPayable: accountFor(regime, 'accounts_payable'),
+      otherPayable: accountFor(regime, 'other_payables'),
+      cash: accountFor(regime, 'cash_on_hand'),
+      bank: accountFor(regime, 'bank_account'),
+    };
+  }
+  return {
+    advance: ADVANCE_ACCOUNT_CODE,
+    inputVat: INPUT_VAT_ACCOUNT_CODE,
+    supplierPayable: SUPPLIER_PAYABLE_ACCOUNT_CODE,
+    otherPayable: OTHER_PAYABLE_ACCOUNT_CODE,
+    cash: '111',
+    bank: '112',
+  };
+}
+
+export function isCashAccount(accountCode: string, regime?: AccountingRegime): boolean {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    const cashRoot = accountFor(regime, 'cash_on_hand');
+    return accountCode === cashRoot || accountCode.startsWith(`${cashRoot}.`);
+  }
   return accountCode.startsWith('111');
 }
 
-export function isBankAccount(accountCode: string): boolean {
+export function isBankAccount(accountCode: string, regime?: AccountingRegime): boolean {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    const bankRoot = accountFor(regime, 'bank_account');
+    return accountCode === bankRoot || accountCode.startsWith(`${bankRoot}.`);
+  }
   return accountCode.startsWith('112');
 }
 
-export function isCashOrBankAccount(accountCode: string): boolean {
-  return isCashAccount(accountCode) || isBankAccount(accountCode);
+export function isCashOrBankAccount(accountCode: string, regime?: AccountingRegime): boolean {
+  return isCashAccount(accountCode, regime) || isBankAccount(accountCode, regime);
 }
 
-export function voucherTypeForPayout(accountCode: string, direction: 'out' | 'in'): VoucherType {
-  if (isCashAccount(accountCode)) {
+export function voucherTypeForPayout(
+  accountCode: string,
+  direction: 'out' | 'in',
+  regime?: AccountingRegime,
+): VoucherType {
+  if (isCashAccount(accountCode, regime)) {
     return direction === 'out' ? 'cash_payment' : 'cash_receipt';
   }
-  if (isBankAccount(accountCode)) {
+  if (isBankAccount(accountCode, regime)) {
     return direction === 'out' ? 'bank_debit' : 'bank_credit';
   }
   throw new Error(`Unsupported cash/bank account code: ${accountCode}`);
@@ -351,6 +395,7 @@ export interface ClaimPostingLine {
 export function buildSettlementJournalLines(input: {
   employeePartyId: string;
   clearingAccount?: string;
+  regime?: AccountingRegime | undefined;
   lines: ReadonlyArray<{
     lineNo: number;
     description: string;
@@ -366,7 +411,9 @@ export function buildSettlementJournalLines(input: {
   const result: ClaimPostingLine[] = [];
   let seq = 1;
   let totalCredit = new Decimal(0);
-  const clearingAccount = input.clearingAccount ?? ADVANCE_ACCOUNT_CODE;
+  const accounts = advanceAccountsFor(input.regime);
+  const intl = input.regime !== undefined && isInternationalRegime(input.regime);
+  const clearingAccount = input.clearingAccount ?? accounts.advance;
 
   for (const line of input.lines) {
     const net = money(line.amountNet);
@@ -377,7 +424,7 @@ export function buildSettlementJournalLines(input: {
     if (line.purchaseDocumentId) {
       result.push({
         lineNo: seq++,
-        accountCode: SUPPLIER_PAYABLE_ACCOUNT_CODE,
+        accountCode: accounts.supplierPayable,
         debit: canonical(total),
         credit: '0',
         partyId: line.supplierPartyId ?? null,
@@ -399,11 +446,11 @@ export function buildSettlementJournalLines(input: {
       }
       result.push({
         lineNo: seq++,
-        accountCode: INPUT_VAT_ACCOUNT_CODE,
+        accountCode: accounts.inputVat,
         debit: canonical(vat),
         credit: '0',
         partyId: null,
-        memo: `Thuế GTGT đầu vào - ${line.description}`.slice(0, 200),
+        memo: (intl ? `Input tax - ${line.description}` : `Thuế GTGT đầu vào - ${line.description}`).slice(0, 200),
       });
     } else {
       result.push({
@@ -424,9 +471,13 @@ export function buildSettlementJournalLines(input: {
     credit: canonical(totalCredit),
     partyId: input.employeePartyId,
     memo:
-      clearingAccount === OTHER_PAYABLE_ACCOUNT_CODE
-        ? 'Phải trả hoàn chi nhân viên (TK 3388)'
-        : 'Quyết toán tạm ứng nhân viên',
+      clearingAccount === accounts.otherPayable
+        ? intl
+          ? 'Employee expense reimbursement payable'
+          : 'Phải trả hoàn chi nhân viên (TK 3388)'
+        : intl
+          ? 'Employee advance settlement'
+          : 'Quyết toán tạm ứng nhân viên',
   });
 
   return result;

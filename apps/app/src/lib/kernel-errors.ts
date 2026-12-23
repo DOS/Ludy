@@ -4,7 +4,7 @@
 // the fallback for codes not listed here. test/kernel-errors.test.ts checks that every code the kernel raises is
 // either listed here or named there as one the SPA never shows.
 import type { Locale } from '../i18n/locale.ts';
-import type { Translate } from '../i18n/runtime.ts';
+import { ensureLocaleChunksLoaded, isLocaleChunkLoaded, type Translate } from '../i18n/runtime.ts';
 
 // The language the kernel writes its messages in.
 export const KERNEL_LOCALE: Locale = 'vi';
@@ -4056,6 +4056,12 @@ function ruleOf(code: KernelErrorCode, details: unknown): KernelErrorRule | null
 export function kernelErrorMessage(code: string, details: unknown, t: Translate, options: { server: string | null }): string | null {
   if (!isKernelErrorCode(code)) return null;
   if (options.server && !LIBRARY_CODES.has(code)) return options.server;
+  // Load the heavy kernelErrors catalog on demand (also warmed on idle after first render in main.tsx, #12172);
+  // callers fall back to generic/server text while the chunk is still in flight.
+  if (!isLocaleChunkLoaded('kernel-errors')) {
+    void ensureLocaleChunksLoaded(['kernel-errors']).catch(() => {});
+    return null;
+  }
   const rule = ruleOf(code, details);
   return rule ? t(`kernelErrors.rules.${rule}`) : t(`kernelErrors.codes.${code}`);
 }

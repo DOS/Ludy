@@ -89,7 +89,7 @@ function portalSessionStorageKey(token: string): string {
   return `${PORTAL_SESSION_STORAGE_PREFIX}${token.trim()}`;
 }
 
-function loadPortalSessionToken(token: string): string | null {
+export function loadPortalSessionToken(token: string): string | null {
   const key = portalSessionStorageKey(token);
   const mem = memoryPortalSessions.get(key);
   if (mem) return mem;
@@ -117,7 +117,7 @@ export function rememberPortalSessionToken(token: string, sessionToken: string):
   }
 }
 
-function forgetPortalSessionToken(token: string): void {
+export function forgetPortalSessionToken(token: string): void {
   const key = portalSessionStorageKey(token);
   memoryPortalSessions.delete(key);
   if (typeof window === 'undefined') return;

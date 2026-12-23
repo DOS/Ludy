@@ -43,10 +43,13 @@ import {
   commissionSourceKindMessageKey,
   commissionStatusBadgeTone,
   commissionStatusMessageKey,
+  countSelfCommissionTotalLines,
+  flattenSelfCommissionPages,
   formatCommissionMoney,
   formatCommissionPercent,
   HR_COMMISSION_APPROVAL_QUERY_PREFIX,
   HR_COMMISSION_DECISION_NOTE_MAX,
+  HR_SELF_COMMISSION_PAGE_SIZE,
   HR_SELF_COMMISSION_QUERY_PREFIX,
   hrCommissionApprovalQueryKey,
   hrCommissionApprovalScopeKey,
@@ -55,12 +58,16 @@ import {
   isNegativeMoney,
   isNonZeroMoney,
   isProgressiveCommissionTier,
+  nextSelfCommissionPageCursor,
   parsePctToMilliUnits,
   parseSignedMoneyToMinorUnits,
   purgeCommissionApprovalQueries,
   purgeCommissionQueriesForTrigger,
   purgeSelfCommissionQueries,
+  resolveCommissionApprovalVisibleData,
+  resolveCommissionBriefFailureAction,
   resolveCommissionLinePermissions,
+  shouldShowSelfCommissionListErrorBanner,
   shouldShowSelfCommissionSection,
   type HrCommissionPlanView,
   type HrCommissionStatementLineView,
@@ -81,6 +88,7 @@ interface ContractSchema {
 
 interface HrStage39cContractExports {
   zHrSelfCommissionStatementList: ContractSchema;
+  zHrSelfCommissionStatementListResult: ContractSchema;
   zHrCommissionStatementList: ContractSchema;
   zHrCommissionStatementApprove: ContractSchema;
   zHrCommissionStatementReject: ContractSchema;
@@ -205,6 +213,7 @@ function makeSummary(
     cancelledCount: 0,
     syncedCount: 0,
     unsyncedApprovedCount: 0,
+    eligibleRevenueVnd: '150000000',
     grossCommissionVnd: '6000000',
     totalClawbackVnd: '0',
     rawNetVnd: '6000000',
@@ -297,10 +306,38 @@ describe('Stage 39C contract Zod schema alignment', () => {
     const selfInput = buildSelfCommissionListInput({
       periodMonth: '2026-12',
       status: 'approved',
+      cursor: LINE_ID_1,
       limit: 500, // clamped to 200
     });
     expect(selfInput.limit).toBe(200);
+    expect(selfInput.cursor).toBe(LINE_ID_1);
     expect(contract.zHrSelfCommissionStatementList.safeParse(selfInput).success).toBe(true);
+
+    // Result schema stays backward-compatible when hasMore/nextCursor are omitted and validates when present
+    const selfResultBase = {
+      employeeId: EMPLOYEE_ID_1,
+      periodMonth: '2026-12',
+      activePlan: makePlan(),
+      summary: makeSummary(),
+      items: [makeLine()],
+    };
+    expect(contract.zHrSelfCommissionStatementListResult.safeParse(selfResultBase).success).toBe(
+      true,
+    );
+    expect(
+      contract.zHrSelfCommissionStatementListResult.safeParse({
+        ...selfResultBase,
+        hasMore: true,
+        nextCursor: LINE_ID_1,
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zHrSelfCommissionStatementListResult.safeParse({
+        ...selfResultBase,
+        hasMore: false,
+        nextCursor: null,
+      }).success,
+    ).toBe(true);
 
     const approvalInput = buildCommissionApprovalListInput({
       legalEntityId: LEGAL_ENTITY_ID,
@@ -621,10 +658,21 @@ describe('Typed RPC actions, offline guards, and salary isolation', () => {
     expect(emptyReject).toEqual({ ok: false, reason: 'reject-note-required' });
     expect(reject).not.toHaveBeenCalled();
 
-    // Live calls succeed with exact input shapes
-    expect((await loadHrSelfCommissionStatement({ client }, { periodMonth: '2026-12' })).ok).toBe(
-      true,
-    );
+    // Live calls succeed with exact input shapes (including cursor + status pagination)
+    expect(
+      (
+        await loadHrSelfCommissionStatement(
+          { client },
+          { periodMonth: '2026-12', status: 'approved', cursor: LINE_ID_1, limit: 100 },
+        )
+      ).ok,
+    ).toBe(true);
+    expect(selfList).toHaveBeenCalledWith({
+      periodMonth: '2026-12',
+      status: 'approved',
+      cursor: LINE_ID_1,
+      limit: 100,
+    });
     expect(
       (
         await loadHrCommissionStatementsForApproval(
@@ -1010,5 +1058,136 @@ describe('Touch targets (minHeight: 48), ops-pulse watch parity, i18n, and hygie
         /ListEmptyComponent=\{null\}|ListFooterComponent=\{null\}|ListHeaderComponent=\{null\}/,
       );
     }
+  });
+});
+
+describe('Stage 39C review follow-ups (#11090): ops-pulse refreshSignal, >100 pagination, and mid-session 403 cleanup', () => {
+  it('computes keyset pagination cursors, deduplicates flattened pages, and isolates load-more errors', () => {
+    expect(HR_SELF_COMMISSION_PAGE_SIZE).toBe(100);
+
+    const page1: HrSelfCommissionStatementListResult = {
+      employeeId: EMPLOYEE_ID_1,
+      periodMonth: '2026-12',
+      activePlan: makePlan(),
+      summary: makeSummary({ draftCount: 60, approvedCount: 55, rejectedCount: 5, cancelledCount: 0 }),
+      items: [makeLine({ id: LINE_ID_1 }), makeLine({ id: LINE_ID_2 })],
+      hasMore: true,
+      nextCursor: LINE_ID_2,
+    };
+    const page2: HrSelfCommissionStatementListResult = {
+      employeeId: EMPLOYEE_ID_1,
+      periodMonth: '2026-12',
+      activePlan: makePlan(),
+      summary: makeSummary({ draftCount: 60, approvedCount: 55, rejectedCount: 5, cancelledCount: 0 }),
+      // Duplicate LINE_ID_2 across pages must be deduplicated cleanly while preserving order
+      items: [makeLine({ id: LINE_ID_2 }), makeLine({ id: LINE_ID_3 })],
+      hasMore: false,
+      nextCursor: null,
+    };
+
+    expect(nextSelfCommissionPageCursor(page1)).toBe(LINE_ID_2);
+    expect(nextSelfCommissionPageCursor(page2)).toBeUndefined();
+    expect(
+      nextSelfCommissionPageCursor({ ...page1, hasMore: true, nextCursor: '   ' }),
+    ).toBeUndefined();
+    expect(
+      nextSelfCommissionPageCursor({ ...page1, items: [], hasMore: true, nextCursor: LINE_ID_1 }),
+    ).toBeUndefined();
+    expect(nextSelfCommissionPageCursor(null)).toBeUndefined();
+
+    const flattened = flattenSelfCommissionPages([page1, null, page2]);
+    expect(flattened.map((row) => row.id)).toEqual([LINE_ID_1, LINE_ID_2, LINE_ID_3]);
+    expect(flattenSelfCommissionPages(undefined)).toEqual([]);
+
+    expect(countSelfCommissionTotalLines(page1.summary)).toBe(120);
+    expect(countSelfCommissionTotalLines(null)).toBe(0);
+
+    expect(
+      shouldShowSelfCommissionListErrorBanner({
+        queryErrorReason: 'refused',
+        isFetchNextPageError: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowSelfCommissionListErrorBanner({
+        queryErrorReason: 'refused',
+        isFetchNextPageError: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowSelfCommissionListErrorBanner({
+        queryErrorReason: 'kernel-step-up',
+        isFetchNextPageError: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('clears cached approval data on mid-session 403 refetch and surfaces 403 directly from Ly brief', () => {
+    const cachedSnapshot = {
+      legalEntityId: LEGAL_ENTITY_ID,
+      periodMonth: '2026-12',
+      summary: makeSummary(),
+      items: [makeLine()],
+    };
+    expect(
+      resolveCommissionApprovalVisibleData({ isError: false, data: cachedSnapshot }),
+    ).toEqual(cachedSnapshot);
+    expect(
+      resolveCommissionApprovalVisibleData({ isError: true, data: cachedSnapshot }),
+    ).toBeNull();
+    expect(
+      resolveCommissionApprovalVisibleData({ isError: false, data: undefined }),
+    ).toBeNull();
+
+    expect(resolveCommissionBriefFailureAction('forbidden')).toBe('access-denied');
+    expect(resolveCommissionBriefFailureAction('department-forbidden')).toBe('access-denied');
+    expect(resolveCommissionBriefFailureAction('kernel-step-up')).toBe('mfa-step-up');
+    expect(resolveCommissionBriefFailureAction('auth')).toBe('revoke-scope');
+    expect(resolveCommissionBriefFailureAction('module-disabled')).toBe('revoke-scope');
+    expect(resolveCommissionBriefFailureAction('rate-limited')).toBe('deterministic-fallback');
+    expect(resolveCommissionBriefFailureAction('refused')).toBe('deterministic-fallback');
+  });
+
+  it('wires Ops Pulse pull-to-refresh signal to embedded approval cards, self pagination, and 403 cleanup', () => {
+    const opsCommandSrc = readFileSync(
+      join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrOpsCommandView.tsx'),
+      'utf8',
+    );
+    expect(opsCommandSrc).toContain('pulseRefreshSignal');
+    expect(opsCommandSrc).toContain('handlePulseRefresh');
+    expect(opsCommandSrc).toMatch(
+      /<HrStaffExpenseApprovalSection(?:(?!\/>)[\s\S])*refreshSignal=\{pulseRefreshSignal\}/,
+    );
+    expect(opsCommandSrc).toMatch(
+      /<HrCommissionApprovalSection(?:(?!\/>)[\s\S])*refreshSignal=\{pulseRefreshSignal\}/,
+    );
+    expect(opsCommandSrc).toContain("onRefresh: activePill === 'pulse' ? handlePulseRefresh : undefined");
+
+    const opsPulseSrc = readFileSync(
+      join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrOpsPulseSection.tsx'),
+      'utf8',
+    );
+    expect(opsPulseSrc).toContain('onRefresh?: () => void');
+    expect(opsPulseSrc).toContain('onRefresh?.()');
+
+    const selfCommissionSrc = readFileSync(
+      join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrSelfCommissionSection.tsx'),
+      'utf8',
+    );
+    expect(selfCommissionSrc).toContain('useInfiniteQuery');
+    expect(selfCommissionSrc).toContain('nextSelfCommissionPageCursor');
+    expect(selfCommissionSrc).toContain('flattenSelfCommissionPages');
+    expect(selfCommissionSrc).toContain('loadMoreInFlightRef');
+    expect(selfCommissionSrc).toContain('SELF_STATUS_FILTERS');
+    expect(selfCommissionSrc).toContain('ChoiceChip');
+    expect(selfCommissionSrc).toContain('gcTime: 0');
+
+    const approvalSrc = readFileSync(
+      join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrCommissionApprovalSection.tsx'),
+      'utf8',
+    );
+    expect(approvalSrc).toContain('resolveCommissionApprovalVisibleData(listQuery)');
+    expect(approvalSrc).toContain('resolveCommissionBriefFailureAction(outcome.reason)');
+    expect(approvalSrc).toContain("failureAction === 'access-denied'");
   });
 });

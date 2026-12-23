@@ -1218,6 +1218,7 @@ describe('Stage 40 S40-4: Global Budget Forecast & Payslips Parity', () => {
         cancelledCount: 0,
         syncedCount: 1,
         unsyncedApprovedCount: 2,
+        eligibleRevenueVnd: '0',
         grossCommissionVnd: '4500.50',
         totalClawbackVnd: '200',
         rawNetVnd: '4300.50',

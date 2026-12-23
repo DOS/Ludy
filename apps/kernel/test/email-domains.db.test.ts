@@ -11,11 +11,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { EmailFrom, EmailSenderDomain, EmailSenderDomainList } from '@ludy/kernel-contract';
-import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
+import { EMAIL_PROVIDER_ACCOUNT_BINDING, type EmailByoProvider, type EmailDeliverabilityHealth, type EmailFrom, type EmailSenderDomain, type EmailSenderDomainList } from '@ludy/kernel-contract';
+import { CredentialVault, parseVaultKey, Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import { createLogProvider } from '@ludy/mail';
 import { EMAIL_DKIM_PROVIDER, configureEmail, dnsNames, emailCommands, emailQueries, newDomainMaterial, type DnsTxtReader, type NewDomainMaterial } from '@ludy/mod-email';
 import { resealCredentials } from '../src/credential-reseal.ts';
-import { claimDueDomains, deferOffAppDomains, runEmailDomainChecks } from '../src/email-domain-check.ts';
+import { runEmailApiV1DomainsList } from '../src/email-api-v1.ts';
+import { checkDomain, claimDueDomains, deferOffAppDomains, runEmailDomainChecks } from '../src/email-domain-check.ts';
+import { runMailJob, sweepMail, type MailJob } from '../src/mail-queue.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -440,14 +443,15 @@ suite('email sender domains on PostgreSQL (#540)', () => {
   });
 
   it('handles +include: SPF prefix, partial SPF timeout when TXT + DKIM pass, and confirmed DMARC removal during TXT timeout (#6276)', async () => {
-    await claimDueDomains(workerDb, 100);
-    const org = await newOwner('partial-dns');
-    const added = await add(org, 'partial-dns.vn');
-    const names = dnsNames('partial-dns.vn', materials.get(`${org.orgId}:partial-dns.vn`)!.dkimSelector);
-    const published = (purpose: string) => added.records.find((r) => r.purpose === purpose)!.value;
-
     configureEmail({ spfInclude: 'spf.provider.test', deploymentFrom: 'Ludy <noreply@ludy.test>' });
     try {
+      // Drain rows from earlier tests (including settled rows whose spf_checked_include now differs from spf.provider.test).
+      await claimDueDomains(workerDb, 100);
+      const org = await newOwner('partial-dns');
+      const added = await add(org, 'partial-dns.vn');
+      const names = dnsNames('partial-dns.vn', materials.get(`${org.orgId}:partial-dns.vn`)!.dkimSelector);
+      const published = (purpose: string) => added.records.find((r) => r.purpose === purpose)!.value;
+
       // 1. +include: verifies and SPF timeout alongside passing TXT + DKIM keeps domain verified without dns_unavailable.
       const plusIncludeDns: DnsTxtReader = {
         readTxt: async (name) => {
@@ -586,6 +590,569 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     expect(outageNotices.map((n) => n.user_id).sort()).toEqual([owner.userId, adminUser].sort());
     for (const notice of outageNotices) {
       expect(notice.detail).toEqual({ domain: 'alert-outage.vn', reason: 'dns_unavailable' });
+    }
+  });
+
+  it('syncs per-org BYO SPF include with checkDomain, senderDomainView, member sender.from, deliverability health, and API v1 domains (#12104)', async () => {
+    await claimDueDomains(workerDb, 100);
+    const byoOrg = await newOwner('byo-spf');
+    const platformOrg = await newOwner('platform-spf');
+    const memberTag = `byo-spf-member-${randomUUID().slice(0, 8)}`;
+    const memberUserId = await upsertIdentity(createDb(pool), {
+      issuer: 'test',
+      subject: memberTag,
+      email: `${memberTag}@example.com`,
+      name: null,
+    });
+    await admin('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [byoOrg.orgId, memberUserId, 'member']);
+    const mcpGrantId = randomUUID();
+    await admin(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Test MCP Client', 'mcp.example.com', $5::text[], $6, clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
+      [byoOrg.orgId, mcpGrantId, byoOrg.userId, `client-${mcpGrantId}`, ['ludy.read'], `oauth-${mcpGrantId}`],
+    );
+    const mcpSenders = () =>
+      api.query<{ senders: Array<{ domain: string; spfOk: boolean | null }>; truncated: boolean }>(
+        'email.mcp.senders',
+        {},
+        {
+          actor: {
+            type: 'user',
+            userId: byoOrg.userId,
+            aal: 'aal1',
+            mcp: { grantId: mcpGrantId, clientId: `client-${mcpGrantId}`, clientName: 'Test MCP Client', scopes: ['ludy.read'], kind: 'company' },
+          },
+          orgId: byoOrg.orgId,
+        },
+      );
+
+    const asFreshOwner = (userId: string) => ({
+      type: 'user' as const,
+      userId,
+      aal: 'aal2' as const,
+      mfaAt: Math.floor(Date.now() / 1000),
+    });
+
+    const apiSecret = `ludy_ak_${randomBytes(24).toString('hex')}`;
+    await api.execute(
+      'kernel.api_key.create',
+      {
+        name: 'BYO SPF API v1 Key',
+        keyPrefix: apiSecret.slice(0, 16),
+        keySha256: sha256Hex(apiSecret),
+        scopes: ['email:read'],
+      },
+      { actor: asFreshOwner(byoOrg.userId), orgId: byoOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const allowAllBilling = { entitlements: async () => ['full'] as const };
+    const apiV1Domains = async () => {
+      const res = await runEmailApiV1DomainsList(
+        api,
+        allowAllBilling,
+        `Bearer ${apiSecret}`,
+        { publicUrl: 'https://app.ludy.vn', mailProvider: 'ses', smtpFrom: 'Ludy <noreply@ludy.test>' },
+      );
+      expect(res.status).toBe('ok');
+      return res.status === 'ok' ? res.data : null;
+    };
+    const memberFrom = (stream: 'system' | 'transactional' | 'marketing') =>
+      api.query<EmailFrom>('email.sender.from', { stream }, { actor: asUser(memberUserId), orgId: byoOrg.orgId });
+    const health = () =>
+      api.query<EmailDeliverabilityHealth>('email.deliverability.health', {}, { actor: asUser(byoOrg.userId), orgId: byoOrg.orgId });
+    const nextCheckDeltaSeconds = async (domainId: string) => {
+      const [row] = await admin<{ sec: string }>(
+        'SELECT extract(epoch FROM next_check_at - now())::text AS sec FROM ludy_email.sender_domain WHERE id = $1',
+        [domainId],
+      );
+      return Number(row?.sec ?? '99999');
+    };
+
+    async function connectByo(who: Owner, provider: EmailByoProvider): Promise<void> {
+      const accountId = randomUUID();
+      const sealed = vault.seal(
+        JSON.stringify({ token: `byo-${provider}-secret` }),
+        { orgId: who.orgId, provider: EMAIL_PROVIDER_ACCOUNT_BINDING, externalAccountId: accountId },
+      );
+      await api.execute(
+        'email.provider.configure',
+        {
+          accountId,
+          provider,
+          webhookKey: randomBytes(16).toString('hex'),
+          webhookConfigured: false,
+          maskedKeyHint: '****test',
+          sesRegion: provider === 'ses' ? 'ap-southeast-1' : null,
+          sesConfigurationSet: null,
+          sesSnsTopicArn: null,
+          postmarkMessageStream: null,
+          postmarkBroadcastStream: null,
+          postmarkWebhookSecretHeader: null,
+          credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          webhookAction: 'clear',
+          webhookCredential: null,
+        },
+        { actor: asFreshOwner(who.userId), orgId: who.orgId, idempotencyKey: randomUUID() },
+      );
+    }
+
+    configureEmail({ spfInclude: 'spf.global.test', deploymentFrom: 'Ludy <noreply@ludy.test>' });
+    try {
+      const byoDomain = await add(byoOrg, 'byo-spf.vn');
+      const platformDomain = await add(platformOrg, 'platform-spf.vn');
+      expect(byoDomain.records.find((r) => r.purpose === 'spf')?.value).toBe('v=spf1 include:spf.global.test ~all');
+      expect(platformDomain.records.find((r) => r.purpose === 'spf')?.value).toBe('v=spf1 include:spf.global.test ~all');
+
+      const byoNames = dnsNames('byo-spf.vn', materials.get(`${byoOrg.orgId}:byo-spf.vn`)!.dkimSelector);
+      const byoVerify = byoDomain.records.find((r) => r.purpose === 'verify')!.value;
+      const byoDkim = byoDomain.records.find((r) => r.purpose === 'dkim')!.value;
+      const byoDmarc = byoDomain.records.find((r) => r.purpose === 'dmarc')!.value;
+      const byoClaim = {
+        orgId: byoOrg.orgId,
+        id: byoDomain.id,
+        domain: 'byo-spf.vn',
+        verifyToken: byoVerify.replace(/^ludy-verify=/, ''),
+        dkimSelector: materials.get(`${byoOrg.orgId}:byo-spf.vn`)!.dkimSelector,
+        dkimPublicKey: materials.get(`${byoOrg.orgId}:byo-spf.vn`)!.dkimPublicKey,
+      };
+      const dnsFor = (served: Record<string, string[]>): DnsTxtReader => ({
+        readTxt: async (name) => ({ ok: true, values: served[name] ?? [] }),
+      });
+
+      // Verify SPF-only domain on global platform SPF include first (no DKIM).
+      const initialPlatformStatus = await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: dnsFor({
+            [byoNames.verify]: [byoVerify],
+            [byoNames.spf]: ['v=spf1 include:spf.global.test ~all'],
+            [byoNames.dmarc]: [byoDmarc],
+          }),
+        },
+        byoClaim,
+      );
+      expect(initialPlatformStatus).toBe('verified');
+      expect(await find(byoOrg, 'byo-spf.vn')).toMatchObject({ status: 'verified', marketingReady: true });
+      expect(await memberFrom('marketing')).toMatchObject({ ok: true, domain: 'byo-spf.vn' });
+      expect((await apiV1Domains())?.domains.find((d) => d.domain === 'byo-spf.vn')).toMatchObject({
+        spfOk: true,
+        marketingReady: true,
+      });
+
+      // 1. Connecting Amazon SES immediately invalidates stale platform spf_ok and reschedules domain checks
+      //    across senderDomainView, member email.sender.from, deliverability.health, and API v1 /domains.
+      await connectByo(byoOrg, 'ses');
+      expect(await nextCheckDeltaSeconds(byoDomain.id)).toBeLessThanOrEqual(5);
+      const preCheckSes = await find(byoOrg, 'byo-spf.vn');
+      expect(preCheckSes).toMatchObject({ status: 'verified', marketingReady: false });
+      expect(preCheckSes?.records.find((r) => r.purpose === 'spf')).toMatchObject({
+        value: 'v=spf1 include:amazonses.com ~all',
+        ok: null,
+      });
+      expect(await from(byoOrg, 'marketing')).toEqual({ ok: false, address: null, name: null, replyTo: null, domain: null, code: 'MARKETING_DOMAIN_REQUIRED' });
+      expect(await memberFrom('marketing')).toEqual({ ok: false, address: null, name: null, replyTo: null, domain: null, code: 'MARKETING_DOMAIN_REQUIRED' });
+      expect((await health()).domains.find((d) => d.domain === 'byo-spf.vn')?.spfOk).toBeNull();
+      expect((await apiV1Domains())?.domains.find((d) => d.domain === 'byo-spf.vn')).toMatchObject({
+        spfOk: null,
+        marketingReady: false,
+      });
+      expect((await find(platformOrg, 'platform-spf.vn'))?.records.find((r) => r.purpose === 'spf')?.value).toBe('v=spf1 include:spf.global.test ~all');
+
+      // An in-flight DNS check that evaluated the old global include must NOT validate SES SPF or delay next_check_at.
+      await worker.execute(
+        'email.sender_domain.record_check',
+        {
+          id: byoDomain.id,
+          txtOk: true,
+          spfOk: true,
+          spfCheckedInclude: 'spf.global.test',
+          dkimOk: false,
+          dmarcPresent: true,
+          unavailable: false,
+        },
+        { actor: SYSTEM, orgId: byoOrg.orgId },
+      );
+      expect(await nextCheckDeltaSeconds(byoDomain.id)).toBeLessThanOrEqual(5);
+      expect(await find(byoOrg, 'byo-spf.vn')).toMatchObject({ status: 'verified', marketingReady: false });
+      expect((await find(byoOrg, 'byo-spf.vn'))?.records.find((r) => r.purpose === 'spf')?.ok).toBeNull();
+
+      const addedUnderSes = await add(byoOrg, 'byo-ses-second.vn');
+      expect(addedUnderSes.records.find((r) => r.purpose === 'spf')?.value).toBe('v=spf1 include:amazonses.com ~all');
+
+      const setDefaultUnderSes = await api.execute<EmailSenderDomain>(
+        'email.sender_domain.set_default',
+        { id: byoDomain.id },
+        { actor: asUser(byoOrg.userId), orgId: byoOrg.orgId },
+      );
+      expect(setDefaultUnderSes.records.find((r) => r.purpose === 'spf')?.value).toBe('v=spf1 include:amazonses.com ~all');
+
+      // Once DNS serves amazonses.com and checkDomain runs, SPF-only domain passes and becomes marketingReady everywhere.
+      const sesStatus = await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: dnsFor({
+            [byoNames.verify]: [byoVerify],
+            [byoNames.spf]: ['v=spf1 include:amazonses.com ~all'],
+            [byoNames.dmarc]: [byoDmarc],
+          }),
+        },
+        byoClaim,
+      );
+      expect(sesStatus).toBe('verified');
+      const sesView = await find(byoOrg, 'byo-spf.vn');
+      expect(sesView).toMatchObject({ status: 'verified', marketingReady: true });
+      expect(sesView?.records.find((r) => r.purpose === 'spf')).toMatchObject({ value: 'v=spf1 include:amazonses.com ~all', ok: true });
+      expect(sesView?.records.find((r) => r.purpose === 'dkim')?.ok).toBe(false);
+      expect(await from(byoOrg, 'marketing')).toMatchObject({ ok: true, domain: 'byo-spf.vn' });
+      expect(await memberFrom('marketing')).toMatchObject({ ok: true, domain: 'byo-spf.vn' });
+
+      // Even when global MAIL_SPF_INCLUDE is unset, SES BYO keeps SPF-only domain marketingReady for owner, member, and API v1.
+      configureEmail({ spfInclude: null, deploymentFrom: 'Ludy <noreply@ludy.test>' });
+      expect(await find(byoOrg, 'byo-spf.vn')).toMatchObject({ status: 'verified', marketingReady: true });
+      expect(await from(byoOrg, 'marketing')).toMatchObject({ ok: true, domain: 'byo-spf.vn' });
+      expect(await memberFrom('marketing')).toMatchObject({ ok: true, domain: 'byo-spf.vn' });
+      expect((await apiV1Domains())?.domains.find((d) => d.domain === 'byo-spf.vn')).toMatchObject({
+        spfOk: true,
+        marketingReady: true,
+      });
+      configureEmail({ spfInclude: 'spf.global.test', deploymentFrom: 'Ludy <noreply@ludy.test>' });
+
+      // Under SES BYO, serving only the old global MAIL_SPF_INCLUDE without DKIM fails SPF check.
+      const sesGlobalOnly = await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: dnsFor({
+            [byoNames.verify]: [byoVerify],
+            [byoNames.spf]: ['v=spf1 include:spf.global.test ~all'],
+            [byoNames.dmarc]: [byoDmarc],
+          }),
+        },
+        byoClaim,
+      );
+      expect(sesGlobalOnly).toBe('failing');
+      expect((await find(byoOrg, 'byo-spf.vn'))?.records.find((r) => r.purpose === 'spf')?.ok).toBe(false);
+
+      // Re-verify SPF-only on SES before switching provider (email.provider.configure requires a verified sender domain).
+      expect(
+        await checkDomain(
+          {
+            runtime: worker,
+            workerDb,
+            dns: dnsFor({
+              [byoNames.verify]: [byoVerify],
+              [byoNames.spf]: ['v=spf1 include:amazonses.com ~all'],
+              [byoNames.dmarc]: [byoDmarc],
+            }),
+          },
+          byoClaim,
+        ),
+      ).toBe('verified');
+
+      // 2. Postmark BYO: switching invalidates prior SES SPF immediately, defers queued marketing mail
+      //    without failing it as TEMPLATE_DATA, exposes spfOk: null via MCP, then spf.mtasv.net passes checkDomain.
+      await connectByo(byoOrg, 'postmark');
+      expect(await nextCheckDeltaSeconds(byoDomain.id)).toBeLessThanOrEqual(5);
+      const preCheckPostmark = await find(byoOrg, 'byo-spf.vn');
+      expect(preCheckPostmark).toMatchObject({ status: 'verified', marketingReady: false });
+      expect(preCheckPostmark?.records.find((r) => r.purpose === 'spf')).toMatchObject({
+        value: 'v=spf1 include:spf.mtasv.net ~all',
+        ok: null,
+      });
+      expect(await memberFrom('marketing')).toEqual({ ok: false, address: null, name: null, replyTo: null, domain: null, code: 'MARKETING_DOMAIN_REQUIRED' });
+      expect((await mcpSenders()).senders.find((s) => s.domain === 'byo-spf.vn')?.spfOk).toBeNull();
+
+      // Queued email.* marketing mail stays cleanly queued (never terminal TEMPLATE_DATA) while SPF recheck
+      // is pending, is excluded before LIMIT in mail_queued_due so >=200 pending rows never starve another org,
+      // and transactional / non-email.* marketing templates (e.g. projects.roadmap_shipped) are never deferred.
+      const queuedMarketingId = randomUUID();
+      const queuedTransactionalId = randomUUID();
+      const queuedNonEmailMarketingId = randomUUID();
+      const otherOrgMarketingId = randomUUID();
+      await admin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_address, to_hash, message_id_header, status, created_at)
+         VALUES
+           ($1, $2, 'marketing', 'email.campaign', 'email.campaign', 'mkt@example.test', repeat('a', 64), $3, 'queued', now() - interval '10 minutes'),
+           ($1, $4, 'transactional', 'finance.invoice', 'finance.invoice', 'tx@example.test', repeat('b', 64), $5, 'queued', now() - interval '9 minutes'),
+           ($1, $6, 'marketing', 'projects.roadmap', 'projects.roadmap_shipped', 'rm@example.test', repeat('c', 64), $7, 'queued', now() - interval '8 minutes'),
+           ($8, $9, 'marketing', 'email.campaign', 'email.campaign', 'other@example.test', repeat('d', 64), $10, 'queued', now() - interval '1 minute')`,
+        [
+          byoOrg.orgId,
+          queuedMarketingId,
+          `<${queuedMarketingId}@byo-spf.vn>`,
+          queuedTransactionalId,
+          `<${queuedTransactionalId}@byo-spf.vn>`,
+          queuedNonEmailMarketingId,
+          `<${queuedNonEmailMarketingId}@byo-spf.vn>`,
+          platformOrg.orgId,
+          otherOrgMarketingId,
+          `<${otherOrgMarketingId}@platform-spf.vn>`,
+        ],
+      );
+      await admin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, message_id_header, status, created_at)
+         SELECT $1, 'marketing', 'email.campaign', 'email.campaign', 'bulk-' || g || '@example.test', lpad(to_hex(g), 64, 'e'), '<bulk-' || g || '-' || $2 || '@byo-spf.vn>', 'queued', now() - interval '5 minutes'
+         FROM generate_series(1, 205) AS g`,
+        [byoOrg.orgId, randomUUID()],
+      );
+      expect(
+        await worker.query<{ pending: boolean }>(
+          'email.sender.marketing_spf_pending',
+          { messageId: queuedMarketingId },
+          { actor: SYSTEM, orgId: byoOrg.orgId },
+        ),
+      ).toEqual({ pending: true });
+      expect(
+        await worker.query<{ pending: boolean }>(
+          'email.sender.marketing_spf_pending',
+          { messageId: queuedTransactionalId },
+          { actor: SYSTEM, orgId: byoOrg.orgId },
+        ),
+      ).toEqual({ pending: false });
+      expect(
+        await worker.query<{ pending: boolean }>(
+          'email.sender.marketing_spf_pending',
+          { messageId: queuedNonEmailMarketingId },
+          { actor: SYSTEM, orgId: byoOrg.orgId },
+        ),
+      ).toEqual({ pending: false });
+      const sweptJobs: Array<{ queue: string; data: MailJob }> = [];
+      await sweepMail(
+        { send: async (queue, data) => sweptJobs.push({ queue, data }) },
+        workerDb,
+        worker,
+        createLogProvider(() => {}),
+      );
+      const sweptIds = new Set(sweptJobs.map((j) => j.data.messageId));
+      expect(sweptIds.has(queuedMarketingId)).toBe(false);
+      expect(sweptJobs.filter((j) => j.data.orgId === byoOrg.orgId && j.queue === 'kernel-mail-bulk').map((j) => j.data.messageId)).toEqual([queuedNonEmailMarketingId]);
+      expect(sweptIds.has(queuedTransactionalId)).toBe(true);
+      expect(sweptIds.has(otherOrgMarketingId)).toBe(true);
+      expect(
+        await runMailJob(
+          { runtime: worker, workerDb, mailer: createLogProvider(() => {}), templates: {}, publicUrl: 'https://ludy.test', bounceDomain: null, sleep: async () => {} },
+          { orgId: byoOrg.orgId, messageId: queuedMarketingId },
+        ),
+      ).toEqual({ action: 'none', reason: 'BYO_SPF_RECHECK_PENDING' });
+      expect(
+        await admin<{ status: string; error_code: string | null }>(
+          'SELECT status, error_code FROM ludy_kernel.mail_message WHERE id = $1',
+          [queuedMarketingId],
+        ),
+      ).toEqual([{ status: 'queued', error_code: null }]);
+      await admin('DELETE FROM ludy_kernel.mail_message WHERE org_id IN ($1, $2) AND id <> $3', [byoOrg.orgId, platformOrg.orgId, queuedMarketingId]);
+
+      const postmarkStatus = await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: dnsFor({
+            [byoNames.verify]: [byoVerify],
+            [byoNames.spf]: ['v=spf1 include:spf.mtasv.net ~all'],
+            [byoNames.dmarc]: [byoDmarc],
+          }),
+        },
+        byoClaim,
+      );
+      expect(postmarkStatus).toBe('verified');
+      const postmarkView = await find(byoOrg, 'byo-spf.vn');
+      expect(postmarkView).toMatchObject({ status: 'verified', marketingReady: true });
+      expect(postmarkView?.records.find((r) => r.purpose === 'spf')).toMatchObject({ value: 'v=spf1 include:spf.mtasv.net ~all', ok: true });
+      expect(postmarkView?.records.find((r) => r.purpose === 'dkim')?.ok).toBe(false);
+      expect(await memberFrom('marketing')).toMatchObject({ ok: true, domain: 'byo-spf.vn' });
+      expect((await mcpSenders()).senders.find((s) => s.domain === 'byo-spf.vn')?.spfOk).toBe(true);
+      expect(
+        await worker.query<{ pending: boolean }>(
+          'email.sender.marketing_spf_pending',
+          { messageId: queuedMarketingId },
+          { actor: SYSTEM, orgId: byoOrg.orgId },
+        ),
+      ).toEqual({ pending: false });
+
+      // 3. Resend BYO: effective SPF include is null (Resend uses send.<domain> return-path).
+      // SPF-only domain with a valid authorizing SPF record stays verified without matching global MAIL_SPF_INCLUDE,
+      // while marketing eligibility requires DKIM (for owner, member, and API v1); DKIM-verified domain stays marketingReady.
+      await connectByo(byoOrg, 'resend');
+      expect(await nextCheckDeltaSeconds(byoDomain.id)).toBeLessThanOrEqual(5);
+      expect((await find(byoOrg, 'byo-spf.vn'))?.records.find((r) => r.purpose === 'spf')).toMatchObject({
+        value: 'v=spf1 include:<your sending provider> ~all',
+        ok: null,
+      });
+      const resendSpfOnly = await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: dnsFor({
+            [byoNames.verify]: [byoVerify],
+            [byoNames.spf]: ['v=spf1 ip4:203.0.113.5 ~all'],
+            [byoNames.dmarc]: [byoDmarc],
+          }),
+        },
+        byoClaim,
+      );
+      expect(resendSpfOnly).toBe('verified');
+      expect(await find(byoOrg, 'byo-spf.vn')).toMatchObject({ status: 'verified', marketingReady: false });
+      expect(await from(byoOrg, 'marketing')).toEqual({ ok: false, address: null, name: null, replyTo: null, domain: null, code: 'MARKETING_DOMAIN_REQUIRED' });
+      expect(await memberFrom('marketing')).toEqual({ ok: false, address: null, name: null, replyTo: null, domain: null, code: 'MARKETING_DOMAIN_REQUIRED' });
+      expect((await apiV1Domains())?.domains.find((d) => d.domain === 'byo-spf.vn')).toMatchObject({
+        spfOk: true,
+        marketingReady: false,
+      });
+
+      const resendDkimOnly = await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: dnsFor({
+            [byoNames.verify]: [byoVerify],
+            [byoNames.dkim]: [byoDkim],
+            [byoNames.dmarc]: [byoDmarc],
+          }),
+        },
+        byoClaim,
+      );
+      expect(resendDkimOnly).toBe('verified');
+      const resendDkimView = await find(byoOrg, 'byo-spf.vn');
+      expect(resendDkimView).toMatchObject({ status: 'verified', marketingReady: true });
+      expect(resendDkimView?.records.find((r) => r.purpose === 'spf')?.ok).toBe(false);
+      expect(resendDkimView?.records.find((r) => r.purpose === 'dkim')?.ok).toBe(true);
+      expect(await memberFrom('marketing')).toMatchObject({ ok: true, domain: 'byo-spf.vn' });
+      expect((await apiV1Domains())?.domains.find((d) => d.domain === 'byo-spf.vn')).toMatchObject({
+        spfOk: false,
+        marketingReady: true,
+      });
+
+      // 4. Platform fallback: disconnecting BYO immediately invalidates prior BYO SPF check, reschedules checks,
+      //    and restores global MAIL_SPF_INCLUDE.
+      await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: dnsFor({
+            [byoNames.verify]: [byoVerify],
+            [byoNames.spf]: ['v=spf1 ip4:203.0.113.5 ~all'],
+            [byoNames.dmarc]: [byoDmarc],
+          }),
+        },
+        byoClaim,
+      );
+      await api.execute('email.provider.disconnect', {}, { actor: asFreshOwner(byoOrg.userId), orgId: byoOrg.orgId, idempotencyKey: randomUUID() });
+      expect(await nextCheckDeltaSeconds(byoDomain.id)).toBeLessThanOrEqual(5);
+      const preCheckFallback = await find(byoOrg, 'byo-spf.vn');
+      expect(preCheckFallback).toMatchObject({ status: 'verified', marketingReady: false });
+      expect(preCheckFallback?.records.find((r) => r.purpose === 'spf')).toMatchObject({
+        value: 'v=spf1 include:spf.global.test ~all',
+        ok: null,
+      });
+      expect(await memberFrom('marketing')).toEqual({ ok: false, address: null, name: null, replyTo: null, domain: null, code: 'MARKETING_DOMAIN_REQUIRED' });
+      expect((await apiV1Domains())?.domains.find((d) => d.domain === 'byo-spf.vn')).toMatchObject({
+        spfOk: null,
+        marketingReady: false,
+      });
+
+      const fallbackStatus = await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: dnsFor({
+            [byoNames.verify]: [byoVerify],
+            [byoNames.spf]: ['v=spf1 include:spf.global.test ~all'],
+            [byoNames.dmarc]: [byoDmarc],
+          }),
+        },
+        byoClaim,
+      );
+      expect(fallbackStatus).toBe('verified');
+      expect(await find(byoOrg, 'byo-spf.vn')).toMatchObject({ status: 'verified', marketingReady: true });
+      expect(await memberFrom('marketing')).toMatchObject({ ok: true, domain: 'byo-spf.vn' });
+      expect((await apiV1Domains())?.domains.find((d) => d.domain === 'byo-spf.vn')).toMatchObject({
+        spfOk: true,
+        marketingReady: true,
+      });
+
+      const platformNames = dnsNames('platform-spf.vn', materials.get(`${platformOrg.orgId}:platform-spf.vn`)!.dkimSelector);
+      const platformVerify = platformDomain.records.find((r) => r.purpose === 'verify')!.value;
+      const platformDmarc = platformDomain.records.find((r) => r.purpose === 'dmarc')!.value;
+      const platformStatus = await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: dnsFor({
+            [platformNames.verify]: [platformVerify],
+            [platformNames.spf]: ['v=spf1 include:spf.global.test ~all'],
+            [platformNames.dmarc]: [platformDmarc],
+          }),
+        },
+        {
+          orgId: platformOrg.orgId,
+          id: platformDomain.id,
+          domain: 'platform-spf.vn',
+          verifyToken: platformVerify.replace(/^ludy-verify=/, ''),
+          dkimSelector: materials.get(`${platformOrg.orgId}:platform-spf.vn`)!.dkimSelector,
+          dkimPublicKey: materials.get(`${platformOrg.orgId}:platform-spf.vn`)!.dkimPublicKey,
+        },
+      );
+      expect(platformStatus).toBe('verified');
+
+      // 5. domain_checks_claim immediately reclaims settled domains (+24h next_check_at) both when an old worker
+      //    left spf_checked_include NULL under an active BYO provider during rolling deploy AND when deployment
+      //    MAIL_SPF_INCLUDE changes for platform orgs.
+      await connectByo(byoOrg, 'ses');
+      await claimDueDomains(workerDb, 100);
+      const reclaimClient = new pg.Client({ connectionString: adminUrl });
+      await reclaimClient.connect();
+      try {
+        await reclaimClient.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+        await reclaimClient.query(
+          `UPDATE ludy_email.sender_domain SET next_check_at = now() + interval '24 hours', spf_checked_include = NULL, check_error = NULL WHERE id = $1`,
+          [byoDomain.id],
+        );
+        await reclaimClient.query(
+          `UPDATE ludy_email.sender_domain SET next_check_at = now() + interval '24 hours', check_error = NULL WHERE id = $1`,
+          [platformDomain.id],
+        );
+        await reclaimClient.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+      } finally {
+        await reclaimClient.end();
+      }
+      configureEmail({ spfInclude: 'spf.rotated-global.test', deploymentFrom: 'Ludy <noreply@ludy.test>' });
+      const reclaimed = await claimDueDomains(workerDb, 100);
+      const reclaimedIds = new Set(reclaimed.map((c) => c.id));
+      expect(reclaimedIds.has(byoDomain.id)).toBe(true);
+      expect(reclaimedIds.has(platformDomain.id)).toBe(true);
+      // Immediately calling claimDueDomains again must not double-claim the 15-minute leased rows.
+      const doubleClaimed = await claimDueDomains(workerDb, 100);
+      expect(doubleClaimed.some((c) => c.id === byoDomain.id || c.id === platformDomain.id)).toBe(false);
+
+      // 6. When a BYO domain passes TXT + DKIM while the SPF lookup returns ok: false (unanswered),
+      //    record_check still records spf_checked_include so domain_checks_claim respects the 24h backoff
+      //    instead of reclaiming the row on every sweep.
+      const spfTimeoutStatus = await checkDomain(
+        {
+          runtime: worker,
+          workerDb,
+          dns: {
+            async readTxt(name) {
+              if (name === byoNames.spf) return { ok: false };
+              if (name === byoNames.verify) return { ok: true, values: [byoVerify] };
+              if (name === byoNames.dkim) return { ok: true, values: [byoDkim] };
+              if (name === byoNames.dmarc) return { ok: true, values: [byoDmarc] };
+              return { ok: true, values: [] };
+            },
+          },
+        },
+        byoClaim,
+      );
+      expect(spfTimeoutStatus).toBe('verified');
+      const spfTimeoutView = await find(byoOrg, 'byo-spf.vn');
+      expect(spfTimeoutView).toMatchObject({ status: 'verified', marketingReady: true });
+      expect(spfTimeoutView?.records.find((r) => r.purpose === 'spf')?.ok).toBe(null);
+      expect(spfTimeoutView?.records.find((r) => r.purpose === 'dkim')?.ok).toBe(true);
+      const afterSpfTimeout = await claimDueDomains(workerDb, 100);
+      expect(afterSpfTimeout.some((c) => c.id === byoDomain.id)).toBe(false);
+    } finally {
+      configureEmail({ spfInclude: null, deploymentFrom: 'Ludy <noreply@ludy.test>' });
     }
   });
 });

@@ -25,7 +25,7 @@ import {
   type OutboundMail,
   type SendResult,
 } from '@ludy/mail';
-import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
+import { EMAIL_DKIM_PROVIDER, spfCheckedIncludeToken, spfIncludeOf } from '@ludy/mod-email';
 import { bounceAddress } from './invite-mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import {
@@ -178,23 +178,21 @@ export async function sweepMail(
   // Pass statement-local GUCs via a MATERIALIZED CTE + LATERAL dependency so PostgreSQL evaluates
   // set_config(..., true) inside this single statement's implicit transaction without opening a
   // client transaction handle outside the runtime (write-path invariant #680) or leaking pool state.
-  const { rows } =
-    !byoBrokerReady || openableKeyIds !== null
-      ? await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
-          WITH _cfg AS MATERIALIZED (
-            SELECT
-              pg_catalog.set_config('ludy.byo_broker_ready', ${byoBrokerReady ? 'true' : 'false'}, true) AS broker_ready,
-              pg_catalog.set_config('ludy.byo_openable_keys', ${openableKeyIds !== null ? JSON.stringify(openableKeyIds) : ''}, true) AS openable_keys
-          )
-          SELECT m.org_id, m.message_id, m.stream, m.state, m.attempts
-          FROM _cfg
-          CROSS JOIN LATERAL ludy_kernel.mail_queued_due(
-            CASE WHEN _cfg.broker_ready IS NOT NULL AND _cfg.openable_keys IS NOT NULL THEN ${SWEEP_LIMIT}::int ELSE ${SWEEP_LIMIT}::int END,
-            ${MAIL_STALE_SECONDS}::int,
-            ${repeatable}::boolean
-          ) AS m`.execute(workerDb)
-      : await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
-          SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(workerDb);
+  const globalSpfToken = spfCheckedIncludeToken(spfIncludeOf());
+  const { rows } = await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
+    WITH _cfg AS MATERIALIZED (
+      SELECT
+        pg_catalog.set_config('ludy.byo_broker_ready', ${byoBrokerReady ? 'true' : 'false'}, true) AS broker_ready,
+        pg_catalog.set_config('ludy.byo_openable_keys', ${openableKeyIds !== null ? JSON.stringify(openableKeyIds) : ''}, true) AS openable_keys,
+        pg_catalog.set_config('ludy.global_spf_include', ${globalSpfToken}, true) AS spf_include
+    )
+    SELECT m.org_id, m.message_id, m.stream, m.state, m.attempts
+    FROM _cfg
+    CROSS JOIN LATERAL ludy_kernel.mail_queued_due(
+      CASE WHEN _cfg.broker_ready IS NOT NULL AND _cfg.openable_keys IS NOT NULL AND _cfg.spf_include IS NOT NULL THEN ${SWEEP_LIMIT}::int ELSE ${SWEEP_LIMIT}::int END,
+      ${MAIL_STALE_SECONDS}::int,
+      ${repeatable}::boolean
+    ) AS m`.execute(workerDb);
   let queued = 0;
   for (const row of rows) {
     if (row.state === 'stale') {
@@ -378,6 +376,17 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
   const ctx = { actor: ACTOR, orgId: job.orgId };
   // A job queued before the switch went on leaves its mail queued, untouched; the sweep queues it again once released.
   if (deps.workerDb && (await mailHeld(deps.workerDb))) return { action: 'none', reason: 'held' };
+  // Defer queued marketing mail briefly while a verified SPF-only domain is awaiting its automatic ~1-minute
+  // DNS recheck after connecting, switching, or disconnecting a BYO provider (#12104), so the row stays
+  // untouched in `queued` instead of transitioning to `sending` and failing permanently as TEMPLATE_DATA.
+  if (deps.runtime.installed('email')) {
+    const spfPending = await deps.runtime
+      .query<{ pending: boolean }>('email.sender.marketing_spf_pending', { messageId: job.messageId }, ctx)
+      .catch(() => null);
+    if (spfPending?.pending) {
+      return { action: 'none', reason: 'BYO_SPF_RECHECK_PENDING' };
+    }
+  }
   const resolved = await resolveOrgMailer(deps, job.orgId, job.messageId);
   // Intentional pause-and-resume (mirroring mailHeld and api_guard_paused_at): leave email.* rows queued
   // while BYO is in auth_error, missing a verified domain, or facing broker/key skew rather than falling back
@@ -631,6 +640,10 @@ async function sendOne(
   const listUnsubscribe = payloadUnsub.list;
   const returnPath = mail.bounceToken ? bounceAddress(mail.bounceToken, deps.bounceDomain) : undefined;
   let dkim: OutboundMail['dkim'];
+  // A template outside the `email.*` family (the meeting follow-up) that names its own sender (it returns a senderDomainId or a fromAddress) is only sent from it once a
+  // DKIM signature is attached: an unsigned mail from a customer domain is a spoofing risk. On every unsigned path it falls back to the deployment sender. A template
+  // that sets only a display name (the sign mails) names no address and is untouched.
+  const needsSignatureForOwnFrom = !mail.templateKey.startsWith('email.') && Boolean(content.senderDomainId || content.fromAddress);
   if (effectiveMailer.name === 'smtp' && content.senderDomainId && content.dkimSelector && deps.workerDb && deps.broker && deps.broker.id !== 'none') {
     let sealed: { domain: string; key_id: string; envelope: Buffer } | undefined;
     try {
@@ -638,7 +651,8 @@ async function sendOne(
         SELECT domain, key_id, envelope FROM ludy_email.dkim_key_get(${job.orgId}::uuid, ${content.senderDomainId}::uuid)`.execute(deps.workerDb);
       sealed = rows[0];
     } catch {
-      return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+      if (!needsSignatureForOwnFrom) return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+      sealed = undefined;
     }
     if (sealed) {
       const envelopeCopy = Buffer.from(sealed.envelope);
@@ -649,13 +663,15 @@ async function sendOne(
           { orgId: job.orgId, provider: EMAIL_DKIM_PROVIDER, externalAccountId: sealed.domain },
         );
       } catch {
-        return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+        if (!needsSignatureForOwnFrom) return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+        privateKey = '';
       } finally {
         envelopeCopy.fill(0);
       }
-      dkim = { domainName: sealed.domain, keySelector: content.dkimSelector, privateKey };
+      if (privateKey) dkim = { domainName: sealed.domain, keySelector: content.dkimSelector, privateKey };
     }
   }
+  const dropFrom = needsSignatureForOwnFrom && !dkim;
   const outbound: OutboundMail = {
     to: mail.to,
     subject: content.subject,
@@ -667,8 +683,8 @@ async function sendOne(
     ...(content.replyTo ? { replyTo: content.replyTo } : {}),
     ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}),
     ...(content.references?.length ? { references: content.references } : {}),
-    ...(content.fromName ? { fromName: content.fromName } : {}),
-    ...(content.fromAddress ? { fromAddress: content.fromAddress } : {}),
+    ...(content.fromName && !dropFrom ? { fromName: content.fromName } : {}),
+    ...(content.fromAddress && !dropFrom ? { fromAddress: content.fromAddress } : {}),
     ...(content.listId ? { listId: content.listId } : {}),
     ...(content.feedbackId ? { feedbackId: content.feedbackId } : {}),
     ...(dkim ? { dkim } : {}),

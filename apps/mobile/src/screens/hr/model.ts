@@ -90,59 +90,80 @@ export type HrActionFailureReason =
   | 'time-invalid'
   | 'refused';
 
+export function readErrorSubcode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const obj = error as Record<string, unknown>;
+  if (typeof obj.subcode === 'string' && obj.subcode.trim().length > 0) {
+    return obj.subcode.trim();
+  }
+  const data = obj.data;
+  if (data && typeof data === 'object') {
+    const sub = (data as Record<string, unknown>).subcode;
+    if (typeof sub === 'string' && sub.trim().length > 0) return sub.trim();
+  }
+  const details = obj.details;
+  if (details && typeof details === 'object') {
+    const sub = (details as Record<string, unknown>).subcode;
+    if (typeof sub === 'string' && sub.trim().length > 0) return sub.trim();
+  }
+  return null;
+}
+
 export function classifyHrActionError(error: unknown): {
   reason: HrActionFailureReason;
   code: string | null;
+  subcode: string | null;
   status: number | null;
   message: string;
 } {
   const { code, status, message } = readErrorCodeAndStatus(error);
+  const subcode = readErrorSubcode(error);
   if (isStepUpRequired(error) || isMfaRequired(error)) {
-    return { reason: 'kernel-step-up', code, status, message };
+    return { reason: 'kernel-step-up', code, subcode, status, message };
   }
   if (isAuthBlockingError(error)) {
-    return { reason: 'auth', code, status, message };
+    return { reason: 'auth', code, subcode, status, message };
   }
   if (isHrModuleUnavailableError(error)) {
-    return { reason: 'module-disabled', code, status, message };
+    return { reason: 'module-disabled', code, subcode, status, message };
   }
   if (isHrSelfNotLinkedError(error)) {
-    return { reason: 'not-linked', code, status, message };
+    return { reason: 'not-linked', code, subcode, status, message };
   }
   if (code === 'HR_EMPLOYEE_ENDED') {
-    return { reason: 'employee-ended', code, status, message };
+    return { reason: 'employee-ended', code, subcode, status, message };
   }
   if (code === 'HR_ATTENDANCE_ALREADY_CHECKED_IN') {
-    return { reason: 'already-checked-in', code, status, message };
+    return { reason: 'already-checked-in', code, subcode, status, message };
   }
   if (code === 'HR_ATTENDANCE_NOT_CHECKED_IN') {
-    return { reason: 'not-checked-in', code, status, message };
+    return { reason: 'not-checked-in', code, subcode, status, message };
   }
   if (code === 'HR_ATTENDANCE_ALREADY_CHECKED_OUT') {
-    return { reason: 'already-checked-out', code, status, message };
+    return { reason: 'already-checked-out', code, subcode, status, message };
   }
-  if (code === 'HR_ATTENDANCE_QR_INVALID') {
-    return { reason: 'qr-invalid', code, status, message };
+  if (code === 'HR_ATTENDANCE_QR_INVALID' || code === 'HR_ATTENDANCE_QR_WRONG_BRANCH') {
+    return { reason: 'qr-invalid', code, subcode, status, message };
   }
   if (code === 'HR_ATTENDANCE_GEOFENCE_REQUIRED') {
-    return { reason: 'geofence-required', code, status, message };
+    return { reason: 'geofence-required', code, subcode, status, message };
   }
   if (code === 'HR_ATTENDANCE_OUT_OF_ZONE') {
-    return { reason: 'out-of-zone', code, status, message };
+    return { reason: 'out-of-zone', code, subcode, status, message };
   }
   if (code === 'HR_ATTENDANCE_TIME_INVALID') {
-    return { reason: 'time-invalid', code, status, message };
+    return { reason: 'time-invalid', code, subcode, status, message };
   }
   if (isHrForbiddenError(error)) {
-    return { reason: 'forbidden', code, status, message };
+    return { reason: 'forbidden', code, subcode, status, message };
   }
   if (isHrNotFoundError(error)) {
-    return { reason: 'not-found', code, status, message };
+    return { reason: 'not-found', code, subcode, status, message };
   }
   if (isLikelyNetworkError(error)) {
-    return { reason: 'offline', code, status, message };
+    return { reason: 'offline', code, subcode, status, message };
   }
-  return { reason: 'refused', code, status, message };
+  return { reason: 'refused', code, subcode, status, message };
 }
 
 export function hrFailureMessageKey(
