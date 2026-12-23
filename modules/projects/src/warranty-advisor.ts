@@ -1,0 +1,883 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Projects Wave 37C Slice 3 (#11969): Read-only caller-RLS source query & deterministic engine
+// for Metered @Vy (gm) Warranty Coverage, Dispatch & Out-of-Warranty Quote Advisor.
+// Manager-only RBAC (assertCanManage), zero DB writes, bounded scans (target snag, up to 50
+// warranties, up to 20 project members, up to 20 prior subcontractor work orders), strips all
+// PII (emails, phones, tax codes, bank numbers, URLs, UUIDs, reporter/vendor names & contacts)
+// BEFORE leaving the module, and computes deterministic VI/EN coverage verdicts, dispatch
+// rankings, client reply drafts, and decimal.js out-of-warranty quote skeletons (100% AI-off capable).
+import { sql } from 'kysely';
+import {
+  PROJECT_WARRANTY_ADVISOR_DISPATCH_MAX,
+  PROJECT_WARRANTY_ADVISOR_MEMBERS_SCAN_MAX,
+  PROJECT_WARRANTY_ADVISOR_SUBCONTRACTORS_SCAN_MAX,
+  PROJECT_WARRANTY_ADVISOR_WARRANTIES_SCAN_MAX,
+  zProjectWarrantyAdvisorInput,
+  type ProjectSnagCoverageVerdict,
+  type ProjectSnagOrigin,
+  type ProjectSnagSeverity,
+  type ProjectSnagStatus,
+  type ProjectWarrantyAdvisorDispatchRecommendation,
+  type ProjectWarrantyAdvisorFlagCode,
+  type ProjectWarrantyAdvisorPriority,
+  type ProjectWarrantyAdvisorQuoteLine,
+  type ProjectWarrantyAdvisorVerdict,
+  type ProjectWarrantyCurrency,
+  type ProjectWarrantyStatus,
+} from '@ludy/kernel-contract';
+import { Decimal, money } from '@ludy/l10n-vn';
+import { DomainError, defineQuery, type QueryDef } from '@ludy/kernel-runtime';
+import { toDateString } from './expenses.ts';
+import { loadProjectsAiMeta } from './roadmap.ts';
+import { READERS, assertCanManage, loadProject, userOf } from './shared.ts';
+import { checkProjectsVyAccess } from './tasks-from-note.ts';
+
+const ZERO = new Decimal(0);
+const INSPECTION_HOURS_QTY = new Decimal(2);
+const REMEDIATION_LOT_QTY = new Decimal(1);
+
+const STEALTH_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
+const EM_EN_DASH_RE = /[\u2013\u2014]/g;
+const EMAIL_RE =
+  /(?:mailto:\s*)?(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?![\p{L}\p{N}-])/giu;
+const OBFUSCATED_EMAIL_RE =
+  /\b[a-z0-9._%+-]+\s*(?:\[\s*at\s*\]|\(\s*at\s*\))\s*[a-z0-9.-]+\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\))\s*[a-z]{2,}\b/gi;
+const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>'")]+/gi;
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const TAX_CODE_CONTEXT_RE =
+  /(?<![\p{L}\p{N}])(?:MST|mã\s+số\s+thuế|ma\s+so\s+thue|tax\s+code|taxCode|tax_code|TIN)\s*(?:[:#.-]\s*|\s+)\d{10}(?:-\d{3})?(?![\p{L}\p{N}-])/giu;
+const TAX_CODE_BRANCH_RE = /(?<![\p{L}\p{N}-])\d{10}-\d{3}(?![\p{L}\p{N}-])/gu;
+const BANK_CONTEXT_RE =
+  /(?<![\p{L}\p{N}])(?:STK|số\s+tài\s+khoản|so\s+tai\s+khoan|tài\s+khoản\s+ngân\s+hàng|tai\s+khoan\s+ngan\s+hang|TKNH|bank\s+account(?:\s+(?:no\.?|number))?|account\s+(?:no\.?|number)|acct\.?|IBAN)\s*(?:[:#.-]\s*|\s+)\d(?:[ -]?\d){7,19}(?![\p{L}\p{N}-])/giu;
+const VN_PHONE_RE =
+  /(?<![\p{L}\p{N}.+-])(?:\(\+84\)|\+84|84|0)[ .-]?(?:(?:3|5|7|8|9)\d(?:[ .-]?\d){7}|2\d(?:[ .-]?\d){7,9})(?![\p{L}\p{N}-]|\.\d)/gu;
+const INTL_PHONE_RE =
+  /(?<![\p{L}\p{N}])(?:\+\d{1,3}[\s.-]?(?:\(\d{1,4}\)[\s.-]?)?\d(?:[\s.-]?\d){6,13}|\(\d{2,4}\)[\s.-]?\d{3,4}[\s.-]?\d{3,4}|\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b)(?![\p{L}\p{N}])/gu;
+const STANDALONE_LEADING_ZERO_TAX_RE = /(?<![\p{L}\p{N}.-])0\d{9}(?![\p{L}\p{N}-]|\.\d)/gu;
+const PERSON_LABEL_RE =
+  /(?<![\p{L}\p{N}])(?:người\s+nhận|nguoi\s+nhan|người\s+liên\s+hệ|nguoi\s+lien\s+he|liên\s+hệ|lien\s+he|người\s+báo|nguoi\s+bao|khách\s+hàng|khach\s+hang|contact|reporter|recipient|assignee)\s*[:-]\s*[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,3}/giu;
+const HONORIFIC_PERSON_RE =
+  /(?<![\p{L}\p{N}])(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?|Anh|Chị|Chi(?!\s+Ph[íi](?![\p{L}]))|Ông|Ong|Bà|Ba|anh|chị|chi(?!\s+ph[íi](?![\p{L}]))|ông|ong|bà|ba)\s+[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,3}/gu;
+const VN_FULL_NAME_RE =
+  /(?<![\p{L}\p{N}])(?:Nguyễn|Nguyen|Trần|Tran|Lê|Le|Phạm|Pham|Hoàng|Hoang|Huỳnh|Huynh|Phan|Vũ|Vu|Võ|Vo|Đặng|Dang|Bùi|Bui|Đỗ|Do|Hồ|Ho|Ngô|Ngo|Dương|Duong|Lý|Ly)\s+[\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){1,2}(?![\p{L}\p{N}])/gu;
+
+const OUT_OF_SCOPE_PATTERNS = [
+  /\bngoai\s+pham\s+vi\b/i,
+  /\btu\s+y\b/i,
+  /\btu\s+sua\b/i,
+  /\btu\s+thao\b/i,
+  /\bva\s+dap\b/i,
+  /\broi\s+vo\b/i,
+  /\bngap\s+nuoc\b/i,
+  /\bthien\s+tai\b/i,
+  /\bchay\s+no\b/i,
+  /\bhao\s+mon\s+tu\s+nhien\b/i,
+  /\bben\s+thu\s+ba\b/i,
+  /\bloi\s+nguoi\s+dung\b/i,
+  /\bkhong\s+thuoc\s+bao\s+hanh\b/i,
+  /\bout\s+of\s+scope\b/i,
+  /\bmisuse\b/i,
+  /\baccidental\s+damage\b/i,
+  /\bwater\s+damage\b/i,
+  /\bunauthorized\b/i,
+  /\bthird[\s-]+party\b/i,
+  /\bnormal\s+wear\b/i,
+  /\balteration\b/i,
+  /\bimpact\s+damage\b/i,
+  /\bforce\s+majeure\b/i,
+  /\bexcluded\b/i,
+];
+
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'under', 'check',
+  'project', 'snag', 'defect', 'warranty', 'cua', 'cho', 'voi', 'tai', 'cac', 'mot',
+  'bao', 'hanh', 'loi', 'hang', 'muc', 'du', 'an', 'thi', 'cong', 'sua', 'chua',
+]);
+
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function foldAscii(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, (m) => (m === 'đ' ? 'd' : 'D'))
+    .toLowerCase();
+}
+
+function tokenizeKeywords(raw: string): Set<string> {
+  const folded = foldAscii(raw);
+  const tokens = folded.split(/[^a-z0-9]+/).filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
+  return new Set(tokens);
+}
+
+function tokenOverlapScore(a: Set<string>, b: Set<string>): number {
+  let hits = 0;
+  for (const token of a) {
+    if (b.has(token)) hits += 1;
+  }
+  return hits;
+}
+
+export function stripWarrantyAdvisorPii(
+  raw: string | null | undefined,
+  maxLen: number,
+  extraRedactTokens?: readonly string[],
+): string {
+  if (!raw) return '';
+  let text = raw
+    .replace(STEALTH_RE, ' ')
+    .replace(EM_EN_DASH_RE, '-')
+    .replace(EMAIL_RE, ' ')
+    .replace(OBFUSCATED_EMAIL_RE, ' ')
+    .replace(URL_RE, ' ')
+    .replace(UUID_RE, ' ')
+    .replace(TAX_CODE_CONTEXT_RE, ' ')
+    .replace(TAX_CODE_BRANCH_RE, ' ')
+    .replace(BANK_CONTEXT_RE, ' ')
+    .replace(VN_PHONE_RE, ' ')
+    .replace(INTL_PHONE_RE, ' ')
+    .replace(STANDALONE_LEADING_ZERO_TAX_RE, ' ')
+    .replace(PERSON_LABEL_RE, ' ')
+    .replace(HONORIFIC_PERSON_RE, ' ')
+    .replace(VN_FULL_NAME_RE, ' ');
+
+  if (extraRedactTokens && extraRedactTokens.length > 0) {
+    for (const token of extraRedactTokens) {
+      const trimmed = token.trim();
+      if (trimmed.length < 3) continue;
+      text = text.replace(new RegExp(escapeRegExp(trimmed), 'gi'), ' ');
+    }
+  }
+
+  return text
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function formatDecimal4(value: InstanceType<typeof Decimal>): string {
+  return value.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+function resolveCurrency(
+  projectCurrency: string | null | undefined,
+  warrantyCurrency: ProjectWarrantyCurrency | null | undefined,
+): ProjectWarrantyCurrency {
+  if (warrantyCurrency === 'VND' || warrantyCurrency === 'USD' || warrantyCurrency === 'EUR') {
+    return warrantyCurrency;
+  }
+  if (projectCurrency === 'VND' || projectCurrency === 'USD' || projectCurrency === 'EUR') {
+    return projectCurrency;
+  }
+  return 'VND';
+}
+
+export interface ProjectWarrantyAdvisorSnagSnapshot {
+  id: string;
+  code: string;
+  title: string;
+  description: string | null;
+  location: string | null;
+  severity: ProjectSnagSeverity;
+  status: ProjectSnagStatus;
+  origin: ProjectSnagOrigin;
+  tainted: boolean;
+  currentCoverageVerdict: ProjectSnagCoverageVerdict;
+  linkedWarrantyId: string | null;
+  assigneeUserId: string | null;
+  linkedWorkOrderId: string | null;
+  dueOn: string | null;
+  slaBreached: boolean;
+  resolutionNote: string | null;
+}
+
+export interface ProjectWarrantyAdvisorWarrantySnapshot {
+  id: string;
+  code: string;
+  title: string;
+  scopeSummary: string | null;
+  warrantyStartOn: string;
+  warrantyEndOn: string;
+  slaResponseHours: number;
+  slaResolutionHours: number | null;
+  status: ProjectWarrantyStatus;
+  inDateWindow: boolean;
+  expiredAsOfToday: boolean;
+}
+
+export interface ProjectWarrantyAdvisorCandidate {
+  kind: 'member' | 'subcontractor';
+  targetId: string;
+  label: string;
+  roleHint: string;
+  keywordMatchScore: number;
+}
+
+export interface ProjectWarrantyAdvisorSource {
+  projectId: string;
+  projectName: string;
+  asOfDate: string;
+  locale: 'vi' | 'en';
+  currency: ProjectWarrantyCurrency;
+  hourlyRate: string | null;
+  snag: ProjectWarrantyAdvisorSnagSnapshot;
+  warranties: ProjectWarrantyAdvisorWarrantySnapshot[];
+  candidates: ProjectWarrantyAdvisorCandidate[];
+  verifiedFlagCodes: ProjectWarrantyAdvisorFlagCode[];
+  deterministicCoverageVerdict: ProjectWarrantyAdvisorVerdict;
+  deterministicMatchedWarrantyId: string | null;
+  deterministicMatchedWarrantyCode: string | null;
+  deterministicCoverageRationale: string;
+  deterministicDispatchRecommendations: ProjectWarrantyAdvisorDispatchRecommendation[];
+  deterministicClientReplyDraft: string;
+  deterministicOutOfWarrantyQuoteLines: ProjectWarrantyAdvisorQuoteLine[];
+  deterministicHighlights: string[];
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+interface RawSnagAdvisorRow {
+  id: string;
+  code: string;
+  title: string;
+  description: string | null;
+  location: string | null;
+  severity: ProjectSnagSeverity;
+  status: ProjectSnagStatus;
+  origin: ProjectSnagOrigin;
+  tainted: boolean;
+  coverage_verdict: ProjectSnagCoverageVerdict;
+  warranty_id: string | null;
+  reporter_name: string | null;
+  reporter_contact: string | null;
+  assignee_user_id: string | null;
+  linked_work_order_id: string | null;
+  due_on: Date | string | null;
+  sla_due_at: Date | string | null;
+  resolution_note: string | null;
+}
+
+interface RawWarrantyAdvisorRow {
+  id: string;
+  code: string;
+  title: string;
+  scope_md: string | null;
+  warranty_start_on: Date | string;
+  warranty_end_on: Date | string;
+  sla_response_hours: number;
+  sla_resolution_hours: number | null;
+  retention_currency: ProjectWarrantyCurrency;
+  status: ProjectWarrantyStatus;
+}
+
+interface RawMemberRow {
+  user_id: string;
+}
+
+interface RawWorkOrderCandidateRow {
+  id: string;
+  vendor_name: string;
+  vendor_contact: string | null;
+  vendor_tax_code: string | null;
+  title: string;
+  scope_md: string | null;
+  status: string;
+}
+
+function hasOutOfScopeSignal(foldedText: string): boolean {
+  return OUT_OF_SCOPE_PATTERNS.some((re) => re.test(foldedText));
+}
+
+function buildDeterministicRationale(args: {
+  locale: 'vi' | 'en';
+  snagCode: string;
+  verdict: ProjectWarrantyAdvisorVerdict;
+  matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null;
+  flags: readonly ProjectWarrantyAdvisorFlagCode[];
+}): string {
+  const { locale, snagCode, verdict, matchedWarranty, flags } = args;
+  const hasOutOfScope = flags.includes('OUT_OF_SCOPE_SIGNAL');
+  const hasSlaBreach = flags.includes('SLA_BREACHED');
+
+  if (locale === 'en') {
+    if (verdict === 'in_warranty' && matchedWarranty) {
+      const slaNote = hasSlaBreach ? ' Response SLA is currently overdue.' : '';
+      return `Defect ${snagCode} falls within active warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}) with no out-of-scope damage signal.${slaNote}`;
+    }
+    if (verdict === 'out_of_warranty') {
+      if (matchedWarranty && matchedWarranty.expiredAsOfToday) {
+        return `Defect ${snagCode} falls outside warranty ${matchedWarranty.code}, which ended on ${matchedWarranty.warrantyEndOn}. Paid remediation requires written client approval.`;
+      }
+      if (matchedWarranty && (matchedWarranty.status === 'voided' || matchedWarranty.status === 'closed')) {
+        return `Defect ${snagCode} references warranty ${matchedWarranty.code} with status ${matchedWarranty.status}; no active coverage applies.`;
+      }
+      return `Project has no active warranty covering defect ${snagCode} as of today. Paid remediation requires a client-approved quote or change order.`;
+    }
+    if (matchedWarranty && hasOutOfScope) {
+      return `Defect ${snagCode} is within warranty ${matchedWarranty.code} window (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}), but contains potential out-of-scope damage signals requiring on-site inspection before confirming coverage.`;
+    }
+    return `Defect ${snagCode} requires on-site technical inspection to confirm warranty eligibility against project scope before dispatching paid work.`;
+  }
+
+  if (verdict === 'in_warranty' && matchedWarranty) {
+    const slaNote = hasSlaBreach ? ' Hiện đã quá hạn SLA phản hồi và cần ưu tiên xử lý.' : '';
+    return `Lỗi ${snagCode} nằm trong thời hạn phiếu bảo hành ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) và chưa ghi nhận dấu hiệu hư hỏng ngoài phạm vi.${slaNote}`;
+  }
+  if (verdict === 'out_of_warranty') {
+    if (matchedWarranty && matchedWarranty.expiredAsOfToday) {
+      return `Lỗi ${snagCode} phát sinh sau ngày hết hạn ${matchedWarranty.warrantyEndOn} của phiếu bảo hành ${matchedWarranty.code}. Hạng mục khắc phục có phí cần khách hàng xác nhận trước khi thực hiện.`;
+    }
+    if (matchedWarranty && (matchedWarranty.status === 'voided' || matchedWarranty.status === 'closed')) {
+      return `Phiếu bảo hành ${matchedWarranty.code} gắn với lỗi ${snagCode} hiện ở trạng thái đã đóng hoặc hủy, không còn hiệu lực bảo hành miễn phí.`;
+    }
+    return `Dự án chưa có phiếu bảo hành còn hiệu lực cho lỗi ${snagCode} tại thời điểm hiện tại. Cần lập báo giá phát sinh để khách hàng phê duyệt trước khi thi công.`;
+  }
+  if (matchedWarranty && hasOutOfScope) {
+    return `Lỗi ${snagCode} còn trong thời hạn phiếu ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}) nhưng có dấu hiệu hư hỏng ngoài phạm vi bảo hành; cần kiểm tra thực tế trước khi kết luận.`;
+  }
+  return `Lỗi ${snagCode} cần kỹ thuật kiểm tra thực tế và đối chiếu phạm vi nghiệm thu trước khi xác nhận bảo hành hay báo giá phát sinh.`;
+}
+
+function buildDeterministicClientReply(args: {
+  locale: 'vi' | 'en';
+  snagCode: string;
+  verdict: ProjectWarrantyAdvisorVerdict;
+  matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null;
+}): string {
+  const { locale, snagCode, verdict, matchedWarranty } = args;
+  if (locale === 'en') {
+    if (verdict === 'in_warranty' && matchedWarranty) {
+      return `Thank you for reporting issue ${snagCode}. Based on warranty ${matchedWarranty.code} (valid until ${matchedWarranty.warrantyEndOn}), this item qualifies for warranty service. Our technical team will confirm the on-site schedule with you shortly.`;
+    }
+    if (verdict === 'out_of_warranty') {
+      const ref =
+        matchedWarranty && (matchedWarranty.status === 'voided' || matchedWarranty.status === 'closed')
+          ? ` (warranty ${matchedWarranty.code} is ${matchedWarranty.status})`
+          : matchedWarranty && matchedWarranty.expiredAsOfToday
+            ? ` (warranty ${matchedWarranty.code} ended ${matchedWarranty.warrantyEndOn})`
+            : '';
+      return `Thank you for reporting issue ${snagCode}. This item is currently outside active warranty coverage${ref}. We will inspect the site and send a written cost estimate for your approval before starting any billable repair.`;
+    }
+    return `Thank you for reporting issue ${snagCode}. Our technical team is scheduling an on-site inspection to verify whether this item falls within warranty scope and will send you a clear confirmation before proceeding.`;
+  }
+
+  if (verdict === 'in_warranty' && matchedWarranty) {
+    return `Cảm ơn Quý khách đã phản hồi sự cố ${snagCode}. Căn cứ phiếu bảo hành ${matchedWarranty.code} (hiệu lực đến ${matchedWarranty.warrantyEndOn}), hạng mục này thuộc phạm vi bảo hành. Đội kỹ thuật sẽ liên hệ xác nhận lịch kiểm tra và khắc phục trong thời gian sớm nhất.`;
+  }
+  if (verdict === 'out_of_warranty') {
+    const ref =
+      matchedWarranty && (matchedWarranty.status === 'voided' || matchedWarranty.status === 'closed')
+        ? ` (phiếu ${matchedWarranty.code} đã đóng hoặc hủy)`
+        : matchedWarranty && matchedWarranty.expiredAsOfToday
+          ? ` (phiếu ${matchedWarranty.code} đã hết hạn ngày ${matchedWarranty.warrantyEndOn})`
+          : '';
+    return `Cảm ơn Quý khách đã phản hồi sự cố ${snagCode}. Hạng mục này hiện nằm ngoài phạm vi bảo hành miễn phí${ref}. Chúng tôi sẽ khảo sát thực tế và gửi bảng dự toán chi phí để Quý khách xác nhận trước khi triển khai sửa chữa.`;
+  }
+  return `Cảm ơn Quý khách đã phản hồi sự cố ${snagCode}. Đội kỹ thuật sẽ sắp xếp khảo sát thực tế để xác minh phạm vi bảo hành và gửi phương án xử lý cụ thể để Quý khách xác nhận trước khi thực hiện.`;
+}
+
+function buildDeterministicQuoteLines(args: {
+  locale: 'vi' | 'en';
+  verdict: ProjectWarrantyAdvisorVerdict;
+  snagCode: string;
+  hourlyRate: string | null;
+}): ProjectWarrantyAdvisorQuoteLine[] {
+  if (args.verdict === 'in_warranty') {
+    return [];
+  }
+
+  const parsedRate = args.hourlyRate ? money(args.hourlyRate) : ZERO;
+  const effectiveRate = parsedRate.greaterThan(0) ? parsedRate : ZERO;
+  const inspectionTotal = effectiveRate.mul(INSPECTION_HOURS_QTY);
+  const unitPriceStr = formatDecimal4(effectiveRate);
+  const totalStr = formatDecimal4(inspectionTotal);
+  const zeroStr = formatDecimal4(ZERO);
+
+  if (args.locale === 'en') {
+    const rateNote = effectiveRate.greaterThan(0)
+      ? 'Estimated from project hourly cost rate; confirm final billable rate before quoting.'
+      : 'Project hourly rate is not configured; enter confirmed unit price before sending quote.';
+    return [
+      {
+        description: `On-site technical inspection and rectification labor (${args.snagCode})`,
+        unit: 'hour',
+        quantity: formatDecimal4(INSPECTION_HOURS_QTY),
+        estimatedUnitPrice: unitPriceStr,
+        estimatedTotal: totalStr,
+        rationale: rateNote,
+      },
+      {
+        description: `Replacement materials and consumables allowance (${args.snagCode})`,
+        unit: 'lot',
+        quantity: formatDecimal4(REMEDIATION_LOT_QTY),
+        estimatedUnitPrice: zeroStr,
+        estimatedTotal: zeroStr,
+        rationale: 'Placeholder lot pending on-site bill of materials verification by manager.',
+      },
+    ];
+  }
+
+  const rateNote = effectiveRate.greaterThan(0)
+    ? 'Tạm tính theo đơn giá giờ chuẩn của dự án; cần quản lý xác nhận đơn giá bán trước khi gửi khách.'
+    : 'Dự án chưa cấu hình đơn giá giờ; cần quản lý nhập đơn giá thực tế trước khi gửi báo giá.';
+  return [
+    {
+      description: `Nhân công khảo sát kỹ thuật và khắc phục lỗi (${args.snagCode})`,
+      unit: 'giờ',
+      quantity: formatDecimal4(INSPECTION_HOURS_QTY),
+      estimatedUnitPrice: unitPriceStr,
+      estimatedTotal: totalStr,
+      rationale: rateNote,
+    },
+    {
+      description: `Vật tư thay thế và phụ kiện phát sinh (${args.snagCode})`,
+      unit: 'gói',
+      quantity: formatDecimal4(REMEDIATION_LOT_QTY),
+      estimatedUnitPrice: zeroStr,
+      estimatedTotal: zeroStr,
+      rationale: 'Mục dự kiến để quản lý cập nhật khối lượng vật tư sau khi khảo sát thực tế.',
+    },
+  ];
+}
+
+function buildDeterministicHighlights(args: {
+  locale: 'vi' | 'en';
+  snag: ProjectWarrantyAdvisorSnagSnapshot;
+  matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null;
+  flags: readonly ProjectWarrantyAdvisorFlagCode[];
+  candidateCount: number;
+}): string[] {
+  const { locale, snag, matchedWarranty, flags, candidateCount } = args;
+  const out: string[] = [];
+
+  if (locale === 'en') {
+    if (matchedWarranty) {
+      out.push(
+        `Matched warranty ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} to ${matchedWarranty.warrantyEndOn}, status ${matchedWarranty.status}).`,
+      );
+    } else {
+      out.push('No active project warranty matched this defect as of today.');
+    }
+    if (flags.includes('SLA_BREACHED')) {
+      out.push(`Defect ${snag.code} has breached its response SLA and requires immediate follow-up.`);
+    } else if (flags.includes('CRITICAL_DEFECT')) {
+      out.push(`Defect ${snag.code} is marked critical severity and should be prioritized for dispatch.`);
+    }
+    if (flags.includes('PORTAL_TAINTED_DEFECT')) {
+      out.push('Submitted via external client portal; verify details on site before approving any cost or scope change.');
+    }
+    if (flags.includes('OUT_OF_SCOPE_SIGNAL')) {
+      out.push('Defect description includes potential out-of-scope damage indicators.');
+    }
+    if (out.length < 2) {
+      out.push(
+        candidateCount > 0
+          ? `Identified ${candidateCount} candidate dispatch target(s) from project members and prior work orders.`
+          : 'No prior subcontractor or assigned member found; assign a project member manually.',
+      );
+    }
+    return out.slice(0, 5);
+  }
+
+  if (matchedWarranty) {
+    out.push(
+      `Đối chiếu phiếu bảo hành ${matchedWarranty.code} (${matchedWarranty.warrantyStartOn} đến ${matchedWarranty.warrantyEndOn}, trạng thái ${matchedWarranty.status}).`,
+    );
+  } else {
+    out.push('Không tìm thấy phiếu bảo hành còn hiệu lực cho lỗi này tại ngày hôm nay.');
+  }
+  if (flags.includes('SLA_BREACHED')) {
+    out.push(`Lỗi ${snag.code} đã quá hạn SLA phản hồi và cần xử lý khẩn.`);
+  } else if (flags.includes('CRITICAL_DEFECT')) {
+    out.push(`Lỗi ${snag.code} ở mức độ nghiêm trọng (critical), cần ưu tiên phân công sớm.`);
+  }
+  if (flags.includes('PORTAL_TAINTED_DEFECT')) {
+    out.push('Phản hồi được gửi từ cổng khách hàng bên ngoài; cần xác minh thực tế trước khi duyệt chi phí hoặc phạm vi.');
+  }
+  if (flags.includes('OUT_OF_SCOPE_SIGNAL')) {
+    out.push('Nội dung mô tả có dấu hiệu hư hỏng ngoài phạm vi bảo hành tiêu chuẩn.');
+  }
+  if (out.length < 2) {
+    out.push(
+      candidateCount > 0
+        ? `Đã xác định ${candidateCount} ứng viên điều phối từ thành viên dự án và lệnh thầu phụ trước đó.`
+        : 'Chưa có nhà thầu phụ hoặc người phụ trách trước đó; quản lý cần chọn nhân sự xử lý thủ công.',
+    );
+  }
+  return out.slice(0, 5);
+}
+
+export const projectWarrantyAdvisorSource = defineQuery({
+  name: 'projects.warranty.advisor_source',
+  access: READERS,
+  input: zProjectWarrantyAdvisorInput,
+  handler: async (ctx, input): Promise<ProjectWarrantyAdvisorSource> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertCanManage(ctx, project, userId);
+
+    const locale: 'vi' | 'en' = input.locale ?? 'vi';
+
+    const snagResult = await sql<RawSnagAdvisorRow>`
+      SELECT
+        id, code, title, description, location, severity, status, origin, tainted,
+        coverage_verdict, warranty_id, reporter_name, reporter_contact,
+        assignee_user_id, linked_work_order_id, due_on, sla_due_at, resolution_note
+      FROM ludy_projects.project_snag
+      WHERE org_id = ${ctx.orgId}
+        AND project_id = ${input.projectId}
+        AND id = ${input.snagId}
+      LIMIT 1
+    `.execute(ctx.trx);
+
+    const snagRow = snagResult.rows[0];
+    if (!snagRow) {
+      throw new DomainError(
+        'PROJECT_SNAG_NOT_FOUND',
+        404,
+        'Không tìm thấy mục lỗi / nghiệm thu (snag) này trong dự án',
+      );
+    }
+
+    const [warrantiesResult, membersResult, workOrdersResult, aiAccess, aiMeta] = await Promise.all([
+      sql<RawWarrantyAdvisorRow>`
+        SELECT
+          id, code, title, scope_md, warranty_start_on, warranty_end_on,
+          sla_response_hours, sla_resolution_hours, retention_currency, status
+        FROM ludy_projects.project_warranty
+        WHERE org_id = ${ctx.orgId}
+          AND project_id = ${input.projectId}
+        ORDER BY warranty_end_on DESC, seq_no ASC
+        LIMIT ${PROJECT_WARRANTY_ADVISOR_WARRANTIES_SCAN_MAX}
+      `.execute(ctx.trx),
+      sql<RawMemberRow>`
+        SELECT user_id
+        FROM ludy_projects.project_member
+        WHERE org_id = ${ctx.orgId}
+          AND project_id = ${input.projectId}
+        ORDER BY created_at ASC
+        LIMIT ${PROJECT_WARRANTY_ADVISOR_MEMBERS_SCAN_MAX}
+      `.execute(ctx.trx),
+      sql<RawWorkOrderCandidateRow>`
+        SELECT id, vendor_name, vendor_contact, vendor_tax_code, title, scope_md, status
+        FROM ludy_projects.project_work_order
+        WHERE org_id = ${ctx.orgId}
+          AND project_id = ${input.projectId}
+          AND status <> 'cancelled'
+        ORDER BY created_at DESC
+        LIMIT ${PROJECT_WARRANTY_ADVISOR_SUBCONTRACTORS_SCAN_MAX}
+      `.execute(ctx.trx),
+      checkProjectsVyAccess(ctx, { requireNotes: false }),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+
+    const asOfDate = aiMeta.todayVn;
+
+    const dynamicRedactTokens: string[] = [];
+    if (snagRow.reporter_name) dynamicRedactTokens.push(snagRow.reporter_name);
+    if (snagRow.reporter_contact) dynamicRedactTokens.push(snagRow.reporter_contact);
+    for (const wo of workOrdersResult.rows) {
+      if (wo.vendor_name) dynamicRedactTokens.push(wo.vendor_name);
+      if (wo.vendor_contact) dynamicRedactTokens.push(wo.vendor_contact);
+      if (wo.vendor_tax_code) dynamicRedactTokens.push(wo.vendor_tax_code);
+    }
+
+    const cleanProjectName =
+      stripWarrantyAdvisorPii(project.name, 160, dynamicRedactTokens) || 'Project';
+    const cleanSnagTitle =
+      stripWarrantyAdvisorPii(snagRow.title, 200, dynamicRedactTokens) || snagRow.code;
+    const cleanSnagDescription =
+      stripWarrantyAdvisorPii(snagRow.description, 600, dynamicRedactTokens) || null;
+    const cleanSnagLocation =
+      stripWarrantyAdvisorPii(snagRow.location, 160, dynamicRedactTokens) || null;
+    const cleanResolutionNote =
+      stripWarrantyAdvisorPii(snagRow.resolution_note, 300, dynamicRedactTokens) || null;
+
+    const nowMs = Date.now();
+    const slaDueMs = snagRow.sla_due_at ? new Date(snagRow.sla_due_at).getTime() : NaN;
+    const isUnresolved = snagRow.status === 'open' || snagRow.status === 'in_progress';
+    const slaBreached = isUnresolved && Number.isFinite(slaDueMs) && slaDueMs < nowMs;
+
+    const snag: ProjectWarrantyAdvisorSnagSnapshot = {
+      id: snagRow.id,
+      code: snagRow.code,
+      title: cleanSnagTitle,
+      description: cleanSnagDescription,
+      location: cleanSnagLocation,
+      severity: snagRow.severity,
+      status: snagRow.status,
+      origin: snagRow.origin,
+      tainted: snagRow.tainted || snagRow.origin === 'portal_defect',
+      currentCoverageVerdict: snagRow.coverage_verdict,
+      linkedWarrantyId: snagRow.warranty_id,
+      assigneeUserId: snagRow.assignee_user_id,
+      linkedWorkOrderId: snagRow.linked_work_order_id,
+      dueOn: snagRow.due_on ? toDateString(snagRow.due_on) : null,
+      slaBreached,
+      resolutionNote: cleanResolutionNote,
+    };
+
+    const warranties: ProjectWarrantyAdvisorWarrantySnapshot[] = warrantiesResult.rows.map((row) => {
+      const startOn = toDateString(row.warranty_start_on);
+      const endOn = toDateString(row.warranty_end_on);
+      const expiredAsOfToday = row.status === 'expired' || asOfDate > endOn;
+      const inDateWindow =
+        row.status === 'active' && asOfDate >= startOn && asOfDate <= endOn;
+      return {
+        id: row.id,
+        code: row.code,
+        title: stripWarrantyAdvisorPii(row.title, 160, dynamicRedactTokens) || row.code,
+        scopeSummary: stripWarrantyAdvisorPii(row.scope_md, 400, dynamicRedactTokens) || null,
+        warrantyStartOn: startOn,
+        warrantyEndOn: endOn,
+        slaResponseHours: row.sla_response_hours,
+        slaResolutionHours: row.sla_resolution_hours,
+        status: row.status,
+        inDateWindow,
+        expiredAsOfToday,
+      };
+    });
+
+    const snagTokens = tokenizeKeywords(
+      [snag.title, snag.description ?? '', snag.location ?? ''].join(' '),
+    );
+    const snagFoldedText = foldAscii(
+      [snag.title, snag.description ?? '', snag.location ?? '', snag.resolutionNote ?? ''].join(' '),
+    );
+
+    let matchedWarranty: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
+    if (snag.linkedWarrantyId) {
+      matchedWarranty = warranties.find((w) => w.id === snag.linkedWarrantyId) ?? null;
+    }
+    if (!matchedWarranty && warranties.length > 0) {
+      const activeInWindow = warranties.filter((w) => w.inDateWindow);
+      if (activeInWindow.length > 0) {
+        matchedWarranty = activeInWindow.reduce((best, candidate) => {
+          const bestScore = tokenOverlapScore(
+            snagTokens,
+            tokenizeKeywords(`${best.title} ${best.scopeSummary ?? ''}`),
+          );
+          const candScore = tokenOverlapScore(
+            snagTokens,
+            tokenizeKeywords(`${candidate.title} ${candidate.scopeSummary ?? ''}`),
+          );
+          return candScore > bestScore ? candidate : best;
+        }, activeInWindow[0]!);
+      } else {
+        const nonVoided = warranties.filter((w) => w.status !== 'voided');
+        matchedWarranty = nonVoided[0] ?? warranties[0] ?? null;
+      }
+    }
+
+    const flags: ProjectWarrantyAdvisorFlagCode[] = [];
+    const anyActiveInWindow = warranties.some((w) => w.inDateWindow);
+    if (matchedWarranty?.inDateWindow) {
+      flags.push('WITHIN_WARRANTY_WINDOW');
+    } else if (matchedWarranty && (matchedWarranty.status === 'voided' || matchedWarranty.status === 'closed')) {
+      flags.push('WARRANTY_VOIDED_OR_CLOSED');
+    } else if (matchedWarranty?.expiredAsOfToday) {
+      flags.push('WARRANTY_EXPIRED');
+    }
+    if (!anyActiveInWindow) {
+      flags.push('NO_ACTIVE_WARRANTY');
+    }
+    if (hasOutOfScopeSignal(snagFoldedText)) {
+      flags.push('OUT_OF_SCOPE_SIGNAL');
+    }
+    if (snag.slaBreached) {
+      flags.push('SLA_BREACHED');
+    }
+    if (snag.severity === 'critical') {
+      flags.push('CRITICAL_DEFECT');
+    }
+    if (snag.tainted) {
+      flags.push('PORTAL_TAINTED_DEFECT');
+    }
+
+    let deterministicCoverageVerdict: ProjectWarrantyAdvisorVerdict;
+    if (!matchedWarranty) {
+      deterministicCoverageVerdict = 'out_of_warranty';
+    } else if (matchedWarranty.inDateWindow) {
+      deterministicCoverageVerdict = flags.includes('OUT_OF_SCOPE_SIGNAL')
+        ? 'needs_inspection'
+        : 'in_warranty';
+    } else if (
+      matchedWarranty.expiredAsOfToday ||
+      matchedWarranty.status === 'voided' ||
+      matchedWarranty.status === 'closed'
+    ) {
+      deterministicCoverageVerdict = 'out_of_warranty';
+    } else {
+      deterministicCoverageVerdict = 'needs_inspection';
+    }
+
+    const candidates: ProjectWarrantyAdvisorCandidate[] = [];
+    const seenMembers = new Set<string>();
+    const addMemberCandidate = (memberUserId: string | null | undefined, roleKey: 'assignee' | 'owner' | 'member') => {
+      if (!memberUserId || seenMembers.has(memberUserId)) return;
+      seenMembers.add(memberUserId);
+      const idx = seenMembers.size;
+      const roleHint =
+        locale === 'en'
+          ? roleKey === 'assignee'
+            ? 'Current Assignee'
+            : roleKey === 'owner'
+              ? 'Project Owner'
+              : 'Project Member'
+          : roleKey === 'assignee'
+            ? 'Người phụ trách hiện tại'
+            : roleKey === 'owner'
+              ? 'Chủ dự án'
+              : 'Thành viên dự án';
+      const label =
+        locale === 'en'
+          ? `Member #${idx} (${roleHint})`
+          : `Thành viên #${idx} (${roleHint})`;
+      candidates.push({
+        kind: 'member',
+        targetId: memberUserId,
+        label,
+        roleHint,
+        keywordMatchScore: roleKey === 'assignee' ? 3 : roleKey === 'owner' ? 2 : 1,
+      });
+    };
+
+    addMemberCandidate(snag.assigneeUserId, 'assignee');
+    addMemberCandidate(project.owner_user_id, 'owner');
+    for (const row of membersResult.rows) {
+      if (seenMembers.size >= PROJECT_WARRANTY_ADVISOR_MEMBERS_SCAN_MAX) break;
+      addMemberCandidate(row.user_id, 'member');
+    }
+
+    let subIdx = 0;
+    for (const wo of workOrdersResult.rows) {
+      subIdx += 1;
+      const cleanTitle =
+        stripWarrantyAdvisorPii(wo.title, 90, dynamicRedactTokens) ||
+        (locale === 'en' ? `Work Order #${subIdx}` : `Lệnh thầu phụ #${subIdx}`);
+      const cleanScope = stripWarrantyAdvisorPii(wo.scope_md, 200, dynamicRedactTokens);
+      const overlap = tokenOverlapScore(snagTokens, tokenizeKeywords(`${cleanTitle} ${cleanScope}`));
+      const isLinkedWo = snag.linkedWorkOrderId === wo.id;
+      const label =
+        locale === 'en'
+          ? `Subcontractor #${subIdx} (${cleanTitle})`
+          : `Nhà thầu phụ #${subIdx} (${cleanTitle})`;
+      candidates.push({
+        kind: 'subcontractor',
+        targetId: wo.id,
+        label: label.slice(0, 160),
+        roleHint: cleanTitle,
+        keywordMatchScore: overlap + (isLinkedWo ? 5 : 0),
+      });
+    }
+
+    const urgentPriority: ProjectWarrantyAdvisorPriority =
+      snag.severity === 'critical' || snag.slaBreached ? 'high' : 'medium';
+
+    const rankedCandidates = [...candidates].sort((a, b) => {
+      if (b.keywordMatchScore !== a.keywordMatchScore) {
+        return b.keywordMatchScore - a.keywordMatchScore;
+      }
+      if (a.kind !== b.kind) {
+        return a.kind === 'subcontractor' ? -1 : 1;
+      }
+      return a.targetId.localeCompare(b.targetId);
+    });
+
+    const deterministicDispatchRecommendations: ProjectWarrantyAdvisorDispatchRecommendation[] =
+      rankedCandidates.slice(0, Math.min(3, PROJECT_WARRANTY_ADVISOR_DISPATCH_MAX)).map((cand, index) => {
+        const priority: ProjectWarrantyAdvisorPriority =
+          index === 0 ? urgentPriority : index === 1 ? 'medium' : 'low';
+        let rationale: string;
+        if (cand.kind === 'subcontractor') {
+          rationale =
+            locale === 'en'
+              ? cand.keywordMatchScore > 0
+                ? `Prior project work order closely matches defect trade (${cand.roleHint}).`
+                : `Prior project subcontractor (${cand.roleHint}) available for trade rectification.`
+              : cand.keywordMatchScore > 0
+                ? `Lệnh thầu phụ trước đó khớp hạng mục lỗi (${cand.roleHint}).`
+                : `Nhà thầu phụ đã tham gia dự án (${cand.roleHint}), phù hợp phối hợp xử lý.`;
+        } else {
+          rationale =
+            locale === 'en'
+              ? `Internal ${cand.roleHint.toLowerCase()} to coordinate site inspection and warranty verification.`
+              : `${cand.roleHint} nội bộ phù hợp điều phối kiểm tra hiện trường và xác minh bảo hành.`;
+        }
+        return {
+          kind: cand.kind,
+          targetId: cand.targetId,
+          label: cand.label,
+          rationale: rationale.slice(0, 260),
+          priority,
+        };
+      });
+
+    const matchedRawWarranty = matchedWarranty
+      ? warrantiesResult.rows.find((w) => w.id === matchedWarranty.id)
+      : undefined;
+    const currency = resolveCurrency(project.budget_currency, matchedRawWarranty?.retention_currency);
+    const hourlyRate = project.default_hourly_cost_rate
+      ? formatDecimal4(money(project.default_hourly_cost_rate))
+      : null;
+
+    const deterministicCoverageRationale = buildDeterministicRationale({
+      locale,
+      snagCode: snag.code,
+      verdict: deterministicCoverageVerdict,
+      matchedWarranty,
+      flags,
+    });
+    const deterministicClientReplyDraft = buildDeterministicClientReply({
+      locale,
+      snagCode: snag.code,
+      verdict: deterministicCoverageVerdict,
+      matchedWarranty,
+    });
+    const deterministicOutOfWarrantyQuoteLines = buildDeterministicQuoteLines({
+      locale,
+      verdict: deterministicCoverageVerdict,
+      snagCode: snag.code,
+      hourlyRate,
+    });
+    const deterministicHighlights = buildDeterministicHighlights({
+      locale,
+      snag,
+      matchedWarranty,
+      flags,
+      candidateCount: candidates.length,
+    });
+
+    return {
+      projectId: input.projectId,
+      projectName: cleanProjectName,
+      asOfDate,
+      locale,
+      currency,
+      hourlyRate,
+      snag,
+      warranties,
+      candidates,
+      verifiedFlagCodes: flags,
+      deterministicCoverageVerdict,
+      deterministicMatchedWarrantyId: matchedWarranty?.id ?? null,
+      deterministicMatchedWarrantyCode: matchedWarranty?.code ?? null,
+      deterministicCoverageRationale,
+      deterministicDispatchRecommendations,
+      deterministicClientReplyDraft,
+      deterministicOutOfWarrantyQuoteLines,
+      deterministicHighlights,
+      aiAllowed: aiAccess.reason !== 'forbidden',
+      aiStopped: aiAccess.reason === 'paused' || aiMeta.aiStopped,
+      aiBudgetSpent: aiAccess.reason === 'budget' || aiMeta.aiBudgetSpent,
+    };
+  },
+});
+
+export const projectWarrantyAdvisorQueries: QueryDef<unknown, unknown>[] = [
+  projectWarrantyAdvisorSource as unknown as QueryDef<unknown, unknown>,
+];

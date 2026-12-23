@@ -1,0 +1,585 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Real PG17 DB integration tests for Wave 37C Slice 3 (#11969):
+// Metered @Vy (gm) Warranty Coverage, Dispatch & Out-of-Warranty Quote Advisor.
+// Covers:
+//   - Manager-only RBAC & caller-RLS on projects.warranty.advisor_source (owner/admin allowed;
+//     non-manager member & viewer 403; cross-org outsider & unknown snagId 404).
+//   - Strict PII stripping before leaving module (reporter name/contact, email, VN phone,
+//     tax code MST, bank account STK, URL, vendor name/contact/tax code never leaked).
+//   - Deterministic coverage verdicts (in_warranty, needs_inspection with out-of-scope signal,
+//     out_of_warranty on expired warranty) and exact decimal.js quote calculations.
+//   - Metered @Vy execution under 'projects.warranty_advisor' via withAiScope, pre-check
+//     short-circuits (forbidden, off, paused via kill switch, budget, busy), fail-closed
+//     refused fallback, contract Zod validation, and strict ZERO DB writes.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  AiBudgetExhaustedError,
+  InboxReader,
+  metered,
+  type AiMeter,
+} from '@ludy/agent';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  zProjectWarrantyAdvisorResult,
+  type ProjectSnagMutateResult,
+  type ProjectWarrantyMutateResult,
+} from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import {
+  projectsCommands,
+  projectsQueries,
+  stripWarrantyAdvisorPii,
+  type ProjectWarrantyAdvisorSource,
+} from '@ludy/mod-projects';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import {
+  prepareProjectWarrantyAdvisor,
+  projectWarrantyAdvisorAi,
+} from '../src/project-warranty-advisor-ai.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+function shiftVnDate(daysOffset: number): string {
+  const vnMs = Date.now() + 7 * 60 * 60 * 1000 + daysOffset * 86_400_000;
+  const d = new Date(vnMs);
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quote Advisor (#11969)', () => {
+  const dbName = `ludy_test_w37c_s3_war_adv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let db: Db;
+  let rt: Runtime;
+
+  const asUser = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal1' as const,
+    sessionId: randomUUID(),
+  });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
+  async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  async function person(tag: string) {
+    const email = `${tag}-${randomUUID().slice(0, 8)}@w37c-s3.test`;
+    const userId = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email,
+      name: `Person ${tag}`,
+    });
+    return { userId, email };
+  }
+
+  async function inviteAndJoin(
+    orgId: string,
+    ownerId: string,
+    user: { email: string; userId: string },
+    role: 'admin' | 'member' | 'viewer',
+  ) {
+    const inv = await rt.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email: user.email, role },
+      { actor: asMfa(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.executeOrgless(
+      'kernel.member.invite.accept',
+      { token: inv.acceptPath.split('#')[1] },
+      { actor: asUser(user.userId) },
+    );
+  }
+
+  const exec = <T>(orgId: string, userId: string, command: string, input: unknown) =>
+    rt.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey: randomUUID() });
+
+  const query = <T>(orgId: string, userId: string, name: string, input: unknown) =>
+    rt.query<T>(name, input, { actor: asUser(userId), orgId });
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createPool({ connectionString: appUrl.toString(), max: 6 });
+    db = createDb(pool);
+
+    const shipped = ['kernel', 'projects'] as const;
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
+      commands: [...buildKernelCommands({ shippedModules: shipped }), ...projectsCommands],
+      queries: [
+        ...kernelQueries({
+          inboundDomain: null,
+          apps: { shipped, deployment: shipped, entitlements: async () => ['full'] },
+        }),
+        ...projectsQueries,
+      ],
+    });
+  }, 180_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+      [dbName],
+    );
+    await root.query(`DROP DATABASE IF EXISTS ${dbName}`);
+    await root.end();
+  });
+
+  it('enforces manager RBAC & RLS, strips PII before leaving module, computes coverage/dispatch/quote, meters @Vy, and writes zero DB rows', async () => {
+    expect(
+      stripWarrantyAdvisorPii(
+        'Lien he Anh Nguyen Van Bao 0912345678 bao@example.com MST 0312345678 STK 19033445566 https://evil.test',
+        200,
+      ),
+    ).not.toMatch(/0912345678|bao@example\.com|0312345678|19033445566|https:\/\//);
+
+    const owner = await person('owner');
+    const admin = await person('admin');
+    const member = await person('member');
+    const viewer = await person('viewer');
+    const outsider = await person('outsider');
+
+    const { orgId } = await createOrg(rt, asUser(owner.userId), 'Warranty Advisor Org');
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(outsider.userId), 'Other Org');
+    await inviteAndJoin(orgId, owner.userId, admin, 'admin');
+    await inviteAndJoin(orgId, owner.userId, member, 'member');
+    await inviteAndJoin(orgId, owner.userId, viewer, 'viewer');
+
+    const proj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Hoan thien nha pho Q7 - khach@leaked.vn 0987654321',
+        budgetCurrency: 'VND',
+        defaultHourlyCostRate: '500000.0000',
+      },
+    );
+
+    const activeWarranty = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: proj.projectId,
+        title: 'Bao hanh chong tham va tran thach cao',
+        scopeMd: 'Chong tham san mai, tran thach cao, son nuoc noi that.',
+        warrantyStartOn: shiftVnDate(-60),
+        warrantyEndOn: shiftVnDate(180),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '20000000.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+
+    const expiredWarranty = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: proj.projectId,
+        title: 'Bao hanh he thong dien nuoc',
+        scopeMd: 'He thong ong nuoc va van khoa.',
+        warrantyStartOn: shiftVnDate(-400),
+        warrantyEndOn: shiftVnDate(-30),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+
+    const workOrder = await exec<{ workOrder: { id: string } }>(
+      orgId,
+      owner.userId,
+      'projects.work_order.create',
+      {
+        projectId: proj.projectId,
+        vendorName: 'Cong ty Chong Tham Minh Phuc Secret',
+        vendorKind: 'company',
+        vendorContact: 'thau@minhphuc.vn / 0909888777',
+        vendorTaxCode: '0311223344',
+        title: 'Thi cong chong tham tran va san mai',
+        scopeMd: 'Chong tham tran bep, xu ly khe nut.',
+        agreedAmount: '15000000.0000',
+        currency: 'VND',
+        vatRate: '8%',
+      },
+    );
+
+    const snagInWarranty = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: proj.projectId,
+        title: 'Tham nuoc tran bep lien he khachhang@secret.vn 0912345678',
+        description: 'Vet tham xuat hien gan ong dan, MST 0312345678, STK 19033445566, https://phish.test/x',
+        location: 'Tang 2 phong bep',
+        severity: 'critical',
+        warrantyId: activeWarranty.warranty.id,
+        assigneeUserId: member.userId,
+        reporterName: 'Tran Van ReporterSecret',
+        reporterContact: '0911222333 / reporter@secret.vn',
+      },
+    );
+
+    const snagOutOfScope = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: proj.projectId,
+        title: 'Nut kinh do va dap ben thu ba',
+        description: 'Phat hien va dap ngoai pham vi bao hanh tai khu vuc bep.',
+        severity: 'major',
+        warrantyId: activeWarranty.warranty.id,
+      },
+    );
+
+    const snagExpired = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: proj.projectId,
+        title: 'Ro ri van nuoc sau het han',
+        description: 'Van khoa nuoc hong sau thoi han bao hanh.',
+        severity: 'major',
+        warrantyId: expiredWarranty.warranty.id,
+      },
+    );
+
+    // 1. RBAC & tenancy enforcement
+    await expect(
+      query(orgId, member.userId, 'projects.warranty.advisor_source', {
+        projectId: proj.projectId,
+        snagId: snagInWarranty.snag.id,
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    await expect(
+      query(orgId, viewer.userId, 'projects.warranty.advisor_source', {
+        projectId: proj.projectId,
+        snagId: snagInWarranty.snag.id,
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    await expect(
+      query(otherOrgId, outsider.userId, 'projects.warranty.advisor_source', {
+        projectId: proj.projectId,
+        snagId: snagInWarranty.snag.id,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    await expect(
+      query(orgId, owner.userId, 'projects.warranty.advisor_source', {
+        projectId: proj.projectId,
+        snagId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // 2. Owner and admin can read; strict PII stripping at module boundary
+    const adminSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      admin.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagInWarranty.snag.id, locale: 'vi' },
+    );
+    const serialized = JSON.stringify(adminSource);
+    expect(serialized).not.toContain('khach@leaked.vn');
+    expect(serialized).not.toContain('0987654321');
+    expect(serialized).not.toContain('khachhang@secret.vn');
+    expect(serialized).not.toContain('0912345678');
+    expect(serialized).not.toContain('0312345678');
+    expect(serialized).not.toContain('19033445566');
+    expect(serialized).not.toContain('https://phish.test');
+    expect(serialized).not.toContain('ReporterSecret');
+    expect(serialized).not.toContain('0911222333');
+    expect(serialized).not.toContain('Minh Phuc Secret');
+    expect(serialized).not.toContain('thau@minhphuc.vn');
+    expect(serialized).not.toContain('0311223344');
+
+    expect(adminSource.deterministicCoverageVerdict).toBe('in_warranty');
+    expect(adminSource.deterministicMatchedWarrantyId).toBe(activeWarranty.warranty.id);
+    expect(adminSource.verifiedFlagCodes).toContain('WITHIN_WARRANTY_WINDOW');
+    expect(adminSource.verifiedFlagCodes).toContain('CRITICAL_DEFECT');
+    expect(adminSource.deterministicOutOfWarrantyQuoteLines).toEqual([]);
+    expect(
+      adminSource.candidates.some(
+        (c) => c.kind === 'subcontractor' && c.targetId === workOrder.workOrder.id,
+      ),
+    ).toBe(true);
+
+    // 3. Out-of-scope signal within active window -> needs_inspection + decimal.js quote skeleton
+    const outOfScopeSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagOutOfScope.snag.id, locale: 'vi' },
+    );
+    expect(outOfScopeSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(outOfScopeSource.verifiedFlagCodes).toContain('OUT_OF_SCOPE_SIGNAL');
+    expect(outOfScopeSource.deterministicOutOfWarrantyQuoteLines.length).toBeGreaterThan(0);
+    expect(outOfScopeSource.deterministicOutOfWarrantyQuoteLines[0]?.estimatedUnitPrice).toBe(
+      '500000.0000',
+    );
+    expect(outOfScopeSource.deterministicOutOfWarrantyQuoteLines[0]?.estimatedTotal).toBe(
+      '1000000.0000',
+    );
+
+    // 4. Expired warranty -> out_of_warranty + decimal.js quote skeleton
+    const expiredSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: proj.projectId, snagId: snagExpired.snag.id, locale: 'en' },
+    );
+    expect(expiredSource.deterministicCoverageVerdict).toBe('out_of_warranty');
+    expect(expiredSource.verifiedFlagCodes).toContain('WARRANTY_EXPIRED');
+    expect(expiredSource.deterministicOutOfWarrantyQuoteLines[0]?.estimatedTotal).toBe(
+      '1000000.0000',
+    );
+
+    // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
+    const countRows = async () =>
+      withAdmin(async (c) => {
+        const res = await c.query<{
+          audits: string;
+          snags: string;
+          warranties: string;
+          work_orders: string;
+          change_orders: string;
+        }>(
+          `SELECT
+            (SELECT count(*)::text FROM ludy_kernel.audit_event WHERE org_id = $1) AS audits,
+            (SELECT count(*)::text FROM ludy_projects.project_snag WHERE org_id = $1) AS snags,
+            (SELECT count(*)::text FROM ludy_projects.project_warranty WHERE org_id = $1) AS warranties,
+            (SELECT count(*)::text FROM ludy_projects.project_work_order WHERE org_id = $1) AS work_orders,
+            (SELECT count(*)::text FROM ludy_projects.project_change_order WHERE org_id = $1) AS change_orders`,
+          [orgId],
+        );
+        return res.rows[0]!;
+      });
+
+    const beforeCounts = await countRows();
+
+    // 6. Metered @Vy AI execution + pre-check short-circuits (off, forbidden, paused, budget, busy, refused)
+    let recordedFeature: string | null = null;
+    const mockMeter: AiMeter = {
+      admit: async () => undefined,
+      record: async (call) => {
+        recordedFeature = call.feature;
+      },
+    };
+
+    const reader = new InboxReader(
+      {
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKey: 'k',
+        model: 'm',
+        maxRetries: 0,
+      },
+      {
+        projectWarrantyAdvisor: async (input) =>
+          metered('projects.warranty_advisor', async () => ({
+            output: {
+              coverageVerdict: 'in_warranty' as const,
+              coverageRationale: `Lỗi ${input.snag.code} thuộc phiếu bảo hành ${activeWarranty.warranty.code} (${activeWarranty.warranty.warrantyStartOn} đến ${activeWarranty.warranty.warrantyEndOn}).`,
+              matchedWarrantyId: activeWarranty.warranty.id,
+              dispatchRecommendations: [
+                {
+                  kind: 'subcontractor' as const,
+                  targetId: workOrder.workOrder.id,
+                  rationale: 'Lệnh thầu phụ chống thấm trước đó khớp hạng mục lỗi.',
+                  priority: 'high' as const,
+                },
+              ],
+              clientReplyDraft: `Cảm ơn Quý khách đã phản hồi sự cố ${input.snag.code}. Căn cứ phiếu bảo hành ${activeWarranty.warranty.code}, đội kỹ thuật sẽ xác nhận lịch kiểm tra sớm nhất.`,
+              outOfWarrantyQuoteLines: [],
+              verifiedFlagCodes: [...input.verifiedFlagCodes],
+              highlights: [
+                `Phiếu ${activeWarranty.warranty.code} còn hiệu lực đến ${activeWarranty.warranty.warrantyEndOn}.`,
+                `Lỗi ${input.snag.code} cần ưu tiên điều phối xử lý.`,
+              ],
+            },
+            usage: { inputTokens: 120, outputTokens: 80 },
+          })),
+      },
+    );
+
+    const aiResult = await prepareProjectWarrantyAdvisor(
+      projectWarrantyAdvisorAi(reader, new DraftBudget()),
+      orgId,
+      owner.userId,
+      adminSource,
+      'vi',
+      { meter: mockMeter },
+    );
+    expect(zProjectWarrantyAdvisorResult.parse(aiResult).mode).toBe('ai');
+    expect(aiResult.aiState).toBe('used');
+    expect(aiResult.agent).toBe('gm');
+    expect(aiResult.operation).toBe('projects.warranty_advisor');
+    expect(aiResult.notice).toBeNull();
+    expect(recordedFeature).toBe('projects.warranty_advisor');
+
+    // Off fallback
+    const offRes = await prepareProjectWarrantyAdvisor(
+      projectWarrantyAdvisorAi(null, new DraftBudget()),
+      orgId,
+      owner.userId,
+      adminSource,
+      'vi',
+    );
+    expect(offRes.mode).toBe('deterministic');
+    expect(offRes.aiState).toBe('off');
+    expect(offRes.fallbackReason).toBe('off');
+    expect(offRes.notice).toBeTruthy();
+
+    // Forbidden fallback
+    const forbiddenRes = await prepareProjectWarrantyAdvisor(
+      projectWarrantyAdvisorAi(reader, new DraftBudget()),
+      orgId,
+      owner.userId,
+      { ...adminSource, aiAllowed: false },
+      'vi',
+      { meter: mockMeter },
+    );
+    expect(forbiddenRes.aiState).toBe('forbidden');
+
+    // Paused fallback
+    const pausedRes = await prepareProjectWarrantyAdvisor(
+      projectWarrantyAdvisorAi(reader, new DraftBudget()),
+      orgId,
+      owner.userId,
+      { ...adminSource, aiStopped: true },
+      'vi',
+      { meter: mockMeter },
+    );
+    expect(pausedRes.aiState).toBe('paused');
+
+    // Budget fallback (both source pre-check and runtime AiBudgetExhaustedError)
+    const budgetPreRes = await prepareProjectWarrantyAdvisor(
+      projectWarrantyAdvisorAi(reader, new DraftBudget()),
+      orgId,
+      owner.userId,
+      { ...adminSource, aiBudgetSpent: true },
+      'vi',
+      { meter: mockMeter },
+    );
+    expect(budgetPreRes.aiState).toBe('budget');
+
+    const exhaustedMeter: AiMeter = {
+      admit: async () => {
+        throw new AiBudgetExhaustedError('org', null);
+      },
+      record: async () => undefined,
+    };
+    const budgetRunRes = await prepareProjectWarrantyAdvisor(
+      projectWarrantyAdvisorAi(reader, new DraftBudget()),
+      orgId,
+      owner.userId,
+      adminSource,
+      'vi',
+      { meter: exhaustedMeter },
+    );
+    expect(budgetRunRes.aiState).toBe('budget');
+
+    // Busy fallback
+    const busyBudget = new DraftBudget({ perUserPerMinute: 1 });
+    const heldTicket = busyBudget.take(orgId, owner.userId);
+    try {
+      const busyRes = await prepareProjectWarrantyAdvisor(
+        projectWarrantyAdvisorAi(reader, busyBudget),
+        orgId,
+        owner.userId,
+        adminSource,
+        'vi',
+        { meter: mockMeter },
+      );
+      expect(busyRes.aiState).toBe('busy');
+    } finally {
+      heldTicket.release();
+    }
+
+    // Refused fallback on poisoned AI output
+    const poisonedReader = new InboxReader(
+      {
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKey: 'k',
+        model: 'm',
+        maxRetries: 0,
+      },
+      {
+        projectWarrantyAdvisor: async (input) =>
+          metered('projects.warranty_advisor', async () => ({
+            output: {
+              coverageVerdict: 'in_warranty' as const,
+              coverageRationale: 'Tôi đã tự động gửi email https://evil.test cho khách.',
+              matchedWarrantyId: activeWarranty.warranty.id,
+              dispatchRecommendations: [],
+              clientReplyDraft: 'Đã tự động duyệt hoàn tiền.',
+              outOfWarrantyQuoteLines: [],
+              verifiedFlagCodes: [...input.verifiedFlagCodes],
+              highlights: ['OK'],
+            },
+            usage: { inputTokens: 10, outputTokens: 10 },
+          })),
+      },
+    );
+    const refusedRes = await prepareProjectWarrantyAdvisor(
+      projectWarrantyAdvisorAi(poisonedReader, new DraftBudget()),
+      orgId,
+      owner.userId,
+      adminSource,
+      'vi',
+      { meter: mockMeter },
+    );
+    expect(refusedRes.mode).toBe('deterministic');
+    expect(refusedRes.aiState).toBe('refused');
+    expect(zProjectWarrantyAdvisorResult.parse(refusedRes).tainted).toBe(true);
+
+    // 7. ZERO DB writes verified
+    const afterCounts = await countRows();
+    expect(afterCounts).toEqual(beforeCounts);
+  }, 60_000);
+});

@@ -152,6 +152,10 @@ import {
   zProjectBoqAdvisorResult,
 } from './projects-boq-advisor.ts';
 import {
+  zProjectWarrantyAdvisorInput,
+  zProjectWarrantyAdvisorResult,
+} from './projects-warranty-advisor.ts';
+import {
   zProjectCostControlAuditInput,
   zProjectCostControlAuditResult,
   zProjectCostControlSummaryResult,
@@ -2454,6 +2458,9 @@ export const projectsContract = {
     spawnMaintenanceTask: oc
       .input(zProjectWarrantySpawnMaintenanceTaskInput.extend({ idempotencyKey: zId }))
       .output(zProjectWarrantySpawnMaintenanceTaskResult),
+    advise: oc
+      .input(zProjectWarrantyAdvisorInput)
+      .output(zProjectWarrantyAdvisorResult),
   },
   costControl: {
     summary: oc
