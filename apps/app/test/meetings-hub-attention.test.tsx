@@ -326,6 +326,9 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
     expect(enHtml).toContain('focus-visible:outline-2');
     expect(enHtml).toContain(`href="/acme/meetings/${MEETING_1_ID}"`);
     expect(enHtml).toContain(`href="/acme/meetings/${MEETING_2_ID}"`);
+    expect(enHtml).toContain('<span class="sr-only"> (3 open actions)</span>');
+    expect(enHtml).toContain('<span class="sr-only"> (1 open action)</span>');
+    expect(enHtml).not.toMatch(/<a\b[^>]*aria-label=/);
     expect(enHtml).toContain(en.meetings.agenda.untitled);
     expect(enHtml).not.toContain('data-slot="badge" data-variant="default"');
     expect(enHtml).not.toContain('\u2014');

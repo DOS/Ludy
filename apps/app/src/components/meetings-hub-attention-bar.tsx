@@ -86,13 +86,15 @@ export function MeetingsHubAttentionBar({
                 key={item.id}
                 to="/$slug/meetings/$id"
                 params={{ slug, id: item.id }}
-                aria-label={`${t('openActions.openMeeting', { title: displayTitle })} (${t('table.openActionsCount', { count: item.openActionCount })})`}
                 data-testid="meetings-attention-jump-link"
                 className="meetings-attention-link inline-flex max-w-[14rem] items-center gap-1.5 rounded-full border border-border/80 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground max-md:min-h-[44px] max-md:min-w-[44px] pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 <span className="truncate">{displayTitle}</span>
                 <span className="shrink-0 tabular-nums text-muted-foreground" aria-hidden="true">
                   {f.number(item.openActionCount)}
+                </span>
+                <span className="sr-only">
+                  {` (${t('table.openActionsCount', { count: item.openActionCount })})`}
                 </span>
               </Link>
             );
