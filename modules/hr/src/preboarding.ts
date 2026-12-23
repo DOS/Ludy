@@ -438,6 +438,7 @@ export const preboardingInviteList = defineQuery({
   auditDetail: (input) => ({
     scope: 'hr.preboarding_invite',
     ...(input.status ? { status: input.status } : {}),
+    ...(input.inviteKind ? { invite_kind: input.inviteKind } : {}),
     candidate_filtered: input.candidateId ? 'true' : 'false',
     employee_filtered: input.employeeId ? 'true' : 'false',
   }),
@@ -490,9 +491,7 @@ export const preboardingInviteList = defineQuery({
         'pi.created_at',
       ])
       .where('pi.org_id', '=', ctx.orgId)
-      .where(legalEntityScopeSql('pi.legal_entity_id'))
-      .orderBy('pi.created_at', 'desc')
-      .limit(200);
+      .where(legalEntityScopeSql('pi.legal_entity_id'));
 
     if (input.status !== undefined) {
       query = query.where('pi.status', '=', input.status);
@@ -506,8 +505,11 @@ export const preboardingInviteList = defineQuery({
     if (input.employeeId !== undefined) {
       query = query.where('pi.employee_id', '=', input.employeeId);
     }
+    if (input.inviteKind !== undefined) {
+      query = query.where('pi.invite_kind', '=', input.inviteKind);
+    }
 
-    const rows = await query.execute();
+    const rows = await query.orderBy('pi.created_at', 'desc').limit(200).execute();
     return rows.map((row) => ({
       id: row.id,
       legalEntityId: row.legal_entity_id,

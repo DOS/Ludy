@@ -25,6 +25,8 @@ import {
   createSelfOnboardingInvite,
   loadHrSelfOnboardingEmployees,
   loadHrSelfOnboardingInvites,
+  loadPendingSelfOnboardingInvitesForEmployee,
+  loadSubmittedSelfOnboardingInvites,
   quickAddEmployeeAndGenerateLink,
   rejectSelfOnboardingInvite,
   revealSelfOnboardingInviteDetail,
@@ -36,12 +38,15 @@ import {
   buildPreboardingShareUrl,
   buildQuickAddEmployeeInput,
   buildSelfOnboardingInviteCreateInput,
+  buildSelfOnboardingInviteListInput,
   canCommitVolatileSecretWrite,
   canManageHrSelfOnboarding,
   canReviewSelfOnboardingInvite,
+  canRevokeSelfOnboardingInvite,
   classifyAmbiguousEmployeeMatches,
   classifySelfOnboardingError,
   dependentRelationshipLabelKey,
+  filterPendingSelfOnboardingInvites,
   filterSubmittedSelfOnboardingInvites,
   findMatchingEmployeesByDisplayName,
   formatPreboardingShareMessage,
@@ -53,8 +58,10 @@ import {
   HR_SELF_ONBOARDING_VERIFY_LIMIT,
   hrSelfOnboardingEmployeesQueryKey,
   hrSelfOnboardingInvitesQueryKey,
+  hrSelfOnboardingPendingInvitesQueryKey,
   hrSelfOnboardingScopeKey,
   isAmbiguousEmployeeAddFailure,
+  isPendingSelfOnboardingInviteExpired,
   matchesEmployeeRosterFilter,
   normalizeQuickAddWage,
   parseFixedTermMonths,
@@ -258,6 +265,20 @@ describe('Stage 41 S41-4: RBAC, VN vs Global Quick-Add, Share/Copy & Retry-Witho
         reason: 'forbidden',
       });
       expect(await loadHrSelfOnboardingInvites({ client: fakeClient }, deniedRole)).toEqual({
+        ok: false,
+        reason: 'forbidden',
+      });
+      expect(await loadSubmittedSelfOnboardingInvites({ client: fakeClient }, deniedRole)).toEqual({
+        ok: false,
+        reason: 'forbidden',
+      });
+      expect(
+        await loadPendingSelfOnboardingInvitesForEmployee(
+          { client: fakeClient },
+          EMP_ID_1,
+          deniedRole,
+        ),
+      ).toEqual({
         ok: false,
         reason: 'forbidden',
       });
@@ -1072,6 +1093,175 @@ describe('Stage 41 S41-4: 1-Tap Approve/Reject, Masked Defaults & Single-Shot MF
       ).reason,
     ).toBe('rate-limited');
   });
+
+  it('forwards inviteKind=employee_self_onboarding on list loaders and supports pending-invite revoke flow on HR_PREBOARDING_LIMIT (#12146)', async () => {
+    const activeNewer = makeInviteSummary({
+      id: INVITE_ID_2,
+      employeeId: EMP_ID_1,
+      status: 'pending',
+      inviteKind: 'employee_self_onboarding',
+      createdAt: '2026-12-20T10:00:00Z',
+      expiresAt: '2026-12-27T10:00:00Z',
+      submittedAt: null,
+    });
+    const activeOlder = makeInviteSummary({
+      id: INVITE_ID_1,
+      employeeId: EMP_ID_1,
+      status: 'pending',
+      inviteKind: 'employee_self_onboarding',
+      createdAt: '2026-12-19T10:00:00Z',
+      expiresAt: '2026-12-26T10:00:00Z',
+      submittedAt: null,
+    });
+    const expiredPending = makeInviteSummary({
+      id: LEGAL_ENTITY_ID,
+      employeeId: EMP_ID_1,
+      status: 'pending',
+      inviteKind: 'employee_self_onboarding',
+      createdAt: '2026-12-10T10:00:00Z',
+      expiresAt: '2026-12-17T10:00:00Z',
+      submittedAt: null,
+    });
+    const candidatePending = makeInviteSummary({
+      id: USER_OWNER_ID,
+      employeeId: null,
+      status: 'pending',
+      inviteKind: 'candidate',
+      createdAt: '2026-12-20T11:00:00Z',
+      expiresAt: '2026-12-27T11:00:00Z',
+      submittedAt: null,
+    });
+    const otherEmployeePending = makeInviteSummary({
+      id: EMP_ID_2,
+      employeeId: EMP_ID_2,
+      status: 'pending',
+      inviteKind: 'employee_self_onboarding',
+      createdAt: '2026-12-20T11:00:00Z',
+      expiresAt: '2026-12-27T11:00:00Z',
+      submittedAt: null,
+    });
+
+    const nowMs = Date.parse('2026-12-21T00:00:00Z');
+    expect(isPendingSelfOnboardingInviteExpired(activeNewer, nowMs)).toBe(false);
+    expect(isPendingSelfOnboardingInviteExpired(expiredPending, nowMs)).toBe(true);
+
+    const filtered = filterPendingSelfOnboardingInvites(
+      [expiredPending, activeOlder, candidatePending, otherEmployeePending, activeNewer],
+      EMP_ID_1,
+      nowMs,
+    );
+    expect(filtered.map((item) => item.id)).toEqual([INVITE_ID_2, INVITE_ID_1, LEGAL_ENTITY_ID]);
+
+    expect(canRevokeSelfOnboardingInvite('owner', activeOlder)).toBe(true);
+    expect(canRevokeSelfOnboardingInvite('admin', activeOlder)).toBe(true);
+    expect(canRevokeSelfOnboardingInvite('member', activeOlder)).toBe(false);
+    expect(canRevokeSelfOnboardingInvite('owner', candidatePending)).toBe(false);
+    expect(
+      canRevokeSelfOnboardingInvite('owner', makeInviteSummary({ status: 'submitted' })),
+    ).toBe(false);
+
+    const listSpy = vi
+      .fn()
+      .mockResolvedValueOnce([makeInviteSummary({ status: 'submitted' })])
+      .mockResolvedValueOnce([activeNewer, activeOlder])
+      .mockResolvedValueOnce([activeNewer]);
+    const createSpy = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('HR_PREBOARDING_LIMIT'), {
+          code: 'HR_PREBOARDING_LIMIT',
+          status: 409,
+        }),
+      )
+      .mockResolvedValueOnce({
+        inviteId: INVITE_ID_2,
+        token: VALID_TOKEN,
+        path: `/-/preboard#${VALID_TOKEN}`,
+        expiresAt: '2026-12-28T10:00:00Z',
+        status: 'pending',
+      });
+    const revokeSpy = vi.fn().mockResolvedValue({
+      inviteId: INVITE_ID_1,
+      status: 'revoked',
+    });
+
+    const fakeClient = {
+      hr: {
+        preboarding: {
+          list: listSpy,
+          create: createSpy,
+          revoke: revokeSpy,
+        },
+      },
+    } as unknown as LudyClient;
+
+    // 1) loadSubmittedSelfOnboardingInvites passes inviteKind: 'employee_self_onboarding'
+    const submittedRes = await loadSubmittedSelfOnboardingInvites({ client: fakeClient }, 'owner');
+    expect(submittedRes.ok).toBe(true);
+    expect(listSpy).toHaveBeenNthCalledWith(1, {
+      status: 'submitted',
+      inviteKind: 'employee_self_onboarding',
+    });
+
+    // 2) Creating a 6th link hits HR_PREBOARDING_LIMIT -> load pending invites -> revoke -> re-create succeeds
+    const limitRes = await createSelfOnboardingInvite(
+      { client: fakeClient },
+      { employeeId: EMP_ID_1, displayName: 'Nguyen Minh Anh' },
+      'admin',
+    );
+    expect(limitRes.ok).toBe(false);
+    if (!limitRes.ok) {
+      expect(limitRes.reason).toBe('invite-limit');
+    }
+
+    const pendingBefore = await loadPendingSelfOnboardingInvitesForEmployee(
+      { client: fakeClient },
+      EMP_ID_1,
+      'admin',
+    );
+    expect(pendingBefore.ok).toBe(true);
+    expect(listSpy).toHaveBeenNthCalledWith(2, {
+      employeeId: EMP_ID_1,
+      status: 'pending',
+      inviteKind: 'employee_self_onboarding',
+    });
+
+    const revoked = await revokeSelfOnboardingInvite({ client: fakeClient }, INVITE_ID_1, 'admin');
+    expect(revoked).toEqual({
+      ok: true,
+      value: { inviteId: INVITE_ID_1, status: 'revoked' },
+    });
+    expect(revokeSpy).toHaveBeenCalledWith({ inviteId: INVITE_ID_1 });
+
+    const pendingAfter = await loadPendingSelfOnboardingInvitesForEmployee(
+      { client: fakeClient },
+      EMP_ID_1,
+      'admin',
+    );
+    expect(pendingAfter.ok).toBe(true);
+    if (pendingAfter.ok) {
+      expect(pendingAfter.value.map((i) => i.id)).toEqual([INVITE_ID_2]);
+    }
+
+    const freshRes = await createSelfOnboardingInvite(
+      { client: fakeClient },
+      { employeeId: EMP_ID_1, displayName: 'Nguyen Minh Anh' },
+      'admin',
+    );
+    expect(freshRes.ok).toBe(true);
+
+    // Offline and blank employeeId guards
+    expect(
+      await loadPendingSelfOnboardingInvitesForEmployee(
+        { client: fakeClient, isOffline: true },
+        EMP_ID_1,
+        'owner',
+      ),
+    ).toEqual({ ok: false, reason: 'offline' });
+    expect(
+      await loadPendingSelfOnboardingInvitesForEmployee({ client: fakeClient }, '   ', 'owner'),
+    ).toEqual({ ok: false, reason: 'validation' });
+  });
 });
 
 describe('Stage 41 S41-4: Ops Pulse Watches & 5-Trigger Cache/PII Wipe', () => {
@@ -1143,22 +1333,31 @@ describe('Stage 41 S41-4: Ops Pulse Watches & 5-Trigger Cache/PII Wipe', () => {
       'payroll_blocking',
     );
     const invKey = hrSelfOnboardingInvitesQueryKey('https://api.ludy.vn', 'acme', USER_OWNER_ID);
+    const pendingKey = hrSelfOnboardingPendingInvitesQueryKey(
+      'https://api.ludy.vn',
+      'acme',
+      USER_OWNER_ID,
+      EMP_ID_1,
+    );
     const scopeKey = hrSelfOnboardingScopeKey('https://api.ludy.vn', 'acme');
     const unrelatedKey = ['approvals', 'list', 'https://api.ludy.vn', 'acme'] as const;
 
     expect(scopeKey.slice(0, 2)).toEqual([...HR_SELF_ONBOARDING_QUERY_PREFIX]);
     expect(empKey.slice(0, 4)).toEqual([...scopeKey]);
     expect(invKey.slice(0, 4)).toEqual([...scopeKey]);
+    expect(pendingKey.slice(0, 4)).toEqual([...scopeKey]);
 
     for (const trigger of SELF_ONBOARDING_CACHE_PURGE_TRIGGERS) {
       const qc = new QueryClient();
       qc.setQueryData(empKey, [makeEmployeeSummary()]);
       qc.setQueryData(invKey, [makeInviteSummary()]);
+      qc.setQueryData(pendingKey, [makeInviteSummary({ status: 'pending' })]);
       qc.setQueryData(unrelatedKey, { count: 1 });
 
       expect(purgeSelfOnboardingQueriesForTrigger(qc, trigger)).toBe(trigger);
       expect(qc.getQueryData(empKey)).toBeUndefined();
       expect(qc.getQueryData(invKey)).toBeUndefined();
+      expect(qc.getQueryData(pendingKey)).toBeUndefined();
       expect(qc.getQueryData(unrelatedKey)).toEqual({ count: 1 });
     }
 
@@ -1259,6 +1458,10 @@ describe('Stage 41 S41-4: Ops Pulse Watches & 5-Trigger Cache/PII Wipe', () => {
     expect(sectionSrc).toContain('mfaInFlightRef');
     expect(sectionSrc).toContain('session.subscribe');
     expect(sectionSrc).toContain('session.stepUpMfa()');
+    expect(sectionSrc).toContain('loadSubmittedSelfOnboardingInvites');
+    expect(sectionSrc).toContain('loadPendingSelfOnboardingInvitesForEmployee');
+    expect(sectionSrc).toContain('revokeSelfOnboardingInvite');
+    expect(sectionSrc).toContain("outcome.reason === 'invite-limit'");
 
     const opsSrc = readFileSync(
       join(MOBILE_ROOT, 'src/screens/hr/HrOpsCommandView.tsx'),
@@ -1327,7 +1530,26 @@ describe('Stage 41 S41-4: @ludy/kernel-contract Zod Schema Sync', () => {
       expectedStartDate: '2026-12-20',
     });
     expect(contract.zHrPreboardingInviteCreate.safeParse(inviteCreate).success).toBe(true);
-    expect(contract.zHrPreboardingInviteList.safeParse({ status: 'submitted' }).success).toBe(true);
+    expect(
+      contract.zHrPreboardingInviteList.safeParse(
+        buildSelfOnboardingInviteListInput({ status: 'submitted' }),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zHrPreboardingInviteList.safeParse(
+        buildSelfOnboardingInviteListInput({ status: 'pending', employeeId: EMP_ID_1 }),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zHrPreboardingInviteList.safeParse({ status: 'submitted', inviteKind: 'candidate' })
+        .success,
+    ).toBe(true);
+    expect(
+      contract.zHrPreboardingInviteList.safeParse({
+        status: 'submitted',
+        inviteKind: 'unknown_kind',
+      }).success,
+    ).toBe(false);
     expect(contract.zHrPreboardingInviteRef.safeParse({ inviteId: INVITE_ID_1 }).success).toBe(true);
     expect(contract.zHrPreboardingInviteApprove.safeParse({ inviteId: INVITE_ID_1 }).success).toBe(
       true,
