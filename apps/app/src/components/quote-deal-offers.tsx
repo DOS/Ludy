@@ -14,6 +14,7 @@ import { ErrorText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
+import { stagesForPipeline } from '../lib/pipelines.ts';
 import { suggestDealOffers } from '../lib/quote-deal-suggest.ts';
 
 // A move or an edit changes the deal everywhere it shows, and a refusal (someone changed it first, the stage is gone) reads everything again.
@@ -46,7 +47,13 @@ export function QuoteDealOffers({
   const [done, setDone] = useState<{ stage?: string; amount?: string }>({});
   const move = useMutation(orpc.crm.deals.move.mutationOptions({ onSuccess: refreshAll, onError: refreshAll }));
   const update = useMutation(orpc.crm.deals.update.mutationOptions({ onSuccess: refreshAll, onError: refreshAll }));
-  const offers = useMemo(() => (deal.data && stages.data ? suggestDealOffers({ deal: deal.data, stages: stages.data, quotes }) : null), [deal.data, stages.data, quotes]);
+  const offers = useMemo(
+    () =>
+      deal.data && stages.data
+        ? suggestDealOffers({ deal: deal.data, stages: stagesForPipeline(stages.data, deal.data.pipelineId), quotes })
+        : null,
+    [deal.data, stages.data, quotes],
+  );
   const label = (quoteId: string): string => {
     const q = quotes.find((x) => x.id === quoteId);
     return q ? quoteLabel(q) : '';
