@@ -569,7 +569,7 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
     await render();
 
     const textarea = container.querySelector('[data-testid="ask-this-input"]');
-    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')?.getAttribute('data-testid') ?? null).toBeNull();
 
     // Typing `/` opens accessible listbox with combobox ARIA linkage.
     await act(async () => {
@@ -591,19 +591,27 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
     });
     expect(textarea?.getAttribute('aria-activedescendant')).toBe(firstOptId);
     expect(rpcState.askCalls).toHaveLength(0);
-    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).not.toBeNull();
+    expect(Boolean(container.querySelector('[data-testid="ask-this-recipe-palette"]'))).toBe(true);
 
-    // ArrowDown moves highlight to index 1 (/quyetdinh); ArrowUp wraps back cleanly.
+    // ArrowDown moves highlight to index 1 (/quyetdinh); ArrowUp moves back and wraps cleanly.
     await act(async () => {
       keyDown(textarea, { key: 'ArrowDown' });
     });
     expect(textarea?.getAttribute('aria-activedescendant')).toBe(`${listbox?.id}-opt-1`);
+    await act(async () => {
+      keyDown(textarea, { key: 'ArrowUp' });
+    });
+    expect(textarea?.getAttribute('aria-activedescendant')).toBe(`${listbox?.id}-opt-0`);
+    await act(async () => {
+      keyDown(textarea, { key: 'ArrowUp' });
+    });
+    expect(textarea?.getAttribute('aria-activedescendant')).toBe(`${listbox?.id}-opt-6`);
 
     // Escape closes palette FIRST without clearing the textarea.
     await act(async () => {
       keyDown(textarea, { key: 'Escape' });
     });
-    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')?.getAttribute('data-testid') ?? null).toBeNull();
     expect((textarea as FakeDomNode).value).toBe('/');
 
     // Second Escape (palette closed) keeps existing clear behavior.
@@ -612,12 +620,20 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
     });
     expect((textarea as FakeDomNode).value).toBe('');
 
-    // Re-typing `/chot` reopens palette filtered to /chotgia, and Enter runs it through runQuestion().
+    // Re-typing `/chot` ranks `/chotgia` first ahead of label/description matches; `/chotg` narrows to 1 option, and Enter runs it.
     await act(async () => {
       typeField(textarea, '/chot');
     });
-    expect(container.querySelectorAll('[role="option"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="ask-this-recipe-option-chotgia"]')).not.toBeNull();
+    const chotOptionIds = container.querySelectorAll('[role="option"]').map((el) => el.getAttribute('data-testid'));
+    expect(chotOptionIds[0]).toBe('ask-this-recipe-option-chotgia');
+    expect(chotOptionIds.length).toBeGreaterThan(1);
+
+    await act(async () => {
+      typeField(textarea, '/chotg');
+    });
+    expect(container.querySelectorAll('[role="option"]').map((el) => el.getAttribute('data-testid'))).toEqual([
+      'ask-this-recipe-option-chotgia',
+    ]);
 
     await act(async () => {
       keyDown(textarea, { key: 'Enter' });
@@ -625,32 +641,41 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
     });
     expect(rpcState.askCalls).toHaveLength(1);
     expect(rpcState.askCalls[0]?.question).toBe(getBuiltinVyRecipes('vi').find((r) => r.slug === 'chotgia')!.prompt);
-    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')?.getAttribute('data-testid') ?? null).toBeNull();
     expect(container.querySelector('[data-testid="ask-this-answer"]')?.textContent).toContain('Đã chốt chiết khấu 8%.');
 
-    // Ctrl+Tab / Cmd+Tab must NOT be hijacked while the palette is open.
+    // Ctrl+Tab / Cmd+Tab must NOT be hijacked while the palette is open, whereas plain Tab selects the highlighted recipe.
     await act(async () => {
-      typeField(textarea, '/chot');
+      typeField(textarea, '/chotg');
     });
-    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).not.toBeNull();
+    expect(Boolean(container.querySelector('[data-testid="ask-this-recipe-palette"]'))).toBe(true);
     await act(async () => {
       keyDown(textarea, { key: 'Tab', ctrlKey: true });
       keyDown(textarea, { key: 'Tab', metaKey: true });
     });
     expect(rpcState.askCalls).toHaveLength(1);
-    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).not.toBeNull();
+    expect(Boolean(container.querySelector('[data-testid="ask-this-recipe-palette"]'))).toBe(true);
+    await act(async () => {
+      keyDown(textarea, { key: 'Tab' });
+      await flushMicrotasks();
+    });
+    expect(rpcState.askCalls).toHaveLength(2);
+    expect(rpcState.askCalls[1]?.question).toBe(getBuiltinVyRecipes('vi').find((r) => r.slug === 'chotgia')!.prompt);
+    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')?.getAttribute('data-testid') ?? null).toBeNull();
 
     // Exact slash slug + trailing context whose tokens also match the recipe keeps trailing context on Enter.
     await act(async () => {
       typeField(textarea, '/chotgia báo giá');
     });
-    expect(container.querySelector('[data-testid="ask-this-recipe-option-chotgia"]')).not.toBeNull();
+    expect(container.querySelectorAll('[role="option"]').map((el) => el.getAttribute('data-testid'))).toEqual([
+      'ask-this-recipe-option-chotgia',
+    ]);
     await act(async () => {
       keyDown(textarea, { key: 'Enter' });
       await flushMicrotasks();
     });
-    expect(rpcState.askCalls).toHaveLength(2);
-    expect(rpcState.askCalls[1]?.question).toBe(
+    expect(rpcState.askCalls).toHaveLength(3);
+    expect(rpcState.askCalls[2]?.question).toBe(
       `${getBuiltinVyRecipes('vi').find((r) => r.slug === 'chotgia')!.prompt} báo giá`,
     );
 
@@ -658,28 +683,24 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
     await act(async () => {
       typeField(textarea, '/tomtat khách A');
     });
-    expect(container.querySelectorAll('[role="option"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="ask-this-recipe-option-tomtat"]')).not.toBeNull();
+    expect(container.querySelectorAll('[role="option"]').map((el) => el.getAttribute('data-testid'))).toEqual([
+      'ask-this-recipe-option-tomtat',
+    ]);
     await act(async () => {
       keyDown(textarea, { key: 'Enter' });
       await flushMicrotasks();
     });
-    expect(rpcState.askCalls).toHaveLength(3);
-    expect(rpcState.askCalls[2]?.question).toBe(
+    expect(rpcState.askCalls).toHaveLength(4);
+    expect(rpcState.askCalls[3]?.question).toBe(
       `${getBuiltinVyRecipes('vi').find((r) => r.slug === 'tomtat')!.prompt} khách A`,
     );
 
     // Arrow navigation calls scrollIntoView({ block: 'nearest' }) on the highlighted option.
-    const scrolledCalls: Array<unknown> = [];
-    const origGetElementById = document.getElementById;
-    (document as unknown as { getElementById: (id: string) => unknown }).getElementById = (id: string) => {
-      const found = container.querySelector(`[id="${id}"]`);
-      if (!found) return null;
-      return {
-        scrollIntoView: (opts: unknown) => {
-          scrolledCalls.push({ id, opts });
-        },
-      };
+    const scrolledCalls: Array<{ id: string; opts: unknown }> = [];
+    const proto = FakeDomNode.prototype as unknown as { scrollIntoView?: (opts?: ScrollIntoViewOptions) => void };
+    const savedScrollIntoView = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: FakeDomNode, opts?: ScrollIntoViewOptions) {
+      scrolledCalls.push({ id: this.id, opts });
     };
     try {
       await act(async () => {
@@ -694,7 +715,8 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
         opts: { block: 'nearest' },
       });
     } finally {
-      (document as unknown as { getElementById: typeof origGetElementById }).getElementById = origGetElementById;
+      if (savedScrollIntoView) proto.scrollIntoView = savedScrollIntoView;
+      else delete proto.scrollIntoView;
     }
 
     // Focus leaving the container (focusin outside) closes the palette without clearing textarea.
@@ -707,14 +729,14 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
     } finally {
       document.body.removeChild(outsideFocusNode as unknown as Node);
     }
-    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')?.getAttribute('data-testid') ?? null).toBeNull();
     expect((textarea as FakeDomNode).value).toBe('/');
 
     // Click outside closes palette without clearing textarea.
     await act(async () => {
       typeField(textarea, '/viec');
     });
-    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).not.toBeNull();
+    expect(Boolean(container.querySelector('[data-testid="ask-this-recipe-palette"]'))).toBe(true);
     const outsideNode = new FakeDomNode(1, 'div');
     document.body.appendChild(outsideNode as unknown as Node);
     try {
@@ -724,7 +746,7 @@ describe('Vy Recipes StrictMode DOM integration on Ask Vy surfaces (#12056)', ()
     } finally {
       document.body.removeChild(outsideNode as unknown as Node);
     }
-    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ask-this-recipe-palette"]')?.getAttribute('data-testid') ?? null).toBeNull();
     expect((textarea as FakeDomNode).value).toBe('/viec');
   });
 
