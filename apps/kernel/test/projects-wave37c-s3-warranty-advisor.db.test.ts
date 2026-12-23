@@ -660,6 +660,64 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(closedSource.deterministicCoverageVerdict).toBe('needs_inspection');
     expect(closedSource.verifiedFlagCodes).toContain('WARRANTY_VOIDED_OR_CLOSED');
 
+    // 4k. Negation words ("không") and items inside exclusion clauses ("không bao gồm bóng đèn")
+    // MUST NOT count as positive scope overlap for unlinked defects -> needs_inspection
+    const exclusionProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'Du an kiem tra dieu khoan loai tru',
+        budgetCurrency: 'VND',
+      },
+    );
+    await exec<ProjectWarrantyMutateResult>(orgId, owner.userId, 'projects.warranty.create', {
+      projectId: exclusionProj.projectId,
+      title: 'Bảo hành hệ thống điện',
+      scopeMd: 'Hệ thống dây dẫn điện âm tường, không bao gồm bóng đèn và hao mòn tự nhiên.',
+      warrantyStartOn: shiftVnDate(-30),
+      warrantyEndOn: shiftVnDate(180),
+      slaResponseHours: 24,
+      slaResolutionHours: 72,
+      retentionAmount: '0.0000',
+      retentionCurrency: 'VND',
+    });
+    const snagNegationOnly = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: exclusionProj.projectId,
+        title: 'Cửa không đóng được tại sảnh',
+        severity: 'minor',
+      },
+    );
+    const negationSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: exclusionProj.projectId, snagId: snagNegationOnly.snag.id, locale: 'vi' },
+    );
+    expect(negationSource.deterministicCoverageVerdict).toBe('needs_inspection');
+
+    const snagExcludedItem = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: exclusionProj.projectId,
+        title: 'Bóng đèn hỏng tại hành lang tầng 2',
+        severity: 'minor',
+      },
+    );
+    const excludedItemSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      { projectId: exclusionProj.projectId, snagId: snagExcludedItem.snag.id, locale: 'vi' },
+    );
+    expect(excludedItemSource.deterministicCoverageVerdict).toBe('needs_inspection');
+
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>
       withAdmin(async (c) => {

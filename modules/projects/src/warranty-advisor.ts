@@ -112,18 +112,34 @@ const OUT_OF_SCOPE_VI_FOLDED_PATTERNS = [
 
 const EN_STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'under', 'check',
-  'project', 'snag', 'defect', 'warranty',
+  'project', 'snag', 'defect', 'warranty', 'not', 'are', 'was', 'were', 'has', 'have',
+  'had', 'does', 'did', 'but', 'all', 'any', 'our', 'your', 'its', 'can', 'may', 'will',
+  'per', 'via', 'only', 'also', 'other', 'without', 'except', 'excluding', 'include',
+  'includes', 'including', 'covered', 'coverage', 'scope', 'item', 'items', 'work', 'works',
 ]);
 
 const VI_ACCENTED_STOP_WORDS = new Set([
   'của', 'cho', 'với', 'tại', 'các', 'một', 'bảo', 'hành', 'lỗi', 'hạng', 'mục', 'dự',
   'án', 'thi', 'công', 'sửa', 'chữa', 'sau', 'khi', 'cần', 'được', 'đang', 'này',
+  'không', 'chưa', 'bao', 'gồm', 'nhưng', 'những', 'người', 'ngoại', 'trừ', 'ngoài',
+  'phạm', 'trên', 'dưới', 'trong', 'theo', 'tất', 'cũng', 'hoặc', 'nếu', 'phải', 'mọi',
+  'toàn', 'vẫn', 'trước', 'khác', 'thuộc',
 ]);
 
 const VI_FOLDED_STOP_WORDS = new Set([
   'cua', 'cho', 'voi', 'tai', 'cac', 'mot', 'bao', 'hanh', 'loi', 'hang', 'muc', 'du',
   'an', 'thi', 'cong', 'sua', 'chua', 'sau', 'khi', 'can', 'duoc', 'dang', 'nay',
+  'khong', 'chua', 'gom', 'nhung', 'nguoi', 'ngoai', 'tru', 'pham', 'tren', 'duoi',
+  'trong', 'theo', 'tat', 'cung', 'hoac', 'neu', 'phai', 'moi', 'toan', 'van', 'truoc',
+  'khac', 'thuoc',
 ]);
+
+const WARRANTY_EXCLUSION_CLAUSE_RE =
+  /(?<![\p{L}\p{N}])(?:(?:không|khong)\s+(?:bao\s+(?:gồm|gom)|áp\s+dụng|ap\s+dung|thuộc\s+(?:phạm\s+vi\s+)?(?:bảo\s+hành|bao\s+hanh)|bảo\s+hành|bao\s+hanh)|(?:ngoại\s+trừ|ngoai\s+tru|loại\s+trừ|loai\s+tru|trừ\s+các|tru\s+cac)|(?:exclud(?:ing|ed|es)|not\s+(?:includ(?:ed|ing)|covered)|except(?:\s+for)?|does\s+not\s+cover))[^.;!\n]*/giu;
+
+function stripWarrantyExclusionClauses(rawScope: string): string {
+  return rawScope.normalize('NFC').replace(WARRANTY_EXCLUSION_CLAUSE_RE, ' ');
+}
 
 function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -745,9 +761,11 @@ export const projectWarrantyAdvisorSource = defineQuery({
       const expiredAsOfToday = !isClosedOrVoided && reportedOn > endOn;
       const cleanTitle = stripWarrantyAdvisorPii(row.title, 160, dynamicRedactTokens) || row.code;
       // Keep full stripped scope_md (up to 8000 chars) for deterministic scope matching,
-      // while exposing a bounded 400-char summary to the LLM prompt.
+      // dropping exclusion clauses ("không bao gồm...", "excluding...") so excluded items never
+      // score as positive coverage evidence, while exposing a bounded 400-char summary to the LLM.
       const fullStrippedScope = stripWarrantyAdvisorPii(row.scope_md, 8000, dynamicRedactTokens);
-      warrantyFullTokensById.set(row.id, tokenizeKeywords(`${cleanTitle} ${fullStrippedScope}`));
+      const positiveScopeForTokens = stripWarrantyExclusionClauses(fullStrippedScope);
+      warrantyFullTokensById.set(row.id, tokenizeKeywords(`${cleanTitle} ${positiveScopeForTokens}`));
       return {
         id: row.id,
         code: row.code,

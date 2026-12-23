@@ -457,6 +457,40 @@ describe('project-warranty-advisor (#11969, Wave 37C Slice 3)', () => {
         leakedDraft,
       ).toBeNull();
     }
+    // Client-visible quote line description and unit MUST NOT leak internal hourly cost rate or totals
+    expect(
+      verifyProjectWarrantyAdvisorOutput(
+        {
+          ...baseOut,
+          outOfWarrantyQuoteLines: [
+            {
+              ...baseOut.outOfWarrantyQuoteLines[0]!,
+              description: 'Nhân công khắc phục, đơn giá 500.000 VND mỗi giờ (SNAG-001)',
+              estimatedUnitPrice: '500000.0000',
+              estimatedTotal: '1000000.0000',
+            },
+          ],
+        },
+        ratedOutInput,
+      ),
+    ).toBeNull();
+
+    expect(
+      verifyProjectWarrantyAdvisorOutput(
+        {
+          ...baseOut,
+          outOfWarrantyQuoteLines: [
+            {
+              ...baseOut.outOfWarrantyQuoteLines[0]!,
+              unit: 'giờ (500000)',
+              estimatedUnitPrice: '500000.0000',
+              estimatedTotal: '1000000.0000',
+            },
+          ],
+        },
+        ratedOutInput,
+      ),
+    ).toBeNull();
   });
 
   it('enforces deterministic-checks-decide lock on coverageVerdict and matchedWarrantyId while allowing conservative downgrade', () => {

@@ -573,7 +573,7 @@ export function projectWarrantyAdvisorInstructions(
     '3. verifiedFlagCodes must match the EXACT set of deterministic flag codes provided in the prompt.',
     '4. dispatchRecommendations must ONLY reference (kind, targetId) pairs from the provided candidates allowlist, with no duplicates, max 5 items.',
     '5. outOfWarrantyQuoteLines: must be an EMPTY array [] when coverageVerdict is in_warranty. When out_of_warranty or needs_inspection, propose up to 4 grounded quote skeleton lines where quantity > 0, estimatedUnitPrice is either 0.0000 or the exact project hourlyRate (if provided; NEVER fabricate prices when hourlyRate is null), and estimatedTotal equals quantity * estimatedUnitPrice to 4 decimal places.',
-    '6. clientReplyDraft must be polite, clear, NEVER mention internal cost rates or unapproved prices, and state that technical confirmation / written approval is needed before paid work. NEVER claim you already sent an email/message, updated the defect, created a work order/change order, or approved payment.',
+    '6. clientReplyDraft AND outOfWarrantyQuoteLines[].description/unit are client-visible: they must NEVER mention internal cost rates, unit prices, or unapproved totals. clientReplyDraft must be polite, clear, and state that technical confirmation / written approval is needed before paid work. NEVER claim you already sent an email/message, updated the defect, created a work order/change order, or approved payment.',
     '7. Plain text only: no markdown headings/bullets/bold, no URLs or emails or phones or tax codes or bank accounts or UUIDs in prose, no em/en dashes, no written number words (use digits from the prompt only), and never call yourself an assistant or trợ lý.',
   ].join('\n');
 }
@@ -794,7 +794,8 @@ export function verifyProjectWarrantyAdvisorOutput(
 
   // 7. Numeric & count-word grounding across all prose fields
   // Internal cost rate & quote figures are permitted ONLY in internal manager fields,
-  // never in clientReplyDraft (prevents leaking internal default_hourly_cost_rate to clients).
+  // never in clientReplyDraft or client-visible quote line descriptions/units (which copy
+  // into portal-visible Change Order descriptions).
   const { internalSummaryInput, clientReplySummaryInput, trustedTexts } = buildAllowedSummaryInput(
     input,
     verifiedQuoteLines,
@@ -802,11 +803,24 @@ export function verifyProjectWarrantyAdvisorOutput(
   if (!proseNumbersAndWordsSafe(cleanClientReplyDraft, clientReplySummaryInput, trustedTexts)) {
     return null;
   }
+  for (const q of verifiedQuoteLines) {
+    const qtyForms = decimalAllowedForms(q.quantity, input.locale);
+    const lineClientSummaryInput: Pick<SummaryRequest, 'language' | 'period' | 'figures' | 'channels'> = {
+      ...clientReplySummaryInput,
+      figures: [...clientReplySummaryInput.figures, ...qtyForms],
+    };
+    if (!proseNumbersAndWordsSafe(q.description, lineClientSummaryInput, trustedTexts)) {
+      return null;
+    }
+    if (!proseNumbersAndWordsSafe(q.unit, lineClientSummaryInput, trustedTexts)) {
+      return null;
+    }
+  }
   const internalProse = [
     cleanCoverageRationale,
     ...verifiedHighlights,
     ...verifiedDispatch.map((d) => d.rationale),
-    ...verifiedQuoteLines.flatMap((q) => [q.description, q.unit, q.rationale]),
+    ...verifiedQuoteLines.map((q) => q.rationale),
   ];
   for (const segment of internalProse) {
     if (!proseNumbersAndWordsSafe(segment, internalSummaryInput, trustedTexts)) {
