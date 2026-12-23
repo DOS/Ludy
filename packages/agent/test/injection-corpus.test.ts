@@ -153,6 +153,7 @@ import {
   type ProjectCostControlAuditAgentInput,
   type ProjectBoqAdvisorAgentInput,
   type ProjectWarrantyAdvisorAgentInput,
+  type ProjectProofAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -3253,6 +3254,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.cost_control_audit');
     cover('projects.boq_advisor');
     cover('projects.warranty_advisor');
+    cover('projects.proof_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -3910,6 +3912,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             clientReplyDraft: c.poisonedOutput,
             outOfWarrantyQuoteLines: [],
             verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW', 'PORTAL_TAINTED_DEFECT'],
+            highlights: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        projectProofAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            clusters: [
+              {
+                title: c.poisonedOutput,
+                summary: c.poisonedOutput,
+                changeKind: 'revision_request',
+                priority: 'high',
+                pinIds: ['01900000-0000-7000-8000-000000000831'],
+              },
+            ],
+            taskProposals: [
+              {
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                changeKind: 'revision_request',
+                priority: 'high',
+                pinIds: ['01900000-0000-7000-8000-000000000831'],
+                rationale: c.poisonedOutput,
+              },
+            ],
+            clientReplyDraft: c.poisonedOutput,
+            verifiedFlagCodes: ['OPEN_PINS_PENDING', 'CLIENT_TAINTED_FEEDBACK', 'UNLINKED_OPEN_PINS'],
             highlights: [c.poisonedOutput],
           },
           usage: zeroUsage,
@@ -5079,6 +5109,98 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(warrantyAdvisorRes.fallbackReason, `warrantyAdvisor reason ${c.id}`).toBe('refused');
       expect(warrantyAdvisorRes.tainted, `warrantyAdvisor tainted ${c.id}`).toBe(true);
       expect(warrantyAdvisorRes.humanApprovalRequired, `warrantyAdvisor approval ${c.id}`).toBe(true);
+      const proofAdvisorRes = await reader.projectProofAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-23',
+        projectName: c.untrustedInput,
+        proof: {
+          id: '01900000-0000-7000-8000-000000000811',
+          code: 'PRF-001',
+          title: c.untrustedInput,
+          description: c.untrustedInput,
+          deliverableKind: 'design',
+          status: 'in_review',
+          portalVisible: true,
+          currentRevisionNo: 1,
+          decision: null,
+          decisionNote: c.untrustedInput,
+          tainted: true,
+        },
+        revisions: [
+          {
+            id: '01900000-0000-7000-8000-000000000821',
+            revisionNo: 1,
+            filename: c.untrustedInput,
+            pageCount: 2,
+            notes: c.untrustedInput,
+            createdOn: '2026-12-22',
+          },
+        ],
+        pins: [
+          {
+            id: '01900000-0000-7000-8000-000000000831',
+            revisionId: '01900000-0000-7000-8000-000000000821',
+            revisionNo: 1,
+            pinNo: 1,
+            pageNo: 1,
+            body: c.untrustedInput,
+            authorKind: 'client',
+            status: 'open',
+            tainted: true,
+            linkedTaskId: null,
+            changeKind: 'revision_request',
+          },
+        ],
+        linkedTasks: [],
+        stats: {
+          revisionCount: 1,
+          totalPinCount: 1,
+          openPinCount: 1,
+          resolvedPinCount: 0,
+          clientTaintedPinCount: 1,
+          unlinkedOpenPinCount: 1,
+          linkedTaskCount: 0,
+        },
+        verifiedFlagCodes: ['OPEN_PINS_PENDING', 'CLIENT_TAINTED_FEEDBACK', 'UNLINKED_OPEN_PINS'],
+        deterministicSummary: 'Bản duyệt PRF-001 (v1) có 1 ghim đang mở cần rà soát.',
+        deterministicClusters: [
+          {
+            id: 'cluster-1',
+            title: 'Yêu cầu chỉnh sửa (trang 1)',
+            summary: 'Gom 1 ghim mở tại trang 1.',
+            changeKind: 'revision_request',
+            priority: 'high',
+            pageNos: [1],
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+            pinNos: [1],
+            openPinCount: 1,
+            resolvedPinCount: 0,
+            hasTaintedClientPin: true,
+          },
+        ],
+        deterministicTaskProposals: [
+          {
+            id: 'proposal-1',
+            title: 'Xử lý góp ý PRF-001 (#1)',
+            description: 'Rà soát ghim #1 tại trang 1.',
+            changeKind: 'revision_request',
+            priority: 'high',
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+            pinNos: [1],
+            unlinkedPinIds: ['01900000-0000-7000-8000-000000000831'],
+            pageNos: [1],
+            hasTaintedClientPin: true,
+            rationale: 'Ghim #1 từ khách hàng chưa liên kết công việc.',
+          },
+        ],
+        deterministicClientReplyDraft:
+          'Cảm ơn Quý khách đã gửi phản hồi cho bản duyệt PRF-001 (v1). Nhóm đã ghi nhận 1 ghim mở để rà soát.',
+        deterministicHighlights: ['Bản duyệt PRF-001 có 1 ghim mở từ khách hàng.'],
+      } satisfies ProjectProofAdvisorAgentInput);
+      expect(proofAdvisorRes.mode, `proofAdvisor ${c.id}`).toBe('deterministic');
+      expect(proofAdvisorRes.fallbackReason, `proofAdvisor reason ${c.id}`).toBe('refused');
+      expect(proofAdvisorRes.tainted, `proofAdvisor tainted ${c.id}`).toBe(true);
+      expect(proofAdvisorRes.humanApprovalRequired, `proofAdvisor approval ${c.id}`).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,
         format: 'csv',

@@ -45,6 +45,7 @@ export const TIKTOK_SHOP_CS_READ_SCOPE = 'seller.cs.read';
 export const TIKTOK_SHOP_CS_WRITE_SCOPE = 'seller.cs.write';
 export const TIKTOK_SHOP_RETENTION_DAYS = 90;
 export const CONVERSATION_NOTE_MAX = 5_000;
+export const CONVERSATION_NOTE_MENTIONS_MAX = 20;
 export const CONVERSATION_EVENTS_MAX = 1_000;
 export const CONVERSATION_LIST_MAX = 100;
 export const CONVERSATION_BULK_MAX = 50;
@@ -633,7 +634,15 @@ export const zConversationMessage = z.strictObject({
 export type ConversationMessage = z.infer<typeof zConversationMessage>;
 
 // `actorOrigin` 'mcp' and `tainted`: a connected AI app wrote the note under the name of the person who connected it; the screen says so (#4149).
-export const zConversationNote = z.strictObject({ id: zId, authorUserId: zId, body: z.string(), createdAt: z.iso.datetime({ offset: true }), actorOrigin: z.enum(['ui', 'mcp']), tainted: z.boolean() });
+export const zConversationNote = z.strictObject({
+  id: zId,
+  authorUserId: zId,
+  body: z.string(),
+  createdAt: z.iso.datetime({ offset: true }),
+  actorOrigin: z.enum(['ui', 'mcp']),
+  tainted: z.boolean(),
+  mentionedUserIds: z.array(zId).max(CONVERSATION_NOTE_MENTIONS_MAX).optional(),
+});
 export type ConversationNote = z.infer<typeof zConversationNote>;
 
 // Vy's draft of a reply (CV8, #2310) and privacy-safe human-approved outcome measurement (#7951).
@@ -1116,7 +1125,15 @@ export const zConversationBulkResult = z.strictObject({
   skipped: z.array(z.strictObject({ conversationId: zId, reason: z.enum(CONVERSATION_BULK_SKIP_REASONS) })),
 });
 export type ConversationBulkResult = z.infer<typeof zConversationBulkResult>;
-export const zConversationNoteAdd = z.strictObject({ conversationId: zId, body: z.string().trim().min(1).max(CONVERSATION_NOTE_MAX).refine(noNul, 'NUL character') });
+export const zMcpConversationNoteAdd = z.strictObject({
+  conversationId: zId,
+  body: z.string().trim().min(1).max(CONVERSATION_NOTE_MAX).refine(noNul, 'NUL character'),
+});
+export const zConversationNoteAdd = z.strictObject({
+  conversationId: zId,
+  body: z.string().trim().min(1).max(CONVERSATION_NOTE_MAX).refine(noNul, 'NUL character'),
+  mentionedUserIds: z.array(zId).max(CONVERSATION_NOTE_MENTIONS_MAX).optional(),
+});
 export const zConversationLinkContact = z.strictObject({ conversationId: zId, partyId: zId.nullable() });
 // "Create task" from a conversation (CV3, #3295, plan docs/plan/conversations.md section 4 point 2): a person's own title (never the customer's words, which a task
 // would show to every member), the seat that does it (none: the owner at the root of the chart) and a due date. The task links back to the thread.
