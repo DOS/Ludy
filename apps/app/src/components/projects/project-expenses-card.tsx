@@ -13,6 +13,7 @@ import {
   PROJECT_EXPENSE_VENDOR_MAX,
   isCalendarDate,
   type ProjectBudgetCurrency,
+  type ProjectBudgetLine,
   type ProjectExpense,
   type ProjectExpenseCategory,
   type ProjectExpenseListResult,
@@ -69,6 +70,7 @@ export interface ProjectExpensesCardProject {
 
 export interface ProjectExpenseDraft {
   category: ProjectExpenseCategory;
+  budgetLineId: string;
   title: string;
   vendorName: string;
   incurredOn: string;
@@ -83,6 +85,7 @@ export function initialExpenseDraft(editing: ProjectExpense | null): ProjectExpe
   if (editing) {
     return {
       category: editing.category,
+      budgetLineId: editing.budgetLineId ?? '',
       title: editing.title,
       vendorName: editing.vendorName ?? '',
       incurredOn: editing.incurredOn,
@@ -93,6 +96,7 @@ export function initialExpenseDraft(editing: ProjectExpense | null): ProjectExpe
   }
   return {
     category: 'contractor',
+    budgetLineId: '',
     title: '',
     vendorName: '',
     incurredOn: todayLocalIsoDate(),
@@ -172,6 +176,7 @@ const DRAFT_STATE_BADGE_VARIANT: Record<string, 'secondary' | 'success' | 'destr
 interface ExpensesFormProps {
   projectId: string;
   projectCurrency: ProjectBudgetCurrency;
+  budgetLines: readonly ProjectBudgetLine[];
   editingExpense: ProjectExpense | null;
   sessionId: number;
   canManage: boolean;
@@ -182,6 +187,7 @@ interface ExpensesFormProps {
 function ProjectExpenseForm({
   projectId,
   projectCurrency,
+  budgetLines,
   editingExpense,
   sessionId,
   canManage,
@@ -261,6 +267,7 @@ function ProjectExpenseForm({
           projectId,
           expenseId: editingExpense.id,
           category: draft.category,
+          budgetLineId: draft.budgetLineId.trim() === '' ? null : draft.budgetLineId.trim(),
           title: trimmedTitle,
           vendorName: trimmedVendor === '' ? null : trimmedVendor,
           incurredOn: draft.incurredOn.trim(),
@@ -279,6 +286,7 @@ function ProjectExpenseForm({
       {
         projectId,
         category: draft.category,
+        ...(draft.budgetLineId.trim() !== '' ? { budgetLineId: draft.budgetLineId.trim() } : {}),
         title: trimmedTitle,
         vendorName: trimmedVendor === '' ? null : trimmedVendor,
         incurredOn: draft.incurredOn.trim(),
@@ -294,6 +302,13 @@ function ProjectExpenseForm({
 
   const errId = `${idPrefix}-validation-error`;
   const errKey = validationError?.key ?? null;
+  const selectableBudgetLines = useMemo(
+    () =>
+      budgetLines.filter(
+        (line) => line.status !== 'archived' || line.id === draft.budgetLineId,
+      ),
+    [budgetLines, draft.budgetLineId],
+  );
 
   return (
     <form
@@ -389,6 +404,28 @@ function ProjectExpenseForm({
             data-testid="project-expense-vendor-input"
           />
         </div>
+
+        {(selectableBudgetLines.length > 0 || draft.budgetLineId !== '') && (
+          <div className="space-y-1 sm:col-span-2">
+            <Label htmlFor={`${idPrefix}-budget-line`} className="text-xs">
+              {t('budgetLineLabel')}
+            </Label>
+            <NativeSelect
+              id={`${idPrefix}-budget-line`}
+              value={draft.budgetLineId}
+              onChange={(e) => updateDraft((prev) => ({ ...prev, budgetLineId: e.target.value }))}
+              className="w-full text-xs [&>select]:min-h-11"
+              data-testid="project-expense-budget-line-select"
+            >
+              <NativeSelectOption value="">{t('budgetLineNoneOption')}</NativeSelectOption>
+              {selectableBudgetLines.map((line) => (
+                <NativeSelectOption key={line.id} value={line.id}>
+                  {line.code} - {line.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        )}
       </div>
 
       <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
@@ -449,6 +486,7 @@ export function ProjectExpensesCard({
   initialLiveFinanceStatus,
   workOrderLinkedExpenseIds,
   advanceLinkedExpenseIds,
+  budgetLines,
 }: {
   slug?: string | undefined;
   projectId: string;
@@ -461,6 +499,7 @@ export function ProjectExpensesCard({
   initialLiveFinanceStatus?: ProjectExpenseLiveFinanceStatusResult | undefined;
   workOrderLinkedExpenseIds?: ReadonlySet<string> | undefined;
   advanceLinkedExpenseIds?: ReadonlySet<string> | undefined;
+  budgetLines?: readonly ProjectBudgetLine[] | undefined;
 }) {
   const t = useTranslations('projects.expenses');
   const f = useFormat();
@@ -540,6 +579,28 @@ export function ProjectExpensesCard({
     enabled: canView && projectId !== '',
     placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedSlug, () => readLiveOrgSlug()),
   });
+
+  const budgetLinesQuery = useQuery({
+    ...orpc.projects.budgetLines.list.queryOptions({
+      input: { projectId, includeArchived: true },
+    }),
+    enabled: canView && projectId !== '' && budgetLines === undefined,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const resolvedBudgetLines = useMemo<readonly ProjectBudgetLine[]>(
+    () =>
+      budgetLines ??
+      (Array.isArray(budgetLinesQuery.data?.lines) ? budgetLinesQuery.data.lines : []),
+    [budgetLines, budgetLinesQuery.data?.lines],
+  );
+
+  const budgetLineById = useMemo(() => {
+    const map = new Map<string, ProjectBudgetLine>();
+    for (const line of resolvedBudgetLines) map.set(line.id, line);
+    return map;
+  }, [resolvedBudgetLines]);
 
   const data = listQuery.data;
   const effectiveCurrency = data?.projectCurrency ?? marginSummary?.currency ?? projectCurrency;
@@ -753,6 +814,7 @@ export function ProjectExpensesCard({
         <ProjectExpenseForm
           projectId={projectId}
           projectCurrency={effectiveCurrency}
+          budgetLines={resolvedBudgetLines}
           editingExpense={formSession.editing}
           sessionId={formSession.sessionId}
           canManage={effectiveCanManage}
@@ -874,6 +936,20 @@ export function ProjectExpensesCard({
                       <Badge variant={expense.billable ? 'success' : 'outline'} className="h-5 px-1.5 text-xs">
                         {expense.billable ? t('billableBadge') : t('internalBadge')}
                       </Badge>
+                      {expense.budgetLineId !== null && (
+                        <Badge
+                          variant="secondary"
+                          className="h-5 px-1.5 font-mono text-xs"
+                          aria-label={
+                            budgetLineById.has(expense.budgetLineId)
+                              ? `${budgetLineById.get(expense.budgetLineId)!.code} - ${budgetLineById.get(expense.budgetLineId)!.name}`
+                              : undefined
+                          }
+                          data-testid={`expense-budget-line-badge-${expense.id}`}
+                        >
+                          {budgetLineById.get(expense.budgetLineId)?.code ?? t('budgetLineLinkedFallback')}
+                        </Badge>
+                      )}
 
                       {effectiveVoucherStatus !== 'none' && (
                         <Badge

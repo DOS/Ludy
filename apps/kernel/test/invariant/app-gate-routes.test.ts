@@ -219,6 +219,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #11829 (Projects Wave 37C Slice 1, Step 0b #11836): Slice 1 PR moves these 2 portal defect routes from 'pending' to 'sql'.
   '/api/projects/portal/defect': { app: 'projects', gate: 'pending', why: '#11829 (Wave 37C Step 0b #11836: ludy_projects.public_page_org + runtime.appEntitled + portal_defect_submit gate org_app_on + entitlement -> opaque 404)' },
   '/api/projects/portal/defect/photo': { app: 'projects', gate: 'pending', why: '#11829 (Wave 37C Step 0b #11836: ludy_projects.public_page_org + runtime.appEntitled + portal_defect_photo_preflight / portal_defect_photo_commit gate org_app_on + entitlement -> opaque 404)' },
+  // #11871 (Wave 38B Slice 108 Step 0): pending Step 1 PR moves public eSign counterparty clause change-request route from 'pending' to 'sql'.
+  '/api/public/sign/change-request': { app: 'sign', gate: 'pending', why: '#11871 Wave 38B Slice 108 Step 0 pending public clause change-request route (resolvePublicToken + ludy_sign.public_submit_change_request gate org_app_on + entitlement + passcode/OTP -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
