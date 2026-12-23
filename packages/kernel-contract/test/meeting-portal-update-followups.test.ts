@@ -80,6 +80,38 @@ describe('a figure never leaks (the leak grid)', () => {
   });
 });
 
+describe('a figure glued to a date or a range is never taken for a date (review of #12253)', () => {
+  it.each([
+    'Giá 15.10.2026/1.5-2.5 triệu', 'Giảm 15.10.2026/1.5-2.5%', 'Lãi 2025-2026/7.50-8.50%', 'Giá 15.10.2026/1.50-2.50$', 'Giá 2025-2026/1.50-2.50 USD', 'Giá 1.50-2.50/15.10.2026 USD',
+    'Phí 15.10.2026/2.5-3.5 tr', 'Giá 15.10.2026/1.5-2.5 (USD)', 'Giá 15.10.2026/1.5-2.5 €', '15.10.2026/2025-2026 đồng', 'Giá 15.10.2026-1.5 triệu', 'Giá $12-15.10.2026', 'Giá USD 5-15.10.2026',
+  ])('leaves out %s', (line) => {
+    for (const frame of FRAMES) for (const form of forms(frame(line))) expect(isLeftOut(form), form).toBe(true);
+  });
+
+  it('leaves out a figure joined to a date by a slash, in either order, with every unit or sign after it', () => {
+    const figures = ['1.5-2.5', '7.50-8.50', '1.50-2.50', '2025-2026', '22.00-24.00', '12', '5', '500', '1,5'];
+    const dates = ['15.10.2026', '20.10.2026-25.10.2026', '15.10-20.10.2026', '2026-10-15'];
+    const units = [' triệu', ' tr', '%', ' USD', '$', ' €', ' (USD)', ' [vnd]', ' đồng', ' k'];
+    for (const figure of figures) for (const date of dates) for (const joint of ['/', ' / ']) for (const order of [0, 1]) for (const prefix of ['Giá ', 'Lãi ', '']) for (const unit of units) {
+      const chain = order === 0 ? `${date}${joint}${figure}` : `${figure}${joint}${date}`;
+      const line = `${prefix}${chain}${unit}`;
+      // The unit must follow the figure or a date that the figure touches (no blank): with blanks around the slash the figure and the date are two tokens, and a unit after a lone date is a date (kept on dev as well).
+      if (order === 0 || joint === '/') expect(isLeftOut(line), line).toBe(true);
+    }
+  });
+
+  it('leaves out a sign or a currency word right before a date range that a figure may end', () => {
+    for (const before of ['$', '€', '£', '₫', 'USD ', 'usd: ', 'EUR ', 'VND ', 'vnđ ', '(USD) ', 'Giá $', 'Giá USD ', 'Giá USD: ']) for (const token of ['12-15.10.2026', '5-15.10.2026', '1.5-15.10.2026', '15.10.2026-20.10.2026', '15.10-20.10.2026']) {
+      const line = `Giá ${before}${token}`;
+      expect(isLeftOut(line), line).toBe(true);
+    }
+  });
+
+  it('still keeps a date range or a pair of dates that no figure touches', () => {
+    for (const line of ['Hạn 15.10.2026/16.10.2026', 'Hạn 15.10.2026-20.10.2026', 'Hạn 12-15.10.2026', 'Hạn 15.10-20.10.2026', 'Hạn 15.10.2026/20.10.2026-25.10.2026', 'Hạn 15.10.2026/15.10.2026 đồng bộ dữ liệu']) expect(isKept(line), line).toBe(true);
+  });
+});
+
 describe('a date or a time a meeting names is kept (the honest grid)', () => {
   const kept = [
     'Họp ngày 15.10.2026', 'Họp ngày 15/10/2026', 'Họp ngày 2026-10-15', 'Từ 15.10 đến 20.10', 'Hạn 15/10', 'Hạn 5/10 và 12/10', 'Hạn 15/10 - 20/10', 'Hạn 20.10-25.10', 'Hạn 15.10-20.10.2026', 'Hạn 15-20.10.2026',
@@ -98,10 +130,26 @@ describe('a date or a time a meeting names is kept (the honest grid)', () => {
   });
 });
 
+
+describe('a full draft of long blank runs after a currency word stays fast (review of #12253)', () => {
+  it('reads 25 lines of 3,900 characters ("usd" and blanks) well under the time a quadratic pattern needs', () => {
+    const line = `usd${' '.repeat(3900)}`.slice(0, 3900);
+    const input = { ...base, decisions: Array.from({ length: 10 }, () => line), items: Array.from({ length: 15 }, () => ({ title: line, whenDate: null })) };
+    // The best of three runs: a pattern that tries every blank count twice takes about 250 ms here, this one about 15.
+    let best = Infinity;
+    for (let run = 0; run < 3; run += 1) {
+      const started = Date.now();
+      buildDeterministicPortalUpdateDraft(input);
+      best = Math.min(best, Date.now() - started);
+    }
+    expect(best).toBeLessThan(120);
+  }, 60_000);
+});
+
 describe('the new patterns stay linear', () => {
   it('reads long runs of digits, slashes, blanks and phone starts without taking long', () => {
     const started = Date.now();
-    for (const unit of ['0912/', '1 / ', '028 20.10-25.10 ', '1/2/', '15.10.2026/', '7.30-11.30/', '5 (', '0 ', '+84 28 ']) {
+    for (const unit of ['0912/', '1 / ', '028 20.10-25.10 ', '1/2/', '15.10.2026/', '7.30-11.30/', '5 (', '0 ', '+84 28 ', `usd${' '.repeat(120)}`, `eur${' '.repeat(40)}x`, 'USD: ', '$ ']) {
       const line = unit.repeat(Math.ceil(3900 / unit.length)).slice(0, 3900);
       buildDeterministicPortalUpdateDraft({ ...base, decisions: [line], items: [{ title: line, whenDate: null }] });
     }
