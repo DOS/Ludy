@@ -13,6 +13,7 @@ export * from './meetings-digest.ts';
 export * from './meetings-assignee.ts';
 export * from './meetings-adherence.ts';
 export * from './meeting-chapters.ts';
+export { markPreviousNotes } from './flagged-restatement.ts';
 export * from './meeting-title.ts';
 export * from './meeting-commitments.ts';
 export * from './meeting-template-suggest.ts';

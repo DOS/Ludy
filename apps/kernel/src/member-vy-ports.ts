@@ -59,7 +59,7 @@ import {
   KICKOFF_FROM_NOTE_LIMITS, parseNoteToProjectKickoffDeterministic, proposeKickoffFromNote, sanitizeKickoffDraftForFallback,
   TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, buildDeterministicWeeklyFocusPlan, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
   organizeUnfiledNotes, planTodosForToday, planWeeklyFocusWithVy, privateText, proposeTasksFromNote, proposeTasksFromSource,
-  revealPrivateText, reviewDayWithVy, runNoteKnowledgeQa, runNoteSelectionTransform, runNoteSopStandardize, standardizeNoteToSopDeterministic, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
+  revealPrivateText, reviewDayWithVy, runNoteKnowledgeQa, runNoteSelectionTransform, runNoteSopStandardize, standardizeNoteToSopDeterministic, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, markPreviousNotes,
   translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash,
   type BoundPorts, type CheckedAnswer, type CheckedWeeklyFocusPlan, type DailyReviewAiInput, type DailyReviewCompletedInput, type DailyReviewUnfinishedInput,
   type DailyReviewUpcomingInput, type MemberRef, type MemoryEntry, type MemoryPort,
@@ -2431,9 +2431,9 @@ export async function runLiveNotes(deps: MeetingSummaryDeps, orgId: string, acto
       const previous = input.previous;
       const earlier = previous ? [previous.summary, ...previous.decisions, ...previous.items].filter((t) => t.trim() !== '').join(' ') : '';
       const reach = input.lines.reduce((n, l) => Math.max(n, l.endSeconds), 0);
-      // The previous notes are the first "line" the model may quote and the checks may match a figure against; the new lines follow.
+      // The previous notes are the first "line" the model may quote and the checks may match a figure against; the new lines follow. They are our own earlier output: marked, so the restatement check (#12013) never reads them as a transcript line (by the mark, not the label).
       const segments = [
-        ...(earlier === '' ? [] : [{ startSeconds: 0, endSeconds: reach, speakerLabel: 'Ghi chú trước', text: earlier }]),
+        ...(earlier === '' ? [] : [markPreviousNotes({ startSeconds: 0, endSeconds: reach, speakerLabel: 'Ghi chú trước', text: earlier })]),
         ...input.lines.map((l) => ({ startSeconds: l.startSeconds, endSeconds: l.endSeconds, speakerLabel: 'Người nói', text: l.text })),
       ];
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
