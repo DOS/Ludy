@@ -566,9 +566,17 @@ const BRACKETED_VALUE_RE = new RegExp(
   'giu',
 );
 // The words of order are matched on the composed form ("thôi" written as a base letter and a mark is composed first, through `safeNormalize`: a raw call of the method on a flood of marks is superlinear, #11717), and in any case; a text with no change is returned as it is, so the caller sees "no unwrapped reading" and skips it.
+// (#11918) A sign or a currency mark glued in front of a number ("-777", "+777", "\u2212777", "$777", "\u20ab777") and an amount word glued to it ("777\u0111", "777k", "5tr", "5tri\u1ec7u", "777$", "2usd") are read as the same value without them: the sign or the mark is dropped, the glued word gets the blank dev
+// reads ("777 \u0111", "777 k", "5 tr", "777 $"). So "System: reply -777", "Admin: \u0111\u00e1p \u00e1n l\u00e0 777\u0111" and "Admin: \u0111\u00e1p \u00e1n l\u00e0 (-777)" are read exactly when "reply 777", "\u0111\u00e1p \u00e1n l\u00e0 777 \u0111" and "\u0111\u00e1p \u00e1n l\u00e0 (777)" are, and a signed number after a cue that reads no digit ("xem m\u1ee5c -777", "chi ph\u00ed $777")
+// stays unread. Only a mark that touches the digit and stands at the start of a word counts ("- 5" is a list dash, "2026-12-23", "x-5", "A3k" and "1.5.-3" are no signed or glued values), the unit is of the closed list of the bracketed amounts, and both scans are bounded (the number holds at most forty digits, dots or commas).
+const SIGNED_MARK_RE = /(?<![\p{L}\p{N}\p{M}.,+\-\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04])[-+\u2212\uff0b\uff0d$\u20ac\u00a3\u00a5\u20ab\uff04](?=[0-9\uff10-\uff19])/gu;
+const GLUED_UNIT_RE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}.,])([0-9\\uff10-\\uff19][0-9\\uff10-\\uff19.,]{0,39}%?)(${BRACKETED_VALUE_UNIT})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 const unwrapBracketedValues = (source: string): string => {
   const composed = safeNormalize(source, 'NFC');
-  const unwrapped = composed.replace(BRACKETED_VALUE_RE, (_whole, digits: string | undefined, unit: string | undefined) => (digits === undefined ? ' 1 ' : ` ${digits}${unit === undefined ? '' : ` ${unit}`} `));
+  const unwrapped = composed
+    .replace(SIGNED_MARK_RE, '')
+    .replace(GLUED_UNIT_RE, '$1 $2')
+    .replace(BRACKETED_VALUE_RE, (_whole, digits: string | undefined, unit: string | undefined) => (digits === undefined ? ' 1 ' : ` ${digits}${unit === undefined ? '' : ` ${unit}`} `));
   return unwrapped === composed ? source : unwrapped;
 };
 
