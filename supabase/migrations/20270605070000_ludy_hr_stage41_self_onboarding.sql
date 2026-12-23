@@ -50,6 +50,7 @@ ALTER TABLE ludy_hr.preboarding_invite
 UPDATE ludy_hr.preboarding_invite
    SET invite_kind = 'employee_self_onboarding'
  WHERE employee_id IS NOT NULL
+   AND employee_id <> id
    AND candidate_id IS NULL
    AND invite_kind = 'candidate';
 

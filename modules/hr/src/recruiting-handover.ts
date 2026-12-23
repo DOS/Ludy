@@ -16,6 +16,7 @@ import {
   type HrHirePreviewPreboarding,
   type HrJobOfferStatus,
   type HrPreboardingInviteStatus,
+  type HrPreboardingRequestableField,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { PROBATION_CAPS, addCalendarDaysIso, money, type ProbationRoleTier } from '@ludy/l10n-vn';
@@ -31,7 +32,7 @@ import {
   userOf,
 } from './employees.ts';
 import { isoDate } from './payroll-dates.ts';
-import { resolveEffectiveBankCode } from './preboarding.ts';
+import { parseRequestedFieldsJson, resolveEffectiveBankCode } from './preboarding.ts';
 
 const isoDateNullable = (value: Date | string | null | undefined): string | null => {
   if (value === null || value === undefined) return null;
@@ -171,6 +172,7 @@ export interface LockedHandoverPreboardingInvite {
   bank_code: string | null;
   bank_name: string | null;
   bank_routing_code: string | null;
+  requested_fields: HrPreboardingRequestableField[] | null;
   staging_subject_ref: string | null;
   national_id_sealed: string | null;
   tax_code_sealed: string | null;
@@ -198,6 +200,7 @@ export async function lockHandoverPreboardingInvite(
       'bank_code',
       'bank_name',
       'bank_routing_code',
+      'requested_fields',
       'staging_subject_ref',
       'national_id_sealed',
       'tax_code_sealed',
@@ -249,6 +252,7 @@ export async function lockHandoverPreboardingInvite(
     bank_code: row.bank_code,
     bank_name: row.bank_name,
     bank_routing_code: row.bank_routing_code,
+    requested_fields: parseRequestedFieldsJson(row.requested_fields),
     staging_subject_ref: row.staging_subject_ref,
     national_id_sealed: row.national_id_sealed,
     tax_code_sealed: row.tax_code_sealed,
@@ -322,10 +326,17 @@ export async function syncPreboardingEmployeeForHire(
       throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Nhân viên này đã nghỉ việc');
     }
 
-    let nationalIdSealed = invite.national_id_sealed;
-    let taxCodeSealed = invite.tax_code_sealed;
-    let insuranceNumberSealed = invite.insurance_number_sealed;
-    let bankAccountSealed = invite.bank_account_sealed;
+    const requestedSet =
+      invite.requested_fields && invite.requested_fields.length > 0
+        ? new Set<HrPreboardingRequestableField>(invite.requested_fields)
+        : null;
+    const fieldAllowed = (field: HrPreboardingRequestableField): boolean =>
+      requestedSet === null || requestedSet.has(field);
+
+    let nationalIdSealed = fieldAllowed('nationalId') ? invite.national_id_sealed : null;
+    let taxCodeSealed = fieldAllowed('taxCode') ? invite.tax_code_sealed : null;
+    let insuranceNumberSealed = fieldAllowed('insuranceNumber') ? invite.insurance_number_sealed : null;
+    let bankAccountSealed = fieldAllowed('bankPayout') ? invite.bank_account_sealed : null;
 
     if (stagingRef !== null) {
       const resealItems: { field: 'nationalId' | 'taxCode' | 'insuranceNumber' | 'bankAccount'; sealed: string; place: string }[] = [];
@@ -380,13 +391,15 @@ export async function syncPreboardingEmployeeForHire(
     if (params.hasExplicitJobTitle || params.jobTitle !== null) {
       patch.job_title = params.jobTitle;
     }
-    if (emp.address === null && invite.address !== null) patch.address = invite.address;
-    const fallbackPhone = invite.phone ?? params.candidatePhone;
+    if (fieldAllowed('address') && emp.address === null && invite.address !== null) patch.address = invite.address;
+    const fallbackPhone = (fieldAllowed('phone') ? invite.phone : null) ?? params.candidatePhone;
     if (emp.phone === null && fallbackPhone !== null) patch.phone = fallbackPhone;
-    if (emp.emergency_contact === null && invite.emergency_contact !== null) {
+    if (fieldAllowed('emergencyContact') && emp.emergency_contact === null && invite.emergency_contact !== null) {
       patch.emergency_contact = invite.emergency_contact;
     }
-    if (emp.birth_date === null && invite.birth_date !== null) patch.birth_date = invite.birth_date;
+    if (fieldAllowed('birthDate') && emp.birth_date === null && invite.birth_date !== null) {
+      patch.birth_date = invite.birth_date;
+    }
     if (emp.national_id_sealed === null && nationalIdSealed !== null) {
       patch.national_id_sealed = nationalIdSealed;
     }
@@ -396,10 +409,13 @@ export async function syncPreboardingEmployeeForHire(
     if (emp.insurance_number_sealed === null && insuranceNumberSealed !== null) {
       patch.insurance_number_sealed = insuranceNumberSealed;
     }
-    if (emp.bank_account_sealed === null && bankAccountSealed !== null) {
+    if (fieldAllowed('bankPayout') && emp.bank_account_sealed === null && bankAccountSealed !== null) {
       patch.bank_account_sealed = bankAccountSealed;
       if (resolvedBankCode !== null) {
         patch.bank_code = resolvedBankCode;
+      } else if (invite.bank_name !== null || invite.bank_routing_code !== null) {
+        // Avoid pairing a newly submitted Global bank account with an obsolete bank_code.
+        patch.bank_code = null;
       }
     }
 

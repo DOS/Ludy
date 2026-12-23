@@ -104,7 +104,7 @@ function normalizeInviteKind(raw: string | null | undefined): HrPreboardingInvit
     : 'candidate';
 }
 
-function parseRequestedFieldsJson(raw: unknown): HrPreboardingRequestableField[] | null {
+export function parseRequestedFieldsJson(raw: unknown): HrPreboardingRequestableField[] | null {
   if (!Array.isArray(raw)) return null;
   const out: HrPreboardingRequestableField[] = [];
   for (const item of raw) {
