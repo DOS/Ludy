@@ -228,8 +228,8 @@ describe('SignRenewalCalendar CSV & .ics 1-click export (#12007)', () => {
     expect(unfolded).not.toContain('Hợp đồng đã hết hạn năm ngoái');
     expect(unfolded).not.toContain('Hợp đồng lao động mật');
     expect(unfolded).toContain('Hợp đồng dịch vụ\\; Quận 1\\, TP.HCM');
-    // Notice is 3 days after TODAY (2026-12-10 -> 2026-12-13), so trigger adjusts to -P3D; expiry keeps -P7D.
-    expect(unfolded).toContain('TRIGGER:-P3D');
+    // Notice is 3 days after TODAY (2026-12-10 -> 2026-12-13), so trigger is future UTC (now + 15m); expiry (>7d) keeps -P7D.
+    expect(unfolded).toContain('TRIGGER;VALUE=DATE-TIME:20261210T091500Z');
     expect(unfolded).toContain('TRIGGER:-P7D');
   });
 

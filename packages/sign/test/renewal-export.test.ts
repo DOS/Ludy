@@ -230,7 +230,7 @@ describe('renewal-export: RFC 5545 .ics builder', () => {
     expect(unfolded).toContain('Giá trị hợp đồng: 45000000 VND');
   });
 
-  it('filters past events and adjusts urgent VALARM triggers when todayYmd is provided', () => {
+  it('filters past events and sets future absolute UTC VALARM triggers for 0..7 day urgent deadlines', () => {
     const items: RenewalExportItem[] = [
       makeItem({
         envelopeId: 'env-past',
@@ -240,26 +240,42 @@ describe('renewal-export: RFC 5545 .ics builder', () => {
         expiryDate: '2026-11-01',
       }),
       makeItem({
-        envelopeId: 'env-urgent',
-        envelopeTitle: 'Urgent Contract',
+        envelopeId: 'env-urgent-0-3',
+        envelopeTitle: 'Urgent 0-3d Contract',
         renewalNoticeDate: '2026-12-10',
         renewalNoticeDays: 30,
         expiryDate: '2026-12-13',
       }),
+      makeItem({
+        envelopeId: 'env-urgent-1-7',
+        envelopeTitle: 'Urgent 1-7d Contract',
+        renewalNoticeDate: '2026-12-11',
+        renewalNoticeDays: 30,
+        expiryDate: '2026-12-17',
+      }),
+      makeItem({
+        envelopeId: 'env-future',
+        envelopeTitle: 'Future Contract',
+        renewalNoticeDate: '2026-12-25',
+        renewalNoticeDays: 30,
+        expiryDate: '2027-01-25',
+      }),
     ];
 
-    expect(countRenewalCalendarIcsEvents(items, { todayYmd: '2026-12-10' })).toBe(2);
+    expect(countRenewalCalendarIcsEvents(items, { todayYmd: '2026-12-10' })).toBe(6);
     const ics = buildRenewalCalendarIcs(items, {
       locale: 'en',
       todayYmd: '2026-12-10',
-      now: new Date('2026-12-10T00:00:00Z'),
+      now: new Date('2026-12-10T09:00:00Z'),
     });
     const unfolded = ics.replace(/\r\n /g, '');
     expect(unfolded).not.toContain('env-past');
-    expect(unfolded).toContain('UID:ludy-sign-renewal-notice-env-urgent@ludy');
-    expect(unfolded).toContain('TRIGGER:PT0S');
-    expect(unfolded).toContain('UID:ludy-sign-renewal-expiry-env-urgent@ludy');
-    expect(unfolded).toContain('TRIGGER:-P3D');
+    // Events 0, 1, 3, and 7 days away all get an absolute UTC trigger 15 min after `now` (> now).
+    const urgentTriggerMatches = unfolded.match(/TRIGGER;VALUE=DATE-TIME:20261210T091500Z/g) ?? [];
+    expect(urgentTriggerMatches).toHaveLength(4);
+    // Events strictly > 7 days away keep relative -P7D.
+    const standardTriggerMatches = unfolded.match(/TRIGGER:-P7D/g) ?? [];
+    expect(standardTriggerMatches).toHaveLength(2);
   });
 
   it('builds safe filenames with YYYY-MM-DD validation', () => {

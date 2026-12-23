@@ -179,14 +179,16 @@ function diffYmdDays(targetYmd: string, anchorYmd: string): number | null {
   return Math.round((targetMs - anchorMs) / MS_PER_DAY);
 }
 
-function resolveAlarmTrigger(ymd: string, todayYmd: string | null): string {
-  if (!todayYmd) return `-P${String(DEFAULT_ALARM_DAYS_BEFORE)}D`;
+const ALARM_URGENT_OFFSET_MS = 15 * 60_000;
+
+function resolveAlarmTriggerLine(ymd: string, todayYmd: string | null, now: Date): string {
+  if (!todayYmd) return `TRIGGER:-P${String(DEFAULT_ALARM_DAYS_BEFORE)}D`;
   const daysUntil = diffYmdDays(ymd, todayYmd);
-  if (daysUntil === null || daysUntil >= DEFAULT_ALARM_DAYS_BEFORE) {
-    return `-P${String(DEFAULT_ALARM_DAYS_BEFORE)}D`;
+  if (daysUntil === null || daysUntil > DEFAULT_ALARM_DAYS_BEFORE) {
+    return `TRIGGER:-P${String(DEFAULT_ALARM_DAYS_BEFORE)}D`;
   }
-  if (daysUntil >= 1) return `-P${String(daysUntil)}D`;
-  return 'PT0S';
+  const baseMs = Number.isNaN(now.getTime()) ? 0 : now.getTime();
+  return `TRIGGER;VALUE=DATE-TIME:${icsUtcStamp(new Date(baseMs + ALARM_URGENT_OFFSET_MS))}`;
 }
 
 function filterItems(
@@ -357,6 +359,7 @@ function buildEventDescription(item: RenewalExportItem, locale: RenewalExportLoc
 function buildAllDayVEvent(params: {
   uid: string;
   dtstamp: string;
+  now: Date;
   ymd: string;
   summary: string;
   description: string;
@@ -368,7 +371,7 @@ function buildAllDayVEvent(params: {
 
   const escapedSummary = escapeIcsText(params.summary);
   const escapedDescription = escapeIcsText(params.description);
-  const trigger = resolveAlarmTrigger(params.ymd, params.todayYmd);
+  const triggerLine = resolveAlarmTriggerLine(params.ymd, params.todayYmd, params.now);
 
   return [
     'BEGIN:VEVENT',
@@ -381,7 +384,7 @@ function buildAllDayVEvent(params: {
     'STATUS:CONFIRMED',
     'BEGIN:VALARM',
     'ACTION:DISPLAY',
-    `TRIGGER:${trigger}`,
+    triggerLine,
     `DESCRIPTION:${escapedSummary}`,
     'END:VALARM',
     'END:VEVENT',
@@ -393,7 +396,8 @@ function buildIcsFromFiltered(
   locale: RenewalExportLocale,
   options?: { todayYmd?: string | undefined; now?: Date | undefined },
 ): string {
-  const dtstamp = icsUtcStamp(options?.now ?? new Date());
+  const nowDate = options?.now ?? new Date();
+  const dtstamp = icsUtcStamp(nowDate);
   const minYmd = validYmd(options?.todayYmd);
   const calName =
     locale === 'en'
@@ -421,6 +425,7 @@ function buildIcsFromFiltered(
         ...buildAllDayVEvent({
           uid: `ludy-sign-renewal-notice-${uidToken}@ludy`,
           dtstamp,
+          now: nowDate,
           ymd: noticeDate,
           summary: locale === 'en' ? `[Renewal Notice] ${title}` : `[Hạn báo gia hạn] ${title}`,
           description,
@@ -434,6 +439,7 @@ function buildIcsFromFiltered(
         ...buildAllDayVEvent({
           uid: `ludy-sign-renewal-expiry-${uidToken}@ludy`,
           dtstamp,
+          now: nowDate,
           ymd: expiryDate,
           summary: locale === 'en' ? `[Contract Expiry] ${title}` : `[Hết hạn hợp đồng] ${title}`,
           description,

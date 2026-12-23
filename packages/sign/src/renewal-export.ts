@@ -409,18 +409,28 @@ function diffYmdDays(targetYmd: string, anchorYmd: string): number | null {
   return Math.round((targetMs - anchorMs) / MS_PER_DAY);
 }
 
-function resolveAlarmTrigger(ymd: string, alarmDaysBefore: number, todayYmd: string | null): string | null {
+const ALARM_URGENT_OFFSET_MS = 15 * 60_000;
+
+function resolveAlarmTriggerLine(
+  ymd: string,
+  alarmDaysBefore: number,
+  todayYmd: string | null,
+  now: Date,
+): string | null {
   if (alarmDaysBefore <= 0) return null;
-  if (!todayYmd) return `-P${String(alarmDaysBefore)}D`;
+  if (!todayYmd) return `TRIGGER:-P${String(alarmDaysBefore)}D`;
   const daysUntil = diffYmdDays(ymd, todayYmd);
-  if (daysUntil === null || daysUntil >= alarmDaysBefore) return `-P${String(alarmDaysBefore)}D`;
-  if (daysUntil >= 1) return `-P${String(daysUntil)}D`;
-  return 'PT0S';
+  if (daysUntil === null || daysUntil > alarmDaysBefore) {
+    return `TRIGGER:-P${String(alarmDaysBefore)}D`;
+  }
+  const baseMs = Number.isNaN(now.getTime()) ? 0 : now.getTime();
+  return `TRIGGER;VALUE=DATE-TIME:${icsUtcStamp(new Date(baseMs + ALARM_URGENT_OFFSET_MS))}`;
 }
 
 function buildAllDayVEvent(params: {
   uid: string;
   dtstamp: string;
+  now: Date;
   ymd: string;
   summary: string;
   description: string;
@@ -445,12 +455,12 @@ function buildAllDayVEvent(params: {
     'STATUS:CONFIRMED',
   ];
 
-  const trigger = resolveAlarmTrigger(params.ymd, params.alarmDaysBefore, params.todayYmd);
-  if (trigger) {
+  const triggerLine = resolveAlarmTriggerLine(params.ymd, params.alarmDaysBefore, params.todayYmd, params.now);
+  if (triggerLine) {
     lines.push(
       'BEGIN:VALARM',
       'ACTION:DISPLAY',
-      `TRIGGER:${trigger}`,
+      triggerLine,
       `DESCRIPTION:${escapedSummary}`,
       'END:VALARM',
     );
@@ -491,7 +501,8 @@ export function buildRenewalCalendarIcs(
 ): string {
   const locale: RenewalExportLocale = options.locale === 'en' ? 'en' : 'vi';
   const { items: exportable } = filterExportableRenewalItems(items, options);
-  const dtstamp = icsUtcStamp(options.now ?? new Date());
+  const nowDate = options.now ?? new Date();
+  const dtstamp = icsUtcStamp(nowDate);
   const minYmd = validYmd(options.todayYmd);
   const alarmDaysBefore =
     typeof options.alarmDaysBefore === 'number' &&
@@ -528,6 +539,7 @@ export function buildRenewalCalendarIcs(
         ...buildAllDayVEvent({
           uid: `ludy-sign-renewal-notice-${uidToken}@ludy`,
           dtstamp,
+          now: nowDate,
           ymd: noticeDate,
           summary: noticeSummary,
           description,
@@ -544,6 +556,7 @@ export function buildRenewalCalendarIcs(
         ...buildAllDayVEvent({
           uid: `ludy-sign-renewal-expiry-${uidToken}@ludy`,
           dtstamp,
+          now: nowDate,
           ymd: expiryDate,
           summary: expirySummary,
           description,
