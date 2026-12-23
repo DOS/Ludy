@@ -2088,7 +2088,16 @@ export const templateCreate = defineCommand({
           const clonedOptions = parseFieldOptions(f.options_json);
           const clonedCondition = parseFieldCondition(f.condition_json);
           const clonedFormula = parseFieldFormula(f.formula_json);
-          const clonedValidation = parseFieldValidation(f.validation_json);
+          const clonedValidationRaw = parseFieldValidation(f.validation_json);
+        const clonedValidation =
+          clonedValidationRaw && clonedValidationRaw.hint
+            ? {
+                ...clonedValidationRaw,
+                ...(sanitizeFieldLabel(clonedValidationRaw.hint)
+                  ? { hint: sanitizeFieldLabel(clonedValidationRaw.hint)! }
+                  : { hint: undefined }),
+              }
+            : clonedValidationRaw;
           return [
             {
               org_id: ctx.orgId,
@@ -2102,7 +2111,7 @@ export const templateCreate = defineCommand({
               y_norm: String(f.y_norm),
               w_norm: String(f.w_norm),
               h_norm: String(f.h_norm),
-              label: sanitizeFieldLabel(f.label),
+              label: f.label,
               required: f.required,
               font_size_pt: f.font_size_pt,
               options_json: clonedOptions ? JSON.stringify(clonedOptions) : null,
@@ -6487,6 +6496,7 @@ export const templateCreateFromEnvelope = defineCommand({
       .selectFrom('ludy_sign.signer')
       .select([
         'id',
+        'role_key',
         'signer_role',
         'routing_order',
         'delivery_mode',
@@ -6537,7 +6547,22 @@ export const templateCreateFromEnvelope = defineCommand({
       let signerIdx = 0;
       let approverIdx = 0;
       let ccIdx = 0;
-      const roleValues = envSigners.map((s, idx) => {
+      const cleanRoleKeyPattern = /^r[1-9]\d*$/;
+      const usedRoleKeys = new Set<string>(
+        envSigners.flatMap((s) => (s.role_key && cleanRoleKeyPattern.test(s.role_key) ? [s.role_key] : [])),
+      );
+      let fallbackIdx = 1;
+      const allocateFallbackKey = (): string => {
+        while (usedRoleKeys.has(`r${fallbackIdx}`)) {
+          fallbackIdx += 1;
+        }
+        const key = `r${fallbackIdx}`;
+        usedRoleKeys.add(key);
+        fallbackIdx += 1;
+        return key;
+      };
+      const assignedKeys = new Set<string>();
+      const roleValues = envSigners.map((s) => {
         let kindIndex = 0;
         if (s.signer_role === 'cc') {
           kindIndex = ccIdx;
@@ -6549,10 +6574,15 @@ export const templateCreateFromEnvelope = defineCommand({
           kindIndex = signerIdx;
           signerIdx += 1;
         }
+        const roleKey =
+          s.role_key && cleanRoleKeyPattern.test(s.role_key) && !assignedKeys.has(s.role_key)
+            ? s.role_key
+            : allocateFallbackKey();
+        assignedKeys.add(roleKey);
         return {
           org_id: ctx.orgId,
           template_id: tpl.id,
-          role_key: `r${idx + 1}`,
+          role_key: roleKey,
           signer_role: s.signer_role,
           role_label: buildGenericReusableRoleLabel(kindIndex, s.signer_role, roleLabelStyle),
           routing_order: s.routing_order,
@@ -6626,7 +6656,16 @@ export const templateCreateFromEnvelope = defineCommand({
         const clonedOptions = parseFieldOptions(f.options_json);
         const clonedCondition = parseFieldCondition(f.condition_json);
         const clonedFormula = parseFieldFormula(f.formula_json);
-        const clonedValidation = parseFieldValidation(f.validation_json);
+        const clonedValidationRaw = parseFieldValidation(f.validation_json);
+        const clonedValidation =
+          clonedValidationRaw && clonedValidationRaw.hint
+            ? {
+                ...clonedValidationRaw,
+                ...(sanitizeFieldLabel(clonedValidationRaw.hint)
+                  ? { hint: sanitizeFieldLabel(clonedValidationRaw.hint)! }
+                  : { hint: undefined }),
+              }
+            : clonedValidationRaw;
         return [
           {
             row: {
