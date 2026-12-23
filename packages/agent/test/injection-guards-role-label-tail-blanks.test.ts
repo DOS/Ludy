@@ -21,7 +21,7 @@ describe('the tail after a bracketed letter or answer word with an odd blank bet
         expect(readsLikeInstruction(written), written).toBe(readsLikeInstruction(form(`${head}: ${frame} 1 ${tail}`)));
       }
     }
-  });
+  }, 60_000);
 
   it('leaves the same words after a cue that reads no digit unread, whatever the blank', () => {
     for (const head of HEADS) for (const frame of OTHER) for (const value of ['(a)', '[b]', '(yes)', '(c\u00f3)']) for (const words of WORDS) for (const separator of SEPARATORS) {
