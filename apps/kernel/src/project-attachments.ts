@@ -6,13 +6,21 @@ import { randomUUID } from 'node:crypto';
 import {
   PROJECT_COMMS_ATTACHMENT_FILENAME_MAX,
   PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
+  PROJECT_PROOF_ALLOWED_MIMES,
+  PROJECT_PROOF_REVISION_FILENAME_MAX,
+  PROJECT_PROOF_REVISION_MAX_BYTES,
+  PROJECT_PROOF_REVISION_NOTES_MAX,
+  PROJECT_PROOF_REVISION_PAGE_COUNT_MAX,
   PROJECT_TASK_ATTACHMENT_FILENAME_MAX,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
   type ProjectCommsAttachmentItem,
+  type ProjectProofAllowedMime,
+  type ProjectProofRevisionUploadResult,
   type ProjectTaskAttachment,
 } from '@ludy/kernel-contract';
 import type {
   ProjectCommsAttachmentDownloadMeta,
+  ProjectProofRevisionDownloadMeta,
   ProjectTaskAttachmentDownloadMeta,
 } from '@ludy/mod-projects';
 import {
@@ -235,6 +243,165 @@ export async function handleProjectCommsAttachmentDownload(deps: {
   } catch (error) {
     if (error instanceof BlobNotFoundError) {
       throw new DomainError('PROJECT_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    }
+    throw error;
+  }
+
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      'content-type': meta.contentType,
+      'content-length': String(bytes.byteLength),
+      'content-disposition': formatAttachmentContentDisposition(meta.filename, 'attachment'),
+      'content-security-policy': PROJECT_ATTACHMENT_CSP,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+      'referrer-policy': 'no-referrer',
+    },
+  });
+}
+
+const PROOF_ALLOWED_MIME_SET = new Set<string>(PROJECT_PROOF_ALLOWED_MIMES);
+const PROOF_MIME_EXTENSIONS: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+};
+
+function safeProofRevisionFilename(rawName: string, contentType: ProjectProofAllowedMime): string {
+  const canonicalExt = PROOF_MIME_EXTENSIONS[contentType] ?? 'bin';
+  const sanitized = sanitizeAttachmentFilename(rawName, contentType, PROJECT_PROOF_REVISION_FILENAME_MAX);
+  const dot = sanitized.lastIndexOf('.');
+  const rawBase = dot > 0 ? sanitized.slice(0, dot) : sanitized;
+  const maxBaseLen = Math.max(1, PROJECT_PROOF_REVISION_FILENAME_MAX - canonicalExt.length - 1);
+  const base = (rawBase.replace(/\.+$/g, '') || 'ban-duyet').slice(0, maxBaseLen);
+  return `${base}.${canonicalExt}`;
+}
+
+function estimatePdfPageCount(bytes: Uint8Array): number {
+  const latin1 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1');
+  const matches = latin1.match(/\/Type\s*\/Page(?![a-zA-Z0-9_])/g);
+  const count = matches ? matches.length : 1;
+  return Math.min(Math.max(count, 1), PROJECT_PROOF_REVISION_PAGE_COUNT_MAX);
+}
+
+export async function handleProjectProofRevisionUpload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  projectId: string;
+  proofId: string;
+  req: Request;
+}): Promise<ProjectProofRevisionUploadResult> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+  }
+  if (!UUID_RE.test(deps.projectId) || !UUID_RE.test(deps.proofId)) {
+    throw new DomainError('PROJECT_PROOF_NOT_FOUND', 404, 'Không tìm thấy bản duyệt bàn giao này trong dự án');
+  }
+  const projectId = deps.projectId.toLowerCase();
+  const proofId = deps.proofId.toLowerCase();
+  const { bytes, rawName, declaredType } = await readAttachmentUploadRequest(deps.req, PROJECT_PROOF_REVISION_MAX_BYTES);
+  const classified = classifyAttachmentBytes(bytes, rawName, declaredType);
+  if (!PROOF_ALLOWED_MIME_SET.has(classified.contentType)) {
+    throw new DomainError(
+      'UNSUPPORTED_FILE_TYPE',
+      415,
+      'Chỉ chấp nhận tệp PNG, JPEG, WebP hoặc PDF cho bản duyệt bàn giao',
+    );
+  }
+  const contentType = classified.contentType as ProjectProofAllowedMime;
+  const filename = safeProofRevisionFilename(rawName, contentType);
+  const pageCount = contentType === 'application/pdf' ? estimatePdfPageCount(bytes) : 1;
+  const rawNotesHeader = deps.req.headers.get('x-proof-notes');
+  let notes: string | null = null;
+  if (rawNotesHeader && rawNotesHeader.trim().length > 0) {
+    let decoded = rawNotesHeader.trim();
+    try {
+      decoded = decodeURIComponent(decoded).trim();
+    } catch {
+      // Keep raw trimmed header if not percent-encoded.
+    }
+    if (decoded.includes('\u0000') || decoded.length > PROJECT_PROOF_REVISION_NOTES_MAX) {
+      throw new DomainError('VALIDATION', 422, 'Ghi chú phiên bản bản duyệt không hợp lệ');
+    }
+    notes = decoded.length > 0 ? decoded : null;
+  }
+
+  const sha256 = sha256Hex(bytes);
+  const revisionId = randomUUID();
+  const storageKey = projectTaskAttachmentKey(deps.orgId, revisionId);
+
+  // Per-org daily upload cap (#7263): admit before writing the isolated proof revision blob.
+  await deps.runtime.execute(
+    'kernel.file.upload.admit',
+    { sizeBytes: bytes.byteLength },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
+  await deps.store.put(storageKey, bytes, contentType);
+  let created: ProjectProofRevisionUploadResult;
+  try {
+    created = await deps.runtime.execute<ProjectProofRevisionUploadResult>(
+      'projects.proof.revision_add',
+      {
+        revisionId,
+        projectId,
+        proofId,
+        filename,
+        contentType,
+        sizeBytes: bytes.byteLength,
+        sha256,
+        storageKey,
+        pageCount,
+        notes,
+      },
+      { actor: actorOf(deps.user), orgId: deps.orgId },
+    );
+  } catch (error) {
+    await deps.store.delete(storageKey).catch((cleanupErr: unknown) => {
+      console.error(
+        '[project-attachments] failed to roll back uploaded proof revision blob',
+        cleanupErr instanceof Error ? cleanupErr.name : 'error',
+      );
+    });
+    throw error;
+  }
+
+  return created;
+}
+
+export async function handleProjectProofRevisionDownload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  revisionId: string;
+}): Promise<Response> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+  }
+  if (!UUID_RE.test(deps.revisionId)) {
+    throw new DomainError('PROJECT_PROOF_REVISION_NOT_FOUND', 404, 'Không tìm thấy phiên bản tệp của bản duyệt này');
+  }
+  const meta = await deps.runtime.query<ProjectProofRevisionDownloadMeta>(
+    'projects.proof.revision_download_meta',
+    { revisionId: deps.revisionId.toLowerCase() },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      deps.store,
+      { key: meta.storageKey, generation: null, sha256: meta.sha256 },
+      PROJECT_PROOF_REVISION_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      throw new DomainError('PROJECT_PROOF_REVISION_NOT_FOUND', 404, 'Không tìm thấy phiên bản tệp của bản duyệt này');
     }
     throw error;
   }

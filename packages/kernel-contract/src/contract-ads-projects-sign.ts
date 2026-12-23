@@ -5,6 +5,23 @@ import {
   zId,
 } from './schemas.ts';
 import {
+  zProjectProofArchiveInput,
+  zProjectProofArchiveResult,
+  zProjectProofCreateInput,
+  zProjectProofDecideInput,
+  zProjectProofDetail,
+  zProjectProofGetInput,
+  zProjectProofListInput,
+  zProjectProofListResult,
+  zProjectProofMutateResult,
+  zProjectProofPinCreateInput,
+  zProjectProofPinLinkTaskInput,
+  zProjectProofPinLinkTaskResult,
+  zProjectProofPinMutateResult,
+  zProjectProofPinResolveInput,
+  zProjectProofUpdateInput,
+} from './projects-proofs.ts';
+import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
   zProjectMessengerThreadActionsInput,
@@ -2461,6 +2478,31 @@ export const projectsContract = {
     advise: oc
       .input(zProjectWarrantyAdvisorInput)
       .output(zProjectWarrantyAdvisorResult),
+  },
+  proofs: {
+    list: oc.input(zProjectProofListInput).output(zProjectProofListResult),
+    get: oc.input(zProjectProofGetInput).output(zProjectProofDetail),
+    create: oc
+      .input(zProjectProofCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofMutateResult),
+    update: oc
+      .input(zProjectProofUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofMutateResult),
+    pinCreate: oc
+      .input(zProjectProofPinCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofPinMutateResult),
+    pinResolve: oc
+      .input(zProjectProofPinResolveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofPinMutateResult),
+    pinLinkTask: oc
+      .input(zProjectProofPinLinkTaskInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofPinLinkTaskResult),
+    decide: oc
+      .input(zProjectProofDecideInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofMutateResult),
+    archive: oc
+      .input(zProjectProofArchiveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofArchiveResult),
   },
   costControl: {
     summary: oc
