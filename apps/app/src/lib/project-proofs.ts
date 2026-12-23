@@ -433,8 +433,9 @@ export async function fetchProjectProofRevisionBlob(input: {
 
 // ---------------------------------------------------------------------------
 // Public Client Portal Proofing POST-Only Helpers (ADR-0062)
-// Zero portal tokens in URLs; credentials: 'include' for HttpOnly session cookie
-// + optional split-origin x-ludy-portal-session header + Referrer-Policy: no-referrer.
+// Zero portal tokens in URLs; uses default same-origin credentials (compatible with
+// kernel CORS without Access-Control-Allow-Credentials) + x-ludy-portal-session header
+// + Referrer-Policy: no-referrer.
 // ---------------------------------------------------------------------------
 
 async function readErrorField(res: Response): Promise<{ code?: string; message?: string }> {
@@ -469,7 +470,7 @@ export type PortalProofFileResult =
 
 /**
  * Fetches a portal-visible proof revision blob strictly via POST `/api/projects/portal/proof/file`
- * with `{ token, revisionId }` in JSON body, `credentials: 'include'`, and zero tokens in URLs.
+ * with `{ token, revisionId }` in JSON body, `x-ludy-portal-session` header, and zero tokens in URLs.
  */
 export async function portalProofFile(
   input: {
@@ -496,7 +497,6 @@ export async function portalProofFile(
 
   const res = await doFetch(apiUrl('/api/projects/portal/proof/file'), {
     method: 'POST',
-    credentials: 'include',
     headers: buildPortalProofHeaders(token, input.sessionToken),
     body: JSON.stringify(parsedBody.data),
     referrerPolicy: 'no-referrer',
@@ -610,7 +610,6 @@ export async function portalProofPinCreate(
 
   const res = await doFetch(apiUrl('/api/projects/portal/proof/pin'), {
     method: 'POST',
-    credentials: 'include',
     headers: buildPortalProofHeaders(token, input.sessionToken),
     body: JSON.stringify(parsedPayload.data),
     referrerPolicy: 'no-referrer',
@@ -722,7 +721,6 @@ export async function portalProofDecide(
 
   const res = await doFetch(apiUrl('/api/projects/portal/proof/decide'), {
     method: 'POST',
-    credentials: 'include',
     headers: buildPortalProofHeaders(token, input.sessionToken),
     body: JSON.stringify(parsedPayload.data),
     referrerPolicy: 'no-referrer',

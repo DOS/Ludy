@@ -787,7 +787,7 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
     expect(blob.size).toBeGreaterThan(0);
   });
 
-  it('calls public portal endpoints strictly via POST with credentials:include and ZERO token in URL', async () => {
+  it('calls public portal endpoints strictly via POST without cross-origin credentials:include and ZERO token in URL', async () => {
     const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
 
     const okFile = await portalProofFile(
@@ -804,7 +804,7 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
     expect(requests[0]?.url).toBe('https://api.ludy.test/api/projects/portal/proof/file');
     expect(requests[0]?.url).not.toContain(PORTAL_TOKEN);
     expect(requests[0]?.init?.method).toBe('POST');
-    expect(requests[0]?.init?.credentials).toBe('include');
+    expect(requests[0]?.init?.credentials).toBeUndefined();
     expect(requests[0]?.init?.referrerPolicy).toBe('no-referrer');
     const hdrs = requests[0]?.init?.headers as Record<string, string>;
     expect(hdrs[PORTAL_TOKEN_HEADER]).toBe(PORTAL_TOKEN);
@@ -847,7 +847,7 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
         expect(String(url)).toBe('https://api.ludy.test/api/projects/portal/proof/pin');
         expect(String(url)).not.toContain(PORTAL_TOKEN);
         expect(init?.method).toBe('POST');
-        expect(init?.credentials).toBe('include');
+        expect(init?.credentials).toBeUndefined();
         return new Response(
           JSON.stringify({
             pin: {
@@ -904,7 +904,7 @@ describe('Wave 38A Slice 2: authenticated & public portal proofing API helpers',
         expect(String(url)).toBe('https://api.ludy.test/api/projects/portal/proof/decide');
         expect(String(url)).not.toContain(PORTAL_TOKEN);
         expect(init?.method).toBe('POST');
-        expect(init?.credentials).toBe('include');
+        expect(init?.credentials).toBeUndefined();
         return new Response(
           JSON.stringify({ code: 'PROJECT_PROOF_REVISION_STALE', message: 'Stale' }),
           { status: 409 },
@@ -1245,7 +1245,7 @@ describe('Wave 38A Slice 2: PortalProofingSection & PublicPortalView integration
       calledUrls.push(url);
       expect(url).not.toContain(PORTAL_TOKEN);
       expect(init?.method).toBe('POST');
-      expect(init?.credentials).toBe('include');
+      expect(init?.credentials).toBeUndefined();
 
       if (url.endsWith('/api/projects/portal/proof/file')) {
         return new Response(new Blob(['png-bytes'], { type: 'image/png' }), {
@@ -1874,7 +1874,7 @@ describe('Wave 38A Slice 2: i18n parity, error codes, and UI guardrails', () => 
       'PROJECT_PROOF_REVISION_STALE',
     ];
     for (const code of expectedCodes) {
-      expect(KERNEL_ERROR_CODES.has(code)).toBe(true);
+      expect((KERNEL_ERROR_CODES as readonly string[]).includes(code)).toBe(true);
     }
 
     const here = dirname(fileURLToPath(import.meta.url));

@@ -114,6 +114,14 @@ function formatVietnamDay(iso: string | null | undefined, formatDate: (d: string
   return Number.isNaN(parsed.getTime()) ? '' : formatDate(vietnamToday(parsed));
 }
 
+function extractErrorCode(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const e = err as { code?: unknown; data?: { code?: unknown } };
+  if (typeof e.data?.code === 'string' && e.data.code) return e.data.code;
+  if (typeof e.code === 'string' && e.code) return e.code;
+  return null;
+}
+
 interface ProofMetadataDialogProps {
   mode: 'create' | 'edit';
   proof: ProjectProofItem | null;
@@ -404,10 +412,12 @@ export function ProjectProofsPanel({
   selectedProofIdRef.current = selectedProofId;
   const pendingProofIdRef = useRef<string | null>(null);
   const pendingRevisionIdRef = useRef<string | null>(null);
+  const jumpToLatestFromRef = useRef<{ proofId: string; revisionId: string } | null>(null);
 
   useEffect(() => {
     pendingProofIdRef.current = null;
     pendingRevisionIdRef.current = null;
+    jumpToLatestFromRef.current = null;
     setStatusFilter('all');
     setKindFilter('all');
     setSelectedProofId(initialDetailData?.proof.id ?? initialListData?.items[0]?.id ?? null);
@@ -426,6 +436,7 @@ export function ProjectProofsPanel({
 
   // Always clear per-proof draft/decision state whenever the active proof changes.
   useEffect(() => {
+    jumpToLatestFromRef.current = null;
     setActivePage(1);
     setSelectedPinId(null);
     setDraftPin(null);
@@ -509,6 +520,19 @@ export function ProjectProofsPanel({
   }, [revisions, selectedRevisionId]);
 
   useEffect(() => {
+    const jump = jumpToLatestFromRef.current;
+    if (jump && activeProof && activeProof.id === jump.proofId) {
+      const latest = revisions[0] ?? null;
+      if (latest && latest.id !== jump.revisionId) {
+        jumpToLatestFromRef.current = null;
+        setSelectedRevisionId(latest.id);
+        setActivePage(1);
+        setDraftPin(null);
+        setSelectedPinId(null);
+        setDecisionError(null);
+        return;
+      }
+    }
     if (pendingRevisionIdRef.current && revisions.some((r) => r.id === pendingRevisionIdRef.current)) {
       const targetId = pendingRevisionIdRef.current;
       pendingRevisionIdRef.current = null;
@@ -531,7 +555,7 @@ export function ProjectProofsPanel({
       setDraftPin(null);
       setSelectedPinId(null);
     }
-  }, [revisions, activeRevision, selectedRevisionId]);
+  }, [activeProof, revisions, activeRevision, selectedRevisionId]);
 
   // Load authenticated revision blob via fetch + URL.createObjectURL with strict cleanup.
   useEffect(() => {
@@ -704,8 +728,23 @@ export function ProjectProofsPanel({
         reloadAll();
       },
       onError: (err, vars) => {
+        const code = extractErrorCode(err);
+        const isStale = code === 'PROJECT_PROOF_REVISION_STALE';
+        const isAlreadyApproved = code === 'PROJECT_PROOF_ALREADY_APPROVED';
         if (vars.proofId === selectedProofIdRef.current) {
           setDecisionError(errorMessage(err));
+          if (isStale || isAlreadyApproved) {
+            setPendingDecision(null);
+          }
+        }
+        if (isStale) {
+          jumpToLatestFromRef.current = {
+            proofId: vars.proofId,
+            revisionId: vars.revisionId,
+          };
+        }
+        if (isStale || isAlreadyApproved) {
+          reloadAll();
         }
       },
     }),
@@ -757,6 +796,8 @@ export function ProjectProofsPanel({
     } catch (err) {
       if (selectedProofIdRef.current === targetProofId) {
         setUploadError(errorMessage(err));
+      } else {
+        toast(errorMessage(err), 'error');
       }
     } finally {
       setUploadingRevision(false);
@@ -1168,6 +1209,7 @@ export function ProjectProofsPanel({
                                   className="min-h-11 font-mono md:min-h-8"
                                   onClick={() => {
                                     pendingRevisionIdRef.current = null;
+                                    jumpToLatestFromRef.current = null;
                                     setSelectedRevisionId(rev.id);
                                     setActivePage(1);
                                     setSelectedPinId(null);
@@ -1700,8 +1742,8 @@ export function ProjectProofsPanel({
             if (metadataDialog.mode === 'create') {
               setStatusFilter('all');
               setKindFilter('all');
+              pendingProofIdRef.current = saved.id;
             }
-            pendingProofIdRef.current = saved.id;
             pendingRevisionIdRef.current = null;
             setSelectedProofId(saved.id);
             reloadAll();

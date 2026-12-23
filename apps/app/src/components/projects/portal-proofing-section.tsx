@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Projects Wave 38A Slice 2 (#12187): Public Client Portal Deliverable Proofing Viewer.
-// Loads revision blobs strictly via POST /api/projects/portal/proof/file (credentials: 'include',
-// URL.createObjectURL revoked on revision switch/unmount, zero portal tokens in URLs),
+// Loads revision blobs strictly via POST /api/projects/portal/proof/file (same-origin default +
+// x-ludy-portal-session header, URL.createObjectURL revoked on revision switch/unmount, zero portal tokens in URLs),
 // places client markup pins via POST /api/projects/portal/proof/pin, records 1-click sign-off
 // via POST /api/projects/portal/proof/decide, and never displays internal decision notes.
 import {
