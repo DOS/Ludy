@@ -71,6 +71,8 @@ import {
   WARRANTY_RETENTION_MARK_TARGETS,
   adviseWarrantyOnServer,
   advisorFlagLabelKey,
+  buildAdvisorSubcontractorWoPrefill,
+  buildClientSafeWarrantyShareText,
   canTransitionSnagStatus,
   compareDecimalStrings,
   computePreHandoverOpenSnags,
@@ -277,7 +279,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   const [woVendorName, setWoVendorName] = useState('');
   const [woVendorKind, setWoVendorKind] = useState<SnagWorkOrderVendorKind>('person');
   const [woAmount, setWoAmount] = useState('');
-  const [woCurrency, setWoCurrency] = useState<CachedSnagWarrantyCurrency>('VND');
+  const [woCurrency, setWoCurrency] = useState<CachedSnagWarrantyCurrency | null>(null);
   const [woVatRate, setWoVatRate] = useState<SnagWorkOrderVatRate>('KCT');
   const [woDueOn, setWoDueOn] = useState('');
   const [woScope, setWoScope] = useState('');
@@ -339,7 +341,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   const canViewManage = snapshot?.canManage ?? canManageFallback;
   const canWrite = snapshot?.canWrite ?? canWriteFallback;
   const canManage = canViewManage && canWrite;
-  const projectCurrency = snapshot?.projectCurrency ?? 'VND';
+  const projectCurrency: CachedSnagWarrantyCurrency | null = snapshot?.projectCurrency ?? null;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -349,6 +351,23 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
       fence.invalidate({ orgId: null, projectId: '', snagId: '' });
     };
   }, []);
+
+  useEffect(() => {
+    setQrInput('');
+    setQrMatchedWarrantyId(null);
+    setQrValidatedPortalUrl(null);
+    setQrError(null);
+    setDispatchWoSnagId(null);
+    setWoVendorPartyId(null);
+    setWoVendorName('');
+    setWoVendorKind('person');
+    setWoAmount('');
+    setWoCurrency(null);
+    setWoVatRate('KCT');
+    setWoDueOn('');
+    setWoScope('');
+    setWoConfirmChecked(false);
+  }, [orgId, projectId]);
 
   useEffect(() => {
     advisorFenceRef.current.invalidate({ orgId, projectId, snagId: advisorSnagId ?? '' });
@@ -529,12 +548,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         if (slotKey && !shouldRetainIdempotencyKeyAfterError(outcome.kind, outcome.code)) {
           idempotencyStore.clear(idemScopeKey, slotKey);
         }
-        if (
-          outcome.kind === 'forbidden' ||
-          outcome.kind === 'not-found' ||
-          outcome.kind === 'auth' ||
-          outcome.kind === 'module-disabled'
-        ) {
+        if (outcome.kind === 'auth' || outcome.kind === 'module-disabled') {
           await purgeSnagsWarrantyCacheOnError({
             kind: outcome.kind,
             cache,
@@ -559,6 +573,15 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
           setFeedback({ tone: 'danger', text: mapValidationCodeToText(outcome.code) });
         } else if (outcome.kind === 'forbidden') {
           setFeedback({ tone: 'danger', text: t('teamwork.snagsWarranty.forbidden') });
+          if (outcome.code !== 'MANAGER_ONLY') {
+            void loadData({ isRefresh: true });
+          }
+        } else if (outcome.kind === 'not-found') {
+          setFeedback({
+            tone: 'danger',
+            text: outcome.message || t('teamwork.snagsWarranty.actionFailed'),
+          });
+          void loadData({ isRefresh: true });
         } else if (outcome.kind === 'conflict') {
           setFeedback({ tone: 'warn', text: t('teamwork.snagsWarranty.conflictReload') });
           void loadData({ isRefresh: true });
@@ -845,7 +868,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         woVendorName.trim(),
         woVendorKind,
         woAmount.trim(),
-        woCurrency,
+        woCurrency ?? '',
         woVatRate,
         woDueOn.trim(),
         woScope.trim(),
@@ -909,13 +932,13 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
       setQrError(t('teamwork.snagsWarranty.warranty.qrInvalid'));
       return;
     }
-    if (parsed.portalUrl) {
-      setQrValidatedPortalUrl(parsed.portalUrl);
-    }
     const matched = findMatchingWarranty(warranties, parsed);
     if (!matched) {
       setQrError(t('teamwork.snagsWarranty.warranty.qrNotFound'));
       return;
+    }
+    if (parsed.portalUrl) {
+      setQrValidatedPortalUrl(parsed.portalUrl);
     }
     setQrMatchedWarrantyId(matched.id);
     setFeedback({
@@ -953,20 +976,20 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
   };
 
   const handleShareWarrantySummary = async (w: CachedWarrantyItem) => {
-    // Strictly client-safe warranty summary (NEVER includes internal retention holdback amounts).
-    const lines = [
-      `${projectName} - ${w.code}: ${w.title}`,
-      t('teamwork.snagsWarranty.warranty.periodLabel', {
+    // Strictly client-safe warranty summary (NEVER includes internal retention holdback amounts
+    // or arbitrary pasted portal capability URLs that may belong to another project).
+    const message = buildClientSafeWarrantyShareText({
+      projectName,
+      warranty: w,
+      periodLine: t('teamwork.snagsWarranty.warranty.periodLabel', {
         start: formatDateShort(w.warrantyStartOn, locale),
         end: formatDateShort(w.warrantyEndOn, locale),
       }),
-      t('teamwork.snagsWarranty.warranty.slaLabel', { hours: String(w.slaResponseHours) }),
-      ...(w.scopePreview ? [w.scopePreview] : []),
-      ...(qrValidatedPortalUrl ? [qrValidatedPortalUrl] : []),
-    ];
+      slaLine: t('teamwork.snagsWarranty.warranty.slaLabel', { hours: String(w.slaResponseHours) }),
+    });
     const result = await sharePort.shareText({
       title: `${w.code}: ${w.title}`,
-      message: lines.join('\n'),
+      message,
     });
     if (!mountedRef.current) return;
     if (result === 'shared') {
@@ -975,7 +998,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
         text: t('teamwork.snagsWarranty.warranty.sharedCardFeedback'),
       });
     } else if (result === 'unavailable') {
-      const copied = await sharePort.copyText(lines.join('\n'));
+      const copied = await sharePort.copyText(message);
       setFeedback({
         tone: copied ? 'info' : 'warn',
         text: copied
@@ -996,6 +1019,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
     try {
       const fingerprint = JSON.stringify([
         warTitle.trim(),
+        warScope.trim(),
         warStartOn.trim(),
         warEndOn.trim(),
         warSlaHours.trim(),
@@ -1058,7 +1082,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
     if (!actionLockRef.current.tryAcquire(lockKey)) return;
     syncBusySet();
     try {
-      const currency = w.retentionCurrency ?? projectCurrency;
+      const currency = w.retentionCurrency ?? projectCurrency ?? 'VND';
       const fingerprint = JSON.stringify([w.id, releaseFxRate.trim(), releaseVoucherDate.trim()]);
       const idempotencyKey = idempotencyStore.getOrCreate(
         idemScopeKey,
@@ -1354,12 +1378,20 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
 
   const handlePrefillSubcontractorWo = (rec: WarrantyAdvisorDispatchRecommendation) => {
     if (!advisorResult) return;
+    const prefill = buildAdvisorSubcontractorWoPrefill(rec, advisorResult.currency);
     setDispatchWoSnagId(advisorResult.snagId);
-    setWoVendorPartyId(rec.targetId);
-    setWoVendorName(rec.vendorName ?? rec.label);
-    setWoCurrency(advisorResult.currency);
-    setWoScope(rec.rationale);
+    setWoVendorPartyId(prefill.vendorPartyId);
+    setWoVendorName(prefill.vendorName);
+    setWoVendorKind(prefill.vendorKind);
+    setWoAmount(prefill.agreedAmount);
+    setWoCurrency(prefill.currency);
+    setWoVatRate(prefill.vatRate);
+    setWoDueOn(prefill.dueOn);
+    setWoScope(prefill.scopeMd);
     setWoConfirmChecked(false);
+    setPhaseFilter('all');
+    setStatusFilter('all');
+    setSeverityFilter('all');
     setActiveTab('snags');
     setFeedback({
       tone: 'info',
@@ -2031,9 +2063,13 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                             />
                           </>
                         )}
-                        {canManage && !snag.linkedWorkOrderId ? (
+                        {canManage ? (
                           <SecondaryButton
-                            label={t('teamwork.snagsWarranty.snag.dispatchWoBtn')}
+                            label={
+                              snag.linkedWorkOrderId
+                                ? t('teamwork.snagsWarranty.snag.redispatchWoBtn')
+                                : t('teamwork.snagsWarranty.snag.dispatchWoBtn')
+                            }
                             disabled={isEffectiveOffline}
                             onPress={() => {
                               if (woOpen) {
@@ -2105,14 +2141,20 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
                           </View>
 
                           <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                            {t('teamwork.snagsWarranty.snag.woAmountLabel', {
-                              currency: woCurrency,
-                            })}
+                            {woCurrency
+                              ? t('teamwork.snagsWarranty.snag.woAmountLabel', {
+                                  currency: woCurrency,
+                                })
+                              : t('teamwork.snagsWarranty.snag.woAmountLabelUnknown')}
                           </Text>
                           <TextInput
-                            accessibilityLabel={t('teamwork.snagsWarranty.snag.woAmountLabel', {
-                              currency: woCurrency,
-                            })}
+                            accessibilityLabel={
+                              woCurrency
+                                ? t('teamwork.snagsWarranty.snag.woAmountLabel', {
+                                    currency: woCurrency,
+                                  })
+                                : t('teamwork.snagsWarranty.snag.woAmountLabelUnknown')
+                            }
                             value={woAmount}
                             onChangeText={setWoAmount}
                             keyboardType="decimal-pad"
@@ -2428,7 +2470,7 @@ export function ProjectSnagsWarrantySheet(props: ProjectSnagsWarrantySheetProps)
             warranties.map((w) => {
               const display = deriveWarrantyDisplayState(w, todayIso);
               const isHighlighted = qrMatchedWarrantyId === w.id;
-              const retCurrency = w.retentionCurrency ?? projectCurrency;
+              const retCurrency = w.retentionCurrency ?? projectCurrency ?? 'VND';
               const hasPositiveRetention =
                 w.retentionAmount !== null &&
                 compareDecimalStrings(w.retentionAmount, '0') === 1;

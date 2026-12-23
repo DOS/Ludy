@@ -131,7 +131,7 @@ export interface CachedProjectSnagsWarrantySnapshot {
   projectId: string;
   projectName: string;
   projectStatus: 'active' | 'on_hold' | 'done' | 'archived';
-  projectCurrency: CachedSnagWarrantyCurrency;
+  projectCurrency: CachedSnagWarrantyCurrency | null;
   savedAt: number;
   canManage: boolean;
   canWrite: boolean;
@@ -242,12 +242,6 @@ function sanitizeNullableDecimal(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return DECIMAL_STRING_RE.test(trimmed) ? trimmed : null;
-}
-
-function sanitizeCurrency(value: unknown): CachedSnagWarrantyCurrency {
-  return typeof value === 'string' && VALID_CURRENCIES.has(value)
-    ? (value as CachedSnagWarrantyCurrency)
-    : 'VND';
 }
 
 function sanitizeNullableCurrency(value: unknown): CachedSnagWarrantyCurrency | null {
@@ -594,7 +588,7 @@ export function sanitizeProjectSnagsWarrantySnapshot(
     projectId: p.projectId.trim().slice(0, 128),
     projectName: truncateText(p.projectName, MAX_TEXT_LEN),
     projectStatus,
-    projectCurrency: sanitizeCurrency(p.projectCurrency),
+    projectCurrency: sanitizeNullableCurrency(p.projectCurrency),
     savedAt: typeof p.savedAt === 'number' && Number.isFinite(p.savedAt) ? p.savedAt : Date.now(),
     canManage: p.canManage === true,
     canWrite: p.canWrite === true,

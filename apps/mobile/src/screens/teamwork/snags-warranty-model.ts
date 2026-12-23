@@ -123,6 +123,7 @@ export type ChangeOrderCreateApiResult = Awaited<
 
 export interface SnagsWarrantyClient {
   projects: {
+    get?: LudyClient['projects']['get'] | undefined;
     snags: Pick<
       LudyClient['projects']['snags'],
       | 'list'
@@ -340,7 +341,7 @@ function normalizeLocaleDecimalString(raw: string, locale: Locale, re: RegExp): 
 
 function normalizeMoneyInput(
   raw: string,
-  currency: CachedSnagWarrantyCurrency,
+  currency: CachedSnagWarrantyCurrency | null | undefined,
   allowZero: boolean,
   locale: Locale = 'vi',
 ): string | null {
@@ -370,7 +371,7 @@ function normalizeMoneyInput(
 
 export function validatePositiveMoneyInput(
   raw: string,
-  currency: CachedSnagWarrantyCurrency = 'VND',
+  currency?: CachedSnagWarrantyCurrency | null,
   locale: Locale = 'vi',
 ): { ok: true; value: string } | { ok: false; reason: 'invalid' } {
   const normalized = normalizeMoneyInput(raw, currency, false, locale);
@@ -742,20 +743,76 @@ export function findMatchingWarranty(
   warranties: readonly CachedWarrantyItem[],
   lookup: Extract<WarrantyQrLookupResult, { ok: true }>,
 ): CachedWarrantyItem | null {
-  if (lookup.warrantyId) {
-    const byId = warranties.find((w) => w.id.toLowerCase() === lookup.warrantyId?.toLowerCase());
-    if (byId) return byId;
-  }
-  if (lookup.code) {
-    const byCode = warranties.find((w) => w.code.toUpperCase() === lookup.code?.toUpperCase());
-    if (byCode) return byCode;
+  if (lookup.warrantyId || lookup.code) {
+    if (lookup.warrantyId) {
+      const byId = warranties.find((w) => w.id.toLowerCase() === lookup.warrantyId?.toLowerCase());
+      if (byId) return byId;
+    }
+    if (lookup.code) {
+      const byCode = warranties.find((w) => w.code.toUpperCase() === lookup.code?.toUpperCase());
+      if (byCode) return byCode;
+    }
+    // Explicit code or ID was requested and did not match any record in this project;
+    // never fall back to an unrelated active warranty.
+    return null;
   }
   if (lookup.kind === 'portal_url' && warranties.length > 0) {
-    // When a portal link targets the project warranty card without a specific code parameter,
+    // Only when a portal link carries neither a warrantyId nor a warranty code,
     // jump to the first active warranty (or first warranty record).
     return warranties.find((w) => w.status === 'active') ?? warranties[0] ?? null;
   }
   return null;
+}
+
+export interface AdvisorSubcontractorWoPrefill {
+  vendorPartyId: null;
+  vendorName: string;
+  vendorKind: SnagWorkOrderVendorKind;
+  agreedAmount: '';
+  currency: CachedSnagWarrantyCurrency;
+  vatRate: SnagWorkOrderVatRate;
+  dueOn: '';
+  scopeMd: string;
+}
+
+/**
+ * Builds a clean work-order prefill from a subcontractor advisor recommendation.
+ * Always leaves vendorPartyId null because subcontractor recommendation targetId
+ * refers to a prior work order ID, not a CRM party ID; resets all prior form fields.
+ */
+export function buildAdvisorSubcontractorWoPrefill(
+  rec: WarrantyAdvisorDispatchRecommendation,
+  advisorCurrency: CachedSnagWarrantyCurrency,
+): AdvisorSubcontractorWoPrefill {
+  return {
+    vendorPartyId: null,
+    vendorName: rec.vendorName ?? rec.label,
+    vendorKind: 'person',
+    agreedAmount: '',
+    currency: advisorCurrency,
+    vatRate: 'KCT',
+    dueOn: '',
+    scopeMd: rec.rationale,
+  };
+}
+
+/**
+ * Formats client-safe warranty summary text for external Share/Copy.
+ * Strictly omits internal retention holdback figures and arbitrary pasted portal capability URLs.
+ */
+export function buildClientSafeWarrantyShareText(input: {
+  projectName: string;
+  warranty: Pick<CachedWarrantyItem, 'code' | 'title' | 'scopePreview'>;
+  periodLine: string;
+  slaLine: string;
+}): string {
+  const lines = [
+    `${input.projectName} - ${input.warranty.code}: ${input.warranty.title}`,
+    input.periodLine,
+    input.slaLine,
+    ...(input.warranty.scopePreview ? [input.warranty.scopePreview] : []),
+  ];
+  return lines.join('\n');
 }
 
 // ============================================================================
@@ -1278,7 +1335,7 @@ export async function loadProjectSnagsWarrantyFromServer(input: {
     return { ...first, items: allItems };
   }
 
-  const [snagsRes, warrantiesRes, summaryRes, portalRes] = await Promise.allSettled([
+  const [snagsRes, warrantiesRes, summaryRes, portalRes, projectRes] = await Promise.allSettled([
     fetchAllSnags(),
     input.client.projects.warranties.list({
       projectId: input.projectId,
@@ -1289,6 +1346,9 @@ export async function loadProjectSnagsWarrantyFromServer(input: {
     }),
     input.client.projects.portal
       ? input.client.projects.portal.linkList({ projectId: input.projectId })
+      : Promise.resolve(null),
+    input.client.projects.get
+      ? input.client.projects.get({ id: input.projectId })
       : Promise.resolve(null),
   ]);
 
@@ -1318,6 +1378,7 @@ export async function loadProjectSnagsWarrantyFromServer(input: {
   const warrantiesData = warrantiesRes.status === 'fulfilled' ? warrantiesRes.value : null;
   const summaryData = summaryRes.status === 'fulfilled' ? summaryRes.value : null;
   const portalData = portalRes.status === 'fulfilled' ? portalRes.value : null;
+  const projectDetail = projectRes.status === 'fulfilled' ? projectRes.value : null;
 
   const liveWarrantyPortalLinkCount =
     portalData && Array.isArray(portalData.links)
@@ -1383,23 +1444,25 @@ export async function loadProjectSnagsWarrantyFromServer(input: {
     updatedAt: w.updatedAt,
   }));
 
-  const detectedCurrency: CachedSnagWarrantyCurrency =
-    warranties.find((w) => w.retentionCurrency !== null)?.retentionCurrency ??
-    input.projectCurrency ??
-    'VND';
+  const resolvedBudgetCurrency: CachedSnagWarrantyCurrency | null =
+    input.projectCurrency ?? projectDetail?.budgetCurrency ?? null;
 
   const snapshot: CachedProjectSnagsWarrantySnapshot = {
     projectId: input.projectId,
-    projectName: input.projectName,
-    projectStatus: input.projectStatus ?? 'active',
-    projectCurrency: detectedCurrency,
+    projectName: projectDetail?.name ?? input.projectName,
+    projectStatus: projectDetail?.status ?? input.projectStatus ?? 'active',
+    projectCurrency: resolvedBudgetCurrency,
     savedAt,
     canManage:
+      projectDetail?.canManage ??
       warrantiesData?.canManage ??
       summaryData?.canManage ??
       input.canManageFallback ??
       false,
-    canWrite: input.canWriteFallback ?? Boolean(warrantiesData?.canManage ?? summaryData?.canManage),
+    canWrite:
+      projectDetail?.canWrite ??
+      input.canWriteFallback ??
+      Boolean(warrantiesData?.canManage ?? summaryData?.canManage),
     liveWarrantyPortalLinkCount,
     snags,
     snagsTotal: snagsData?.total ?? snags.length,
@@ -1469,9 +1532,9 @@ export function mergePartialSnagsWarrantySnapshot(
       ? {
           warranties: baseline.warranties,
           warrantiesTruncated: baseline.warrantiesTruncated,
-          projectCurrency: baseline.projectCurrency,
         }
       : {}),
+    projectCurrency: fresh.projectCurrency ?? baseline.projectCurrency,
     ...(sectionErrors.summary
       ? {
           warrantySummary: baseline.warrantySummary,
@@ -1640,7 +1703,7 @@ export async function dispatchSnagWorkOrderOnServer(input: {
   vendorName: string;
   vendorKind: SnagWorkOrderVendorKind;
   agreedAmount: string;
-  currency: CachedSnagWarrantyCurrency;
+  currency?: CachedSnagWarrantyCurrency | null;
   vatRate: SnagWorkOrderVatRate;
   dueOn?: string;
   scopeMd?: string;
@@ -1658,7 +1721,7 @@ export async function dispatchSnagWorkOrderOnServer(input: {
   }
   const amountCheck = validatePositiveMoneyInput(
     input.agreedAmount,
-    input.currency,
+    input.currency ?? null,
     input.locale ?? 'vi',
   );
   if (!amountCheck.ok) {
@@ -1684,7 +1747,7 @@ export async function dispatchSnagWorkOrderOnServer(input: {
       vendorName: vendorCheck.value,
       vendorKind: input.vendorKind,
       agreedAmount: amountCheck.value,
-      currency: input.currency,
+      ...(input.currency ? { currency: input.currency } : {}),
       vatRate: input.vatRate,
       dueOn: validDue,
       scopeMd: scopeCheck.value ?? null,
@@ -1891,7 +1954,7 @@ export async function markWarrantyRetentionStatusOnServer(input: {
         projectId: input.projectId,
         warrantyId: input.warrantyId,
         retentionStatus: input.retentionStatus,
-        note: noteCheck.value ?? null,
+        ...(noteCheck.value !== undefined ? { note: noteCheck.value } : {}),
         idempotencyKey,
       }),
   });

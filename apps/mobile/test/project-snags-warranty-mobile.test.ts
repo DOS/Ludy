@@ -27,7 +27,9 @@ import {
 } from '../src/screens/teamwork/snags-warranty-cache.ts';
 import {
   adviseWarrantyOnServer,
+  buildAdvisorSubcontractorWoPrefill,
   buildClientSafeChangeOrderDescription,
+  buildClientSafeWarrantyShareText,
   canDeleteSnagItem,
   canTransitionSnagStatus,
   compareDecimalStrings,
@@ -932,6 +934,108 @@ describe('Mobile Project Snags & Warranty - RPCs, Offline Guards, StepUpGate & C
     });
     expect(markOk.ok).toBe(true);
     expect(okGate.run).toHaveBeenCalledTimes(2);
+    expect(client.projects.warranties.markRetentionStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ note: 'Final signoff completed' }),
+    );
+
+    // Blank note MUST omit `note` key so existing saved warranty note is preserved on server
+    const markBlank = await markWarrantyRetentionStatusOnServer({
+      client,
+      stepUp: okGate,
+      crypto,
+      projectId: PROJECT_1_ID,
+      warrantyId: WAR_1_ID,
+      canManage: true,
+      retentionStatus: 'held',
+      note: '   ',
+      stepUpPrompt: 'Confirm status update',
+    });
+    expect(markBlank.ok).toBe(true);
+    const blankPayload = vi.mocked(client.projects.warranties.markRetentionStatus).mock.calls.at(-1)?.[0];
+    expect(blankPayload).toBeDefined();
+    expect(Object.prototype.hasOwnProperty.call(blankPayload, 'note')).toBe(false);
+  });
+
+  it('never guesses projectCurrency from warranty retention, omits unknown currency on dispatch, and resets advisor WO prefill safely', async () => {
+    const client = makeFakeClient();
+    const crypto = counterCrypto();
+
+    // Without projects.get or projectCurrency fallback, projectCurrency stays null (never guessed from warranty)
+    const unknownCcy = await loadProjectSnagsWarrantyFromServer({
+      client,
+      projectId: PROJECT_1_ID,
+      projectName: 'Office Renovation',
+    });
+    expect(unknownCcy.ok).toBe(true);
+    if (unknownCcy.ok) {
+      expect(unknownCcy.value.projectCurrency).toBeNull();
+    }
+
+    // Dispatch with unknown currency omits `currency` from RPC payload so server uses project.budget_currency
+    const dispatchUnknown = await dispatchSnagWorkOrderOnServer({
+      client,
+      crypto,
+      projectId: PROJECT_1_ID,
+      snagId: SNAG_1_ID,
+      canManage: true,
+      vendorPartyId: null,
+      vendorName: 'Minh Tam HVAC',
+      vendorKind: 'person',
+      agreedAmount: '1250.50',
+      currency: null,
+      vatRate: 'KCT',
+      locale: 'en',
+    });
+    expect(dispatchUnknown.ok).toBe(true);
+    const woPayload = vi.mocked(client.projects.snags.dispatchWorkOrder).mock.calls.at(-1)?.[0];
+    expect(woPayload).toBeDefined();
+    expect(Object.prototype.hasOwnProperty.call(woPayload, 'currency')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(woPayload, 'vendorPartyId')).toBe(false);
+
+    // Advisor subcontractor prefill NEVER puts targetId (prior WO ID) into vendorPartyId and resets form fields
+    const prefill = buildAdvisorSubcontractorWoPrefill(
+      {
+        kind: 'subcontractor',
+        targetId: WO_1_ID,
+        label: 'Minh Tam HVAC',
+        vendorName: 'Minh Tam HVAC Co',
+        rationale: 'Previously handled HVAC drainage',
+      },
+      'USD',
+    );
+    expect(prefill).toEqual({
+      vendorPartyId: null,
+      vendorName: 'Minh Tam HVAC Co',
+      vendorKind: 'person',
+      agreedAmount: '',
+      currency: 'USD',
+      vatRate: 'KCT',
+      dueOn: '',
+      scopeMd: 'Previously handled HVAC drainage',
+    });
+
+    // Portal URL with explicit missing warranty code NEVER falls back to an unrelated active warranty
+    const warranties = [makeWarrantyItem({ id: WAR_1_ID, code: 'WAR-001', status: 'active' })];
+    const missLookup = parseWarrantyQrOrCodeLookup(
+      `${SERVER}/-/portal/AbCdEfGhIjKlMnOpQrStUvWxYz012345?warranty=WAR-999`,
+      SERVER,
+    );
+    expect(missLookup.ok).toBe(true);
+    if (missLookup.ok) {
+      expect(findMatchingWarranty(warranties, missLookup)).toBeNull();
+    }
+
+    // Client-safe warranty share text excludes retention amounts and pasted portal URLs
+    const shared = buildClientSafeWarrantyShareText({
+      projectName: 'Office Renovation',
+      warranty: makeWarrantyItem({ code: 'WAR-001', title: 'HVAC Warranty', scopePreview: 'Compressor covered' }),
+      periodLine: 'Period: 01/01/2026 to 01/01/2027',
+      slaLine: 'Response SLA: 24h',
+    });
+    expect(shared).toContain('Office Renovation - WAR-001: HVAC Warranty');
+    expect(shared).toContain('Compressor covered');
+    expect(shared).not.toContain('/-/portal/');
+    expect(shared).not.toContain('50000000');
   });
 
   it('fences click-only @Vy advisor against stale switches, handles AI-off deterministic mode, and builds client-safe CO descriptions', async () => {
