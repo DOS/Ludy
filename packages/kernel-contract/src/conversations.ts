@@ -610,8 +610,8 @@ export const zConversationMessage = z.strictObject({
   // who is not always the thread's contact. Null for the org's own messages.
   authorName: z.string().nullable(),
   authorTail: z.string().nullable(),
-  // Verified inline raster avatar of the customer who authored this message (#11991), or null when unavailable.
-  authorAvatarDataUrl: z.string().nullable().optional(),
+  // Identity id of the customer who authored this message, used to look up deduplicated avatars on ConversationDetail.authorAvatars (#11991).
+  authorIdentityId: zId.nullable().optional(),
   body: z.string(),
   attachments: z.array(zConversationAttachmentView),
   sentAt: z.iso.datetime({ offset: true }),
@@ -906,6 +906,8 @@ export type ConversationSavedReplyContext = z.infer<typeof zConversationSavedRep
 export const zConversationDetail = z.strictObject({
   conversation: zConversationSummary,
   messages: z.array(zConversationMessage),
+  // Deduplicated raster avatars for additional customer authors in comment threads whose identity differs from conversation.contact.identityId (#11991).
+  authorAvatars: z.record(zId, z.string().refine(isValidConversationAvatarDataUrl, 'Invalid raster avatar data URL')).optional(),
   notes: z.array(zConversationNote),
   // The comment thread a private reply continues, when the reader may see it.
   parentId: zId.nullable(),
@@ -1245,6 +1247,8 @@ export const zConversationProfileApply = z.strictObject({
   // Verified inline raster customer avatar data URL (PNG/JPEG/WebP only, <= 131,072 bytes), or null when unavailable (#11991).
   avatarDataUrl: z.string().refine(isValidConversationAvatarDataUrl, 'Invalid raster avatar data URL').nullable().optional(),
   retry: z.boolean().default(false),
+  // True when displayName is settled but a transient CDN download error should allow bounded avatar retry (#11991).
+  avatarRetry: z.boolean().optional(),
 });
 // The images of a customer's messages (CV5c, #2357): the relay hands the worker one pending image to fetch (kernel.conversation.attachment_request,
 // which marks it handed out and emits the event the queue takes, ids only), the job reads its address (a query), fetches it, stores the bytes and

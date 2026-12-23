@@ -154,6 +154,8 @@ export interface ConversationProfileInput {
   contactId: string;
   // Maximum raw avatar bytes accepted when an adapter downloads the image directly with its connection credential (Telegram, #11991).
   avatarMaxBytes?: number | undefined;
+  // Optional egress-guarded fetch (DNS-pinned public IP, no redirects, byte cap) used for credentialed avatar file downloads (Telegram, #11991).
+  fileFetch?: ((input: string, init?: RequestInit) => Promise<Response>) | undefined;
 }
 export type ConversationProfileResult =
   // `displayName` is null when the platform has no name for the person (a definitive answer: it is not asked again).

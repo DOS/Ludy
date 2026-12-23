@@ -11,7 +11,7 @@ import type { ConversationAdapter, InboundConversationEvent } from '@ludy/channe
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { ConversationDetail, ConversationSummary } from '@ludy/kernel-contract';
+import type { ConversationDetail, ConversationListed } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { isAllowedAvatarHost } from '../src/channel-avatar-fetch.ts';
 import { dueConversationSync, runConversationSync, type ConversationSyncJob } from '../src/conversations-worker.ts';
@@ -42,6 +42,21 @@ suite('conversation customer avatars on PostgreSQL (#11991)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
   const SYSTEM = { type: 'system' as const, component: 'conversations' };
+
+  async function mcpReadActor(orgId: string, userId: string) {
+    const grantId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Avatar Test MCP', 'client.example.com', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
+      [orgId, grantId, userId, `client-${grantId}`, `oauth-${grantId}`],
+    );
+    return {
+      type: 'user' as const,
+      userId,
+      aal: 'aal1' as const,
+      mcp: { grantId, clientId: 'client', clientName: 'Avatar Test MCP', scopes: ['ludy.read'], kind: 'company' as const },
+    };
+  }
 
   const cdnEgress = () => ({
     httpsOnly: false,
@@ -106,11 +121,25 @@ suite('conversation customer avatars on PostgreSQL (#11991)', () => {
   const identityOf = async (o: OrgCtx, customer: string) =>
     (await rows<{ id: string }>('SELECT id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND external_user_id = $2', [o.orgId, customer]))[0]?.id as string;
 
+  let transientHits = 0;
+
   beforeAll(async () => {
     cdnServer = createServer((req, res) => {
       if (req.url === '/zalo.png') {
         res.writeHead(200, { 'content-type': 'image/png' });
         res.end(PNG_BYTES);
+      } else if (req.url === '/co.jpg') {
+        res.writeHead(200, { 'content-type': 'image/jpeg' });
+        res.end(JPEG_BYTES);
+      } else if (req.url === '/flaky.png') {
+        transientHits += 1;
+        if (transientHits === 1) {
+          res.writeHead(503);
+          res.end();
+        } else {
+          res.writeHead(200, { 'content-type': 'image/png' });
+          res.end(PNG_BYTES);
+        }
       } else if (req.url === '/spoofed.svg') {
         res.writeHead(200, { 'content-type': 'image/png' });
         res.end('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
@@ -216,15 +245,17 @@ suite('conversation customer avatars on PostgreSQL (#11991)', () => {
     );
     expect(zaloOutcome).toBe('named');
 
-    // Verify list + get return avatarDataUrl and authorAvatarDataUrl while preserving original displayName.
-    const listRes = await rt.query<{ items: ConversationSummary[] }>('kernel.conversation.list', {}, { actor: asUser(zaloOrg.owner), orgId: zaloOrg.orgId });
-    expect(listRes.items[0]?.contact.displayName).toBe('Nguyễn Văn Zalo');
-    expect(listRes.items[0]?.contact.avatarDataUrl).toBe(PNG_DATA_URL);
+    // Verify list + get return avatarDataUrl once on contact (not repeated per message) while preserving original displayName.
+    const listRes = await rt.query<ConversationListed>('kernel.conversation.list', {}, { actor: asUser(zaloOrg.owner), orgId: zaloOrg.orgId });
+    expect(listRes.conversations[0]?.contact.displayName).toBe('Nguyễn Văn Zalo');
+    expect(listRes.conversations[0]?.contact.avatarDataUrl).toBe(PNG_DATA_URL);
 
     const threadId = await threadOf(zaloOrg, 'z-1');
+    const zaloIdentityId = await identityOf(zaloOrg, 'z-1');
     const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: threadId }, { actor: asUser(zaloOrg.owner), orgId: zaloOrg.orgId });
     expect(detail.conversation.contact.avatarDataUrl).toBe(PNG_DATA_URL);
-    expect(detail.messages[0]?.authorAvatarDataUrl).toBe(PNG_DATA_URL);
+    expect(detail.authorAvatars).toBeUndefined();
+    expect(detail.messages[0]?.authorIdentityId).toBe(zaloIdentityId);
 
     // Not due again after sync; audit_event never stores the base64 data URL.
     const zaloDueAfter = (await dueConversationSync(workerDb, { history: [], profile: ['zalo_oa'] })).filter((j) => j.orgId === zaloOrg.orgId);
@@ -297,12 +328,167 @@ suite('conversation customer avatars on PostgreSQL (#11991)', () => {
     ).rejects.toThrow();
 
     // 5. MCP conversation read surface never exposes avatarDataUrl.
-    const mcpList = await rt.query<{ items: Array<{ contact: Record<string, unknown> }> }>(
+    const mcpActor = await mcpReadActor(zaloOrg.orgId, zaloOrg.owner);
+    const mcpList = await rt.query<{ conversations: Array<{ contact: Record<string, unknown> }> }>(
       'kernel.mcp.conversations',
       {},
-      { actor: asUser(zaloOrg.owner), orgId: zaloOrg.orgId },
+      { actor: mcpActor, orgId: zaloOrg.orgId },
     );
-    expect(mcpList.items[0]?.contact).not.toHaveProperty('avatarDataUrl');
+    expect(mcpList.conversations.length).toBeGreaterThan(0);
+    expect(mcpList.conversations[0]?.contact).not.toHaveProperty('avatarDataUrl');
+  });
+
+  it('syncs co-commenter avatars into deduplicated authorAvatars, retries transient CDN 503 while keeping displayName, and recovers after token expiry reconnect', async () => {
+    // 1. Co-commenter on a Facebook comment thread gets synced via dueConversationSync and returned once in detail.authorAvatars.
+    const fbOrg = await makeOrg('facebook_page');
+    const now = new Date().toISOString();
+    await ingest(fbOrg, [
+      { kind: 'comment_thread', threadId: 'c-root', postId: 'p-1', messageId: 'cm-1', direction: 'in', contact: { id: '10001', name: 'Chị Chủ Thread' }, text: 'Hỏi giá ạ', at: now },
+      { kind: 'comment_thread', threadId: 'c-root', postId: 'p-1', messageId: 'cm-2', direction: 'in', contact: { id: '10002', name: 'Anh Bình Luận' }, text: 'Em cũng quan tâm', at: now },
+    ]);
+    const idPrimary = await identityOf(fbOrg, '10001');
+    const idCo = await identityOf(fbOrg, '10002');
+    const dueBoth = (await dueConversationSync(workerDb, { history: [], profile: ['facebook_page'] })).filter((j) => j.orgId === fbOrg.orgId);
+    expect(dueBoth.map((j) => j.identityId).sort()).toEqual([idPrimary, idCo].sort());
+
+    const fbAdapter: ConversationAdapter = {
+      provider: 'facebook_page',
+      reply: async () => ({ kind: 'unknown' }),
+      profile: async (inp) => ({
+        kind: 'ok',
+        displayName: null,
+        avatarUrl: inp.contactId === '10001' ? `http://scontent.xx.fbcdn.net:${cdnPort}/zalo.png` : `http://scontent.xx.fbcdn.net:${cdnPort}/co.jpg`,
+      }),
+    };
+    for (const job of dueBoth) {
+      await runConversationSync(
+        { runtime: worker, broker: vault, adapter: (p) => (p === 'facebook_page' ? fbAdapter : undefined), avatarEgress: cdnEgress() },
+        job,
+      );
+    }
+    const commentThreadId = await threadOf(fbOrg, 'c-root');
+    const commentDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: commentThreadId }, { actor: asUser(fbOrg.owner), orgId: fbOrg.orgId });
+    expect(commentDetail.conversation.contact.avatarDataUrl).toBe(PNG_DATA_URL);
+    expect(commentDetail.authorAvatars).toEqual({ [idCo]: JPEG_DATA_URL });
+    expect(commentDetail.messages.map((m) => m.authorIdentityId)).toEqual([idPrimary, idCo]);
+
+    // 2. Erasing a manually linked conversation party (c.party_id) suppresses avatarDataUrl on list and get.
+    const partyId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, erased_at) VALUES ($1, $2, 'person', 'Erased Person', clock_timestamp())`,
+      [fbOrg.orgId, partyId],
+    );
+    await rows(`UPDATE ludy_kernel.conversation SET party_id = $1 WHERE org_id = $2 AND id = $3`, [partyId, fbOrg.orgId, commentThreadId]);
+    const listErasedParty = await rt.query<ConversationListed>('kernel.conversation.list', {}, { actor: asUser(fbOrg.owner), orgId: fbOrg.orgId });
+    expect(listErasedParty.conversations.find((c) => c.id === commentThreadId)?.contact.avatarDataUrl).toBeNull();
+    const detailErasedParty = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: commentThreadId }, { actor: asUser(fbOrg.owner), orgId: fbOrg.orgId });
+    expect(detailErasedParty.conversation.contact.avatarDataUrl).toBeNull();
+
+    // 3. Transient CDN 503 preserves displayName and leaves avatar_synced_at NULL so a subsequent retry fetches the avatar.
+    const flakyOrg = await makeOrg('zalo_oa');
+    await ingest(flakyOrg, [makeEvent('z-flaky', 'fm-flaky', 'Báo giá nhé')]);
+    const flakyId = await identityOf(flakyOrg, 'z-flaky');
+    const flakyDue1 = (await dueConversationSync(workerDb, { history: [], profile: ['zalo_oa'] })).filter((j) => j.orgId === flakyOrg.orgId);
+    expect(flakyDue1).toHaveLength(1);
+    const flakyAdapter: ConversationAdapter = {
+      provider: 'zalo_oa',
+      reply: async () => ({ kind: 'unknown' }),
+      profile: async () => ({ kind: 'ok', displayName: 'Khách Mạng Chập Chờn', avatarUrl: `http://s120-ava-talk.zadn.vn:${cdnPort}/flaky.png` }),
+    };
+    const outcome1 = await runConversationSync(
+      { runtime: worker, broker: vault, adapter: (p) => (p === 'zalo_oa' ? flakyAdapter : undefined), avatarEgress: cdnEgress() },
+      flakyDue1[0] as ConversationSyncJob,
+    );
+    expect(outcome1).toBe('named');
+    const midState = await rows<{ display_name: string | null; avatar_data_url: string | null; avatar_synced_at: Date | null }>(
+      'SELECT display_name, avatar_data_url, avatar_synced_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
+      [flakyOrg.orgId, flakyId],
+    );
+    expect(midState[0]?.display_name).toBe('Khách Mạng Chập Chờn');
+    expect(midState[0]?.avatar_data_url).toBeNull();
+    expect(midState[0]?.avatar_synced_at).toBeNull();
+
+    await rows('UPDATE ludy_kernel.conversation_identity SET profile_requested_at = NULL WHERE org_id = $1 AND id = $2', [flakyOrg.orgId, flakyId]);
+    const flakyDue2 = (await dueConversationSync(workerDb, { history: [], profile: ['zalo_oa'] })).filter((j) => j.orgId === flakyOrg.orgId);
+    expect(flakyDue2).toHaveLength(1);
+    await runConversationSync(
+      { runtime: worker, broker: vault, adapter: (p) => (p === 'zalo_oa' ? flakyAdapter : undefined), avatarEgress: cdnEgress() },
+      flakyDue2[0] as ConversationSyncJob,
+    );
+    const finalState = await rows<{ avatar_data_url: string | null; avatar_synced_at: Date | null }>(
+      'SELECT avatar_data_url, avatar_synced_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
+      [flakyOrg.orgId, flakyId],
+    );
+    expect(finalState[0]?.avatar_data_url).toBe(PNG_DATA_URL);
+    expect(finalState[0]?.avatar_synced_at).not.toBeNull();
+
+    // 4. Expired token marks connection expired without permanently stamping avatar_synced_at; reconnecting resumes sync.
+    const expOrg = await makeOrg('facebook_page');
+    await ingest(expOrg, [makeEvent('900900900', 'exp-m1', 'Xin chào', 'Khách Hết Hạn')]);
+    const expId = await identityOf(expOrg, '900900900');
+    const expDue1 = (await dueConversationSync(workerDb, { history: [], profile: ['facebook_page'] })).filter((j) => j.orgId === expOrg.orgId);
+    expect(expDue1).toHaveLength(1);
+    const expOutcome = await runConversationSync(
+      {
+        runtime: worker,
+        broker: vault,
+        adapter: (p) =>
+          p === 'facebook_page'
+            ? { provider: 'facebook_page', reply: async () => ({ kind: 'unknown' }), profile: async () => ({ kind: 'failed', retry: false, code: 'META_TOKEN_EXPIRED' }) }
+            : undefined,
+      },
+      expDue1[0] as ConversationSyncJob,
+    );
+    expect(expOutcome).toBe('refused');
+    const expConn = await rows<{ status: string }>('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [expOrg.orgId, expOrg.connectionId]);
+    expect(expConn[0]?.status).toBe('expired');
+    const expIdent = await rows<{ profile_checked_at: Date | null; avatar_synced_at: Date | null }>(
+      'SELECT profile_checked_at, avatar_synced_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
+      [expOrg.orgId, expId],
+    );
+    expect(expIdent[0]?.profile_checked_at).toBeNull();
+    expect(expIdent[0]?.avatar_synced_at).toBeNull();
+
+    // Reconnect channel and verify avatar syncs on next pass.
+    const resealed = vault.seal(JSON.stringify({ accessToken: 'tok-fresh' }), {
+      orgId: expOrg.orgId,
+      provider: 'facebook_page',
+      externalAccountId: expOrg.accountId,
+    });
+    await rt.execute(
+      'kernel.channel.connect',
+      {
+        provider: 'facebook_page',
+        externalAccountId: expOrg.accountId,
+        displayName: 'Channel facebook_page',
+        scopes: [],
+        expiresAt: null,
+        credential: { keyId: resealed.keyId, envelope: resealed.envelope.toString('base64') },
+      },
+      { actor: asUser(expOrg.owner), orgId: expOrg.orgId },
+    );
+    await rows('UPDATE ludy_kernel.conversation_identity SET profile_requested_at = NULL WHERE org_id = $1 AND id = $2', [expOrg.orgId, expId]);
+    const expDue2 = (await dueConversationSync(workerDb, { history: [], profile: ['facebook_page'] })).filter((j) => j.orgId === expOrg.orgId);
+    expect(expDue2).toHaveLength(1);
+    const recoveredOutcome = await runConversationSync(
+      {
+        runtime: worker,
+        broker: vault,
+        adapter: (p) =>
+          p === 'facebook_page'
+            ? { provider: 'facebook_page', reply: async () => ({ kind: 'unknown' }), profile: async () => ({ kind: 'ok', displayName: null, avatarUrl: `http://scontent.xx.fbcdn.net:${cdnPort}/zalo.png` }) }
+            : undefined,
+        avatarEgress: cdnEgress(),
+      },
+      expDue2[0] as ConversationSyncJob,
+    );
+    expect(recoveredOutcome).toBe('avatar');
+    const recoveredDetail = await rt.query<ConversationDetail>(
+      'kernel.conversation.get',
+      { conversationId: await threadOf(expOrg, '900900900') },
+      { actor: asUser(expOrg.owner), orgId: expOrg.orgId },
+    );
+    expect(recoveredDetail.conversation.contact.avatarDataUrl).toBe(PNG_DATA_URL);
   });
 
   it('clears avatar_data_url and avatar_synced_at on PDPL erase_contact and forbids mutating erased/tombstone rows', async () => {
@@ -338,12 +524,12 @@ suite('conversation customer avatars on PostgreSQL (#11991)', () => {
     expect(after[0]?.avatar_synced_at).toBeNull();
 
     // Late profile_apply on erased tombstone is a no-op and leaves avatar NULL.
-    const late = await worker.execute<{ applied: boolean }>(
+    const late = await worker.execute<{ named: boolean; avatarUpdated: boolean }>(
       'kernel.conversation.profile_apply',
       { identityId: id, displayName: 'Back', avatarDataUrl: PNG_DATA_URL, retry: false },
       { actor: SYSTEM, orgId: o.orgId },
     );
-    expect(late.applied).toBe(false);
+    expect(late).toEqual({ named: false, avatarUpdated: false });
     const afterLate = await rows<{ avatar_data_url: string | null; avatar_synced_at: Date | null }>(
       'SELECT avatar_data_url, avatar_synced_at FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
       [o.orgId, id],

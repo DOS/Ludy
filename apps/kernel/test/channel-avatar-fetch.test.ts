@@ -7,8 +7,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AVATAR_DATA_URL_MAX_BYTES,
   AVATAR_FETCH_MAX_BYTES,
+  AVATAR_RAW_DATA_URL_FIT_BYTES,
   encodeVerifiedAvatarBytes,
   fetchChannelAvatarDataUrl,
+  fetchChannelAvatarResult,
   isAllowedAvatarHost,
   sniffAvatarMime,
 } from '../src/channel-avatar-fetch.ts';
@@ -64,9 +66,12 @@ describe('isAllowedAvatarHost & sniffAvatarMime', () => {
     expect(encodeVerifiedAvatarBytes(JPEG_BYTES)).toBe(`data:image/jpeg;base64,${JPEG_BYTES.toString('base64')}`);
     expect(encodeVerifiedAvatarBytes(WEBP_BYTES)).toBe(`data:image/webp;base64,${WEBP_BYTES.toString('base64')}`);
     expect(encodeVerifiedAvatarBytes(new Uint8Array(0))).toBeNull();
+    expect(encodeVerifiedAvatarBytes(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00]))).toBeNull();
     expect(encodeVerifiedAvatarBytes(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'))).toBeNull();
     expect(encodeVerifiedAvatarBytes(Buffer.concat([PNG_BYTES, Buffer.alloc(AVATAR_FETCH_MAX_BYTES + 1, 1)]))).toBeNull();
     expect(encodeVerifiedAvatarBytes(Buffer.concat([JPEG_BYTES, Buffer.alloc(AVATAR_FETCH_MAX_BYTES - JPEG_BYTES.length, 3)]))).toBeNull();
+    const maxFittingJpeg = Buffer.concat([JPEG_BYTES, Buffer.alloc(AVATAR_RAW_DATA_URL_FIT_BYTES - JPEG_BYTES.length, 3)]);
+    expect(encodeVerifiedAvatarBytes(maxFittingJpeg)).not.toBeNull();
   });
 });
 
@@ -113,6 +118,9 @@ describe('fetchChannelAvatarDataUrl', () => {
         res.end();
       } else if (path === '/redir-evil') {
         res.writeHead(302, { location: `http://evil.example:${port}/ok.png` });
+        res.end();
+      } else if (path === '/transient-503') {
+        res.writeHead(503);
         res.end();
       } else {
         res.writeHead(404);
@@ -169,5 +177,8 @@ describe('fetchChannelAvatarDataUrl', () => {
     await expect(fetchChannelAvatarDataUrl(`http://scontent.xx.fbcdn.net:${port}/redir-1`, { egress: cdnEgress })).resolves.toBe(`data:image/png;base64,${PNG_BYTES.toString('base64')}`);
     await expect(fetchChannelAvatarDataUrl(`http://scontent.xx.fbcdn.net:${port}/redir-too-many`, { egress: cdnEgress })).resolves.toBeNull();
     await expect(fetchChannelAvatarDataUrl(`http://scontent.xx.fbcdn.net:${port}/redir-evil`, { egress: cdnEgress })).resolves.toBeNull();
+    await expect(fetchChannelAvatarResult(`http://scontent.xx.fbcdn.net:${port}/transient-503`, { egress: cdnEgress })).resolves.toEqual({ kind: 'transient' });
+    await expect(fetchChannelAvatarResult(`http://scontent.xx.fbcdn.net:${port}/spoofed-svg`, { egress: cdnEgress })).resolves.toEqual({ kind: 'invalid' });
+    await expect(fetchChannelAvatarResult(`http://scontent.xx.fbcdn.net:${port}/missing`, { egress: cdnEgress })).resolves.toEqual({ kind: 'invalid' });
   });
 });

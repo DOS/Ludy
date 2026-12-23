@@ -2848,7 +2848,12 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
       {!mine && (
         <ConversationAvatar
           name={customer}
-          avatarUrl={m.authorAvatarDataUrl ?? (detail.conversation.kind !== 'comment_thread' ? detail.conversation.contact.avatarDataUrl : null)}
+          avatarUrl={
+            (m.authorIdentityId ? detail.authorAvatars?.[m.authorIdentityId] : null) ??
+            (m.authorIdentityId === detail.conversation.contact.identityId || detail.conversation.kind !== 'comment_thread'
+              ? detail.conversation.contact.avatarDataUrl
+              : null)
+          }
           size="xs"
           showChannelBadge={false}
           className="mb-1"

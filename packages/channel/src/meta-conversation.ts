@@ -677,11 +677,20 @@ function conversationHideError(error: unknown): ConversationHideResult {
 // Graph error codes where Meta withholds customer profile data (missing Business Asset User Profile Access 2018218,
 // permission 10 / 200-299, or unavailable/restricted PSID/IGSID 100): degrade silently to initials and stamp synced (#11991).
 const META_PROFILE_SILENT_CODES = new Set([10, 100, 2018218]);
+// Graph rate-limit codes that can also be returned with HTTP 403 and must stay retryable rather than stamping synced.
+const META_PROFILE_RATE_CODES = new Set([4, 17, 32, 613, 80001]);
 
 function metaProfileFailure(error: unknown): ConversationProfileResult {
   if (error instanceof GraphError) {
     if (error.code === 190 || error.status === 401) {
       return { kind: 'failed', retry: false, code: 'META_TOKEN_EXPIRED' };
+    }
+    if (
+      error.status === 429 ||
+      error.status >= 500 ||
+      (error.code !== undefined && META_PROFILE_RATE_CODES.has(error.code))
+    ) {
+      return { kind: 'failed', retry: true, code: error.code !== undefined ? `META_${error.code}` : `META_${error.status}` };
     }
     if (
       error.status === 403 ||

@@ -908,6 +908,27 @@ describe('TelegramConversations.profile (#11991)', () => {
     expect(refused).toEqual({ kind: 'failed', retry: false, code: 'TELEGRAM_TOKEN_REFUSED' });
     expect(JSON.stringify(refused)).not.toContain(TOKEN);
 
+    // Revoked token on the /file download step also maps to TELEGRAM_TOKEN_REFUSED (never silently stamped).
+    expect(
+      await run([photosAnswer([{ file_id: 'med_160', width: 160, height: 160, file_size: 100 }]), located('photos/p.jpg'), { status: 401, body: {} }]),
+    ).toEqual({ kind: 'failed', retry: false, code: 'TELEGRAM_TOKEN_REFUSED' });
+
+    // Custom fileFetch is used for the file download and EgressError too_large degrades silently.
+    const apiServer = fileServer([photosAnswer([{ file_id: 'med_160', width: 160, height: 160, file_size: 100 }]), located('photos/p.jpg')]);
+    let fileFetchCalled = 0;
+    const tooLargeRes = await new TelegramConversations({ fetch: apiServer.fetchImpl }).profile({
+      externalAccountId: '-1001234567890',
+      secret: SECRET,
+      contactId: '555666777',
+      avatarMaxBytes: 98_286,
+      fileFetch: async () => {
+        fileFetchCalled += 1;
+        throw Object.assign(new Error('too large'), { code: 'too_large' });
+      },
+    });
+    expect(fileFetchCalled).toBe(1);
+    expect(tooLargeRes).toEqual({ kind: 'ok', displayName: null });
+
     expect(await run([fail(429, 'Too Many Requests')])).toEqual({ kind: 'failed', retry: true, code: 'TELEGRAM_429' });
     expect(await run([fail(502, 'Bad Gateway')])).toEqual({ kind: 'failed', retry: true, code: 'TELEGRAM_502' });
     expect(await run([new Error(`network ${TOKEN}`)])).toEqual({ kind: 'failed', retry: true, code: 'NETWORK' });

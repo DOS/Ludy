@@ -3305,7 +3305,7 @@ interface SummaryRow {
 const summarySelect = (orgId: string, viewer: string | null) => sql`
   SELECT c.id, c.kind, c.status, c.channel_connection_id, ch.provider, ch.display_name AS channel_name, c.external_post_id,
          c.identity_id, i.display_name AS identity_name,
-         CASE WHEN i.erased_at IS NULL AND p.erased_at IS NULL THEN i.avatar_data_url ELSE NULL END AS identity_avatar_data_url,
+         CASE WHEN i.erased_at IS NULL AND p.erased_at IS NULL AND ip.erased_at IS NULL THEN i.avatar_data_url ELSE NULL END AS identity_avatar_data_url,
          i.external_user_id, c.party_id, c.party_linked_by, p.name AS party_name,
          c.assignee_user_id, c.last_seq, c.last_message_at, c.last_inbound_at, c.reply_window_until, c.intent, c.subject, c.sender_unverified,
          c.lead_form_name, c.lead_ad_name, c.lead_form_id, c.marketplace_order_no, c.campaign_id, c.campaign_mail_message_id,
@@ -3318,6 +3318,7 @@ const summarySelect = (orgId: string, viewer: string | null) => sql`
   JOIN ludy_kernel.channel_connection ch ON ch.org_id = c.org_id AND ch.id = c.channel_connection_id
   LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
   LEFT JOIN ludy_kernel.party p ON p.org_id = c.org_id AND p.id = c.party_id
+  LEFT JOIN ludy_kernel.party ip ON ip.org_id = i.org_id AND ip.id = i.party_id
   LEFT JOIN ludy_kernel.conversation_read r ON r.org_id = c.org_id AND r.conversation_id = c.id AND r.user_id = ${viewer}::uuid
   WHERE c.org_id = ${orgId}::uuid`;
 
@@ -3665,8 +3666,8 @@ export const conversationGet = defineQuery({
     // by those who read its message, and by nobody else, whatever route they ask by). Attachments linked to an erased person party or
     // erased conversation identity are never returned.
     const images = new Map<string, ConversationAttachmentView[]>();
+    let partyOrIdentityErased = false;
     if (messages.length > 0) {
-      let partyOrIdentityErased = false;
       if (row.party_id || row.identity_id) {
         const { rows: erasedCheck } = await sql<{ erased: boolean }>`
           SELECT (
@@ -3895,8 +3896,16 @@ export const conversationGet = defineQuery({
         };
       }
     }
+    // Deduplicated avatars for additional comment-thread authors (the primary thread contact's avatar lives once on conversation.contact.avatarDataUrl).
+    const authorAvatars: Record<string, string> = {};
+    for (const [id, info] of authors) {
+      if (id !== row.identity_id && info.avatarDataUrl !== null && (row.kind === 'comment_thread' || !partyOrIdentityErased)) {
+        authorAvatars[id] = info.avatarDataUrl;
+      }
+    }
     return {
       conversation,
+      ...(Object.keys(authorAvatars).length > 0 ? { authorAvatars } : {}),
       ...(suppressionProposal !== null ? { suppressionProposal } : {}),
       others: otherRows.map((o) => ({
         id: o.id,
@@ -3919,9 +3928,9 @@ export const conversationGet = defineQuery({
           direction: m.direction as 'in' | 'out',
           authorKind: m.author_kind as 'contact' | 'member' | 'system',
           authorUserId: m.author_user_id,
+          authorIdentityId: m.author_identity_id,
           authorName: m.author_identity_id ? (authors.get(m.author_identity_id)?.name ?? null) : null,
           authorTail: m.author_identity_id ? (authors.get(m.author_identity_id)?.tail ?? null) : null,
-          authorAvatarDataUrl: m.author_identity_id ? (authors.get(m.author_identity_id)?.avatarDataUrl ?? null) : null,
           body: m.body,
           attachments: images.get(m.id) ?? [],
           sentAt: m.sent_at.toISOString(),
@@ -8036,6 +8045,7 @@ export interface ProfileWork {
   action: 'call' | 'none';
   provider?: string;
   contactId?: string;
+  connectionVersion?: string;
 }
 
 export const conversationProfileBegin = defineCommand({
@@ -8070,9 +8080,11 @@ export const conversationProfileBegin = defineCommand({
     ) {
       return { action: 'none' };
     }
-    return { action: 'call', provider: identity.provider, contactId: identity.external_user_id };
+    return { action: 'call', provider: identity.provider, contactId: identity.external_user_id, connectionVersion: connection.updated_at.toISOString() };
   },
 });
+
+const AVATAR_TRANSIENT_RETRY_WINDOW_MS = 24 * HOUR_MS;
 
 export const conversationProfileApply = defineCommand({
   name: 'kernel.conversation.profile_apply',
@@ -8110,24 +8122,28 @@ export const conversationProfileApply = defineCommand({
       ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: true });
       return { named: false, avatarUpdated: false };
     }
-    // A name the platform gave is kept only where there is none yet; verified raster avatars are stored when unsynced
-    // and avatar_synced_at is stamped on every definitive answer to prevent retry storms on restricted accounts (#11991).
+    // A name the platform gave is kept only where there is none yet; verified raster avatars are stored when unsynced.
+    // Transient CDN image errors keep display_name and defer avatar_synced_at within a bounded 24h retry window;
+    // every definitive answer (or expired retry window) stamps avatar_synced_at to prevent retry storms (#11991).
     const named = existing.display_name === null && input.displayName !== null;
     const nextAvatar = input.avatarDataUrl ?? null;
     const avatarUpdated = needsAvatar && nextAvatar !== null;
+    const retryWindowElapsed =
+      existing.profile_checked_at !== null && ctx.now.getTime() - existing.profile_checked_at.getTime() >= AVATAR_TRANSIENT_RETRY_WINDOW_MS;
+    const deferAvatar = needsAvatar && !avatarUpdated && input.avatarRetry === true && !retryWindowElapsed;
     await ctx.trx
       .updateTable('ludy_kernel.conversation_identity')
       .set({
         ...(named ? { display_name: input.displayName } : {}),
         profile_checked_at: existing.profile_checked_at ?? ctx.now,
         ...(avatarUpdated ? { avatar_data_url: nextAvatar } : {}),
-        avatar_synced_at: existing.avatar_synced_at ?? ctx.now,
+        ...(deferAvatar ? {} : { avatar_synced_at: existing.avatar_synced_at ?? ctx.now }),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
       .execute();
-    ctx.audit({ identity_id: input.identityId, named, avatar_updated: avatarUpdated, retry: false });
+    ctx.audit({ identity_id: input.identityId, named, avatar_updated: avatarUpdated, retry: false, ...(deferAvatar ? { avatar_retry: true } : {}) });
     return { named, avatarUpdated };
   },
 });

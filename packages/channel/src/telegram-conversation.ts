@@ -514,9 +514,18 @@ export class TelegramConversations implements ConversationAdapter {
     if (!FILE_PATH.test(path)) return { kind: 'ok', displayName: null };
     let response: Response;
     try {
-      response = await allowlistedFetch(TELEGRAM_HOSTS, this.fetchImpl, TELEGRAM_AVATAR_TIMEOUT_MS)(`https://${TELEGRAM_HOSTS[0]}/file/bot${s.botToken}/${path}`, { method: 'GET' });
-    } catch {
-      return { kind: 'failed', retry: true, code: 'TG_AVATAR_FETCH' };
+      response = await allowlistedFetch(TELEGRAM_HOSTS, input.fileFetch ?? this.fetchImpl, TELEGRAM_AVATAR_TIMEOUT_MS)(
+        `https://${TELEGRAM_HOSTS[0]}/file/bot${s.botToken}/${path}`,
+        { method: 'GET' },
+      );
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === 'too_large') return { kind: 'ok', displayName: null };
+      return { kind: 'failed', retry: transientEgress(error), code: 'TG_AVATAR_FETCH' };
+    }
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: 'failed', retry: false, code: 'TELEGRAM_TOKEN_REFUSED' };
     }
     if (response.status === 429 || response.status >= 500) {
       await response.body?.cancel().catch(() => undefined);
@@ -531,9 +540,10 @@ export class TelegramConversations implements ConversationAdapter {
       await response.body?.cancel().catch(() => undefined);
       return { kind: 'ok', displayName: null };
     }
-    const bytes = await readBoundedBytes(response, maxBytes);
-    if (!bytes || bytes.byteLength === 0) return { kind: 'ok', displayName: null };
-    return { kind: 'ok', displayName: null, avatarBytes: bytes };
+    const read = await readBoundedBytes(response, maxBytes);
+    if (read.kind === 'stream_error') return { kind: 'failed', retry: true, code: 'TG_AVATAR_STREAM' };
+    if (read.kind !== 'ok') return { kind: 'ok', displayName: null };
+    return { kind: 'ok', displayName: null, avatarBytes: read.bytes };
   }
 
   // Points the bot's webhook at the connection's hook, or takes it away. On: refused before any call when another connection of the org holds the
@@ -614,10 +624,22 @@ function telegramProfileFailure(error: unknown): ConversationProfileResult {
   return { kind: 'failed', retry: false, code: `TELEGRAM_${error.status}` };
 }
 
-async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array | null> {
+type BoundedBytesResult =
+  | { kind: 'ok'; bytes: Uint8Array }
+  | { kind: 'empty' }
+  | { kind: 'oversize' }
+  | { kind: 'stream_error' };
+
+async function readBoundedBytes(response: Response, maxBytes: number): Promise<BoundedBytesResult> {
   if (!response.body) {
-    const buf = new Uint8Array(await response.arrayBuffer());
-    return buf.byteLength > 0 && buf.byteLength <= maxBytes ? buf : null;
+    try {
+      const buf = new Uint8Array(await response.arrayBuffer());
+      if (buf.byteLength === 0) return { kind: 'empty' };
+      if (buf.byteLength > maxBytes) return { kind: 'oversize' };
+      return { kind: 'ok', bytes: buf };
+    } catch {
+      return { kind: 'stream_error' };
+    }
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -630,22 +652,22 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<U
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
-        return null;
+        return { kind: 'oversize' };
       }
       chunks.push(value);
     }
   } catch {
     await reader.cancel().catch(() => undefined);
-    return null;
+    return { kind: 'stream_error' };
   }
-  if (total === 0) return null;
+  if (total === 0) return { kind: 'empty' };
   const out = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
     out.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return out;
+  return { kind: 'ok', bytes: out };
 }
 
 function businessLookupFailure(error: unknown): ConversationBusinessLookupResult {

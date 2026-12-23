@@ -40,8 +40,11 @@ END $$;
 GRANT UPDATE (avatar_data_url, avatar_synced_at) ON ludy_kernel.conversation_identity TO ludy_tenant;
 
 CREATE INDEX IF NOT EXISTS conversation_identity_avatar_due_idx
-  ON ludy_kernel.conversation_identity (provider, created_at, id)
-  WHERE avatar_synced_at IS NULL AND erased_at IS NULL;
+  ON ludy_kernel.conversation_identity (provider, updated_at DESC, id)
+  WHERE avatar_synced_at IS NULL
+    AND erased_at IS NULL
+    AND external_user_id NOT LIKE 'commenter:%'
+    AND external_user_id !~ '^erased:k1:[0-9a-f]{64}$';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_identity_erased_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -285,16 +288,27 @@ BEGIN
    FROM ludy_kernel.conversation_identity i
    JOIN ludy_kernel.tenant t ON t.org_id = i.org_id AND t.status = 'active'
    JOIN LATERAL (
-     SELECT c2.channel_connection_id AS id
-     FROM ludy_kernel.conversation c2
+     SELECT src.channel_connection_id AS id
+     FROM (
+       SELECT c2.channel_connection_id, c2.updated_at AS activity_at
+       FROM ludy_kernel.conversation c2
+       WHERE c2.org_id = i.org_id AND c2.identity_id = i.id
+       UNION ALL
+       SELECT m2.channel_connection_id, m2.sent_at AS activity_at
+       FROM ludy_kernel.conversation_message m2
+       WHERE m2.org_id = i.org_id AND m2.author_identity_id = i.id
+     ) src
      JOIN ludy_kernel.channel_connection cc
-       ON cc.org_id = c2.org_id
-      AND cc.id = c2.channel_connection_id
+       ON cc.org_id = i.org_id
+      AND cc.id = src.channel_connection_id
       AND cc.status = 'active'
       AND cc.provider = i.provider
-      AND (i.account_scope = '' OR cc.external_account_id = i.account_scope)
-     WHERE c2.org_id = i.org_id AND c2.identity_id = i.id
-     ORDER BY c2.updated_at DESC LIMIT 1
+      AND (
+        i.account_scope = ''
+        OR COALESCE(NULLIF(pg_catalog.btrim(cc.external_account_id), ''), cc.id::text) = i.account_scope
+      )
+     ORDER BY src.activity_at DESC, src.channel_connection_id
+     LIMIT 1
    ) k ON true
    WHERE i.provider = ANY (p_profile_providers)
      AND (
@@ -305,7 +319,11 @@ BEGIN
      AND i.external_user_id !~ '^erased:k1:[0-9a-f]{64}$'
      AND i.external_user_id NOT LIKE 'commenter:%'
      AND (i.profile_requested_at IS NULL OR i.profile_requested_at < pg_catalog.now() - interval '10 minutes')
-   ORDER BY i.created_at, i.id
+   ORDER BY
+     CASE WHEN i.display_name IS NULL AND i.profile_checked_at IS NULL THEN 0 ELSE 1 END,
+     CASE WHEN i.display_name IS NULL AND i.profile_checked_at IS NULL THEN i.created_at ELSE NULL END ASC NULLS LAST,
+     i.updated_at DESC,
+     i.id
    LIMIT LEAST(GREATEST(p_limit, 1), 200));
 END $$;
 

@@ -2115,8 +2115,11 @@ describe('FacebookPageConversations.profile & InstagramConversations.profile (#1
     // Expired token (190 / 401): non-retryable failure.
     expect(await runFb(401, { message: 'Session expired', code: 190 })).toEqual({ kind: 'failed', retry: false, code: 'META_TOKEN_EXPIRED' });
 
-    // Rate limit (429) or server outage (503): retryable failure.
+    // Rate limit (429, or HTTP 403 with Graph rate-limit codes 4/17/32/613/80001) or server outage (503): retryable failure.
     expect(await runFb(429, { message: 'Too many requests', code: 4 })).toMatchObject({ kind: 'failed', retry: true });
+    for (const rateCode of [4, 17, 32, 613, 80001]) {
+      expect(await runFb(403, { message: 'Rate limited', code: rateCode }), `code ${rateCode}`).toMatchObject({ kind: 'failed', retry: true });
+    }
     expect(await runFb(503, { message: 'Service unavailable', code: 2 })).toMatchObject({ kind: 'failed', retry: true });
   });
 });
