@@ -407,6 +407,12 @@ export const en = {
     // The words on the rail's own button; each opens the full name above, so the spoken name holds the seen one.
     expandAppRailShort: 'Expand',
     collapseAppRailShort: 'Collapse',
+    pinnedSectionLabel: 'Pinned',
+    pinToSidebar: 'Pin to sidebar',
+    unpinFromSidebar: 'Unpin',
+    movePinUp: 'Move up',
+    movePinDown: 'Move down',
+    pinItemActions: 'Actions for {name}',
     unreadBadge: 'Unread',
     appsLabel: 'Apps',
     appSwitcherLabel: 'Switch app',
