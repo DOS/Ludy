@@ -14,6 +14,13 @@ import {
   zProjectPortalPublicCustomField,
   type ProjectPortalPublicCustomField,
 } from './projects-custom-fields.ts';
+import {
+  PROJECT_SNAG_PORTAL_LIST_MAX,
+  zProjectPortalPublicDefectTicket,
+  zProjectPortalPublicWarrantyCard,
+  type ProjectPortalPublicDefectTicket,
+  type ProjectPortalPublicWarrantyCard,
+} from './projects-snags-warranty.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
 type PortalTaskStatus = z.infer<typeof zTaskStatus>;
@@ -971,6 +978,7 @@ export interface ProjectPortalPublicViewOpen {
   expiresAt: string;
   showDueDate: boolean;
   allowClientFeedback: boolean;
+  allowDefectIntake?: boolean | undefined;
   tasks: ProjectPortalPublicTask[];
   milestones?: ProjectPortalPublicMilestone[] | undefined;
   updates: ProjectPortalPublicUpdate[];
@@ -984,6 +992,8 @@ export interface ProjectPortalPublicViewOpen {
   paymentStrip?: ProjectPortalPublicPaymentStrip | null | undefined;
   retainerStatement?: ProjectPortalPublicRetainerStatement | null | undefined;
   csat?: ProjectPortalPublicCsatSection | null | undefined;
+  warrantyCard?: ProjectPortalPublicWarrantyCard | null | undefined;
+  defectTickets?: ProjectPortalPublicDefectTicket[] | undefined;
 }
 
 export interface ProjectPortalPublicViewOpenInput {
@@ -994,6 +1004,7 @@ export interface ProjectPortalPublicViewOpenInput {
   expiresAt: string;
   showDueDate: boolean;
   allowClientFeedback: boolean;
+  allowDefectIntake?: boolean | undefined;
   tasks: ProjectPortalPublicTaskInput[];
   milestones?: ProjectPortalPublicMilestone[] | undefined;
   updates: ProjectPortalPublicUpdate[];
@@ -1007,6 +1018,8 @@ export interface ProjectPortalPublicViewOpenInput {
   paymentStrip?: ProjectPortalPublicPaymentStrip | null | undefined;
   retainerStatement?: ProjectPortalPublicRetainerStatement | null | undefined;
   csat?: ProjectPortalPublicCsatSection | null | undefined;
+  warrantyCard?: ProjectPortalPublicWarrantyCard | null | undefined;
+  defectTickets?: ProjectPortalPublicDefectTicket[] | undefined;
 }
 
 export const zProjectPortalPublicViewOpen: z.ZodType<
@@ -1020,6 +1033,7 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
   expiresAt: z.string(),
   showDueDate: z.boolean(),
   allowClientFeedback: z.boolean(),
+  allowDefectIntake: z.boolean().optional(),
   tasks: z.array(zProjectPortalPublicTask).max(PROJECT_PORTAL_TASKS_MAX),
   milestones: z.array(zProjectPortalPublicMilestone).max(PROJECT_PORTAL_TASKS_MAX).optional(),
   updates: z.array(zProjectPortalPublicUpdate).max(PROJECT_PORTAL_UPDATES_MAX),
@@ -1036,6 +1050,8 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
   paymentStrip: zProjectPortalPublicPaymentStrip.nullable().optional(),
   retainerStatement: zProjectPortalPublicRetainerStatement.nullable().optional(),
   csat: zProjectPortalPublicCsatSection.nullable().optional(),
+  warrantyCard: zProjectPortalPublicWarrantyCard.nullable().optional(),
+  defectTickets: z.array(zProjectPortalPublicDefectTicket).max(PROJECT_SNAG_PORTAL_LIST_MAX).optional(),
 });
 
 export type ProjectPortalPublicView = ProjectPortalPublicViewOtpRequired | ProjectPortalPublicViewOpen;
@@ -1250,6 +1266,8 @@ export interface ProjectPortalLinkItem {
   paymentBankAccountId: string | null;
   showRetainerStatement: boolean;
   allowHandoverCsat: boolean;
+  showWarrantyCard?: boolean | undefined;
+  allowDefectIntake?: boolean | undefined;
   state: ProjectPortalLinkState;
   expiresAt: string;
   revokedAt: string | null;
@@ -1277,6 +1295,8 @@ export const zProjectPortalLinkItem: z.ZodType<ProjectPortalLinkItem, ProjectPor
   paymentBankAccountId: zId.nullable(),
   showRetainerStatement: z.boolean(),
   allowHandoverCsat: z.boolean(),
+  showWarrantyCard: z.boolean().optional(),
+  allowDefectIntake: z.boolean().optional(),
   state: z.enum(PROJECT_PORTAL_LINK_STATES),
   expiresAt: z.string(),
   revokedAt: z.string().nullable(),
@@ -1334,6 +1354,8 @@ export const zProjectPortalLinkCreateInput = z.strictObject({
   paymentBankAccountId: zId.nullable().optional(),
   showRetainerStatement: z.boolean().default(false),
   allowHandoverCsat: z.boolean().default(false),
+  showWarrantyCard: z.boolean().default(false),
+  allowDefectIntake: z.boolean().default(false),
 });
 export type ProjectPortalLinkCreateInput = z.input<typeof zProjectPortalLinkCreateInput>;
 
@@ -1366,6 +1388,8 @@ export const zProjectPortalLinkUpdateInput = z.strictObject({
   paymentBankAccountId: zId.nullable().optional(),
   showRetainerStatement: z.boolean().optional(),
   allowHandoverCsat: z.boolean().optional(),
+  showWarrantyCard: z.boolean().optional(),
+  allowDefectIntake: z.boolean().optional(),
 });
 export type ProjectPortalLinkUpdateInput = z.input<typeof zProjectPortalLinkUpdateInput>;
 

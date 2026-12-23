@@ -65,6 +65,9 @@ export const MANAGER_ONLY_PROJECT_TODAY_KEYS: ReadonlySet<string> = new Set([
   'projects.changeOrdersPendingClient',
   'projects.esignUnsignedOverdue',
   'projects.portalCsatRecoveryNeeded',
+  'projects.retentionReleaseDueSoon',
+  'projects.warrantyExpiringSoon',
+  'projects.warrantyDefectSlaBreach',
 ]);
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -81,12 +84,16 @@ const PROJECT_TODAY_TIMESHEET_LIMIT = 200;
 const PROJECT_TODAY_CHANGE_ORDER_LIMIT = 200;
 const PROJECT_TODAY_ESIGN_LINK_LIMIT = 200;
 const PROJECT_TODAY_PORTAL_CSAT_LIMIT = 200;
+const PROJECT_TODAY_WARRANTY_LIMIT = 200;
+const PROJECT_TODAY_SNAG_SLA_LIMIT = 200;
 const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 export const EXPENSE_MISSING_VOUCHER_STALE_DAYS = 7;
 export const TIMESHEET_PENDING_APPROVAL_STALE_DAYS = 3;
 export const TIME_UNBILLED_STALE_DAYS = 7;
 export const CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS = 3;
 export const ESIGN_UNSIGNED_OVERDUE_DAYS = 3;
+export const RETENTION_RELEASE_DUE_SOON_DAYS = 14;
+export const WARRANTY_EXPIRING_SOON_DAYS = 30;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
 
@@ -97,6 +104,26 @@ export interface ProjectTodayPortalCsatRow {
   ownerUserId: string | null;
   rating: number;
   recoveryStatus: string;
+}
+
+export interface ProjectTodayWarrantyRow {
+  warrantyId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  status: string;
+  warrantyEndOn: string;
+  retentionAmount: string;
+  retentionCurrency: ProjectBudgetCurrency;
+  retentionStatus: string;
+  retentionReleaseDueOn: string | null;
+}
+
+export interface ProjectTodaySnagSlaRow {
+  snagId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  status: string;
+  slaDueAt: Date | string | null;
 }
 
 export interface ProjectTodayTimesheetRow {
@@ -301,6 +328,8 @@ export function projectsTodayItemsOf(
     changeOrderRows?: readonly ProjectTodayChangeOrderRow[] | undefined;
     esignUnsignedRows?: readonly ProjectTodayEsignRow[] | undefined;
     portalCsatRows?: readonly ProjectTodayPortalCsatRow[] | undefined;
+    warrantyRows?: readonly ProjectTodayWarrantyRow[] | undefined;
+    snagSlaRows?: readonly ProjectTodaySnagSlaRow[] | undefined;
     triageNotifyRows?: readonly ProjectTodayTriageNotifyRow[] | undefined;
     triageReadyToNotifyCount?: number | undefined;
     financeActive?: boolean | undefined;
@@ -1135,6 +1164,137 @@ export function projectsTodayItemsOf(
     }
   }
 
+  // Deterministic 0-LLM PII-free warranty & retention alerts (Wave 37C Slice 1, #11829).
+  // Manager-only (org owner/admin or project owner); emits numeric count (and single-currency total for retention) only.
+  {
+    const todayBaseMs = Date.parse(`${todayVn}T00:00:00.000+07:00`);
+    const retentionDueCutoffVn = vietnamToday(new Date(todayBaseMs + RETENTION_RELEASE_DUE_SOON_DAYS * DAY_MS));
+    const warrantyExpiringCutoffVn = vietnamToday(new Date(todayBaseMs + WARRANTY_EXPIRING_SOON_DAYS * DAY_MS));
+
+    const retentionIds = new Set<string>();
+    const retentionProjectIds = new Set<string>();
+    const retentionCurrencies = new Set<ProjectBudgetCurrency>();
+    let retentionTotal = money('0');
+
+    const expiringIds = new Set<string>();
+    const expiringProjectIds = new Set<string>();
+
+    for (const wRow of options.warrantyRows ?? []) {
+      if (!canManageProject(role, userId, wRow.ownerUserId)) continue;
+      if (wRow.status === 'voided') continue;
+
+      if (
+        wRow.retentionStatus === 'held' &&
+        wRow.retentionReleaseDueOn !== null &&
+        wRow.retentionReleaseDueOn <= retentionDueCutoffVn &&
+        !retentionIds.has(wRow.warrantyId)
+      ) {
+        const amt = money(wRow.retentionAmount);
+        if (amt.greaterThan(0)) {
+          retentionIds.add(wRow.warrantyId);
+          retentionProjectIds.add(wRow.projectId);
+          retentionCurrencies.add(wRow.retentionCurrency);
+          retentionTotal = retentionTotal.plus(amt);
+        }
+      }
+
+      if (
+        wRow.status === 'active' &&
+        wRow.warrantyEndOn >= todayVn &&
+        wRow.warrantyEndOn <= warrantyExpiringCutoffVn &&
+        !expiringIds.has(wRow.warrantyId)
+      ) {
+        expiringIds.add(wRow.warrantyId);
+        expiringProjectIds.add(wRow.projectId);
+      }
+    }
+
+    if (retentionIds.size > 0) {
+      const singleProjectId =
+        retentionProjectIds.size === 1 ? ([...retentionProjectIds][0] ?? null) : null;
+      const singleCurrency =
+        retentionCurrencies.size === 1 ? ([...retentionCurrencies][0] ?? null) : null;
+      const formattedTotal = retentionTotal.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+      const includeAmount = singleCurrency !== null && TODAY_AMOUNT_RE.test(formattedTotal);
+      prioritized.push({
+        priority: 1,
+        sortMs: -retentionIds.size,
+        dedupeKey: 'retention-release-due-soon',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'retention-release-due-soon',
+          title: { key: 'projects.retentionReleaseDueSoon', params: { count: retentionIds.size } },
+          count: retentionIds.size,
+          severity: 'warn',
+          ...(includeAmount ? { amount: formattedTotal, currency: singleCurrency } : {}),
+          href: singleProjectId ? `/projects/${singleProjectId}` : '/projects?view=portfolio',
+        },
+      });
+    }
+
+    if (expiringIds.size > 0) {
+      const singleProjectId =
+        expiringProjectIds.size === 1 ? ([...expiringProjectIds][0] ?? null) : null;
+      prioritized.push({
+        priority: 1,
+        sortMs: -expiringIds.size,
+        dedupeKey: 'warranty-expiring-soon',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'warranty-expiring-soon',
+          title: { key: 'projects.warrantyExpiringSoon', params: { count: expiringIds.size } },
+          count: expiringIds.size,
+          severity: 'warn',
+          href: singleProjectId ? `/projects/${singleProjectId}` : '/projects?view=portfolio',
+        },
+      });
+    }
+  }
+
+  // Deterministic 0-LLM PII-free overdue warranty/snag defect SLA breach alert (Wave 37C Slice 1, #11829).
+  // Manager-only (org owner/admin or project owner); emits numeric count only (zero titles, reporter names, or locations).
+  {
+    const breachedSnagIds = new Set<string>();
+    const breachedProjectIds = new Set<string>();
+    for (const snagRow of options.snagSlaRows ?? []) {
+      if (!canManageProject(role, userId, snagRow.ownerUserId)) continue;
+      if (snagRow.status !== 'open' && snagRow.status !== 'in_progress') continue;
+      if (snagRow.slaDueAt === null) continue;
+      const dueMs = toDate(snagRow.slaDueAt).getTime();
+      if (Number.isNaN(dueMs) || dueMs >= nowMs) continue;
+      if (breachedSnagIds.has(snagRow.snagId)) continue;
+      breachedSnagIds.add(snagRow.snagId);
+      breachedProjectIds.add(snagRow.projectId);
+    }
+
+    if (breachedSnagIds.size > 0) {
+      const singleProjectId =
+        breachedProjectIds.size === 1 ? ([...breachedProjectIds][0] ?? null) : null;
+      prioritized.push({
+        priority: 0,
+        sortMs: -breachedSnagIds.size,
+        dedupeKey: 'warranty-defect-sla-breach',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'warranty-defect-sla-breach',
+          title: { key: 'projects.warrantyDefectSlaBreach', params: { count: breachedSnagIds.size } },
+          count: breachedSnagIds.size,
+          severity: 'block',
+          href: singleProjectId ? `/projects/${singleProjectId}` : '/projects?view=portfolio',
+        },
+      });
+    }
+  }
+
   const triageReadyToNotifyCount =
     options.triageReadyToNotifyCount !== undefined
       ? Math.max(0, Math.trunc(options.triageReadyToNotifyCount))
@@ -1422,6 +1582,9 @@ export const projectsToday = defineQuery({
     const currentWeekStart = new Date(Date.parse(`${currentWeekStartVn}T00:00:00.000+07:00`));
     const pendingApprovalCutoff = new Date(now.getTime() - TIMESHEET_PENDING_APPROVAL_STALE_DAYS * DAY_MS);
     const unbilledStaleCutoff = new Date(now.getTime() - TIME_UNBILLED_STALE_DAYS * DAY_MS);
+    const todayBaseMs = Date.parse(`${todayVn}T00:00:00.000+07:00`);
+    const retentionDueCutoffVn = vietnamToday(new Date(todayBaseMs + RETENTION_RELEASE_DUE_SOON_DAYS * DAY_MS));
+    const warrantyExpiringCutoffVn = vietnamToday(new Date(todayBaseMs + WARRANTY_EXPIRING_SOON_DAYS * DAY_MS));
 
     const [
       rows,
@@ -1436,6 +1599,8 @@ export const projectsToday = defineQuery({
       profitabilityRes,
       linkedEsignRes,
       portalCsatRes,
+      warrantyAlertRes,
+      snagSlaAlertRes,
       triageReadyToNotifyCount,
     ] = await Promise.all([
       base
@@ -2110,6 +2275,83 @@ export const projectsToday = defineQuery({
           AND ${isBudgetManagerExpr}
         ORDER BY r.created_at DESC, r.id ASC
         LIMIT ${PROJECT_TODAY_PORTAL_CSAT_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS & manager-only visibility (Wave 37C Slice 1, #11829).
+      // Bounded LIMIT 200; excludes archived/template projects; includes completed projects in post-handover warranty.
+      sql<{
+        warranty_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        status: string;
+        warranty_end_on: string;
+        retention_amount: string;
+        retention_currency: string;
+        retention_status: string;
+        retention_release_due_on: string | null;
+      }>`
+        SELECT
+          w.id AS warranty_id,
+          w.project_id,
+          p.owner_user_id,
+          w.status,
+          w.warranty_end_on::text AS warranty_end_on,
+          w.retention_amount::text AS retention_amount,
+          w.retention_currency,
+          w.retention_status,
+          w.retention_release_due_on::text AS retention_release_due_on
+        FROM ludy_projects.project_warranty w
+        JOIN ludy_projects.project p
+          ON p.org_id = w.org_id
+         AND p.id = w.project_id
+        WHERE w.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status <> 'archived'
+          AND w.status <> 'voided'
+          AND ${isBudgetManagerExpr}
+          AND (
+            (
+              w.retention_status = 'held'
+              AND w.retention_amount > 0
+              AND w.retention_release_due_on IS NOT NULL
+              AND w.retention_release_due_on <= ${retentionDueCutoffVn}::date
+            )
+            OR (
+              w.status = 'active'
+              AND w.warranty_end_on >= ${todayVn}::date
+              AND w.warranty_end_on <= ${warrantyExpiringCutoffVn}::date
+            )
+          )
+        ORDER BY w.warranty_end_on ASC, w.id ASC
+        LIMIT ${PROJECT_TODAY_WARRANTY_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS & manager-only visibility (Wave 37C Slice 1, #11829).
+      // Bounded LIMIT 200; excludes archived/template projects; returns zero PII.
+      sql<{
+        snag_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        status: string;
+        sla_due_at: Date | string | null;
+      }>`
+        SELECT
+          s.id AS snag_id,
+          s.project_id,
+          p.owner_user_id,
+          s.status,
+          s.sla_due_at
+        FROM ludy_projects.project_snag s
+        JOIN ludy_projects.project p
+          ON p.org_id = s.org_id
+         AND p.id = s.project_id
+        WHERE s.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status <> 'archived'
+          AND s.status IN ('open', 'in_progress')
+          AND s.sla_due_at IS NOT NULL
+          AND s.sla_due_at < ${now.toISOString()}::timestamptz
+          AND ${isBudgetManagerExpr}
+        ORDER BY s.sla_due_at ASC, s.id ASC
+        LIMIT ${PROJECT_TODAY_SNAG_SLA_LIMIT}`.execute(ctx.trx),
       loadTriageReadyToNotifyCount(ctx.trx, ctx.orgId, userId, ctx.role),
     ]);
 
@@ -2331,6 +2573,26 @@ export const projectsToday = defineQuery({
       recoveryStatus: r.recovery_status,
     }));
 
+    const warrantyRows: ProjectTodayWarrantyRow[] = warrantyAlertRes.rows.map((r) => ({
+      warrantyId: r.warranty_id,
+      projectId: r.project_id,
+      ownerUserId: r.owner_user_id,
+      status: r.status,
+      warrantyEndOn: r.warranty_end_on,
+      retentionAmount: r.retention_amount,
+      retentionCurrency: r.retention_currency as ProjectBudgetCurrency,
+      retentionStatus: r.retention_status,
+      retentionReleaseDueOn: r.retention_release_due_on,
+    }));
+
+    const snagSlaRows: ProjectTodaySnagSlaRow[] = snagSlaAlertRes.rows.map((r) => ({
+      snagId: r.snag_id,
+      projectId: r.project_id,
+      ownerUserId: r.owner_user_id,
+      status: r.status,
+      slaDueAt: r.sla_due_at,
+    }));
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
@@ -2346,6 +2608,8 @@ export const projectsToday = defineQuery({
       changeOrderRows,
       esignUnsignedRows,
       portalCsatRows,
+      warrantyRows,
+      snagSlaRows,
       triageReadyToNotifyCount,
       financeActive,
       ...(totalCount === undefined ? {} : { totalCount }),

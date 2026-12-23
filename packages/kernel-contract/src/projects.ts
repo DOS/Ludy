@@ -25,6 +25,7 @@ import {
 import { zHrWorkloadHoliday } from './hr.ts';
 import { zHrOkrQuarter } from './hr-okr.ts';
 import { zProjectGoalAlignmentBadge, zProjectGoalHrAlignment, zProjectGoalStatus } from './projects-goals.ts';
+import { zProjectHandoverSnapshotSnags } from './projects-snags-warranty.ts';
 import { zAccountCode, zExchangeRate, zId, zLocalDate, zMoney, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_NAME_MAX = 200;
@@ -4984,6 +4985,7 @@ export const zProjectHandoverPackSnapshot = z.object({
   portal: zProjectHandoverSnapshotPortal,
   internalMargin: zProjectMarginSummary.nullable(),
   esign: zProjectHandoverSnapshotEsign.nullable().optional(),
+  snags: zProjectHandoverSnapshotSnags.optional(),
 });
 export type ProjectHandoverPackSnapshot = z.infer<typeof zProjectHandoverPackSnapshot>;
 
@@ -5038,6 +5040,7 @@ export type ProjectHandoverPackGetInput = z.input<typeof zProjectHandoverPackGet
 export const zProjectHandoverPackMutateResult = z.object({
   pack: zProjectHandoverPack,
   canManage: z.boolean(),
+  openCriticalSnagCount: z.number().int().nonnegative().optional(),
 });
 export type ProjectHandoverPackMutateResult = z.infer<typeof zProjectHandoverPackMutateResult>;
 
@@ -5083,6 +5086,7 @@ export const zProjectHandoverPackPublishToPortalInput = z.strictObject({
   packId: zId,
   portalLinkId: zId.optional(),
   title: z.string().trim().min(1).max(200).optional(),
+  requireZeroCriticalSnags: z.boolean().optional(),
 });
 export type ProjectHandoverPackPublishToPortalInput = z.input<typeof zProjectHandoverPackPublishToPortalInput>;
 
@@ -5091,6 +5095,7 @@ export const zProjectHandoverPackPublishToPortalResult = z.object({
   portalUpdateId: zId,
   portalLinkId: zId,
   publishedAt: z.string(),
+  openCriticalSnagCount: z.number().int().nonnegative().optional(),
 });
 export type ProjectHandoverPackPublishToPortalResult = z.infer<typeof zProjectHandoverPackPublishToPortalResult>;
 
