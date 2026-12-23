@@ -485,8 +485,8 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     expect(multiAppHtml).toContain('data-testid="notifications-app-filters"');
     expect(multiAppHtml).toContain('data-testid="notifications-app-finance"');
     expect(multiAppHtml).toContain('data-testid="notifications-app-teamwork"');
-    expect(multiAppHtml).toContain('Tài chính');
-    expect(multiAppHtml).toContain('Cộng tác');
+    expect(multiAppHtml).toContain('Finance');
+    expect(multiAppHtml).toContain('Teamwork');
   });
 
   it('filters by unread and app search params and offers Show all when filtered feed is empty', () => {
