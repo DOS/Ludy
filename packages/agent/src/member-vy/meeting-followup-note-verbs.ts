@@ -68,8 +68,7 @@ function useAt(text: string, at: number, length: number): Use {
   let focus = false;
   for (; back < before.length && back < WINDOW_WORDS; back += 1) {
     const w = before[before.length - 1 - back] as string;
-    // "have yet to cancel" is "have not yet cancelled": a "yet" right before "to" is a negation (a "yet" after "not" is a lead-in, and "not yet to" is one negation).
-    if (isNegation(w) || GOVERNORS.has(w) || (w === 'yet' && back > 0 && before[before.length - back] === 'to' && !isNegation(before[before.length - 2 - back] ?? ''))) negations += 1;
+    if (isNegation(w) || GOVERNORS.has(w)) negations += 1;
     else if (!LEAD_IN.has(w)) break;
     else if (FOCUS.has(w)) focus = true;
     else if (SUBJECTS.has(w) || AUXILIARIES.has(w)) modal = true;
@@ -89,6 +88,21 @@ function useAt(text: string, at: number, length: number): Use {
   return SUBJECTS.has(open[open.length - 1] as string) ? 'plain' : 'unsure';
 }
 
+// A verb that is not done yet and is expected, said in one of the forms that say so: "yet to reject" (and "yet to be rejected"), "not yet rejected", "not rejected yet", "still have to reject", "still need to reject",
+// "are still to reject", "have still to reject". The reading of the verb is unchanged (a negation stays a negation, "have yet to" stays plain); this only tells the flip that two such clauses say one thing.
+const STILL_AUX = new Set(['have', 'has', 'had', 'need', 'needs', 'am', 'is', 'are', 'be']);
+function pendingAt(text: string, at: number, length: number, use: Use): boolean {
+  const before = wordsOf((text.slice(Math.max(0, at - 120), at).split(/[,;:.!?\n]/u).pop() ?? ''));
+  const after = wordsOf(text.slice(at + length, at + length + 120).split(/[,;:.!?\n]/u)[0] ?? '');
+  const at1 = (i: number): string => before[i] ?? '';
+  let last = before.length - 1;
+  if (at1(last) === 'be') last -= 1;
+  if (at1(last) === 'to' && (at1(last - 1) === 'yet' || at1(last - 1) === 'still' || (STILL_AUX.has(at1(last - 1)) && at1(last - 2) === 'still'))) return true;
+  const n = before.length;
+  if (at1(n - 1) === 'yet' && (at1(n - 2) === 'not' || at1(n - 2).endsWith("n't"))) return true;
+  return use === 'negated' && after[after.length - 1] === 'yet';
+}
+
 // The words that may stand between a verb and its object word ("Approve the new price", "Duyệt các đề xuất").
 const OBJECT_SKIP = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'his', 'her', 'their', 'our', 'your', 'its', 'all', 'any', 'each', 'to', 'of', 'các', 'những', 'cái', 'mọi', 'mỗi', 'một', 'việc']);
 const fold = (w: string): string => safeNormalize(w, 'NFD').replace(/\p{M}/gu, '').replace(/đ/gu, 'd');
@@ -100,8 +114,10 @@ function objectAfter(text: string, end: number): string {
 }
 
 // Which end of a pair a clause says: "go" or "stop" (a negated verb is read as its opposite), with the object word of each verb that says it, or null when it holds neither end, or both. An unsure verb is neither.
-function endOf(text: string, pair: Pair): { end: 'go' | 'stop'; objects: Set<string> } | null {
+function endOf(text: string, pair: Pair): { end: 'go' | 'stop'; objects: Set<string>; pending: boolean; verbEnds: Set<'go' | 'stop'> } | null {
   const objects = { go: new Set<string>(), stop: new Set<string>() };
+  const pending = { go: true, stop: true };
+  const verbEnds = { go: new Set<'go' | 'stop'>(), stop: new Set<'go' | 'stop'>() };
   const unsure = { go: false, stop: false };
   for (const [re, end] of [[pair.go, 'go'], [pair.stop, 'stop']] as const) {
     re.lastIndex = 0;
@@ -111,14 +127,17 @@ function endOf(text: string, pair: Pair): { end: 'go' | 'stop'; objects: Set<str
         unsure[end] = true;
         continue;
       }
-      objects[(end === 'go') !== (use === 'negated') ? 'go' : 'stop'].add(objectAfter(text, m.index + m[0].length));
+      const read = (end === 'go') !== (use === 'negated') ? 'go' : 'stop';
+      objects[read].add(objectAfter(text, m.index + m[0].length));
+      if (!pendingAt(text, m.index, m[0].length, use)) pending[read] = false;
+      verbEnds[read].add(end);
     }
   }
   if ((objects.go.size > 0) === (objects.stop.size > 0)) return null;
   const end = objects.go.size > 0 ? 'go' : 'stop';
   // A clause that also holds the other end of the pair in a use it cannot place ("Keep the project stopped", a list of two things after a noun subject) is silent.
   if (unsure[end === 'go' ? 'stop' : 'go']) return null;
-  return { end, objects: objects[end] };
+  return { end, objects: objects[end], pending: pending[end], verbEnds: verbEnds[end] };
 }
 
 // What is left of a clause when the verbs of the pair, the negation words and the lead-in words (modals, auxiliaries, "immediately", "ngay", "vẫn") are taken out, folded. Two clauses say one thing turned only when this is the same
@@ -132,6 +151,12 @@ function restOf(text: string, pair: Pair): string {
   return wordsOf(rest).filter((w) => !isNegation(w) && !LEAD_IN.has(w) && !GOVERNORS.has(w)).map(fold).join(' ');
 }
 
+// Two clauses that both say one and the same verb is expected and not done yet ("have yet to reject" and "have not yet rejected") say one thing, whatever the reading of each form: no flip. Pending forms of the
+// two ends of a pair ("yet to approve" and "yet to reject") are still a flip.
+function samePending(a: { pending: boolean; verbEnds: Set<'go' | 'stop'> }, b: { pending: boolean; verbEnds: Set<'go' | 'stop'> }): boolean {
+  return a.pending && b.pending && a.verbEnds.size === 1 && b.verbEnds.size === 1 && [...a.verbEnds][0] === [...b.verbEnds][0];
+}
+
 /**
  * Whether a clause of the note says the opposite verb of the clause of the minutes it rests on: an end of one pair against the other end, a negated verb read as its opposite ("không giữ" as "dừng"). Both
  * sides must hold a sure verb; silent when it cannot tell.
@@ -143,7 +168,7 @@ export function followupNoteTurnsVerb(source: string, line: string): boolean {
     const a = endOf(from, pair);
     const b = endOf(into, pair);
     // The same thing is turned: the two verbs share the word they act on ("Reduce the waiting time" and "Increase the speed of service" say one decision of two different things).
-    if (a !== null && b !== null && a.end !== b.end && [...a.objects].some((x) => b.objects.has(x)) && restOf(from, pair) === restOf(into, pair)) return true;
+    if (a !== null && b !== null && a.end !== b.end && !samePending(a, b) && [...a.objects].some((x) => b.objects.has(x)) && restOf(from, pair) === restOf(into, pair)) return true;
   }
   return false;
 }
