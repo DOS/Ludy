@@ -2,7 +2,7 @@
 // Verifies that every in-page and cross-page #hash anchor rendered on the home page,
 // all 6 product pages, and all legal/support pages resolves to an existing id on its
 // target page in both VI and EN (#12040).
-import * as React from 'react';
+import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { AccountingPage } from '../src/components/apps/accounting-page';
@@ -18,10 +18,6 @@ import { TermsPage } from '../src/components/terms-page';
 import { getDictionary } from '../src/content/global-en';
 import { APP_PAGES, GITHUB_URL, LEGAL_PAGES } from '../src/content/site';
 import type { Edition } from '../src/lib/edition';
-
-// apps/web uses "jsx": "preserve" for Next.js, so provide React globally in case Vite
-// compiles imported .tsx modules with the classic JSX transform under Vitest.
-(globalThis as unknown as { React?: typeof React }).React = React;
 
 interface RenderedPage {
   path: string;
@@ -70,7 +66,7 @@ function findBrokenAnchors(pages: ReadonlyArray<RenderedPage>): BrokenAnchor[] {
       const hashIndex = href.indexOf('#');
       if (hashIndex === -1) continue;
 
-      const rawPath = href.slice(0, hashIndex);
+      const rawPath = href.slice(0, hashIndex).split('?')[0] ?? '';
       const hash = href.slice(hashIndex + 1);
       const targetPath = rawPath === '' ? page.path : rawPath;
       const targetIds = idsByPath.get(targetPath);
@@ -86,16 +82,16 @@ function findBrokenAnchors(pages: ReadonlyArray<RenderedPage>): BrokenAnchor[] {
 function renderSitePages(lang: 'vi' | 'en', edition: Edition): RenderedPage[] {
   const dict = getDictionary(lang, edition);
   return [
-    { path: '/', html: renderToStaticMarkup(React.createElement(Landing, { dict, edition })) },
-    { path: APP_PAGES.finance.path, html: renderToStaticMarkup(React.createElement(AccountingPage, { lang, edition })) },
-    { path: APP_PAGES.crm.path, html: renderToStaticMarkup(React.createElement(CrmPage, { lang, edition })) },
-    { path: APP_PAGES.marketing.path, html: renderToStaticMarkup(React.createElement(MarketingPage, { lang, edition })) },
-    { path: APP_PAGES.hr.path, html: renderToStaticMarkup(React.createElement(HrmPage, { lang, edition })) },
-    { path: APP_PAGES.teamwork.path, html: renderToStaticMarkup(React.createElement(TeamworkPage, { lang, edition })) },
-    { path: APP_PAGES.sign.path, html: renderToStaticMarkup(React.createElement(EsignPage, { lang, edition })) },
-    { path: LEGAL_PAGES.privacy.path, html: renderToStaticMarkup(React.createElement(PrivacyPage, { lang, edition })) },
-    { path: LEGAL_PAGES.terms.path, html: renderToStaticMarkup(React.createElement(TermsPage, { lang, edition })) },
-    { path: LEGAL_PAGES.support.path, html: renderToStaticMarkup(React.createElement(SupportPage, { lang, edition })) },
+    { path: '/', html: renderToStaticMarkup(createElement(Landing, { dict, edition })) },
+    { path: APP_PAGES.finance.path, html: renderToStaticMarkup(createElement(AccountingPage, { lang, edition })) },
+    { path: APP_PAGES.crm.path, html: renderToStaticMarkup(createElement(CrmPage, { lang, edition })) },
+    { path: APP_PAGES.marketing.path, html: renderToStaticMarkup(createElement(MarketingPage, { lang, edition })) },
+    { path: APP_PAGES.hr.path, html: renderToStaticMarkup(createElement(HrmPage, { lang, edition })) },
+    { path: APP_PAGES.teamwork.path, html: renderToStaticMarkup(createElement(TeamworkPage, { lang, edition })) },
+    { path: APP_PAGES.sign.path, html: renderToStaticMarkup(createElement(EsignPage, { lang, edition })) },
+    { path: LEGAL_PAGES.privacy.path, html: renderToStaticMarkup(createElement(PrivacyPage, { lang, edition })) },
+    { path: LEGAL_PAGES.terms.path, html: renderToStaticMarkup(createElement(TermsPage, { lang, edition })) },
+    { path: LEGAL_PAGES.support.path, html: renderToStaticMarkup(createElement(SupportPage, { lang, edition })) },
   ];
 }
 
