@@ -473,7 +473,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
               recommendedActions: [
                 {
                   kind: 'review_overrun_lines',
-                  priority: 'high',
+                  priority: 'high' as const,
                   flagCode: 'LINE_OVER_BUDGET',
                   citedBudgetLineIds: [matLine.line.id],
                   label: 'Ra soat BOQ-01 vuot du toan',
@@ -593,7 +593,7 @@ suite('Projects Wave 37A Slice 3: Metered @Vy BOQ Starter & Variance/Re-Tagging 
             recommendedActions: [
               {
                 kind: 'keep_monitoring',
-                priority: 'low',
+                priority: 'low' as const,
                 flagCode: null,
                 citedBudgetLineIds: [],
                 label: 'Done',
