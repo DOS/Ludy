@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit, SSR, and mounted DOM regression tests for Sales Invoices quick filters (needs attention,
+// corrections), multi-currency decimal.js summary strip, and formula-safe UTF-8 BOM CSV export (#12297).
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { vietnamToday } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { activeLocale, setActiveLocale } from '../src/i18n/runtime.ts';
+import {
+  SALES_INVOICES_CSV_UTF8_BOM,
+  buildSalesInvoicesCsv,
+  countSalesInvoiceQuickFilters,
+  downloadSalesInvoicesCsv,
+  escapeSalesInvoiceCsvTextCell,
+  filterSalesInvoices,
+  formatSalesInvoiceCsvDecimalCell,
+  isSalesInvoiceCorrection,
+  isSalesInvoiceNeedsAttention,
+  neutralizeSalesInvoiceCsvText,
+  resolveSalesInvoiceCurrency,
+  salesInvoicesCsvFilename,
+  sanitizeSalesInvoicesCsvFilename,
+  summarizeSalesInvoices,
+  type SalesInvoiceRegisterRow,
+  type SalesInvoicesCsvLabels,
+} from '../src/lib/sales-invoices-csv.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const testState = vi.hoisted(() => ({
+  qc: null as unknown as QueryClient,
+  slug: 'acme',
+  legalEntityId: 'entity-1' as string | undefined,
+}));
+
+function makeOrpcNode(path: string[]): unknown {
+  return new Proxy(() => undefined, {
+    get(_target, prop) {
+      if (prop === 'key') return () => path;
+      if (prop === 'queryOptions') {
+        return (opts?: { input?: unknown }) => ({
+          queryKey: opts?.input === undefined ? path : [...path, opts.input],
+          queryFn: () => Promise.reject(new Error(`unseeded:${path.join('.')}`)),
+        });
+      }
+      if (prop === 'infiniteOptions') {
+        return (opts?: {
+          input?: (pageParam: unknown) => unknown;
+          initialPageParam?: unknown;
+          getNextPageParam?: (lastPage: unknown) => unknown;
+        }) => {
+          const initialInput = opts?.input ? opts.input(opts.initialPageParam) : undefined;
+          return {
+            queryKey: initialInput === undefined ? path : [...path, initialInput],
+            initialPageParam: opts?.initialPageParam,
+            getNextPageParam: opts?.getNextPageParam ?? (() => undefined),
+            queryFn: () => Promise.reject(new Error(`unseeded:${path.join('.')}`)),
+          };
+        };
+      }
+      if (typeof prop === 'string') return makeOrpcNode([...path, prop]);
+      return undefined;
+    },
+  });
+}
+
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-router')>();
+  const { createElement } = await import('react');
+  return {
+    ...actual,
+    Link: ({ children, to, ...rest }: { children?: ReactNode; to: string; [k: string]: unknown }) =>
+      createElement('a', { href: to, ...rest }, children),
+    useParams: () => ({ slug: testState.slug }),
+  };
+});
+
+vi.mock('../src/lib/api.ts', () => ({
+  client: new Proxy({}, { get: () => makeOrpcNode([]) }),
+  orpc: makeOrpcNode([]),
+  queryClient: { invalidateQueries: () => Promise.resolve() },
+  errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  getCurrentOrg: () => testState.slug,
+  isStepUpRequired: () => false,
+  uploadAgreement: vi.fn(),
+  ClientError: Error,
+}));
+
+vi.mock('../src/lib/org-modules.ts', () => ({
+  installedModules: () => ['finance'],
+  useModulesVersion: () => 1,
+}));
+
+vi.mock('../src/components/entity-switcher.tsx', () => ({
+  useChosenEntity: () => ({ legalEntityId: testState.legalEntityId, ready: true }),
+}));
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { SalesInvoicesPage } = await import('../src/routes/sales-invoices.tsx');
+
+function makeDraft(overrides: Partial<SalesInvoiceRegisterRow> = {}): SalesInvoiceRegisterRow {
+  return {
+    id: '00000000-0000-4000-8000-000000000101',
+    state: 'draft',
+    date: '2026-11-22',
+    buyerName: 'Cong ty Minh Anh',
+    buyerIdentity: null,
+    total: '1100000',
+    currency: 'VND',
+    issueCount: 0,
+    issuedNumber: null,
+    issuedAt: null,
+    eodTransmissionState: 'not_applicable',
+    eodTransmittedAt: null,
+    errorCode: null,
+    evidenceStored: false,
+    updatedAt: '2026-11-22T00:00:00.000Z',
+    buyerKind: 'business',
+    buyerHasTaxCode: true,
+    seriesSymbol: '1C26TAA',
+    seriesKind: 'standard_coded',
+    correction: null,
+    correctedBy: null,
+    replaced: false,
+    ...overrides,
+  };
+}
+
+function makeCsvLabels(isGlobal = false): SalesInvoicesCsvLabels {
+  return {
+    headers: {
+      date: en.salesInvoices.csv.headers.date,
+      buyer: isGlobal ? en.salesInvoices.csv.headers.customer : en.salesInvoices.csv.headers.buyer,
+      buyerKind: isGlobal ? en.salesInvoices.csv.headers.customerKind : en.salesInvoices.csv.headers.buyerKind,
+      series: en.salesInvoices.csv.headers.series,
+      seriesKind: en.salesInvoices.csv.headers.seriesKind,
+      invoiceNumber: en.salesInvoices.csv.headers.invoiceNumber,
+      total: en.salesInvoices.csv.headers.total,
+      currency: en.salesInvoices.csv.headers.currency,
+      status: en.salesInvoices.csv.headers.status,
+      eodTransmission: en.salesInvoices.csv.headers.eodTransmission,
+      issueCount: en.salesInvoices.csv.headers.issueCount,
+      correction: en.salesInvoices.csv.headers.correction,
+      notes: en.salesInvoices.csv.headers.notes,
+    },
+    consumerName: en.salesInvoices.consumerName,
+    buyerKinds: {
+      business: en.salesInvoices.kinds.business,
+      individual: en.salesInvoices.kinds.individual,
+      consumer: en.salesInvoices.kinds.consumer,
+    },
+    resolveStateLabel: (state) => {
+      if (isGlobal && state === 'pending') return en.salesInvoices.intl.states.pending;
+      return en.salesInvoices.states[state as keyof typeof en.salesInvoices.states] ?? state;
+    },
+    resolveSeriesKindLabel: (kind) => (kind ? en.einvoiceSeries.kinds[kind] : ''),
+    resolveEodLabel: (row) => {
+      if (row.state !== 'issued' || row.seriesKind !== 'cash_register' || row.eodTransmissionState === 'not_applicable') {
+        return '';
+      }
+      if (row.eodTransmissionState === 'transmitted') return en.salesInvoices.eod.transmitted;
+      if (row.eodTransmissionState === 'failed') return en.salesInvoices.eod.failed;
+      return en.salesInvoices.eod.pending;
+    },
+    resolveErrorLabel: (code) =>
+      en.salesInvoices.draftErrors[code as keyof typeof en.salesInvoices.draftErrors] ??
+      en.salesInvoices.draftErrors.UNKNOWN,
+    corrections: {
+      adjustment: en.salesInvoices.correction.badgeAdjustment,
+      replacement: en.salesInvoices.correction.badgeReplacement,
+    },
+    replacedNote: en.salesInvoices.csv.notesReplaced,
+    truncatedRowLabel: en.salesInvoices.csv.truncatedRowLabel,
+    truncatedNotice: 'Exported 2 filtered rows from the 5 newest loaded invoices. Load more before exporting the full list.',
+  };
+}
+
+function seedShellQueries(options: { global?: boolean; baseCurrency?: string } = {}) {
+  const isGlobal = options.global === true;
+  testState.qc.setQueryData(['org', 'get'], {
+    slug: testState.slug,
+    role: 'owner',
+    ...(isGlobal ? { localizationPack: 'global', baseCurrency: options.baseCurrency ?? 'USD' } : { baseCurrency: 'VND' }),
+  });
+  if (isGlobal) {
+    testState.qc.setQueryData(['booksRegime', 'effective', { legalEntityId: testState.legalEntityId }], {
+      regime: 'ifrs',
+    });
+  } else {
+    testState.qc.setQueryData(['einvoice', 'status'], { sandbox: false });
+    testState.qc.setQueryData(['einvoice', 'series', 'list'], [
+      {
+        id: 'series-1',
+        legalEntityId: 'entity-1',
+        provider: 'sandbox',
+        templateNo: '1',
+        symbol: '1C26TAA',
+        description: 'Main',
+        isDefault: true,
+      },
+    ]);
+    testState.qc.setQueryData(['einvoice', 'providers'], []);
+  }
+}
+
+function renderScreen(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  const prevLocale = activeLocale();
+  setActiveLocale(locale);
+  try {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={testState.qc}>
+        <I18nProvider>{node}</I18nProvider>
+      </QueryClientProvider>,
+    );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
+}
+
+function findNode(root: FakeDomNode, predicate: (node: FakeDomNode) => boolean): FakeDomNode | null {
+  if (predicate(root)) return root;
+  for (const child of root.childNodes) {
+    if (child instanceof FakeDomNode) {
+      const hit = findNode(child, predicate);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function findAllNodes(root: FakeDomNode, predicate: (node: FakeDomNode) => boolean): FakeDomNode[] {
+  const out: FakeDomNode[] = [];
+  if (predicate(root)) out.push(root);
+  for (const child of root.childNodes) {
+    if (child instanceof FakeDomNode) {
+      out.push(...findAllNodes(child, predicate));
+    }
+  }
+  return out;
+}
+
+const findByTestId = (root: FakeDomNode, testId: string) =>
+  findNode(root, (node) => node.getAttribute('data-testid') === testId);
+
+let harness: ReturnType<typeof createScopedDomHarness> | null = null;
+
+beforeEach(() => {
+  testState.qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  testState.slug = 'acme';
+  testState.legalEntityId = 'entity-1';
+  seedShellQueries();
+});
+
+afterEach(async () => {
+  if (harness) {
+    await harness.teardownScopedDom();
+    harness = null;
+  }
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('sales-invoices-csv pure filters, multi-currency decimal.js summary, and formula-safe CSV', () => {
+  it('detects needs-attention and correction invoices and counts quick filters accurately', () => {
+    const cleanDraft = makeDraft({ id: '00000000-0000-4000-8000-000000000001', issueCount: 0, correction: null });
+    const issueDraft = makeDraft({ id: '00000000-0000-4000-8000-000000000002', issueCount: 2, correction: null });
+    const adjustmentDraft = makeDraft({
+      id: '00000000-0000-4000-8000-000000000003',
+      issueCount: 1,
+      correction: { kind: 'adjustment', originalDraftId: '00000000-0000-4000-8000-000000000099' },
+    });
+    const replacementIssued = makeDraft({
+      id: '00000000-0000-4000-8000-000000000004',
+      state: 'issued',
+      issueCount: 0,
+      correction: { kind: 'replacement', originalDraftId: '00000000-0000-4000-8000-000000000098' },
+    });
+
+    expect(isSalesInvoiceNeedsAttention(cleanDraft)).toBe(false);
+    expect(isSalesInvoiceNeedsAttention(issueDraft)).toBe(true);
+    expect(isSalesInvoiceCorrection(cleanDraft)).toBe(false);
+    expect(isSalesInvoiceCorrection(adjustmentDraft)).toBe(true);
+    expect(isSalesInvoiceCorrection(replacementIssued)).toBe(true);
+
+    const rows = [cleanDraft, issueDraft, adjustmentDraft, replacementIssued];
+    expect(countSalesInvoiceQuickFilters(rows)).toEqual({
+      all: 4,
+      needs_attention: 2,
+      corrections: 2,
+    });
+
+    // Composes quickFilter + state + query
+    expect(
+      filterSalesInvoices(rows, { quickFilter: 'needs_attention', state: 'draft', query: '' }).map((r) => r.id),
+    ).toEqual([issueDraft.id, adjustmentDraft.id]);
+    expect(
+      filterSalesInvoices(rows, { quickFilter: 'corrections', state: 'issued', query: '' }).map((r) => r.id),
+    ).toEqual([replacementIssued.id]);
+    expect(
+      filterSalesInvoices(rows, { quickFilter: 'all', state: 'all', query: '1c26taa', isGlobal: true }),
+    ).toHaveLength(0);
+  });
+
+  it('computes multi-currency decimal.js totals without float drift and excludes replaced invoices by default', () => {
+    const rows: SalesInvoiceRegisterRow[] = [
+      makeDraft({
+        id: '00000000-0000-4000-8000-000000000011',
+        state: 'issued',
+        currency: 'USD',
+        subtotal: '0.1',
+        vatAmount: '0.01',
+        total: '0.11',
+      }),
+      makeDraft({
+        id: '00000000-0000-4000-8000-000000000012',
+        state: 'draft',
+        currency: 'USD',
+        issueCount: 1,
+        subtotal: '0.2',
+        vatAmount: '0.02',
+        total: '0.22',
+      }),
+      makeDraft({
+        id: '00000000-0000-4000-8000-000000000013',
+        state: 'issued',
+        currency: 'EUR',
+        total: '1250.50',
+      }),
+      makeDraft({
+        id: '00000000-0000-4000-8000-000000000014',
+        state: 'draft',
+        currency: 'EUR',
+        total: '-250.25',
+        correction: { kind: 'adjustment', originalDraftId: '00000000-0000-4000-8000-000000000013' },
+      }),
+      makeDraft({
+        id: '00000000-0000-4000-8000-000000000015',
+        state: 'issued',
+        currency: 'VND',
+        total: '999999999999999.25',
+      }),
+      makeDraft({
+        id: '00000000-0000-4000-8000-000000000016',
+        state: 'issued',
+        currency: 'VND',
+        total: '5000000',
+        replaced: true,
+      }),
+    ];
+
+    const summary = summarizeSalesInvoices(rows, { defaultCurrency: 'VND' });
+    expect(summary.count).toBe(6);
+    expect(summary.countedRows).toBe(5);
+    expect(summary.replacedExcludedCount).toBe(1);
+    expect(summary.draftCount).toBe(2);
+    expect(summary.issuedCount).toBe(4);
+    expect(summary.needsAttentionCount).toBe(1);
+    expect(summary.correctionCount).toBe(1);
+
+    // Default currency (VND) sorted first, then EUR, USD alphabetically
+    expect(summary.byCurrency.map((g) => g.currency)).toEqual(['VND', 'EUR', 'USD']);
+    expect(summary.byCurrency[0]).toMatchObject({
+      currency: 'VND',
+      total: '999999999999999.25',
+      replacedExcludedCount: 1,
+      hasBreakdown: false,
+    });
+    expect(summary.byCurrency[1]).toMatchObject({
+      currency: 'EUR',
+      total: '1000.25',
+      hasBreakdown: false,
+    });
+    // Exact decimal.js: 0.1 + 0.2 === 0.3, 0.11 + 0.22 === 0.33 (never 0.30000000000000004)
+    expect(summary.byCurrency[2]).toMatchObject({
+      currency: 'USD',
+      subtotal: '0.3',
+      vatAmount: '0.03',
+      total: '0.33',
+      hasBreakdown: true,
+    });
+    expect(resolveSalesInvoiceCurrency(' usd ', 'VND')).toBe('USD');
+    expect(resolveSalesInvoiceCurrency(undefined, 'EUR')).toBe('EUR');
+    expect(resolveSalesInvoiceCurrency(undefined, 'invalid')).toBe('VND');
+  });
+
+  it('neutralizes raw and whitespace/invisible-masked formula triggers and formats canonical decimals', () => {
+    expect(neutralizeSalesInvoiceCsvText('=SUM(A1:A5)')).toBe("'=SUM(A1:A5)");
+    expect(neutralizeSalesInvoiceCsvText('+1+1')).toBe("'+1+1");
+    expect(neutralizeSalesInvoiceCsvText('-2+3')).toBe("'-2+3");
+    expect(neutralizeSalesInvoiceCsvText('@cmd')).toBe("'@cmd");
+    expect(neutralizeSalesInvoiceCsvText('\t=1+1')).toBe("'\t=1+1");
+    expect(neutralizeSalesInvoiceCsvText('\r=1+1')).toBe("'\r=1+1");
+    expect(neutralizeSalesInvoiceCsvText('   =1+1')).toBe("'   =1+1");
+    expect(neutralizeSalesInvoiceCsvText('\u200B\uFEFF=HYPERLINK("https://evil.test")')).toBe(
+      '\'\u200B\uFEFF=HYPERLINK("https://evil.test")',
+    );
+    expect(neutralizeSalesInvoiceCsvText('\u0000+cmd')).toBe("'\u0000+cmd");
+    expect(neutralizeSalesInvoiceCsvText('Normal Buyer')).toBe('Normal Buyer');
+
+    expect(escapeSalesInvoiceCsvTextCell('Acme, "Co"\nLine 2')).toBe('"Acme, ""Co""\nLine 2"');
+    expect(escapeSalesInvoiceCsvTextCell('\t=1+1')).toBe('"\'\t=1+1"');
+
+    expect(formatSalesInvoiceCsvDecimalCell('1100000.00')).toBe('1100000');
+    expect(formatSalesInvoiceCsvDecimalCell('-500000.50')).toBe('-500000.5');
+    expect(formatSalesInvoiceCsvDecimalCell('-0.00')).toBe('0');
+    expect(formatSalesInvoiceCsvDecimalCell('=1+1')).toBe("'=1+1");
+    expect(formatSalesInvoiceCsvDecimalCell('+100')).toBe("'+100");
+    expect(formatSalesInvoiceCsvDecimalCell('\u200B=1+1')).toBe("'\u200B=1+1");
+    expect(formatSalesInvoiceCsvDecimalCell('1e5')).toBe('1e5');
+  });
+
+  it('builds UTF-8 BOM RFC-4180 CRLF CSV with VN/Global column parity and explicit truncation disclosure row', () => {
+    const row = makeDraft({
+      buyerName: '=IMPORTXML("https://evil.test")',
+      state: 'pending',
+      issuedNumber: '0000123',
+      total: '2200000.00',
+      currency: 'VND',
+      issueCount: 1,
+      seriesSymbol: '1C26TAA',
+      seriesKind: 'standard_coded',
+      correction: { kind: 'adjustment', originalDraftId: '00000000-0000-4000-8000-000000000009' },
+      replaced: true,
+      errorCode: 'PROVIDER_UNAVAILABLE',
+    });
+
+    // VN CSV: 13 columns including series, seriesKind, eodTransmission, and VN tax-authority pending wording
+    const vnCsv = buildSalesInvoicesCsv({
+      rows: [row],
+      defaultCurrency: 'VND',
+      isGlobal: false,
+      isTruncated: true,
+      labels: makeCsvLabels(false),
+    });
+    expect(vnCsv.startsWith(SALES_INVOICES_CSV_UTF8_BOM)).toBe(true);
+    const vnLines = vnCsv.slice(1).split('\r\n').filter((l) => l.length > 0);
+    expect(vnLines).toHaveLength(3);
+    expect(vnLines[0]).toContain('Invoice series');
+    expect(vnLines[0]).toContain('Series type');
+    expect(vnLines[0]).toContain('Tax-authority EOD transmission');
+    expect(vnLines[1]).toContain('"\'=IMPORTXML(""https://evil.test"")"');
+    expect(vnLines[1]).toContain(',1C26TAA,');
+    expect(vnLines[1]).toContain(',2200000,VND,Waiting for the tax authority,');
+    expect(vnLines[2]).toContain('Notice: partial data');
+    expect(vnLines[2]).toContain('Exported 2 filtered rows from the 5 newest loaded invoices.');
+    // Truncation row column count matches header column count (13 columns => 12 commas outside quotes)
+    expect(vnLines[0]!.split(',').length).toBe(13);
+    expect(vnLines[2]!.split(',').length).toBe(13);
+
+    // Global CSV: 10 columns, omits VN-only e-invoice series & tax-authority wording
+    const globalRow = makeDraft({
+      buyerName: 'Acme Corp',
+      state: 'pending',
+      issuedNumber: 'INV-2026-001',
+      total: '1500.50',
+      currency: 'USD',
+      seriesSymbol: null,
+      seriesKind: null,
+    });
+    const globalCsv = buildSalesInvoicesCsv({
+      rows: [globalRow],
+      defaultCurrency: 'USD',
+      isGlobal: true,
+      isTruncated: true,
+      labels: makeCsvLabels(true),
+    });
+    expect(globalCsv.startsWith(SALES_INVOICES_CSV_UTF8_BOM)).toBe(true);
+    const globalLines = globalCsv.slice(1).split('\r\n').filter((l) => l.length > 0);
+    expect(globalLines).toHaveLength(3);
+    expect(globalLines[0]).toContain('Customer');
+    expect(globalLines[0]).not.toMatch(/series|tax-authority|EOD|CQT/i);
+    expect(globalLines[1]).toContain(',1500.5,USD,Pending,');
+    expect(globalLines[1]).not.toMatch(/tax authority/i);
+    expect(globalLines[0]!.split(',').length).toBe(10);
+    expect(globalLines[2]!.split(',').length).toBe(10);
+  });
+
+  it('sanitizes CSV filenames and defers URL.revokeObjectURL cleanup', () => {
+    expect(
+      salesInvoicesCsvFilename({
+        todayIso: '2026-12-23',
+        quickFilter: 'needs_attention',
+        state: 'draft',
+        orgSlug: '../Công Ty Đẹp/../../',
+      }),
+    ).toBe('cong-ty-dep-sales-invoices-needs-attention-draft-2026-12-23.csv');
+    expect(sanitizeSalesInvoicesCsvFilename('../../../CON.csv\u202E')).toBe('_con.csv');
+
+    // SSR safe when document is absent
+    expect(downloadSalesInvoicesCsv('test.csv', '\uFEFFa,b\r\n')).toBe(false);
+
+    harness = createScopedDomHarness();
+    harness.installScopedDom();
+    const pendingTimers: Array<() => void> = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      pendingTimers.push(fn);
+      return 1 as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sales-invoices-test');
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi.fn();
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const node = origCreate(tag) as unknown as FakeDomNode & { click?: () => void };
+      if (tag.toLowerCase() === 'a') node.click = clickSpy;
+      return node as unknown as HTMLElement;
+    }) as typeof document.createElement);
+
+    const ok = downloadSalesInvoicesCsv('acme-sales.csv', `${SALES_INVOICES_CSV_UTF8_BOM}a,b\r\n`);
+    expect(ok).toBe(true);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeSpy).not.toHaveBeenCalled();
+    expect(pendingTimers).toHaveLength(1);
+    pendingTimers[0]!();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:sales-invoices-test');
+  });
+});
+
+describe('SalesInvoicesPage quick filters, multi-currency summary strip, and CSV export UI (#12297)', () => {
+  it('filters by needs attention and corrections, updates multi-currency summary, resets, and exports BOM CSV', async () => {
+    harness = createScopedDomHarness();
+    harness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+
+    const draftWithIssue = makeDraft({
+      id: '00000000-0000-4000-8000-000000000301',
+      state: 'draft',
+      buyerName: 'Cong ty Can Sua',
+      total: '1100000',
+      currency: 'VND',
+      issueCount: 2,
+    });
+    const issuedAdjustment = makeDraft({
+      id: '00000000-0000-4000-8000-000000000302',
+      state: 'issued',
+      buyerName: 'Global Client Ltd',
+      issuedNumber: '0000055',
+      total: '500.25',
+      currency: 'USD',
+      issueCount: 0,
+      evidenceStored: true,
+      correction: { kind: 'adjustment', originalDraftId: '00000000-0000-4000-8000-000000000300' },
+    });
+    const replacedOriginal = makeDraft({
+      id: '00000000-0000-4000-8000-000000000303',
+      state: 'issued',
+      buyerName: 'Cong ty Thay The',
+      issuedNumber: '0000010',
+      total: '9000000',
+      currency: 'VND',
+      issueCount: 0,
+      evidenceStored: true,
+      replaced: true,
+    });
+
+    testState.qc.setQueryData(['einvoice', 'drafts', 'listPage', { legalEntityId: 'entity-1' }], {
+      pages: [
+        {
+          items: [draftWithIssue, issuedAdjustment, replacedOriginal],
+          truncated: true,
+          nextCursor: { invoiceDate: replacedOriginal.date, id: replacedOriginal.id },
+        },
+      ],
+      pageParams: [undefined],
+    });
+
+    const pendingTimers: ReturnType<typeof setTimeout>[] = [];
+    const origSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      const id = origSetTimeout(fn, ms, ...args);
+      pendingTimers.push(id);
+      return id;
+    }) as typeof setTimeout);
+
+    const capturedBlobs: Blob[] = [];
+    const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob: Blob | MediaSource) => {
+      capturedBlobs.push(blob as Blob);
+      return 'blob:sales-invoices-export';
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const anchorClickSpy = vi.fn();
+    let lastAnchor: (FakeDomNode & { download?: string; click?: () => void }) | null = null;
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const node = origCreateElement(tag) as unknown as FakeDomNode & { download?: string; click?: () => void };
+      if (tag.toLowerCase() === 'a') {
+        node.click = anchorClickSpy;
+        lastAnchor = node;
+      }
+      return node as unknown as HTMLElement;
+    }) as typeof document.createElement);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    const prevLocale = activeLocale();
+    setActiveLocale('en');
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <I18nProvider>
+              <SalesInvoicesPage />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const rootNode = container as unknown as FakeDomNode;
+      const pillAll = findByTestId(rootNode, 'sales-invoices-quick-filter-all')!;
+      const pillAttention = findByTestId(rootNode, 'sales-invoices-quick-filter-needs_attention')!;
+      const pillCorrections = findByTestId(rootNode, 'sales-invoices-quick-filter-corrections')!;
+      const exportBtn = findByTestId(rootNode, 'sales-invoices-export-csv-btn')!;
+
+      expect(pillAll.getAttribute('aria-pressed')).toBe('true');
+      expect(pillAll.textContent).toContain('(3)');
+      expect(pillAttention.textContent).toContain('(1)');
+      expect(pillCorrections.textContent).toContain('(1)');
+      expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'invoice-draft')).toHaveLength(3);
+
+      // Multi-currency summary strip groups VND and USD separately and excludes replaced VND row (9,000,000)
+      expect(findByTestId(rootNode, 'sales-invoices-summary-currency-VND')).not.toBeNull();
+      expect(findByTestId(rootNode, 'sales-invoices-summary-currency-USD')).not.toBeNull();
+      expect(findByTestId(rootNode, 'sales-invoices-summary-total-VND')!.textContent).toMatch(/1[.,]100[.,]000/);
+      expect(findByTestId(rootNode, 'sales-invoices-summary-total-USD')!.textContent).toMatch(/500[.,]25/);
+      expect(findByTestId(rootNode, 'sales-invoices-summary-replaced-note')!.textContent).toContain('1');
+
+      // Click "Needs attention" pill
+      await act(async () => {
+        pillAttention.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(pillAttention.getAttribute('aria-pressed')).toBe('true');
+      expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'invoice-draft')).toHaveLength(1);
+      expect(findByTestId(rootNode, 'sales-invoices-summary-currency-USD')).toBeNull();
+
+      // Click "Corrections" pill and export CSV
+      await act(async () => {
+        pillCorrections.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(pillCorrections.getAttribute('aria-pressed')).toBe('true');
+      expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'invoice-draft')).toHaveLength(1);
+
+      await act(async () => {
+        exportBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+
+      expect(createObjectURLSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect((lastAnchor as { download?: string } | null)?.download).toBe(
+        `acme-sales-invoices-corrections-${vietnamToday()}.csv`,
+      );
+      const rawBytes = new Uint8Array(await capturedBlobs[0]!.arrayBuffer());
+      expect(Array.from(rawBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(rawBytes);
+      expect(csvText.startsWith(SALES_INVOICES_CSV_UTF8_BOM)).toBe(true);
+      expect(csvText).toContain('Global Client Ltd');
+      expect(csvText).not.toContain('Cong ty Can Sua');
+      expect(csvText).toContain('Notice: partial data');
+      expect(findByTestId(rootNode, 'sales-invoices-live-status')!.textContent).toContain('Exported 1');
+
+      // Reset all filters via Clear filters button and verify rows restore and export announcement clears
+      const clearBtn = findNode(rootNode, (n) => n.getAttribute('data-slot') === 'filter-bar-clear')!;
+      expect(clearBtn).not.toBeNull();
+      await act(async () => {
+        clearBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(pillAll.getAttribute('aria-pressed')).toBe('true');
+      expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'invoice-draft')).toHaveLength(3);
+      expect(findByTestId(rootNode, 'sales-invoices-live-status')!.textContent).not.toContain('Exported 1');
+
+      await act(async () => {
+        root.unmount();
+      });
+      harness.setMountedRoot(null);
+    } finally {
+      setActiveLocale(prevLocale);
+      for (const id of pendingTimers) clearTimeout(id);
+    }
+  });
+
+  it('renders vi/en bilingual parity, Global mode without VN e-invoice wording, aria-live, >= 44px targets, and zero coworker chat controls', () => {
+    const draft = makeDraft({
+      id: '00000000-0000-4000-8000-000000000401',
+      buyerName: 'Cong ty Hoa Binh',
+      total: '2200000',
+      currency: 'VND',
+      issueCount: 1,
+    });
+    testState.qc.setQueryData(['einvoice', 'drafts', 'listPage', { legalEntityId: 'entity-1' }], {
+      pages: [{ items: [draft], truncated: false, nextCursor: null }],
+      pageParams: [undefined],
+    });
+
+    const viHtml = renderScreen(<SalesInvoicesPage />, 'vi');
+    expect(viHtml).toContain('data-testid="sales-invoices-quick-filters"');
+    expect(viHtml).toContain('data-testid="sales-invoices-summary-strip"');
+    expect(viHtml).toContain('data-testid="sales-invoices-live-status"');
+    expect(viHtml).toContain('role="status"');
+    expect(viHtml).toContain('aria-live="polite"');
+    expect(viHtml).toContain('data-testid="sales-invoices-export-csv-btn"');
+    expect(viHtml).toContain('Xuất CSV');
+    expect(viHtml).toContain('accounting-table-region');
+    expect(viHtml).toContain('max-md:min-h-11');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly|An Nhan|An Nhân|\bDOS\b/i);
+
+    const enHtml = renderScreen(<SalesInvoicesPage />, 'en');
+    expect(enHtml).toContain('Export CSV');
+    expect(enHtml).toContain('Needs attention (1)');
+    expect(enHtml).toContain('Corrections (0)');
+
+    // Global org parity check
+    seedShellQueries({ global: true, baseCurrency: 'USD' });
+    const globalDraft = makeDraft({
+      id: '00000000-0000-4000-8000-000000000402',
+      state: 'pending',
+      buyerName: 'Acme Corp',
+      total: '750.00',
+      currency: undefined,
+      seriesSymbol: null,
+      seriesKind: null,
+    });
+    testState.qc.setQueryData(['einvoice', 'drafts', 'listPage', { legalEntityId: 'entity-1' }], {
+      pages: [{ items: [globalDraft], truncated: false, nextCursor: null }],
+      pageParams: [undefined],
+    });
+    const globalEnHtml = renderScreen(<SalesInvoicesPage />, 'en');
+    expect(globalEnHtml).toContain('data-testid="sales-invoices-summary-total-USD"');
+    expect(globalEnHtml).toContain('Pending');
+    expect(globalEnHtml).not.toContain('Waiting for the tax authority');
+
+    // Bilingual i18n key parity checks
+    expect(Object.keys(viMessages.salesInvoices.filters).sort()).toEqual(
+      Object.keys(en.salesInvoices.filters).sort(),
+    );
+    expect(Object.keys(viMessages.salesInvoices.summary).sort()).toEqual(
+      Object.keys(en.salesInvoices.summary).sort(),
+    );
+    expect(Object.keys(viMessages.salesInvoices.csv).sort()).toEqual(
+      Object.keys(en.salesInvoices.csv).sort(),
+    );
+    expect(Object.keys(viMessages.salesInvoices.csv.headers).sort()).toEqual(
+      Object.keys(en.salesInvoices.csv.headers).sort(),
+    );
+
+    // Source structure guard: .accounting-table-region wraps <DataTable> outside its scroll container
+    const routeSource = readFileSync(resolve(import.meta.dirname, '../src/routes/sales-invoices.tsx'), 'utf8');
+    expect(routeSource).toMatch(/className="accounting-table-region[^"]*"\s*>\s*<DataTable\b/);
+    expect(routeSource).not.toContain('transition-all');
+    expect(routeSource).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)\b/i);
+    expect(routeSource).not.toMatch(/\bAsk\s+(Ly|Uy|Dy|My|Ty)\b/i);
+  });
+});
