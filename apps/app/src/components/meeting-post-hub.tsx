@@ -554,7 +554,6 @@ export function PostMeetingHubTrigger({
         type="button"
         variant="outline"
         size="sm"
-        aria-label={triggerAriaLabel}
         aria-expanded={isOpen}
         onClick={() => handleOpenChange(true)}
         className={`min-h-[44px] md:min-h-0${triggerClassName ? ` ${triggerClassName}` : ''}`}
@@ -562,10 +561,11 @@ export function PostMeetingHubTrigger({
       >
         <span>{t('triggerLabel')}</span>
         {pendingCount > 0 && (
-          <Badge variant="brand" className="tabular-nums" data-testid="post-meeting-hub-badge">
+          <Badge variant="brand" className="tabular-nums" aria-hidden="true" data-testid="post-meeting-hub-badge">
             {pendingCount}
           </Badge>
         )}
+        <span className="sr-only">{`, ${triggerAriaLabel}`}</span>
       </Button>
 
       <Sheet open={isOpen} onOpenChange={handleOpenChange}>
