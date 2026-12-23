@@ -20,7 +20,7 @@ import { isGlobalPack, zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSe
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { buyerNameOnInvoice, classifyEInvoiceSeries, money, normalizeVatRate, parseTaxCode, writtenVatRate } from '@ludy/l10n-vn';
-import { minorUnits, orgLocale } from './book-currency.ts';
+import { CURRENCY_MINOR_UNITS, minorUnits, orgLocale } from './book-currency.ts';
 import { checkDraft, computeDraft, computeDraftPreview, isLateSale, isNationalityCode, maskBuyerIdentity, type ComputedDraft, type DraftInput } from './domain/einvoice-draft.ts';
 import { correctionRateDate } from './domain/einvoice-correction-rate.ts';
 import { einvoiceDraftSuggestSource, einvoicePreviousInvoice } from './einvoice-suggest.ts';
@@ -356,6 +356,7 @@ export async function listEInvoiceDrafts(
       buyerName: buyerNameOnInvoice(row.buyer_kind, row.buyer_name),
       buyerIdentity: ((identity) => (identity ? { kind: identity.kind, masked: maskBuyerIdentity(identity.value) } : null))(identityOf(row)),
       total: plain(row.total),
+      currency: row.currency,
       issueCount: draft.issues.length,
       issuedNumber: row.issued_number,
       issuedAt: row.issued_at ? new Date(row.issued_at).toISOString() : null,
@@ -413,7 +414,13 @@ export const einvoiceDraftCheck = defineQuery({
     const today = await databaseToday(ctx.trx);
     const locale = await orgLocale(ctx);
     const international = isGlobalPack({ localizationPack: locale.localizationPack });
-    const currency = international ? locale.baseCurrency : 'VND';
+    const requestedCurrency = input.currency?.trim().toUpperCase();
+    const currency =
+      international && requestedCurrency && requestedCurrency in CURRENCY_MINOR_UNITS
+        ? requestedCurrency
+        : international
+          ? locale.baseCurrency
+          : 'VND';
     const draft = toDraftInput(input, { currency, international });
     // A correction is checked as it will be stored: signed prices for an adjustment, and the rate day of its original (#2504).
     if (input.correction) {
@@ -427,6 +434,7 @@ export const einvoiceDraftCheck = defineQuery({
       subtotal: computed.subtotal,
       vatAmount: computed.vatAmount,
       total: computed.total,
+      currency,
       issues: checkDraft(draft, computed, today, { international }),
       lateSale: international ? false : isLateSale(draft.saleDate, draft.date),
     };
@@ -481,9 +489,32 @@ export const einvoiceDraftSave = defineCommand({
     const today = await databaseToday(ctx.trx);
     const locale = await orgLocale(ctx);
     const international = isGlobalPack({ localizationPack: locale.localizationPack });
-    const currency = international ? locale.baseCurrency : 'VND';
+
+    let draftId = input.draftId;
+    let entity: string;
+    let existingCurrency: string | null = null;
+    if (draftId === null) {
+      entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    } else {
+      const existing = await ctx.trx
+        .selectFrom('ludy_finance.einvoice_draft')
+        .select(['legal_entity_id', 'state', 'currency'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', draftId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!existing) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp hóa đơn');
+      if (existing.state !== 'draft') throw new DomainError('EINVOICE_NOT_DRAFT', 409, 'Hóa đơn đã được gửi đi, không sửa được nữa');
+      if (input.legalEntityId && input.legalEntityId !== existing.legal_entity_id) throw new DomainError('EINVOICE_ENTITY_FIXED', 422, 'Bản nháp thuộc về một pháp nhân và không đổi được');
+      entity = existing.legal_entity_id;
+      existingCurrency = existing.currency;
+    }
+
+    // Preserve an existing draft's stored currency (e.g. a VND order draft inside a USD Global org) so edits never relabel amounts.
+    const currency = existingCurrency ?? (international ? locale.baseCurrency : 'VND');
     const draft = toDraftInput(input, { currency, international });
-    const computed = computeDraft(draft.lines, { minorUnits: minorUnits(currency) });
+    const scale = currency in CURRENCY_MINOR_UNITS ? minorUnits(currency) : 0;
+    const computed = computeDraft(draft.lines, { minorUnits: scale });
     // The amounts the database can hold (20 digits with 4 decimals): a sum above 15 digits is refused here with its own words, it is no draft.
     if ([computed.subtotal, computed.vatAmount, computed.total, ...computed.lines.flatMap((l) => [l.amount, l.vatAmount])].some((v) => money(v).abs().toFixed(0).length > 15)) {
       throw new DomainError('EINVOICE_TOTAL_TOO_LARGE', 422, 'Số tiền của hóa đơn quá lớn');
@@ -500,24 +531,6 @@ export const einvoiceDraftSave = defineCommand({
     if (input.buyer.partyId && draft.buyer.kind !== 'consumer') {
       const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.buyer.partyId).executeTakeFirst();
       if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
-    }
-
-    let draftId = input.draftId;
-    let entity: string;
-    if (draftId === null) {
-      entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    } else {
-      const existing = await ctx.trx
-        .selectFrom('ludy_finance.einvoice_draft')
-        .select(['legal_entity_id', 'state'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', draftId)
-        .forUpdate()
-        .executeTakeFirst();
-      if (!existing) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp hóa đơn');
-      if (existing.state !== 'draft') throw new DomainError('EINVOICE_NOT_DRAFT', 409, 'Hóa đơn đã được gửi đi, không sửa được nữa');
-      if (input.legalEntityId && input.legalEntityId !== existing.legal_entity_id) throw new DomainError('EINVOICE_ENTITY_FIXED', 422, 'Bản nháp thuộc về một pháp nhân và không đổi được');
-      entity = existing.legal_entity_id;
     }
 
     // A series of another entity is refused, here with a message and by the database's composite key.

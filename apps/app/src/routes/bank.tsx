@@ -1299,7 +1299,9 @@ export function BankPage() {
         }
       />
       {isGlobalOrg && <InternationalBankCoaBanner slug={slug} regime={activeIntlRegime} />}
-      {accounts.isLoading ? (
+      {org.error ? (
+        <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+      ) : org.isPending || !orgMatchesSlug || !entity.ready || accounts.isPending || accounts.isLoading ? (
         <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
       ) : accounts.error ? (
         <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />

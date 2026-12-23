@@ -54,6 +54,20 @@ describe('International sales invoice draft computation and validation (#12017)'
     });
     expect(checkDraft(ukDraft, computeDraft(ukDraft.lines, { minorUnits: 2 }), '2026-05-15', { international: true })).toEqual([]);
 
+    const swissDraft = makeIntlDraft({
+      currency: 'CHF',
+      buyer: { ...makeIntlDraft().buyer, taxCode: 'CHE-123.456.789' },
+      lines: [{ description: 'Swiss advisory', unit: 'hr', quantity: '1', unitPrice: '199.50', vatRate: '8.1%' }],
+    });
+    expect(checkDraft(swissDraft, computeDraft(swissDraft.lines, { minorUnits: 2 }), '2026-05-15', { international: true })).toEqual([]);
+
+    const brazilDraft = makeIntlDraft({
+      currency: 'USD',
+      buyer: { ...makeIntlDraft().buyer, taxCode: '12.345.678/0001-95' },
+      lines: [{ description: 'Export service', unit: 'lot', quantity: '1', unitPrice: '500.00', vatRate: '0%' }],
+    });
+    expect(checkDraft(brazilDraft, computeDraft(brazilDraft.lines, { minorUnits: 2 }), '2026-05-15', { international: true })).toEqual([]);
+
     const noTaxIdDraft = makeIntlDraft({
       date: '2027-02-01',
       buyer: { ...makeIntlDraft().buyer, taxCode: null },

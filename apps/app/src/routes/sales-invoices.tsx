@@ -63,6 +63,7 @@ interface LineState {
 }
 interface FormState {
   draftId: string | null;
+  currency: string | null;
   // The buyer is the coworker's proposal, from a customer's record, until a person edits it.
   buyerAi: boolean;
   date: string;
@@ -78,7 +79,7 @@ interface FormState {
 }
 
 const blankLine = (isInternational = false): LineState => ({ description: '', unit: '', quantity: '1', unitPrice: '', vatRate: isInternational ? '0%' : '10%', ai: null });
-const blankForm = (seriesId: string, isInternational = false): FormState => ({ draftId: null, buyerAi: false, date: vietnamToday(), saleDate: '', lateReason: '', seriesId, correction: null, buyer: { kind: 'business', partyId: null, taxCode: '', name: '', address: '', email: '', identityKind: '', identity: '', nationality: '' }, lines: [blankLine(isInternational)] });
+const blankForm = (seriesId: string, isInternational = false): FormState => ({ draftId: null, currency: null, buyerAi: false, date: vietnamToday(), saleDate: '', lateReason: '', seriesId, correction: null, buyer: { kind: 'business', partyId: null, taxCode: '', name: '', address: '', email: '', identityKind: '', identity: '', nationality: '' }, lines: [blankLine(isInternational)] });
 const quickRetailForm = (series: readonly { id: string; symbol: string; isDefault: boolean }[]): FormState => {
   const form = blankForm(quickRetailPresetSeriesId(series));
   return {
@@ -89,6 +90,7 @@ const quickRetailForm = (series: readonly { id: string; symbol: string; isDefaul
 // A quantity or a price comes from the server as a plain decimal ("1.5", "12500.5"): it enters the form once, written the reader's way, so what is on screen reads back as the same number (#8169).
 export const fromDraft = (d: EInvoiceDraft, locale: Locale): FormState => ({
   draftId: d.id,
+  currency: d.currency,
   buyerAi: false,
   date: d.date,
   saleDate: d.saleDate ?? '',
@@ -440,8 +442,19 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   // The live check asks the server once the form has stayed still for CHECK_DEBOUNCE_MS (#8172), not on every keystroke. While it waits, or while the answer for the new text is on its way, the answer on screen is
   // the previous text's: it is shown as pending and Save waits, so a person never saves on a result of older text (the server validates the save again, as before).
   const deferred = useDebouncedValue(form, CHECK_DEBOUNCE_MS);
-  const input = useMemo(() => ({ ...toInput(deferred, locale), correction: deferred.correction ? { kind: deferred.correction.kind, originalDraftId: deferred.correction.originalDraftId, rateBasis: deferred.correction.rateBasis } : null }), [deferred, locale]);
+  const input = useMemo(
+    () => ({
+      ...toInput(deferred, locale),
+      ...(deferred.currency ? { currency: deferred.currency } : {}),
+      correction: deferred.correction
+        ? { kind: deferred.correction.kind, originalDraftId: deferred.correction.originalDraftId, rateBasis: deferred.correction.rateBasis }
+        : null,
+    }),
+    [deferred, locale],
+  );
   const check = useQuery({ ...orpc.einvoice.drafts.check.queryOptions({ input }), placeholderData: (previous) => previous });
+  const draftCurrency = form.currency ?? check.data?.currency ?? (isInternational ? undefined : 'VND');
+  const formatDraftMoney = (amount: string) => (draftCurrency ? f.money(amount, draftCurrency) : f.money(amount));
   const save = useMutation({
     mutationFn: () => client.einvoice.drafts.save({ ...toInput(form, locale), draftId: form.draftId, legalEntityId: legalEntityId ?? null }),
     onSuccess: async () => {
@@ -627,6 +640,15 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
 
       <div className="mt-4 space-y-2">
         <h3 className="text-sm font-medium text-foreground">{t('lines')}</h3>
+        {isInternational && (
+          <datalist id={`${id}-intl-tax-rates`}>
+            {INTL_TAX_RATES.map((r) => (
+              <option key={r} value={r}>
+                {r === 'KCT' ? t('vatExempt') : r}
+              </option>
+            ))}
+          </datalist>
+        )}
         {form.lines.map((line, index) => {
           const at = (key: string) => `lines.${index + 1}.${key}`;
           const computed = check.data?.lines[index];
@@ -661,16 +683,29 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
                 <Label htmlFor={`${id}-v${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {isInternational ? t('intl.taxRate') : t('vatRate')}
                 </Label>
-                <NativeSelect id={`${id}-v${index}`} value={line.vatRate} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
-                  {vatRateOptionsFor(line.vatRate, isInternational).map((r) => (
-                    <NativeSelectOption key={r} value={r}>
-                      {r === 'KCT' ? t('vatExempt') : r === 'KKKNT' ? t('vatUndeclared') : r.startsWith('KHAC:') ? t('vatOtherWithRate', { rate: r.slice(5) }) : r}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                {isInternational ? (
+                  <Input
+                    id={`${id}-v${index}`}
+                    list={`${id}-intl-tax-rates`}
+                    value={line.vatRate}
+                    maxLength={20}
+                    placeholder="0%"
+                    aria-invalid={bad(at('vatRate'))}
+                    onChange={(e) => setLine(index, { vatRate: e.target.value })}
+                    data-testid={`invoice-line-tax-rate-${index}`}
+                  />
+                ) : (
+                  <NativeSelect id={`${id}-v${index}`} value={line.vatRate} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
+                    {vatRateOptionsFor(line.vatRate, false).map((r) => (
+                      <NativeSelectOption key={r} value={r}>
+                        {r === 'KCT' ? t('vatExempt') : r === 'KKKNT' ? t('vatUndeclared') : r.startsWith('KHAC:') ? t('vatOtherWithRate', { rate: r.slice(5) }) : r}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
               </div>
               <p className="pb-2 text-right text-sm tabular-nums" aria-label={t('lineAmount')} data-testid="invoice-line-amount">
-                {computed ? (isInternational ? f.money(computed.amount) : f.money(computed.amount, 'VND')) : ''}
+                {computed ? formatDraftMoney(computed.amount) : ''}
               </p>
               <Button variant="ghost" size="sm" className="min-h-11 min-w-11" disabled={form.lines.length === 1} onClick={() => setForm((s) => ({ ...s, lines: s.lines.filter((_, i) => i !== index) }))} aria-label={t('removeLine', { n: String(index + 1) })}>
                 {t('remove')}
@@ -692,16 +727,16 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       <dl className="mt-4 grid max-w-sm gap-1 text-sm" data-testid="invoice-totals">
         <div className="flex justify-between gap-4">
           <dt className="text-subtle-foreground">{t('subtotal')}</dt>
-          <dd className="tabular-nums">{check.data ? (isInternational ? f.money(check.data.subtotal) : f.money(check.data.subtotal, 'VND')) : ''}</dd>
+          <dd className="tabular-nums">{check.data ? formatDraftMoney(check.data.subtotal) : ''}</dd>
         </div>
         <div className="flex justify-between gap-4">
           <dt className="text-subtle-foreground">{isInternational ? t('intl.tax') : t('vat')}</dt>
-          <dd className="tabular-nums">{check.data ? (isInternational ? f.money(check.data.vatAmount) : f.money(check.data.vatAmount, 'VND')) : ''}</dd>
+          <dd className="tabular-nums">{check.data ? formatDraftMoney(check.data.vatAmount) : ''}</dd>
         </div>
         <div className="flex justify-between gap-4 font-medium">
           <dt>{t('total')}</dt>
           <dd className="tabular-nums" data-testid="invoice-total">
-            {check.data ? (isInternational ? f.money(check.data.total) : f.money(check.data.total, 'VND')) : ''}
+            {check.data ? formatDraftMoney(check.data.total) : ''}
           </dd>
         </div>
       </dl>
@@ -1283,9 +1318,10 @@ const isDraftError = (code: string): code is DraftErrorCode => (DRAFT_ERRORS as 
 export function DraftDeleteAction({ draft, pending, isInternational = false, onDelete }: { draft: EInvoiceDraftSummary; pending: boolean; isInternational?: boolean | undefined; onDelete: () => void }) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
+  const rowCurrency = draft.currency ?? (isInternational ? undefined : 'VND');
   return (
     <ConfirmDialog
-      title={t('deleteConfirm.title', { total: isInternational ? f.money(draft.total) : f.money(draft.total, 'VND') })}
+      title={t('deleteConfirm.title', { total: rowCurrency ? f.money(draft.total, rowCurrency) : f.money(draft.total) })}
       description={t('deleteConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
       confirm={t('deleteConfirm.yes')}
       cancel={t('deleteConfirm.keep')}
@@ -1789,7 +1825,12 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             <TableRow key={d.id} data-testid="invoice-draft">
               <TableCell data-label={t('date')} className="tabular-nums">{f.date(d.date)}</TableCell>
               <TableCell data-label={t('buyer')}>{d.buyerName ?? t('consumerName')}</TableCell>
-              <TableCell data-label={t('total')} className={NUM}>{isGlobalOrg ? f.money(d.total) : f.money(d.total, 'VND')}</TableCell>
+              <TableCell data-label={t('total')} className={NUM}>
+                {(() => {
+                  const rowCurrency = d.currency ?? (isGlobalOrg ? undefined : 'VND');
+                  return rowCurrency ? f.money(d.total, rowCurrency) : f.money(d.total);
+                })()}
+              </TableCell>
               <TableCell data-label={t('status')}>
                 <Badge variant="secondary" className="accounting-status-badge">{stateLabelOf(d.state)}</Badge>
                 {!isGlobalOrg && (d.seriesSymbol !== null || d.seriesKind !== null) && (

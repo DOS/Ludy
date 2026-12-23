@@ -154,6 +154,8 @@ export type EInvoiceDraftForm = z.infer<typeof zEInvoiceDraftForm>;
 // The live check takes what is typed so far: a quantity or a price that is not a number yet is answered with an issue on its field, not refused.
 export const zEInvoiceDraftCheckInput = zEInvoiceDraftForm.extend({
   lines: z.array(zEInvoiceLineInput.extend({ quantity: z.string().max(40), unitPrice: z.string().max(40) })).max(EINVOICE_DRAFT_MAX_LINES),
+  // Existing draft currency when editing a saved draft in an international org (#12017); omitted uses org book currency (Global) or VND (VN).
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   // The form of an adjusting or a replacing invoice (#2504): an adjustment may carry a negative price, and the VAT rate of a correction is judged on its original's date. Omitted for any other draft.
   // `rateBasis` is the basis the person confirmed for the VAT rate (#3709): the 8% is judged on the original's date ('original', and when absent) or on the draft's own ('correction_date').
   correction: z.strictObject({ kind: z.enum(['adjustment', 'replacement']), originalDraftId: zId, rateBasis: z.enum(EINVOICE_RATE_BASES).nullable().default(null) }).nullable().default(null),
@@ -183,6 +185,7 @@ export const zEInvoiceDraftCheck = z.object({
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   issues: z.array(zDraftIssue),
   // The sale is later invoiced than its next working day (#3535): the warning on the form, with the fine that goes with it.
   lateSale: z.boolean(),
@@ -333,6 +336,7 @@ export const zEInvoiceDraftSummary = z.object({
   // The identity the buyer gave, masked (the kind and the last three characters): a list never shows the whole value.
   buyerIdentity: z.strictObject({ kind: z.enum(BUYER_IDENTITY_KINDS), masked: z.string() }).nullable(),
   total: z.string(),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   issueCount: z.number().int(),
   issuedNumber: z.string().nullable(),
   issuedAt: z.string().nullable().default(null),

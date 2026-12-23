@@ -118,6 +118,7 @@ const SAMPLE_DRAFT: EInvoiceDraftSummary = {
   buyerName: 'Northwind Trading LLC',
   buyerIdentity: null,
   total: '1250.00',
+  currency: 'USD',
   issueCount: 0,
   issuedNumber: 'INV-2026-001',
   issuedAt: '2026-05-15T09:00:00.000Z',
@@ -326,8 +327,15 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
         fiscalYearEndMonth: 12,
         countryPreset: { countryCode: 'SG', defaultCurrency: 'SGD' },
       });
+      const vndDraftInUsdOrg: EInvoiceDraftSummary = {
+        ...SAMPLE_DRAFT,
+        id: '0190a000-0000-7000-8000-000000000202',
+        buyerName: 'Legacy VND Customer',
+        total: '1000000',
+        currency: 'VND',
+      };
       testState.qc.setQueryData(['einvoice', 'drafts', 'listPage', { legalEntityId: testState.legalEntityId }], {
-        pages: [{ items: [SAMPLE_DRAFT], truncated: false, nextCursor: null }],
+        pages: [{ items: [SAMPLE_DRAFT, vndDraftInUsdOrg], truncated: false, nextCursor: null }],
         pageParams: [undefined],
       });
 
@@ -340,6 +348,9 @@ describe('International accounting UX parity Wave 2 (#12017)', () => {
       expect(html).toContain('1100');
       expect(html).toContain('4000');
       expect(html).toContain('$1,250.00');
+      // A VND draft living in a USD Global org formats in VND, never mislabelled as $1,000,000.00.
+      expect(html).toContain('1,000,000');
+      expect(html).not.toContain('$1,000,000');
       expect(html).not.toContain('data-testid="invoice-quick-retail"');
       expect(html).not.toContain('data-testid="invoice-no-series"');
       expect(html).not.toContain('data-testid="invoice-draft-series"');

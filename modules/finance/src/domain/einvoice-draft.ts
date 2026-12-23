@@ -136,7 +136,7 @@ const SIGNED_DECIMAL = /^-?\d{1,12}(\.\d{1,6})?$/;
 const MAX_TOTAL_DIGITS = 15;
 
 const ISO_CURRENCY = /^[A-Z]{3}$/;
-const INTL_TAX_ID = /^[A-Za-z0-9][A-Za-z0-9\s-]{1,19}$/;
+const INTL_TAX_ID = /^[A-Za-z0-9][A-Za-z0-9\s./-]{1,19}$/;
 
 // The checks. `today` is the date of the day (YYYY-MM-DD) in the org's calendar. A draft that fails any is saved all the same and
 // shown with its issues; only issuing (a later step) needs none.
