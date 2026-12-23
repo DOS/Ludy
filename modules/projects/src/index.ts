@@ -286,6 +286,18 @@ export {
   projectBudgetLineVarianceSummary,
 };
 import {
+  projectBudgetLineAdvisorInputs,
+  projectBudgetLineAdvisorQueries,
+  stripBoqAdvisorPii,
+  type ProjectBoqAdvisorInputsSource,
+} from './budget-line-advisor.ts';
+export {
+  projectBudgetLineAdvisorInputs,
+  projectBudgetLineAdvisorQueries,
+  stripBoqAdvisorPii,
+  type ProjectBoqAdvisorInputsSource,
+};
+import {
   projectCostControlAuditQueries,
   projectCostControlAuditSource,
   type ProjectCostControlAuditSource,
@@ -1427,6 +1439,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCashAdvanceQueries,
   ...projectMaterialQueries,
   ...projectBudgetLineQueries,
+  ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,
   ...projectImportAssistQueries,
   ...projectVoiceCaptureQueries,

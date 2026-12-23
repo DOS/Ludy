@@ -306,6 +306,8 @@ export const AI_FEATURES = {
   'projects.work_order_audit': 'projects',
   // Vy's on-demand Project Cost-Control Auditor (#11387, Wave 36C Slice 3): read-only, manager-gated, <<< >>> fenced advance purposes / material item names / expense titles, deterministic decimal.js flags (TK 141 advances, exposure erosion, provisional/overrun materials, material-vs-expense duplicates), fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.cost_control_audit': 'projects',
+  // Vy's on-demand BOQ Starter and Line-Level Variance / Batch Re-Tagging Advisor (#11828, Wave 37A Slice 3): read-only, manager-gated, PII-stripped scope/BOQ/untagged inputs, <<< >>> fenced untrusted text, closed-enum + allowlist ID intersection verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.boq_advisor': 'projects',
   // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.import_assist': 'projects',
   // Vy's on-demand Mobile Voice-to-Task Structuring (#11627, Wave 36D Slice 2): read-only, <<< >>> fenced spoken transcript and caller-scoped writable project/list names, strict allowlist UUID intersection, viewer zero-spend, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
