@@ -6308,7 +6308,7 @@ export async function createMeetingCrmActivity(
     return mapOptionalModuleError(
       error,
       'crm',
-      ['PARTY_NOT_FOUND', 'DEAL_NOT_FOUND', 'ACTIVITY_NOT_FOUND'],
+      ['PARTY_NOT_FOUND', 'DEAL_NOT_FOUND', 'ACTIVITY_NOT_FOUND', 'ACTIVITY_DEAL_PARTY_MISMATCH'],
       deps.onKernelError,
     );
   }

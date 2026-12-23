@@ -147,6 +147,20 @@ export function truncateCodePoints(value: string, maxCodePoints: number): string
   return chars.slice(0, maxCodePoints).join('');
 }
 
+/**
+ * Truncates to at most `maxUnits` UTF-16 code units (matching Zod `.max()`) without splitting
+ * a surrogate pair at the boundary.
+ */
+export function truncateUtf16(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (value.length <= maxUnits) return value;
+  const last = value.charCodeAt(maxUnits - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    return value.slice(0, maxUnits - 1);
+  }
+  return value.slice(0, maxUnits);
+}
+
 /** Validates a Gregorian YYYY-MM-DD calendar date (leap-year aware, Hermes-safe). */
 export function isValidCalendarDay(value: string): boolean {
   if (typeof value !== 'string') return false;
@@ -711,7 +725,7 @@ export function buildCrmCareActivityPrefill(input: {
   fallbackTitle: string;
 }): CrmCareActivityDraft {
   const rawTitle = cleanSingleLineText(input.meetingTitle);
-  const title = truncateCodePoints(rawTitle || cleanSingleLineText(input.fallbackTitle), CRM_ACTIVITY_TITLE_MAX);
+  const title = truncateUtf16(rawTitle || cleanSingleLineText(input.fallbackTitle), CRM_ACTIVITY_TITLE_MAX);
 
   const summaryParts: string[] = [];
   const cleanedSummary = sanitizeMultilineSummary(input.summary);
@@ -731,7 +745,7 @@ export function buildCrmCareActivityPrefill(input: {
       summaryParts.push(cleanDecisions.join('\n'));
     }
   }
-  const summary = truncateCodePoints(summaryParts.join('\n\n'), CRM_ACTIVITY_PREFILL_SUMMARY_MAX);
+  const summary = truncateUtf16(summaryParts.join('\n\n'), CRM_ACTIVITY_PREFILL_SUMMARY_MAX);
 
   let nextStepText = '';
   let nextStepDueOn = '';
@@ -740,7 +754,7 @@ export function buildCrmCareActivityPrefill(input: {
       if (!item || item.status === 'dismissed') continue;
       const itemTitle = cleanSingleLineText(item.title);
       if (itemTitle.length === 0) continue;
-      nextStepText = truncateCodePoints(itemTitle, CRM_ACTIVITY_NEXT_STEP_MAX);
+      nextStepText = truncateUtf16(itemTitle, CRM_ACTIVITY_NEXT_STEP_MAX);
       if (typeof item.whenDate === 'string' && isValidCalendarDay(item.whenDate)) {
         nextStepDueOn = item.whenDate;
       }
@@ -813,17 +827,17 @@ export function buildCrmCareActivityPayload(input: {
   if (title.length === 0) {
     return { ok: false, reason: 'title-empty' };
   }
-  if (codePointLength(title) > CRM_ACTIVITY_TITLE_MAX) {
+  if (title.length > CRM_ACTIVITY_TITLE_MAX) {
     return { ok: false, reason: 'title-too-long' };
   }
 
   const summary = sanitizeMultilineSummary(input.summary);
-  if (codePointLength(summary) > CRM_ACTIVITY_SUMMARY_MAX) {
+  if (summary.length > CRM_ACTIVITY_SUMMARY_MAX) {
     return { ok: false, reason: 'summary-too-long' };
   }
 
   const nextStepText = cleanSingleLineText(input.nextStepText);
-  if (codePointLength(nextStepText) > CRM_ACTIVITY_NEXT_STEP_MAX) {
+  if (nextStepText.length > CRM_ACTIVITY_NEXT_STEP_MAX) {
     return { ok: false, reason: 'next-step-too-long' };
   }
   if (input.createNextStepTask && nextStepText.length === 0) {

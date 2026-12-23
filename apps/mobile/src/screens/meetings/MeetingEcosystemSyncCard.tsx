@@ -248,7 +248,10 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   const mountedRef = useRef(true);
   const currentScope = buildMeetingLinksScope(serverUrl, orgSlug, userId, meetingId);
   const scopeRef = useRef(currentScope);
-  const opSeqRef = useRef(0);
+  const dealOpSeqRef = useRef(0);
+  const careOpSeqRef = useRef(0);
+  const projectOpSeqRef = useRef(0);
+  const handoffOpSeqRef = useRef(0);
   const dealProposingRef = useRef(false);
   const dealSavingRef = useRef(false);
   const careSavingRef = useRef(false);
@@ -318,7 +321,10 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   }
 
   function resetCardState() {
-    opSeqRef.current += 1;
+    dealOpSeqRef.current += 1;
+    careOpSeqRef.current += 1;
+    projectOpSeqRef.current += 1;
+    handoffOpSeqRef.current += 1;
     dealProposingRef.current = false;
     dealSavingRef.current = false;
     careSavingRef.current = false;
@@ -368,7 +374,10 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      opSeqRef.current += 1;
+      dealOpSeqRef.current += 1;
+      careOpSeqRef.current += 1;
+      projectOpSeqRef.current += 1;
+      handoffOpSeqRef.current += 1;
       dealProposingRef.current = false;
       dealSavingRef.current = false;
       careSavingRef.current = false;
@@ -489,12 +498,15 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     [links],
   );
 
-  // Reset per-deal draft if the linked deal target changes underneath us.
+  // Reset per-deal draft and invalidate any in-flight deal op if the linked deal changes.
   const linkedDealId = linkedDealLink?.targetId ?? null;
   const prevDealIdRef = useRef<string | null>(linkedDealId);
   useEffect(() => {
     if (prevDealIdRef.current !== linkedDealId) {
       prevDealIdRef.current = linkedDealId;
+      dealOpSeqRef.current += 1;
+      dealProposingRef.current = false;
+      dealSavingRef.current = false;
       rotateDealIdempotencyKey();
       setDealStep('');
       setDealNote('');
@@ -504,6 +516,8 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       setDealFromVy(false);
       setDealReviewed(false);
       setDealOrgVisibleAck(false);
+      setDealProposing(false);
+      setDealSaving(false);
       setDealVyNotice(null);
       setDealVyDroppedCount(0);
       setDealFeedback(null);
@@ -515,7 +529,10 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
   useEffect(() => {
     if (prevProjectIdRef.current !== linkedProjectId) {
       prevProjectIdRef.current = linkedProjectId;
+      projectOpSeqRef.current += 1;
+      projectAddingRef.current = false;
       projectIdempotencyKeysRef.current.clear();
+      setProjectAddingTaskId(null);
       setProjectSyncedTaskIds((prev) => (prev.size === 0 ? prev : new Set()));
       setProjectFeedback(null);
     }
@@ -608,7 +625,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
         reviewed: dealReviewed,
         orgVisibleAck: dealOrgVisibleAck,
         isReadOnly,
-        busy: dealSaving || dealProposing,
+        busy: dealSaving || dealProposing || dealStatusQuery.isFetching,
       }),
     [
       dealStatus,
@@ -622,6 +639,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       isReadOnly,
       dealSaving,
       dealProposing,
+      dealStatusQuery.isFetching,
     ],
   );
 
@@ -719,7 +737,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     const activeScope = scopeRef.current;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
 
-    const seq = ++opSeqRef.current;
+    const seq = ++dealOpSeqRef.current;
     dealProposingRef.current = true;
     setDealProposing(true);
     setDealVyNotice(null);
@@ -740,7 +758,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
         { meetingId, isRecorder, role },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch) || opSeqRef.current !== seq) return;
+      if (!isSameTenantEpoch(activeScope, startEpoch) || dealOpSeqRef.current !== seq) return;
 
       if (!outcome.ok) {
         if (outcome.reason === 'forbidden' || outcome.reason === 'auth') {
@@ -759,6 +777,19 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
       }
 
       const answer = outcome.value;
+      if (answer.dealId && dealStatus.deal && answer.dealId !== dealStatus.deal.id) {
+        rotateDealIdempotencyKey();
+        setDealProposalKey(null);
+        setDealDueOn(null);
+        setDealDueItemTitle(null);
+        setDealReviewed(false);
+        setDealFeedback({
+          tone: 'warn',
+          text: t('meetings.detail.ecosystemSync.deal.error.stale'),
+        });
+        void dealStatusQuery.refetch();
+        return;
+      }
       if (answer.ai === 'used') {
         rotateDealIdempotencyKey();
         setDealStep(answer.nextStep?.text ?? '');
@@ -809,7 +840,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
         });
       }
     } finally {
-      if (scopeRef.current === activeScope && opSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && dealOpSeqRef.current === seq) {
         dealProposingRef.current = false;
         if (mountedRef.current) setDealProposing(false);
       }
@@ -830,7 +861,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     const activeScope = scopeRef.current;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
 
-    const seq = ++opSeqRef.current;
+    const seq = ++dealOpSeqRef.current;
     dealSavingRef.current = true;
     setDealSaving(true);
     setDealFeedback(null);
@@ -863,7 +894,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch) || opSeqRef.current !== seq) return;
+      if (!isSameTenantEpoch(activeScope, startEpoch) || dealOpSeqRef.current !== seq) return;
 
       if (!outcome.ok) {
         if (outcome.reason === 'forbidden' || outcome.reason === 'auth') {
@@ -879,6 +910,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
           setDealProposalKey(null);
           setDealDueOn(null);
           setDealDueItemTitle(null);
+          setDealReviewed(false);
           setDealFeedback({
             tone: 'warn',
             text: t('meetings.detail.ecosystemSync.deal.error.stale'),
@@ -891,6 +923,30 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
           setDealFeedback({
             tone: 'warn',
             text: t('meetings.detail.ecosystemSync.deal.error.audienceUnconfirmed'),
+          });
+          void dealStatusQuery.refetch();
+          return;
+        }
+        if (outcome.code === 'DEAL_CLOSED') {
+          setDealFeedback({
+            tone: 'warn',
+            text: t(dealUnavailableKey('deal_closed')),
+          });
+          void dealStatusQuery.refetch();
+          return;
+        }
+        if (outcome.code === 'MEETING_NO_DEAL') {
+          setDealFeedback({
+            tone: 'warn',
+            text: t(dealUnavailableKey('no_deal')),
+          });
+          void dealStatusQuery.refetch();
+          return;
+        }
+        if (outcome.code === 'NO_PUBLISHED_SUMMARY' || outcome.reason === 'followup-no-published') {
+          setDealFeedback({
+            tone: 'warn',
+            text: t(dealUnavailableKey('no_minutes')),
           });
           void dealStatusQuery.refetch();
           return;
@@ -946,7 +1002,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
             : t('meetings.detail.ecosystemSync.deal.savedSuccess'),
       });
     } finally {
-      if (scopeRef.current === activeScope && opSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && dealOpSeqRef.current === seq) {
         dealSavingRef.current = false;
         if (mountedRef.current) setDealSaving(false);
       }
@@ -978,7 +1034,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     const activeScope = scopeRef.current;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
 
-    const seq = ++opSeqRef.current;
+    const seq = ++careOpSeqRef.current;
     careSavingRef.current = true;
     setCareSaving(true);
     setCareFeedback(null);
@@ -1010,7 +1066,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch) || opSeqRef.current !== seq) return;
+      if (!isSameTenantEpoch(activeScope, startEpoch) || careOpSeqRef.current !== seq) return;
 
       if (!outcome.ok) {
         if (outcome.reason === 'auth') {
@@ -1066,7 +1122,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
           : t('meetings.detail.ecosystemSync.care.savedSuccess'),
       });
     } finally {
-      if (scopeRef.current === activeScope && opSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && careOpSeqRef.current === seq) {
         careSavingRef.current = false;
         if (mountedRef.current) setCareSaving(false);
       }
@@ -1080,7 +1136,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     const activeScope = scopeRef.current;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
 
-    const seq = ++opSeqRef.current;
+    const seq = ++projectOpSeqRef.current;
     projectAddingRef.current = true;
     setProjectAddingTaskId(taskId);
     setProjectFeedback(null);
@@ -1105,7 +1161,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch) || opSeqRef.current !== seq) return;
+      if (!isSameTenantEpoch(activeScope, startEpoch) || projectOpSeqRef.current !== seq) return;
 
       if (!outcome.ok) {
         if (outcome.reason === 'auth') {
@@ -1155,7 +1211,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
           : t('meetings.detail.ecosystemSync.project.alreadyInThis', { title: taskTitle }),
       });
     } finally {
-      if (scopeRef.current === activeScope && opSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && projectOpSeqRef.current === seq) {
         projectAddingRef.current = false;
         if (mountedRef.current) setProjectAddingTaskId(null);
       }
@@ -1168,7 +1224,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
     const activeScope = scopeRef.current;
     if (!isSameTenantEpoch(activeScope, startEpoch)) return;
 
-    const seq = ++opSeqRef.current;
+    const seq = ++handoffOpSeqRef.current;
     handoffOpeningRef.current = true;
     setHandoffOpening(true);
     setHandoffFeedback(null);
@@ -1187,7 +1243,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
         return;
       }
       const ok = await externalBrowser.openWeb(url, allowedOrigin);
-      if (!isSameTenantEpoch(activeScope, startEpoch) || opSeqRef.current !== seq) return;
+      if (!isSameTenantEpoch(activeScope, startEpoch) || handoffOpSeqRef.current !== seq) return;
       if (!ok) {
         setHandoffFeedback({
           tone: 'danger',
@@ -1195,14 +1251,14 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
         });
       }
     } catch {
-      if (isSameTenantEpoch(activeScope, startEpoch) && opSeqRef.current === seq) {
+      if (isSameTenantEpoch(activeScope, startEpoch) && handoffOpSeqRef.current === seq) {
         setHandoffFeedback({
           tone: 'danger',
           text: t('meetings.detail.ecosystemSync.handoff.openError'),
         });
       }
     } finally {
-      if (scopeRef.current === activeScope && opSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && handoffOpSeqRef.current === seq) {
         handoffOpeningRef.current = false;
         if (mountedRef.current) setHandoffOpening(false);
       }
@@ -1311,7 +1367,7 @@ export function MeetingEcosystemSyncCard(props: MeetingEcosystemSyncCardProps) {
                 <Text style={[styles.cardTitle, { color: palette.text, flexShrink: 1 }]}>
                   {safeMeetingLinkText(dealStatus.deal.title, unnamed)}
                 </Text>
-                <Badge label={dealStatus.deal.stage} tone="info" />
+                {dealStatus.deal.stage ? <Badge label={dealStatus.deal.stage} tone="info" /> : null}
                 {dealFromVy ? (
                   <Badge label={t('meetings.detail.ecosystemSync.deal.vyBadge')} tone="warn" />
                 ) : null}
