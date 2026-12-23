@@ -238,7 +238,7 @@ export function resolveSignNavShortcut(
     return { action: 'toggle_cheatsheet', nextChord: INITIAL_SIGN_NAV_CHORD_STATE, consumed: true };
   }
 
-  if (!event.shiftKey && event.key === '/') {
+  if (event.key === '/') {
     return { action: 'focus_search', nextChord: INITIAL_SIGN_NAV_CHORD_STATE, consumed: true };
   }
 
