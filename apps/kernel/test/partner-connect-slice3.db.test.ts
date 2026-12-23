@@ -283,8 +283,8 @@ suite('Accounting Partner Connect Slice 3 directory derivation and oRPC wiring (
     expect(details.client.name).toBe('Verified Example CPA');
     expect(details.directoryPartner?.id).toBe('verified-cpa-01');
 
-    // Client attempts to spoof directoryPartnerId; server must ignore it and use 'verified-cpa-01'.
-    const consentRes = await fetch(`${base}/oauth/interaction/${uid}/consent`, {
+    // Client attempts to spoof directoryPartnerId; server must reject fail-closed with 422 (#11955).
+    const spoofedConsentRes = await fetch(`${base}/oauth/interaction/${uid}/consent`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -293,6 +293,19 @@ suite('Accounting Partner Connect Slice 3 directory derivation and oRPC wiring (
         partnerScopes: ['finance:partner:read', 'finance:partner:dossier'],
         duration: '30d',
         directoryPartnerId: 'spoofed-id',
+      }),
+    });
+    expect(spoofedConsentRes.status).toBe(422);
+
+    // Valid consent derives directoryPartnerId ('verified-cpa-01') server-side from ACCOUNTING_PARTNER_DIRECTORY_JSON.
+    const consentRes = await fetch(`${base}/oauth/interaction/${uid}/consent`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        decision: 'approve',
+        orgId: orgA.orgId,
+        partnerScopes: ['finance:partner:read', 'finance:partner:dossier'],
+        duration: '30d',
       }),
     });
     expect(consentRes.status).toBe(200);
