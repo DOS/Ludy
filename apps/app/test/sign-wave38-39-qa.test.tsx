@@ -301,7 +301,7 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
       expect(html).toContain('min-h-11');
       expect(html).toContain('flex-wrap');
       expect(html).toContain('overflow-x-auto');
-      expect(html).toContain('min-w-0');
+      expect(html).toContain('min-w-0 space-y-4');
     }
 
     const snippets = buildSignDeveloperQuickstartSnippets({
@@ -371,6 +371,8 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
     expect(standardHtml).toContain('min-h-11');
     expect(standardHtml).toContain('break-words');
     expect(standardHtml).toContain('flex-wrap');
+    expect(standardHtml).toContain('role="status"');
+    expect(standardHtml).toContain('aria-live="polite"');
 
     for (const confidentialKind of ['hr_contract', 'meeting_minutes']) {
       const confHtml = renderWithProviders(
@@ -542,7 +544,7 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
     expect(standardHtml).toContain('data-testid="sign-kyc-download-watermarked-pdf"');
     expect(standardHtml).toContain('data-testid="sign-kyc-analyze-vy-01950000-0000-7000-8000-000000000921"');
     expect(standardHtml).toContain('max-md:min-h-11');
-    expect(standardHtml).toContain('min-w-0');
+    expect(standardHtml).toContain('min-w-0 truncate');
     assertPairedLabels(standardHtml);
 
     for (const confidentialKind of ['hr_contract', 'meeting_minutes']) {
@@ -575,7 +577,7 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
     expect(ordered.map((f) => f.id)).toEqual(['f-p1-a', 'f-p1-b', 'f-p2']);
 
     const progress = getRequiredFieldProgress(fields, {
-      'f-p1-a': { text: 'Nguyen Van An' },
+      'f-p1-a': { valueText: 'Nguyen Van An' },
     });
     expect(progress.total).toBe(3);
     expect(progress.completed).toBe(1);
@@ -583,8 +585,8 @@ describe('Wave 40E (Slice 121): Wave 38 & Wave 39 Regression & 375px Mobile Poli
     expect(progress.isComplete).toBe(false);
     expect(progress.firstIncompleteField?.id).toBe('f-p1-b');
 
-    expect(findNextIncompleteField(fields, { 'f-p1-a': { text: 'Nguyen Van An' } }, 'f-p1-b')?.id).toBe('f-p2');
-    expect(findNextIncompleteField(fields, { 'f-p1-a': { text: 'Nguyen Van An' } }, 'f-p2')?.id).toBe('f-p1-b');
+    expect(findNextIncompleteField(fields, { 'f-p1-a': { valueText: 'Nguyen Van An' } }, 'f-p1-b')?.id).toBe('f-p2');
+    expect(findNextIncompleteField(fields, { 'f-p1-a': { valueText: 'Nguyen Van An' } }, 'f-p2')?.id).toBe('f-p1-b');
 
     expect(isAltNShortcut({ altKey: true, ctrlKey: false, metaKey: false, key: 'n', code: 'KeyN' })).toBe(true);
     expect(isAltNShortcut({ altKey: true, ctrlKey: true, metaKey: false, key: 'n', code: 'KeyN' })).toBe(false);

@@ -151,6 +151,8 @@ export function EnvelopeChangeRequestsCard(props: EnvelopeChangeRequestsCardProp
                     >
                       {summaryNotice}
                     </p>
+                  ) : summaryText ? (
+                    <span className="sr-only">{t('summaryTitle')}</span>
                   ) : null}
                 </div>
                 {summaryText ? (
