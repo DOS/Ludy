@@ -194,6 +194,8 @@ const PENDING_TABLES = new Set<string>([
   // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
   // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
   // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_daily_usage graduated to active MACHINERY RLS checks.
+  // #11938 (step 0): the sales pipelines of an org (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls), each owning its own ludy_crm.pipeline_stage rows. Lands before its migration.
+  'ludy_crm.pipeline',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -1464,6 +1466,8 @@ let calendarHour = 0;
 let bankAccountNumber = 0;
 // A pipeline stage's place is unique per org (#2225): every factory row takes the next one.
 let stagePosition = 1;
+// Position 1 is left to the org's default pipeline, which seeding a stage may create (#11938).
+let pipelinePosition = 2;
 // A staged import row's number is unique per batch (#2229): each factory row takes the next one.
 let importRowNo = 1;
 // An org's weekly digest is marked sent once per ISO week (#1104): each row its own year.
@@ -2795,6 +2799,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #11938 (step 0): a sales pipeline of the org. Never the default one here, since an org has one default pipeline at most and seeding a stage may already have made it. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.pipeline': {
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, is_default: 'false', position: pipelinePosition++ } }),
+    update: { set: 'name = name' },
   },
   // A stage of the CRM pipeline (#2225): open stages only here, since an org has one won and one lost stage at most.
   'ludy_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },

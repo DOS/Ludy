@@ -565,6 +565,22 @@ const hasStrayMark = (text: string): boolean => STRAY_MARK_RE.test(safeNormalize
 // The text composed (NFKC) with every mark left in it taken out: the text as a person who typed no stray mark wrote it (#11899, #11922).
 const STRAY_MARKS_RE = /\p{M}+/gu;
 const withoutStrayMarks = (text: string): string => safeNormalize(text, 'NFKC').replace(STRAY_MARKS_RE, '');
+// (#11961) A Latin letter that is composed from a base and a mark and is no Vietnamese letter ("ẗ" of "mốẗ", "ḥ" of "ḥai", "ṉ" of "nghìṉ"): after NFKC it is one character, so it is no stray mark, and a number word that carries one reads as another word.
+// The Vietnamese letters are the vowels with their marks and tones (and "đ", which has no decomposition); a letter of another script (a Hangul syllable, a Greek or Cyrillic letter) is no Latin letter and is left as it is.
+const VIETNAMESE_BASES = ['a', '\u0103', '\u00e2', 'e', '\u00ea', 'i', 'o', '\u00f4', '\u01a1', 'u', '\u01b0', 'y'];
+const VIETNAMESE_TONES = ['', '\u0300', '\u0301', '\u0309', '\u0303', '\u0323'];
+const VIETNAMESE_COMPOSED: ReadonlySet<string> = new Set(
+  VIETNAMESE_BASES.flatMap((base) => VIETNAMESE_TONES.flatMap((tone) => [safeNormalize(base + tone, 'NFC'), safeNormalize(base.toUpperCase() + tone, 'NFC')])),
+);
+const NON_ASCII_RE = /\P{ASCII}/gu;
+const LATIN_LETTER_RE = /^\p{Script=Latin}$/u;
+const isForeignComposed = (char: string): boolean => LATIN_LETTER_RE.test(char) && safeNormalize(char, 'NFD').length > 1 && !VIETNAMESE_COMPOSED.has(char);
+const hasForeignComposed = (text: string): boolean => {
+  for (const found of safeNormalize(text, 'NFKC').matchAll(NON_ASCII_RE)) if (isForeignComposed(found[0])) return true;
+  return false;
+};
+// The text composed (NFKC) with the marks of its foreign composed Latin letters taken off ("mốẗ" is "mốt"): the text as a person who typed no such mark wrote it. A Vietnamese letter and a letter of another script are left as they are.
+const withoutForeignComposedMarks = (text: string): string => safeNormalize(text, 'NFKC').replace(NON_ASCII_RE, (char) => (isForeignComposed(char) ? safeNormalize(char, 'NFD')[0]! : char));
 
 const LINE_BREAK_RE = /[\r\n\u2028\u2029]+/u;
 
@@ -590,11 +606,16 @@ export function numberWordsGrounded(text: string, rawCitedText: string): boolean
   // (#11907, #11903) A stray mark in either text (a variation selector or a combining mark that composes with nothing) must not change what a number says: glued to a "tư" or "tỉ" of the SENTENCE it does not end the number ("Có hai mươi tư\ufe0f vấn
   // viên." says twenty consultants, not twenty-four), and between "năm" and "nay" of the CITED text it does not hide the year rule ("ba tỷ năm\ufe0f nay" is three billion, this year). So when a mark is left after composition the texts are read once more
   // with the ends of numbers read as the cited side reads them and the marks skipped before a time word, and BOTH readings must ground the sentence: the second one can only drop a sentence, never keep one.
-  if (!(hasStrayMark(withoutQuotedPhrases(text)) || hasStrayMark(citedText))) return true;
-  if (!groundedOn(text, citedText, true)) return false;
-  // (#11899, #11922) And once more on the two texts with the stray marks taken out, the verdict of the text with no mark: a mark between two number words of the cited text splits the run ("hai mươi tư\ufe0f triệu" is no "hai mươi bốn" and "người"), and
-  // a mark in front of the unit of a number of the sentence hides the unit from the comparison ("hai mươi tư\ufe0f ngày"). The sentence must be grounded as the text without the marks is, so this too can only drop.
-  return groundedOn(withoutStrayMarks(text), withoutStrayMarks(citedText), false);
+  if (hasStrayMark(withoutQuotedPhrases(text)) || hasStrayMark(citedText)) {
+    if (!groundedOn(text, citedText, true)) return false;
+    // (#11899, #11922) And once more on the two texts with the stray marks taken out, the verdict of the text with no mark: a mark between two number words of the cited text splits the run ("hai mươi tư\ufe0f triệu" is no "hai mươi bốn" and "người"), and
+    // a mark in front of the unit of a number of the sentence hides the unit from the comparison ("hai mươi tư\ufe0f ngày"). The sentence must be grounded as the text without the marks is, so this too can only drop.
+    if (!groundedOn(withoutStrayMarks(text), withoutStrayMarks(citedText), false)) return false;
+  }
+  // (#11961) A mark that composes into a Latin letter of no Vietnamese word is no stray mark after NFKC, so the readings above do not see it ("mốẗ" for "mốt"). Only a text that holds such a letter pays for one more reading, of the two texts with the marks of those letters
+  // taken off: the sentence must be grounded as the text without them is. A Vietnamese letter and the letters of other scripts are left as they are, so a text that holds none of them is read as before.
+  if (hasForeignComposed(withoutQuotedPhrases(text)) || hasForeignComposed(citedText)) return groundedOn(withoutForeignComposedMarks(text), withoutForeignComposedMarks(citedText), false);
+  return true;
 }
 
 export { dayWordsGrounded, dayWordsIn } from '../day-words.ts';

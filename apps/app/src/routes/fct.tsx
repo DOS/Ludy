@@ -180,6 +180,8 @@ export function FctPage() {
   // Receipt upload state (returnKind: 'fct_01_ntnn')
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const receiptFileSeqRef = useRef(0);
+  // Bumped on every manual file pick so an in-flight GNT parse cannot overwrite the newer file (#10993).
+  const [manualPickCount, setManualPickCount] = useState(0);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [computedSha256, setComputedSha256] = useState<string | null>(null);
   const [gntParsed, setGntParsed] = useState<TaxFilingReceiptParseOut | null>(null);
@@ -361,6 +363,7 @@ export function FctPage() {
 
   const handleReceiptFileChange = async (file: File | null) => {
     const seq = ++receiptFileSeqRef.current;
+    setManualPickCount((n) => n + 1);
     setFileError(null);
     setReceiptNotice(null);
     setUploadedPrefill(null);
@@ -1252,7 +1255,7 @@ export function FctPage() {
                       canFile={canFile}
                       slug={slug}
                       legalEntityId={entity.legalEntityId}
-                      resetKey={period}
+                      resetKey={`${period}:${manualPickCount}`}
                       parsedResult={gntParsed}
                       onPrefilled={handleFctGntPrefilled}
                       onClear={handleClearFctGntPrefill}
