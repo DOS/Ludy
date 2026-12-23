@@ -354,7 +354,8 @@ export const customFieldFillApproved = defineCommand({
   }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
-    const result = await ctx.run<Record<string, unknown>>('crm.custom_field.set_values', {
+    const fieldIds = input.payload.values.map((entry) => entry.fieldId);
+    await ctx.run('crm.custom_field.set_values', {
       entityType: input.payload.entityType,
       entityId: input.payload.entityId,
       values: input.payload.values.map((entry) => ({ fieldId: entry.fieldId, value: entry.value })),
@@ -365,9 +366,15 @@ export const customFieldFillApproved = defineCommand({
       approved_command: 'crm.custom_field.set_values',
       entityType: input.payload.entityType,
       entityId: input.payload.entityId,
-      fieldCount: input.payload.values.length,
+      fieldCount: fieldIds.length,
     });
-    return result;
+    // Return only non-personal metadata so proposal.result and idempotency_key.response never retain PDPL custom-field values.
+    return {
+      entityType: input.payload.entityType,
+      entityId: input.payload.entityId,
+      fieldIds,
+      fieldCount: fieldIds.length,
+    };
   },
 });
 

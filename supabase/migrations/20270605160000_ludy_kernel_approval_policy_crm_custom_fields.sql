@@ -262,6 +262,7 @@ BEGIN
   ), blanked AS (
     UPDATE ludy_kernel.proposal p
     SET payload = pg_catalog.jsonb_build_object('erased', true),
+        result = CASE WHEN o.command = 'crm.custom_field.fill_approved' THEN NULL ELSE p.result END,
         status = CASE WHEN p.status = 'pending' THEN 'rejected' ELSE p.status END,
         decided_at = CASE WHEN p.status = 'pending' THEN pg_catalog.now() ELSE p.decided_at END,
         decided_by = CASE WHEN p.status = 'pending' THEN NULL ELSE p.decided_by END,

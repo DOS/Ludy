@@ -978,5 +978,75 @@ suite('CRM custom fields on PostgreSQL (#12122)', () => {
       [o.orgId, dupId],
     );
     expect(dupPiiLeft.rows[0]?.c).toBe('0');
+
+    // Approved fill proposal on a contact that also holds a PII custom field must never persist raw values in
+    // proposal.result or idempotency_key.response, and PDPL erasure clears proposal.payload and proposal.result.
+    const cfContactInternal = await exec<CrmCustomFieldDefinition>(o, 'crm.custom_field.create', {
+      entityType: 'contact',
+      name: 'Nhóm ưu tiên',
+      fieldType: 'text',
+      dataClass: 'internal',
+    });
+    const { partyId: approvedPartyId } = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Phạm Khách Duyệt',
+      email: 'approved-fill-erase@example.test',
+    });
+    const secretPiiMarker = 'PII-SECRET-DO-NOT-PERSIST-9988';
+    await exec(o, 'crm.custom_field.set_values', {
+      entityType: 'contact',
+      entityId: approvedPartyId,
+      values: [{ fieldId: cfContactPii.id, value: secretPiiMarker }],
+    });
+    const grantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Dy', 'dy.example.test', ARRAY['ludy.read', 'ludy.engage.write']::text[], $5, now(), now() + interval '30 days', $3, 'company', NULL)`,
+      [o.orgId, grantId, o.owner, `client-${grantId}`, `oauth-${grantId}`],
+    );
+    const mcpActor: UserActor = {
+      type: 'user',
+      userId: o.owner,
+      aal: 'aal1',
+      mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Dy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+    };
+    const proposedFill = await exec<{ proposalId: string }>(
+      o,
+      'crm.custom_field.fill_approved',
+      {
+        payload: {
+          entityType: 'contact',
+          entityId: approvedPartyId,
+          values: [{ fieldId: cfContactInternal.id, value: 'VIP', citation: 'Khách VIP' }],
+        },
+      },
+      mcpActor,
+    );
+    const approveKey = randomUUID();
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: proposedFill.proposalId, revision: 1 },
+      { actor: asUser(o.admin), orgId: o.orgId, idempotencyKey: approveKey },
+    );
+
+    const idemRow = await adminPool.query<{ response: unknown }>(
+      'SELECT response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2',
+      [o.orgId, approveKey],
+    );
+    expect(JSON.stringify(idemRow.rows[0]?.response ?? null)).not.toContain(secretPiiMarker);
+
+    const propBeforeErase = await adminPool.query<{ result: unknown }>(
+      'SELECT result FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+      [o.orgId, proposedFill.proposalId],
+    );
+    expect(JSON.stringify(propBeforeErase.rows[0]?.result ?? null)).not.toContain(secretPiiMarker);
+
+    await exec(o, 'kernel.personal_data.erase', { value: 'approved-fill-erase@example.test' });
+    const propAfterErase = await adminPool.query<{ payload: unknown; result: unknown }>(
+      'SELECT payload, result FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+      [o.orgId, proposedFill.proposalId],
+    );
+    expect(propAfterErase.rows[0]?.payload).toEqual({ erased: true });
+    expect(propAfterErase.rows[0]?.result).toBeNull();
   });
 });
