@@ -3364,7 +3364,7 @@ export const en = {
     },
     csv: {
       exportButton: 'Export CSV',
-      exportAria: 'Export loaded customers as CSV',
+      exportAria: 'Export CSV of loaded customers',
       exported: 'Exported {count, number} customers to CSV.',
       exportedTruncated: 'Exported {count, number} loaded customers to CSV (more pages were not loaded).',
       headers: {
@@ -3603,7 +3603,7 @@ export const en = {
     },
     csv: {
       exportButton: 'Export CSV',
-      exportAria: 'Export loaded vendors as CSV',
+      exportAria: 'Export CSV of loaded vendors',
       exported: 'Exported {count, number} vendors to CSV.',
       exportedTruncated: 'Exported {count, number} loaded vendors to CSV (more pages were not loaded).',
       headers: {

@@ -3386,7 +3386,7 @@ export const vi = {
     },
     csv: {
       exportButton: 'Xuất CSV',
-      exportAria: 'Xuất danh sách khách hàng đã tải ra tệp CSV',
+      exportAria: 'Xuất CSV danh sách khách hàng đã tải',
       exported: 'Đã xuất {count, number} khách hàng ra tệp CSV.',
       exportedTruncated: 'Đã xuất {count, number} khách hàng đã tải ra tệp CSV (còn trang chưa tải).',
       headers: {
@@ -3625,7 +3625,7 @@ export const vi = {
     },
     csv: {
       exportButton: 'Xuất CSV',
-      exportAria: 'Xuất danh sách nhà cung cấp đã tải ra tệp CSV',
+      exportAria: 'Xuất CSV danh sách nhà cung cấp đã tải',
       exported: 'Đã xuất {count, number} nhà cung cấp ra tệp CSV.',
       exportedTruncated: 'Đã xuất {count, number} nhà cung cấp đã tải ra tệp CSV (còn trang chưa tải).',
       headers: {

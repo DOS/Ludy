@@ -7,13 +7,13 @@ import { join } from 'node:path';
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Customer, Party } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider, OrgCurrencyProvider } from '../src/i18n/provider.tsx';
+import { activeLocale, setActiveLocale } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import {
   PARTIES_CSV_UTF8_BOM,
   buildCustomersCsv,
@@ -184,13 +184,19 @@ async function renderInOrg(
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
-  return renderToString(
-    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-      <OrgCurrencyProvider currency={currency}>
-        <RouterProvider router={router} />
-      </OrgCurrencyProvider>
-    </IntlProvider>,
-  );
+  const prevLocale = activeLocale();
+  setActiveLocale(locale);
+  try {
+    return renderToString(
+      <I18nProvider>
+        <OrgCurrencyProvider currency={currency}>
+          <RouterProvider router={router} />
+        </OrgCurrencyProvider>
+      </I18nProvider>,
+    );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
 }
 
 describe('Customers & Vendors filters and decimal.js summaries (#12205)', () => {
@@ -460,7 +466,7 @@ describe('CustomersPage & VendorsPage SSR: filters, Global parity, skeletons, ta
     expect(html).toContain('data-testid="customers-export-csv"');
     expect(html).toMatch(/<p[^>]*role="status"[^>]*aria-live="polite"[^>]*data-testid="customers-filter-summary"/);
     expect(html).toContain('data-testid="customers-loaded-total"');
-    expect(html).toContain('1.250.000');
+    expect(html).toContain(formatMoney('1250000', 'vi', 'VND'));
     expect(html).toContain('accounting-table-region accounting-stacked-cv');
     expect(html).toContain('data-testid="customers-load-more"');
     expect(html).toMatch(/class="[^"]*\bmin-h-11\b[^"]*"[^>]*data-testid="customers-load-more"|data-testid="customers-load-more"[^>]*class="[^"]*\bmin-h-11\b/);
@@ -541,5 +547,11 @@ describe('CustomersPage & VendorsPage SSR: filters, Global parity, skeletons, ta
       );
     expect(flattenKeys(viMessages.customers).sort()).toEqual(flattenKeys(enMessages.customers).sort());
     expect(flattenKeys(viMessages.vendors).sort()).toEqual(flattenKeys(enMessages.vendors).sort());
+
+    // WCAG 2.5.3 label-content-name-mismatch: accessible name must include visible button text.
+    expect(viMessages.customers.csv.exportAria).toContain(viMessages.customers.csv.exportButton);
+    expect(enMessages.customers.csv.exportAria).toContain(enMessages.customers.csv.exportButton);
+    expect(viMessages.vendors.csv.exportAria).toContain(viMessages.vendors.csv.exportButton);
+    expect(enMessages.vendors.csv.exportAria).toContain(enMessages.vendors.csv.exportButton);
   });
 });
