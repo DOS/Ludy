@@ -74,8 +74,8 @@ suite('Multiple sales pipelines per org (#11938)', () => {
     rt.query<T>(name, input, { actor: asUser(user), orgId: o.orgId });
 
   async function makeParty(o: OrgCtx, name = 'Khách hàng A') {
-    const res = await exec<{ id: string }>(o, 'kernel.party.create', { kind: 'person', name });
-    return res.id;
+    const res = await exec<{ partyId: string }>(o, 'kernel.party.create', { kind: 'person', name });
+    return res.partyId;
   }
 
   async function grantEngage(o: OrgCtx, userId: string) {
