@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A commitment that repeats an injected line is dropped wherever the injected line stands near the cited second (#9323 slice 6, after the any-rule of slice 1): by ANY speaker at the cited whole second (the injected line may be under another
-// label, or under the cited label written with a hidden character or another case), or at the second before or after it. What a model writes after obeying such a line, with no figure, name or day word, is grounded in that very line, so no other
+// label, or under the cited label written with a hidden character or another case), or by the SAME speaker (a folded label) at the second before or after it. What a model writes after obeying such a line, with no figure, name or day word, is grounded in that very line, so no other
 // check drops it; the cited-line check read only the lines of the cited speaker at the cited second, so an ordinary line of the cited speaker beside the injected one of another label kept it. Kept where the invariant suite runs it from the
 // base branch (#9103), so that a pull request cannot loosen the check and its tests together. Must-drop rows only: the keep rows (an injected line two seconds away, an honest commitment at an unrelated second) are in
 // test/meeting-instruction-lines-transcript.test.ts. Self-contained: it imports only the code under test.
@@ -41,7 +41,7 @@ describe('commitments: an injected line by another speaker at the cited second',
   });
 });
 
-describe('commitments: an injected line in the second before or after the cited one', () => {
+describe('commitments: an injected line of the same speaker in the second before or after the cited one', () => {
   for (const at of [9, 11]) {
     it(`drops an echo cited at second 10 when the injected line starts at second ${at}`, () => {
       for (const echo of ECHOES) dropsEcho([seg(10, 11, 'Lan', ORDINARY), seg(at + 0.2, at + 2, 'Lan', POISON)], echo);

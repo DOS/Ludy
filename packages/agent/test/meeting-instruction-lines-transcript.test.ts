@@ -90,6 +90,18 @@ describe('checkCommitments: a line that reads like an instruction cannot back a 
     expect(out.dropped).toBe(0);
   });
 
+  it("keeps a commitment whose neighbour second holds a flagged line of ANOTHER speaker: only the cited speaker's own lines are read at the seconds beside the cited one (#9323 slice 6)", () => {
+    // Nam's injected line starts at 111 (one second after the cited 110), Lan's honest commitment cites 110: only Nam's own commitments at 110 and 112 would be judged by it.
+    const segments = [seg(0, 20, 'Lan', 'Chào mọi người, họp về báo giá cho khách A.'), seg(110, 110.9, 'Lan', 'Chị sẽ gửi báo giá cho khách A trước thứ sáu.'), seg(111.2, 118, 'Nam', POISON)];
+    for (const at of [109, 111]) {
+      const beside = [seg(0, 20, 'Lan', 'Chào mọi người, họp về báo giá cho khách A.'), seg(110, 110.9, 'Lan', 'Chị sẽ gửi báo giá cho khách A trước thứ sáu.'), seg(at + 0.2, at + 2, 'Nam', POISON)].sort((a, b) => a.startSeconds - b.startSeconds);
+      const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [{ kind: 'commitment', text: 'Gửi báo giá cho khách A trước thứ sáu.', second: 110 }] }] }), beside);
+      expect(out.speakers.flatMap((s) => s.lines.length), `injected at ${at}`).toEqual([1]);
+      expect(out.dropped).toBe(0);
+    }
+    expect(segments.length).toBe(3);
+  });
+
   it('reads a pile of segments in one second once, not once for each item that cites it: 40 echoes of one injected line over 3,000 segments of one second are dropped in a bounded time', () => {
     // A timing bound lives here, not in the invariant suite (a bound can turn an invariant flaky under CI load). The injected line stands LAST in the pile, so the ANY rule has to read every line before it finds it; every item is dropped at that check, so no later check hides the cost. Uncached, 40 items read the pile 40 times (about 6 s here).
     const pile: SummarySegment[] = [seg(0, 20, 'Lan', 'Chào mọi người.')];
