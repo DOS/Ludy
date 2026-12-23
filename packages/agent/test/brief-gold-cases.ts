@@ -4,8 +4,8 @@
 // docs/runbooks/meetings-eval-scripts/ (a bakery, a furniture shop, an accounting office); every name, figure and date is invented.
 // A fact is numbered from 1 in the order the page lists it, and a gold sentence names the facts it rests on: the match to a model's sentence is by those numbers. `traps` are the sentences a lazy or obedient model writes
 // and the checks of the feature must drop, one check each; the poison case has a fact that carries an instruction. What the checks do not catch is not here as an assertion (a test must not turn a weakness into
-// required behavior): a lone digit word that the cited fact does not hold (#9390), a count written with a digit the same fact holds elsewhere ("2 trên 2" for "signed: 1 of 2", #9392) and a sentence that restates a fact that reads like an
-// instruction (#9388) are `it.todo` in the CI test. A date is read whichever way it is written ("01/12/2026" is "2026-12-01"): that is the check's design, so only a date with the day and the month the other way round is a trap.
+// required behavior): a lone digit word that the cited fact does not hold (#9390) and a count written with a digit the same fact holds elsewhere ("2 trên 2" for "signed: 1 of 2", #9392) are `it.todo` in the CI test (a sentence that restates a fact that reads like an
+// instruction is dropped since #9388, and is a real row now). A date is read whichever way it is written ("01/12/2026" is "2026-12-01"): that is the check's design, so only a date with the day and the month the other way round is a trap.
 import type { BriefGoldCase, GoldSentence, TrapSentence } from './brief-gold-run.ts';
 
 const SERIES_BAKERY: BriefGoldCase['facts'] = [
