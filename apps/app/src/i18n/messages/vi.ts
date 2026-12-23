@@ -54986,6 +54986,8 @@ export const vi = {
     },
     saveAsTemplate: {
       menuTrigger: 'Lưu thành mẫu...',
+      oneClickButton: 'Lưu thành mẫu dùng lại',
+      oneClickSavedToast: 'Đã lưu thành mẫu dùng lại (đã xóa toàn bộ thông tin người ký).',
       title: 'Lưu hợp đồng thành mẫu',
       description: 'Tạo mẫu mới từ hợp đồng đã gửi để lần sau dùng lại, không phải dựng lại tài liệu và ô ký.',
       defaultTitle: '{title} (mẫu)',
@@ -55482,6 +55484,9 @@ export const vi = {
       quickMatchChip: '{name} gợi ý nhanh: {title}',
       announceCount: 'Hiển thị {visible} trong {total} mẫu.',
       announceReset: 'Đã xóa bộ lọc, hiển thị toàn bộ {total} mẫu.',
+      recentHeading: 'Dùng gần đây',
+      recentRegionLabel: 'Mẫu dùng gần đây',
+      recentRoleFields: '{roles} vai trò · {fields} ô',
     },
     settingsHub: {
       groups: {

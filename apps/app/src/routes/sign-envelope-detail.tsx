@@ -58,6 +58,7 @@ import { RenewalTermsCompareCard } from '../components/sign/renewal-terms-compar
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
 import { isSaveAsTemplateEligible, SaveAsTemplateDialog } from '../components/sign/save-as-template-dialog.tsx';
+import { isSaveAsReusableTemplateEligible } from '../lib/sign-template-filter.ts';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignFieldPalettePanel, SignPrepareStudio } from '../components/sign/sign-prepare-studio.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
@@ -1146,6 +1147,14 @@ export function SignEnvelopeDetailPage() {
     envelope &&
       isSaveAsTemplateEligible({ status: envelope.status, sourceKind: envelope.sourceKind, canWrite: hasWriterRole }),
   );
+  const canSaveAsReusableTemplate = Boolean(
+    envelope &&
+      isSaveAsReusableTemplateEligible({
+        status: envelope.status,
+        sourceKind: envelope.sourceKind,
+        canWrite: hasWriterRole,
+      }),
+  );
 
   const signerDirectoryQuery = useQuery({
     queryKey: ['sign', 'signer-directory', slug],
@@ -1194,6 +1203,32 @@ export function SignEnvelopeDetailPage() {
           params: { slug, id: res.envelopeId },
         });
       }
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  const saveReusableTemplateMutation = useMutation({
+    mutationFn: () =>
+      signApi.createTemplateFromEnvelope({
+        envelopeId: id,
+        roleLabelStyle: locale.startsWith('en') ? 'signer_en' : 'party_vi',
+      }),
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
+      toast(t('saveAsTemplate.oneClickSavedToast'), 'success', {
+        action: {
+          label: t('saveAsTemplate.openTemplateAction'),
+          run: () => {
+            if (slug) {
+              void navigate({
+                to: '/$slug/sign/templates',
+                params: { slug },
+                search: { template: res.templateId },
+              });
+            }
+          },
+        },
+      });
     },
     onError: (err) => toast(errorMessage(err), 'error'),
   });
@@ -3325,6 +3360,19 @@ export function SignEnvelopeDetailPage() {
                 data-testid="sign-detail-revision-btn"
               >
                 {t('revision.openButton')}
+              </Button>
+            ) : null}
+            {canSaveAsReusableTemplate ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 sm:min-h-9"
+                loading={saveReusableTemplateMutation.isPending}
+                disabled={saveReusableTemplateMutation.isPending}
+                onClick={() => saveReusableTemplateMutation.mutate()}
+                data-testid="sign-save-reusable-template-btn"
+              >
+                {t('saveAsTemplate.oneClickButton')}
               </Button>
             ) : null}
             {canVoid && (envelope.status === 'sent' || envelope.status === 'in_progress') ? (

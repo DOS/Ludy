@@ -17090,6 +17090,7 @@ export function createRpcHandler(
           }),
         ),
         create: os.sign.template.create.handler(signCommand('sign.template.create')),
+        create_from_envelope: os.sign.template.create_from_envelope.handler(signCommand('sign.template.create_from_envelope')),
         update: os.sign.template.update.handler(signCommand('sign.template.update')),
         shared_summary_set: os.sign.template.shared_summary_set.handler(signCommand('sign.template.shared_summary_set')),
         roles_set: os.sign.template.roles_set.handler(signCommand('sign.template.roles_set')),

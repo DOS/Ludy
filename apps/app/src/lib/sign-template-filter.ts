@@ -253,3 +253,48 @@ export function suggestTemplateQuickMatch<T extends TemplateFilterableItem>(
     intentKey: matchedRule.intentKey,
   };
 }
+
+export const RECENT_TEMPLATES_LIMIT = 4;
+
+const REUSABLE_TEMPLATE_ENVELOPE_STATUSES: ReadonlySet<string> = new Set([
+  'draft',
+  'sent',
+  'in_progress',
+  'completed',
+]);
+
+const CONFIDENTIAL_TEMPLATE_SOURCE_KINDS: ReadonlySet<string> = new Set([
+  'hr_contract',
+  'meeting_minutes',
+]);
+
+/**
+ * Selects the top N (default 4) non-archived templates ordered by most recent update
+ * for the Template Picker "Recent" ("Dùng gần đây") quick strip (#12008).
+ */
+export function selectRecentTemplates<T extends TemplateFilterableItem>(
+  items: readonly T[],
+  limit = RECENT_TEMPLATES_LIMIT,
+): T[] {
+  const safeLimit = Math.max(0, Math.floor(limit));
+  if (safeLimit === 0 || items.length === 0) return [];
+  return items
+    .filter((item) => item.status !== 'archived')
+    .sort(compareNewest)
+    .slice(0, safeLimit);
+}
+
+/**
+ * Whether an envelope can be converted in 1 click into a PII-stripped reusable template (#12008).
+ * Allowed for writers on draft, sent, in_progress, or completed non-confidential envelopes.
+ */
+export function isSaveAsReusableTemplateEligible(input: {
+  status: string | null | undefined;
+  sourceKind: string | null | undefined;
+  canWrite: boolean;
+}): boolean {
+  if (!input.canWrite) return false;
+  if (!input.status || !REUSABLE_TEMPLATE_ENVELOPE_STATUSES.has(input.status)) return false;
+  if (input.sourceKind && CONFIDENTIAL_TEMPLATE_SOURCE_KINDS.has(input.sourceKind)) return false;
+  return true;
+}
