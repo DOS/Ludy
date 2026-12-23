@@ -16553,6 +16553,88 @@ export const en = {
       readinessDecisions: '{count, plural, one {# decision} other {# decisions}}',
       readinessItems: '{count, plural, one {# action item} other {# action items}}',
     },
+    postHub: {
+      triggerLabel: 'Post-meeting hub',
+      triggerAriaWithPending: 'Post-meeting command center, {count, number} pending',
+      triggerAriaDone: 'Post-meeting command center, all done',
+      title: 'Post-meeting command center',
+      subtitleAiOn: 'All follow-up steps across {brand} in one place. Nothing runs without your approval.',
+      subtitleAiOff: 'All follow-up steps in one place (works with AI off). Nothing runs without your approval.',
+      progressPill: '{completed, number}/{total, number} done',
+      progressAria: 'Post-meeting progress: {completed, number} of {total, number} completed',
+      empty: 'No post-meeting follow-up actions apply to this meeting yet.',
+      allDone: 'All post-meeting steps are complete.',
+      tier1Title: 'Batch-approve safe internal actions',
+      tier1Hint: 'Internal tasks and notes only. External sends, eSign, and customer updates always require separate review.',
+      batchRunButton: 'Approve & run selected',
+      batchSelectedCount: '{count, number} selected',
+      batchSummaryAllOk: 'Completed {succeeded, plural, one {# selected action} other {# selected actions}}.',
+      batchSummaryPartial: 'Completed {succeeded, number} of {total, number}; {failed, number} need attention.',
+      batchItemSucceeded: 'Done',
+      batchItemFailed: 'Failed: {reason}',
+      batchActionUnavailable: 'This action is not wired on this view yet.',
+      batch: {
+        accept_clean_tasks: 'Create {count, plural, one {# clear team task} other {# clear team tasks}}',
+        save_minutes_note: 'Save published minutes as a Note',
+        save_personal_todos: 'Save {count, plural, one {# personal to-do} other {# personal to-dos}} to My Work',
+      },
+      tier2Title: 'Review & approve per channel',
+      reviewAction: 'Review & approve',
+      reviewActionAria: 'Review & approve: {item}',
+      vyDraftBadge: 'AI-assisted',
+      status: {
+        ready: 'Ready',
+        done: 'Done',
+        attention: 'Needs attention',
+      },
+      items: {
+        open_actions: {
+          title: 'Action items needing manual review',
+          desc: '{count, plural, one {# action item still needs} other {# action items still need}} an owner or due date.',
+        },
+        deal_update: {
+          title: 'CRM Deal update',
+          desc: 'Review the next step and note for the linked deal.',
+        },
+        portal_update: {
+          title: 'Client Portal draft',
+          desc: 'Review the client progress update draft before saving.',
+        },
+        next_meeting: {
+          title: 'Schedule next meeting',
+          desc: 'Block time on your calendar from the published follow-up date.',
+        },
+        email_followup: {
+          title: 'Follow-up email',
+          desc: 'Open the email composer, check recipients, and confirm before sending.',
+        },
+        zalo_send: {
+          title: 'Send via Zalo',
+          desc: 'Pick published minutes lines and send through Zalo.',
+        },
+        chat_post: {
+          title: 'Post to Slack / Teams',
+          desc: 'Preview the recap message and confirm sending to your chat channel.',
+        },
+        minutes_link: {
+          title: 'External share link',
+          desc: 'Create or manage a time-limited read-only link for external readers.',
+          activeCount: '{count, plural, one {# active link} other {# active links}} right now.',
+        },
+        pay_promise: {
+          title: 'Payment promise pause',
+          desc: 'Verify the payment commitment before pausing overdue reminders.',
+        },
+        minutes_esign: {
+          title: 'Minutes eSign',
+          desc: 'Open the eSign envelope from published minutes and verify signers.',
+        },
+        hr_attach: {
+          title: 'Attach to HR record',
+          desc: 'Review and confirm attaching minutes to the linked HR record.',
+        },
+      },
+    },
     // "Share minutes outside" (#4822): the organization setting card; off by default, an owner or admin changes it.
     minutesLinkSwitch: {
       title: 'Share minutes outside',
@@ -17432,6 +17514,10 @@ export const en = {
       emailCopyFailed: 'Could not copy email text. Copy it manually from the fields above.',
       reload: 'Reload the latest draft',
       queued: '{count} emails queued to send.',
+      groups: {
+        aiAnalysis: 'AI Analysis & Minutes',
+        historySeries: 'History & Meeting Series',
+      },
     },
     // Who answered the follow-up mail (Meetings #6102): the recorder's own panel under "Write a thank-you email", from replies that reached the Inbox with a verified sender.
     followupReplies: {
@@ -18855,6 +18941,14 @@ export const en = {
         copiedChecklist: 'Checklist copied',
         copiedChecklistStatus: 'Copied {count, plural, one {# action item} other {# action items}} to clipboard.',
         copyFailed: 'Could not copy. Try again.',
+      },
+      groups: {
+        label: 'Filter post-meeting groups',
+        all: 'All',
+        notes_tasks: 'Notes & Tasks',
+        crm_projects: 'CRM, Projects & Calendar',
+        delivery: 'Send & Share',
+        governance: 'Finance, eSign & HR',
       },
     },
     redaction: {
