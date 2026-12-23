@@ -109,8 +109,16 @@ function safeTemplateSections(raw: unknown): MinutesTemplateView['sections'] {
   return out;
 }
 
+let draftSectionCount = 0;
+
+// The uid only keys the React row, so a moved or removed section keeps its own DOM nodes; it is never submitted.
+function draftSection(fields: Omit<DraftSection, 'uid'>): DraftSection {
+  draftSectionCount += 1;
+  return { ...fields, uid: `draft-${draftSectionCount}` };
+}
+
 function toDraftSections(raw: unknown): DraftSection[] {
-  if (!Array.isArray(raw)) return [{ title: '', hint: '' }];
+  if (!Array.isArray(raw)) return [draftSection({ title: '', hint: '' })];
   const out: DraftSection[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
@@ -118,12 +126,12 @@ function toDraftSections(raw: unknown): DraftSection[] {
     const title = typeof rec.title === 'string' ? rec.title : '';
     const hint = typeof rec.hint === 'string' ? rec.hint : '';
     if (typeof rec.key === 'string' && SECTION_KEY_RE.test(rec.key)) {
-      out.push({ key: rec.key, title, hint });
+      out.push(draftSection({ key: rec.key, title, hint }));
     } else {
-      out.push({ title, hint });
+      out.push(draftSection({ title, hint }));
     }
   }
-  return out.length > 0 ? out : [{ title: '', hint: '' }];
+  return out.length > 0 ? out : [draftSection({ title: '', hint: '' })];
 }
 
 function normalizeTemplatesList(raw: unknown): MinutesTemplateView[] {
@@ -193,17 +201,21 @@ function useFocusLater() {
 }
 
 interface DraftSection {
+  uid: string;
   // Present for a section the template already has (it keeps its key), absent for a new one.
   key?: string;
   title: string;
   hint: string;
 }
 
+type SubmittedSection = Omit<DraftSection, 'uid'>;
+
 function TemplateForm({
   template,
   idPrefix,
   submitLabel,
   pending,
+  blocked = false,
   error,
   onSubmit,
   onCancel,
@@ -212,8 +224,10 @@ function TemplateForm({
   idPrefix: string;
   submitLabel: string;
   pending: boolean;
+  // Another action on the same template is in flight.
+  blocked?: boolean;
   error: unknown;
-  onSubmit: (name: string, sections: DraftSection[], onSettled: () => void) => boolean;
+  onSubmit: (name: string, sections: SubmittedSection[], onSettled: () => void) => boolean;
   onCancel?: () => void;
 }) {
   const t = useTranslations('minutesTemplates');
@@ -275,6 +289,7 @@ function TemplateForm({
     duplicateIndexes.size === 0;
   return (
     <form
+      id={`${idPrefix}-form`}
       className="mt-3 space-y-3 rounded-lg border p-3"
       onCompositionStart={() => {
         composingRef.current = true;
@@ -290,8 +305,8 @@ function TemplateForm({
       onSubmit={(e) => {
         e.preventDefault();
         if (composingRef.current || isImeComposing(e as unknown as ImeKeyboardEventLike)) return;
-        if (!ready || pending || submittingRef.current) return;
-        const normalizedSections: DraftSection[] = sections.map((s) => {
+        if (!ready || pending || blocked || submittingRef.current) return;
+        const normalizedSections: SubmittedSection[] = sections.map((s) => {
           const title = cleanTemplateText(s.title);
           const hint = cleanTemplateText(s.hint);
           return s.key !== undefined ? { key: s.key, title, hint } : { title, hint };
@@ -315,6 +330,7 @@ function TemplateForm({
           </label>
           <span
             className={`text-xs tabular-nums ${nameLength > TEMPLATE_NAME_MAX ? 'text-destructive' : 'text-muted-foreground'}`}
+            id={`${idPrefix}-name-count`}
             data-testid={`mt-name-counter-${idBase}`}
           >
             {nameLength} / {TEMPLATE_NAME_MAX}
@@ -326,6 +342,7 @@ function TemplateForm({
           value={name}
           maxLength={TEMPLATE_NAME_MAX}
           aria-invalid={nameLength > TEMPLATE_NAME_MAX || undefined}
+          aria-describedby={`${idPrefix}-name-count`}
           onChange={(e) => setName(e.target.value)}
         />
       </div>
@@ -343,13 +360,13 @@ function TemplateForm({
           const hintLength = codePointLength(cleanTemplateText(s.hint));
           const isDuplicateTitle = duplicateIndexes.has(i);
           return (
-            <li key={s.key ?? `new-${i}`} className="space-y-1 rounded border p-2" data-testid="minutes-template-section">
+            <li key={s.uid} className="space-y-1 rounded border p-2" data-testid="minutes-template-section">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <label htmlFor={`${idPrefix}-title-${i}`} className="text-xs font-medium">
                     {t('sectionTitle', { n: String(i + 1) })}
                   </label>
-                  <span className={`text-xs tabular-nums ${titleLength > SECTION_TITLE_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
+                  <span id={`${idPrefix}-title-count-${i}`} className={`text-xs tabular-nums ${titleLength > SECTION_TITLE_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
                     {titleLength} / {SECTION_TITLE_MAX}
                   </span>
                 </div>
@@ -397,7 +414,7 @@ function TemplateForm({
                 value={s.title}
                 maxLength={SECTION_TITLE_MAX}
                 aria-invalid={isDuplicateTitle || titleLength > SECTION_TITLE_MAX || undefined}
-                aria-describedby={isDuplicateTitle ? `${idPrefix}-dup-${i}` : undefined}
+                aria-describedby={isDuplicateTitle ? `${idPrefix}-dup-${i} ${idPrefix}-title-count-${i}` : `${idPrefix}-title-count-${i}`}
                 onChange={(e) => change(i, { title: e.target.value })}
               />
               {isDuplicateTitle && (
@@ -409,7 +426,7 @@ function TemplateForm({
                 <label htmlFor={`${idPrefix}-hint-${i}`} className="text-xs font-medium text-muted-foreground">
                   {t('sectionHint')}
                 </label>
-                <span className={`text-xs tabular-nums ${hintLength > SECTION_HINT_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
+                <span id={`${idPrefix}-hint-count-${i}`} className={`text-xs tabular-nums ${hintLength > SECTION_HINT_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
                   {hintLength} / {SECTION_HINT_MAX}
                 </span>
               </div>
@@ -418,6 +435,8 @@ function TemplateForm({
                 value={s.hint}
                 maxLength={SECTION_HINT_MAX}
                 aria-invalid={hintLength > SECTION_HINT_MAX || undefined}
+                aria-describedby={`${idPrefix}-hint-count-${i}`}
+                className="max-md:min-h-11"
                 rows={2}
                 onChange={(e) => change(i, { hint: e.target.value })}
               />
@@ -436,13 +455,13 @@ function TemplateForm({
           onClick={() => {
             if (sections.length >= SECTIONS_MAX) return;
             const nextIndex = sections.length;
-            setSections((all) => (all.length >= SECTIONS_MAX ? all : [...all, { title: '', hint: '' }]));
+            setSections((all) => (all.length >= SECTIONS_MAX ? all : [...all, draftSection({ title: '', hint: '' })]));
             focusLater(`${idPrefix}-title-${nextIndex}`);
           }}
         >
           {t('addSection')}
         </Button>
-        <Button type="submit" size="sm" className="max-md:min-h-11 max-md:min-w-11" loading={pending} disabled={!ready || pending}>
+        <Button type="submit" size="sm" className="max-md:min-h-11 max-md:min-w-11" loading={pending} disabled={!ready || pending || blocked}>
           {submitLabel}
         </Button>
         {onCancel && (
@@ -506,7 +525,7 @@ function TemplateRow({
     mutationFn: (v: {
       templateId: string;
       name: string;
-      sections: DraftSection[];
+      sections: SubmittedSection[];
       org: OrgSnapshot;
       seq: number;
       onDone: () => void;
@@ -609,8 +628,16 @@ function TemplateRow({
     },
   });
 
-  const handleUpdate = (nextName: string, nextSections: DraftSection[], onDone: () => void): boolean => {
-    if (updateInFlightRef.current || update.isPending || template.archived) return false;
+  const rowInFlight = () => updateInFlightRef.current || archiveInFlightRef.current || duplicateInFlightRef.current;
+  const rowBusy = update.isPending || archive.isPending || duplicate.isPending;
+  const isEditing = editing && !template.archived;
+
+  useEffect(() => {
+    if (template.archived) setEditing(false);
+  }, [template.archived]);
+
+  const handleUpdate = (nextName: string, nextSections: SubmittedSection[], onDone: () => void): boolean => {
+    if (rowInFlight() || rowBusy || template.archived) return false;
     const org = captureOrgSnapshot();
     const seq = ++updateSeqRef.current;
     updateInFlightRef.current = true;
@@ -620,7 +647,7 @@ function TemplateRow({
   };
 
   const handleArchive = () => {
-    if (archiveInFlightRef.current || archive.isPending || template.archived) return;
+    if (rowInFlight() || rowBusy || template.archived) return;
     const org = captureOrgSnapshot();
     const seq = ++archiveSeqRef.current;
     archiveInFlightRef.current = true;
@@ -629,7 +656,7 @@ function TemplateRow({
   };
 
   const handleDuplicate = () => {
-    if (duplicateInFlightRef.current || duplicate.isPending || !canDuplicate || sections.length === 0) return;
+    if (rowInFlight() || rowBusy || !canDuplicate || sections.length === 0) return;
     const payload = duplicateTemplatePayload({ name: template.name, sections }, t('copySuffix'), activeNames);
     const org = captureOrgSnapshot();
     const seq = ++duplicateSeqRef.current;
@@ -676,9 +703,10 @@ function TemplateRow({
               size="sm"
               variant="outline"
               className="max-md:min-h-11 max-md:min-w-11"
-              aria-expanded={editing}
+              aria-expanded={isEditing}
+              aria-controls={isEditing ? `${formIdPrefix}-form` : undefined}
               aria-describedby={nameTextId}
-              disabled={archive.isPending}
+              disabled={rowBusy}
               onClick={() => {
                 if (!editing) {
                   setUpdateError(null);
@@ -698,7 +726,7 @@ function TemplateRow({
                 variant="outline"
                 className="max-md:min-h-11 max-md:min-w-11"
                 loading={duplicate.isPending}
-                disabled={duplicate.isPending || archive.isPending || sections.length === 0}
+                disabled={rowBusy || sections.length === 0}
                 aria-describedby={nameTextId}
                 data-testid="minutes-templates-duplicate"
                 onClick={handleDuplicate}
@@ -707,14 +735,14 @@ function TemplateRow({
               </Button>
             )}
             <ConfirmDialog
-              disabled={archive.isPending}
+              disabled={rowBusy}
               render={
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   loading={archive.isPending}
-                  disabled={archive.isPending}
+                  disabled={rowBusy}
                   className="max-md:min-h-11 max-md:min-w-11"
                   aria-describedby={nameTextId}
                 >
@@ -730,7 +758,7 @@ function TemplateRow({
           </div>
         )}
       </div>
-      {!editing && sections.length > 0 && (
+      {!isEditing && sections.length > 0 && (
         <ol className="mt-2 list-decimal space-y-0.5 pl-5 text-xs text-muted-foreground">
           {sections.map((s, i) => (
             <li key={s.key || `section-${i + 1}`}>{s.title}</li>
@@ -739,12 +767,13 @@ function TemplateRow({
       )}
       {archiveError ? <ErrorText>{errorMessage(archiveError)}</ErrorText> : null}
       {duplicateError ? <ErrorText>{errorMessage(duplicateError)}</ErrorText> : null}
-      {editing && !template.archived && (
+      {isEditing && (
         <TemplateForm
           template={template}
           idPrefix={formIdPrefix}
           submitLabel={t('save')}
           pending={update.isPending}
+          blocked={archive.isPending || duplicate.isPending}
           error={updateError}
           onSubmit={handleUpdate}
           onCancel={() => {
@@ -792,7 +821,7 @@ function NewTemplate({
   const create = useMutation({
     mutationFn: (v: {
       name: string;
-      sections: DraftSection[];
+      sections: SubmittedSection[];
       org: OrgSnapshot;
       seq: number;
       onDone: () => void;
@@ -826,7 +855,7 @@ function NewTemplate({
     },
   });
 
-  const handleCreate = (nextName: string, nextSections: DraftSection[], onDone: () => void): boolean => {
+  const handleCreate = (nextName: string, nextSections: SubmittedSection[], onDone: () => void): boolean => {
     if (createInFlightRef.current || create.isPending || activeCount >= TEMPLATES_ACTIVE_MAX) return false;
     const org = captureOrgSnapshot();
     const seq = ++createSeqRef.current;
