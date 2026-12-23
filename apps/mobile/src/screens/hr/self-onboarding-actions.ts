@@ -12,6 +12,7 @@ import {
   buildPreboardingShareUrl,
   buildQuickAddEmployeeInput,
   buildSelfOnboardingInviteCreateInput,
+  buildSelfOnboardingInviteListInput,
   canManageHrSelfOnboarding,
   classifyAmbiguousEmployeeMatches,
   classifySelfOnboardingError,
@@ -135,7 +136,41 @@ export async function loadHrSelfOnboardingInvites(
     return { ok: false, reason: 'offline' };
   }
   try {
-    const value = await deps.client.hr.preboarding.list(status ? { status } : {});
+    const value = await deps.client.hr.preboarding.list(
+      buildSelfOnboardingInviteListInput(status ? { status } : undefined),
+    );
+    return { ok: true, value };
+  } catch (error) {
+    return mapError(error, deps.onKernelError);
+  }
+}
+
+export async function loadSubmittedSelfOnboardingInvites(
+  deps: HrSelfOnboardingActionDeps,
+  role: OrgRole,
+): Promise<HrSelfOnboardingOutcome<HrPreboardingInviteListResult>> {
+  return loadHrSelfOnboardingInvites(deps, role, 'submitted');
+}
+
+export async function loadPendingSelfOnboardingInvitesForEmployee(
+  deps: HrSelfOnboardingActionDeps,
+  employeeId: string,
+  role: OrgRole,
+): Promise<HrSelfOnboardingOutcome<HrPreboardingInviteListResult>> {
+  if (!canManageHrSelfOnboarding(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  if (deps.isOffline) {
+    return { ok: false, reason: 'offline' };
+  }
+  const cleanEmployeeId = employeeId.trim();
+  if (!cleanEmployeeId) {
+    return { ok: false, reason: 'validation' };
+  }
+  try {
+    const value = await deps.client.hr.preboarding.list(
+      buildSelfOnboardingInviteListInput({ status: 'pending', employeeId: cleanEmployeeId }),
+    );
     return { ok: true, value };
   } catch (error) {
     return mapError(error, deps.onKernelError);

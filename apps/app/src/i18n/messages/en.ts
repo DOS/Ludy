@@ -58828,6 +58828,18 @@ export const en = {
       copyFailed: 'Could not copy to clipboard. Please try again.',
       copyFailedMintedLink: 'A new link was created, but copying failed. Copy it from the newly created signing links card.',
     },
+    monthlyValue: {
+      sectionAria: 'Monthly contract value and pending deposit rollup',
+      title: 'Monthly contract value',
+      excludesHrLabel: 'Excludes HR contracts',
+      excludesHrWithCount: 'Excluded {count} HR contract(s)',
+      signedThisMonthLabel: 'Signed this month',
+      awaitingSignatureLabel: 'Awaiting signature',
+      pendingDepositLabel: 'Pending deposits',
+      contractCount: '{count} contracts',
+      depositCount: '{count} deposits',
+      emptyBucket: '-',
+    },
     bulkPublicV2: {
       progressTitle: 'Bulk send progress',
       progressAria: 'Bulk send progress: {percent}%, {completed} of {total} recipients sent',
