@@ -10,6 +10,8 @@
 // - email.sender_domain.list: what the Email screen reads.
 // - email.sender.from: the From a mail of a stream may carry (domain.ts resolveFrom), for the other modules that send mail.
 // - email.sender.verified_domains: the names of the org's verified sender domains and nothing else, for the modules that must know which domains are the org's own (#12177).
+// - email.sender.transactional_from: the same for a transactional mail that another module's template builds in the mail worker (the meeting follow-up, #12170), read as the system
+//   per mail, with the domain's id and DKIM selector so the worker signs it; null when the org has no verified domain.
 import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -18,6 +20,7 @@ import {
   zEmailApiGuardEvaluateInput,
   zEmailApiGuardResumeInput,
   zEmailFromInput,
+  zEmailTransactionalFromInput,
   zEmailSenderDomainAdd,
   zEmailSenderDomainRecordCheck,
   zEmailSenderDomainRef,
@@ -31,6 +34,7 @@ import {
   type EmailDeliverabilityHealth,
   type EmailDmarcPolicy,
   type EmailFrom,
+  type EmailTransactionalFrom,
   type EmailGuardPauseReason,
   type EmailSenderDomain,
   type EmailSenderDomainList,
@@ -963,6 +967,37 @@ export const emailSenderVerifiedDomains = defineQuery({
   },
 });
 
+// (#12170) The From of a transactional mail that another module's template builds in the mail worker (the meeting follow-up): the org's first verified domain
+// (the default one first, as `resolveFrom` orders them) whose DKIM record was found, with its id and DKIM selector, so the worker signs it; null when the org
+// has none, and the caller then leaves the From as it was, the deployment's own sender. The local part is always `no-reply`: the query takes no input. The worker
+// reads it as the system, per mail, so a domain removed or failing after the mail was queued is not used.
+export const emailSenderTransactionalFrom = defineQuery({
+  name: 'email.sender.transactional_from',
+  input: zEmailTransactionalFromInput,
+  access: 'system',
+  handler: async (ctx): Promise<EmailTransactionalFrom> => {
+    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
+    const rows = await domainsOf(ctx);
+    // The worker signs this mail with the domain's DKIM key, so only a domain whose DKIM record was found qualifies (`email.sender.from`, shared with the campaigns,
+    // also accepts an SPF-only domain; that rule stays as it is).
+    const domains: SenderDomainState[] = rows
+      .filter((r) => r.dkim_ok === true)
+      .map((r) => ({
+        domain: r.domain,
+        status: r.status,
+        isDefault: r.is_default,
+        spfOk: r.spf_ok,
+        dkimOk: r.dkim_ok,
+        dmarcPresent: r.dmarc_present,
+      }));
+    const decision = resolveFrom({ stream: 'transactional', orgName: tenant?.name ?? '', orgReplyTo: null, deploymentFrom: '', domains });
+    if (!decision.ok || !decision.domain) return { sender: null };
+    const matched = rows.find((r) => r.domain === decision.domain);
+    if (!matched) return { sender: null };
+    return { sender: { address: decision.address, name: decision.name, domain: decision.domain, senderDomainId: matched.id, dkimSelector: matched.dkim_selector } };
+  },
+});
+
 const zEmailMarketingSpfPendingInput = z.strictObject({ messageId: z.string().uuid() });
 
 // System-only guard called by the mail worker before transitioning a queued marketing mail to `sending`.
@@ -1011,4 +1046,4 @@ export const senderCommands = [
   emailApiGuardEvaluate,
   emailApiGuardResume,
 ];
-export const senderQueries = [emailSenderDomainList, emailSenderFrom, emailSenderVerifiedDomains, emailDeliverabilityHealth, emailSenderMarketingSpfPending];
+export const senderQueries = [emailSenderDomainList, emailSenderFrom, emailSenderVerifiedDomains, emailSenderTransactionalFrom, emailDeliverabilityHealth, emailSenderMarketingSpfPending];

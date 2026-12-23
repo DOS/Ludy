@@ -1665,4 +1665,141 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       finalState.rows[0]?.user_id === o.admin && finalState.rows[0]?.cancelled_by === o.admin,
     ).toBe(false);
   });
+
+  it('paginates hr.self.commission.statement.list deterministically by keyset cursor with full summary and strict scope isolation (#11090)', async () => {
+    const o = await setupMultiUserOrg();
+
+    // Create 5 commission lines for Rep A in 2026-12 (3 approved, 1 draft, 1 rejected),
+    // 1 line for Rep A in 2026-11, and 1 line for Rep B in 2026-12.
+    const decLineIds: string[] = [];
+    for (let idx = 1; idx <= 5; idx += 1) {
+      const created = await o.exec<HrCommissionStatementActionResult>(
+        o.owner,
+        'hr.commission.statement.create_manual',
+        {
+          periodMonth: '2026-12',
+          employeeId: o.empAId,
+          sourceOrderNumber: `SO-PAG-12-${idx}`,
+          grossRevenueVnd: String(idx * 10_000_000),
+        },
+      );
+      decLineIds.push(created.lineId);
+    }
+
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: decLineIds[0]! });
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: decLineIds[1]! });
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: decLineIds[2]! });
+    await o.exec(o.admin, 'hr.commission.statement.reject', {
+      lineId: decLineIds[4]!,
+      decisionNote: 'Duplicate order entry',
+    });
+
+    const novLineA = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empAId,
+        sourceOrderNumber: 'SO-PAG-11-1',
+        grossRevenueVnd: '15000000',
+      },
+    );
+    const decLineB = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-12',
+        employeeId: o.empBId,
+        sourceOrderNumber: 'SO-PAG-B-1',
+        grossRevenueVnd: '20000000',
+      },
+    );
+
+    const fullDec = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { periodMonth: '2026-12', limit: 20 },
+    );
+    expect(fullDec.items).toHaveLength(5);
+    expect(fullDec.hasMore).toBe(false);
+    expect(fullDec.nextCursor).toBeNull();
+
+    // Walk all 5 lines in pages of 2; every page preserves the full-period summary
+    const p1 = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { periodMonth: '2026-12', limit: 2 },
+    );
+    expect(p1.items).toHaveLength(2);
+    expect(p1.hasMore).toBe(true);
+    expect(p1.nextCursor).toBe(p1.items[1]!.id);
+    expect(p1.summary).toEqual(fullDec.summary);
+
+    const p2 = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { periodMonth: '2026-12', limit: 2, cursor: p1.nextCursor! },
+    );
+    expect(p2.items).toHaveLength(2);
+    expect(p2.hasMore).toBe(true);
+    expect(p2.nextCursor).toBe(p2.items[1]!.id);
+    expect(p2.summary).toEqual(fullDec.summary);
+
+    const p3 = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { periodMonth: '2026-12', limit: 2, cursor: p2.nextCursor! },
+    );
+    expect(p3.items).toHaveLength(1);
+    expect(p3.hasMore).toBe(false);
+    expect(p3.nextCursor).toBeNull();
+    expect(p3.summary).toEqual(fullDec.summary);
+
+    const pagedIds = [...p1.items, ...p2.items, ...p3.items].map((item) => item.id);
+    expect(pagedIds).toEqual(fullDec.items.map((item) => item.id));
+    expect(new Set(pagedIds).size).toBe(5);
+
+    // Status filter + cursor pagination returns only approved lines across pages
+    const approvedP1 = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { periodMonth: '2026-12', status: 'approved', limit: 2 },
+    );
+    expect(approvedP1.items).toHaveLength(2);
+    expect(approvedP1.items.every((item) => item.status === 'approved')).toBe(true);
+    expect(approvedP1.hasMore).toBe(true);
+    expect(approvedP1.nextCursor).toBe(approvedP1.items[1]!.id);
+
+    const approvedP2 = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { periodMonth: '2026-12', status: 'approved', limit: 2, cursor: approvedP1.nextCursor! },
+    );
+    expect(approvedP2.items).toHaveLength(1);
+    expect(approvedP2.items[0]!.status).toBe('approved');
+    expect(approvedP2.hasMore).toBe(false);
+    expect(approvedP2.nextCursor).toBeNull();
+    expect(
+      new Set([...approvedP1.items, ...approvedP2.items].map((item) => item.id)).size,
+    ).toBe(3);
+
+    // Foreign employee cursor and cross-period cursor fail closed to an empty page without leaking data
+    const foreignCursorPage = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { periodMonth: '2026-12', limit: 10, cursor: decLineB.lineId },
+    );
+    expect(foreignCursorPage.items).toEqual([]);
+    expect(foreignCursorPage.hasMore).toBe(false);
+    expect(foreignCursorPage.nextCursor).toBeNull();
+
+    const crossPeriodCursorPage = await o.query<HrSelfCommissionStatementListResult>(
+      o.repA,
+      'hr.self.commission.statement.list',
+      { periodMonth: '2026-12', limit: 10, cursor: novLineA.lineId },
+    );
+    expect(crossPeriodCursorPage.items).toEqual([]);
+    expect(crossPeriodCursorPage.hasMore).toBe(false);
+    expect(crossPeriodCursorPage.nextCursor).toBeNull();
+  });
 });
