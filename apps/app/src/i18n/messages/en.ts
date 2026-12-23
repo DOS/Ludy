@@ -49712,6 +49712,7 @@ export const en = {
       SIGN_ENVELOPE_EXPIRED: 'This signing envelope has expired.',
       SIGN_ENVELOPE_NOT_ACTIVE: 'This signing envelope is not currently awaiting signatures.',
       SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED: 'Externally archived signed contracts cannot be converted into reusable templates.',
+      SIGN_ENVELOPE_LINEAGE_DEPTH_EXCEEDED: 'Envelope duplication history is too deep to verify safely as a reusable template.',
       SIGN_DOCX_MERGE_PENDING: 'Word merge is still in progress; duplicate the source template instead.',
       SIGN_MERGED_ENVELOPE_CONTAINS_VALUES: 'This PDF already contains customer-specific or merged values and cannot be saved as a reusable template.',
       SIGN_ENVELOPE_EXTERNAL_ARCHIVED: 'Externally signed archived PDFs cannot be sealed by Ludy.',

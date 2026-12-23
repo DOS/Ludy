@@ -49738,6 +49738,7 @@ export const vi = {
       SIGN_ENVELOPE_EXPIRED: 'Hồ sơ ký này đã hết hạn',
       SIGN_ENVELOPE_NOT_ACTIVE: 'Hồ sơ ký này hiện không ở trạng thái chờ ký',
       SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED: 'Hợp đồng đã ký từ bên ngoài không thể lưu thành mẫu dùng lại',
+      SIGN_ENVELOPE_LINEAGE_DEPTH_EXCEEDED: 'Lịch sử nhân bản hồ sơ quá sâu để kiểm tra an toàn khi lưu thành mẫu dùng lại',
       SIGN_DOCX_MERGE_PENDING: 'Tài liệu Word đang được trộn dữ liệu, vui lòng nhân bản từ mẫu gốc',
       SIGN_MERGED_ENVELOPE_CONTAINS_VALUES: 'Tài liệu PDF đã chứa dữ liệu riêng của khách hàng hoặc dữ liệu trộn nên không thể lưu thành mẫu dùng lại',
       SIGN_ENVELOPE_EXTERNAL_ARCHIVED: 'Hợp đồng đã ký ngoài không hỗ trợ niêm phong điện tử của Ludy',
