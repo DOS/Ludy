@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { isGlobalPack } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -204,6 +205,7 @@ export function JournalPage() {
   // A failed read of a later page keeps the entries already loaded on screen: the error replaces the list only when there is nothing to show.
   const journal = { data: loaded, isPending: pages.isPending, isSuccess: pages.isSuccess, error: pages.data ? null : pages.error, refetch: pages.refetch, isFetching: pages.isFetching };
   const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   const notes = notesInstalled();
 
   const download = async (path: string, filename: string) => {
@@ -249,7 +251,7 @@ export function JournalPage() {
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
-        info={t('subtitleInfo')}
+        info={isGlobalOrg ? t('intl.subtitleInfo') : t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-2">
             {/* One primary action; the exports and the year-end and opening-balance actions sit in two menus (#3601). The exports are hidden once the journal is known to be empty: the empty journal says what fills it, and a range being read again keeps the menu in place. */}
@@ -261,9 +263,13 @@ export function JournalPage() {
                 </MenuTrigger>
                 <MenuContent>
                   <MenuItem onClick={() => startExport(exportXlsx)}>{t('export')}</MenuItem>
-                  <MenuItem onClick={() => startExport(exportMisa)}>{t('exportMisa')}</MenuItem>
-                  <MenuItem onClick={() => startExport(exportMisaGoods)}>{t('exportMisaGoods')}</MenuItem>
-                  <MenuItem onClick={() => startExport(exportMisaSales)}>{t('exportMisaSales')}</MenuItem>
+                  {!isGlobalOrg && (
+                    <>
+                      <MenuItem onClick={() => startExport(exportMisa)}>{t('exportMisa')}</MenuItem>
+                      <MenuItem onClick={() => startExport(exportMisaGoods)}>{t('exportMisaGoods')}</MenuItem>
+                      <MenuItem onClick={() => startExport(exportMisaSales)}>{t('exportMisaSales')}</MenuItem>
+                    </>
+                  )}
                   <MenuItem onClick={() => setTemplateDrawerOpen(true)}>{tTemplates('trigger')}</MenuItem>
                 </MenuContent>
               </Menu>
@@ -333,10 +339,17 @@ export function JournalPage() {
           clearLabel={t('clearFilter')}
         />
       </Card>
-      <MisaCheckPanel formats={['misa_sme_purchases', 'misa_sme_goods_purchases', 'misa_sme_sales']} from={from} to={to} legalEntityId={entity.legalEntityId} />
-      {(exportXlsx.error || exportMisa.error || exportMisaGoods.error || exportMisaSales.error) && (
+      {!isGlobalOrg && (
+        <MisaCheckPanel formats={['misa_sme_purchases', 'misa_sme_goods_purchases', 'misa_sme_sales']} from={from} to={to} legalEntityId={entity.legalEntityId} />
+      )}
+      {(exportXlsx.error || (!isGlobalOrg && (exportMisa.error || exportMisaGoods.error || exportMisaSales.error))) && (
         <div className="mb-4">
-          <ErrorText>{errorMessage(exportXlsx.error ?? exportMisa.error ?? exportMisaGoods.error ?? exportMisaSales.error)}</ErrorText>
+          <ErrorText>
+            {errorMessage(
+              exportXlsx.error ??
+                (isGlobalOrg ? null : (exportMisa.error ?? exportMisaGoods.error ?? exportMisaSales.error)),
+            )}
+          </ErrorText>
         </div>
       )}
       {journal.isPending ? (

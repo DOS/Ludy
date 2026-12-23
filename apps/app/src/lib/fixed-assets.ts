@@ -1,9 +1,10 @@
 // The register of fixed assets and prepaid costs (#919): the form's defaults and checks, the months offered for a
 // depreciation and the label of a month. The kernel decides every rule again (modules/finance/src/fixed-assets.ts);
 // these only spare a round trip.
-import type { FixedAsset, FixedAssetCreate, UnregisteredAsset } from '@ludy/kernel-contract';
+import { isInternationalRegime, type AccountingRegime, type FixedAsset, type FixedAssetCreate, type UnregisteredAsset } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
-import { amountUnits, normalizeAmount } from './vouchers.ts';
+import type { Locale } from '../i18n/locale.ts';
+import { amountUnits, isVoucherAmount, minorUnitsOf, normalizeAmount } from './vouchers.ts';
 
 export type FixedAssetKind = FixedAssetCreate['kind'];
 export type FixedAssetTabFilter = 'all' | 'prepaid' | 'fixed_asset';
@@ -42,38 +43,67 @@ export interface FixedAssetForm {
 
 export type FixedAssetFormProblem = 'name' | 'cost' | 'accounts' | 'startMonth' | 'months' | 'broughtForward';
 
-// The usual accounts of each kind under TT133: a machine on 2111 depreciated through 2141, a prepaid cost on 242;
-// both to general and administrative expenses (6422) until the user picks another.
-export function defaultAccounts(kind: FixedAssetKind): Pick<FixedAssetForm, 'assetAccount' | 'accumulatedAccount' | 'expenseAccount'> {
+export interface FixedAssetValidationOptions {
+  currency?: string | undefined;
+  locale?: Locale | undefined;
+  regime?: AccountingRegime | undefined;
+}
+
+// Default accounts of each kind by accounting regime:
+// - International (us_gaap, uk_gaap, ifrs_sme): PPE 1500 / Accumulated Depreciation 1510, Prepaid 1300; Admin expense 6200.
+// - Vietnam (tt133, tt99): machine on 2111 depreciated through 2141, prepaid cost on 242; G&A expense 6422.
+export function defaultAccounts(
+  kind: FixedAssetKind,
+  regime?: AccountingRegime,
+): Pick<FixedAssetForm, 'assetAccount' | 'accumulatedAccount' | 'expenseAccount'> {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    return kind === 'fixed_asset'
+      ? { assetAccount: '1500', accumulatedAccount: '1510', expenseAccount: '6200' }
+      : { assetAccount: '1300', accumulatedAccount: '', expenseAccount: '6200' };
+  }
   return kind === 'fixed_asset'
     ? { assetAccount: '2111', accumulatedAccount: '2141', expenseAccount: '6422' }
     : { assetAccount: '242', accumulatedAccount: '', expenseAccount: '6422' };
 }
 
 const MONTH = /^(20\d{2}|2100)-(0[1-9]|1[0-2])$/;
-const WHOLE = /^\d{1,15}$/;
 
-function accountsFit(form: FixedAssetForm): boolean {
-  const { kind, assetAccount: a, accumulatedAccount: acc, expenseAccount: e } = form;
+export function accountsFit(form: FixedAssetForm, regime?: AccountingRegime): boolean {
+  const a = form.assetAccount.trim();
+  const acc = form.accumulatedAccount.trim();
+  const e = form.expenseAccount.trim();
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    const expense = e !== '8900' && (/^(?:[568]|71|79)/.test(e) || e === '1220');
+    if (form.kind === 'fixed_asset') {
+      return ((a === '1500' && acc === '1510') || (a === '1600' && acc === '1610')) && expense;
+    }
+    return a === '1300' && acc === '' && expense;
+  }
   const expense = /^[68]/.test(e) || e.startsWith('154');
-  if (kind === 'fixed_asset') return (a.startsWith('211') || a.startsWith('213')) && acc.startsWith('214') && expense;
-  return a.startsWith('242') && acc.trim() === '' && expense;
+  if (form.kind === 'fixed_asset') return (a.startsWith('211') || a.startsWith('213')) && acc.startsWith('214') && expense;
+  return a.startsWith('242') && acc === '' && expense;
 }
 
 // The form's checks in the order it shows the fields; each problem sits under its field (DESIGN.md §4.2, #2004), the
 // accounts' under the last account field.
 export const FIXED_ASSET_FORM_FIELDS: readonly FixedAssetFormProblem[] = ['name', 'cost', 'accounts', 'startMonth', 'months', 'broughtForward'];
 
-export function fixedAssetFieldProblem(form: FixedAssetForm, field: FixedAssetFormProblem): boolean {
+export function fixedAssetFieldProblem(
+  form: FixedAssetForm,
+  field: FixedAssetFormProblem,
+  options?: FixedAssetValidationOptions,
+): boolean {
+  const currency = options?.currency ?? 'VND';
+  const locale = options?.locale;
   switch (field) {
     case 'name':
       return form.name.trim() === '';
     case 'cost': {
-      const cost = normalizeAmount(form.cost);
-      return !WHOLE.test(cost) || !/[1-9]/.test(cost);
+      const cost = normalizeAmount(form.cost, currency, locale);
+      return !isVoucherAmount(cost, currency);
     }
     case 'accounts':
-      return !accountsFit(form);
+      return !accountsFit(form, options?.regime);
     case 'startMonth':
       return !MONTH.test(form.startMonth);
     case 'months': {
@@ -81,47 +111,58 @@ export function fixedAssetFieldProblem(form: FixedAssetForm, field: FixedAssetFo
       return !/^\d{1,3}$/.test(form.months.trim()) || months < 1 || months > 600;
     }
     case 'broughtForward':
-      return broughtForwardProblem(form);
+      return broughtForwardProblem(form, options);
   }
 }
 
 // What the opening entry carries for the asset, as typed: both or neither, and (for a fixed asset only) an amount above 0 and not above the cost, with months of use from 1 to the months of use; the whole cost exactly
 // when every month is used. The kernel checks the rest against the books' start (the months must run exactly to it).
-function broughtForwardProblem(form: FixedAssetForm): boolean {
-  const amountText = normalizeAmount(form.broughtAmount ?? '');
+function broughtForwardProblem(form: FixedAssetForm, options?: FixedAssetValidationOptions): boolean {
+  const currency = options?.currency ?? 'VND';
+  const locale = options?.locale;
+  const amountText = normalizeAmount(form.broughtAmount ?? '', currency, locale);
   const monthsText = (form.broughtMonths ?? '').trim();
   // A prepaid cost carries nothing in this way (its panel is not shown, and the input leaves the fields out).
   if (form.kind !== 'fixed_asset' || (amountText === '' && monthsText === '')) return false;
-  const amount = amountUnits(amountText);
+  if (!isVoucherAmount(amountText, currency) || !/^\d{1,3}$/.test(monthsText)) return true;
   const months = Number(monthsText);
-  const cost = amountUnits(normalizeAmount(form.cost));
+  if (months < 1) return true;
+  const amount = money(amountText);
+  const costText = normalizeAmount(form.cost, currency, locale);
+  const cost = isVoucherAmount(costText, currency) ? money(costText) : null;
   const total = Number(form.months);
-  if (amount === null || amount <= 0n || !/^\d{1,3}$/.test(monthsText) || months < 1) return true;
-  if (cost !== null && amount > cost) return true;
+  if (cost !== null && amount.greaterThan(cost)) return true;
   if (Number.isInteger(total) && total >= 1) {
     if (months > total) return true;
-    if (cost !== null && (months === total) !== (amount === cost)) return true;
+    if (cost !== null && (months === total) !== amount.equals(cost)) return true;
   }
   return false;
 }
 
 // The first problem of the form, or null when it can be sent.
-export function fixedAssetFormProblem(form: FixedAssetForm): FixedAssetFormProblem | null {
-  return FIXED_ASSET_FORM_FIELDS.find((field) => fixedAssetFieldProblem(form, field)) ?? null;
+export function fixedAssetFormProblem(
+  form: FixedAssetForm,
+  options?: FixedAssetValidationOptions,
+): FixedAssetFormProblem | null {
+  return FIXED_ASSET_FORM_FIELDS.find((field) => fixedAssetFieldProblem(form, field, options)) ?? null;
 }
 
 // The input of finance.fixed_asset.create for a form without a problem.
-export function fixedAssetInput(form: FixedAssetForm): FixedAssetCreate {
+export function fixedAssetInput(form: FixedAssetForm, options?: FixedAssetValidationOptions): FixedAssetCreate {
+  const currency = options?.currency ?? 'VND';
+  const locale = options?.locale;
   return {
     kind: form.kind,
     name: form.name.trim(),
-    cost: normalizeAmount(form.cost),
+    cost: normalizeAmount(form.cost, currency, locale),
     assetAccount: form.assetAccount.trim(),
     accumulatedAccount: form.kind === 'fixed_asset' ? form.accumulatedAccount.trim() : null,
     expenseAccount: form.expenseAccount.trim(),
     startMonth: form.startMonth,
     months: Number(form.months),
-    ...(form.kind === 'fixed_asset' && (form.broughtMonths ?? '').trim() !== '' ? { broughtForward: { amount: normalizeAmount(form.broughtAmount ?? ''), months: Number(form.broughtMonths) } } : {}),
+    ...(form.kind === 'fixed_asset' && (form.broughtMonths ?? '').trim() !== ''
+      ? { broughtForward: { amount: normalizeAmount(form.broughtAmount ?? '', currency, locale), months: Number(form.broughtMonths) } }
+      : {}),
     ...(form.source ? { source: { documentId: form.source.documentId, lineNo: form.source.lineNo } } : {}),
   };
 }
@@ -131,15 +172,24 @@ export function fixedAssetInput(form: FixedAssetForm): FixedAssetCreate {
 export const canEnterFromLine = (line: Pick<UnregisteredAsset, 'adjustment'>): boolean => !line.adjustment;
 
 // The form for an entry made from a purchase line the register does not know yet (#6641): the line gives the name, the cost, the asset account and the month of the invoice; the person gives the months
-// of use (left empty, so the form cannot be sent without them). The kind follows the account (242 is a prepaid cost), and the accumulated and expense accounts are the usual ones for it.
-export function formFromUnregistered(line: UnregisteredAsset): FixedAssetForm {
+// of use (left empty, so the form cannot be sent without them). The kind follows the account, and the accumulated and expense accounts follow the active regime.
+export function formFromUnregistered(line: UnregisteredAsset, regime?: AccountingRegime): FixedAssetForm {
+  const intlAccount = line.account === '1500' || line.account === '1600' || line.account === '1300';
+  const intl = (regime !== undefined && isInternationalRegime(regime)) || (regime === undefined && intlAccount);
+  const effectiveRegime: AccountingRegime | undefined = intl ? (regime ?? 'us_gaap') : regime;
+  const accumulatedOverride = intl
+    ? line.account === '1600'
+      ? { accumulatedAccount: '1610' }
+      : {}
+    : line.account.startsWith('213')
+      ? { accumulatedAccount: '2143' }
+      : {};
   return {
     kind: line.kind,
     name: line.description.trim().slice(0, 500),
     cost: line.amount,
-    ...defaultAccounts(line.kind),
-    // An intangible asset (213) is depreciated through 2143, a tangible one through 2141.
-    ...(line.account.startsWith('213') ? { accumulatedAccount: '2143' } : {}),
+    ...defaultAccounts(line.kind, effectiveRegime),
+    ...accumulatedOverride,
     assetAccount: line.account,
     startMonth: line.invoiceDate.slice(0, 7),
     months: '',
@@ -179,11 +229,19 @@ export function monthLabel(month: string): string {
 // The asset in the register a new entry looks like (#3607): the same name (case and surrounding spaces ignored) and the
 // same cost, compared as amounts. One that was stopped early no longer counts: buying the same printer again is not a
 // second entry of the first. Only a hint shown while typing.
-export function findDuplicateAsset<T extends { name: string; cost: string; ended: unknown }>(assets: readonly T[], name: string, cost: string): T | null {
+export function findDuplicateAsset<T extends { name: string; cost: string; ended: unknown }>(
+  assets: readonly T[],
+  name: string,
+  cost: string,
+  currency = 'VND',
+  locale?: Locale,
+): T | null {
   const wanted = name.trim().toLocaleLowerCase();
-  const units = amountUnits(cost);
-  if (wanted === '' || units === null || units <= 0n) return null;
-  return assets.find((a) => !a.ended && a.name.trim().toLocaleLowerCase() === wanted && amountUnits(a.cost) === units) ?? null;
+  const normalized = normalizeAmount(cost, currency, locale);
+  if (wanted === '' || !isVoucherAmount(normalized, currency)) return null;
+  const units = amountUnits(normalized, currency);
+  if (units === null || units <= 0n) return null;
+  return assets.find((a) => !a.ended && a.name.trim().toLocaleLowerCase() === wanted && amountUnits(a.cost, currency) === units) ?? null;
 }
 
 // Tab filtering and default kind for the split Fixed Assets (TK 211/213) / Prepaid Tools (TK 242) view (#8105).
@@ -198,7 +256,9 @@ export function defaultKindForTab(tab: FixedAssetTabFilter): FixedAssetKind {
 }
 
 function canonicalAmount(value: InstanceType<typeof Decimal>): string {
-  return value.isZero() ? '0' : value.toFixed();
+  if (value.isZero()) return '0';
+  const fixed = value.toFixed();
+  return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
 }
 
 function monthsBetweenYm(a: string, b: string): number {
@@ -212,6 +272,7 @@ function monthsBetweenYm(a: string, b: string): number {
 function estimateAssetMonthlyCharge(
   asset: Pick<FixedAsset, 'cost' | 'remaining' | 'startMonth' | 'months' | 'ended' | 'broughtForward'>,
   referenceMonth?: string,
+  bookCurrency = 'VND',
 ): InstanceType<typeof Decimal> {
   if (asset.ended !== null) return money('0');
   const remaining = money(asset.remaining);
@@ -222,16 +283,17 @@ function estimateAssetMonthlyCharge(
   if (left <= 0) return money('0');
   const toSpread = money(asset.cost).minus(money(asset.broughtForward?.amount ?? '0'));
   if (toSpread.lessThanOrEqualTo(0)) return money('0');
+  const scale = minorUnitsOf(bookCurrency);
 
   if (referenceMonth !== undefined) {
     const index = monthsBetweenYm(asset.startMonth, referenceMonth);
     if (index < used || index >= asset.months) return money('0');
-    const base = toSpread.dividedBy(left).toDecimalPlaces(0, Decimal.ROUND_DOWN);
+    const base = toSpread.dividedBy(left).toDecimalPlaces(scale, Decimal.ROUND_DOWN);
     const scheduled = index < asset.months - 1 ? base : toSpread.minus(base.times(left - 1));
     return scheduled.greaterThan(remaining) ? remaining : scheduled;
   }
 
-  const monthly = toSpread.dividedBy(left).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  const monthly = toSpread.dividedBy(left).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
   return monthly.greaterThan(remaining) ? remaining : monthly;
 }
 
@@ -240,6 +302,7 @@ export function summarizeFixedAssets(
   assets: readonly Pick<FixedAsset, 'kind' | 'cost' | 'posted' | 'remaining' | 'startMonth' | 'months' | 'ended' | 'broughtForward'>[],
   filterKind: FixedAssetTabFilter = 'all',
   referenceMonth?: string,
+  bookCurrency = 'VND',
 ): FixedAssetSummary {
   const filtered = filterFixedAssetsByTab(assets, filterKind);
   let activeCount = 0;
@@ -258,7 +321,7 @@ export function summarizeFixedAssets(
     totalCost = totalCost.plus(money(asset.cost));
     totalPosted = totalPosted.plus(money(asset.posted));
     totalRemaining = totalRemaining.plus(money(asset.remaining));
-    estimatedMonthlyCharge = estimatedMonthlyCharge.plus(estimateAssetMonthlyCharge(asset, referenceMonth));
+    estimatedMonthlyCharge = estimatedMonthlyCharge.plus(estimateAssetMonthlyCharge(asset, referenceMonth, bookCurrency));
   }
 
   return {
@@ -277,9 +340,9 @@ export function countUnregisteredByKind(lines: readonly Pick<UnregisteredAsset, 
   let prepaidCount = 0;
   for (const line of lines) {
     const account = line.account.trim();
-    if (account.startsWith('242')) {
+    if (account.startsWith('242') || account === '1300') {
       prepaidCount += 1;
-    } else if (account.startsWith('211') || account.startsWith('213')) {
+    } else if (account.startsWith('211') || account.startsWith('213') || account === '1500' || account === '1600') {
       fixedAssetCount += 1;
     }
   }

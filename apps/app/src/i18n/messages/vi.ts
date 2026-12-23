@@ -28156,6 +28156,40 @@ export const vi = {
       humanApprovalNotice: 'Cần người duyệt: thao tác này chỉ tạo phiếu kế toán chờ duyệt trong Chứng từ chờ duyệt, không tự động ghi vào sổ cái.',
       unbalancedError: 'Bút toán dự thảo chưa cân bằng Nợ/Có nên không thể gửi.',
     },
+    intl: {
+      subtitleInfo: 'Sổ tài sản cố định và chi phí trả trước: nguyên giá, số tháng sử dụng, giá trị đã khấu hao hoặc phân bổ và giá trị còn lại theo đường thẳng.',
+      newIntro: 'Mỗi tháng {brand} chia đều nguyên giá theo {currency} cho số tháng sử dụng; tháng cuối nhận phần còn lại.',
+      cost: 'Nguyên giá ({currency})',
+      broughtForwardHint: 'Với tài sản mang sang từ số dư đầu kỳ: nhập nguyên giá, tháng bắt đầu ở trên, cùng khấu hao lũy kế và số tháng đã dùng.',
+      broughtAmount: 'Khấu hao lũy kế mang sang ({currency})',
+      fromLineIntro: 'Từ hóa đơn mua ngày {date}: nguyên giá và tài khoản tài sản lấy theo dòng hóa đơn. Hãy nhập số tháng sử dụng.',
+      depreciationIntro: '{brand} lập bút toán khấu hao cuối tháng từ sổ tài sản. Chủ sở hữu hoặc quản trị duyệt ở Hộp thư trước khi ghi sổ.',
+      endKindHint: 'Thanh lý hoặc xóa sổ: {finance} lập đề xuất bút toán ghi giảm tài sản để người duyệt xác nhận; tiền thu thanh lý ghi riêng.',
+      newPrepaid: 'Thêm chi phí trả trước',
+      tabs: {
+        prepaid: 'Chi phí trả trước',
+        fixed_asset: 'Tài sản cố định',
+      },
+      emptyTab: {
+        prepaidTitle: 'Chưa có chi phí trả trước nào',
+        prepaidHint: 'Thêm chi phí trả trước để {brand} phân bổ hằng tháng.',
+        fixedAssetTitle: 'Chưa có tài sản cố định nào',
+        fixedAssetHint: 'Thêm tài sản cố định để {brand} tính khấu hao hằng tháng.',
+      },
+      unregisteredBanner: {
+        both: 'Có {fixedAssetCount} khoản mua tài sản cố định và {prepaidCount} khoản chi phí trả trước chưa khai báo vào sổ',
+        fixedOnly: 'Có {fixedAssetCount} khoản mua tài sản cố định chưa khai báo vào sổ theo dõi',
+        prepaidOnly: 'Có {prepaidCount} khoản chi phí trả trước chưa khai báo vào sổ theo dõi',
+      },
+      openingCheck: {
+        hint: 'Đối chiếu khấu hao lũy kế mang sang với bút toán số dư đầu kỳ theo đúng mã tài khoản. Chênh lệch không chặn thao tác.',
+        ok: 'Khấu hao lũy kế mang sang khớp với bút toán số dư đầu kỳ.',
+      },
+      formProblems: {
+        cost: 'Nhập nguyên giá lớn hơn 0 theo đúng số chữ số thập phân của {currency}.',
+        accounts: 'Tài sản cố định dùng 1500/1510 hoặc 1600/1610; trả trước dùng 1300; chi phí dùng tài khoản chi phí hoặc 1220 (trừ 8900).',
+      },
+    },
   },
   yearClosing: {
     title: 'Kết chuyển cuối năm',
@@ -28251,6 +28285,9 @@ export const vi = {
     reverse: 'Đảo bút toán',
     reversalPendingBadge: 'Đang chờ duyệt đảo',
     reversalPendingLink: 'Xem đề xuất đảo đang chờ duyệt',
+    intl: {
+      subtitleInfo: 'Sổ nhật ký chung. Xuất Excel dạng Nợ/Có từng dòng cho kế toán.',
+    },
   },
   salesGaps: {
     title: 'Hóa đơn bán ra thiếu hoặc đã hủy ({count} số)',
@@ -64460,6 +64497,65 @@ export const vi = {
       intlBankAccount: 'Tiền gửi ngân hàng',
       adminExpenseAccount: 'Chi phí quản lý doanh nghiệp',
       salesExpenseAccount: 'Chi phí bán hàng',
+      intlOperatingExpenseAccount: 'Chi phí hoạt động khác',
+    },
+    intl: {
+      title: 'Tạm ứng nhân viên & Quyết toán chi phí',
+      kpis: {
+        openAdvances: 'Tạm ứng đang mở',
+        overdueHint: 'Khoản tạm ứng cần nhắc quyết toán',
+      },
+      tabs: {
+        advances: 'Tạm ứng ({count})',
+      },
+      fields: {
+        amountCurrency: 'Số tiền ({currency})',
+        amountNetCurrency: 'Tiền trước thuế ({currency})',
+        vatAmountCurrency: 'Tiền thuế / VAT ({currency})',
+        payoutAccount: 'Tài khoản tiền mặt / ngân hàng',
+        linkedAdvance: 'Khoản tạm ứng đang mở',
+        vatDeductible: 'Thuế đầu vào được khấu trừ',
+      },
+      placeholders: {
+        selectOpenAdvance: 'Chọn khoản tạm ứng đang mở',
+        purpose: 'Ví dụ: Tạm ứng công tác, mua vật tư sự kiện...',
+      },
+      claimKinds: {
+        advance_settlement: 'Quyết toán tạm ứng',
+      },
+      deltaModes: {
+        keep_open: 'Giữ phần dư tạm ứng đang mở',
+      },
+      flags: {
+        deterministicSource: 'Kiểm tra tự động tuổi nợ tạm ứng và chứng từ hóa đơn (hoạt động cả khi tắt AI).',
+        overdueSummary: '{count} khoản tạm ứng đang mở đã quá hạn quyết toán (lâu nhất {days} ngày).',
+      },
+      newAdvance: {
+        title: 'Đề nghị tạm ứng mới',
+      },
+      returnRefund: {
+        title: 'Thu hoàn ứng tiền mặt / ngân hàng',
+        postingPreviewHeading: 'Định khoản dự kiến khi duyệt (Nợ Tiền / Có Tạm ứng nhân viên)',
+      },
+      newClaim: {
+        description: 'Kê khai nhiều dòng hóa đơn chi phí, tự động tổng hợp tiền thuế và tính phần chênh lệch.',
+      },
+      actions: {
+        exportCsvAria: 'Xuất CSV: {count} khoản tạm ứng nhân viên',
+      },
+      validation: {
+        advanceRequired: 'Vui lòng chọn khoản tạm ứng đang mở.',
+        amountNonNegativeCurrency: 'Số tiền phải từ 0 trở lên và đúng số chữ số thập phân của {currency}.',
+      },
+      feedback: {
+        advanceDraftCreated: 'Đã lưu nháp đề nghị tạm ứng.',
+        refundSubmitted: 'Đã gửi đề xuất thu hoàn ứng sang Hộp thư chờ duyệt.',
+      },
+      empty: {
+        advancesTitle: 'Chưa có đề nghị tạm ứng nào',
+        advancesDescription: 'Tạo đề nghị tạm ứng đầu tiên để theo dõi giải ngân, hạn quyết toán và số dư theo nhân viên.',
+        claimsDescription: 'Lập bảng quyết toán tạm ứng hoặc hoàn chi trực tiếp với tính toán chênh lệch tự động.',
+      },
     },
   },
   recurringSalesInvoices: {

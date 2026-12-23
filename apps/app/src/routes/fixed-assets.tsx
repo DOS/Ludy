@@ -1,8 +1,8 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { vietnamToday, type FixedAsset, type FixedAssetDisposal, type UnregisteredAsset } from '@ludy/kernel-contract';
+import { isGlobalPack, isInternationalRegime, vietnamToday, type AccountingRegime, type FixedAsset, type FixedAssetDisposal, type UnregisteredAsset } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -22,7 +22,7 @@ import {
 } from '../components/finance/capitalization-guard-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
-import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { groupAmount } from '../lib/amount-input.ts';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -46,33 +46,46 @@ import {
   type FixedAssetKind,
   type FixedAssetTabFilter,
 } from '../lib/fixed-assets.ts';
-import { canEnterVoucher } from '../lib/vouchers.ts';
+import { canEnterVoucher, minorUnitsOf } from '../lib/vouchers.ts';
 
 // The register of fixed assets and prepaid costs (#919): every entry with what it posted and what is left. Owners,
 // admins and members add an entry and stop one early, and ask for a month's depreciation, which the kernel builds
 // from the register as a general journal voucher that an owner or admin approves in the Inbox (R3, four-eyes, fresh
 // MFA).
 
-function AssetFormPanel({
+const FORM_MONTH = /^(20\d{2}|2100)-(0[1-9]|1[0-2])$/;
+
+export function AssetFormPanel({
   onClose,
   line,
   prefill = null,
   initialKind = 'fixed_asset',
+  isGlobalOrg = false,
+  regime,
+  bookCurrency: bookCurrencyProp,
 }: {
   onClose: () => void;
   line: UnregisteredAsset | null;
   prefill?: CapitalizationAssetPrefill | null | undefined;
   initialKind?: FixedAssetKind;
+  isGlobalOrg?: boolean | undefined;
+  regime?: AccountingRegime | undefined;
+  bookCurrency?: string | undefined;
 }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
   const f = useFormat();
   const { locale } = useLocaleSetting();
+  const orgCurrency = useOrgCurrency();
+  const bookCurrency = bookCurrencyProp ?? orgCurrency;
+  const decimalCurrency = minorUnitsOf(bookCurrency) > 0;
+  // Entered in the register of the entity chosen in the shell (#1280).
+  const entity = useChosenEntity();
   // From a purchase line the register does not know (#6641) the line fills the form; the person gives the months of use.
   // From the TT45 Capitalization Guard (#10817) the prefill fills editable asset fields after creating the voucher proposal.
   const [form, setForm] = useState<FixedAssetForm>(() =>
     line
-      ? formFromUnregistered(line)
+      ? formFromUnregistered(line, regime)
       : prefill
         ? {
             kind: prefill.kind,
@@ -88,18 +101,41 @@ function AssetFormPanel({
             kind: initialKind,
             name: '',
             cost: '',
-            ...defaultAccounts(initialKind),
+            ...defaultAccounts(initialKind, regime),
             startMonth: vietnamToday().slice(0, 7),
             months: initialKind === 'prepaid_cost' ? '12' : '36',
           },
   );
+  const effectiveDate = FORM_MONTH.test(form.startMonth) ? `${form.startMonth}-01` : vietnamToday();
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
+    }),
+    enabled: entity.ready,
+    placeholderData: keepPreviousData,
+  });
+  const activeRegime: AccountingRegime | undefined = booksEffective.data?.regime ?? regime;
+  const isIntlRegime = activeRegime !== undefined && isInternationalRegime(activeRegime);
+  const prevRegimeRef = useRef<AccountingRegime | undefined>(regime);
+  useEffect(() => {
+    const prev = prevRegimeRef.current;
+    prevRegimeRef.current = activeRegime;
+    if (prev === activeRegime || line || prefill) return;
+    const prevDefaults = defaultAccounts(form.kind, prev);
+    const nextDefaults = defaultAccounts(form.kind, activeRegime);
+    setForm((current) => {
+      const sameDefaults =
+        current.assetAccount === prevDefaults.assetAccount &&
+        current.accumulatedAccount === prevDefaults.accumulatedAccount &&
+        current.expenseAccount === prevDefaults.expenseAccount;
+      return sameDefaults ? { ...current, ...nextDefaults } : current;
+    });
+  }, [activeRegime, form.kind, line, prefill]);
   // The kernel checks the account and the cost against the line, so those are the line's and not changed here.
   const fromLine = Boolean(form.source);
   // One key per form: a retry of the same entry returns the first result.
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const create = useMutation(orpc.fixedAssets.create.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries() }));
-  // Entered in the register of the entity chosen in the shell (#1280).
-  const entity = useChosenEntity();
   // The register as it is, read for the duplicate hint (the screen reads the same list, so this is one request).
   const register = useQuery({ ...orpc.fixedAssets.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   // The accounts (the usual ones for the kind are filled in) open on request: most entries never change them.
@@ -111,7 +147,17 @@ function AssetFormPanel({
   // under the last account field and names all three. The kernel checks again.
   const ids = useId();
   const idOf = (field: FixedAssetFormProblem) => `${ids}-${field}`;
-  const fields = useFieldErrors<FixedAssetFormProblem>((field) => (fixedAssetFieldProblem(form, field) ? t(`formProblems.${field}`) : null));
+  const validationOptions = { currency: bookCurrency, locale, regime: activeRegime };
+  const fields = useFieldErrors<FixedAssetFormProblem>((field) => {
+    if (!fixedAssetFieldProblem(form, field, validationOptions)) return null;
+    if (field === 'cost' && (isGlobalOrg || decimalCurrency)) {
+      return t('intl.formProblems.cost', { currency: bookCurrency });
+    }
+    if (field === 'accounts' && isIntlRegime) {
+      return t('intl.formProblems.accounts');
+    }
+    return t(`formProblems.${field}`);
+  });
   const control = (field: FixedAssetFormProblem) => fieldControl(idOf(field), { error: Boolean(fields.of(field)) });
   const edited = (field: FixedAssetFormProblem, patch: Partial<FixedAssetForm>) => {
     set(patch);
@@ -119,7 +165,7 @@ function AssetFormPanel({
   };
   const accountsInvalid = Boolean(fields.of('accounts'));
   const detailsOpen = details || accountsInvalid;
-  const duplicate = findDuplicateAsset(register.data ?? [], form.name, form.cost);
+  const duplicate = findDuplicateAsset(register.data ?? [], form.name, form.cost, bookCurrency, locale);
   const account = { 'aria-invalid': accountsInvalid || undefined, 'aria-describedby': accountsInvalid ? fieldErrorId(idOf('accounts')) : undefined };
   const accountInput = (key: 'assetAccount' | 'accumulatedAccount' | 'expenseAccount') => (
     <Input
@@ -155,10 +201,14 @@ function AssetFormPanel({
       title={t('newTitle')}
       description={
         fromLine
-          ? t('fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' })
+          ? isGlobalOrg
+            ? t('intl.fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' })
+            : t('fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' })
           : prefill
             ? t('fromGuardIntro', { date: f.date(prefill.reclassificationDate) })
-            : t('newIntro')
+            : isGlobalOrg
+              ? t('intl.newIntro', { currency: bookCurrency })
+              : t('newIntro')
       }
       busy={create.isPending}
       onClose={onClose}
@@ -169,7 +219,7 @@ function AssetFormPanel({
           return;
         }
         if (!entity.ready) return;
-        create.mutate({ ...fixedAssetInput(form), legalEntityId: entity.legalEntityId, idempotencyKey });
+        create.mutate({ ...fixedAssetInput(form, validationOptions), legalEntityId: entity.legalEntityId, idempotencyKey });
       }}
       footer={
         <>
@@ -201,15 +251,18 @@ function AssetFormPanel({
       </div>
       <div className="text-xs">
         <label className="block">
-          <span className="text-subtle-foreground">{t('cost')}</span>
+          <span className="text-subtle-foreground">
+            {isGlobalOrg || bookCurrency !== 'VND' ? t('intl.cost', { currency: bookCurrency }) : t('cost')}
+          </span>
           <AmountInput
             {...control('cost')}
+            currency={bookCurrency}
             className="mt-1 text-right tabular-nums"
             value={form.cost}
             onChange={(cost) => edited('cost', { cost })}
             onBlur={(e) => fields.blur('cost', e.target.value)}
             readOnly={fromLine}
-            placeholder={groupAmount('36000000', locale)}
+            placeholder={groupAmount(decimalCurrency ? '3600' : '36000000', locale, bookCurrency)}
           />
         </label>
         <FieldError id={idOf('cost')} className="mt-1">
@@ -225,7 +278,7 @@ function AssetFormPanel({
           disabled={fromLine}
           onChange={(e) => {
             const kind = e.target.value as FixedAssetKind;
-            edited('accounts', { kind, ...defaultAccounts(kind) });
+            edited('accounts', { kind, ...defaultAccounts(kind, activeRegime) });
           }}
         >
           <NativeSelectOption value="fixed_asset">{t('kinds.fixed_asset')}</NativeSelectOption>
@@ -267,18 +320,23 @@ function AssetFormPanel({
       </div>
       {form.kind === 'fixed_asset' && !fromLine && (carriedOpen || fields.of('broughtForward') ? (
         <div className="space-y-2 rounded-md border p-3">
-          <p className="text-xs text-subtle-foreground">{t('broughtForwardHint')}</p>
+          <p className="text-xs text-subtle-foreground">{isGlobalOrg ? t('intl.broughtForwardHint') : t('broughtForwardHint')}</p>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="text-xs">
               <label className="block">
-                <span className="text-subtle-foreground">{t('broughtAmount')}</span>
+                <span className="text-subtle-foreground">
+                  {isGlobalOrg || bookCurrency !== 'VND'
+                    ? t('intl.broughtAmount', { currency: bookCurrency })
+                    : t('broughtAmount')}
+                </span>
                 <AmountInput
                   {...control('broughtForward')}
+                  currency={bookCurrency}
                   id={`${idOf('broughtForward')}-amount`}
                   className="mt-1 text-right tabular-nums"
                   value={form.broughtAmount ?? ''}
                   onChange={(broughtAmount) => edited('broughtForward', { broughtAmount })}
-                  placeholder={groupAmount('48000000', locale)}
+                  placeholder={groupAmount(decimalCurrency ? '1200' : '48000000', locale, bookCurrency)}
                 />
               </label>
             </div>
@@ -342,7 +400,7 @@ function AssetFormPanel({
   );
 }
 
-function DepreciationPanel({ slug, onClose }: { slug: string; onClose: () => void }) {
+function DepreciationPanel({ slug, onClose, isGlobalOrg = false }: { slug: string; onClose: () => void; isGlobalOrg?: boolean | undefined }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
   const months = recentMonths(previousMonth(vietnamToday()));
@@ -378,7 +436,7 @@ function DepreciationPanel({ slug, onClose }: { slug: string; onClose: () => voi
   return (
     <FormPanel
       title={t('depreciationTitle')}
-      description={t('depreciationIntro')}
+      description={isGlobalOrg ? t('intl.depreciationIntro') : t('depreciationIntro')}
       busy={request.isPending}
       onClose={onClose}
       onSubmit={(event) => {
@@ -414,7 +472,7 @@ function DepreciationPanel({ slug, onClose }: { slug: string; onClose: () => voi
 // Stops a schedule early (disposed of, written off): the month given is the last that still counts. A fixed asset disposed of or written off also gets a disposal voucher proposal (#6711): Ly builds it from the
 // books and a person approves it in the inbox; nothing posts here. A prepaid cost only stops. When the asset has already ended (#6902), the panel opens in disposal-only mode with the month locked to the end
 // month and only the disposal choice, so the user can prepare the disposal voucher again.
-export function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; onClose: () => void }) {
+export function EndPanel({ asset, slug, onClose, isGlobalOrg = false }: { asset: FixedAsset; slug: string; onClose: () => void; isGlobalOrg?: boolean | undefined }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
   const repropose = asset.ended !== null;
@@ -493,7 +551,7 @@ export function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: st
           </NativeSelect>
           {kind !== 'other' && (
             <span id={hintId} className="mt-1 block text-muted-foreground">
-              {t('endKindHint')}
+              {isGlobalOrg ? t('intl.endKindHint') : t('endKindHint')}
             </span>
           )}
         </label>
@@ -528,7 +586,15 @@ export function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: st
 // The purchase lines booked to an asset account (211, 213, 242) that the register does not know (#6641): without an entry nothing is depreciated and the cost stays in the books for good. Each line is entered
 // with one tap: the form is filled from the line and the person gives the months of use. Nothing is created for them. Shown only when there is a line to enter. A line of an adjustment invoice changes the cost of an asset that
 // is already there, so it is listed with a note and no entry button (#6654); the lines of a replacement that an earlier entry already covers are not listed, and a short note counts them.
-export function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; onEnter: (line: UnregisteredAsset) => void }) {
+export function UnregisteredLines({
+  canEnter,
+  onEnter,
+  isGlobalOrg = false,
+}: {
+  canEnter: boolean;
+  onEnter: (line: UnregisteredAsset) => void;
+  isGlobalOrg?: boolean | undefined;
+}) {
   const t = useTranslations('fixedAssets');
   const f = useFormat();
   const entity = useChosenEntity();
@@ -541,13 +607,14 @@ export function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; on
   if (found.total === 0) return <div className="mb-4">{covered}</div>;
   const counts = countUnregisteredByKind(found.lines);
   const firstEnterable = found.lines.find((line) => canEnterFromLine(line)) ?? null;
+  const bannerPrefix = isGlobalOrg ? 'intl.unregisteredBanner' : 'unregisteredBanner';
   const bannerTitle =
     counts.fixedAssetCount > 0 && counts.prepaidCount > 0
-      ? t('unregisteredBanner.both', { fixedAssetCount: String(counts.fixedAssetCount), prepaidCount: String(counts.prepaidCount) })
+      ? t(`${bannerPrefix}.both`, { fixedAssetCount: String(counts.fixedAssetCount), prepaidCount: String(counts.prepaidCount) })
       : counts.fixedAssetCount > 0
-        ? t('unregisteredBanner.fixedOnly', { fixedAssetCount: String(counts.fixedAssetCount) })
+        ? t(`${bannerPrefix}.fixedOnly`, { fixedAssetCount: String(counts.fixedAssetCount) })
         : counts.prepaidCount > 0
-          ? t('unregisteredBanner.prepaidOnly', { prepaidCount: String(counts.prepaidCount) })
+          ? t(`${bannerPrefix}.prepaidOnly`, { prepaidCount: String(counts.prepaidCount) })
           : t('unregisteredTitle', { count: found.total });
   return (
     <section aria-labelledby="unregistered-assets" className="mb-4 rounded-lg border border-warning/40 bg-warning/5 p-4" data-testid="unregistered-assets">
@@ -595,7 +662,8 @@ export function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; on
 
 // The depreciation brought forward on the register's assets against account 214 of the opening entry (#6792): per account what the register carries and what the opening entry carries, with the difference,
 // and the assets registered against another opening date. A reconciliation for the accountant: nothing here refuses or changes anything. Shown only when the register holds a brought-forward asset.
-export function OpeningCheck() {
+export function OpeningCheck({ isGlobalOrg = false }: { isGlobalOrg?: boolean | undefined } = {}) {
+  const root = useTranslations('fixedAssets');
   const t = useTranslations('fixedAssets.openingCheck');
   const f = useFormat();
   const entity = useChosenEntity();
@@ -609,8 +677,8 @@ export function OpeningCheck() {
       <h2 id="opening-check" className="text-sm font-medium text-foreground">
         {t('title')}
       </h2>
-      <p className="mt-1 text-xs text-muted-foreground">{t('hint')}</p>
-      {clean && <p className="mt-2 text-sm text-foreground" data-testid="opening-check-ok">{t('ok')}</p>}
+      <p className="mt-1 text-xs text-muted-foreground">{isGlobalOrg ? root('intl.openingCheck.hint') : t('hint')}</p>
+      {clean && <p className="mt-2 text-sm text-foreground" data-testid="opening-check-ok">{isGlobalOrg ? root('intl.openingCheck.ok') : t('ok')}</p>}
       {found.openingDate === null && <p className="mt-2 text-sm text-foreground" data-testid="opening-check-none">{t('noOpening')}</p>}
       {found.openingDate !== null && found.accounts.length > 0 && (
         <DataTable head={[t('account'), t('registered'), t('opening'), t('difference')]} numeric={[1, 2, 3]} stacked>
@@ -660,6 +728,20 @@ export function FixedAssetsPage() {
   const entity = useChosenEntity();
   const assets = useQuery({ ...orpc.fixedAssets.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const org = useQuery(orpc.org.get.queryOptions());
+  const orgCurrency = useOrgCurrency();
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const bookCurrency =
+    orgMatchesSlug && org.data?.baseCurrency
+      ? normalizeOrgCurrency(org.data.baseCurrency)
+      : orgCurrency;
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: { legalEntityId: entity.legalEntityId, date: vietnamToday() },
+    }),
+    enabled: entity.ready,
+  });
+  const activeRegime: AccountingRegime | undefined = booksEffective.data?.regime;
   // Active tab filter: all, prepaid tools (TK 242), or fixed assets (TK 211/213) (#8105).
   const [activeTab, setActiveTab] = useState<FixedAssetTabFilter>('all');
   // The entry form: open for an entry by hand (line null), from a purchase line (#6641), or from the TT45 Capitalization Guard (#10817).
@@ -713,7 +795,7 @@ export function FixedAssetsPage() {
   const filteredRows = filterFixedAssetsByTab(rows, activeTab);
   const prepaidCount = rows.filter((a) => a.kind === 'prepaid_cost').length;
   const fixedAssetCount = rows.filter((a) => a.kind === 'fixed_asset').length;
-  const summary = summarizeFixedAssets(rows, activeTab, referenceMonth);
+  const summary = summarizeFixedAssets(rows, activeTab, referenceMonth, bookCurrency);
 
   const exportXlsx = useMutation({
     mutationFn: async () => {
@@ -732,12 +814,12 @@ export function FixedAssetsPage() {
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
-        info={t('subtitleInfo')}
+        info={isGlobalOrg ? t('intl.subtitleInfo') : t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-2">
             {canEnter && (
               <Button size="lg" variant="outline" onClick={() => setAdding({ line: null, kind: activeKind })}>
-                {activeTab === 'prepaid' ? t('newPrepaid') : t('new')}
+                {activeTab === 'prepaid' ? (isGlobalOrg ? t('intl.newPrepaid') : t('newPrepaid')) : t('new')}
               </Button>
             )}
             {canEnter && (
@@ -764,22 +846,27 @@ export function FixedAssetsPage() {
           line={adding.line}
           prefill={adding.prefill ?? null}
           initialKind={adding.kind}
+          isGlobalOrg={isGlobalOrg}
+          regime={activeRegime}
+          bookCurrency={bookCurrency}
           onClose={() => setAdding(null)}
         />
       )}
-      {depreciating && <DepreciationPanel slug={slug} onClose={() => setDepreciating(false)} />}
-      {ending && <EndPanel key={ending.id} asset={ending} slug={slug} onClose={() => setEnding(null)} />}
-      <CapitalizationGuardPanel
-        slug={slug}
-        canReclassify={canReclassify}
-        period={guardPeriod}
-        fullYear={guardFullYear}
-        highlighted={guardHighlighted}
-        onClearPeriod={handleClearGuardPeriod}
-        onOpenAssetPrefill={(prefill) => setAdding({ line: null, kind: prefill.kind, prefill })}
-      />
-      <UnregisteredLines canEnter={canEnter} onEnter={(line) => setAdding({ line, kind: line.kind })} />
-      <OpeningCheck />
+      {depreciating && <DepreciationPanel slug={slug} isGlobalOrg={isGlobalOrg} onClose={() => setDepreciating(false)} />}
+      {ending && <EndPanel key={ending.id} asset={ending} slug={slug} isGlobalOrg={isGlobalOrg} onClose={() => setEnding(null)} />}
+      {!isGlobalOrg && (
+        <CapitalizationGuardPanel
+          slug={slug}
+          canReclassify={canReclassify}
+          period={guardPeriod}
+          fullYear={guardFullYear}
+          highlighted={guardHighlighted}
+          onClearPeriod={handleClearGuardPeriod}
+          onOpenAssetPrefill={(prefill) => setAdding({ line: null, kind: prefill.kind, prefill })}
+        />
+      )}
+      <UnregisteredLines canEnter={canEnter} isGlobalOrg={isGlobalOrg} onEnter={(line) => setAdding({ line, kind: line.kind })} />
+      <OpeningCheck isGlobalOrg={isGlobalOrg} />
       {assets.isPending ? (
         <TableSkeleton columns={5} />
       ) : assets.error ? (
@@ -808,13 +895,13 @@ export function FixedAssetsPage() {
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="prepaid" className="min-h-11 px-3 py-2" data-testid="fixed-assets-tab-prepaid">
-                <span>{t('tabs.prepaid')}</span>
+                <span>{isGlobalOrg ? t('intl.tabs.prepaid') : t('tabs.prepaid')}</span>
                 <Badge variant="secondary" className="tabular-nums">
                   {prepaidCount}
                 </Badge>
               </TabsTrigger>
               <TabsTrigger value="fixed_asset" className="min-h-11 px-3 py-2" data-testid="fixed-assets-tab-fixed">
-                <span>{t('tabs.fixed_asset')}</span>
+                <span>{isGlobalOrg ? t('intl.tabs.fixed_asset') : t('tabs.fixed_asset')}</span>
                 <Badge variant="secondary" className="tabular-nums">
                   {fixedAssetCount}
                 </Badge>
@@ -824,25 +911,41 @@ export function FixedAssetsPage() {
           <StatStrip columns={4} data-testid="fixed-assets-kpi">
             <StatCard
               label={t('kpi.totalCost')}
-              value={<MoneyText>{f.money(summary.totalCost)}</MoneyText>}
+              value={<MoneyText>{f.money(summary.totalCost, bookCurrency)}</MoneyText>}
               hint={
                 summary.endedCount > 0
                   ? t('kpi.activeAndEndedHint', { active: String(summary.activeCount), ended: String(summary.endedCount) })
                   : t('kpi.activeHint', { active: String(summary.activeCount) })
               }
             />
-            <StatCard label={t('kpi.totalPosted')} value={<MoneyText>{f.money(summary.totalPosted)}</MoneyText>} />
-            <StatCard label={t('kpi.totalRemaining')} value={<MoneyText>{f.money(summary.totalRemaining)}</MoneyText>} />
-            <StatCard label={t('kpi.estimatedMonthly')} value={<MoneyText>{f.money(summary.estimatedMonthlyCharge)}</MoneyText>} />
+            <StatCard label={t('kpi.totalPosted')} value={<MoneyText>{f.money(summary.totalPosted, bookCurrency)}</MoneyText>} />
+            <StatCard label={t('kpi.totalRemaining')} value={<MoneyText>{f.money(summary.totalRemaining, bookCurrency)}</MoneyText>} />
+            <StatCard label={t('kpi.estimatedMonthly')} value={<MoneyText>{f.money(summary.estimatedMonthlyCharge, bookCurrency)}</MoneyText>} />
           </StatStrip>
           {filteredRows.length === 0 ? (
             <Empty
-              title={activeTab === 'prepaid' ? t('emptyTab.prepaidTitle') : t('emptyTab.fixedAssetTitle')}
-              hint={activeTab === 'prepaid' ? t('emptyTab.prepaidHint') : t('emptyTab.fixedAssetHint')}
+              title={
+                activeTab === 'prepaid'
+                  ? isGlobalOrg
+                    ? t('intl.emptyTab.prepaidTitle')
+                    : t('emptyTab.prepaidTitle')
+                  : isGlobalOrg
+                    ? t('intl.emptyTab.fixedAssetTitle')
+                    : t('emptyTab.fixedAssetTitle')
+              }
+              hint={
+                activeTab === 'prepaid'
+                  ? isGlobalOrg
+                    ? t('intl.emptyTab.prepaidHint')
+                    : t('emptyTab.prepaidHint')
+                  : isGlobalOrg
+                    ? t('intl.emptyTab.fixedAssetHint')
+                    : t('emptyTab.fixedAssetHint')
+              }
               action={
                 canEnter ? (
                   <Button variant="outline" className="min-h-11" onClick={() => setAdding({ line: null, kind: activeKind })}>
-                    {activeTab === 'prepaid' ? t('newPrepaid') : t('new')}
+                    {activeTab === 'prepaid' ? (isGlobalOrg ? t('intl.newPrepaid') : t('newPrepaid')) : t('new')}
                   </Button>
                 ) : undefined
               }
@@ -879,12 +982,12 @@ export function FixedAssetsPage() {
                   </TableCell>
                   <TableCell data-label={t('columns.schedule')} className="text-xs text-muted-foreground">
                     {t('schedule', { start: monthLabel(a.startMonth), last: monthLabel(a.lastMonth), months: String(a.months) })}
-                    {a.broughtForward && <div>{t('carriedLine', { amount: f.money(a.broughtForward.amount), months: String(a.broughtForward.months) })}</div>}
+                    {a.broughtForward && <div>{t('carriedLine', { amount: f.money(a.broughtForward.amount, bookCurrency), months: String(a.broughtForward.months) })}</div>}
                     <div>{a.lastPostedMonth ? t('postedThrough', { month: monthLabel(a.lastPostedMonth), count: String(a.postedMonths) }) : t('notPosted')}</div>
                   </TableCell>
-                  <TableCell data-label={t('columns.cost')} className="text-right text-foreground tabular-nums">{f.money(a.cost)}</TableCell>
-                  <TableCell data-label={t('columns.posted')} className="text-right text-muted-foreground tabular-nums">{f.money(a.posted)}</TableCell>
-                  <TableCell data-label={t('columns.remaining')} className="text-right text-foreground tabular-nums">{f.money(a.remaining)}</TableCell>
+                  <TableCell data-label={t('columns.cost')} className="text-right text-foreground tabular-nums">{f.money(a.cost, bookCurrency)}</TableCell>
+                  <TableCell data-label={t('columns.posted')} className="text-right text-muted-foreground tabular-nums">{f.money(a.posted, bookCurrency)}</TableCell>
+                  <TableCell data-label={t('columns.remaining')} className="text-right text-foreground tabular-nums">{f.money(a.remaining, bookCurrency)}</TableCell>
                 </TableRow>
               ))}
             </DataTable>
