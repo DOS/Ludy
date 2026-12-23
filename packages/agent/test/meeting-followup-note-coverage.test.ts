@@ -191,6 +191,7 @@ const KEEP_ROWS: Array<[string, string]> = [
  ['Keep the project on hold until the supplier confirms the new price.', 'Halt the project until the supplier confirms the new price.'],
  ['Reduce the ratio of late deliveries to on-time deliveries at the bakery this month.', 'Increase the ratio of on-time deliveries to late deliveries at the bakery this month.'],
  ['We refuse to cancel the new supplier order.', 'We agree to keep the new supplier order.'],
+ ['We have yet to reject the new supplier contract.', 'We have not yet rejected the new supplier contract.'],
 ];
 // The grounding review of #12249: a negation with a word between it and its verb that the lead-in list does not know ("Không bao giờ giữ", "We will not be able to keep") is a negation the check cannot place, so it
 // stays silent on that verb; the same sentence with the plain negation must not read as a flip. And an intransitive "declined" is the fall of a figure, not a refusal.
