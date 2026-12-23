@@ -6615,6 +6615,7 @@ export interface KernelConversationNoteTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  mentioned_user_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_kernel.conversation_read */
