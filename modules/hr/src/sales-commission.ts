@@ -234,6 +234,7 @@ interface RawCommissionLineRow {
   decision_note: string | null;
   reviewed_by: string | null;
   reviewed_at: Date | string | null;
+  cancelled_by: string | null;
   payroll_run_id: string | null;
   synced_at: Date | string | null;
   created_by: string | null;
@@ -1925,7 +1926,7 @@ export const commissionStatementCancel = defineCommand({
     type: 'hr.commission_statement_line',
     id: input.lineId,
   }),
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', ['status', 'updated_at'])],
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', ['status', 'cancelled_by', 'updated_at'])],
   handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
     const callerUserId = userOf(ctx.actor);
     const role = requireStage6bRole(ctx.role);
@@ -1988,7 +1989,7 @@ export const commissionStatementCancel = defineCommand({
     try {
       updated = await ctx.trx
         .updateTable('ludy_hr.commission_statement_line')
-        .set({ status: 'cancelled', updated_at: ctx.now })
+        .set({ status: 'cancelled', cancelled_by: callerUserId, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .returning([
@@ -3975,6 +3976,7 @@ export const commissionSyncPayroll = defineCommand({
       'commission_amount_vnd',
       'clawback_of_line_id',
       'status',
+      'cancelled_by',
       'note',
       'created_by',
       'created_at',
@@ -4138,7 +4140,7 @@ export const commissionSyncPayroll = defineCommand({
         for (const staleDraft of rowsToCancel) {
           await ctx.trx
             .updateTable('ludy_hr.commission_statement_line')
-            .set({ status: 'cancelled', updated_at: ctx.now })
+            .set({ status: 'cancelled', cancelled_by: callerUserId, updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', staleDraft.id)
             .execute();

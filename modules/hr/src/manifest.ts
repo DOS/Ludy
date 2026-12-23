@@ -256,6 +256,7 @@ export const hrManifest = defineModule({
           'status',
           'reviewed_by',
           'reviewed_at',
+          'cancelled_by',
           'payroll_run_id',
           'synced_at',
           'created_by',

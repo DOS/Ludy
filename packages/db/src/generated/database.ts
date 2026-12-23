@@ -4600,6 +4600,7 @@ export interface HrCommissionStatementLineTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  cancelled_by: string | null;
 }
 
 /** ludy_hr.comp_off_entry */

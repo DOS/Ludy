@@ -867,7 +867,7 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     );
     expect(planAfterErase.rows[0]).toEqual({ active: false, note: null });
 
-    // Statement lines: draft cancelled, manual source_order_number/notes redacted, CRM order number & totals preserved
+    // Statement lines: draft cancelled with cancelled_by preserved, manual source_order_number/notes redacted, CRM order number & totals preserved
     const linesAfterErase = await adminPool.query<{
       id: string;
       status: string;
@@ -876,8 +876,9 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       commission_amount_vnd: string;
       note: string | null;
       decision_note: string | null;
+      cancelled_by: string | null;
     }>(
-      `SELECT id, status, source_kind, source_order_number, commission_amount_vnd::text, note, decision_note
+      `SELECT id, status, source_kind, source_order_number, commission_amount_vnd::text, note, decision_note, cancelled_by
          FROM ludy_hr.commission_statement_line
         WHERE org_id = $1 AND employee_id = $2`,
       [o1.orgId, o1.empAId],
@@ -891,6 +892,7 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       commission_amount_vnd: '1000000.00',
       note: null,
       decision_note: null,
+      cancelled_by: null,
     });
     expect(byId.get(draftLine.lineId)).toEqual({
       id: draftLine.lineId,
@@ -900,6 +902,7 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       commission_amount_vnd: '400000.00',
       note: null,
       decision_note: null,
+      cancelled_by: o1.owner,
     });
     expect(byId.get(crmLineId)).toEqual({
       id: crmLineId,
@@ -909,6 +912,7 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       commission_amount_vnd: '2000000.00',
       note: null,
       decision_note: null,
+      cancelled_by: null,
     });
 
     // 3. `ludy_kernel.org_purge` cleans up both tables (including parent + child self-FK clawback rows)
@@ -1209,5 +1213,247 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
         decisionNote: 'Nhan vien da chuyen phong ban',
       }),
     ).rejects.toMatchObject({ code: 'HR_COMMISSION_DEPARTMENT_FORBIDDEN', status: 403 });
+  });
+
+  it('records commission cancellation actor and blocks relinking employee to canceller (#10976)', async () => {
+    const o = await setupMultiUserOrg();
+
+    async function withTenantCtx<T>(
+      orgId: string,
+      userId: string,
+      fn: (client: pg.PoolClient) => Promise<T>,
+    ): Promise<T> {
+      const client = await adminPool.connect();
+      let broken = false;
+      try {
+        await client.query('BEGIN');
+        await client.query(`SELECT ludy_kernel.ctx_write($1::jsonb)`, [
+          JSON.stringify({
+            org_id: orgId,
+            actor_type: 'user',
+            user_id: userId,
+            le_scope: ['*'],
+            verified: {},
+          }),
+        ]);
+        await client.query('SET LOCAL ROLE ludy_tenant');
+        const out = await fn(client);
+        await client.query('ROLLBACK');
+        return out;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {
+          broken = true;
+        });
+        throw err;
+      } finally {
+        client.release(broken);
+      }
+    }
+
+    async function expectSqlRejects(
+      client: pg.PoolClient,
+      sqlText: string,
+      params: readonly unknown[],
+      pattern: RegExp,
+    ): Promise<void> {
+      await client.query('SAVEPOINT sp_10976');
+      try {
+        await expect(client.query(sqlText, [...params])).rejects.toMatchObject({
+          message: expect.stringMatching(pattern),
+        });
+      } finally {
+        await client.query('ROLLBACK TO SAVEPOINT sp_10976');
+        await client.query('RELEASE SAVEPOINT sp_10976');
+      }
+    }
+
+    // Create an unlinked active employee in Dept A
+    const unlinkedEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Nhan Vien Chua Lien Ket 10976',
+      departmentId: o.deptAId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '16000000',
+        region: 'I',
+      },
+    });
+    const unlinkedEmpId = unlinkedEmp.employeeId as string;
+
+    // 1. Create a draft clawback on the unlinked employee and have unlinked admin cancel it
+    const draftClawback = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-12',
+        employeeId: unlinkedEmpId,
+        lineKind: 'clawback',
+        commissionAmountVnd: '-750000',
+        note: 'Hoan tru nhap cho nhan vien chua lien ket',
+      },
+    );
+    const cancelled = await o.exec<HrCommissionStatementActionResult>(
+      o.admin,
+      'hr.commission.statement.cancel',
+      { lineId: draftClawback.lineId },
+    );
+    expect(cancelled.status).toBe('cancelled');
+
+    const cancelledRow = await adminPool.query<{
+      status: string;
+      cancelled_by: string | null;
+      reviewed_by: string | null;
+      reviewed_at: Date | null;
+    }>(
+      `SELECT status, cancelled_by, reviewed_by, reviewed_at
+         FROM ludy_hr.commission_statement_line
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, draftClawback.lineId],
+    );
+    expect(cancelledRow.rows[0]).toEqual({
+      status: 'cancelled',
+      cancelled_by: o.admin,
+      reviewed_by: null,
+      reviewed_at: null,
+    });
+
+    // 2. DB trigger & constraint enforcement on cancelled_by immutability and transitions
+    const draftProbe = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-12',
+        employeeId: o.empAId,
+        sourceOrderNumber: 'SO-10976-PROBE',
+        grossRevenueVnd: '20000000',
+      },
+    );
+    await withTenantCtx(o.orgId, o.admin, async (client) => {
+      // Cannot clear or alter cancelled_by once cancelled
+      await expectSqlRejects(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET cancelled_by = NULL
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, draftClawback.lineId],
+        /HR_COMMISSION_TERMINAL_IMMUTABLE/,
+      );
+      await expectSqlRejects(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET cancelled_by = $3
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, draftClawback.lineId, o.owner],
+        /HR_COMMISSION_TERMINAL_IMMUTABLE/,
+      );
+      // Cannot set cancelled_by on a draft line
+      await expectSqlRejects(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET cancelled_by = $3
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, draftProbe.lineId, o.admin],
+        /HR_COMMISSION_DRAFT_REVIEW_COLUMNS_FORBIDDEN/,
+      );
+      // Cannot transition draft -> cancelled with NULL or forged cancelled_by
+      await expectSqlRejects(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET status = 'cancelled', cancelled_by = NULL
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, draftProbe.lineId],
+        /HR_COMMISSION_CANCEL_COLUMNS_INVALID/,
+      );
+      await expectSqlRejects(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET status = 'cancelled', cancelled_by = $3
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, draftProbe.lineId, o.owner],
+        /HR_COMMISSION_CANCEL_COLUMNS_INVALID/,
+      );
+      // Cannot set cancelled_by on draft -> approved or draft -> rejected
+      await expectSqlRejects(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET status = 'approved', reviewed_by = $3, reviewed_at = now(), cancelled_by = $3
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, draftProbe.lineId, o.admin],
+        /HR_COMMISSION_APPROVE_COLUMNS_INVALID/,
+      );
+      await expectSqlRejects(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET status = 'rejected', reviewed_by = $3, reviewed_at = now(), cancelled_by = $3
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, draftProbe.lineId, o.admin],
+        /HR_COMMISSION_REJECT_COLUMNS_INVALID/,
+      );
+    });
+
+    // 3. Multi-approver org relink guard: unlinked admin who cancelled a line on unlinkedEmpId
+    //    is blocked from linking themselves both via runtime command and direct SQL trigger
+    await expect(
+      o.exec(o.admin, 'hr.payroll.employee.link_member', {
+        employeeId: unlinkedEmpId,
+        userId: o.admin,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_DRAFT_BLOCKS_UNLINK' });
+
+    await expect(
+      o.exec(o.owner, 'hr.payroll.employee.link_member', {
+        employeeId: unlinkedEmpId,
+        userId: o.admin,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_COMMISSION_DRAFT_BLOCKS_UNLINK' });
+
+    await withTenantCtx(o.orgId, o.admin, async (client) => {
+      await expectSqlRejects(
+        client,
+        `UPDATE ludy_hr.payroll_employee
+            SET user_id = $3
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, unlinkedEmpId, o.admin],
+        /HR_COMMISSION_DRAFT_BLOCKS_UNLINK/,
+      );
+    });
+
+    // 4. Another eligible user who did NOT review or cancel unlinkedEmpId's lines CAN still be linked
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', {
+      employeeId: unlinkedEmpId,
+      userId: o.plainMember,
+    });
+    const linkedRow = await adminPool.query<{ user_id: string | null }>(
+      `SELECT user_id FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
+      [o.orgId, unlinkedEmpId],
+    );
+    expect(linkedRow.rows[0]?.user_id).toBe(o.plainMember);
+
+    // 5. Sole-owner 1-person OPC (no other eligible approver) can still link themselves after cancelling
+    const opc = await setupSoleOwnerOpc();
+    await opc.exec(opc.owner, 'hr.payroll.employee.link_member', {
+      employeeId: opc.empOwnerId,
+      userId: null,
+    });
+    const opcDraft = await opc.exec<HrCommissionStatementActionResult>(
+      opc.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-12',
+        employeeId: opc.empOwnerId,
+        lineKind: 'clawback',
+        commissionAmountVnd: '-250000',
+      },
+    );
+    await opc.exec(opc.owner, 'hr.commission.statement.cancel', { lineId: opcDraft.lineId });
+    await opc.exec(opc.owner, 'hr.payroll.employee.link_member', {
+      employeeId: opc.empOwnerId,
+      userId: opc.owner,
+    });
+    const opcLinked = await adminPool.query<{ user_id: string | null }>(
+      `SELECT user_id FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
+      [opc.orgId, opc.empOwnerId],
+    );
+    expect(opcLinked.rows[0]?.user_id).toBe(opc.owner);
   });
 });
