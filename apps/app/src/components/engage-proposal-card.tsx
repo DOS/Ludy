@@ -31,13 +31,12 @@ function screenOf(
     const postId = fields.find((f) => f.key === "postId")?.value;
     return postId ? { to: "social", postId, label: "engageOpenPost" } : null;
   }
-  if (kind === "email.reply_suppress") {
+  if (kind === "email.reply_suppress" || kind === "crm.sales_order_create_direct") {
     const threadId = fields.find(
       (f) => f.key === "conversationId" && UUID_TEXT.test(f.value),
     )?.value;
-    return threadId
-      ? { to: "conversation", threadId, label: "engageOpenThread" }
-      : { to: "email", label: "engageOpenEmail" };
+    if (threadId) return { to: "conversation", threadId, label: "engageOpenThread" };
+    return kind === "email.reply_suppress" ? { to: "email", label: "engageOpenEmail" } : null;
   }
   if (kind.startsWith("email."))
     return { to: "email", label: "engageOpenEmail" };
@@ -67,6 +66,7 @@ const KIND_KEYS = [
   "crm_order_zns_notify",
   "crm_whatsapp_template_send",
   "crm_order_shipment_create",
+  "crm_sales_order_create_direct",
   "crm_sales_order_deliver",
   "crm_sales_order_cancel",
   "social_post_submit",
@@ -138,6 +138,12 @@ const FIELD_KEYS = [
   "recipientName",
   "recipientPhone",
   "recipientAddress",
+  "buyerName",
+  "buyerPhone",
+  "buyerAddress",
+  "currency",
+  "lines",
+  "citedMessageId",
   "toDistrictId",
   "toWardCode",
   "email",
@@ -251,6 +257,8 @@ const ABOUT_KEYS = [
   "suppressionDetector",
   "itemFiguresCheck",
   "stockPromiseFlag",
+  "orderItems",
+  "orderTotal",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]
@@ -387,6 +395,7 @@ const UUID_TEXT =
 const ABOUT_AMOUNT = /^(-?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?(?: (\(.*\)))?$/;
 const ABOUT_MONEY_LABELS = [
   "quoteTotal",
+  "orderTotal",
   "quotedFee",
   "launchBudget",
   "changeTo",
@@ -407,7 +416,8 @@ const BOOLEAN_FIELDS = [
 // A payload id is not shown when the about block already names the record it points to (by name, number or time); one the about block does not name stays, so the approver never loses what they approve.
 const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   conversationId: ["contact", "channel", "customerMessage"],
-  messageId: ["contact", "channel", "customerMessage", "targetComment"],
+  messageId: ["contact", "channel", "customerMessage", "targetComment", "citationState"],
+  citedMessageId: ["customerMessage", "citationState"],
   // A draft has no number yet, so the quote line may be missing; its state line is always there.
   quoteId: ["quote", "quoteStatus"],
   bookingId: ["guest", "eventType", "bookingTime"],
@@ -494,6 +504,7 @@ export function EngageProposalCard({
   const hiddenId = (f: { key: string; value: string }): boolean => {
     if (f.key === "detector" && aboutLabels.has("suppressionDetector"))
       return true;
+    if (f.key === "lines" && aboutLabels.has("orderItems")) return true;
     if (f.key === "citedItemIds" && isIdList(f.value)) return true;
     if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key))
       return UUID_TEXT.test(f.value);

@@ -610,6 +610,7 @@ import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectG
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
+import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -2114,6 +2115,10 @@ export function createRpcHandler(
   // The sales coworker on the lines of a quote (#2698): the same reader and model, a budget of its own. It is told the deal, the customer's latest words (only while the org's switch for AI on customers'
   // words is on) and the earlier quotes to them, and what it answers only fills the editor as proposals that a person applies or drops.
   const quoteCoworker = quoteAi(conversationReader?.quoteLines ? { quoteLines: conversationReader.quoteLines.bind(conversationReader) } : null, suggestionBudget());
+  const chatOrderCoworker = chatOrderAi(
+    conversationReader?.chatOrderDraft ? { chatOrderDraft: conversationReader.chatOrderDraft.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
 
   // The sales coworker's draft of the follow-up message for a "Cần theo dõi" step (#3101): the same reader and model, a budget of its own. It is told only the reason of the step and a hint, never a fact
   // of the deal; the facts and the link are composed by code, and what it answers is a text for the person to read, edit and send. Nothing is stored or sent.
@@ -6400,6 +6405,10 @@ export function createRpcHandler(
         list: os.crm.salesOrders.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.list', input, { actor, orgId }))),
         get: os.crm.salesOrders.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.get', input, { actor, orgId }))),
         byDeal: os.crm.salesOrders.byDeal.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.sales_orders', input, { actor, orgId }))),
+        createDirect: os.crm.salesOrders.createDirect.handler(crmOptionalKeyCommand('crm.sales_order.create_direct')),
+        chatSuggest: os.crm.salesOrders.chatSuggest.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestChatOrderForConversation(runtime, chatOrderCoworker, orgId, actor, input)),
+        ),
         handoff: os.crm.salesOrders.handoff.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.handoff', input, { actor, orgId }))),
         commissionFacts: os.crm.salesOrders.commissionFacts.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>

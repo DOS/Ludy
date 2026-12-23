@@ -1204,6 +1204,8 @@ export const zEngageProposalAbout = z.object({
     'suppressionDetector',
     'itemFiguresCheck',
     'stockPromiseFlag',
+    'orderItems',
+    'orderTotal',
   ]),
   value: z.string(),
 });

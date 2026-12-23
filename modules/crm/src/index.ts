@@ -73,6 +73,7 @@ export {
   quoteAcceptApproved,
   quoteSendApproved,
   salesOrderCancelApproved,
+  salesOrderCreateDirectApproved,
   salesOrderDeliverApproved,
 } from './engage-proposals.ts';
 export {
@@ -117,6 +118,7 @@ import { dealAnalyticsQueries } from './deal-analytics.ts';
 import { dealForecastQueries } from './deal-forecast.ts';
 import { quotePdfCommands, quotePdfQueries } from './quote-pdf.ts';
 import { quoteSuggestSource } from './quote-suggest.ts';
+import { chatOrderSuggestSource } from './chat-order-suggest.ts';
 import { quoteReport } from './quote-report.ts';
 import { salesOrderCommands, salesOrderQueries } from './sales-orders.ts';
 import { segmentBehaviourQueries } from './segment-behaviour.ts';
@@ -196,7 +198,8 @@ export { meetingBriefQueries, meetingBriefSourceQuery, type MeetingBriefSource }
 export { BOOKING_PREP_LEAD_HOURS, BOOKING_PREP_MIN_MINUTES, BOOKING_PREP_PER_ORG, bookingPrepCommands, bookingPrepDue, bookingPrepGet, bookingPrepQueries, bookingPrepSetEnabled, bookingPrepSettings, bookingPrepSource, bookingPrepStore, type BookingPrepDue, type BookingPrepSource } from './booking-prep.ts';
 export { quoteReport } from './quote-report.ts';
 
-export { dealSalesOrders, quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCancel, salesOrderCommands, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver, type CrmQuotePublicDeclineFinalizeResult, type CrmQuoteSelfAcceptFinalizeResult } from './sales-orders.ts';
+export { dealSalesOrders, quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCancel, salesOrderCommands, salesOrderCreateDirect, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver, type CrmQuotePublicDeclineFinalizeResult, type CrmQuoteSelfAcceptFinalizeResult } from './sales-orders.ts';
+export { chatOrderSuggestSource, type ChatOrderSuggestMessage, type ChatOrderSuggestSource } from './chat-order-suggest.ts';
 export { crmSegmentBehaviourParties, crmSegmentDealParties, segmentBehaviourQueries } from './segment-behaviour.ts';
 
 export { crmToday } from './today.ts';
@@ -340,5 +343,5 @@ import { quietCustomerCommands } from './quiet-customers.ts';
 import { quoteStockCatalogQueries } from './quote-stock-catalog.ts';
 
 export const crmCommands = [...crmEngageProposalCommands, ...activityCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...whatsappTemplateCommands, ...shippingCommands, ...bookingFeedCommands, ...companyDossierCommands, ...contactBulkCommands, ...pipelineCommands, ...dealCommands, ...dealBulkCommands, ...dealImportCommands, ...dealMeetingUpdateCommands, ...dyBundleCommands, ...preMeetingBriefCommands, ...quietCustomerCommands, ...repStyleCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePaymentCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands, ...enrichmentConnectorCommands, ...enrichmentBatchCommands, ...targetCommands];
-export const crmQueries = [...activityQueries, ...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...whatsappTemplateQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...coworkerTelemetryQueries, ...pipelineQueries, ...dealQueries, ...dealAnalyticsQueries, ...dealForecastQueries, ...dyBundleGateQueries, ...dyBundleQueries, ...preMeetingBriefQueries, ...repStyleQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, crmItemsLastSoldPrices, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...quotePresetQueries, ...quoteStockCatalogQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries];
+export const crmQueries = [...activityQueries, ...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...whatsappTemplateQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...coworkerTelemetryQueries, ...pipelineQueries, ...dealQueries, ...dealAnalyticsQueries, ...dealForecastQueries, ...dyBundleGateQueries, ...dyBundleQueries, ...preMeetingBriefQueries, ...repStyleQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, crmItemsLastSoldPrices, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...quotePresetQueries, ...quoteStockCatalogQueries, quoteSuggestSource, chatOrderSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries];
 export { crmManifest } from './manifest.ts';

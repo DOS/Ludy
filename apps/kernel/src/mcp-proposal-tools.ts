@@ -108,6 +108,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.sales_order.create_direct_approved',
+    tool: 'ludy_sales_order_create_direct',
+    title: 'Propose creating a direct sales order from a chat conversation',
+    description:
+      'Proposes creating a confirmed sales order directly from an Inbox conversation without a prior quote or deal (conversationId and messageId from ludy_conversation: messageId MUST cite the customer\'s own incoming, non-removed message asking to place the order; lines: at least one priced item line with kind "item", description, quantity and unitPrice as decimal strings, optional unit, discountPercent, vatRate, and stockItemId; optional partyId, dealId, buyerName, buyerPhone, buyerAddress, buyerEmail, orderDate, currency, acceptedVia). When a person approves, the server verifies the cited message, auto-creates and links a person contact if the thread is unlinked, allocates the DH-YYYY-NNNN order number, and computes all totals deterministically via decimal.js. Never propose it for a message that only asks a price or has not confirmed items.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.event_type.create_approved',
     tool: 'ludy_booking_type_create',
     title: 'Propose creating a booking event type',

@@ -323,7 +323,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 38 (#10763, graduated from step 0 #10767): the three Email MCP proposal-only twins that propose creating a draft drip sequence (`email.sequence.create_approved`), pausing an active sequence (`email.sequence.pause_approved`), or pausing a scheduled/sending campaign (`email.campaign.pause_approved`).
     // 39 (#11760, graduated from step 0b #11785): Accounting Partner Connect Slice 2 reconciliation proposal apply command (`finance.partner_reconciliation.apply`).
     // 40 (#11438, graduated from step 0 #11834): Finance staff advance refund approval (`finance.advance_request.refund_approve`).
-    // 41 (#12121, step 0): the proposal-only twin that creates a direct Sales Order from an Inbox conversation (`crm.sales_order.create_direct_approved`); exact conditional pin: 40 until registered, 41 once registered, then pinned to 41 in Step 1.
+    // 41 (#12121, graduated from step 0 #12139): the proposal-only twin that creates a direct Sales Order from an Inbox conversation (`crm.sales_order.create_direct_approved`).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -339,9 +339,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'email.campaign.pause_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'finance.partner_reconciliation.apply')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'finance.advance_request.refund_approve')).toBe(true);
-    const hasDirectSalesOrderProposal = registeredPolicies.some((p) => p.command === 'crm.sales_order.create_direct_approved');
-    const expectedPolicyVersion = 40 + Number(hasDirectSalesOrderProposal);
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.create_direct_approved')).toBe(true);
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(41);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

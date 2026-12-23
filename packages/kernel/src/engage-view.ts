@@ -3,10 +3,23 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { ORDER_ZNS_NOTICE_TYPES, WHATSAPP_TEMPLATE_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageCardKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType, type WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import {
+  CURRENCY_MINOR_UNITS,
+  ORDER_ZNS_NOTICE_TYPES,
+  QUOTE_DEFAULT_VAT,
+  WHATSAPP_TEMPLATE_NOTICE_TYPES,
+  ZALO_BROADCAST_MAX_RECIPIENTS,
+  isEngageCardKind,
+  markHiddenText,
+  resolveBookingTypeCreateInput,
+  type BookingTypeCreateProposal,
+  type EngageProposalView,
+  type OrderZnsNoticeType,
+  type WhatsAppTemplateNoticeType,
+} from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
 import type { QueryContext } from '@ludy/kernel-runtime';
-import { money } from '@ludy/l10n-vn';
+import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { canonicalPhoneKey, conversationShowsContact } from './parties.ts';
 import { resolvePartyWhatsAppConsents } from './whatsapp-consent.ts';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
@@ -87,6 +100,8 @@ export async function engageAboutOf(
       return quoteAbout(trx, orgId, p);
     case 'crm.quote.accept_approved':
       return quoteAcceptAbout(trx, orgId, p);
+    case 'crm.sales_order.create_direct_approved':
+      return salesOrderCreateDirectAbout(trx, orgId, p);
     case 'crm.order.shipment_create_approved':
       return orderShipmentAbout(trx, orgId, p);
     case 'crm.order.zns_notify_approved':
@@ -425,6 +440,115 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   push(out, 'contact', row.contact);
   push(out, 'customerMessage', row.said, 600);
   push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : row.linked_by !== 'person' ? 'linked_by_app' : !row.after_send ? 'before_send' : 'ok');
+  return out;
+}
+
+// Creating a direct sales order from an Inbox conversation (#12121, ADR-0051): shows the channel, customer,
+// cited message with deterministic citationState, line summary, and server-computed total (never trusts AI totals).
+async function salesOrderCreateDirectAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const out: About = [];
+  const conversationId = idOf(p.conversationId);
+  const messageId = idOf(p.messageId);
+  const payloadPartyId = idOf(p.partyId);
+  if (conversationId) {
+    const { rows } = await sql<{
+      channel: string | null;
+      provider: string | null;
+      contact: string | null;
+      party_name: string | null;
+      conv_party_id: string | null;
+      linked_by: string | null;
+      said: string | null;
+      direction: string | null;
+      msg_conv_id: string | null;
+      removed: boolean | null;
+      by_customer: boolean | null;
+      found: boolean | null;
+    }>`
+      SELECT cc.display_name AS channel,
+             cc.provider AS provider,
+             COALESCE(a.display_name, ci.display_name, ci.handle) AS contact,
+             pt.name AS party_name,
+             c.party_id AS conv_party_id,
+             c.party_linked_by AS linked_by,
+             m.body AS said,
+             m.direction AS direction,
+             m.conversation_id AS msg_conv_id,
+             (m.platform_removed_at IS NOT NULL) AS removed,
+             (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer,
+             (m.id IS NOT NULL) AS found
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
+      LEFT JOIN ludy_kernel.conversation_identity ci ON ci.org_id = c.org_id AND ci.id = c.identity_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = c.org_id AND pt.id = c.party_id
+      LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = c.org_id AND m.id = ${messageId ?? '00000000-0000-0000-0000-000000000000'}::uuid
+      LEFT JOIN ludy_kernel.conversation_identity a ON a.org_id = m.org_id AND a.id = m.author_identity_id
+      WHERE c.org_id = ${orgId}::uuid AND c.id = ${conversationId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
+      push(out, 'party', typeof p.buyerName === 'string' && p.buyerName.trim() !== '' ? p.buyerName.trim() : (row.party_name ?? row.contact));
+      if (!messageId || !row.found || row.msg_conv_id !== conversationId) {
+        push(out, 'citationState', 'missing');
+      } else {
+        push(out, 'customerMessage', row.said, 600);
+        const partyMismatch = Boolean(payloadPartyId && row.conv_party_id && payloadPartyId !== row.conv_party_id);
+        const state =
+          row.direction !== 'in' || row.removed || !row.by_customer
+            ? 'not_customer'
+            : partyMismatch
+              ? 'wrong_thread'
+              : row.conv_party_id && row.linked_by !== 'person'
+                ? 'linked_by_app'
+                : 'ok';
+        push(out, 'citationState', state);
+      }
+    }
+  }
+  const [tenant, quoteSetting] = await Promise.all([
+    trx.selectFrom('ludy_kernel.tenant').select(['base_currency']).where('org_id', '=', orgId).executeTakeFirst(),
+    trx.selectFrom('ludy_crm.quote_setting').select(['default_vat']).where('org_id', '=', orgId).executeTakeFirst(),
+  ]);
+  const currency = (typeof p.currency === 'string' && p.currency.trim() !== '' ? p.currency : (tenant?.base_currency ?? 'VND')).trim().toUpperCase();
+  const defaultVat = quoteSetting?.default_vat ?? QUOTE_DEFAULT_VAT;
+  const minorUnits = CURRENCY_MINOR_UNITS[currency] ?? 0;
+  if (Array.isArray(p.lines)) {
+    const lineSummaries: string[] = [];
+    const pricedTotals: Array<{ amount: string; vatAmount: string }> = [];
+    for (const raw of p.lines.slice(0, 20)) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const item = raw as Record<string, unknown>;
+      const desc = typeof item.description === 'string' ? item.description.trim() : '';
+      if (!desc) continue;
+      if (item.kind === 'item' && typeof item.quantity === 'string' && typeof item.unitPrice === 'string') {
+        const rate = normalizeVatRate(typeof item.vatRate === 'string' ? item.vatRate : defaultVat) ?? defaultVat;
+        const discount = typeof item.discountPercent === 'string' ? item.discountPercent : '0';
+        try {
+          const calc = computeLineTotals({
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            discountPercent: discount,
+            vatRate: rate,
+            minorUnits,
+          });
+          pricedTotals.push({ amount: calc.amount, vatAmount: calc.vatAmount });
+          lineSummaries.push(`${money(item.quantity).toFixed()} x ${desc} (${money(item.unitPrice).toFixed()} ${currency})`);
+        } catch {
+          lineSummaries.push(`${item.quantity} x ${desc}`);
+        }
+      } else {
+        lineSummaries.push(desc);
+      }
+    }
+    if (lineSummaries.length > 0) {
+      push(out, 'orderItems', lineSummaries.join('; '), 600);
+    }
+    if (pricedTotals.length > 0) {
+      const sums = sumLineTotals(pricedTotals);
+      push(out, 'orderTotal', `${money(sums.total).toFixed()} ${currency}`);
+    }
+  }
   return out;
 }
 

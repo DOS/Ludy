@@ -3,12 +3,37 @@
 // frozen sales order; the order is handed to Kế toán as facts (`SalesOrderHandoff`) that a person turns into an e-invoice draft with Kế toán's own command. Every amount and
 // quantity is a decimal string, never a number. No agent holds a command of this file.
 import { z } from 'zod';
-import { QUOTE_DESCRIPTION_MAX, QUOTE_LINE_KINDS, QUOTE_UNIT_MAX, zQuoteLine } from './crm-quotes.ts';
+import {
+  QUOTE_DESCRIPTION_MAX,
+  QUOTE_LINE_KINDS,
+  QUOTE_LINES_MAX,
+  QUOTE_STOCK_WARNING_KINDS,
+  QUOTE_SUGGEST_STATES,
+  QUOTE_UNIT_MAX,
+  QUOTE_VAT_RATE_MAX,
+  zQuoteLine,
+} from './crm-quotes.ts';
 import { zBaseCurrency, zId } from './schemas.ts';
 
 // The sets are the product's: the CHECK constraints of ludy_crm.sales_order say the same (packages/db/test/check-unions.db.test.ts compares them).
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
 export type SalesOrderStatus = (typeof SALES_ORDER_STATUSES)[number];
+// Source channel of a direct chat-commerce sales order (#12121): closed union of Inbox conversation providers.
+export const SALES_ORDER_SOURCE_CHANNELS = [
+  'zalo_oa',
+  'facebook_page',
+  'instagram',
+  'whatsapp',
+  'telegram',
+  'threads',
+  'youtube',
+  'google_business',
+  'tiktok_shop',
+  'email',
+  'bio_inquiry',
+  'sandbox',
+] as const;
+export type SalesOrderSourceChannel = (typeof SALES_ORDER_SOURCE_CHANNELS)[number];
 // How the customer's yes arrived: a record of it, not a proof (ADR-0050 point 1; Wave 1B-1 #9222 adds 'esign'; #9750 adds 'public_link').
 export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
 export type QuoteAcceptedVia = (typeof QUOTE_ACCEPTED_VIA)[number];
@@ -98,19 +123,21 @@ export type SalesOrderDeliveryChanged = z.infer<typeof zSalesOrderDeliveryChange
 export const zSalesOrderListQuery = z.strictObject({
   dealId: zId.optional(),
   partyId: zId.optional(),
+  conversationId: zId.optional(),
   status: z.enum(SALES_ORDER_STATUSES).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   cursor: z.strictObject({ createdAt: z.iso.datetime(), id: zId }).optional(),
 });
 
 // An order without its lines, for lists and the deal's tab. The invoiced and delivered state of its lines is read from Kế toán and is not part of it (ADR-0050 point 2).
+// Direct chat-commerce orders (#12121) have quoteId = null, dealId = null, dealTitle = null, and optional conversationId / sourceChannel attribution.
 export const zSalesOrderSummary = z.strictObject({
   id: z.string(),
   number: z.string(),
-  quoteId: z.string(),
+  quoteId: z.string().nullable(),
   quoteNumber: z.string().nullable(),
-  dealId: z.string(),
-  dealTitle: z.string(),
+  dealId: z.string().nullable(),
+  dealTitle: z.string().nullable(),
   partyId: z.string(),
   buyerName: z.string(),
   orderDate: z.string(),
@@ -125,6 +152,8 @@ export const zSalesOrderSummary = z.strictObject({
   cancelledAt: z.string().nullable(),
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).nullable().optional(),
   acceptedEnvelopeId: z.string().nullable().optional(),
+  conversationId: z.string().nullable().optional(),
+  sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).nullable().optional(),
 });
 export type SalesOrderSummary = z.infer<typeof zSalesOrderSummary>;
 
@@ -142,6 +171,8 @@ export const zSalesOrder = zSalesOrderSummary.extend({
   currency: zBaseCurrency,
   buyer: zSalesOrderBuyer,
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).nullable(),
+  conversationId: z.string().nullable(),
+  sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).nullable(),
   cancelReason: z.string().nullable(),
   lines: z.array(zQuoteLine),
   // The lines delivered so far (a line with no row here is not delivered); a reversed one stays listed, marked, so the screen can say it was taken back.
@@ -150,6 +181,127 @@ export const zSalesOrder = zSalesOrderSummary.extend({
 export type SalesOrder = z.infer<typeof zSalesOrder>;
 export const zSalesOrderPage = z.strictObject({ items: z.array(zSalesOrderSummary), next: z.strictObject({ createdAt: z.string(), id: z.string() }).nullable() });
 export type SalesOrderPage = z.infer<typeof zSalesOrderPage>;
+
+// Direct Sales Orders from Inbox / Chat Commerce (Wave D1, #12121):
+// A human creates a confirmed sales order directly from a conversation (or contact) without a prior quote or deal.
+const zDirectQuantity = z.string().regex(/^\d{1,14}(?:\.\d{1,6})?$/, 'decimal string, at most six decimals');
+const zDirectUnitPrice = z.string().regex(/^\d{1,16}(?:\.\d{1,8})?$/, 'decimal string, at most eight decimals');
+const zDirectDiscount = z.string().regex(/^\d{1,3}(?:\.\d{1,2})?$/, 'decimal string, at most two decimals');
+const DIRECT_VAT_RATE_INPUT_MAX = QUOTE_VAT_RATE_MAX - 1;
+
+export const zDirectOrderLineInput = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('item'),
+    description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
+    unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable().optional(),
+    quantity: zDirectQuantity,
+    unitPrice: zDirectUnitPrice,
+    discountPercent: zDirectDiscount.optional(),
+    vatRate: z.string().trim().min(1).max(DIRECT_VAT_RATE_INPUT_MAX).optional(),
+    stockItemId: zId.nullable().optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('text'),
+    description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
+  }),
+]);
+export type DirectOrderLineInput = z.infer<typeof zDirectOrderLineInput>;
+
+const zSalesOrderCreateDirectShape = z.strictObject({
+  conversationId: zId.optional(),
+  partyId: zId.optional(),
+  dealId: zId.optional(),
+  buyerName: z.string().trim().min(1).max(400).optional(),
+  buyerPhone: z.string().trim().min(1).max(40).nullable().optional(),
+  buyerAddress: z.string().trim().min(1).max(500).nullable().optional(),
+  buyerEmail: z.string().trim().min(3).max(254).nullable().optional(),
+  orderDate: zDate.optional(),
+  currency: zBaseCurrency.optional(),
+  acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
+  lines: z.array(zDirectOrderLineInput).min(1).max(QUOTE_LINES_MAX),
+});
+
+function validateDirectOrder(
+  v: z.infer<typeof zSalesOrderCreateDirectShape>,
+  ctx: z.RefinementCtx,
+): void {
+  if (!v.lines.some((line) => line.kind === 'item')) {
+    ctx.addIssue({ code: 'custom', message: 'at least one priced item line is required', path: ['lines'] });
+  }
+  if (v.partyId === undefined && v.conversationId === undefined && v.buyerName === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'partyId, conversationId, or buyerName is required', path: ['buyerName'] });
+  }
+}
+
+export const zSalesOrderCreateDirect = zSalesOrderCreateDirectShape.superRefine(validateDirectOrder);
+export type SalesOrderCreateDirect = z.infer<typeof zSalesOrderCreateDirect>;
+
+export const zSalesOrderCreateDirectRpc = zSalesOrderCreateDirectShape
+  .extend({ idempotencyKey: z.uuid().optional() })
+  .superRefine(validateDirectOrder);
+export type SalesOrderCreateDirectRpc = z.infer<typeof zSalesOrderCreateDirectRpc>;
+
+// Proposal-only twin for an AI coworker proposing a direct sales order from a customer chat message (#12121, ADR-0051).
+// Requires both conversationId and the cited customer messageId; the twin verifies the citation, strips messageId,
+// and delegates to crm.sales_order.create_direct as the approving human.
+export const zSalesOrderCreateDirectProposal = z
+  .strictObject({
+    conversationId: zId,
+    messageId: zId,
+    partyId: zId.optional(),
+    dealId: zId.optional(),
+    buyerName: z.string().trim().min(1).max(400).optional(),
+    buyerPhone: z.string().trim().min(1).max(40).nullable().optional(),
+    buyerAddress: z.string().trim().min(1).max(500).nullable().optional(),
+    buyerEmail: z.string().trim().min(3).max(254).nullable().optional(),
+    orderDate: zDate.optional(),
+    currency: zBaseCurrency.optional(),
+    acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
+    lines: z.array(zDirectOrderLineInput).min(1).max(QUOTE_LINES_MAX),
+  })
+  .superRefine((v, ctx) => {
+    if (!v.lines.some((line) => line.kind === 'item')) {
+      ctx.addIssue({ code: 'custom', message: 'at least one priced item line is required', path: ['lines'] });
+    }
+  });
+export type SalesOrderCreateDirectProposal = z.infer<typeof zSalesOrderCreateDirectProposal>;
+
+// Dy's tainted order draft extracted from recent inbound customer messages in an Inbox conversation (#12121):
+// read-only, metered under crm.chat_order_suggest, never writes to the database; human reviews and submits.
+export const CHAT_ORDER_PRICE_FROM = ['earlier', 'preset', 'message', 'catalog'] as const;
+export type ChatOrderPriceFrom = (typeof CHAT_ORDER_PRICE_FROM)[number];
+
+export const zChatOrderSuggestInput = z.strictObject({
+  conversationId: zId,
+  currency: zBaseCurrency.optional(),
+});
+export type ChatOrderSuggestInput = z.infer<typeof zChatOrderSuggestInput>;
+
+export const zChatOrderSuggestedLine = z.strictObject({
+  description: z.string().min(1).max(QUOTE_DESCRIPTION_MAX),
+  unit: z.string().max(QUOTE_UNIT_MAX).nullable(),
+  quantity: z.string(),
+  unitPrice: z.string().nullable(),
+  priceFrom: z.enum(CHAT_ORDER_PRICE_FROM).nullable(),
+  vatRate: z.string().max(QUOTE_VAT_RATE_MAX).nullable(),
+  stockItemId: zId.nullable().optional(),
+  stockSku: z.string().max(100).nullable().optional(),
+  stockOnHand: z.string().nullable().optional(),
+  stockWarning: z.enum(QUOTE_STOCK_WARNING_KINDS).nullable().optional(),
+  stockProvisional: z.boolean().optional(),
+});
+export type ChatOrderSuggestedLine = z.infer<typeof zChatOrderSuggestedLine>;
+
+export const zChatOrderSuggested = z.strictObject({
+  ai: z.enum(QUOTE_SUGGEST_STATES),
+  tainted: z.literal(true),
+  buyerName: z.string().max(400).nullable(),
+  buyerPhone: z.string().max(40).nullable(),
+  buyerAddress: z.string().max(500).nullable(),
+  citedMessageId: z.string().nullable(),
+  lines: z.array(zChatOrderSuggestedLine),
+});
+export type ChatOrderSuggested = z.infer<typeof zChatOrderSuggested>;
 
 // What Kế toán takes to make an e-invoice draft (ADR-0050 point 3, plan 6.1): everything it needs and nothing it fills itself (the series, the template, the payment
 // method). Read by `crm.sales_order.handoff` (R0, refuses a cancelled order) and carried by the browser to Kế toán's own command, which re-checks all of it.
@@ -235,7 +387,7 @@ export type SalesOrderCommissionFactsQuery = z.input<typeof zSalesOrderCommissio
 export const zSalesOrderCommissionFact = z.strictObject({
   orderId: z.uuid(),
   orderNumber: z.string(),
-  dealId: z.uuid(),
+  dealId: z.uuid().nullable(),
   partyId: z.uuid(),
   issuerEntityId: z.uuid().nullable(),
   ownerUserId: z.uuid().nullable(),

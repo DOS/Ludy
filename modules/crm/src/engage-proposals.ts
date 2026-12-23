@@ -3,7 +3,14 @@
 // `ludy.engage.write` calls `crm.quote.send_approved` and the like; the call never runs, it leaves a pending proposal (tainted) that a person approves in Ludy, and the approval runs the
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
-import { resolveBookingTypeCreateInput, vietnamDate, zApprovedCall, zBookingTypeCreateProposal, zQuoteAcceptProposal } from '@ludy/kernel-contract';
+import {
+  resolveBookingTypeCreateInput,
+  vietnamDate,
+  zApprovedCall,
+  zBookingTypeCreateProposal,
+  zQuoteAcceptProposal,
+  zSalesOrderCreateDirectProposal,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
@@ -86,6 +93,89 @@ export const quoteAcceptApproved = defineCommand({
     const decided = await ctx.run<Record<string, unknown>>('crm.quote.accept', accept);
     ctx.audit({ approved_command: 'crm.quote.accept', cited_message_id: messageId });
     return decided;
+  },
+});
+
+// Proposal-only twin for creating a direct sales order from an Inbox conversation (#12121, ADR-0051):
+// Dy cites the customer's inbound message asking to order; at approval time the twin verifies the cited message
+// belongs to the conversation, is incoming, non-removed, authored by the thread's verified customer, and respects
+// person-confirmed contact links (#8188), then strips messageId and delegates to crm.sales_order.create_direct
+// as the approving human.
+export const salesOrderCreateDirectApproved = defineCommand({
+  name: 'crm.sales_order.create_direct_approved',
+  input: zApprovedCall(zSalesOrderCreateDirectProposal),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'crm.sales_order_create_direct',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'kernel.conversation', id: input.payload.conversationId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const { messageId, ...createDirect } = input.payload;
+    const { rows } = await sql<{
+      conv_id: string | null;
+      conv_party_id: string | null;
+      conv_linked_by: string | null;
+      msg_id: string | null;
+      msg_conv_id: string | null;
+      direction: string | null;
+      sent_msg_at: Date | string | null;
+      received_msg_at: Date | string | null;
+      removed: boolean | null;
+      by_customer: boolean | null;
+    }>`
+      SELECT c.id AS conv_id,
+             c.party_id AS conv_party_id,
+             c.party_linked_by AS conv_linked_by,
+             m.id AS msg_id,
+             m.conversation_id AS msg_conv_id,
+             m.direction AS direction,
+             m.sent_at AS sent_msg_at,
+             m.received_at AS received_msg_at,
+             (m.platform_removed_at IS NOT NULL) AS removed,
+             (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.conversation_message m
+        ON m.org_id = c.org_id AND m.id = ${messageId}::uuid
+      WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ${createDirect.conversationId}::uuid
+      LIMIT 1`.execute(ctx.trx);
+    const row = rows[0];
+    if (!row?.conv_id) {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện mà đề xuất dẫn ra');
+    }
+    if (!row.msg_id || row.msg_conv_id !== createDirect.conversationId) {
+      throw new DomainError('ORDER_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn của khách trong cuộc trò chuyện mà đề xuất dẫn ra');
+    }
+    if (row.direction !== 'in' || row.removed || !row.by_customer) {
+      throw new DomainError(
+        'ORDER_MESSAGE_NOT_CUSTOMER',
+        422,
+        'Tin nhắn dẫn ra không phải do chính khách viết trong cuộc trò chuyện này, hoặc đã bị gỡ trên kênh',
+      );
+    }
+    if (row.conv_party_id && row.conv_linked_by !== 'person') {
+      throw new DomainError(
+        'ORDER_MESSAGE_NOT_CUSTOMER',
+        422,
+        'Cuộc trò chuyện này do ứng dụng AI liên kết với khách, chưa có người xác nhận: hãy xác nhận liên kết trong Hộp thư rồi mới duyệt đơn từ tin nhắn này',
+      );
+    }
+    if (createDirect.partyId && row.conv_party_id && createDirect.partyId !== row.conv_party_id) {
+      throw new DomainError('CONVERSATION_PARTY_MISMATCH', 422, 'Cuộc trò chuyện này đã được gắn với một khách hàng khác');
+    }
+    if (createDirect.orderDate && row.sent_msg_at && row.received_msg_at) {
+      if (createDirect.orderDate < vietnamDate(row.sent_msg_at) || createDirect.orderDate < vietnamDate(row.received_msg_at)) {
+        throw new DomainError('ORDER_DATE_INVALID', 422, 'Ngày đặt hàng không được trước ngày tin nhắn dẫn ra');
+      }
+    }
+    const created = await ctx.run<Record<string, unknown>>('crm.sales_order.create_direct', createDirect);
+    ctx.audit({
+      approved_command: 'crm.sales_order.create_direct',
+      cited_message_id: messageId,
+      conversation_id: createDirect.conversationId,
+    });
+    return created;
   },
 });
 
@@ -339,6 +429,7 @@ export const whatsappTemplateSendApproved = defineCommand({
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
+  salesOrderCreateDirectApproved,
   eventTypeCreateApproved,
   bookingCreateApproved,
   bookingMoveApproved,
