@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { isGlobalPack, isInternationalRegime, vietnamToday, type AccountingRegime, type FixedAsset, type FixedAssetDisposal, type UnregisteredAsset } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -11,6 +11,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { cn } from '@ludy/ui/lib/utils';
 import { AmountInput } from '../components/amount-input.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
@@ -28,15 +29,19 @@ import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
   canEnterFromLine,
+  countFixedAssetsByStatus,
   countUnregisteredByKind,
   defaultAccounts,
   defaultKindForTab,
-  filterFixedAssetsByTab,
+  filterFixedAssets,
   findDuplicateAsset,
   FIXED_ASSET_FORM_FIELDS,
+  FIXED_ASSET_STATUS_FILTERS,
   fixedAssetFieldProblem,
   fixedAssetInput,
   formFromUnregistered,
+  isFixedAssetDisposalPending,
+  isFixedAssetFullyDepreciated,
   monthLabel,
   previousMonth,
   recentMonths,
@@ -44,8 +49,15 @@ import {
   type FixedAssetForm,
   type FixedAssetFormProblem,
   type FixedAssetKind,
+  type FixedAssetStatusFilter,
   type FixedAssetTabFilter,
 } from '../lib/fixed-assets.ts';
+import {
+  buildFixedAssetsCsv,
+  downloadFixedAssetsCsv,
+  fixedAssetsCsvFilename,
+} from '../lib/fixed-assets-csv.ts';
+import { toast } from '../lib/toast.ts';
 import { canEnterVoucher, minorUnitsOf, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
 // The register of fixed assets and prepaid costs (#919): every entry with what it posted and what is left. Owners,
@@ -393,7 +405,7 @@ export function AssetFormPanel({
         </div>
       ) : (
         <div>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setCarriedOpen(true)}>
+          <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setCarriedOpen(true)}>
             {t('broughtForward')}
           </Button>
         </div>
@@ -422,7 +434,7 @@ export function AssetFormPanel({
         </div>
       ) : (
         <div>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setDetails(true)}>
+          <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setDetails(true)}>
             {t('moreDetails')}
           </Button>
         </div>
@@ -649,7 +661,7 @@ export function UnregisteredLines({
           ? t(`${bannerPrefix}.prepaidOnly`, { prepaidCount: String(counts.prepaidCount) })
           : t('unregisteredTitle', { count: found.total });
   return (
-    <section aria-labelledby="unregistered-assets" className="mb-4 rounded-lg border border-warning/40 bg-warning/5 p-4" data-testid="unregistered-assets">
+    <section aria-labelledby="unregistered-assets" className="accounting-panel-reveal mb-4 rounded-lg border border-warning/40 bg-warning/5 p-4" data-testid="unregistered-assets">
       <div className="flex flex-wrap items-start justify-between gap-3" data-testid="unregistered-banner">
         <div className="min-w-0 flex-1">
           <h2 id="unregistered-assets" className="text-sm font-medium text-foreground">
@@ -705,7 +717,7 @@ export function OpeningCheck({ isGlobalOrg = false }: { isGlobalOrg?: boolean | 
   if (!found) return null;
   const clean = found.open === 0;
   return (
-    <section aria-labelledby="opening-check" className={`mb-4 rounded-lg border p-4 ${clean ? 'border-border' : 'border-warning/40 bg-warning/5'}`} data-testid="opening-check" data-open={clean ? 'false' : 'true'}>
+    <section aria-labelledby="opening-check" className={`accounting-panel-reveal mb-4 rounded-lg border p-4 ${clean ? 'border-border' : 'border-warning/40 bg-warning/5'}`} data-testid="opening-check" data-open={clean ? 'false' : 'true'}>
       <h2 id="opening-check" className="text-sm font-medium text-foreground">
         {t('title')}
       </h2>
@@ -713,18 +725,20 @@ export function OpeningCheck({ isGlobalOrg = false }: { isGlobalOrg?: boolean | 
       {clean && <p className="mt-2 text-sm text-foreground" data-testid="opening-check-ok">{isGlobalOrg ? root('intl.openingCheck.ok') : t('ok')}</p>}
       {found.openingDate === null && <p className="mt-2 text-sm text-foreground" data-testid="opening-check-none">{t('noOpening')}</p>}
       {found.openingDate !== null && found.accounts.length > 0 && (
-        <DataTable head={[t('account'), t('registered'), t('opening'), t('difference')]} numeric={[1, 2, 3]} stacked>
-          {found.accounts.map((a) => (
-            <TableRow key={a.account} data-testid="opening-check-account" data-differs={a.difference === '0' ? 'false' : 'true'}>
-              <TableCell data-label={t('account')} className="font-mono text-xs text-foreground">
-                {a.account} {a.difference !== '0' && <Badge variant="outline">{t('differs')}</Badge>}
-              </TableCell>
-              <TableCell data-label={t('registered')} className="text-right text-muted-foreground tabular-nums">{f.money(a.registered)}</TableCell>
-              <TableCell data-label={t('opening')} className="text-right text-muted-foreground tabular-nums">{f.money(a.opening)}</TableCell>
-              <TableCell data-label={t('difference')} className={`text-right tabular-nums ${a.difference === '0' ? 'text-muted-foreground' : 'font-medium text-foreground'}`}>{f.money(a.difference)}</TableCell>
-            </TableRow>
-          ))}
-        </DataTable>
+        <div className="accounting-table-region accounting-stacked-cv">
+          <DataTable head={[t('account'), t('registered'), t('opening'), t('difference')]} numeric={[1, 2, 3]} stacked>
+            {found.accounts.map((a) => (
+              <TableRow key={a.account} data-testid="opening-check-account" data-differs={a.difference === '0' ? 'false' : 'true'}>
+                <TableCell data-label={t('account')} className="font-mono text-xs text-foreground">
+                  {a.account} {a.difference !== '0' && <Badge variant="outline" className="accounting-status-badge">{t('differs')}</Badge>}
+                </TableCell>
+                <TableCell data-label={t('registered')} className="text-right text-muted-foreground tabular-nums">{f.money(a.registered)}</TableCell>
+                <TableCell data-label={t('opening')} className="text-right text-muted-foreground tabular-nums">{f.money(a.opening)}</TableCell>
+                <TableCell data-label={t('difference')} className={`text-right tabular-nums ${a.difference === '0' ? 'text-muted-foreground' : 'font-medium text-foreground'}`}>{f.money(a.difference)}</TableCell>
+              </TableRow>
+            ))}
+          </DataTable>
+        </div>
       )}
       {found.moved.length > 0 && (
         <div className="mt-3">
@@ -776,6 +790,10 @@ export function FixedAssetsPage() {
   const activeRegime: AccountingRegime | undefined = booksEffective.data?.regime;
   // Active tab filter: all, prepaid tools (TK 242), or fixed assets (TK 211/213) (#8105).
   const [activeTab, setActiveTab] = useState<FixedAssetTabFilter>('all');
+  // Lifecycle status filter & diacritic-insensitive search (#12300).
+  const [statusFilter, setStatusFilter] = useState<FixedAssetStatusFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const deferredQuery = useDeferredValue(searchQuery);
   // The entry form: open for an entry by hand (line null), from a purchase line (#6641), or from the TT45 Capitalization Guard (#10817).
   const [adding, setAdding] = useState<{
     line: UnregisteredAsset | null;
@@ -796,6 +814,8 @@ export function FixedAssetsPage() {
   }, [location.searchStr]);
   useEffect(() => {
     setAdding(null);
+    setStatusFilter('all');
+    setSearchQuery('');
   }, [entity.legalEntityId]);
   const handleClearGuardPeriod = () => {
     const priorYear = guardPeriod?.slice(0, 4);
@@ -821,13 +841,94 @@ export function FixedAssetsPage() {
     new URLSearchParams(location.searchStr).get('guard') === 'open';
   const canEnter = canEnterVoucher(org.data?.role);
   const canReclassify = isAuthorizedForReclassification(org.data?.role, org.isSuccess);
-  const rows = assets.data ?? [];
+  const rows = useMemo(() => assets.data ?? [], [assets.data]);
   const referenceMonth = vietnamToday().slice(0, 7);
   const activeKind = defaultKindForTab(activeTab);
-  const filteredRows = filterFixedAssetsByTab(rows, activeTab);
-  const prepaidCount = rows.filter((a) => a.kind === 'prepaid_cost').length;
-  const fixedAssetCount = rows.filter((a) => a.kind === 'fixed_asset').length;
-  const summary = summarizeFixedAssets(rows, activeTab, referenceMonth, bookCurrency);
+  const tabAndQueryRows = useMemo(
+    () => filterFixedAssets(rows, { tab: activeTab, status: 'all', query: deferredQuery }),
+    [rows, activeTab, deferredQuery],
+  );
+  const statusCounts = useMemo(
+    () => countFixedAssetsByStatus(tabAndQueryRows),
+    [tabAndQueryRows],
+  );
+  const filteredRows = useMemo(
+    () => filterFixedAssets(rows, { tab: activeTab, status: statusFilter, query: deferredQuery }),
+    [rows, activeTab, statusFilter, deferredQuery],
+  );
+  const prepaidCount = useMemo(() => rows.filter((a) => a.kind === 'prepaid_cost').length, [rows]);
+  const fixedAssetCount = useMemo(() => rows.filter((a) => a.kind === 'fixed_asset').length, [rows]);
+  const summary = useMemo(
+    () => summarizeFixedAssets(filteredRows, 'all', referenceMonth, bookCurrency),
+    [filteredRows, referenceMonth, bookCurrency],
+  );
+  const hasActiveFilters = activeTab !== 'all' || statusFilter !== 'all' || searchQuery.trim() !== '';
+  const isFilteredBySearchOrStatus = statusFilter !== 'all' || deferredQuery.trim() !== '';
+  const handleResetFilters = () => {
+    setActiveTab('all');
+    setStatusFilter('all');
+    setSearchQuery('');
+  };
+
+  const handleExportCsv = () => {
+    if (filteredRows.length === 0) return;
+    try {
+      const csv = buildFixedAssetsCsv({
+        rows: filteredRows,
+        currency: bookCurrency,
+        labels: {
+          headers: {
+            name: t('csv.headers.name'),
+            kind: t('csv.headers.kind'),
+            status: t('csv.headers.status'),
+            assetAccount: t('csv.headers.assetAccount'),
+            accumulatedAccount: t('csv.headers.accumulatedAccount'),
+            expenseAccount: t('csv.headers.expenseAccount'),
+            startMonth: t('csv.headers.startMonth'),
+            lastMonth: t('csv.headers.lastMonth'),
+            months: t('csv.headers.months'),
+            postedMonths: t('csv.headers.postedMonths'),
+            lastPostedMonth: t('csv.headers.lastPostedMonth'),
+            cost: t('csv.headers.cost'),
+            broughtForwardAmount: t('csv.headers.broughtForwardAmount'),
+            posted: isGlobalOrg ? t('intl.csv.headers.posted') : t('csv.headers.posted'),
+            remaining: t('csv.headers.remaining'),
+            currency: t('csv.headers.currency'),
+            endedMonth: t('csv.headers.endedMonth'),
+            endedReason: t('csv.headers.endedReason'),
+            disposalStatus: t('csv.headers.disposalStatus'),
+          },
+          kinds: {
+            fixed_asset: isGlobalOrg ? t('intl.csv.kinds.fixed_asset') : t('kinds.fixed_asset'),
+            prepaid_cost: isGlobalOrg ? t('intl.csv.kinds.prepaid_cost') : t('kinds.prepaid_cost'),
+          },
+          statuses: {
+            active: t('filters.statuses.active'),
+            fully_depreciated: t('filters.statuses.fully_depreciated'),
+            ended: t('filters.statuses.ended'),
+            disposal_pending: t('filters.statuses.disposal_pending'),
+          },
+          disposalStates: {
+            can_propose: t('csv.disposalStates.can_propose'),
+            waiting: t('csv.disposalStates.waiting'),
+            done: t('csv.disposalStates.done'),
+            not_tracked: t('csv.disposalStates.not_tracked'),
+          },
+        },
+      });
+      const filename = fixedAssetsCsvFilename({
+        todayIso: vietnamToday(),
+        tab: activeTab,
+        status: statusFilter,
+        orgSlug: slug || getCurrentOrg() || undefined,
+      });
+      if (downloadFixedAssetsCsv(filename, csv)) {
+        toast(t('csv.exported', { count: String(filteredRows.length) }), 'success');
+      }
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
 
   const exportXlsx = useMutation({
     mutationFn: async () => {
@@ -841,6 +942,14 @@ export function FixedAssetsPage() {
     },
   });
 
+  const searchLabel = isGlobalOrg ? t('intl.filters.searchLabel') : t('filters.searchLabel');
+  const searchPlaceholder = isGlobalOrg ? t('intl.filters.searchPlaceholder') : t('filters.searchPlaceholder');
+  const filterSummaryText =
+    filteredRows.length === rows.length && !hasActiveFilters
+      ? t('filters.summaryAll', { count: String(rows.length) })
+      : t('filters.summaryFiltered', { shown: String(filteredRows.length), total: String(rows.length) });
+  const head = [t('columns.name'), t('columns.accounts'), t('columns.schedule'), t('columns.cost'), t('columns.posted'), t('columns.remaining')];
+
   return (
     <PageCanvas>
       <PageHeader
@@ -850,16 +959,16 @@ export function FixedAssetsPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             {canEnter && (
-              <Button size="lg" variant="outline" onClick={() => setAdding({ line: null, kind: activeKind })}>
+              <Button size="lg" variant="outline" className="max-md:min-h-11" onClick={() => setAdding({ line: null, kind: activeKind })}>
                 {activeTab === 'prepaid' ? (isGlobalOrg ? t('intl.newPrepaid') : t('newPrepaid')) : t('new')}
               </Button>
             )}
             {canEnter && (
-              <Button size="lg" variant="outline" onClick={() => setDepreciating(true)} disabled={rows.length === 0} title={rows.length === 0 ? t('needsAsset') : undefined}>
+              <Button size="lg" variant="outline" className="max-md:min-h-11" onClick={() => setDepreciating(true)} disabled={rows.length === 0} title={rows.length === 0 ? t('needsAsset') : undefined}>
                 {t('depreciate')}
               </Button>
             )}
-            <Button loading={exportXlsx.isPending} size="lg" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || rows.length === 0} title={rows.length === 0 ? t('needsAsset') : undefined}>
+            <Button loading={exportXlsx.isPending} size="lg" className="max-md:min-h-11" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || rows.length === 0} title={rows.length === 0 ? t('needsAsset') : undefined}>
               {t('export')}
             </Button>
           </div>
@@ -900,7 +1009,7 @@ export function FixedAssetsPage() {
       <UnregisteredLines canEnter={canEnter} isGlobalOrg={isGlobalOrg} onEnter={(line) => setAdding({ line, kind: line.kind })} />
       <OpeningCheck isGlobalOrg={isGlobalOrg} />
       {assets.isPending ? (
-        <TableSkeleton columns={5} />
+        <TableSkeleton columns={head.length} />
       ) : assets.error ? (
         <LoadError error={assets.error} refetch={assets.refetch} isFetching={assets.isFetching} />
       ) : rows.length === 0 ? (
@@ -910,7 +1019,7 @@ export function FixedAssetsPage() {
           hint={t('emptyHint')}
           action={
             canEnter ? (
-              <Button variant="outline" onClick={() => setAdding({ line: null, kind: activeKind })}>
+              <Button variant="outline" className="min-h-11" onClick={() => setAdding({ line: null, kind: activeKind })}>
                 {t('new')}
               </Button>
             ) : undefined
@@ -940,6 +1049,89 @@ export function FixedAssetsPage() {
               </TabsTrigger>
             </TabsList>
           </Tabs>
+          <div className="flex flex-wrap items-center justify-between gap-3" data-testid="fixed-assets-filter-toolbar">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+              <div className="w-full max-w-sm">
+                <Input
+                  type="search"
+                  className="min-h-11"
+                  placeholder={searchPlaceholder}
+                  aria-label={searchLabel}
+                  maxLength={120}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  data-testid="fixed-assets-search"
+                />
+              </div>
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label={t('filters.statusGroupLabel')}
+                data-testid="fixed-assets-status-filters"
+              >
+                {FIXED_ASSET_STATUS_FILTERS.map((choice) => {
+                  const active = statusFilter === choice;
+                  return (
+                    <Button
+                      key={choice}
+                      type="button"
+                      size="sm"
+                      variant={active ? 'default' : 'outline'}
+                      aria-pressed={active}
+                      className="gap-1.5 max-md:min-h-11"
+                      onClick={() => setStatusFilter(choice)}
+                      data-testid={`fixed-assets-status-${choice}`}
+                    >
+                      <span>{t(`filters.statuses.${choice}`)}</span>
+                      <span
+                        className={cn(
+                          'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums',
+                          active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground',
+                        )}
+                        data-testid={`fixed-assets-status-count-${choice}`}
+                      >
+                        {f.number(statusCounts[choice])}
+                      </span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasActiveFilters && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={handleResetFilters}
+                  data-testid="fixed-assets-filter-reset"
+                >
+                  {t('filters.reset')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                disabled={filteredRows.length === 0}
+                aria-label={t('csv.exportAria')}
+                onClick={handleExportCsv}
+                data-testid="fixed-assets-export-csv"
+              >
+                {t('csv.exportButton')}
+              </Button>
+            </div>
+          </div>
+          <div
+            className="accounting-panel-reveal flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+            data-testid="fixed-assets-filter-banner"
+          >
+            <p role="status" aria-live="polite" data-testid="fixed-assets-filter-summary">
+              {filterSummaryText}
+            </p>
+          </div>
           <StatStrip columns={4} data-testid="fixed-assets-kpi">
             <StatCard
               label={t('kpi.totalCost')}
@@ -955,74 +1147,116 @@ export function FixedAssetsPage() {
             <StatCard label={t('kpi.estimatedMonthly')} value={<MoneyText>{f.money(summary.estimatedMonthlyCharge, bookCurrency)}</MoneyText>} />
           </StatStrip>
           {filteredRows.length === 0 ? (
-            <Empty
-              title={
-                activeTab === 'prepaid'
-                  ? isGlobalOrg
-                    ? t('intl.emptyTab.prepaidTitle')
-                    : t('emptyTab.prepaidTitle')
-                  : isGlobalOrg
-                    ? t('intl.emptyTab.fixedAssetTitle')
-                    : t('emptyTab.fixedAssetTitle')
-              }
-              hint={
-                activeTab === 'prepaid'
-                  ? isGlobalOrg
-                    ? t('intl.emptyTab.prepaidHint')
-                    : t('emptyTab.prepaidHint')
-                  : isGlobalOrg
-                    ? t('intl.emptyTab.fixedAssetHint')
-                    : t('emptyTab.fixedAssetHint')
-              }
-              action={
-                canEnter ? (
-                  <Button variant="outline" className="min-h-11" onClick={() => setAdding({ line: null, kind: activeKind })}>
-                    {activeTab === 'prepaid' ? (isGlobalOrg ? t('intl.newPrepaid') : t('newPrepaid')) : t('new')}
+            isFilteredBySearchOrStatus ? (
+              <Empty
+                compact
+                title={isGlobalOrg ? t('intl.filters.noMatchTitle') : t('filters.noMatchTitle')}
+                hint={t('filters.noMatchHint')}
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={handleResetFilters}
+                    data-testid="fixed-assets-empty-reset"
+                  >
+                    {t('filters.reset')}
                   </Button>
-                ) : undefined
-              }
-            />
+                }
+              />
+            ) : (
+              <Empty
+                title={
+                  activeTab === 'prepaid'
+                    ? isGlobalOrg
+                      ? t('intl.emptyTab.prepaidTitle')
+                      : t('emptyTab.prepaidTitle')
+                    : isGlobalOrg
+                      ? t('intl.emptyTab.fixedAssetTitle')
+                      : t('emptyTab.fixedAssetTitle')
+                }
+                hint={
+                  activeTab === 'prepaid'
+                    ? isGlobalOrg
+                      ? t('intl.emptyTab.prepaidHint')
+                      : t('emptyTab.prepaidHint')
+                    : isGlobalOrg
+                      ? t('intl.emptyTab.fixedAssetHint')
+                      : t('emptyTab.fixedAssetHint')
+                }
+                action={
+                  canEnter ? (
+                    <Button variant="outline" className="min-h-11" onClick={() => setAdding({ line: null, kind: activeKind })}>
+                      {activeTab === 'prepaid' ? (isGlobalOrg ? t('intl.newPrepaid') : t('newPrepaid')) : t('new')}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )
           ) : (
-            <DataTable head={[t('columns.name'), t('columns.accounts'), t('columns.schedule'), t('columns.cost'), t('columns.posted'), t('columns.remaining')]} numeric={[3, 4, 5]} stacked>
-              {filteredRows.map((a) => (
-                <TableRow key={a.id}>
-                  <TableCell className="text-foreground">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {a.name}
-                      <Badge variant="outline">{t(`kinds.${a.kind}`)}</Badge>
-                      {a.ended && <Badge variant="secondary">{t('ended', { month: monthLabel(a.ended.month) })}</Badge>}
-                    </div>
-                    {a.ended && <div className="mt-1 text-xs text-subtle-foreground">{a.ended.reason}</div>}
-                    {canEnter && !a.ended && (
-                      <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setEnding(a)}>
-                        {t('end')}
-                      </Button>
-                    )}
-                    {a.ended && a.kind === 'fixed_asset' && a.disposal === 'can_propose' && canEnter && (
-                      <Button type="button" variant="outline" size="sm" className="mt-2 min-h-11" data-testid="repropose-disposal" onClick={() => setEnding(a)}>
-                        {t('repropose')}
-                      </Button>
-                    )}
-                    {a.ended && a.kind === 'fixed_asset' && (a.disposal === 'waiting' || a.disposal === 'done' || a.disposal === 'not_tracked') && (
-                      <div className="mt-1 text-xs text-muted-foreground" data-testid="disposal-status" data-disposal={a.disposal}>
-                        {t(`disposalStatus.${a.disposal}`)}
+            <div className="accounting-table-region accounting-stacked-cv">
+              <DataTable head={head} numeric={[3, 4, 5]} stacked>
+                {filteredRows.map((a) => (
+                  <TableRow key={a.id}>
+                    <TableCell className="text-foreground">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {a.name}
+                        <Badge variant="outline">{t(`kinds.${a.kind}`)}</Badge>
+                        {isFixedAssetFullyDepreciated(a) && (
+                          <Badge variant="secondary" className="accounting-status-badge" data-testid="asset-fully-depreciated-badge">
+                            {t('filters.statuses.fully_depreciated')}
+                          </Badge>
+                        )}
+                        {a.ended && (
+                          <Badge variant="secondary" className="accounting-status-badge">
+                            {t('ended', { month: monthLabel(a.ended.month) })}
+                          </Badge>
+                        )}
+                        {isFixedAssetDisposalPending(a) && (
+                          <Badge variant="warning" className="accounting-status-badge" data-testid="asset-disposal-pending-badge">
+                            {t('filters.statuses.disposal_pending')}
+                          </Badge>
+                        )}
                       </div>
-                    )}
-                  </TableCell>
-                  <TableCell data-label={t('columns.accounts')} className="font-mono text-xs text-muted-foreground">
-                    {[a.assetAccount, a.accumulatedAccount, a.expenseAccount].filter(Boolean).join(' · ')}
-                  </TableCell>
-                  <TableCell data-label={t('columns.schedule')} className="text-xs text-muted-foreground">
-                    {t('schedule', { start: monthLabel(a.startMonth), last: monthLabel(a.lastMonth), months: String(a.months) })}
-                    {a.broughtForward && <div>{t('carriedLine', { amount: f.money(a.broughtForward.amount, bookCurrency), months: String(a.broughtForward.months) })}</div>}
-                    <div>{a.lastPostedMonth ? t('postedThrough', { month: monthLabel(a.lastPostedMonth), count: String(a.postedMonths) }) : t('notPosted')}</div>
-                  </TableCell>
-                  <TableCell data-label={t('columns.cost')} className="text-right text-foreground tabular-nums">{f.money(a.cost, bookCurrency)}</TableCell>
-                  <TableCell data-label={t('columns.posted')} className="text-right text-muted-foreground tabular-nums">{f.money(a.posted, bookCurrency)}</TableCell>
-                  <TableCell data-label={t('columns.remaining')} className="text-right text-foreground tabular-nums">{f.money(a.remaining, bookCurrency)}</TableCell>
-                </TableRow>
-              ))}
-            </DataTable>
+                      {a.ended && <div className="mt-1 text-xs text-subtle-foreground">{a.ended.reason}</div>}
+                      {canEnter && !a.ended && (
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          className="h-auto justify-start px-0 py-0 text-xs max-md:min-h-11 max-md:py-2"
+                          data-testid="end-asset-action"
+                          onClick={() => setEnding(a)}
+                        >
+                          {t('end')}
+                        </Button>
+                      )}
+                      {a.ended && a.kind === 'fixed_asset' && a.disposal === 'can_propose' && canEnter && (
+                        <Button type="button" variant="outline" size="sm" className="mt-2 min-h-11" data-testid="repropose-disposal" onClick={() => setEnding(a)}>
+                          {t('repropose')}
+                        </Button>
+                      )}
+                      {a.ended && a.kind === 'fixed_asset' && (a.disposal === 'waiting' || a.disposal === 'done' || a.disposal === 'not_tracked') && (
+                        <div className="mt-1 text-xs text-muted-foreground" data-testid="disposal-status" data-disposal={a.disposal}>
+                          {t(`disposalStatus.${a.disposal}`)}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell data-label={t('columns.accounts')} className="font-mono text-xs text-muted-foreground">
+                      {[a.assetAccount, a.accumulatedAccount, a.expenseAccount].filter(Boolean).join(' · ')}
+                    </TableCell>
+                    <TableCell data-label={t('columns.schedule')} className="text-xs text-muted-foreground">
+                      {t('schedule', { start: monthLabel(a.startMonth), last: monthLabel(a.lastMonth), months: String(a.months) })}
+                      {a.broughtForward && <div>{t('carriedLine', { amount: f.money(a.broughtForward.amount, bookCurrency), months: String(a.broughtForward.months) })}</div>}
+                      <div>{a.lastPostedMonth ? t('postedThrough', { month: monthLabel(a.lastPostedMonth), count: String(a.postedMonths) }) : t('notPosted')}</div>
+                    </TableCell>
+                    <TableCell data-label={t('columns.cost')} className="text-right text-foreground tabular-nums">{f.money(a.cost, bookCurrency)}</TableCell>
+                    <TableCell data-label={t('columns.posted')} className="text-right text-muted-foreground tabular-nums">{f.money(a.posted, bookCurrency)}</TableCell>
+                    <TableCell data-label={t('columns.remaining')} className="text-right text-foreground tabular-nums">{f.money(a.remaining, bookCurrency)}</TableCell>
+                  </TableRow>
+                ))}
+              </DataTable>
+            </div>
           )}
         </div>
       )}
