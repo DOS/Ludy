@@ -70,9 +70,9 @@ export function formatZaloDueDate(whenDate: string | null | undefined): string |
   const year = Number(yearPart);
   const month = Number(monthPart);
   const day = Number(dayPart);
-  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  // A year before 100 is refused outright, as the open-actions filters do: Date.UTC reads 0-99 as 1900-1999, so no meeting names such a day.
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
   const probe = new Date(Date.UTC(year, month - 1, day));
-  if (year < 100) probe.setUTCFullYear(year, month - 1, day);
   if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) {
     return null;
   }
