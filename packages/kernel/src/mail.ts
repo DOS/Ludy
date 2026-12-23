@@ -734,7 +734,7 @@ export const beginQueuedMail = defineCommand({
         .where('key', '=', mailCallKey(mail.id, mail.attempts))
         .executeTakeFirst();
       if (prevCall) {
-        if (prevCall.retry_safety !== 'idempotent' && prevCall.retry_safety !== 'safe') {
+        if (input.providerAccountId !== null && prevCall.retry_safety !== 'idempotent' && prevCall.retry_safety !== 'safe') {
           return { action: 'none', reason: 'NOT_REPEATABLE' };
         }
         if (prevCall.target !== input.provider) {

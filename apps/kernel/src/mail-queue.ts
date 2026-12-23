@@ -175,17 +175,24 @@ export async function sweepMail(
       opsAlert('[mail] ALERT BYO email provider credential broker unavailable; skipping BYO email.* rows in sweep');
     }
   }
+  // Pass statement-local GUCs via a MATERIALIZED CTE + LATERAL dependency so PostgreSQL evaluates
+  // set_config(..., true) inside this single statement's implicit transaction without opening a
+  // client transaction handle outside the runtime (write-path invariant #680) or leaking pool state.
   const { rows } =
     !byoBrokerReady || openableKeyIds !== null
-      ? await workerDb.transaction().execute(async (trx) => {
-          if (!byoBrokerReady) {
-            await sql`SELECT pg_catalog.set_config('ludy.byo_broker_ready', 'false', true)`.execute(trx);
-          } else if (openableKeyIds !== null) {
-            await sql`SELECT pg_catalog.set_config('ludy.byo_openable_keys', ${JSON.stringify(openableKeyIds)}, true)`.execute(trx);
-          }
-          return sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
-            SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(trx);
-        })
+      ? await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
+          WITH _cfg AS MATERIALIZED (
+            SELECT
+              pg_catalog.set_config('ludy.byo_broker_ready', ${byoBrokerReady ? 'true' : 'false'}, true) AS broker_ready,
+              pg_catalog.set_config('ludy.byo_openable_keys', ${openableKeyIds !== null ? JSON.stringify(openableKeyIds) : ''}, true) AS openable_keys
+          )
+          SELECT m.org_id, m.message_id, m.stream, m.state, m.attempts
+          FROM _cfg
+          CROSS JOIN LATERAL ludy_kernel.mail_queued_due(
+            CASE WHEN _cfg.broker_ready IS NOT NULL AND _cfg.openable_keys IS NOT NULL THEN ${SWEEP_LIMIT}::int ELSE ${SWEEP_LIMIT}::int END,
+            ${MAIL_STALE_SECONDS}::int,
+            ${repeatable}::boolean
+          ) AS m`.execute(workerDb)
       : await sql<{ org_id: string; message_id: string; stream: string; state: string; attempts: number }>`
           SELECT org_id, message_id, stream, state, attempts FROM ludy_kernel.mail_queued_due(${SWEEP_LIMIT}::int, ${MAIL_STALE_SECONDS}::int, ${repeatable}::boolean)`.execute(workerDb);
   let queued = 0;

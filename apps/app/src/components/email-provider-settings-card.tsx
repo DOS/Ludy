@@ -230,7 +230,6 @@ export function EmailProviderSettingsView({
       {stepUpLabel ? (
         <div data-testid="email-provider-step-up">
           <StepUpPrompt
-            enroll={false}
             action={stepUpLabel}
             onVerified={() => onStepUpVerified?.()}
             onCancel={() => onStepUpCancel?.()}

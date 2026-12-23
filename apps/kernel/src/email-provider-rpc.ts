@@ -23,6 +23,7 @@ import {
   type EmailProviderHealthCheckResult,
 } from '@ludy/mail';
 import type { EmailProviderSealedGetResult } from '@ludy/mod-email';
+import { CredentialError } from './credentials.ts';
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -111,7 +112,11 @@ function requireBroker(broker: CredentialBroker | undefined): CredentialBroker {
   return broker;
 }
 
-type OpenedSecret<T> = { state: 'none' } | { state: 'ok'; payload: T } | { state: 'unopenable' };
+type OpenedSecret<T> = { state: 'none' } | { state: 'ok'; payload: T } | { state: 'key_unknown' } | { state: 'unopenable' };
+
+function isUnknownKeyError(error: unknown): boolean {
+  return error instanceof CredentialError && /unknown key/i.test(error.message);
+}
 
 function openExistingOutboundPayload(
   broker: CredentialBroker,
@@ -128,8 +133,8 @@ function openExistingOutboundPayload(
     );
     const parsed = zEmailProviderOutboundSecretPayload.safeParse(JSON.parse(raw));
     return parsed.success ? { state: 'ok', payload: parsed.data } : { state: 'unopenable' };
-  } catch {
-    return { state: 'unopenable' };
+  } catch (error) {
+    return isUnknownKeyError(error) ? { state: 'key_unknown' } : { state: 'unopenable' };
   } finally {
     envelope.fill(0);
     raw = null;
@@ -151,8 +156,8 @@ function openExistingWebhookPayload(
     );
     const parsed = zEmailProviderWebhookSecretPayload.safeParse(JSON.parse(raw));
     return parsed.success ? { state: 'ok', payload: parsed.data } : { state: 'unopenable' };
-  } catch {
-    return { state: 'unopenable' };
+  } catch (error) {
+    return isUnknownKeyError(error) ? { state: 'key_unknown' } : { state: 'unopenable' };
   } finally {
     envelope.fill(0);
     raw = null;
@@ -252,6 +257,13 @@ export async function configureEmailProviderAccount(args: {
         let secretAccessKey = incomingSecretKey;
         if ((!accessKeyId || !secretAccessKey) && sameProvider) {
           const openedOut = openExistingOutboundPayload(broker, args.orgId, existing);
+          if (openedOut.state === 'key_unknown') {
+            throw new DomainError(
+              'SERVICE_UNAVAILABLE',
+              503,
+              'Máy chủ tạm thời chưa có khóa giải mã thông tin kết nối email; vui lòng thử lại sau khi hoàn tất luân chuyển khóa',
+            );
+          }
           if (openedOut.state === 'unopenable') {
             throw new DomainError(
               'EMAIL_PROVIDER_SECRET_UNREADABLE',
@@ -354,6 +366,13 @@ export async function configureEmailProviderAccount(args: {
           !(Boolean(incomingWhSecret) && Boolean(incomingWhUser) && Boolean(incomingWhPass));
         if (needsExistingWh) {
           const openedWh = openExistingWebhookPayload(broker, args.orgId, existing);
+          if (openedWh.state === 'key_unknown') {
+            throw new DomainError(
+              'SERVICE_UNAVAILABLE',
+              503,
+              'Máy chủ tạm thời chưa có khóa giải mã thông tin kết nối email; vui lòng thử lại sau khi hoàn tất luân chuyển khóa',
+            );
+          }
           if (openedWh.state === 'unopenable') {
             throw new DomainError(
               'EMAIL_PROVIDER_SECRET_UNREADABLE',
@@ -498,6 +517,15 @@ export async function testEmailProviderAccount(args: {
       check = { ok: false, status: 'auth_error', code: 'BYO_SECRET_MISSING' };
     } else {
       const opened = openExistingOutboundPayload(broker, args.orgId, existing);
+      if (opened.state === 'key_unknown') {
+        // Key-rotation skew between API and worker nodes is a temporary server fault, not bad tenant credentials:
+        // return 503 without flipping provider_account.status to auth_error or pausing a worker that holds the key.
+        throw new DomainError(
+          'SERVICE_UNAVAILABLE',
+          503,
+          'Máy chủ tạm thời chưa có khóa giải mã thông tin kết nối email; vui lòng thử lại sau khi hoàn tất luân chuyển khóa',
+        );
+      }
       payload = opened.state === 'ok' ? opened.payload : null;
       if (!payload || payload.provider !== existing.account.provider) {
         check = { ok: false, status: 'auth_error', code: 'BYO_SECRET_UNSEAL_FAILED' };
@@ -560,11 +588,17 @@ export async function testEmailProviderAccount(args: {
     { actor: args.actor, orgId: args.orgId, idempotencyKey: randomUUID() },
   );
 
-  const sendOnlyStillPaused = updated.status === 'auth_error' && check.ok && check.code === 'SES_SEND_ONLY_OK';
+  const stillPausedAfterOk = updated.status === 'auth_error' && check.ok;
+  const stillPausedCode =
+    check.code === 'SES_SEND_ONLY_OK'
+      ? 'SES_SEND_ONLY_RESAVE_REQUIRED'
+      : check.code === 'RESEND_SEND_ONLY_OK'
+        ? 'RESEND_SEND_ONLY_RESAVE_REQUIRED'
+        : 'UNVERIFIED_SENDER_RESAVE_REQUIRED';
   return {
-    ok: sendOnlyStillPaused ? false : check.ok,
-    status: sendOnlyStillPaused ? 'auth_error' : check.status,
-    code: sendOnlyStillPaused ? 'SES_SEND_ONLY_RESAVE_REQUIRED' : check.code,
+    ok: stillPausedAfterOk ? false : check.ok,
+    status: stillPausedAfterOk ? 'auth_error' : check.status,
+    code: stillPausedAfterOk ? stillPausedCode : check.code,
     checkedAt: updated.lastHealthCheckAt ?? new Date().toISOString(),
     account: attachProviderWebhookUrl(updated, args.apiBaseUrl),
   };

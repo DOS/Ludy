@@ -2161,6 +2161,10 @@ export const KERNEL_ERROR_CODES = [
   'SENDER_DOMAIN_LIMIT',
   'CHECK_TOO_SOON',
   'MAIL_NOT_CONFIGURED',
+  // Per-org BYO email provider accounts (#11940).
+  'EMAIL_PROVIDER_INVALID',
+  'EMAIL_PROVIDER_NOT_FOUND',
+  'EMAIL_PROVIDER_SECRET_UNREADABLE',
   // Email contacts and consent (#542).
   'TOPIC_EXISTS',
   'TOPIC_NOT_FOUND',

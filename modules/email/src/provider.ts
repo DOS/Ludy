@@ -442,10 +442,19 @@ export const emailProviderRecordHealth = defineCommand({
         return providerAccountView(existing as ProviderAccountRow);
       }
     }
-    // SES_SEND_ONLY_OK proves credentials signed GetAccount (AccessDeniedException), not ses:SendRawEmail;
-    // keep an existing auth_error pause (along with its original last_error_code/last_error_at) so a test
-    // click cannot un-pause or erase the real error of a genuinely send-denied IAM user.
-    const keepAuthPause = existing.status === 'auth_error' && input.status === 'ok' && input.code === 'SES_SEND_ONLY_OK';
+    // Send-only probes (SES_SEND_ONLY_OK / RESEND_SEND_ONLY_OK) cannot verify send or domain permissions,
+    // and SES/Postmark probes do not verify sender identities; keep an existing auth_error pause (along with
+    // its original last_error_code/last_error_at) so a test click cannot blindly un-pause a broken account.
+    const isUnverifiedSenderPause =
+      existing.last_error_code === 'RESEND_DOMAIN_NOT_VERIFIED' ||
+      existing.last_error_code === 'SES_DOMAIN_NOT_VERIFIED' ||
+      existing.last_error_code === 'BYO_SENDER_DOMAIN_REQUIRED';
+    const keepAuthPause =
+      existing.status === 'auth_error' &&
+      input.status === 'ok' &&
+      (input.code === 'SES_SEND_ONLY_OK' ||
+        input.code === 'RESEND_SEND_ONLY_OK' ||
+        (isUnverifiedSenderPause && input.code !== 'RESEND_OK'));
     const nextStatus: EmailProviderAccountStatus =
       input.status === 'auth_error'
         ? 'auth_error'

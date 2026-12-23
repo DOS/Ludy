@@ -146,6 +146,32 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     });
   }
 
+  async function seedVerifiedDomain(
+    orgId: string,
+    owner: string,
+    domain: string,
+    options?: { setDefault?: boolean },
+  ): Promise<string> {
+    const inserted = await admin((c) =>
+      c.query<{ id: string }>(
+        `INSERT INTO ludy_email.sender_domain (org_id, domain, status, is_default, verify_token, dkim_selector, dkim_public_key)
+         VALUES ($1, $2, 'pending', false, $3, 's1', 'k1')
+         RETURNING id`,
+        [orgId, domain, `tok-${randomUUID().slice(0, 8)}`],
+      ),
+    );
+    const id = inserted.rows[0]!.id;
+    await worker.execute(
+      'email.sender_domain.record_check',
+      { id, txtOk: true, spfOk: true, dkimOk: true, dmarcPresent: true, dmarcPolicy: 'none', unavailable: false },
+      { actor: { type: 'system', component: 'email.domain_check' }, orgId },
+    );
+    if (options?.setDefault !== false) {
+      await api.execute('email.sender_domain.set_default', { id }, { actor: asFreshOwner(owner), orgId });
+    }
+    return id;
+  }
+
   async function makeOrg(options?: { skipVerifiedDomain?: boolean }) {
     const owner = await person('owner');
     const adminUser = await person('admin');
@@ -157,14 +183,10 @@ suite('BYO email provider accounts invariants (#11940)', () => {
         'INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3), ($1, $4, $5), ($1, $6, $7)',
         [orgId, adminUser, 'admin', member, 'member', viewer, 'viewer'],
       );
-      if (!options?.skipVerifiedDomain) {
-        await c.query(
-          `INSERT INTO ludy_email.sender_domain (org_id, domain, status, is_default, verify_token, dkim_selector, dkim_public_key, verified_at)
-           VALUES ($1, $2, 'verified', true, $3, 's1', 'k1', now() - interval '2 days')`,
-          [orgId, `byo-${orgId.slice(0, 8)}.example.test`, `tok-${orgId.slice(0, 8)}`],
-        );
-      }
     });
+    if (!options?.skipVerifiedDomain) {
+      await seedVerifiedDomain(orgId, owner, `byo-${orgId.slice(0, 8)}.example.test`, { setDefault: true });
+    }
     return { orgId, owner, adminUser, member, viewer };
   }
 
@@ -952,7 +974,6 @@ suite('BYO email provider accounts invariants (#11940)', () => {
         runtime: worker,
         mailer: platformMailer,
         templates,
-        broker: undefined,
         publicUrl: 'https://app.ludy.test',
         bounceDomain: null,
         workerDb,
@@ -1042,27 +1063,36 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(noDomainOutcome).toEqual({ action: 'none', reason: 'BYO_SENDER_DOMAIN_REQUIRED' });
 
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_email.sender_domain (org_id, domain, status, is_default, verify_token, dkim_selector, dkim_public_key, verified_at)
-         VALUES
-           ($1, 'older.example.test', 'verified', false, 'tok-old', 's1', 'k1', now() - interval '10 days'),
-           ($1, 'default.example.test', 'verified', true, 'tok-def', 's2', 'k2', now() - interval '1 day')`,
-        [sesOrg.orgId],
-      );
-    });
+    await seedVerifiedDomain(sesOrg.orgId, sesOrg.owner, 'older.example.test', { setDefault: false });
+    await seedVerifiedDomain(sesOrg.orgId, sesOrg.owner, 'default.example.test', { setDefault: true });
     const workerLookupDomain = await workerPool.query<{ default_sender_domain: string | null }>(
       'SELECT default_sender_domain FROM ludy_email.provider_account_worker_for_mail($1, $2)',
       [sesOrg.orgId, brokerMissingMsg.id],
     );
     expect(workerLookupDomain.rows[0]?.default_sender_domain).toBe('default.example.test');
 
-    // Verify send-only SES test while paused in auth_error preserves status + original lastErrorCode and asks to re-save.
-    const sesAccRow = await api.query<EmailProviderGetResult>(
+    // API key-rotation skew (unknown vault key on API node) returns 503 SERVICE_UNAVAILABLE
+    // without flipping provider_account.status to auth_error.
+    await expect(
+      testEmailProviderAccount({
+        runtime: api,
+        broker: vault2Only,
+        orgId: sesOrg.orgId,
+        actor: asFreshOwner(sesOrg.owner),
+        idempotencyKey: randomUUID(),
+        apiBaseUrl: 'https://api.ludy.test',
+      }),
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', status: 503 });
+    const sesAfterSkew = await api.query<EmailProviderGetResult>(
       'email.provider.get',
       {},
       { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
     );
+    expect(sesAfterSkew.account?.status).toBe('active');
+    expect(sesAfterSkew.account?.lastErrorCode).toBeNull();
+
+    // Verify send-only SES test while paused in auth_error preserves status + original lastErrorCode and asks to re-save.
+    const sesAccRow = sesAfterSkew;
     await worker.execute(
       'email.provider.record_auth_failure',
       { accountId: sesAccRow.account!.id, code: 'SES_403' },
@@ -1086,6 +1116,39 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     expect(sendOnlyWhilePaused.code).toBe('SES_SEND_ONLY_RESAVE_REQUIRED');
     expect(sendOnlyWhilePaused.account.status).toBe('auth_error');
     expect(sendOnlyWhilePaused.account.lastErrorCode).toBe('SES_403');
+
+    // Verify send-only Resend test while paused in auth_error also preserves status + original lastErrorCode.
+    const resendPausedOrg = await makeOrg();
+    const resendPausedCfg = await configureEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: resendPausedOrg.orgId,
+      actor: asFreshOwner(resendPausedOrg.owner),
+      input: { provider: 'resend', apiKey: `re_sendonly_${randomBytes(8).toString('hex')}`, idempotencyKey: randomUUID() },
+      apiBaseUrl: 'https://api.ludy.test',
+    });
+    await worker.execute(
+      'email.provider.record_auth_failure',
+      { accountId: resendPausedCfg.account.id, code: 'RESEND_403' },
+      { actor: { type: 'system', component: 'test.mail' }, orgId: resendPausedOrg.orgId },
+    );
+    const resendSendOnlyWhilePaused = await testEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: resendPausedOrg.orgId,
+      actor: asFreshOwner(resendPausedOrg.owner),
+      idempotencyKey: randomUUID(),
+      apiBaseUrl: 'https://api.ludy.test',
+      fetch: async () =>
+        new Response(JSON.stringify({ name: 'restricted_api_key', message: 'This API key is restricted to only send emails' }), {
+          status: 401,
+        }),
+    });
+    expect(resendSendOnlyWhilePaused.ok).toBe(false);
+    expect(resendSendOnlyWhilePaused.status).toBe('auth_error');
+    expect(resendSendOnlyWhilePaused.code).toBe('RESEND_SEND_ONLY_RESAVE_REQUIRED');
+    expect(resendSendOnlyWhilePaused.account.status).toBe('auth_error');
+    expect(resendSendOnlyWhilePaused.account.lastErrorCode).toBe('RESEND_403');
 
     // 5d. Rotating a Resend API key on the same account increments credential_generation so an ambiguous
     //     Resend send from generation 1 is never double-sent under the new key/team (ACCOUNT_CHANGED).
@@ -1192,7 +1255,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
           sendRetrySafety: 'idempotent',
           send: async (msg) => {
             workerPlatformRecipients.push(msg.to);
-            return { ok: true, id: 'plat-should-not-send' };
+            return { status: 'accepted', providerMessageId: 'plat-should-not-send' };
           },
         },
         templates,

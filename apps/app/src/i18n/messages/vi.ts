@@ -47439,6 +47439,9 @@ export const vi = {
       SENDER_DOMAIN_LIMIT: 'Mỗi tổ chức có tối đa 20 tên miền gửi thư',
       CHECK_TOO_SOON: 'Vừa kiểm tra xong. Hãy đợi một phút rồi kiểm tra lại',
       MAIL_NOT_CONFIGURED: 'Máy chủ này chưa cấu hình địa chỉ gửi thư',
+      EMAIL_PROVIDER_INVALID: 'Thông tin cấu hình nhà cung cấp email không hợp lệ; hãy kiểm tra khóa, khu vực và webhook rồi thử lại',
+      EMAIL_PROVIDER_NOT_FOUND: 'Tổ chức này chưa kết nối tài khoản nhà cung cấp email riêng',
+      EMAIL_PROVIDER_SECRET_UNREADABLE: 'Không đọc được khóa kết nối email đã lưu; hãy nhập lại thông tin xác thực và lưu lại',
       TOPIC_EXISTS: 'Đã có chủ đề gửi thư với mã định danh này',
       TOPIC_NOT_FOUND: 'Không tìm thấy chủ đề gửi thư này',
       TOPIC_ARCHIVED: 'Chủ đề gửi thư này đã được lưu trữ',
@@ -48981,6 +48984,14 @@ export const vi = {
       },
       opt_in_token: {
         issue: 'Cấp mã xác nhận hai bước cho liên hệ email',
+      },
+      provider: {
+        configure: 'Kết nối hoặc cập nhật tài khoản nhà cung cấp email của tổ chức',
+        disconnect: 'Ngắt kết nối nhà cung cấp email riêng và quay lại mặc định của hệ thống',
+        get: 'Xem trạng thái tài khoản nhà cung cấp email của tổ chức',
+        record_auth_failure: 'Ghi nhận lỗi xác thực khi gửi thư qua nhà cung cấp email riêng',
+        record_health: 'Ghi nhận kết quả kiểm tra kết nối nhà cung cấp email',
+        sealed_get: 'Đọc thông tin nhà cung cấp email đã niêm phong cho thao tác của chủ sở hữu',
       },
       sender: { from: 'Tra địa chỉ gửi mà một thư được phép dùng' },
       sender_domain: {

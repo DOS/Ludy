@@ -47414,6 +47414,9 @@ export const en = {
       SENDER_DOMAIN_LIMIT: 'An organization can keep at most 20 sender domains.',
       CHECK_TOO_SOON: 'It was just checked. Wait a minute and check again.',
       MAIL_NOT_CONFIGURED: 'This server has no sender address set up for email.',
+      EMAIL_PROVIDER_INVALID: 'The email provider settings are invalid. Check your keys, region, and webhook fields, then try again.',
+      EMAIL_PROVIDER_NOT_FOUND: 'No custom email provider account is connected for this organization.',
+      EMAIL_PROVIDER_SECRET_UNREADABLE: 'The saved email provider credentials could not be read. Re-enter your credentials and save again.',
       TOPIC_EXISTS: 'An email topic with this key already exists.',
       TOPIC_NOT_FOUND: 'This email topic was not found.',
       TOPIC_ARCHIVED: 'This email topic is archived.',
@@ -48956,6 +48959,14 @@ export const en = {
       },
       opt_in_token: {
         issue: 'Issue a double opt-in confirmation token',
+      },
+      provider: {
+        configure: 'Connect or update the organization email provider account',
+        disconnect: 'Disconnect the organization email provider account and return to platform default',
+        get: 'View the organization email provider account status',
+        record_auth_failure: 'Record an outbound email provider authentication failure',
+        record_health: 'Record an email provider connection check result',
+        sealed_get: 'Read sealed email provider credentials for an owner action',
       },
       sender: { from: 'Look up the sender address a mail may go out from' },
       sender_domain: {

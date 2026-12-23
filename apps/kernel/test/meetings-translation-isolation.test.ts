@@ -465,6 +465,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_snags_warranty_retention.sql',
       // #11871 (eSign Wave 38B Slice 108): org_purge restates the full table list adding ludy_sign.envelope_change_request ahead of ludy_sign.signer and ludy_sign.envelope, preserving the meetings translation policy intact.
       'ludy_sign_envelope_change_request.sql',
+      // #11940 (Email Wave C5b): org_purge restates the full table list adding ludy_email.provider_event_inbox and ludy_email.provider_account ahead of ludy_email.sender_domain, preserving the meetings translation policy intact.
+      'ludy_email_provider_account.sql',
     ]);
   });
 });

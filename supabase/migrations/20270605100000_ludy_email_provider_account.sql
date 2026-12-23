@@ -146,17 +146,8 @@ CREATE TRIGGER b_provider_account_immutable_guard
   BEFORE UPDATE ON ludy_email.provider_account
   FOR EACH ROW EXECUTE FUNCTION ludy_email.provider_account_immutable_guard();
 
-DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_email.provider_account;
-CREATE POLICY mcp_sealed_closed ON ludy_email.provider_account
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_')
-  WITH CHECK (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_');
-
-DROP POLICY IF EXISTS member_vy_sealed_closed ON ludy_email.provider_account;
-CREATE POLICY member_vy_sealed_closed ON ludy_email.provider_account
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
-  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
+-- Restrictive policies below enforce ctx_actor_type() = 'user' AND ctx_agent_id() IS NULL
+-- (or system context), which blocks all agent, member_vy, and MCP contexts without reading ctx_verified().
 
 DROP POLICY IF EXISTS provider_account_select ON ludy_email.provider_account;
 CREATE POLICY provider_account_select ON ludy_email.provider_account
@@ -1064,10 +1055,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       AND m.stream <> 'marketing'
       AND m.attempts < 3
       AND m.updated_at < pg_catalog.now() - interval '5 minutes'
-      AND e.retry_safety IN ('idempotent', 'safe')
       AND (
         (
           pa.id IS NOT NULL
+          AND e.retry_safety IN ('idempotent', 'safe')
           AND COALESCE(pg_catalog.current_setting('ludy.byo_broker_ready', true), 'true') <> 'false'
           AND EXISTS (
             SELECT 1

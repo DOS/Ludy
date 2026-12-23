@@ -197,7 +197,7 @@ describe('EmailProviderSettingsView (#11940)', () => {
     );
     expect(html).toContain('data-testid="email-provider-form"');
     expect(html).toContain('type="password"');
-    expect(html).toContain('autocomplete="off"');
+    expect(html).toContain('autoComplete="off"');
     expect(html).toContain('Resend');
     expect(html).toContain('Amazon SES');
     expect(html).toContain('Postmark');
