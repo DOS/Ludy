@@ -1024,6 +1024,60 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(engageApproveKey('email.campaign_pause')).toBe('engageApprove.email_campaign_pause');
   });
 
+  it('renders CRM custom field fill proposal cards in VI and EN with [PII] + field type visibility, zero raw UUIDs, and raw fallback when about is absent (#12122)', () => {
+    const fieldId = '77777777-7777-4777-8777-777777777777';
+    const entityId = '88888888-8888-4888-8888-888888888888';
+    const fillView: EngageProposalView = {
+      command: 'crm.custom_field.fill_approved',
+      about: [
+        { label: 'party', value: 'Công ty TNHH Minh Khang' },
+        { label: 'customFieldTarget', value: 'contact' },
+        {
+          label: 'customFieldUpdates',
+          value: 'Số CCCD [text] [PII]: 079091001234 ("CCCD: 079091001234")\nNgành hàng [text]: F&B <script>alert(1)</script>',
+        },
+        { label: 'fillEvidence', value: 'Trích dẫn từ hội thoại khách hàng' },
+      ],
+      fields: [
+        { key: 'entityType', value: 'contact', long: false },
+        { key: 'entityId', value: entityId, long: false },
+        { key: 'values', value: JSON.stringify([{ fieldId, value: 'F&B' }]), long: true },
+      ],
+    };
+
+    const viHtml = render('vi', 'pending', fillView, 'crm.custom_field_fill');
+    expect(viHtml).toContain('Điền các trường tùy chỉnh còn trống cho bản ghi CRM từ nguồn trích dẫn');
+    expect(viHtml).toContain('Công ty TNHH Minh Khang');
+    expect(viHtml).toContain('Bản ghi CRM mục tiêu');
+    expect(viHtml).toContain('Giá trị trường tùy chỉnh sẽ điền');
+    expect(viHtml).toContain('[text] [PII]');
+    expect(viHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(viHtml).not.toContain('<script>');
+    expect(viHtml).not.toContain('Hỏi Dy');
+    // Raw UUIDs (entityId and fieldId inside raw JSON values) are suppressed once server-resolved about labels are present.
+    expect(viHtml).not.toContain(entityId);
+    expect(viHtml).not.toContain(fieldId);
+
+    const enHtml = render('en', 'pending', fillView, 'crm.custom_field_fill');
+    expect(enHtml).toContain('Fill empty CRM custom fields from cited sources');
+    expect(enHtml).toContain('Target CRM record');
+    expect(enHtml).toContain('Custom field values to fill');
+    expect(enHtml).toContain('[text] [PII]');
+    expect(enHtml).not.toContain(entityId);
+    expect(enHtml).not.toContain(fieldId);
+    expect(engageApproveKey('crm.custom_field_fill')).toBe('engageApprove.crm_custom_field_fill');
+
+    // Fallback: when customFieldUpdates/target about are absent, raw values and entityId stay visible so no write is ever hidden.
+    const fallbackView: EngageProposalView = {
+      command: 'crm.custom_field.fill_approved',
+      about: [],
+      fields: fillView.fields,
+    };
+    const fallbackHtml = render('en', 'pending', fallbackView, 'crm.custom_field_fill');
+    expect(fallbackHtml).toContain(entityId);
+    expect(fallbackHtml).toContain(fieldId);
+  });
+
   it('shows server-resolved SKU/name/unit for direct order stock links and warns on invalid or unit-mismatched links (#12121)', () => {
     const stockId = '6f1c0000-0000-4000-8000-000000000099';
     const baseFields = [

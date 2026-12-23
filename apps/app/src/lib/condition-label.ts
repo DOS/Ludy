@@ -52,9 +52,11 @@ const isDays = (v: unknown): v is number => typeof v === 'number' && Number.isIn
 
 // The chip text of one condition, or null when it cannot be said without a raw operator or id.
 export function conditionText(_scope: ConditionScope, c: FilterCondition, x: ConditionWords): string | null {
-  const key = FIELD_KEY[c.field];
-  if (!key) return null;
-  const field = x.t(`filterChips.field.${key}`);
+  const isCustomField = c.field.startsWith('cf:');
+  const key = isCustomField ? null : FIELD_KEY[c.field];
+  if (!isCustomField && !key) return null;
+  const field = isCustomField ? (x.names?.get(c.field) ?? null) : x.t(`filterChips.field.${key}`);
+  if (!field) return null;
   const v: unknown = c.value;
   const name = (id: unknown): string | null => (typeof id === 'string' ? (x.names?.get(id) ?? null) : null);
   const chip = (op: string, values: Record<string, string | number> = {}) => x.t(`filterChips.op.${op}`, { field, ...values });
@@ -63,7 +65,7 @@ export function conditionText(_scope: ConditionScope, c: FilterCondition, x: Con
       return isText(v) ? chip('contains', { value: v }) : null;
     case 'gte':
     case 'lte':
-      return isText(v) ? chip(c.op, { value: x.money(v) }) : null;
+      return isText(v) ? chip(c.op, { value: isCustomField ? v : x.money(v) }) : null;
     case 'before':
     case 'after':
       return isText(v) ? chip(c.op, { value: x.date(v) }) : null;
@@ -81,11 +83,15 @@ export function conditionText(_scope: ConditionScope, c: FilterCondition, x: Con
       return isDays(v) ? chip('withinLast', { days: v }) : null;
     case 'in': {
       if (!Array.isArray(v) || v.length === 0) return null;
-      const names = v.map(name);
+      const names = v.map((item) => (isCustomField && typeof item === 'string' ? (x.names?.get(`${c.field}:${item}`) ?? item) : name(item)));
       return names.every((n): n is string => n !== null) ? chip('is', { value: names.join(', ') }) : null;
     }
     case 'is': {
       if (typeof v === 'boolean') return chip('is', { value: x.t(v ? 'filterChips.value.yes' : 'filterChips.value.no') });
+      if (isCustomField && isText(v)) {
+        const optLabel = x.names?.get(`${c.field}:${v.trim()}`) ?? v.trim();
+        return chip('is', { value: optLabel });
+      }
       if (typeof v === 'string' && c.field === 'kind' && KINDS.has(v)) return chip('is', { value: x.t(`filterChips.value.${v}`) });
       if (typeof v === 'string' && c.field === 'status' && STATUSES.has(v)) return chip('is', { value: x.t(`filterChips.value.${v}`) });
       if (typeof v === 'string' && c.field === 'lifecycle_stage' && LIFECYCLE_STAGES.has(v)) return chip('is', { value: x.t(`filterChips.value.lifecycle_${v}`) });

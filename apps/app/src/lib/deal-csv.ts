@@ -6,8 +6,11 @@ import {
   DEAL_IMPORT_MAX_BYTES,
   DEAL_IMPORT_MAX_ROWS,
   DEAL_TITLE_MAX,
+  formatCustomFieldExportValue,
   isCalendarDate,
+  parseCustomFieldCsvCell,
   zDealAmount,
+  type CrmCustomFieldDefinition,
   type DealImportErrorCode,
   type DealImportRowInput,
   type PipelineStage,
@@ -332,6 +335,13 @@ export interface DealCsvPreviewRow {
   errorCode: DealImportErrorCode | null;
 }
 
+export interface DealCsvCustomFieldWarning {
+  rowNo: number;
+  fieldId: string;
+  fieldName: string;
+  code: string;
+}
+
 export interface DealCsvPreviewSummary {
   items: DealCsvPreviewRow[];
   validCount: number;
@@ -339,6 +349,7 @@ export interface DealCsvPreviewSummary {
   stageFallbackCount: number;
   // Exact decimal string computed via Decimal from @ludy/l10n-vn.
   totalAmount: string;
+  customFieldWarnings: DealCsvCustomFieldWarning[];
 }
 
 function buildStageLookup(stages: readonly PipelineStage[]) {
@@ -375,8 +386,13 @@ export function previewDealCsvRows(
   mapping: readonly (DealImportField | null)[],
   stages: readonly PipelineStage[],
   baseCurrency = 'VND',
+  customFieldMapping?: readonly (string | null)[],
+  customFieldDefs?: readonly CrmCustomFieldDefinition[],
+  numeric?: readonly (readonly boolean[])[],
 ): DealCsvPreviewSummary {
   const resolveStage = buildStageLookup(stages);
+  const defById = new Map((Array.isArray(customFieldDefs) ? customFieldDefs : []).map((d) => [d.id, d]));
+  const customFieldWarnings: DealCsvCustomFieldWarning[] = [];
   const indexOf = (field: DealImportField): number => mapping.indexOf(field);
   const pick = (cells: readonly string[], field: DealImportField): string => {
     const idx = indexOf(field);
@@ -433,6 +449,36 @@ export function previewDealCsvRows(
       errorCount++;
     }
 
+    const customFields: Record<string, string> = {};
+    if (customFieldMapping && customFieldMapping.length > 0) {
+      for (let colIdx = 0; colIdx < customFieldMapping.length; colIdx++) {
+        const cfKey = customFieldMapping[colIdx];
+        if (!cfKey) continue;
+        const cellVal = (cells[colIdx] ?? '').trim();
+        if (cellVal !== '') {
+          const def = defById.get(cfKey);
+          if (def) {
+            // Validate the full cell without truncating: invalid cells (including text_too_long > 500 chars) are
+            // surfaced in the preview warning and omitted from the payload instead of being silently clipped.
+            const numericCell = numeric?.[idx]?.[colIdx] === true;
+            const parsedCf = parseCustomFieldCsvCell(def, cellVal, { numericCell });
+            if (!parsedCf.ok) {
+              customFieldWarnings.push({ rowNo, fieldId: cfKey, fieldName: def.name, code: parsedCf.code });
+            } else if (parsedCf.value !== null) {
+              customFields[cfKey] =
+                def.fieldType === 'decimal'
+                  ? formatCustomFieldExportValue(def, parsedCf.value)
+                  : def.fieldType === 'number'
+                    ? String(parsedCf.value)
+                    : cellVal;
+            }
+          } else if (cellVal.length <= 500 && !cellVal.includes('\u0000')) {
+            customFields[cfKey] = cellVal;
+          }
+        }
+      }
+    }
+
     const payload: DealImportRowInput = {
       rowNo,
       title: rawTitle.slice(0, 400),
@@ -444,6 +490,7 @@ export function previewDealCsvRows(
       contactEmail: contactEmail ? contactEmail.slice(0, 320) : null,
       contactPhone: contactPhone ? contactPhone.slice(0, 60) : null,
       ownerName: ownerName ? ownerName.slice(0, 320) : null,
+      ...(Object.keys(customFields).length > 0 ? { customFields } : {}),
     };
 
     return {
@@ -463,6 +510,7 @@ export function previewDealCsvRows(
     errorCount,
     stageFallbackCount,
     totalAmount: total.toFixed(),
+    customFieldWarnings,
   };
 }
 
