@@ -9,6 +9,7 @@ import {
   cashRootOf,
   defaultCounterAccount,
   isCalendarDate,
+  isGlobalPack,
   isInflow,
   vietnamToday,
   type AccountingRegime,
@@ -1086,6 +1087,7 @@ export function VouchersPage() {
   // One-shot prefill handed off by a Ly Draft Action Card (Wave 68a, #8065).
   const [lyPrefill, setLyPrefill] = useState<VoucherCopyStart | null>(null);
   const org = useQuery(orpc.org.get.queryOptions());
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   // The vouchers of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
   const filters = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(type ? { type } : {}), legalEntityId: entity.legalEntityId };
@@ -1137,21 +1139,34 @@ export function VouchersPage() {
         info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-2">
-            {/* One menu for the four MISA exports, so "Lập chứng từ" is the one button beside it (#3601). */}
-            <Menu>
-              <MenuTrigger render={<Button size="lg" variant="outline" className="min-h-11 md:min-h-10" loading={exportMisa.isPending} disabled={exportMisa.isPending} />}>
-                {t('exportMenu')}
-                <MenuChevron />
-              </MenuTrigger>
-              <MenuContent>
-                {(Object.keys(MISA_EXPORTS) as MisaExportKind[]).map((kind) => (
-                  <MenuItem key={kind} onClick={() => exportMisa.mutate(kind)}>
-                    {t(MISA_EXPORTS[kind].label)}
-                  </MenuItem>
-                ))}
-                <MenuItem onClick={() => setTemplateDrawerOpen(true)}>{tTemplates('trigger')}</MenuItem>
-              </MenuContent>
-            </Menu>
+            {/* VN orgs get the MISA SME export menu + custom templates; Global orgs see only custom export templates. */}
+            {isGlobalOrg ? (
+              <Button
+                type="button"
+                size="lg"
+                variant="outline"
+                className="min-h-11 md:min-h-10"
+                onClick={() => setTemplateDrawerOpen(true)}
+                data-testid="vouchers-export-templates-btn"
+              >
+                {tTemplates('trigger')}
+              </Button>
+            ) : (
+              <Menu>
+                <MenuTrigger render={<Button size="lg" variant="outline" className="min-h-11 md:min-h-10" loading={exportMisa.isPending} disabled={exportMisa.isPending} />}>
+                  {t('exportMenu')}
+                  <MenuChevron />
+                </MenuTrigger>
+                <MenuContent>
+                  {(Object.keys(MISA_EXPORTS) as MisaExportKind[]).map((kind) => (
+                    <MenuItem key={kind} onClick={() => exportMisa.mutate(kind)}>
+                      {t(MISA_EXPORTS[kind].label)}
+                    </MenuItem>
+                  ))}
+                  <MenuItem onClick={() => setTemplateDrawerOpen(true)}>{tTemplates('trigger')}</MenuItem>
+                </MenuContent>
+              </Menu>
+            )}
             {allowed && (
               <Button size="lg" className="min-h-11 md:min-h-10" onClick={() => setEntering(true)}>
                 {t('new')}
@@ -1165,7 +1180,7 @@ export function VouchersPage() {
         <UnbookedAdInvoicesStrip slug={slug} />
       </div>
 
-      {exportMisa.error && (
+      {!isGlobalOrg && exportMisa.error && (
         <div className="mb-4">
           <ErrorText>{errorMessage(exportMisa.error)}</ErrorText>
         </div>
@@ -1194,7 +1209,9 @@ export function VouchersPage() {
         from={from || undefined}
         to={to || undefined}
       />
-      <MisaCheckPanel formats={['misa_sme_cash_receipts', 'misa_sme_cash_payments', 'misa_sme_bank_credits', 'misa_sme_bank_debits']} from={from} to={to} legalEntityId={entity.legalEntityId} />
+      {!isGlobalOrg && (
+        <MisaCheckPanel formats={['misa_sme_cash_receipts', 'misa_sme_cash_payments', 'misa_sme_bank_credits', 'misa_sme_bank_debits']} from={from} to={to} legalEntityId={entity.legalEntityId} />
+      )}
       {/* The accounts a voucher is entered against are the chart of accounts of Settings (#3589). */}
       <p className="mb-3 text-sm">
         <Link to="/$slug/settings/accounting" params={{ slug }} hash="chart-of-accounts" className="inline-flex min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">

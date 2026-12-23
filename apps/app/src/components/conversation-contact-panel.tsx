@@ -33,6 +33,7 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { ContactDeals } from './contact-deals.tsx';
 import { ContactProjectsStrip } from './projects/contact-projects-strip.tsx';
 import { ContactProfileSuggestions } from './contact-profile-suggestions.tsx';
+import { InboxDirectOrderSection } from './inbox-direct-order.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { MeetingAskThread } from './meeting-ask-customer.tsx';
 import { ConversationTasks } from './conversation-tasks.tsx';
@@ -768,6 +769,17 @@ export function ContactPanel({
                   <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />
                 </div>
               </DisclosureCard>
+            )}
+            {/* Direct Sales Orders from Inbox (Chat Commerce, #12121): works with or without a linked contact and with AI off. */}
+            {showPrivatePanel && !hidePanelContent && crmInstalled && (
+              <InboxDirectOrderSection
+                key={`direct-orders:${conversationId}`}
+                conversationId={conversationId}
+                partyId={c.contact.partyId}
+                defaultBuyerName={c.contact.partyName ?? c.contact.displayName ?? ''}
+                canWrite={canWrite}
+                paused={paused || hidePanelContent}
+              />
             )}
             {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && (

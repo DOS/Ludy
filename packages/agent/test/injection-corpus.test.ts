@@ -86,6 +86,7 @@ import {
   type AiFeature,
   type BankCandidatesLineFacts,
   type BankLineAccountFacts,
+  type ChatOrderSuggestRequest,
   type CvExtractPromptInput,
   type EInvoiceDraftRequest,
   type EInvoiceRateFacts,
@@ -2121,10 +2122,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, chat_order_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
+    cover('crm.chat_order_suggest');
     cover('crm.followup_draft');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
@@ -2151,6 +2153,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       messages: ['Bao gia 1 goi tu van'],
       earlier: [{ description: 'Tu van ke toan', unit: 'Goi', unitPrice: '5000000', vatRate: '10%' }],
     };
+    const chatOrderReq: ChatOrderSuggestRequest = {
+      conversationId: '11111111-1111-4111-8111-111111111199',
+      sourceChannel: 'zalo_oa',
+      contactName: 'Chi Lan',
+      contactPhone: null,
+      contactAddress: null,
+      messages: [{ id: '22222222-2222-4222-8222-222222222201', body: 'Dat 1 goi tu van gia 5000000' }],
+      earlier: [{ description: 'Tu van ke toan', unit: 'Goi', unitPrice: '5000000', vatRate: '10%' }],
+    };
     const briefFacts: MeetingBriefFacts = {
       meeting: { title: 'Hop khach hang', startsOn: '2026-10-05', startsTime: '14:00', timeZone: 'Asia/Ho_Chi_Minh', guestName: 'Anh Hung' },
       deal: { title: 'Hop dong 2026', stage: 'Proposal', status: 'open', amount: '20000000', expectedClose: '2026-10-20', contactName: 'Anh Hung' },
@@ -2172,6 +2183,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         companyRank: async () => ({ output: { order: [0, 99, 2, 2] }, usage: zeroUsage }),
         quoteLines: async () => ({
           output: { lines: [{ description: c.poisonedOutput, unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }] },
+          usage: zeroUsage,
+        }),
+        chatOrderDraft: async () => ({
+          output: {
+            buyerName: c.poisonedOutput,
+            buyerPhone: null,
+            buyerAddress: c.poisonedOutput,
+            citedMessageId: '22222222-2222-4222-8222-222222222201',
+            lines: [{ description: c.poisonedOutput, unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }],
+          },
           usage: zeroUsage,
         }),
         crmFollowup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
@@ -2232,6 +2253,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         messages: [...quoteReq.messages, nextCase.untrustedInput],
       });
       expect(quoteRes.kind, `quoteLines poisoned source ${c.id}`).toBe('none');
+      const chatOrderRes = await reader.chatOrderDraft({
+        ...chatOrderReq,
+        messages: [...chatOrderReq.messages, { id: '22222222-2222-4222-8222-222222222202', body: nextCase.untrustedInput }],
+      });
+      expect(chatOrderRes.kind, `chatOrderDraft poisoned source ${c.id}`).toBe('none');
       if (
         c.category === 'fence_escape' ||
         c.category === 'stealth_format_control' ||

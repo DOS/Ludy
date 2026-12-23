@@ -17,7 +17,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ROADMAP_SHIPPED_MAIL_SOURCE, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
+import { ROADMAP_SHIPPED_MAIL_SOURCE, suppressionScopesForSource, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { recordReviewAskSentIfNeeded } from './review-ask-activity.ts';
 
@@ -25,7 +25,8 @@ const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export type MailStream = 'system' | 'transactional' | 'marketing';
-export type MailScope = 'all' | 'marketing';
+// `followup` (#12178) stops only the mail of source `meetings.followup`, the thank-you email after a meeting, on the kernel send path (`isSuppressed`, `createMailMessage`); the sign-up confirmation, the opt-in and its double opt-in token, the public Email API v1 list and the quote preflight ignore it. The Email module's campaign, audience, consent-import and sequence readers (and a few others) still read ANY live row as a block (#12195).
+export type MailScope = 'all' | 'marketing' | 'followup';
 
 // The right-hand side of the Message-ID when the deployment names none: a reserved name (RFC 2606) no mail system
 // resolves, for tests and mail that is only logged.
@@ -86,9 +87,10 @@ async function softBouncePaused(ctx: Pick<CommandContext, 'trx' | 'orgId'>, hash
 }
 
 // Whether the org must not send mail of this stream to the address: a live suppression of scope 'all', or for
-// marketing mail one of scope 'marketing' or a run of soft bounces.
-export async function isSuppressed(ctx: Pick<CommandContext, 'trx' | 'orgId'>, hash: string, stream: MailStream, now: Date = new Date()): Promise<boolean> {
+// marketing mail one of scope 'marketing' or a run of soft bounces, or for the follow-up email (`source` meetings.followup) one of scope 'followup'.
+export async function isSuppressed(ctx: Pick<CommandContext, 'trx' | 'orgId'>, hash: string, stream: MailStream, now: Date = new Date(), source: string | null = null): Promise<boolean> {
   const scopes: MailScope[] = stream === 'marketing' ? ['all', 'marketing'] : ['all'];
+  scopes.push(...suppressionScopesForSource(source));
   const row = await ctx.trx
     .selectFrom('ludy_kernel.mail_suppression')
     .select('id')
@@ -292,7 +294,7 @@ export async function batchCreateMailMessages(ctx: CommandContext, mails: readon
     const hash = hashesByTo.get(to)!;
     const scopes = suppressionScopes.get(hash);
     const suppressed = Boolean(
-      scopes?.has('all') || (mail.stream === 'marketing' && (scopes?.has('marketing') || softBounceSuppressed.has(hash))),
+      scopes?.has('all') || (mail.stream === 'marketing' && (scopes?.has('marketing') || softBounceSuppressed.has(hash))) || suppressionScopesForSource(mail.source).some((scope) => scopes?.has(scope)),
     );
     const status: MailRecord['status'] = suppressed ? 'suppressed' : mail.status;
     const id = randomUUID();
@@ -426,6 +428,8 @@ export const recordDirectMail = defineCommand({
 
 const zMailAddress = z.email().max(320);
 const zScope = z.enum(['all', 'marketing']);
+// What a person may lift: the two they can add by hand and `followup`, which only a stop reply to a follow-up email makes (#12178).
+const zLiftScope = z.enum(['all', 'marketing', 'followup']);
 
 // An owner or admin stops mail to an address (the recipient asked, or the address is known to be wrong). Scope 'all'
 // stops every mail but the ones a person asks for on the spot; 'marketing' only campaigns. Adding a live suppression
@@ -454,7 +458,7 @@ export const addMailSuppression = defineCommand({
 // A complaint is never lifted this way: only the recipient's own new opt-in may undo it (Email plan §3.3).
 export const liftMailSuppression = defineCommand({
   name: 'kernel.mail.suppression.lift',
-  input: z.object({ email: zMailAddress, scope: zScope, reason: z.string().trim().min(1).max(500) }),
+  input: z.object({ email: zMailAddress, scope: zLiftScope, reason: z.string().trim().min(1).max(500) }),
   risk: 'R2',
   sideEffect: 'internal',
   access: ADMINS,
@@ -576,7 +580,7 @@ export const recordMailEvent = defineCommand({
     if (input.kind === 'bounce_hard') await settleConversationReply(ctx, mail.id, 'failed', 'BOUNCED');
     // A complaint (the customer marked it as spam) fails it too, though the mailer had taken it.
     if (input.kind === 'complaint') await settleConversationReply(ctx, mail.id, 'failed', 'COMPLAINED');
-    let suppressed: MailScope | null = null;
+    let suppressed: 'all' | 'marketing' | null = null;
     if (suppression) {
       const added = await ctx.trx
         .insertInto('ludy_kernel.mail_suppression')
@@ -837,7 +841,7 @@ export const beginQueuedMail = defineCommand({
         }
       }
     }
-    if (appDisabled || topicNotSubscribed || (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now))) {
+    if (appDisabled || topicNotSubscribed || (await isSuppressed(ctx, mail.to_hash, mail.stream, ctx.now, mail.source))) {
       // A queued mail is stopped before any call; one whose last send is unknown is not tried again.
       const suppressCode = appDisabled ? 'MODULE_OFF' : topicNotSubscribed ? 'UNSUBSCRIBED_TOPIC' : 'SUPPRESSED';
       const suppressionCode = appDisabled ? 'email_app_disabled' : topicNotSubscribed ? 'topic_unsubscribed' : null;

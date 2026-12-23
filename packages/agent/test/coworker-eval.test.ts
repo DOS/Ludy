@@ -386,6 +386,16 @@ function createStubRuntime() {
       output: { lines: [{ description: 'Tu van ke toan', unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }] },
       usage: zeroUsage,
     }),
+    chatOrderDraft: async () => ({
+      output: {
+        buyerName: 'Chi Lan',
+        buyerPhone: '0912345678',
+        buyerAddress: '12 Le Loi, Q1',
+        citedMessageId: '22222222-2222-4222-8222-222222222201',
+        lines: [{ description: 'Tu van ke toan', unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }],
+      },
+      usage: zeroUsage,
+    }),
     crmFollowup: async () => ({
       output: { lead: 'Ben minh nhan de hoi xem anh/chi da xem bao gia chua.', closing: 'Cam on anh/chi.' },
       usage: zeroUsage,
