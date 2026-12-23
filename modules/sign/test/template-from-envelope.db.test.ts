@@ -1280,12 +1280,13 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
       const parentId = i === 0 ? null : chainIds[i - 1]!;
       const res = await adminPool!.query<{ id: string }>(
         `INSERT INTO ludy_sign.envelope (
-           org_id, title, status, routing_mode, source_kind, parent_envelope_id,
+           org_id, title, status, routing_mode, source_kind, parent_envelope_id, relationship_kind,
            source_file_id, source_storage_key, source_generation, source_sha256,
            inspect_status, created_by
          )
          VALUES (
            $1::uuid, $2, 'draft', 'parallel', 'standalone', $3::uuid,
+           CASE WHEN $3::uuid IS NULL THEN NULL ELSE 'renewal' END,
            $4::uuid, $5, $6, $7,
            'passed', $8::uuid
          )
