@@ -2798,9 +2798,18 @@ export async function runSignChangeRequest(
   }
 
   // Strip NUL and control characters in Node before binding to PostgreSQL (PG rejects 0x00 in UTF-8 text with 22021).
-  const controlCharsRe = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
-  const sanitizedExcerpt = parsed.data.clauseExcerpt.replace(controlCharsRe, '').trim();
-  const sanitizedComment = parsed.data.comment.replace(controlCharsRe, '').trim();
+  const stripControlChars = (raw: string): string => {
+    let out = '';
+    for (let i = 0; i < raw.length; i += 1) {
+      const code = raw.charCodeAt(i);
+      const isAllowedWhitespace = code === 0x09 || code === 0x0a || code === 0x0d;
+      if (!isAllowedWhitespace && (code <= 0x1f || code === 0x7f)) continue;
+      out += raw[i]!;
+    }
+    return out.trim();
+  };
+  const sanitizedExcerpt = stripControlChars(parsed.data.clauseExcerpt);
+  const sanitizedComment = stripControlChars(parsed.data.comment);
   if (sanitizedComment.length < 1) {
     return { status: 'validation_error', message: 'Comment must not be empty' };
   }
