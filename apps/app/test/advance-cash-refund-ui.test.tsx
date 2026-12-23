@@ -382,8 +382,89 @@ describe('ReturnCashRefundSheet mounted DOM form validation, submission, and err
     expect(onCompleted).toHaveBeenCalledWith({
       advanceId: VN_DISBURSED_ADVANCE.id,
       proposalId,
+      remainingAmount: VN_DISBURSED_ADVANCE.remainingAmount,
       message: expect.any(String),
     });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('re-resolves default receipt account to sub-account (1121.VCB) once chart finishes loading and blocks submit while loading', async () => {
+    const subAccountAdvance: EmployeeAdvanceView = {
+      ...VN_DISBURSED_ADVANCE,
+      payoutAccount: '1121.VCB',
+    };
+    const proposalId = '99999999-9999-4999-8999-999999999993';
+    testState.inboxRequestMock.mockResolvedValue({ proposalId });
+
+    const onOpenChange = vi.fn();
+    const onCompleted = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    // Initial render while accountsQuery is pending: only fallback 1111/1121 exist
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <ReturnCashRefundSheet
+              open
+              onOpenChange={onOpenChange}
+              advance={subAccountAdvance}
+              cashBankAccounts={[
+                { code: '1111', name: 'Tiền Việt Nam' },
+                { code: '1121', name: 'Tiền gửi ngân hàng VND' },
+              ]}
+              accountsLoading
+              regime="tt133"
+              defaultDate="2026-12-20"
+              onCompleted={onCompleted}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const submitBtnWhileLoading = findByTestId(container as unknown as FakeDomNode, 'refund-submit-approval')!;
+    expect(submitBtnWhileLoading.getAttribute('disabled')).not.toBeNull();
+
+    // Real chart arrives with 1121.VCB: receipt account must update from fallback 1111 to 1121.VCB
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <ReturnCashRefundSheet
+              open
+              onOpenChange={onOpenChange}
+              advance={subAccountAdvance}
+              cashBankAccounts={[
+                { code: '1111', name: 'Tiền Việt Nam' },
+                { code: '1121', name: 'Tiền gửi ngân hàng VND' },
+                { code: '1121.VCB', name: 'Vietcombank VND' },
+              ]}
+              accountsLoading={false}
+              regime="tt133"
+              defaultDate="2026-12-20"
+              onCompleted={onCompleted}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const form = (container as unknown as FakeDomNode).findFirst((n) => n.tagName === 'FORM')!;
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', target: form, currentTarget: form });
+    });
+
+    expect(testState.inboxRequestMock).toHaveBeenCalledTimes(1);
+    const callArg = testState.inboxRequestMock.mock.calls[0]?.[0] as {
+      input: Record<string, unknown>;
+    };
+    expect(callArg.input.receiptAccount).toBe('1121.VCB');
 
     await act(async () => {
       root.unmount();

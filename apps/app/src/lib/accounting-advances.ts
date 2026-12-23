@@ -3,6 +3,7 @@
 // Zero JS floating-point arithmetic: every monetary calculation runs through decimal.js (@ludy/l10n-vn money()).
 import {
   cashRootOf,
+  isCalendarDate,
   isInternationalRegime,
   type AccountingRegime,
   type EmployeeAdvanceStatusContract,
@@ -111,7 +112,7 @@ export function validateAdvanceRefundInput(input: {
 }): AdvanceRefundValidationResult {
   const errors: Partial<Record<AdvanceRefundFieldKey, AdvanceRefundErrorCode>> = {};
 
-  if (!input.refundDate) {
+  if (!input.refundDate || !isCalendarDate(input.refundDate)) {
     errors.refundDate = 'dateRequired';
   } else if (input.advanceDate && input.refundDate < input.advanceDate) {
     errors.refundDate = 'refundBeforeAdvance';

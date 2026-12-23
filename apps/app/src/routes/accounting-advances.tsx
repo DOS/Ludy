@@ -1160,11 +1160,26 @@ function NewExpenseClaimSheet({
   );
 }
 
+function resolveDefaultReceiptAccount(
+  adv: EmployeeAdvanceView | null,
+  accounts: readonly AccountOption[],
+  regime?: AccountingRegime,
+): string {
+  if (adv?.payoutAccount && accounts.some((a) => a.code === adv.payoutAccount)) {
+    return adv.payoutAccount;
+  }
+  if (accounts[0]?.code) return accounts[0].code;
+  return regime !== undefined && isInternationalRegime(regime)
+    ? cashRootOf('cash_receipt', regime)
+    : '1111';
+}
+
 export function ReturnCashRefundSheet({
   open,
   onOpenChange,
   advance,
   cashBankAccounts,
+  accountsLoading = false,
   regime,
   defaultDate,
   onCompleted,
@@ -1173,9 +1188,10 @@ export function ReturnCashRefundSheet({
   onOpenChange: (open: boolean) => void;
   advance: EmployeeAdvanceView | null;
   cashBankAccounts: readonly AccountOption[];
+  accountsLoading?: boolean | undefined;
   regime?: AccountingRegime | undefined;
   defaultDate: string;
-  onCompleted: (result: { advanceId: string; proposalId: string; message: string }) => void;
+  onCompleted: (result: { advanceId: string; proposalId: string; remainingAmount: string; message: string }) => void;
 }) {
   const t = useTranslations('accountingAdvances');
   const common = useTranslations('common');
@@ -1185,23 +1201,10 @@ export function ReturnCashRefundSheet({
   const locale: Locale = rawLocale === 'en' ? 'en' : 'vi';
   const fieldPrefix = useId();
 
-  const resolveDefaultReceiptAccount = (
-    adv: EmployeeAdvanceView | null,
-    accounts: readonly AccountOption[],
-  ): string => {
-    if (adv?.payoutAccount && accounts.some((a) => a.code === adv.payoutAccount)) {
-      return adv.payoutAccount;
-    }
-    if (accounts[0]?.code) return accounts[0].code;
-    return regime !== undefined && isInternationalRegime(regime)
-      ? cashRootOf('cash_receipt', regime)
-      : '1111';
-  };
-
   const [refundDate, setRefundDate] = useState(defaultDate);
   const [amount, setAmount] = useState('');
   const [receiptAccount, setReceiptAccount] = useState(() =>
-    resolveDefaultReceiptAccount(advance, cashBankAccounts),
+    resolveDefaultReceiptAccount(advance, cashBankAccounts, regime),
   );
   const [note, setNote] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -1209,17 +1212,26 @@ export function ReturnCashRefundSheet({
   const [submitting, setSubmitting] = useState(false);
 
   const wasOpenRef = useRef(false);
+  const userEditedReceiptAccountRef = useRef(false);
+  const sessionIdRef = useRef(0);
   const formRef = useRef<HTMLFormElement | null>(null);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
+    const justClosed = !open && wasOpenRef.current;
     wasOpenRef.current = open;
+    if (justClosed) {
+      sessionIdRef.current += 1;
+      return;
+    }
     if (!justOpened || !advance) return;
+    sessionIdRef.current += 1;
+    userEditedReceiptAccountRef.current = false;
     const initialDate = defaultDate >= advance.advanceDate ? defaultDate : advance.advanceDate;
     setRefundDate(initialDate);
     setAmount(formatRefundDefaultAmount(advance.remainingAmount, advance.currency, locale));
-    setReceiptAccount(resolveDefaultReceiptAccount(advance, cashBankAccounts));
+    setReceiptAccount(resolveDefaultReceiptAccount(advance, cashBankAccounts, regime));
     setNote('');
     setFieldErrors({});
     setSubmitError(null);
@@ -1229,10 +1241,14 @@ export function ReturnCashRefundSheet({
 
   useEffect(() => {
     if (!open || cashBankAccounts.length === 0) return;
-    if (!cashBankAccounts.some((acc) => acc.code === receiptAccount)) {
-      setReceiptAccount(resolveDefaultReceiptAccount(advance, cashBankAccounts));
+    const selectedStillPresent = cashBankAccounts.some((acc) => acc.code === receiptAccount);
+    if (!userEditedReceiptAccountRef.current || !selectedStillPresent) {
+      const nextDefault = resolveDefaultReceiptAccount(advance, cashBankAccounts, regime);
+      if (nextDefault !== receiptAccount) {
+        setReceiptAccount(nextDefault);
+      }
     }
-  }, [open, cashBankAccounts, receiptAccount, advance]);
+  }, [open, cashBankAccounts, receiptAccount, advance, regime]);
 
   const currency = advance?.currency ?? 'VND';
   const minorUnits = minorUnitsOf(currency);
@@ -1282,7 +1298,7 @@ export function ReturnCashRefundSheet({
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!advance || submitting) return;
+    if (!advance || submitting || accountsLoading) return;
     setSubmitError(null);
 
     const validation = validateAdvanceRefundInput({
@@ -1307,6 +1323,7 @@ export function ReturnCashRefundSheet({
       return;
     }
 
+    const requestSessionId = sessionIdRef.current;
     setSubmitting(true);
     try {
       const res = await client.inbox.request({
@@ -1324,16 +1341,21 @@ export function ReturnCashRefundSheet({
         queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
       ]);
+      if (sessionIdRef.current !== requestSessionId) return;
       onOpenChange(false);
       onCompleted({
         advanceId: advance.id,
         proposalId: res.proposalId,
+        remainingAmount: advance.remainingAmount,
         message: t('feedback.refundSubmitted'),
       });
     } catch (err) {
+      if (sessionIdRef.current !== requestSessionId) return;
       setSubmitError(errorMessage(err));
     } finally {
-      setSubmitting(false);
+      if (sessionIdRef.current === requestSessionId) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -1348,7 +1370,13 @@ export function ReturnCashRefundSheet({
   const noteErrId = `${fieldPrefix}-refund-note-err`;
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && submitting) return;
+        onOpenChange(nextOpen);
+      }}
+    >
       <SheetContent closeLabel={common('close')} className="sm:max-w-lg" data-testid="return-cash-refund-sheet">
         <SheetHeader>
           <SheetTitle>{t('returnRefund.title')}</SheetTitle>
@@ -1457,6 +1485,7 @@ export function ReturnCashRefundSheet({
                   className="w-full min-h-11"
                   value={receiptAccount}
                   onChange={(e) => {
+                    userEditedReceiptAccountRef.current = true;
                     setReceiptAccount(e.target.value);
                     idempotencyKeyRef.current = crypto.randomUUID();
                     clearFieldError('receiptAccount');
@@ -1564,7 +1593,7 @@ export function ReturnCashRefundSheet({
               type="submit"
               className="min-h-11"
               loading={submitting}
-              disabled={submitting || !advance}
+              disabled={submitting || accountsLoading || !advance}
               data-testid="refund-submit-approval"
             >
               {t('actions.submitRefundApproval')}
@@ -1597,7 +1626,9 @@ export function AccountingAdvancesPage() {
     open: boolean;
     advance: EmployeeAdvanceView | null;
   }>({ open: false, advance: null });
-  const [pendingRefundByAdvance, setPendingRefundByAdvance] = useState<Record<string, string>>({});
+  const [pendingRefundByAdvance, setPendingRefundByAdvance] = useState<
+    Record<string, { proposalId: string; remainingAmount: string }>
+  >({});
 
   const [cancelTarget, setCancelTarget] = useState<
     | { kind: 'advance'; id: string; label: string }
@@ -1606,8 +1637,7 @@ export function AccountingAdvancesPage() {
   >(null);
   const [riskSubmitClaim, setRiskSubmitClaim] = useState<ExpenseClaimView | null>(null);
 
-  const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
-  const [feedbackProposalId, setFeedbackProposalId] = useState<string | null>(null);
+  const [feedbackNotice, setFeedbackNotice] = useState<{ message: string; proposalId?: string | null } | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   const noticeRef = useRef<HTMLDivElement | null>(null);
@@ -1702,7 +1732,7 @@ export function AccountingAdvancesPage() {
     onSuccess: async (_data, advanceId) => {
       submitKeysRef.current.delete(`advance:${advanceId}`);
       setFeedbackError(null);
-      setFeedbackNotice(t('feedback.advanceSubmitted'));
+      setFeedbackNotice({ message: t('feedback.advanceSubmitted') });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
@@ -1718,7 +1748,7 @@ export function AccountingAdvancesPage() {
     mutationFn: async (advanceId: string) => client.advanceRequests.cancel({ advanceId }),
     onSuccess: async () => {
       setFeedbackError(null);
-      setFeedbackNotice(t('feedback.advanceCancelled'));
+      setFeedbackNotice({ message: t('feedback.advanceCancelled') });
       await queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() });
     },
     onError: (err) => {
@@ -1737,7 +1767,7 @@ export function AccountingAdvancesPage() {
     onSuccess: async (_data, vars) => {
       submitKeysRef.current.delete(`claim:${vars.claimId}:${vars.acknowledgeNonCashVatRisk ? 'ack' : 'noack'}`);
       setFeedbackError(null);
-      setFeedbackNotice(t('feedback.claimSubmitted'));
+      setFeedbackNotice({ message: t('feedback.claimSubmitted') });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
@@ -1753,7 +1783,7 @@ export function AccountingAdvancesPage() {
     mutationFn: async (claimId: string) => client.expenseClaims.cancel({ claimId }),
     onSuccess: async () => {
       setFeedbackError(null);
-      setFeedbackNotice(t('feedback.claimCancelled'));
+      setFeedbackNotice({ message: t('feedback.claimCancelled') });
       await queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() });
     },
     onError: (err) => {
@@ -1786,7 +1816,6 @@ export function AccountingAdvancesPage() {
     setCancelTarget(null);
     setRiskSubmitClaim(null);
     setFeedbackNotice(null);
-    setFeedbackProposalId(null);
     setFeedbackError(null);
     resetMutationsRef.current();
   }, [entity.legalEntityId]);
@@ -1919,11 +1948,11 @@ export function AccountingAdvancesPage() {
         <div ref={noticeRef} tabIndex={-1} className="mb-4 outline-none" data-testid="advances-feedback-notice">
           <Notice>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>{feedbackNotice}</span>
-              {feedbackProposalId && (
+              <span>{feedbackNotice.message}</span>
+              {feedbackNotice.proposalId && (
                 <Link
                   to="/$slug/inbox/$id"
-                  params={{ slug, id: feedbackProposalId }}
+                  params={{ slug, id: feedbackNotice.proposalId }}
                   className="inline-flex min-h-11 items-center font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
                   data-testid="feedback-proposal-link"
                 >
@@ -2038,7 +2067,11 @@ export function AccountingAdvancesPage() {
               {filteredAdvances.map((adv) => {
                 const overdueFlag = adv.lyFlags.find((flag) => flag.code === 'overdue_advance_141');
                 const canSettle = adv.status === 'disbursed' || adv.status === 'partially_settled';
-                const pendingRefundProposalId = canSettle ? pendingRefundByAdvance[adv.id] : undefined;
+                const pendingEntry = canSettle ? pendingRefundByAdvance[adv.id] : undefined;
+                const pendingRefundProposalId =
+                  pendingEntry && pendingEntry.remainingAmount === adv.remainingAmount
+                    ? pendingEntry.proposalId
+                    : undefined;
                 return (
                   <TableRow key={adv.id} data-testid="advance-row">
                     <TableCell className="font-medium" data-label={t('fields.employee')}>
@@ -2365,8 +2398,7 @@ export function AccountingAdvancesPage() {
         defaultDate={today}
         onCompleted={(msg) => {
           setFeedbackError(null);
-          setFeedbackProposalId(null);
-          setFeedbackNotice(msg);
+          setFeedbackNotice({ message: msg });
         }}
       />
 
@@ -2384,8 +2416,7 @@ export function AccountingAdvancesPage() {
         defaultDate={today}
         onCompleted={(msg) => {
           setFeedbackError(null);
-          setFeedbackProposalId(null);
-          setFeedbackNotice(msg);
+          setFeedbackNotice({ message: msg });
         }}
       />
 
@@ -2394,13 +2425,16 @@ export function AccountingAdvancesPage() {
         onOpenChange={(open) => setRefundSheetState((prev) => ({ ...prev, open }))}
         advance={refundSheetState.advance}
         cashBankAccounts={cashBankAccounts}
+        accountsLoading={accountsQuery.isPending || booksRegimeQuery.isPending}
         regime={regime}
         defaultDate={today}
-        onCompleted={({ advanceId, proposalId, message }) => {
+        onCompleted={({ advanceId, proposalId, remainingAmount, message }) => {
           setFeedbackError(null);
-          setFeedbackProposalId(proposalId);
-          setFeedbackNotice(message);
-          setPendingRefundByAdvance((prev) => ({ ...prev, [advanceId]: proposalId }));
+          setFeedbackNotice({ message, proposalId });
+          setPendingRefundByAdvance((prev) => ({
+            ...prev,
+            [advanceId]: { proposalId, remainingAmount },
+          }));
         }}
       />
 
