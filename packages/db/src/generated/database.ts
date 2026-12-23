@@ -10371,6 +10371,9 @@ export interface SignEnvelopeChangeRequestTable {
   page_number: number;
   clause_excerpt: Generated<string>;
   comment: string;
+  author_label: Generated<string>;
+  signer_identity_hash: string | null;
+  author_email_hash: string | null;
   status: Generated<'open' | 'addressed' | 'dismissed'>;
   resolved_by: string | null;
   resolved_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;

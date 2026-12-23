@@ -535,7 +535,7 @@ export const EXPORT_TABLES = {
   },
   'sign.envelope_change_request': {
     from: '(SELECT ecr.* FROM ludy_sign.envelope_change_request ecr WHERE ludy_sign.is_exportable_envelope_id(ecr.org_id, ecr.envelope_id))',
-    omit: [],
+    omit: ['signer_identity_hash', 'author_email_hash'],
   },
   'sign.envelope_comment': {
     from: '(SELECT ec.* FROM ludy_sign.envelope_comment ec WHERE ludy_sign.is_exportable_envelope_id(ec.org_id, ec.envelope_id))',

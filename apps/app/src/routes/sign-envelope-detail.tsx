@@ -4561,8 +4561,26 @@ export function SignEnvelopeDetailPage() {
                 canWrite={Boolean(roleHere && roleHere !== 'viewer')}
                 onOpenRevision={canCreateRevision ? () => setRevisionOpen(true) : undefined}
                 onJumpToPage={(targetPage) => {
-                  const clamped = Math.min(Math.max(1, effectivePageCount), Math.max(1, targetPage));
-                  setPageNumber(clamped);
+                  if (isViewingSealedUnified || documents.length <= 1) {
+                    const clamped = Math.min(Math.max(1, effectivePageCount), Math.max(1, targetPage));
+                    setPageNumber(clamped);
+                    setDetailTab('documents');
+                    return;
+                  }
+                  let remaining = Math.max(1, targetPage);
+                  for (const doc of documents) {
+                    const docPages = Math.max(1, doc.pageCount ?? 1);
+                    if (remaining <= docPages) {
+                      setActiveDocKey(doc.id ?? doc1Id ?? 'doc-1');
+                      setPageNumber(remaining);
+                      setDetailTab('documents');
+                      return;
+                    }
+                    remaining -= docPages;
+                  }
+                  const lastDoc = documents[documents.length - 1];
+                  setActiveDocKey(lastDoc?.id ?? doc1Id ?? 'doc-1');
+                  setPageNumber(Math.max(1, lastDoc?.pageCount ?? 1));
                   setDetailTab('documents');
                 }}
               />

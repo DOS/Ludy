@@ -404,6 +404,9 @@ export const SIGN_ENVELOPE_CHANGE_REQUEST_TABLE = columns(
   {
     clause_excerpt: 'pii',
     comment: 'pii',
+    author_label: 'pii',
+    signer_identity_hash: 'sensitive',
+    author_email_hash: 'sensitive',
   },
 );
 

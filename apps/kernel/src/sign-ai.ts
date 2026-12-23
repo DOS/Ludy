@@ -3219,7 +3219,7 @@ export async function summarizeSignChangeRequests(
     return { ai: 'no_requests', summaryText: null, tainted: true };
   }
 
-  if (!ai.reader?.draftNegotiationReply || source.aiStopped) {
+  if (!ai.reader?.summarizeChangeRequests || source.aiStopped) {
     return { ai: 'off', summaryText: null, tainted: true };
   }
 
@@ -3242,42 +3242,14 @@ export async function summarizeSignChangeRequests(
     stoppedError: () => new SignAiStoppedError(),
   });
 
-  const primary = source.requests[0]!;
-  const boundedPageNum = Math.max(1, Math.min(source.pageCount, primary.pageNumber));
-  const combinedBody = source.requests
-    .slice(0, 10)
-    .map(
-      (r, idx) =>
-        `${idx + 1}. [Page ${r.pageNumber} - ${r.signerName} (${r.signerRoleLabel})]${r.clauseExcerpt ? ` Clause: "${r.clauseExcerpt}"` : ''} Request: ${r.comment}`,
-    )
-    .join('\n')
-    .slice(0, 1000);
-
-  // Ground strictly on org-owned contract pages and playbook rules (NEVER pass external signer prose as trusted pages).
-  const trustedPages: SignAiPageInput[] =
-    source.pages.length > 0
-      ? source.pages
-      : [
-          {
-            page: boundedPageNum,
-            text: (
-              source.playbookRules.map((r) => `${r.title}: ${r.guidance}`).join('\n') || source.envelopeTitle
-            ).slice(0, 4000),
-          },
-        ];
-
   try {
-    const draftFn = ai.reader.draftNegotiationReply.bind(ai.reader);
+    const summarizeFn = ai.reader.summarizeChangeRequests.bind(ai.reader);
     const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
-      draftFn({
+      summarizeFn({
         envelopeTitle: source.envelopeTitle,
         pageCount: source.pageCount,
-        commentPageNumber: boundedPageNum,
-        commentQuoteExcerpt: primary.clauseExcerpt || null,
-        commentBody: combinedBody,
-        signerName: primary.signerName,
-        signerRoleLabel: primary.signerRoleLabel,
-        pages: trustedPages,
+        requests: source.requests,
+        pages: source.pages,
         playbookRules: source.playbookRules,
         language: input.language ?? 'vi',
       }),
@@ -3286,12 +3258,12 @@ export async function summarizeSignChangeRequests(
     if (await isAiStopped()) {
       return { ai: 'off', summaryText: null, tainted: true };
     }
-    if (aiRes.kind === 'none' || !aiRes.draftText) {
+    if (aiRes.kind === 'none' || !aiRes.summaryText) {
       return { ai: 'failed', summaryText: null, tainted: true };
     }
     return {
       ai: 'used',
-      summaryText: aiRes.draftText,
+      summaryText: aiRes.summaryText,
       tainted: true,
     };
   } catch (error: unknown) {

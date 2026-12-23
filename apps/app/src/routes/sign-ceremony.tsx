@@ -4311,7 +4311,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               >
                 {t(isApproverCeremony ? 'approverDeclineButton' : 'declineButton')}
               </Button>
-              {props.signingToken ? (
+              {props.signingToken && !isInPerson ? (
                 <Button
                   type="button"
                   variant="outline"
@@ -4535,15 +4535,26 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         })()
       ) : null}
 
-      {props.signingToken ? (
-        <CeremonyChangeRequestModal
-          open={changeRequestOpen}
-          onOpenChange={setChangeRequestOpen}
-          token={props.signingToken}
-          currentPage={props.pageNumber}
-          pageCount={activeDoc.pageCount ?? viewState.pageCount ?? 1}
-        />
-      ) : null}
+      {props.signingToken && !isInPerson ? (() => {
+        let priorPages = 0;
+        let totalPages = 0;
+        for (const doc of packetDocuments) {
+          const docPages = Math.max(1, doc.pageCount ?? 1);
+          if (doc.docIndex < activeDoc.docIndex) {
+            priorPages += docPages;
+          }
+          totalPages += docPages;
+        }
+        return (
+          <CeremonyChangeRequestModal
+            open={changeRequestOpen}
+            onOpenChange={setChangeRequestOpen}
+            token={props.signingToken}
+            currentPage={priorPages + Math.max(1, props.pageNumber)}
+            pageCount={Math.max(1, totalPages)}
+          />
+        );
+      })() : null}
 
       <Dialog open={props.declineOpen} onOpenChange={props.onDeclineOpenChange}>
         <DialogContent className="sm:max-w-md" variant="destructive" closeLabel={common('close')}>

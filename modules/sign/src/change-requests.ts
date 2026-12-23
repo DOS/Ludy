@@ -108,6 +108,7 @@ const signEnvelopeChangeRequestsList = defineQuery({
           'r.page_number',
           'r.clause_excerpt',
           'r.comment',
+          'r.author_label',
           'r.status',
           'r.resolved_by',
           'r.resolved_at',
@@ -134,7 +135,7 @@ const signEnvelopeChangeRequestsList = defineQuery({
       id: row.id,
       envelopeId: row.envelope_id,
       signerId: row.signer_id,
-      signerName: row.signer_name,
+      signerName: row.author_label || row.signer_name,
       signerRoleLabel: row.signer_role_label,
       pageNumber: row.page_number,
       clauseExcerpt: row.clause_excerpt,
@@ -254,6 +255,7 @@ const signEnvelopeChangeRequestsSummarySource = defineQuery({
           'r.page_number',
           'r.clause_excerpt',
           'r.comment',
+          'r.author_label',
           's.name as signer_name',
           's.role_label as signer_role_label',
         ])
@@ -286,7 +288,7 @@ const signEnvelopeChangeRequestsSummarySource = defineQuery({
         pageNumber: row.page_number,
         clauseExcerpt: row.clause_excerpt,
         comment: row.comment,
-        signerName: row.signer_name,
+        signerName: row.author_label || row.signer_name,
         signerRoleLabel: row.signer_role_label,
       })),
       playbookRules: rules.map((r) => ({
