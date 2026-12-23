@@ -2,8 +2,8 @@
 // Verifies that every in-page and cross-page #hash anchor rendered on the home page,
 // all 6 product pages, and all legal/support pages resolves to an existing id on its
 // target page in both VI and EN (#12040).
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { createElement, type ReactNode } from 'react';
+import { prerender } from 'react-dom/static';
 import { describe, expect, it } from 'vitest';
 import { AccountingPage } from '../src/components/apps/accounting-page';
 import { CrmPage } from '../src/components/apps/crm-page';
@@ -79,41 +79,47 @@ function findBrokenAnchors(pages: ReadonlyArray<RenderedPage>): BrokenAnchor[] {
   return broken;
 }
 
-function renderSitePages(lang: 'vi' | 'en', edition: Edition): RenderedPage[] {
+async function renderHtml(element: ReactNode): Promise<string> {
+  const { prelude } = await prerender(element);
+  return new Response(prelude).text();
+}
+
+async function renderSitePages(lang: 'vi' | 'en', edition: Edition): Promise<RenderedPage[]> {
   const dict = getDictionary(lang, edition);
-  return [
-    { path: '/', html: renderToStaticMarkup(createElement(Landing, { dict, edition })) },
-    { path: APP_PAGES.finance.path, html: renderToStaticMarkup(createElement(AccountingPage, { lang, edition })) },
-    { path: APP_PAGES.crm.path, html: renderToStaticMarkup(createElement(CrmPage, { lang, edition })) },
-    { path: APP_PAGES.marketing.path, html: renderToStaticMarkup(createElement(MarketingPage, { lang, edition })) },
-    { path: APP_PAGES.hr.path, html: renderToStaticMarkup(createElement(HrmPage, { lang, edition })) },
-    { path: APP_PAGES.teamwork.path, html: renderToStaticMarkup(createElement(TeamworkPage, { lang, edition })) },
-    { path: APP_PAGES.sign.path, html: renderToStaticMarkup(createElement(EsignPage, { lang, edition })) },
-    { path: LEGAL_PAGES.privacy.path, html: renderToStaticMarkup(createElement(PrivacyPage, { lang, edition })) },
-    { path: LEGAL_PAGES.terms.path, html: renderToStaticMarkup(createElement(TermsPage, { lang, edition })) },
-    { path: LEGAL_PAGES.support.path, html: renderToStaticMarkup(createElement(SupportPage, { lang, edition })) },
+  const entries: ReadonlyArray<readonly [string, ReactNode]> = [
+    ['/', createElement(Landing, { dict, edition })],
+    [APP_PAGES.finance.path, createElement(AccountingPage, { lang, edition })],
+    [APP_PAGES.crm.path, createElement(CrmPage, { lang, edition })],
+    [APP_PAGES.marketing.path, createElement(MarketingPage, { lang, edition })],
+    [APP_PAGES.hr.path, createElement(HrmPage, { lang, edition })],
+    [APP_PAGES.teamwork.path, createElement(TeamworkPage, { lang, edition })],
+    [APP_PAGES.sign.path, createElement(EsignPage, { lang, edition })],
+    [LEGAL_PAGES.privacy.path, createElement(PrivacyPage, { lang, edition })],
+    [LEGAL_PAGES.terms.path, createElement(TermsPage, { lang, edition })],
+    [LEGAL_PAGES.support.path, createElement(SupportPage, { lang, edition })],
   ];
+  return Promise.all(entries.map(async ([path, element]) => ({ path, html: await renderHtml(element) })));
 }
 
 describe('landing and product page hash anchors (#12040)', () => {
-  it('resolves every rendered #hash link to an existing id on its target page in VI and EN', () => {
+  it('resolves every rendered #hash link to an existing id on its target page in VI and EN', async () => {
     for (const [lang, edition] of [
       ['vi', 'vn'],
       ['en', 'vn'],
       ['en', 'global'],
     ] as const) {
-      const pages = renderSitePages(lang, edition);
+      const pages = await renderSitePages(lang, edition);
       expect(findBrokenAnchors(pages), `${lang} (${edition}) broken anchors`).toEqual([]);
     }
   });
 
-  it('links the hero secondary CTA to #apps and the Products menu strip to #agents, GitHub and #bang-gia', () => {
+  it('links the hero secondary CTA to #apps and the Products menu strip to #agents, GitHub and #bang-gia', async () => {
     for (const [lang, edition] of [
       ['vi', 'vn'],
       ['en', 'vn'],
       ['en', 'global'],
     ] as const) {
-      const pages = renderSitePages(lang, edition);
+      const pages = await renderSitePages(lang, edition);
       const home = pages.find((page) => page.path === '/')!;
       const homeHrefs = extractAnchorHrefs(home.html);
       const homeIds = extractIds(home.html);
