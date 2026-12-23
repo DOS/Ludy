@@ -50,6 +50,7 @@ export interface CachedBoqLine {
   plannedAmount: string;
   revisedAmount: string;
   currency: CachedBoqCurrency;
+  changeOrderId: string | null;
   sourceKind: CachedBoqSourceKind;
   alertThresholdPct: number;
   status: CachedBoqStatus;
@@ -376,6 +377,9 @@ function sanitizeBoqLine(raw: unknown): CachedBoqLine | null {
     plannedAmount: sanitizeDecimal(item.plannedAmount),
     revisedAmount: sanitizeDecimal(item.revisedAmount),
     currency: sanitizeCurrency(item.currency),
+    changeOrderId: isNonEmptyString(item.changeOrderId)
+      ? item.changeOrderId.trim().slice(0, 128)
+      : null,
     sourceKind,
     alertThresholdPct: clampThresholdPct(item.alertThresholdPct),
     status,

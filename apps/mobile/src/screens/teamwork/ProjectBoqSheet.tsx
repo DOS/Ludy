@@ -107,8 +107,6 @@ interface ProjectBoqSheetProps {
   userId: string | null;
   projectId: string;
   projectName: string;
-  canManageFallback: boolean;
-  canWriteFallback: boolean;
   locale: Locale;
   isOfflineOrReadOnly: boolean;
   gmName?: string;
@@ -516,6 +514,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
       revisedAmount: prefillRevised,
       baselinePlannedRaw: line.plannedAmount,
       baselineRevisedRaw: line.revisedAmount,
+      changeOrderId: line.changeOrderId,
       thresholdPct: prefillThreshold,
       note: prefillNote,
     });
@@ -1789,21 +1788,23 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
       ) : null}
 
       {/* Filter Chips */}
-      <View style={styles.actionsRow}>
-        {BOQ_FILTER_MODES.map((mode) => (
-          <ChoiceChip
-            key={mode}
-            label={t(boqFilterLabelKey(mode), {
-              count: String(filterCounts[mode]),
-            })}
-            selected={filterMode === mode}
-            onPress={() => setFilterMode(mode)}
-          />
-        ))}
-      </View>
+      {snapshot ? (
+        <View style={styles.actionsRow}>
+          {BOQ_FILTER_MODES.map((mode) => (
+            <ChoiceChip
+              key={mode}
+              label={t(boqFilterLabelKey(mode), {
+                count: String(filterCounts[mode]),
+              })}
+              selected={filterMode === mode}
+              onPress={() => setFilterMode(mode)}
+            />
+          ))}
+        </View>
+      ) : null}
 
       {/* BOQ Lines List */}
-      {lines.length === 0 && !loading ? (
+      {!snapshot ? null : lines.length === 0 && !loading ? (
         <View
           style={[
             styles.card,

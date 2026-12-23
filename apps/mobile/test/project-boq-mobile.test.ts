@@ -117,6 +117,7 @@ function makeBoqLine(overrides: Partial<CachedBoqLine> = {}): CachedBoqLine {
     plannedAmount: overrides.plannedAmount ?? '150000000.0000',
     revisedAmount: overrides.revisedAmount ?? '150000000.0000',
     currency: overrides.currency ?? 'VND',
+    changeOrderId: overrides.changeOrderId ?? null,
     sourceKind: overrides.sourceKind ?? 'manual',
     alertThresholdPct: overrides.alertThresholdPct ?? 80,
     status: overrides.status ?? 'active',
@@ -338,6 +339,7 @@ describe('BOQ pure BigInt decimal math & validators', () => {
       revisedAmount: '100',
       baselinePlannedRaw: '100.0000',
       baselineRevisedRaw: '100.0000',
+      changeOrderId: null,
       thresholdPct: '80',
       note: '',
     };
@@ -387,6 +389,30 @@ describe('BOQ pure BigInt decimal math & validators', () => {
         revisedTouched: true,
       }),
     ).toEqual({ revisedAmount: '130' });
+
+    // Case 4: line created from a change order has planned == revised AND changeOrderId set;
+    // kernel treats it as prior revision and does NOT auto-sync revised from planned.
+    const changeOrderBaseline: BoqEditBaseline = {
+      ...unrevisedBaseline,
+      changeOrderId: 'co-1',
+    };
+    expect(
+      shouldMirrorBoqRevisedFromPlanned({ baseline: changeOrderBaseline, revisedTouched: false }),
+    ).toBe(false);
+    expect(
+      buildBoqEditPatch({
+        baseline: changeOrderBaseline,
+        draft: { ...changeOrderBaseline, plannedAmount: '200' },
+        revisedTouched: false,
+      }),
+    ).toEqual({ plannedAmount: '200' });
+    expect(
+      buildBoqEditPatch({
+        baseline: changeOrderBaseline,
+        draft: { ...changeOrderBaseline, plannedAmount: '200', revisedAmount: '200' },
+        revisedTouched: true,
+      }),
+    ).toEqual({ plannedAmount: '200', revisedAmount: '200' });
   });
 });
 

@@ -710,7 +710,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           {(onOpenTimeLog && headerName) ||
           (onOpenFieldOps && headerName) ||
           (onOpenSnagsWarranty && headerName) ||
-          (onOpenBoq && headerName) ||
+          (onOpenBoq && headerName && headerCanManage) ||
           renderHeaderActionSlot ? (
             <View style={styles.actionsRow}>
               {onOpenTimeLog && headerName ? (
@@ -756,7 +756,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                   }
                 />
               ) : null}
-              {onOpenBoq && headerName ? (
+              {onOpenBoq && headerName && headerCanManage ? (
                 <SecondaryButton
                   label={t('teamwork.boq.trigger')}
                   accessibilityLabel={t('teamwork.boq.triggerA11y', { name: headerName })}

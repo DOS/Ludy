@@ -6766,8 +6766,6 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             userId={userId}
             projectId={boqTarget.projectId}
             projectName={boqTarget.projectName}
-            canManageFallback={boqTarget.canManage}
-            canWriteFallback={boqTarget.canWrite}
             locale={locale}
             isOfflineOrReadOnly={projectsOfflineOrReadOnly}
             verifyingMfa={verifyingMfa}

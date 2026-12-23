@@ -550,6 +550,7 @@ export interface BoqEditBaseline {
   revisedAmount: string;
   baselinePlannedRaw: string;
   baselineRevisedRaw: string;
+  changeOrderId: string | null;
   thresholdPct: string;
   note: string;
 }
@@ -578,14 +579,16 @@ interface BoqEditPatch {
 
 /**
  * Mirrors planned-amount edits into revisedAmount while the user has not explicitly touched
- * revisedAmount and the line had no prior revision (baseline planned equals revised).
- * Matches web `project-budget-lines-card.tsx` and kernel `budgetLines.update` auto-sync semantics.
+ * revisedAmount and the line had no prior revision (baseline planned equals revised AND no
+ * changeOrderId). Matches kernel `budgetLines.update` auto-sync semantics.
  */
 export function shouldMirrorBoqRevisedFromPlanned(input: {
   baseline: BoqEditBaseline | null;
   revisedTouched: boolean;
 }): boolean {
-  if (!input.baseline || input.revisedTouched) return false;
+  if (!input.baseline || input.revisedTouched || input.baseline.changeOrderId !== null) {
+    return false;
+  }
   return (
     (compareDecimalStrings(
       input.baseline.baselineRevisedRaw,
@@ -906,6 +909,7 @@ export async function loadProjectBoqFromServer(input: {
       plannedAmount: item.plannedAmount,
       revisedAmount: item.revisedAmount,
       currency: item.currency,
+      changeOrderId: item.changeOrderId,
       sourceKind: item.sourceKind,
       alertThresholdPct: item.alertThresholdPct,
       status: item.status,
