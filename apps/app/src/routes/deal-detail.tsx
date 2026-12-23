@@ -44,6 +44,7 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { isDealOverdue } from '../lib/deal-board.ts';
 import { stageVisualStyleById } from '../lib/deal-stage-style.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import { normalizePipelines, stagesForPipeline } from '../lib/pipelines.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 export type DealDetailTab = 'overview' | 'activity' | 'quotes' | 'meetings';
@@ -153,10 +154,13 @@ export function DealDetailPage() {
     enabled: validDealId,
   });
   const stagesQuery = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: {} }));
+  const pipelinesQuery = useQuery(orpc.crm.pipeline.list.queryOptions({ input: { includeArchived: true } }));
 
   const deal = dealQuery.data ?? null;
-  const stages: readonly PipelineStage[] = stagesQuery.data ?? [];
-  const currentStage = deal ? stages.find((s) => s.id === deal.stageId) : undefined;
+  const allStages: readonly PipelineStage[] = stagesQuery.data ?? [];
+  const pipelines = normalizePipelines(pipelinesQuery.data);
+  const stages: readonly PipelineStage[] = deal ? stagesForPipeline(allStages, deal.pipelineId) : allStages;
+  const currentStage = deal ? (allStages.find((s) => s.id === deal.stageId) ?? stages.find((s) => s.id === deal.stageId)) : undefined;
   const stageStyle = deal ? stageVisualStyleById(stages, deal.stageId) : null;
   const hasMeetings = meetingsInstalled();
 
@@ -536,6 +540,8 @@ export function DealDetailPage() {
           slug={slug ?? ''}
           deal={deal}
           stages={stages}
+          allStages={allStages}
+          pipelines={pipelines}
           members={members}
           canEdit={canEdit}
           partyContact={partyContact}

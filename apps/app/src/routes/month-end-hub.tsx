@@ -8,11 +8,14 @@ import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
   TAX_FILING_RETURN_KIND_VALUES,
   TAX_RISK_EXPLANATION_DISPOSITION_VALUES,
   isGlobalPack,
+  isInternationalRegime,
   vietnamToday,
   type FinanceMonthEndSummaryOut,
+  type InternationalAccountingRegime,
   type ManagerialPnlChannelRow,
   type ManagerialPnlCustomerRow,
   type ManagerialPnlOut,
@@ -32,7 +35,7 @@ import {
   type TaxRiskSeverityContract,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
@@ -66,9 +69,9 @@ import {
   GntReceiptAutoPrefill,
   buildGntPrefillPatch,
   isValidTaxFilingPeriodClient,
+  resetUnmodifiedGntField,
 } from '../components/tax-receipt-gnt-prefill.tsx';
 import { WormVerifierPanel } from '../components/worm-verifier-panel.tsx';
-import { VnOnlyRouteNotice } from '../components/vn-only-notice.tsx';
 import {
   CardSkeleton,
   Empty,
@@ -83,9 +86,10 @@ import {
 } from '../components/ui.tsx';
 import { useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
+import { apiFetch, client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { syncTabToUrl } from '../lib/finance-nav-prefs.ts';
 import { formatMoney } from '../lib/format.ts';
+import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { COUNTED_ITEMS, closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
 import {
   MANAGERIAL_PNL_DIMENSIONS,
@@ -1510,6 +1514,18 @@ export function TaxFilingReceiptsPanel({
   const [manualPickCount, setManualPickCount] = useState(0);
   const defaultSubmittedOnRef = useRef(vietnamToday(today));
   defaultSubmittedOnRef.current = vietnamToday(today);
+  const gntParsedRef = useRef<TaxFilingReceiptParseOut | null>(null);
+
+  const resetUnmodifiedPrefillFields = (prevParsed: TaxFilingReceiptParseOut | null) => {
+    if (!prevParsed) return;
+    const prevPatch = buildGntPrefillPatch(prevParsed);
+    setReceiptNumber((curr) => resetUnmodifiedGntField(curr, prevPatch.receiptNumber, ''));
+    setSubmittedOn((curr) =>
+      resetUnmodifiedGntField(curr, prevPatch.submittedOn, defaultSubmittedOnRef.current),
+    );
+    setReturnKind((curr) => resetUnmodifiedGntField(curr, prevPatch.returnKind, 'vat_01_gtgt'));
+    setReceiptPeriod((curr) => resetUnmodifiedGntField(curr, prevPatch.period, month));
+  };
 
   // Clear uploaded/prefilled receipt state and cancel pending hashes when switching period or legal entity.
   useEffect(() => {
@@ -1517,6 +1533,7 @@ export function TaxFilingReceiptsPanel({
     setSelectedFile(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setReceiptNumber('');
     setSubmittedOn(defaultSubmittedOnRef.current);
@@ -1534,6 +1551,8 @@ export function TaxFilingReceiptsPanel({
     setFileError(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setSelectedFile(null);
     setHashing(false);
@@ -1561,6 +1580,8 @@ export function TaxFilingReceiptsPanel({
     setHashing(false);
     setUploadNotice(null);
     setFileError(null);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = result;
     setGntParsed(result);
     setSelectedFile(file);
     setComputedSha256(result.fileSha256);
@@ -1581,11 +1602,12 @@ export function TaxFilingReceiptsPanel({
   const handleClearGntPrefill = () => {
     fileSeqRef.current += 1;
     setHashing(false);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setUploadedPrefill(null);
     setSelectedFile(null);
     setComputedSha256(null);
-    setReceiptPeriod(month);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -1630,8 +1652,11 @@ export function TaxFilingReceiptsPanel({
       setSelectedFile(null);
       setComputedSha256(null);
       setUploadedPrefill(null);
+      gntParsedRef.current = null;
       setGntParsed(null);
       setReceiptNumber('');
+      setSubmittedOn(defaultSubmittedOnRef.current);
+      setReturnKind('vat_01_gtgt');
       setReceiptPeriod(month);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setUploadNotice(t('uploadSuccess'));
@@ -1947,6 +1972,310 @@ export function TaxFilingReceiptsPanel({
   );
 }
 
+const INTL_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+type IntlMonthNum = (typeof INTL_MONTHS)[number];
+
+function toIntlMonthKey(month: number): `months.m${IntlMonthNum}` {
+  const safe = (month >= 1 && month <= 12 ? Math.trunc(month) : 12) as IntlMonthNum;
+  return `months.m${safe}`;
+}
+
+export function InternationalMonthEndHubView({
+  slug,
+  month,
+  monthOptions,
+  onMonthChange,
+  countryCode,
+  baseCurrency,
+  regime,
+  fiscalYearEndMonth,
+  chartVersion,
+  onExportExcel,
+  isExportingExcel = false,
+  exportExcelError = null,
+}: {
+  slug: string;
+  month: string;
+  monthOptions: readonly string[];
+  onMonthChange: (nextMonth: string) => void;
+  countryCode?: string | null | undefined;
+  baseCurrency?: string | null | undefined;
+  regime: InternationalAccountingRegime | null;
+  fiscalYearEndMonth: number;
+  chartVersion?: string | null | undefined;
+  onExportExcel?: (() => void) | undefined;
+  isExportingExcel?: boolean | undefined;
+  exportExcelError?: string | null | undefined;
+}) {
+  const t = useTranslations('financeMonthEndHub');
+  const tg = useTranslations('globalBooks');
+  const periodSelectId = useId();
+  const checklistHeadingId = useId();
+  const normalizedCountry = (countryCode ?? '').trim().toUpperCase();
+  const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
+  const statementsSearch = { report: 'statements' as const, period: month };
+  const trialBalanceSearch = { report: 'trialBalance' as const, period: month };
+
+  return (
+    <PageCanvas>
+      <div data-testid="intl-month-end-hub">
+        <PageHeader
+          title={t('intl.title')}
+          subtitle={t('intl.subtitle')}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Label htmlFor={periodSelectId} className="whitespace-nowrap text-xs text-muted-foreground">
+                  {t('intl.periodLabel')}
+                </Label>
+                <NativeSelect
+                  id={periodSelectId}
+                  className="w-40 [&_select]:min-h-11"
+                  value={month}
+                  onChange={(e) => onMonthChange(e.target.value)}
+                  data-testid="intl-month-end-period-select"
+                >
+                  {monthOptions.map((m) => (
+                    <NativeSelectOption key={m} value={m}>
+                      {t('monthOption', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <Link
+                to="/$slug/ledger"
+                params={{ slug }}
+                search={statementsSearch}
+                className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-statements-link"
+              >
+                {t('intl.openStatementsAction')}
+              </Link>
+              {regime && onExportExcel && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  disabled={isExportingExcel}
+                  loading={isExportingExcel}
+                  onClick={onExportExcel}
+                  data-testid="intl-month-end-export-xlsx"
+                >
+                  {isExportingExcel ? t('intl.exportingExcelAction') : t('intl.exportExcelAction')}
+                </Button>
+              )}
+            </div>
+          }
+        />
+
+        {exportExcelError && (
+          <div className="mb-4">
+            <ErrorText>{exportExcelError}</ErrorText>
+          </div>
+        )}
+
+        <Card className="mb-6 space-y-3 p-4" data-testid="intl-month-end-summary">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" data-testid="intl-month-end-standard-badge">
+                {meta ? meta.displayLabel : t('intl.standardNotConfigured')}
+              </Badge>
+              {normalizedCountry && (
+                <Badge variant="outline" data-testid="intl-month-end-country-badge">
+                  {normalizedCountry}
+                </Badge>
+              )}
+              {baseCurrency && (
+                <Badge variant="outline" className="font-mono text-xs">
+                  {baseCurrency}
+                </Badge>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                to="/$slug/accounting/tax-calendar"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-filing-reminders-link"
+              >
+                {t('intl.openFilingRemindersAction')}
+              </Link>
+              {!meta && (
+                <Link
+                  to="/$slug/settings/accounting"
+                  params={{ slug }}
+                  hash="books-regime"
+                  className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                  data-testid="intl-month-end-configure-standard-link"
+                >
+                  {t('intl.configureStandardAction')}
+                </Link>
+              )}
+            </div>
+          </div>
+
+          <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
+            <div>
+              <dt className="text-xs text-muted-foreground">{tg('fields.fiscalYearEnd')}</dt>
+              <dd className="font-medium text-foreground">{tg(toIntlMonthKey(fiscalYearEndMonth))}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">{t('intl.coaReferenceLabel')}</dt>
+              <dd className="font-mono text-xs font-medium text-foreground" data-testid="intl-month-end-coa-hints">
+                1000/1010 · 1100 · 2000 · 4000 · 5000
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">{t('intl.chartVersionLabel')}</dt>
+              <dd className="font-mono text-xs text-foreground">{chartVersion ?? meta?.chartVersion ?? '2026.1'}</dd>
+            </div>
+          </dl>
+        </Card>
+
+        <section aria-labelledby={checklistHeadingId} className="space-y-3" data-testid="intl-month-end-checklist">
+          <div>
+            <h2 id={checklistHeadingId} className="text-sm font-semibold text-foreground">
+              {t('intl.checklistTitle')}
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">{t('intl.checklistSubtitle')}</p>
+          </div>
+          <ol className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <li>
+              <Card className="flex h-full flex-col justify-between gap-3 p-4">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">{t('intl.steps.bank.title')}</h3>
+                    <Badge variant="outline" className="font-mono text-xs">
+                      1000 / 1010
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t('intl.steps.bank.body')}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    to="/$slug/bank"
+                    params={{ slug }}
+                    search={{ month }}
+                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                    data-testid="intl-month-end-step-bank"
+                  >
+                    {t('intl.steps.bank.action')}
+                  </Link>
+                </div>
+              </Card>
+            </li>
+
+            <li>
+              <Card className="flex h-full flex-col justify-between gap-3 p-4">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">{t('intl.steps.fx.title')}</h3>
+                    <Badge variant="outline" className="font-mono text-xs">
+                      7050 / 7150
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t('intl.steps.fx.body')}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    to="/$slug/accounting"
+                    params={{ slug }}
+                    hash="books"
+                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                    data-testid="intl-month-end-step-fx"
+                  >
+                    {t('intl.steps.fx.actionFx')}
+                  </Link>
+                  <Link
+                    to="/$slug/fixed-assets"
+                    params={{ slug }}
+                    className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+                    data-testid="intl-month-end-step-assets"
+                  >
+                    {t('intl.steps.fx.actionAssets')}
+                  </Link>
+                </div>
+              </Card>
+            </li>
+
+            <li>
+              <Card className="flex h-full flex-col justify-between gap-3 p-4">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">{t('intl.steps.trialBalance.title')}</h3>
+                    <Badge variant="outline" className="font-mono text-xs">
+                      1000-8999
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t('intl.steps.trialBalance.body')}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    to="/$slug/ledger"
+                    params={{ slug }}
+                    search={trialBalanceSearch}
+                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                    data-testid="intl-month-end-step-trial-balance"
+                  >
+                    {t('intl.steps.trialBalance.action')}
+                  </Link>
+                </div>
+              </Card>
+            </li>
+
+            <li>
+              <Card className="flex h-full flex-col justify-between gap-3 p-4">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">{t('intl.steps.statements.title')}</h3>
+                    <Badge variant="outline" className="font-mono text-xs">
+                      {meta ? meta.shortLabel : 'BS · IS · CF'}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {meta
+                      ? t('intl.steps.statements.body', {
+                          balanceSheet: meta.statementTitles.balanceSheet,
+                          incomeStatement: meta.statementTitles.incomeStatement,
+                          cashFlow: meta.statementTitles.cashFlow,
+                          period: month,
+                        })
+                      : t('intl.steps.statements.bodyGeneric', { period: month })}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    to="/$slug/ledger"
+                    params={{ slug }}
+                    search={statementsSearch}
+                    className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+                    data-testid="intl-month-end-step-statements"
+                  >
+                    {t('intl.steps.statements.actionStatements')}
+                  </Link>
+                  <Link
+                    to="/$slug/accounting/reports"
+                    params={{ slug }}
+                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                    data-testid="intl-month-end-step-reports"
+                  >
+                    {t('intl.steps.statements.actionReports')}
+                  </Link>
+                </div>
+              </Card>
+            </li>
+          </ol>
+        </section>
+
+        <p className="mt-4 text-xs text-subtle-foreground" data-testid="intl-month-end-ai-off-note">
+          {t('intl.aiOffNote')}
+        </p>
+      </div>
+    </PageCanvas>
+  );
+}
+
 export function MonthEndHubView({
   slug,
   today = new Date(),
@@ -1957,6 +2286,7 @@ export function MonthEndHubView({
   initialTab?: MonthEndHubTab | undefined;
 }) {
   const t = useTranslations('financeMonthEndHub');
+  const tg = useTranslations('globalBooks');
   const tChecklist = useTranslations('financeOverview.monthClose');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const bookCurrency = useOrgCurrency();
@@ -1984,8 +2314,31 @@ export function MonthEndHubView({
     staleTime: 60_000,
   });
 
-  const isGlobalOrg = isGlobalPack(orgQuery.data);
-  const queriesEnabled = entity.ready && !isGlobalOrg;
+  const orgMatchesSlug = orgQuery.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(orgQuery.data);
+  const queriesEnabled = entity.ready && !orgQuery.isPending && orgMatchesSlug && !isGlobalOrg;
+
+  const booksEffectiveQuery = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready,
+    staleTime: 60_000,
+  });
+
+  const exportIntlXlsx = useMutation({
+    mutationFn: async () => {
+      const response = await apiFetch(
+        `/api/export/statements.xlsx?${exportQuery({ period: month }, entity.legalEntityId)}`,
+      );
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = tg('statements.exportFile', { period: month, org: slug || 'org' });
+      anchor.click();
+      URL.revokeObjectURL(url);
+    },
+  });
 
   const checklistQuery = useQuery({
     ...orpc.financeMonthClose.get.queryOptions({ input }),
@@ -2062,9 +2415,9 @@ export function MonthEndHubView({
 
   // Keep URL query parameter in sync when switching tabs and clear stale tab hashes.
   useEffect(() => {
-    if (isGlobalOrg) return;
+    if (orgQuery.isPending || !orgMatchesSlug || isGlobalOrg) return;
     syncTabToUrl(activeTab, 'cross_audit', MONTH_END_HUB_TABS);
-  }, [activeTab, isGlobalOrg]);
+  }, [activeTab, isGlobalOrg, orgMatchesSlug, orgQuery.isPending]);
 
   const audit = crossAuditQuery.data;
   const pnl = managerialPnlQuery.data;
@@ -2087,8 +2440,64 @@ export function MonthEndHubView({
   const canRunPeriodicBatch =
     orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
 
+  if (orgQuery.isError && !orgQuery.data) {
+    return (
+      <PageCanvas>
+        <LoadError error={orgQuery.error} refetch={() => void orgQuery.refetch()} isFetching={orgQuery.isFetching} />
+      </PageCanvas>
+    );
+  }
+
+  if (orgQuery.isPending || !orgMatchesSlug) {
+    return (
+      <PageCanvas>
+        <CardSkeleton />
+      </PageCanvas>
+    );
+  }
+
   if (isGlobalOrg) {
-    return <VnOnlyRouteNotice slug={slug} section="finance" />;
+    if (booksEffectiveQuery.isError) {
+      return (
+        <PageCanvas>
+          <LoadError
+            error={booksEffectiveQuery.error}
+            refetch={() => void booksEffectiveQuery.refetch()}
+            isFetching={booksEffectiveQuery.isFetching}
+          />
+        </PageCanvas>
+      );
+    }
+    if (!entity.ready || booksEffectiveQuery.isPending) {
+      return (
+        <PageCanvas>
+          <CardSkeleton />
+        </PageCanvas>
+      );
+    }
+    const activeIntlRegime: InternationalAccountingRegime | null =
+      booksEffectiveQuery.data && isInternationalRegime(booksEffectiveQuery.data.regime)
+        ? booksEffectiveQuery.data.regime
+        : null;
+    const fyEndMonth =
+      booksEffectiveQuery.data?.fiscalYearEndMonth ??
+      (activeIntlRegime ? ACCOUNTING_STANDARD_META[activeIntlRegime].defaultFiscalYearEndMonth : 12);
+    return (
+      <InternationalMonthEndHubView
+        slug={slug}
+        month={month}
+        monthOptions={monthOptions}
+        onMonthChange={setMonth}
+        countryCode={orgQuery.data?.countryCode ?? booksEffectiveQuery.data?.countryPreset.countryCode}
+        baseCurrency={orgQuery.data?.baseCurrency ?? booksEffectiveQuery.data?.countryPreset.defaultCurrency}
+        regime={activeIntlRegime}
+        fiscalYearEndMonth={fyEndMonth}
+        chartVersion={booksEffectiveQuery.data?.version}
+        onExportExcel={() => exportIntlXlsx.mutate()}
+        isExportingExcel={exportIntlXlsx.isPending}
+        exportExcelError={exportIntlXlsx.isError ? errorMessage(exportIntlXlsx.error) : null}
+      />
+    );
   }
 
   return (

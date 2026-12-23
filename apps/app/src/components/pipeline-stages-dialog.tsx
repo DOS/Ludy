@@ -22,6 +22,7 @@ export interface PipelineStagesDialogProps {
   onOpenChange: (open: boolean) => void;
   slug: string;
   dealCountsByStage?: ReadonlyMap<string, number> | undefined;
+  initialPipelineId?: string | null | undefined;
 }
 
 export function PipelineStagesDialog({
@@ -29,6 +30,7 @@ export function PipelineStagesDialog({
   onOpenChange,
   slug,
   dealCountsByStage,
+  initialPipelineId = null,
 }: PipelineStagesDialogProps) {
   const t = useTranslations('deals.pipeline');
   const common = useTranslations('common');
@@ -40,7 +42,7 @@ export function PipelineStagesDialog({
           <DialogTitle>{t('dialogTitle')}</DialogTitle>
           <DialogDescription>{t('dialogDescription')}</DialogDescription>
         </DialogHeader>
-        {open && <PipelineSettings dealCountsByStage={dealCountsByStage} showHeader={false} />}
+        {open && <PipelineSettings dealCountsByStage={dealCountsByStage} initialPipelineId={initialPipelineId} showHeader={false} />}
         <DialogFooter className="items-center sm:justify-between">
           <Link
             to="/$slug/settings/sales"

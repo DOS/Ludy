@@ -17,7 +17,7 @@ export { CURRENCY_MINOR_UNITS, checkAmount, minorUnitStep, minorUnits, roundBook
 
 export interface OrgLocale {
   baseCurrency: string;
-  localizationPack: string;
+  localizationPack: 'vn' | 'global';
   countryCode: string;
 }
 
@@ -38,7 +38,7 @@ export async function orgLocale(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promi
     .executeTakeFirst();
   return {
     baseCurrency: checkedBookCurrency(row?.base_currency),
-    localizationPack: (row?.localization_pack ?? 'vn').trim().toLowerCase(),
+    localizationPack: (row?.localization_pack ?? 'vn').trim().toLowerCase() === 'global' ? 'global' : 'vn',
     countryCode: (row?.country_code ?? 'VN').trim().toUpperCase(),
   };
 }

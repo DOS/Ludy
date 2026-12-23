@@ -397,6 +397,15 @@ export const zTaxRiskDecree441Candidate = z.object({
 });
 export type TaxRiskDecree441CandidateContract = z.infer<typeof zTaxRiskDecree441Candidate>;
 
+export const zTaxRiskDecree441ScanStatus = z.object({
+  vouchersScanned: z.number().int().nonnegative(),
+  purchaseDocumentsScanned: z.number().int().nonnegative(),
+  vouchersTruncated: z.boolean(),
+  purchaseDocumentsTruncated: z.boolean(),
+  truncated: z.boolean(),
+});
+export type TaxRiskDecree441ScanStatusContract = z.infer<typeof zTaxRiskDecree441ScanStatus>;
+
 export const zTaxRiskAuditOut = z.object({
   month: zMonth,
   legalEntityId: zId,
@@ -414,6 +423,7 @@ export const zTaxRiskAuditOut = z.object({
   supplierRisk: zSupplierRiskScanOut.optional(),
   decree441Candidates: z.array(zTaxRiskDecree441Candidate).optional(),
   decree441Truncated: z.boolean().optional(),
+  decree441Scan: zTaxRiskDecree441ScanStatus.optional(),
   explainedCount: z.number().int().nonnegative().optional(),
   reopenedCount: z.number().int().nonnegative().optional(),
 });

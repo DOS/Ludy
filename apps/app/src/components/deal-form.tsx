@@ -34,6 +34,8 @@ export const refreshDeals = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.targets.progress.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.forecast.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.analytics.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.pipeline.list.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.pipeline.stages.key() });
 };
 
 export interface Member {

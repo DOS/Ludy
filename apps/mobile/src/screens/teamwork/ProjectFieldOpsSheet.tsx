@@ -18,7 +18,7 @@ import {
 } from 'react-native';
 import type { StepUpGate } from '../../auth/step-up.ts';
 import { deviceCrypto } from '../../platform/crypto.ts';
-import { stepUp as runtimeStepUp, t, teamworkFieldOpsCache } from '../../runtime.ts';
+import { stepUp as runtimeStepUp, t, teamworkBoqCache, teamworkFieldOpsCache } from '../../runtime.ts';
 import {
   Badge,
   Banner,
@@ -39,6 +39,12 @@ import {
   type RandomBytesPort,
 } from '../approvals/format.ts';
 import type { TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
+import type { TeamworkBoqCache } from './boq-cache.ts';
+import {
+  loadBoqPickerOptions,
+  purgeBoqCacheOnError,
+  type BoqPickerOption,
+} from './boq-model.ts';
 import type {
   CachedFieldOpsCashAdvance,
   CachedFieldOpsCurrency,
@@ -148,6 +154,7 @@ export interface ProjectFieldOpsSheetProps {
   stepUp?: StepUpGate;
   crypto?: RandomBytesPort;
   cache?: TeamworkFieldOpsCache;
+  boqCache?: TeamworkBoqCache;
   idempotencyStore?: ScopedFieldOpsIdempotencyStore;
   isScopeStillActive?: () => boolean;
   onVerifyMfa?: () => void;
@@ -218,6 +225,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     stepUp = runtimeStepUp,
     crypto = deviceCrypto,
     cache = teamworkFieldOpsCache,
+    boqCache = teamworkBoqCache,
     idempotencyStore = sharedFieldOpsIdempotencyStore,
     isScopeStillActive,
     onVerifyMfa,
@@ -236,6 +244,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [needsMfa, setNeedsMfa] = useState(false);
   const [feedback, setFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [boqOptions, setBoqOptions] = useState<BoqPickerOption[]>([]);
 
   // Work Order detail + forms
   const [expandedWoId, setExpandedWoId] = useState<string | null>(null);
@@ -254,6 +263,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [woAcceptCreatePayable, setWoAcceptCreatePayable] = useState(true);
   const [woCreateVendorIfMissing, setWoCreateVendorIfMissing] = useState(true);
   const [woAcceptBillable, setWoAcceptBillable] = useState(false);
+  const [woAcceptBudgetLineId, setWoAcceptBudgetLineId] = useState<string | null>(null);
   const [woConfirmedMismatchKey, setWoConfirmedMismatchKey] = useState<string | null>(null);
   const [woDecisionNote, setWoDecisionNote] = useState('');
 
@@ -264,6 +274,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [caDate, setCaDate] = useState(todayIso);
   const [caDueDate, setCaDueDate] = useState('');
   const [caPurpose, setCaPurpose] = useState('');
+  const [caBudgetLineId, setCaBudgetLineId] = useState<string | null>(null);
   const [caNote, setCaNote] = useState('');
   const [expandedCaId, setExpandedCaId] = useState<string | null>(null);
   const [settleCat, setSettleCat] = useState<FieldOpsExpenseCategory>('contractor');
@@ -272,6 +283,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [settleDate, setSettleDate] = useState(todayIso);
   const [settleAmount, setSettleAmount] = useState('');
   const [settleBillable, setSettleBillable] = useState(false);
+  const [settleBudgetLineId, setSettleBudgetLineId] = useState<string | null>(null);
   const [settleNote, setSettleNote] = useState('');
   const [returnDate, setReturnDate] = useState(todayIso);
   const [returnAmount, setReturnAmount] = useState('');
@@ -290,6 +302,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const [matQty, setMatQty] = useState('');
   const [matUnitCost, setMatUnitCost] = useState('');
   const [matDate, setMatDate] = useState(todayIso);
+  const [matBudgetLineId, setMatBudgetLineId] = useState<string | null>(null);
   const [matNote, setMatNote] = useState('');
   const [matFxRate, setMatFxRate] = useState('');
   const [catalogSearch, setCatalogSearch] = useState('');
@@ -335,9 +348,11 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     vatRate: false,
     createPayable: false,
     createVendorIfMissing: false,
+    budgetLineId: false,
   });
   const expandedCaIdRef = useRef<string | null>(expandedCaId);
   expandedCaIdRef.current = expandedCaId;
+  const settleBudgetLineDirtyRef = useRef(false);
   const expandedMatIdRef = useRef<string | null>(expandedMatId);
   expandedMatIdRef.current = expandedMatId;
 
@@ -385,6 +400,19 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const effectiveReadOnly = isOfflineOrReadOnly || loadFailedOffline;
   const idempotencyScopeKey = `${serverUrl}|${orgId ?? orgSlug}|${userId ?? ''}|${projectId}`;
 
+  const boqLineById = useMemo(() => {
+    const map = new Map<string, BoqPickerOption>();
+    for (const opt of boqOptions) {
+      map.set(opt.id, opt);
+    }
+    return map;
+  }, [boqOptions]);
+
+  const selectableBoqLines = useMemo(
+    () => boqOptions.filter((opt) => opt.status !== 'archived'),
+    [boqOptions],
+  );
+
   useEffect(() => {
     if (!canDirectStockWrite && matSourceKind === 'finance_stock') {
       setMatSourceKind('manual');
@@ -427,18 +455,40 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         }
 
         if (isOfflineRef.current) {
+          const offlineBoq = await loadBoqPickerOptions({
+            client,
+            cache: boqCache,
+            cacheScope: orgId && userId ? { serverUrl, orgId, userId } : null,
+            verifiedSlugFallback: !orgId && userId ? { serverUrl, orgSlug, userId } : null,
+            projectId: targetProjectId,
+            isOffline: true,
+          });
+          if (canStillApply(targetProjectId) && loadSeqRef.current === seq) {
+            setBoqOptions(offlineBoq);
+          }
           return;
         }
 
         // 2. Fetch live server data (zero AI auto-spend; auditSubmission is never invoked here).
         const startEpoch = cache.epoch();
-        const res = await loadProjectFieldOpsFromServer({
-          client,
-          projectId: targetProjectId,
-          projectName,
-          savedAt: Date.now(),
-          onKernelError: dispatchKernelError,
-        });
+        const [res, liveBoqOptions] = await Promise.all([
+          loadProjectFieldOpsFromServer({
+            client,
+            projectId: targetProjectId,
+            projectName,
+            savedAt: Date.now(),
+            onKernelError: dispatchKernelError,
+          }),
+          loadBoqPickerOptions({
+            client,
+            cache: boqCache,
+            cacheScope: orgId && userId ? { serverUrl, orgId, userId } : null,
+            verifiedSlugFallback: !orgId && userId ? { serverUrl, orgSlug, userId } : null,
+            projectId: targetProjectId,
+            isOffline: false,
+            onKernelError: dispatchKernelError,
+          }),
+        ]);
 
         if (!canStillApply(targetProjectId) || loadSeqRef.current !== seq) return;
 
@@ -451,12 +501,23 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             res.kind === 'module-disabled'
           ) {
             setSnapshot(null);
-            await purgeFieldOpsCacheOnError({
-              kind: res.kind,
-              cache,
-              scope: cacheScope,
-              projectId: targetProjectId,
-            });
+            setBoqOptions([]);
+            await Promise.all([
+              purgeFieldOpsCacheOnError({
+                kind: res.kind,
+                cache,
+                scope: cacheScope,
+                projectId: targetProjectId,
+              }),
+              purgeBoqCacheOnError({
+                kind: res.kind,
+                cache: boqCache,
+                scope: cacheScope,
+                projectId: targetProjectId,
+              }),
+            ]);
+          } else {
+            setBoqOptions(liveBoqOptions);
           }
           if (res.kind === 'mfa') {
             setNeedsMfa(true);
@@ -479,6 +540,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         }
 
         setLoadFailedOffline(false);
+        setBoqOptions(liveBoqOptions);
         const baseline = snapshotRef.current ?? cachedProj;
         const mergedSnapshot = res.partial
           ? mergePartialFieldOpsSnapshot(baseline, res.value, res.sectionErrors)
@@ -506,6 +568,21 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           }
         }
 
+        // Reseed untouched cash-advance settle BOQ picker from live server state.
+        const activeExpandedCaId = expandedCaIdRef.current;
+        if (
+          activeExpandedCaId &&
+          !settleBudgetLineDirtyRef.current &&
+          (!res.partial || !res.sectionErrors.cashAdvances)
+        ) {
+          const refreshedCa = reconciledSnapshot.cashAdvances.find(
+            (item) => item.id === activeExpandedCaId,
+          );
+          if (refreshedCa) {
+            setSettleBudgetLineId(refreshedCa.budgetLineId ?? null);
+          }
+        }
+
         // Never overwrite the encrypted Keychain snapshot with partial/failed empty sections; best-effort write.
         if (!res.partial && orgId && userId) {
           try {
@@ -526,6 +603,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       }
     },
     [
+      boqCache,
       cache,
       canStillApply,
       client,
@@ -547,6 +625,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     woAcceptIncurredOnByIdRef.current.clear();
     setLoadFailedOffline(false);
     setSnapshot(null);
+    setBoqOptions([]);
     setExpandedWoId(null);
     woDetailByIdRef.current = {};
     setWoDetailById({});
@@ -558,12 +637,14 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     setWoAcceptCreatePayable(true);
     setWoCreateVendorIfMissing(true);
     setWoAcceptBillable(false);
+    setWoAcceptBudgetLineId(null);
     setWoConfirmedMismatchKey(null);
     woFormDirtyRef.current = {
       amount: false,
       vatRate: false,
       createPayable: false,
       createVendorIfMissing: false,
+      budgetLineId: false,
     };
     setWoDecisionNote('');
     setNewCaOpen(false);
@@ -572,11 +653,14 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     setCaDate(todayIso);
     setCaDueDate('');
     setCaPurpose('');
+    setCaBudgetLineId(null);
     setCaNote('');
     setExpandedCaId(null);
+    settleBudgetLineDirtyRef.current = false;
     setSettleTitle('');
     setSettleVendor('');
     setSettleAmount('');
+    setSettleBudgetLineId(null);
     setSettleNote('');
     setSettleBillable(false);
     setReturnAmount('');
@@ -590,6 +674,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     setMatQty('');
     setMatUnitCost('');
     setMatDate(todayIso);
+    setMatBudgetLineId(null);
     setMatNote('');
     setMatFxRate('');
     setCatalogSearch('');
@@ -750,6 +835,9 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         if (!woFormDirtyRef.current.createVendorIfMissing) {
           setWoCreateVendorIfMissing(nextForm.createVendorIfMissing);
         }
+        if (!woFormDirtyRef.current.budgetLineId) {
+          setWoAcceptBudgetLineId(freshDetail.budgetLineId ?? null);
+        }
       }
     } else {
       setWoDetailErrorById((prev) => ({ ...prev, [wo.id]: true }));
@@ -773,6 +861,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       vatRate: false,
       createPayable: false,
       createVendorIfMissing: false,
+      budgetLineId: false,
     };
     // Always prefill the agreed contract amount (never the untrusted vendor claimed amount).
     setWoAcceptAmount(formatMoneyInputPrefill(wo.agreedAmount, wo.currency, locale));
@@ -780,6 +869,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     setWoAcceptCreatePayable(financeEnabled && wo.currency === 'VND');
     setWoCreateVendorIfMissing(!wo.hasVendorParty);
     setWoAcceptBillable(false);
+    setWoAcceptBudgetLineId(wo.budgetLineId ?? null);
     setWoConfirmedMismatchKey(null);
     setWoDecisionNote('');
 
@@ -901,6 +991,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
             // Reuse original incurredOn across retries so a retry after midnight never causes IDEMPOTENCY_MISMATCH.
             const incurredOn = woAcceptIncurredOnByIdRef.current.get(wo.id) ?? todayIso;
             woAcceptIncurredOnByIdRef.current.set(wo.id, incurredOn);
+            const budgetLineDirty = woFormDirtyRef.current.budgetLineId;
+            const explicitBudgetLineId = budgetLineDirty ? woAcceptBudgetLineId : undefined;
             const fingerprint = JSON.stringify({
               projectId: targetProjectId,
               workOrderId: wo.id,
@@ -908,6 +1000,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
               vat: woAcceptVat,
               incurredOn,
               billable: woAcceptBillable,
+              budgetLineDirty,
+              budgetLineId: explicitBudgetLineId ?? null,
               note: woDecisionNote.trim(),
               requestPayable,
               createVendor,
@@ -930,6 +1024,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                 vatRate: woAcceptVat,
                 incurredOn,
                 billable: woAcceptBillable,
+                budgetLineId: explicitBudgetLineId,
                 decisionNote: woDecisionNote,
                 createFinancePayableProposal: requestPayable,
                 createVendorPartyIfMissing: createVendor,
@@ -1084,6 +1179,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       amount: caAmount.trim(),
       currency: projectCurrency,
       purpose: caPurpose.trim(),
+      budgetLineId: caBudgetLineId,
       note: caNote.trim(),
     });
     const idempotencyKey = idempotencyStore.getOrCreate(
@@ -1103,6 +1199,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         amount: caAmount,
         currency: projectCurrency,
         purpose: caPurpose,
+        budgetLineId: caBudgetLineId,
         note: caNote,
         locale,
         isOffline: effectiveReadOnly,
@@ -1124,6 +1221,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setCaRecipient('');
       setCaAmount('');
       setCaPurpose('');
+      setCaBudgetLineId(null);
       setCaNote('');
       setCaDueDate('');
       setNewCaOpen(false);
@@ -1137,6 +1235,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     const targetProjectId = projectId;
+    const budgetLineDirty = settleBudgetLineDirtyRef.current;
+    const explicitBudgetLineId = budgetLineDirty ? settleBudgetLineId : undefined;
     const slotKey = `ca:settle:${advance.id}`;
     const fingerprint = JSON.stringify({
       projectId: targetProjectId,
@@ -1147,6 +1247,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       date: settleDate.trim(),
       amount: settleAmount.trim(),
       billable: settleBillable,
+      budgetLineDirty,
+      budgetLineId: explicitBudgetLineId ?? null,
       note: settleNote.trim(),
     });
     const idempotencyKey = idempotencyStore.getOrCreate(
@@ -1168,6 +1270,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         incurredOn: settleDate,
         amount: settleAmount,
         billable: settleBillable,
+        budgetLineId: explicitBudgetLineId,
         note: settleNote,
         locale,
         isOffline: effectiveReadOnly,
@@ -1185,11 +1288,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         text: t('teamwork.fieldOps.ca.settledFeedback', { recipient: advance.recipientName }),
       });
       if (expandedCaIdRef.current === advance.id) {
+        settleBudgetLineDirtyRef.current = false;
         setSettleTitle('');
         setSettleVendor('');
         setSettleAmount('');
         setSettleNote('');
         setSettleBillable(false);
+        setSettleBudgetLineId(res.value.advance.budgetLineId ?? null);
         setReturnAmount(
           formatMoneyInputPrefill(res.value.advance.openRemainingAmount, advance.currency, locale),
         );
@@ -1447,6 +1552,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       stockId: selectedStock?.id ?? '',
       whId: matSourceKind === 'finance_stock' ? (selectedWarehouseId ?? '') : '',
       fxRate: matSourceKind === 'finance_stock' ? matFxRate.trim() : '',
+      budgetLineId: matBudgetLineId,
       note: matNote.trim(),
     });
     const idempotencyKey = idempotencyStore.getOrCreate(
@@ -1478,6 +1584,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           catalog.projectCurrency !== catalog.bookCurrency
             ? matFxRate
             : undefined,
+        budgetLineId: matBudgetLineId,
         note: matNote,
         locale,
         stepUpPrompt: t('teamwork.fieldOps.mat.issueStepUpPrompt', {
@@ -1504,6 +1611,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       setMatUnit('');
       setMatQty('');
       setMatUnitCost('');
+      setMatBudgetLineId(null);
       setMatNote('');
       setSelectedStockItemId(null);
       setNewMatOpen(false);
@@ -1588,6 +1696,57 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
   const workOrders = snapshot?.workOrders ?? [];
   const cashAdvances = snapshot?.cashAdvances ?? [];
   const materials = snapshot?.materials ?? [];
+
+  function renderLinkedBoqBadge(budgetLineId: string | null | undefined) {
+    if (!budgetLineId) return null;
+    const match = boqLineById.get(budgetLineId);
+    const label = match
+      ? t('teamwork.boq.picker.linkedBadge', { code: match.code, name: match.name })
+      : t('teamwork.boq.picker.linkedUnknown');
+    return <Badge label={label} tone="info" />;
+  }
+
+  function renderBoqCostLinePicker(
+    selectedId: string | null,
+    onSelect: (nextId: string | null) => void,
+    disabled: boolean,
+  ) {
+    const selectedLine = selectedId ? boqLineById.get(selectedId) : undefined;
+    const pickerLines =
+      selectedLine && selectedLine.status === 'archived'
+        ? [selectedLine, ...selectableBoqLines]
+        : selectableBoqLines;
+    return (
+      <View style={{ gap: 4 }}>
+        <Text style={[styles.meta, { color: palette.muted }]}>
+          {t('teamwork.boq.picker.label')}
+        </Text>
+        {pickerLines.length === 0 ? (
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('teamwork.boq.picker.empty')}
+          </Text>
+        ) : (
+          <View style={styles.actionsRow}>
+            <ChoiceChip
+              label={t('teamwork.boq.picker.none')}
+              selected={selectedId === null}
+              disabled={disabled}
+              onPress={() => onSelect(null)}
+            />
+            {pickerLines.map((line) => (
+              <ChoiceChip
+                key={line.id}
+                label={`[${line.code}] ${line.name}`}
+                selected={selectedId === line.id}
+                disabled={disabled}
+                onPress={() => onSelect(line.id)}
+              />
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  }
 
   function renderWorkOrdersTab() {
     const summary = snapshot?.workOrdersSummary;
@@ -1706,6 +1865,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                   {wo.pitReminderRequired ? (
                     <Badge label={t('teamwork.fieldOps.wo.pitBadge')} tone="warn" />
                   ) : null}
+                  {renderLinkedBoqBadge(wo.budgetLineId)}
                 </View>
 
                 <Text style={[styles.meta, { color: palette.muted }]}>{wo.vendorName}</Text>
@@ -2017,6 +2177,15 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           onToggle={() => setWoAcceptBillable((prev) => !prev)}
                         />
 
+                        {renderBoqCostLinePicker(
+                          woAcceptBudgetLineId,
+                          (id) => {
+                            woFormDirtyRef.current.budgetLineId = true;
+                            setWoAcceptBudgetLineId(id);
+                          },
+                          effectiveReadOnly || acceptBusy,
+                        )}
+
                         <Text style={[styles.meta, { color: palette.muted }]}>
                           {t('teamwork.fieldOps.wo.decisionNoteLabel')}
                         </Text>
@@ -2226,6 +2395,12 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                   accessibilityLabel={t('teamwork.fieldOps.ca.purposeLabel')}
                 />
 
+                {renderBoqCostLinePicker(
+                  caBudgetLineId,
+                  setCaBudgetLineId,
+                  effectiveReadOnly || creating,
+                )}
+
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('teamwork.fieldOps.ca.noteLabel')}
                 </Text>
@@ -2324,6 +2499,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                       }
                     />
                   ) : null}
+                  {renderLinkedBoqBadge(adv.budgetLineId)}
                 </View>
 
                 <Text style={[styles.meta, { color: palette.muted }]}>
@@ -2356,13 +2532,16 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                       disabled={effectiveReadOnly}
                       onPress={() => {
                         if (isExpanded) {
+                          settleBudgetLineDirtyRef.current = false;
                           setExpandedCaId(null);
                         } else {
+                          settleBudgetLineDirtyRef.current = false;
                           setExpandedCaId(adv.id);
                           setSettleCat('contractor');
                           setSettleTitle('');
                           setSettleVendor('');
                           setSettleAmount('');
+                          setSettleBudgetLineId(adv.budgetLineId ?? null);
                           setSettleNote('');
                           setSettleBillable(false);
                           setSettleDate(todayIso);
@@ -2484,6 +2663,14 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                           disabled={effectiveReadOnly || settleBusy}
                           onToggle={() => setSettleBillable((prev) => !prev)}
                         />
+                        {renderBoqCostLinePicker(
+                          settleBudgetLineId,
+                          (nextId) => {
+                            settleBudgetLineDirtyRef.current = true;
+                            setSettleBudgetLineId(nextId);
+                          },
+                          effectiveReadOnly || settleBusy,
+                        )}
                         <TextInput
                           style={[
                             styles.input,
@@ -3091,6 +3278,12 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                   accessibilityLabel={t('teamwork.fieldOps.ca.dateLabel')}
                 />
 
+                {renderBoqCostLinePicker(
+                  matBudgetLineId,
+                  setMatBudgetLineId,
+                  effectiveReadOnly || issuing,
+                )}
+
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('teamwork.fieldOps.ca.noteLabel')}
                 </Text>
@@ -3164,6 +3357,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                   {mat.unitCostProvisional ? (
                     <Badge label={t('teamwork.fieldOps.mat.provisionalBadge')} tone="warn" />
                   ) : null}
+                  {renderLinkedBoqBadge(mat.budgetLineId)}
                 </View>
 
                 <Text style={[styles.meta, { color: palette.text }]}>
