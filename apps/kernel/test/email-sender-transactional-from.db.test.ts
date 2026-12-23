@@ -305,10 +305,6 @@ suite('the meeting follow-up sender domain on PostgreSQL (#12170)', () => {
     it('sends the follow-up from the deployment sender when the key query throws or the broker cannot open the key, and an email.* template still fails as it did', async () => {
       const a = await newOwner('keyfail');
       await verify(a, 'keyfail.example.com');
-      // A connection that is closed: the key query throws.
-      const deadPool = createPool({ connectionString: adminUrl, max: 1 });
-      const deadDb = createDb(deadPool);
-      await deadPool.end();
       const bound = (target: CredentialVault, key: string | symbol): unknown => {
         const value: unknown = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
@@ -321,16 +317,22 @@ suite('the meeting follow-up sender domain on PostgreSQL (#12170)', () => {
               }
             : bound(target, key),
       });
-      for (const [why, extra] of [
-        ['the key query throws', { workerDb: deadDb }],
-        ['the broker cannot open the key', { broker: brokenBroker }],
-      ] as const) {
+      const check = async (why: string, extra: { broker?: CredentialVault | null; workerDb?: Db | null }) => {
         const followup = mailerOf('smtp');
         expect(await run(a, 'meetings.followup', followup.mailer, extra), why).toEqual({ action: 'recorded', outcome: 'sent', code: null });
         expect(followup.seen, why).toEqual([{ signedBy: null }]);
         const campaign = mailerOf('smtp');
         expect(await run(a, 'email.test_transactional', campaign.mailer, extra), `${why}, email.*`).toEqual({ action: 'recorded', outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' });
         expect(campaign.seen, `${why}, email.*`).toEqual([]);
+      };
+      await check('the broker cannot open the key', { broker: brokenBroker });
+      // The key query throws: the worker login loses its right to run the key function for this one check (the mail worker reads the operator's mail switch through the same connection first, so a closed connection would fail too early).
+      const keyFunction = 'ludy_email.dkim_key_get(uuid, uuid)';
+      await admin(`REVOKE EXECUTE ON FUNCTION ${keyFunction} FROM ludy_worker`);
+      try {
+        await check('the key query throws', {});
+      } finally {
+        await admin(`GRANT EXECUTE ON FUNCTION ${keyFunction} TO ludy_worker`);
       }
     });
 
