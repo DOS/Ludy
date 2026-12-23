@@ -31,6 +31,7 @@ import {
 } from '@ludy/ui/components/table';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient, uploadDocument } from '../../lib/api.ts';
+import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../../lib/stream-hook.ts';
 import { toast } from '../../lib/toast.ts';
 import { ErrorText, MoneyText } from '../ui.tsx';
 
@@ -306,6 +307,7 @@ export function PartnerRequestsPanel({
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  const live = useStreamLive();
   const canUpload = role === 'owner' || role === 'admin' || role === 'member';
   const canApprove = role === 'owner' || role === 'admin';
 
@@ -317,6 +319,7 @@ export function PartnerRequestsPanel({
       },
     }),
     enabled: ready && canUpload,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
 
   const fulfillMutation = useMutation(

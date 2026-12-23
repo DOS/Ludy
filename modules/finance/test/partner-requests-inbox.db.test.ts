@@ -125,33 +125,35 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
   }
 
   beforeAll(async () => {
-    const parsed = new URL(ADMIN!);
-    const bootPool = createPool(ADMIN!);
-    await bootPool.query(`CREATE DATABASE "${dbName}"`);
-    await bootPool.end();
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
+    await rootPool.query(`CREATE DATABASE "${dbName}"`);
+    await rootPool.end();
 
+    const parsed = new URL(ADMIN as string);
     parsed.pathname = `/${dbName}`;
     adminUrl = parsed.toString();
-    adminPool = createPool(adminUrl);
-    await migrate(adminUrl, MIGRATIONS);
-    await setRolePasswords(adminUrl, { tenant: 't', app: 'a', worker: 'w' });
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'pi-app-pw', ludy_worker: 'pi-worker-pw' });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
-    appUrl.password = 'a';
-    appPool = createPool(appUrl.toString());
+    appUrl.password = 'pi-app-pw';
+
+    adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
     appDb = createDb(appPool);
 
-    rt = new Runtime(appDb, [kernelManifest, financeManifest]);
-    for (const c of [...kernelCommands, ...financeCommands]) rt.register(c);
-    for (const q of [...kernelQueries, ...financeQueries]) rt.registerQuery(q);
+    rt = new Runtime(appDb, { manifests: [kernelManifest.tables, financeManifest.tables] })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: financeCommands, queries: financeQueries });
   }, 120_000);
 
   afterAll(async () => {
     await appPool?.end();
     await adminPool?.end();
     if (ADMIN) {
-      const bootPool = createPool(ADMIN);
+      const bootPool = createPool({ connectionString: ADMIN, max: 1 });
       await bootPool.query(
         'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
         [dbName],
@@ -184,6 +186,8 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
     const partnerActorA = {
       type: 'user' as const,
       userId: orgA.owner,
+      aal: 'aal2' as const,
+      mfaAt: Math.floor(Date.now() / 1000),
       partner: {
         grantId: grantA.grantId,
         clientId: grantA.clientId,

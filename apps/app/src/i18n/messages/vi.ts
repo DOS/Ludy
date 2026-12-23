@@ -30152,6 +30152,7 @@ export const vi = {
     voucherSubtitlePosted: '{type} số {code} ngày {date}, đã ghi sổ.',
     approveVoucher: 'Duyệt và ghi sổ chứng từ',
     approveJournalVoucher: 'Duyệt và ghi sổ phiếu kế toán',
+    approvePartnerReconciliation: 'Duyệt và đối soát giao dịch ngân hàng',
     stepUpApproveJournalVoucher: 'duyệt và ghi sổ phiếu kế toán này',
     journalVoucherSubtitle: 'Phiếu kế toán ngày {date}: duyệt để {brand} cấp số NVK và ghi bút toán.',
     approveAdvanceRequest: 'Duyệt chi tạm ứng 141',

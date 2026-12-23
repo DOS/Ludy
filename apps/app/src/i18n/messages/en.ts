@@ -30133,6 +30133,7 @@ export const en = {
     voucherSubtitlePosted: '{type} {code} dated {date}, posted.',
     approveVoucher: 'Approve and post the voucher',
     approveJournalVoucher: 'Approve and post the journal voucher',
+    approvePartnerReconciliation: 'Approve and match bank transaction',
     stepUpApproveJournalVoucher: 'approve and post this journal voucher',
     journalVoucherSubtitle: 'Journal voucher {date}: approve for {brand} to assign NVK and post.',
     approveAdvanceRequest: 'Approve TK 141 advance',
