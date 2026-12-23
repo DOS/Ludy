@@ -45,6 +45,17 @@ describe('the personal-note gold scorer', () => {
     expect(unreadable.state).toBe('unreadable');
     expect(unreadable.gaps).toBe(null);
   });
+  it('counts an empty or blank body as unreadable, never as a readable note that left every line out (#12208)', async () => {
+    for (const body of ['', '   \n ']) {
+      const r = await runNoteCase(CASE, portsFor(JSON.stringify({ body })));
+      expect(r.state).toBe('unreadable');
+      expect(r.gaps).toBe(null);
+    }
+    const summary = summarizeNoteGold([CASE], [await runNoteCase(CASE, portsFor(JSON.stringify({ body: '' })))]);
+    expect(summary.unreadable).toBe(1);
+    expect(summary.readable).toBe(0);
+    expect(summary.missing).toBe(0);
+  });
   it('sums the runs into the rates of the report', async () => {
     const cases = FOLLOWUP_NOTE_GOLD_CASES;
     const results = [];
