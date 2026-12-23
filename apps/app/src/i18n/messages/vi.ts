@@ -45269,7 +45269,6 @@ export const vi = {
       HR_PREBOARDING_INVALID: 'Liên kết tiếp nhận nhân viên không hợp lệ, đã được sử dụng hoặc đã hết hạn',
       HR_PREBOARDING_NOT_FOUND: 'Không tìm thấy liên kết tiếp nhận nhân viên này',
       HR_PREBOARDING_STATE_CONFLICT: 'Trạng thái hồ sơ tiếp nhận hiện tại không cho phép thao tác này',
-      HR_PREBOARDING_SUBJECT_KEY_CONFLICT: 'Nhân viên đã có khóa bảo mật dữ liệu; vui lòng cập nhật qua cổng nhân viên',
       HR_PREBOARDING_LIMIT: 'Ứng viên đã đạt giới hạn tối đa liên kết tiếp nhận đang hiệu lực',
       HR_JOB_OFFER_NOT_FOUND: 'Không tìm thấy thư mời nhận việc này',
       HR_JOB_OFFER_FINAL: 'Không thể tạo liên kết tiếp nhận cho thư mời đã hủy hoặc bị từ chối',

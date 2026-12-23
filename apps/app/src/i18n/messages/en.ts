@@ -45244,7 +45244,6 @@ export const en = {
       HR_PREBOARDING_INVALID: 'This pre-boarding link is invalid, already used, or expired',
       HR_PREBOARDING_NOT_FOUND: 'This pre-boarding invitation was not found',
       HR_PREBOARDING_STATE_CONFLICT: 'The current pre-boarding invitation state does not allow this action',
-      HR_PREBOARDING_SUBJECT_KEY_CONFLICT: 'This employee already has a sealed subject key; please update via employee self-service',
       HR_PREBOARDING_LIMIT: 'This candidate has reached the maximum number of active pre-boarding links',
       HR_JOB_OFFER_NOT_FOUND: 'This job offer was not found',
       HR_JOB_OFFER_FINAL: 'Cannot create a pre-boarding link for a declined or voided job offer',

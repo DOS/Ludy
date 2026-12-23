@@ -6602,7 +6602,7 @@ export const personalDataErase = defineCommand({
     const preboardCandidateCond =
       matchedCandidateIdArray.length > 0 ? sql`pi.candidate_id = ANY(${matchedCandidateIdArray}::uuid[])` : never;
     const preboardMatch = sql<boolean>`(${preboardCandidateCond} OR ${match('email', 'pi.email') ?? never} OR ${match('phone', 'pi.phone') ?? never})`;
-    const { rows: clearedPreboards } = await sql<{
+    type ClearedPreboardRow = {
       id: string;
       display_name: boolean;
       email: boolean;
@@ -6615,7 +6615,8 @@ export const personalDataErase = defineCommand({
       bank_routing_code: boolean;
       dependents_json: boolean;
       staging_subject_ref: string | null;
-    }>`
+    };
+    const { rows: clearedPreboards } = await sql<ClearedPreboardRow>`
       UPDATE ludy_hr.preboarding_invite pi
          SET status = CASE WHEN pi.status = 'pending' THEN 'revoked' ELSE pi.status END,
              display_name = NULL,
