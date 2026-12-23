@@ -3630,6 +3630,7 @@ export const conversationInboxFacets = defineQuery({
     const summaryFilters = [sql`true`];
     if (input.kind) summaryFilters.push(sql`kind = ${input.kind}`);
     if (input.connectionId) summaryFilters.push(sql`channel_connection_id = ${input.connectionId}::uuid`);
+    const channelFilters = input.kind ? sql`vc.kind = ${input.kind}` : sql`true`;
     const assigneeScope = input.status ? sql`status = ${input.status}` : sql`is_open`;
     const { rows } = await sql<{
       assignee_me: number;
@@ -3672,6 +3673,7 @@ export const conversationInboxFacets = defineQuery({
           AND r.conversation_id = c.id
           AND r.user_id = ${me}::uuid
         WHERE c.org_id = ${ctx.orgId}::uuid
+          AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, false)
       ),
       summary AS (
         SELECT
@@ -3693,6 +3695,7 @@ export const conversationInboxFacets = defineQuery({
           count(*) FILTER (WHERE vc.is_open)::int AS open_count,
           count(*) FILTER (WHERE vc.is_open AND vc.is_unread)::int AS unread_count
         FROM visible_conv vc
+        WHERE ${channelFilters}
         GROUP BY vc.channel_connection_id
       )
       SELECT

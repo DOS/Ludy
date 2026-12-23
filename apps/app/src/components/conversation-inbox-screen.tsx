@@ -48,6 +48,7 @@ import { ContactPanel } from './conversation-contact-panel.tsx';
 import { ChannelCornerBadge } from './conversation-avatar.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
 import { readCrmDrawerPreference, resolveCrmDrawerOpen, writeCrmDrawerPreference } from '../lib/inbox-crm-drawer.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 const SEARCH_PAUSE_MS = 300;
 const INBOX_WIDE_2XL_UP = '(min-width: 96rem)';
@@ -603,7 +604,7 @@ function InboxFacetRail({
     >
       <div className="scroll-fade-y flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-2.5">
         <div className="space-y-1">
-          <p className="px-2.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+          <p className="px-2.5 text-xs font-semibold text-muted-foreground">
             {ti('facets.views')}
           </p>
           <nav aria-label={ti('facets.views')} className="space-y-0.5">
@@ -641,7 +642,7 @@ function InboxFacetRail({
         </div>
 
         <div className="space-y-1">
-          <p className="px-2.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+          <p className="px-2.5 text-xs font-semibold text-muted-foreground">
             {ti('facets.statuses')}
           </p>
           <div ref={statusListRef} role="tablist" aria-label={ti('facets.statuses')} aria-orientation="vertical" className="space-y-0.5">
@@ -681,7 +682,7 @@ function InboxFacetRail({
         </div>
 
         <div className="space-y-1">
-          <p className="px-2.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+          <p className="px-2.5 text-xs font-semibold text-muted-foreground">
             {ti('facets.channels')}
           </p>
           <nav aria-label={ti('facets.channels')} className="space-y-0.5">
@@ -717,7 +718,7 @@ function InboxFacetRail({
                         <span
                           data-testid={`inbox-facet-channel-${ch.connectionId}-unread`}
                           aria-label={ti('facets.unreadBadge', { count: String(unread) })}
-                          className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-[11px] leading-none font-semibold text-primary-foreground"
+                          className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-xs leading-none font-semibold text-primary-foreground"
                         >
                           {unread}
                         </span>
@@ -767,7 +768,7 @@ function InboxFacetRail({
       </div>
       {crmEnabled && (
         <div className="shrink-0 border-t border-border/60 p-2">
-          <p className="mb-1 px-2 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+          <p className="mb-1 px-2 text-xs font-semibold text-muted-foreground">
             {ti('facets.crmLinks')}
           </p>
           <div className="grid grid-cols-3 gap-1">
@@ -775,18 +776,18 @@ function InboxFacetRail({
               to="/$slug/contacts"
               params={{ slug }}
               className={cn(
-                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[11px] text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                 TOUCH_BUTTON,
               )}
             >
               <NavIcon name="contacts" className="size-3.5" />
-              <span className="truncate">{tNav('contacts')}</span>
+              <span className="truncate">{tNav('contactsMenu')}</span>
             </Link>
             <Link
               to="/$slug/deals"
               params={{ slug }}
               className={cn(
-                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[11px] text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                 TOUCH_BUTTON,
               )}
             >
@@ -797,7 +798,7 @@ function InboxFacetRail({
               to="/$slug/bookings"
               params={{ slug }}
               className={cn(
-                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-[11px] text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                'flex flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                 TOUCH_BUTTON,
               )}
             >
@@ -1385,7 +1386,8 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const facetsLoaded = facets.isSuccess && !facets.isPlaceholderData;
   const showFacetCounts =
     activated && !covered && !verifyingFacets && !list.verifying && !facets.isError && !facets.isPlaceholderData && facets.data !== undefined;
-  const crmEnabled = Boolean(getConfig().modules?.includes('crm'));
+  const modulesVersion = useModulesVersion();
+  const crmEnabled = useMemo(() => installedModules().includes('crm'), [modulesVersion]); // oxlint-disable-line react-hooks/exhaustive-deps
   const paneClass = 'min-h-0 min-w-0';
   const crmToggleButton = (
     <Button
