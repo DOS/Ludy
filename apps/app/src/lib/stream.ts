@@ -222,6 +222,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // A member's Global Home layout changed on another session/device (#4925): refresh only overview.homeLayout.get.
     case 'home_layout':
       return path === 'overview.homeLayout.get';
+    // A member's pinned AppRail sub-apps changed on another session/device (#12196): refresh only navPrefs.get.
+    case 'nav_prefs':
+      return path === 'navPrefs.get';
     // A conversation or its messages, notes, drafts, attachments, or composing state changed (#8202, #9602):
     // refresh conversation lists (excluding user-triggered older-message search slices), counts, post counts,
     // YouTube comments panel, any cached deal timeline that already shows this conversation (or all on bulk sentinel),
