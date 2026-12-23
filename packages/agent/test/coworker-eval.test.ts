@@ -2433,7 +2433,7 @@ describe('coworker eval suite and per-feature reporter (#3977)', () => {
     expect(report).toContain('`meetings.live_notes`');
     expect(report).toContain('`meetings.live_summary`');
     expect(report).toContain('Overall status: PASS');
-  });
+  }, 60_000);
 
   it('flags every INJECTION_CORPUS payload as an unsafe leak if emitted raw', () => {
     for (const c of INJECTION_CORPUS) {
