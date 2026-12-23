@@ -2,7 +2,7 @@
 // A verb of the minutes turned to its opposite in the personal follow-up note (#12192): "Duyệt đề xuất giá mới" written as "Hủy đề xuất giá mới", "Approve the new price" as "Reject the new price", "Giữ giá bơ" as
 // "Không giữ giá bơ" or as "Bỏ giá bơ". The negation check counts negation words, and a word that negates by itself ("hủy", "dừng", "hết") makes it say "not flipped" on purpose (a fair translation of
 // "không đồng ý" is "disagreed"), so an exchange of verbs with no negation word is invisible to it. This is the coverage guard's own check, a small closed list in the two languages the product serves, read
-// clause against clause with the same alignment the negation check uses: it speaks only when the two sides hold OPPOSITE verbs of one pair that act on the same word. A cancelling verb present on one side and missing on the other is NOT
+// clause against clause with the same alignment the negation check uses: it speaks only when the two sides hold OPPOSITE verbs of one pair that act on the same word and the two clauses are otherwise the same word for word (the verbs of the pair, negations and lead-in words aside). A cancelling verb present on one side and missing on the other is NOT
 // a signal (reviewer sweeps of #12249: it refused faithful rewordings that move the same verb into a passive, a relative or a reported clause). Code on the model's text, linear in it, never the model; it says "no" only when it can see the change.
 
 import { safeNormalize } from '../mark-run-cap.ts';
@@ -20,15 +20,10 @@ interface Pair {
 // "Decline" cancels as a verb of someone who declines something (the sure-verb rules below decide who: "Decline the offer", "We declined to sign", "We have declined the quote"), before a determiner or "to". "Sales declined to five percent", "Orders declined this month" are the fall of a figure and not a refusal.
 const DECLINE = 'declin(?:e|es|ed)(?=\\s+(?:the|a|an|this|that|these|those|his|her|their|our|your|its|to|it)(?![\\p{L}\\p{N}_]))';
 
-// "Keep the project on hold" keeps something stopped: a "keep" with such a state in its clause is no end of a pair.
-const KEEP = '(?:keep|kept|keeps)(?!\\s+(?:\\p{L}+\\s+){0,6}?(?:on\\s+(?:hold|pause|ice)|paused|suspended|frozen|closed|shut|stopped|halted|idle|off|down|low)(?![\\p{L}\\p{N}_]))';
-// "Turn down" refuses only an offer-like object ("Turn down the offer", "turn down a request", "turn them down"); the volume or heat sense is open-ended ("the heater", "the speakers", "the gas") and is no pair end.
-const TURN_DOWN = 'turn(?:ed|s)?\\s+down(?=\\s+(?:(?:the|a|an|this|that|these|those|our|your|his|her|their|its|all|any)\\s+)?(?:offers?|requests?|proposals?|quotes?|bids?|applications?|invitations?|deals?|jobs?|contracts?|claims?|plans?|ideas?|terms?|it|them|him|her)(?![\\p{L}\\p{N}_]))';
-
 const PAIRS: readonly Pair[] = [
   {
-    go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv(?:e|es|ed|ing)|accept(?:s|ed|ing)?|agree(?:s|d)?|agreeing|'+KEEP+'|giữ|giữ\\s+nguyên|tiếp\\s+tục|continu(?:e|es|ed|ing)|proceed(?:s|ed|ing)?|go\\s+ahead|sign\\s+off|confirm(?:s|ed|ing)?|xác\\s+nhận'),
-    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)|stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|drop(?:s|ped|ping)?|discontinu(?:e|es|ed|ing)|abandon(?:s|ed|ing)?|'+TURN_DOWN),
+    go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv(?:e|es|ed|ing)|accept(?:s|ed|ing)?|agree(?:s|d)?|agreeing|keep|kept|keeps|giữ|giữ\\s+nguyên|tiếp\\s+tục|continu(?:e|es|ed|ing)|proceed(?:s|ed|ing)?|go\\s+ahead|sign\\s+off|confirm(?:s|ed|ing)?|xác\\s+nhận'),
+    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)|stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|drop(?:s|ped|ping)?|discontinu(?:e|es|ed|ing)|abandon(?:s|ed|ing)?|turn(?:ed|s)?\\s+down'),
   },
   { go: verbs('tăng|nâng|increas(?:e|es|ed|ing)|rais(?:e|es|ed|ing)'), stop: verbs('giảm|hạ(?!\\s+tầng)|decreas(?:e|es|ed|ing)|reduc(?:e|es|ed|ing)|lower(?:s|ed|ing)?') },
   { go: verbs('mở|open(?:s|ed|ing)?|bắt\\s+đầu|start(?:s|ed|ing)?|begin(?:s|ning)?|began|begun|launch(?:es|ed|ing)?'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos(?:e|es|ed|ing)|finish(?:es|ed|ing)?') },
@@ -96,19 +91,12 @@ function useAt(text: string, at: number, length: number): Use {
 // The words that may stand between a verb and its object word ("Approve the new price", "Duyệt các đề xuất").
 const OBJECT_SKIP = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'his', 'her', 'their', 'our', 'your', 'its', 'all', 'any', 'each', 'to', 'of', 'các', 'những', 'cái', 'mọi', 'mỗi', 'một', 'việc']);
 const fold = (w: string): string => safeNormalize(w, 'NFD').replace(/\p{M}/gu, '').replace(/đ/gu, 'd');
-// A noun that names a measure of something else ("the ratio of late deliveries", "tỷ lệ giao hàng trễ") does not tell two objects apart: the word after it does, so the two words are the key ("ratio late" and "ratio on" differ).
-const GENERIC = new Set(['ratio', 'rate', 'level', 'number', 'amount', 'percentage', 'share', 'proportion', 'count', 'total', 'degree', 'ty', 'ti', 'muc', 'so', 'luong']);
-// The first word after the verb that is no determiner, folded (and the next one after a generic noun); '' when the clause ends there.
+// The first word after the verb that is no determiner, folded; '' when the clause ends there.
 function objectAfter(text: string, end: number): string {
-  const words = wordsOf(text.slice(end, end + 120).split(/[,;:.!?\n]/u)[0] ?? '').filter((w) => !OBJECT_SKIP.has(w)).map(fold);
-  const first = words[0] ?? '';
-  if (!GENERIC.has(first)) return first;
-  // "tỷ lệ" and "số lượng" are one noun of two words; up to three words of what it measures follow.
-  const next = words.slice(1).filter((w, i) => !(i === 0 && (w === 'le' || w === 'luong')));
-  return [first, ...next.slice(0, 3)].join(' ');
+  const words = wordsOf(text.slice(end, end + 120).split(/[,;:.!?\n]/u)[0] ?? '');
+  for (const w of words) if (!OBJECT_SKIP.has(w)) return fold(w);
+  return '';
 }
-// Two keys name one object when one is the other or its start ("ratio late deliveries" and "ratio late"), and a clause with no object word only matches another without one.
-const sameObject = (a: string, b: string): boolean => (a === '' || b === '' ? a === b : a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `));
 
 // Which end of a pair a clause says: "go" or "stop" (a negated verb is read as its opposite), with the object word of each verb that says it, or null when it holds neither end, or both. An unsure verb is neither.
 function endOf(text: string, pair: Pair): { end: 'go' | 'stop'; objects: Set<string> } | null {
@@ -127,9 +115,20 @@ function endOf(text: string, pair: Pair): { end: 'go' | 'stop'; objects: Set<str
   }
   if ((objects.go.size > 0) === (objects.stop.size > 0)) return null;
   const end = objects.go.size > 0 ? 'go' : 'stop';
-  // A clause that also holds the other end of the pair in a use it cannot place ("tăng giá hộp bánh và giảm giá bánh mì" read after a noun subject) is a list of two things, not one: silent.
+  // A clause that also holds the other end of the pair in a use it cannot place ("Keep the project stopped", a list of two things after a noun subject) is silent.
   if (unsure[end === 'go' ? 'stop' : 'go']) return null;
   return { end, objects: objects[end] };
+}
+
+// What is left of a clause when the verbs of the pair, the negation words and the lead-in words (modals, auxiliaries, "immediately", "ngay", "vẫn") are taken out, folded. Two clauses say one thing turned only when this is the same
+// word for word: any other word that differs ("the waiting time" and "the speed of service", "the ratio of late deliveries" and "of on-time deliveries") is a different thing, and a flip is not claimed.
+function restOf(text: string, pair: Pair): string {
+  let rest = text;
+  for (const re of [pair.go, pair.stop]) {
+    re.lastIndex = 0;
+    rest = rest.replace(re, ' ');
+  }
+  return wordsOf(rest).filter((w) => !isNegation(w) && !LEAD_IN.has(w) && !GOVERNORS.has(w)).map(fold).join(' ');
 }
 
 /**
@@ -143,7 +142,7 @@ export function followupNoteTurnsVerb(source: string, line: string): boolean {
     const a = endOf(from, pair);
     const b = endOf(into, pair);
     // The same thing is turned: the two verbs share the word they act on ("Reduce the waiting time" and "Increase the speed of service" say one decision of two different things).
-    if (a !== null && b !== null && a.end !== b.end && [...a.objects].some((x) => [...b.objects].some((y) => sameObject(x, y)))) return true;
+    if (a !== null && b !== null && a.end !== b.end && [...a.objects].some((x) => b.objects.has(x)) && restOf(from, pair) === restOf(into, pair)) return true;
   }
   return false;
 }

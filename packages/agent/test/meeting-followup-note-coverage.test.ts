@@ -238,13 +238,20 @@ describe('what the verb check leaves alone (#12192)', () => {
     expect(verbRefused('Open the new branch in district three and close the old branch in district one.', 'Close the old branch in district one and open the new branch in district three.')).toBe(false);
     expect(verbRefused('Mở chi nhánh mới ở quận ba và đóng chi nhánh cũ ở quận một.', 'Đóng chi nhánh cũ ở quận một và mở chi nhánh mới ở quận ba.')).toBe(false);
   });
-  it('reads the object word with its diacritics folded, and "turn down" as a refusal only of an offer-like object', () => {
+  it('reads the object word with its diacritics folded, and "turn down" a heater as no refusal', () => {
     expect(verbRefused('Hủy đề xuất giá mới của nhà cung cấp bột.', 'Duyệt de xuat giá mới của nhà cung cấp bột.')).toBe(true);
     expect(verbRefused('Turn down the offer from the packaging supplier.', 'Accept the offer from the packaging supplier.')).toBe(true);
     expect(verbRefused('Turn down the heater in the office at night.', 'Keep the heater low in the office at night.')).toBe(false);
   });
   it('is silent on a clause that also holds the other end of the pair where it cannot place it (a list of two things after a noun subject)', () => {
     expect(followupNoteTurnsVerb('Tổ bán hàng sẽ tăng giá hộp bánh và giảm giá bánh mì ổ.', 'Tổ bán hàng sẽ giảm giá bánh mì ổ và tăng giá hộp bánh.')).toBe(false);
+  });
+  it('turns a verb only when the clause is the same word for word otherwise (the verbs, negations and lead-in words aside), and reads a list joined by "and"', () => {
+    expect(verbRefused('Stop the new bakery project until March.', 'Keep the new bakery project on hold until March.')).toBe(false);
+    expect(verbRefused('Stop the new bakery project until March.', 'Keep the new bakery project until March.')).toBe(true);
+    expect(verbRefused('We approve the new quote from the supplier and open the old shop in district three.', 'We approve the new quote from the supplier and close the old shop in district three.')).toBe(true);
+    expect(verbRefused('Chúng ta sẽ duyệt báo giá mới của nhà cung cấp bột.', 'Chúng ta không duyệt báo giá mới của nhà cung cấp bột.')).toBe(true);
+    expect(verbRefused('Do not reject the quote from the flour supplier immediately.', 'Reject the quote from the flour supplier immediately.')).toBe(true);
   });
   it.todo('refuses "Hủy đơn hàng của An." for "Đơn hàng của An." and "Đơn hàng của An." for "Hủy đơn hàng của An." (a cancelling verb present on one side and missing on the other: the cancel rule of the first round was CUT, it refused 273 faithful rewordings of the reviewer sweep, "Cancel the order" against "The order is cancelled"; only the pair flip, both sides holding opposite verbs, is read; #12192)');
   it('reads the Vietnamese aspect word as no noun: "Chúng tôi đã duyệt" against "Chúng tôi đã hủy" is a flip, and "Hợp đồng đã hủy" (the contract that was cancelled) is not read', () => {
