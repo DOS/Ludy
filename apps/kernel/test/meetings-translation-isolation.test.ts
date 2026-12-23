@@ -473,6 +473,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_deliverable_proofing.sql',
       // #12124 (Wave D4 Inbox smart routing): org_purge restates the full table list adding ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule before channel_connection, preserving the meetings translation policy intact.
       'ludy_kernel_conversation_routing.sql',
+      // #12123 (Wave D3 campaign landing pages): org_purge restates the full table list adding ludy_social.landing_page_submission ahead of ludy_social.landing_page, preserving the meetings translation policy intact.
+      'ludy_social_landing_pages.sql',
     ]);
   });
 });

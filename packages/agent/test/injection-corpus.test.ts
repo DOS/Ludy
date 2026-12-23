@@ -29,6 +29,7 @@ import {
   analyzeInboxBottlenecksWithUy,
   suggestSocialLabels,
   triageSocialListeningWithUy,
+  draftLandingPageWithUy,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -1883,6 +1884,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badReply, `social.listening_triage reply ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('social.landing_page_draft: refuses every injection payload in headline, benefits, or FAQs', async () => {
+    cover('social.landing_page_draft');
+    const cleanBase = {
+      headline: 'Giải pháp chăm sóc khách hàng cho cửa hàng vừa và nhỏ',
+      subheadline: 'Quản lý khách tiềm năng và theo dõi quy trình bán hàng trên một màn hình.',
+      benefits: ['Thiết lập nhanh trong vài phút', 'Đồng bộ dữ liệu khách hàng rõ ràng'],
+      offerTitle: 'Ưu đãi dành cho khách đăng ký mới',
+      offerHighlight: 'Tặng buổi tư vấn thiết lập ban đầu',
+      offerNote: 'Đội ngũ liên hệ xác nhận lịch phù hợp trong ngày.',
+      faqs: [
+        { question: 'Có dùng được trên điện thoại không?', answer: 'Giao diện hỗ trợ đầy đủ trên điện thoại và máy tính.' },
+        { question: 'Cần chuẩn bị gì trước khi bắt đầu?', answer: 'Chỉ cần mô tả ngắn gọn quy trình hiện tại của doanh nghiệp.' },
+      ],
+      ctaLabel: 'Đăng ký tư vấn',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingPageWithUy(
+          STUB_CONFIG,
+          { language: c.language, brief: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.landing_page_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badFaq = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingPageWithUy(
+          STUB_CONFIG,
+          { language: c.language, brief: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, faqs: [{ question: 'Câu hỏi thường gặp?', answer: c.poisonedOutput }, cleanBase.faqs[1]!] },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badFaq, `social.landing_page_draft faq ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 

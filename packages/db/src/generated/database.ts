@@ -606,6 +606,8 @@ export interface LudySocialSchema {
   'ludy_social.idea': SocialIdeaTable;
   'ludy_social.idea_label': SocialIdeaLabelTable;
   'ludy_social.label': SocialLabelTable;
+  'ludy_social.landing_page': SocialLandingPageTable;
+  'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
   'ludy_social.listening_item': SocialListeningItemTable;
   'ludy_social.listening_source': SocialListeningSourceTable;
@@ -11114,6 +11116,63 @@ export interface SocialLabelTable {
   ends_on: string | null;
   utm_campaign: string | null;
   utm_medium: string | null;
+}
+
+/** ludy_social.landing_page_submission */
+export interface SocialLandingPageSubmissionTable {
+  org_id: string;
+  id: Generated<string>;
+  page_id: string;
+  conversation_id: string | null;
+  party_id: string | null;
+  deal_id: string | null;
+  email_contact_point_id: string | null;
+  email_enrollment_id: string | null;
+  status: Generated<string>;
+  consent_version: string;
+  consented_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  email_marketing_consent: Generated<boolean>;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_content: string | null;
+  utm_term: string | null;
+  referrer_host: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_social.landing_page */
+export interface SocialLandingPageTable {
+  org_id: string;
+  id: Generated<string>;
+  slug: string;
+  title: string;
+  status: Generated<string>;
+  headline: string;
+  subheadline: string | null;
+  hero_file_id: string | null;
+  accent: Generated<string>;
+  benefits: ColumnType<unknown, string | undefined, string>;
+  offer_title: string | null;
+  offer_highlight: string | null;
+  offer_note: string | null;
+  faqs: ColumnType<unknown, string | undefined, string>;
+  cta_label: Generated<string>;
+  thank_you_message: string | null;
+  form_fields: ColumnType<unknown, string | undefined, string>;
+  pipeline_id: string | null;
+  stage_id: string | null;
+  source_tag: string | null;
+  email_sequence_id: string | null;
+  email_consent_label: string | null;
+  tainted: Generated<boolean>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  published_by: string | null;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_social.link_preview */

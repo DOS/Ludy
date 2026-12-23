@@ -207,13 +207,21 @@ export const zDealCreate = z.strictObject({
 });
 export type DealCreate = z.infer<typeof zDealCreate>;
 
-// System-only auto-open of a first-stage deal from a Meta Lead Ads thread (#8175): idempotent per (org, conversationId).
+// System-only auto-open of a first-stage deal from a lead thread (#8175, #12123): idempotent per (org, conversationId).
 export const zDealCreateFromLead = z.strictObject({
   conversationId: zId,
   partyId: zId,
   formName: z
     .string()
     .max(300)
+    .refine((v) => !v.includes('\u0000'), 'NUL character')
+    .nullable()
+    .optional(),
+  pipelineId: zId.nullable().optional(),
+  stageId: zId.nullable().optional(),
+  sourceTag: z
+    .string()
+    .max(80)
     .refine((v) => !v.includes('\u0000'), 'NUL character')
     .nullable()
     .optional(),
