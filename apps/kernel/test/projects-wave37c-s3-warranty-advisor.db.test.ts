@@ -1020,6 +1020,24 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
         excludedSnagTitle: 'Bóng đèn phòng họp bị cháy',
         coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
       },
+      {
+        // Hard-wrapped inline exclusion continuing with conjunction "và" on next line
+        scopeMd: 'Hệ thống dây dẫn điện, không bao gồm bóng đèn\nvà công tắc.',
+        excludedSnagTitle: 'Hỏng công tắc phòng họp',
+        coveredSnagTitle: 'Đứt dây dẫn điện tầng 3',
+      },
+      {
+        // 2-character accented Vietnamese nouns ("đá", "gỗ") in exclusions must not be dropped
+        scopeMd: 'Tủ bếp và bản lề. Không bao gồm đá và gỗ.',
+        excludedSnagTitle: 'Mặt đá bếp bị nứt và phồng gỗ',
+        coveredSnagTitle: 'Hỏng bản lề tủ bếp',
+      },
+      {
+        // "thấm" in exclusions must not be discarded as a generic word
+        scopeMd: 'Sơn hoàn thiện tường nội thất. Không bao gồm chống thấm.',
+        excludedSnagTitle: 'Thấm trần khu vực hành lang',
+        coveredSnagTitle: 'Bong tróc sơn tường nội thất',
+      },
     ].entries()) {
       const fmtProj = await exec<{ projectId: string }>(
         orgId,
@@ -1218,6 +1236,76 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     );
     expect(closedZeroSource.deterministicCoverageVerdict).toBe('needs_inspection');
     expect(closedZeroSource.deterministicMatchedWarrantyId).toBeNull();
+
+    // 4q. Defect linked to expired warranty A while closed warranty B covered reportedOn and the
+    // same trade -> rematches conservatively to closed warranty B and returns needs_inspection.
+    const expiredPlusClosedProj = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      { name: 'Du an expired plus closed cover', budgetCurrency: 'VND' },
+    );
+    const expiredA = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: expiredPlusClosedProj.projectId,
+        title: 'Bao hanh dien giai doan 1',
+        scopeMd: 'Day dan dien tang 1.',
+        warrantyStartOn: shiftVnDate(-200),
+        warrantyEndOn: shiftVnDate(-10),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    const closedB = await exec<ProjectWarrantyMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.warranty.create',
+      {
+        projectId: expiredPlusClosedProj.projectId,
+        title: 'Bao hanh dien giai doan 2',
+        scopeMd: 'Day dan dien va tu dien tang 1.',
+        warrantyStartOn: shiftVnDate(-30),
+        warrantyEndOn: shiftVnDate(180),
+        slaResponseHours: 24,
+        slaResolutionHours: 72,
+        retentionAmount: '0.0000',
+        retentionCurrency: 'VND',
+      },
+    );
+    await exec(orgId, owner.userId, 'projects.warranty.update', {
+      projectId: expiredPlusClosedProj.projectId,
+      warrantyId: closedB.warranty.id,
+      status: 'closed',
+    });
+    const linkedToExpiredSnag = await exec<ProjectSnagMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.snag.create',
+      {
+        projectId: expiredPlusClosedProj.projectId,
+        title: 'Chap day dan dien tang 1',
+        warrantyId: expiredA.warranty.id,
+        severity: 'major',
+      },
+    );
+    const expiredPlusClosedSource = await query<ProjectWarrantyAdvisorSource>(
+      orgId,
+      owner.userId,
+      'projects.warranty.advisor_source',
+      {
+        projectId: expiredPlusClosedProj.projectId,
+        snagId: linkedToExpiredSnag.snag.id,
+        locale: 'vi',
+      },
+    );
+    expect(expiredPlusClosedSource.deterministicCoverageVerdict).toBe('needs_inspection');
+    expect(expiredPlusClosedSource.deterministicMatchedWarrantyId).toBe(closedB.warranty.id);
+    expect(expiredPlusClosedSource.deterministicCoverageRationale).toContain(closedB.warranty.code);
 
     // 5. Snapshot DB counts before AI orchestrator runs to prove ZERO DB writes
     const countRows = async () =>

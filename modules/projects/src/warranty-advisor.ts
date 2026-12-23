@@ -132,6 +132,9 @@ const VI_ACCENTED_STOP_WORDS = new Set([
   'thống', 'tháng', 'ngày', 'năm', 'phòng', 'tầng', 'khu', 'vực', 'nhà', 'văn', 'trình',
   'thiết', 'thời', 'hạn', 'chính', 'tiêu', 'chuẩn', 'chung', 'lang', 'sảnh', 'tòa', 'toà',
   'khối', 'căn', 'lầu',
+  // 2-character Vietnamese function/stop words (keeps real 2-char nouns like đá, gỗ, tủ, bể, kệ)
+  'và', 'bị', 'có', 'là', 'từ', 'về', 'đã', 'sẽ', 'để', 'vì', 'hệ', 'bộ', 'số', 'độ',
+  'kỳ', 'vụ', 'tự', 'bà', 'cô', 'họ', 'lệ', 'mà', 'đó', 'ấy', 'nọ', 'lỗ',
 ]);
 
 const VI_FOLDED_STOP_WORDS = new Set([
@@ -146,7 +149,7 @@ const VI_FOLDED_STOP_WORDS = new Set([
 ]);
 
 const EXCLUSION_GENERIC_WORDS = new Set([
-  'hong', 'nut', 'gay', 'tham', 'damage', 'damaged', 'broken', 'fault', 'faulty',
+  'hong', 'nut', 'gay', 'damage', 'damaged', 'broken', 'fault', 'faulty',
   'failure', 'issue', 'problem', 'wear', 'tear', 'natural', 'normal', 'caused',
   'hao', 'mon', 'nhien', 'dap', 'roi', 'tru', 'dung', 'phat', 'sinh',
 ]);
@@ -194,12 +197,15 @@ function splitPrecedingClause(before: string): { prefix: string; clause: string 
   };
 }
 
+const CONJUNCTION_CONTINUATION_RE =
+  /^(?:,|(?<![\p{L}\p{N}])(?:và|va|hoặc|hoac|cùng|cung|hay|and|or)(?![\p{L}\p{N}]))/iu;
+
 // Linear O(N) line-by-line parser separating positive scope text from excluded scope clauses/blocks.
 // Handles semicolon lists, inline numbered lists (1. ... 2. ...), unbulleted blocks after headings
 // ending in ":", lead-in headings with words before ":", loose markdown lists separated by blank
-// lines, numbered headings followed by unindented unordered bullets, nested bullet lists, and
-// subject-first predicate exclusions ("Bóng đèn không bảo hành", "Light bulbs are not covered.")
-// without regex ReDoS.
+// lines, numbered headings followed by unindented unordered bullets, nested bullet lists,
+// hard-wrapped exclusions (including conjunction continuations), and subject-first predicate
+// exclusions ("Bóng đèn không bảo hành", "Light bulbs are not covered.") without regex ReDoS.
 export function splitWarrantyScopeClauses(rawScope: string): {
   positiveScope: string;
   excludedScope: string;
@@ -208,7 +214,8 @@ export function splitWarrantyScopeClauses(rawScope: string): {
   const excludedParts: string[] = [];
   const lines = rawScope.normalize('NFC').split(/\r?\n/);
 
-  let mode: 'none' | 'heading_bullets' | 'heading_lines' | 'bullet_children' = 'none';
+  let mode: 'none' | 'heading_bullets' | 'heading_lines' | 'bullet_children' | 'pending_conjunction' =
+    'none';
   let seenBlockContent = false;
   let parentIndent = 0;
   let allowSameIndentUnordered = false;
@@ -238,7 +245,26 @@ export function splitWarrantyScopeClauses(rawScope: string): {
         allowSameIndentUnordered = false;
         continue;
       }
-      if (mode === 'bullet_children') {
+      if (mode === 'pending_conjunction') {
+        if (!isBullet && !isHeadingLine && CONJUNCTION_CONTINUATION_RE.test(trimmed)) {
+          const endMatch = INLINE_SENTENCE_END_RE.exec(trimmed);
+          if (!endMatch) {
+            excludedParts.push(trimmed);
+            mode = /,\s*$/.test(trimmed) ? 'heading_lines' : 'pending_conjunction';
+            seenBlockContent = true;
+            continue;
+          }
+          const endPos = endMatch.index + endMatch[0].length;
+          excludedParts.push(trimmed.slice(0, endPos));
+          const rest = trimmed.slice(endPos).trim();
+          if (rest) positiveParts.push(rest);
+          mode = 'none';
+          seenBlockContent = false;
+          continue;
+        }
+        mode = 'none';
+        seenBlockContent = false;
+      } else if (mode === 'bullet_children') {
         const qualifiesAsChild =
           isBullet &&
           (indent > parentIndent ||
@@ -315,11 +341,13 @@ export function splitWarrantyScopeClauses(rawScope: string): {
     // ("Bóng đèn không bảo hành.", "Light bulbs are not covered. Electrical wiring is covered.").
     let segment = line;
     let endsWithContinuationComma = false;
+    let endsWithUnterminatedExclusion = false;
     while (segment.trim()) {
       const triggerMatch = EXCLUSION_TRIGGER_RE.exec(segment);
       if (!triggerMatch) {
         positiveParts.push(segment);
         endsWithContinuationComma = false;
+        endsWithUnterminatedExclusion = false;
         break;
       }
       const segBefore = segment.slice(0, triggerMatch.index);
@@ -368,6 +396,7 @@ export function splitWarrantyScopeClauses(rawScope: string): {
         const excludedChunk = `${excludedLead}${segAfter}`;
         excludedParts.push(excludedChunk);
         endsWithContinuationComma = /,\s*$/.test(excludedChunk);
+        endsWithUnterminatedExclusion = !endsWithContinuationComma;
         break;
       }
       const endPos = endMatch.index + endMatch[0].length;
@@ -381,6 +410,10 @@ export function splitWarrantyScopeClauses(rawScope: string): {
       allowSameIndentUnordered = false;
     } else if (endsWithContinuationComma) {
       mode = 'heading_lines';
+      seenBlockContent = true;
+      allowSameIndentUnordered = false;
+    } else if (endsWithUnterminatedExclusion) {
+      mode = 'pending_conjunction';
       seenBlockContent = true;
       allowSameIndentUnordered = false;
     }
@@ -421,13 +454,18 @@ function tokenizeKeywords(raw: string): KeywordTokenSet {
   if (VI_DIACRITIC_RE.test(nfc)) {
     // Filter stop words BEFORE removing accents so meaningful words like "cửa" (door) or
     // "thang" (elevator/stairs) are not conflated with stop words like "của" (of) or "tháng" (month).
-    const rawTokens = nfc.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((t) => t.length >= 3);
+    // Keep 2-character accented Vietnamese nouns ("đá", "gỗ", "tủ", "bể", "kệ") while excluding
+    // 2-character Vietnamese function words via VI_ACCENTED_STOP_WORDS.
+    const rawTokens = nfc
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((t) => t.length >= 3 || (t.length === 2 && VI_DIACRITIC_RE.test(t)));
     const exact = new Set<string>();
     const folded = new Set<string>();
     for (const tok of rawTokens) {
       if (EN_STOP_WORDS.has(tok) || VI_ACCENTED_STOP_WORDS.has(tok)) continue;
       const asc = foldAscii(tok);
-      if (asc.length >= 3 && !EN_STOP_WORDS.has(asc)) {
+      if (asc.length >= 2 && !EN_STOP_WORDS.has(asc)) {
         exact.add(tok);
         folded.add(asc);
       }
@@ -1025,6 +1063,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
 
     const warrantyFullTokensById = new Map<string, KeywordTokenSet>();
     const warrantyExcludedTokensById = new Map<string, KeywordTokenSet>();
+    const warrantyHasOpaqueExclusionById = new Map<string, boolean>();
     const warranties: ProjectWarrantyAdvisorWarrantySnapshot[] = warrantiesResult.rows.map((row) => {
       const startOn = toDateString(row.warranty_start_on);
       const endOn = toDateString(row.warranty_end_on);
@@ -1071,6 +1110,13 @@ export const projectWarrantyAdvisorSource = defineQuery({
         exact: excludedExact,
         folded: excludedFolded,
       };
+      const nonTriggerExcludedText = excludedScopeForTokens
+        .replace(new RegExp(EXCLUSION_TRIGGER_RE.source, 'giu'), ' ')
+        .replace(/[^\p{L}\p{N}]+/gu, '');
+      warrantyHasOpaqueExclusionById.set(
+        row.id,
+        nonTriggerExcludedText.length > 0 && excludedExact.size === 0,
+      );
       warrantyFullTokensById.set(row.id, positiveTokens);
       warrantyExcludedTokensById.set(row.id, excludedTokens);
       return {
@@ -1192,6 +1238,40 @@ export const projectWarrantyAdvisorSource = defineQuery({
       }
     }
 
+    // If matchedWarranty is expired/voided (or a closed warranty outside report date), check
+    // whether another closed warranty covered reportedOn with positive scope overlap; rematch
+    // conservatively to that closed warranty so the manager inspects before declaring out_of_warranty.
+    if (
+      matchedWarranty &&
+      !matchedWarranty.inDateWindow &&
+      !(
+        matchedWarranty.status === 'closed' &&
+        reportedOn >= matchedWarranty.warrantyStartOn &&
+        reportedOn <= matchedWarranty.warrantyEndOn
+      )
+    ) {
+      let bestClosedCover: ProjectWarrantyAdvisorWarrantySnapshot | null = null;
+      let bestClosedScore = 0;
+      for (const candidate of warranties) {
+        if (
+          candidate.id === matchedWarranty.id ||
+          candidate.status !== 'closed' ||
+          reportedOn < candidate.warrantyStartOn ||
+          reportedOn > candidate.warrantyEndOn
+        ) {
+          continue;
+        }
+        const score = warrantyScopeScore(candidate);
+        if (score > bestClosedScore) {
+          bestClosedCover = candidate;
+          bestClosedScore = score;
+        }
+      }
+      if (bestClosedCover) {
+        matchedWarranty = bestClosedCover;
+      }
+    }
+
     const rematchedFromVoidedOrClosed = Boolean(
       linkedVoidedOrClosed && matchedWarranty && matchedWarranty.id !== linkedVoidedOrClosed.id,
     );
@@ -1232,6 +1312,9 @@ export const projectWarrantyAdvisorSource = defineQuery({
           warrantyExcludedTokensById.get(matchedWarranty.id) ?? EMPTY_KEYWORD_TOKENS,
         ) > 0,
     );
+    const matchedWarrantyHasOpaqueExclusion = Boolean(
+      matchedWarranty?.inDateWindow && warrantyHasOpaqueExclusionById.get(matchedWarranty.id),
+    );
     if (hasOutOfScopeSignal(rawSnagFieldsForScopeCheck) || matchedWarrantyExclusionOverlap) {
       flags.push('OUT_OF_SCOPE_SIGNAL');
     }
@@ -1261,6 +1344,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
         rematchedFromVoidedOrClosed ||
         rematchedFromExpired !== null ||
         inferredMatchLacksScopeEvidence ||
+        matchedWarrantyHasOpaqueExclusion ||
         flags.includes('OUT_OF_SCOPE_SIGNAL')
           ? 'needs_inspection'
           : 'in_warranty';
