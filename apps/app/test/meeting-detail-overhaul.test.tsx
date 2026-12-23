@@ -580,6 +580,7 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
 
     // Every handoff anchor is mounted under default 'all' filter without hidden attribute.
     for (const anchorId of [
+      'handoff-actions',
       'handoff-note',
       'handoff-deal',
       'handoff-portal',
@@ -734,6 +735,150 @@ describe('MeetingResults 3-zone reflow and Post-Meeting Command Hub (#11995)', (
     expect(isHiddenNode(crmGroup)).toBe(false);
     expect(scrollSpy).toHaveBeenCalledTimes(1);
     expect(dealAnchor?.getAttribute('data-hub-highlight')).toBe('true');
+
+    // Clicking open_actions review button with Notes enabled must jump to Zone 1 #handoff-actions, NOT Zone 3 #handoff-note.
+    const actionsAnchor = container.querySelector('[id="handoff-actions"]');
+    const noteAnchor = container.querySelector('[id="handoff-note"]');
+    expect(actionsAnchor).not.toBeNull();
+    expect(noteAnchor).not.toBeNull();
+    const actionsScrollSpy = vi.fn();
+    const noteScrollSpy = vi.fn();
+    (actionsAnchor as unknown as { scrollIntoView: typeof actionsScrollSpy }).scrollIntoView = actionsScrollSpy;
+    (noteAnchor as unknown as { scrollIntoView: typeof noteScrollSpy }).scrollIntoView = noteScrollSpy;
+
+    const openActionsBtn = container.querySelector('[data-testid="post-hub-action-open_actions"]');
+    expect(openActionsBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(openActionsBtn);
+    });
+    expect(actionsScrollSpy).toHaveBeenCalledTimes(1);
+    expect(actionsAnchor?.getAttribute('data-hub-highlight')).toBe('true');
+    expect(noteScrollSpy).not.toHaveBeenCalled();
+    expect(noteAnchor?.getAttribute('data-hub-highlight')).toBeNull();
+  });
+
+  it('blocks header hub acceptClean when an action item is being edited and forwards selected notebook to header save_minutes_note', async () => {
+    seedRichPublishedCache({ includeSecondaryHandoffs: false });
+    state.client.setQueryData(
+      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      makePublishedResults({
+        items: [
+          makeActionItem(CLEAN_ITEM_ID, { stage: 'draft', title: 'Gửi hợp đồng bản mềm', clean: true }),
+          makeActionItem(MANUAL_ITEM_ID, { stage: 'draft', title: 'Chốt lịch đào tạo', clean: false }),
+        ],
+      }),
+    );
+    state.client.setQueryData(['notes', 'notebooks', 'list'], {
+      notebooks: [{ id: 'nb-sales', name: 'Kinh doanh', visibility: 'private', mine: true, stackName: null }],
+      allCount: 1,
+      unfiledCount: 0,
+    });
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <MeetingDetailPage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Pick a notebook in SaveSummaryAsNote so header hub inherits it.
+    const notebookSelect = container.querySelector('[data-testid="save-summary-notebook-select"]');
+    expect(notebookSelect).not.toBeNull();
+    await act(async () => {
+      (notebookSelect as unknown as { value: string }).value = 'nb-sales';
+      notebookSelect!.dispatchEvent({ type: 'change', bubbles: true });
+    });
+
+    // Start editing the first draft action item.
+    const editBtn = container.querySelector('[data-testid="action-item-edit-button"]');
+    expect(editBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(editBtn);
+    });
+    expect(container.querySelector('[data-testid="action-item-edit-form"]')).not.toBeNull();
+
+    // Open header PostMeetingHubTrigger and run batch: accept_clean_tasks must be blocked while edit is open.
+    const hubTrigger = container.querySelector('[data-testid="post-meeting-hub-trigger"]');
+    await act(async () => {
+      clickNode(hubTrigger);
+    });
+    const hubSheet = container.querySelector('[data-testid="post-meeting-hub-sheet"]');
+    const sheetRunBtn = hubSheet?.querySelector('[data-testid="post-hub-batch-run"]') ?? null;
+    expect(sheetRunBtn).not.toBeNull();
+
+    await act(async () => {
+      clickNode(sheetRunBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(state.acceptCleanCalls).toHaveLength(0);
+    const acceptOutcome = hubSheet?.querySelector('[data-testid="post-hub-outcome-accept_clean_tasks"]');
+    expect(acceptOutcome?.getAttribute('data-status')).toBe('error');
+    expect(state.fromMeetingSummaryCalls).toHaveLength(1);
+    expect(state.fromMeetingSummaryCalls[0]?.notebookId).toBe('nb-sales');
+  });
+
+  it('allows PostMeetingCommandHub to reach allDone when note is saved, actions are done, and no chat webhook is configured', () => {
+    state.modules = ['kernel', 'meetings', 'notes', 'finance'];
+    seedRichPublishedCache({ includeSecondaryHandoffs: false });
+    state.client.setQueryData(
+      ['meetings', 'results', 'get', { meetingId: MEETING_ID }],
+      makePublishedResults({
+        items: [makeActionItem(CLEAN_ITEM_ID, { status: 'accepted', clean: false })],
+      }),
+    );
+    state.client.setQueryData(['notes', 'meetingHandoffState', { meetingId: MEETING_ID }], {
+      summaryNoteId: 'note-saved-1',
+      summaryNoteRevision: 1,
+      summaryNoteDocKind: 'note',
+      summaryNoteSopStatus: null,
+      summaryNoteReviewDueOn: null,
+      actionItemTodos: [],
+    });
+    state.client.setQueryData(['meetings', 'followup', 'replies', { meetingId: MEETING_ID }], {
+      recipients: [{ email: 'client@acme.vn', repliedAt: '2026-12-21T02:00:00.000Z' }],
+    });
+    state.client.setQueryData(['meetings', 'minutesLink', 'list', { meetingId: MEETING_ID }], {
+      enabled: true,
+      items: [{ id: 'ml-1', state: 'live' }],
+    });
+    state.client.setQueryData(['meetings', 'payPromise', 'check', { meetingId: MEETING_ID }], {
+      meetingId: MEETING_ID,
+      parties: [{ partyId: PARTY_ID, name: 'Công ty Minh Anh', pausedUntil: '2026-12-30' }],
+      proposal: {
+        promisedOn: '2026-12-30',
+        citedLine: 'Khách hẹn thanh toán trước 30/12',
+        sourceKind: 'decision',
+        sourceIndex: 0,
+        itemId: null,
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <MeetingResults
+            meetingId={MEETING_ID}
+            slug="acme"
+            visibility="attendees"
+            title="Họp chốt kế hoạch quý 1"
+            readers={[RECORDER_ID]}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toContain('data-testid="post-hub-all-done"');
+    expect(html).not.toContain('data-testid="post-hub-review-chat_post"');
   });
 
   it('executes Tier 1 batch actions and excludes clean accepted items from personal to-dos when both are selected', async () => {

@@ -974,6 +974,9 @@ export function MeetingDetailPage() {
   const [followupGroup, setFollowupGroup] = useState<'all' | 'analysis' | 'history'>('all');
   const [hubJumpRequest, setHubJumpRequest] = useState<MeetingResultsJumpRequest | undefined>(undefined);
   const [quickShareOpenTab, setQuickShareOpenTab] = useState<QuickShareTab | null>(null);
+  const [hasActiveItemEdit, setHasActiveItemEdit] = useState(false);
+  const [hasUnsavedDraftForNote, setHasUnsavedDraftForNote] = useState(false);
+  const [selectedNotebookId, setSelectedNotebookId] = useState('');
   const tRoadmap = useTranslations('projects.roadmap.admin');
   // The page links to another meeting in place: a jump to a line of one meeting never carries over to the next.
   useEffect(() => {
@@ -983,6 +986,9 @@ export function MeetingDetailPage() {
     setFollowupGroup('all');
     setHubJumpRequest(undefined);
     setQuickShareOpenTab(null);
+    setHasActiveItemEdit(false);
+    setHasUnsavedDraftForNote(false);
+    setSelectedNotebookId('');
     const search = typeof window !== 'undefined' ? window.location.search : '';
     setActiveTab(parseMeetingDetailTab(search, seg));
   }, [slug, id, seg]);
@@ -1078,7 +1084,12 @@ export function MeetingDetailPage() {
   } = usePostMeetingHubBatchCallbacks({
     meetingId: id,
     notesOn,
+    notebookId: selectedNotebookId,
     unsavedEligibleTodoItems,
+    hasActiveItemEdit,
+    hasUnsavedDraftForNote,
+    editGuardMessage: t('results.editPendingBulkGuard'),
+    unsavedDraftMessage: t('results.saveAsNoteUnsavedDraft'),
   });
   const handleHubJumpToAnchor = (anchorId: PostMeetingHubAnchor) => {
     if (activeTab !== 'summary') {
@@ -1697,6 +1708,9 @@ export function MeetingDetailPage() {
               {...(canQuickShare ? { onOpenQuickShare: (tab) => setQuickShareOpenTab(tab) } : {})}
               jumpRequest={hubJumpRequest}
               isSummaryTabActive={activeTab === 'summary'}
+              onActiveItemEditChange={setHasActiveItemEdit}
+              onUnsavedDraftForNoteChange={setHasUnsavedDraftForNote}
+              onSelectedNotebookChange={setSelectedNotebookId}
             />
             {meeting.isRecorder && (
               <MeetingNotes

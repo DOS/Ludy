@@ -1971,6 +1971,14 @@ export function usePostMeetingHubData({
     ...orpc.meetings.payPromise.check.queryOptions({ input: { meetingId } }),
     enabled: false,
   });
+  const chatChannelsQuery = useQuery({
+    ...orpc.meetings.chat.channels.queryOptions({ input: {} }),
+    enabled: false,
+  });
+  const chatPreviewQuery = useQuery({
+    ...orpc.meetings.chat.preview.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
   const followupRepliesQuery = useQuery({
     ...orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }),
     enabled: false,
@@ -2054,10 +2062,19 @@ export function usePostMeetingHubData({
   const nextMeetingScheduled = nextOptions.some((option) => option.added);
 
   const payPromiseData = payPromiseQuery.data;
-  const hasPayPromise = Boolean(
-    payPromiseData && payPromiseData.parties.length > 0 && payPromiseData.proposal !== null,
+  const payPromiseParties = payPromiseData?.parties ?? [];
+  const payPromiseProposal = payPromiseData?.proposal ?? null;
+  const payPromiseHandled = Boolean(
+    payPromiseProposal !== null &&
+      payPromiseParties.length > 0 &&
+      payPromiseParties.every(
+        (party) => party.pausedUntil !== null && party.pausedUntil >= payPromiseProposal.promisedOn,
+      ),
   );
-  const hasPayPromiseCard = Boolean(payPromiseData && payPromiseData.parties.length > 0);
+  const hasPayPromise = Boolean(
+    payPromiseParties.length > 0 && payPromiseProposal !== null && !payPromiseHandled,
+  );
+  const hasPayPromiseCard = payPromiseParties.length > 0;
 
   const canEmailFollowup =
     isRecorder &&
@@ -2075,7 +2092,15 @@ export function usePostMeetingHubData({
       meetingLinksQuery.data?.some((link) => link.kind === 'party'),
   );
 
-  const hasChatWebhook = isRecorder && hasPublishedAny;
+  const chatPreviewChannels = chatPreviewQuery.data?.channels ?? [];
+  const chatPosted = chatPreviewChannels.some(
+    (channel) => channel.last === 'sent' || channel.last === 'busy',
+  );
+  const hasChatWebhook = Boolean(
+    isRecorder &&
+      hasPublishedAny &&
+      ((chatChannelsQuery.data?.channels.length ?? 0) > 0 || chatPreviewChannels.length > 0),
+  );
 
   const minutesLinkData = minutesLinkQuery.data;
   const minutesLinkEnabled = Boolean(minutesLinkData?.enabled);
@@ -2137,8 +2162,9 @@ export function usePostMeetingHubData({
       hasNextMeeting,
       nextMeetingScheduled,
       hasPayPromise,
-      payPromiseHandled: false,
+      payPromiseHandled,
       hasChatWebhook,
+      chatPosted,
       canEmailFollowup,
       followupSent,
       canZaloSend,
@@ -2169,7 +2195,9 @@ export function usePostMeetingHubData({
       hasNextMeeting,
       nextMeetingScheduled,
       hasPayPromise,
+      payPromiseHandled,
       hasChatWebhook,
+      chatPosted,
       canEmailFollowup,
       followupSent,
       canZaloSend,
@@ -2257,6 +2285,60 @@ export function usePostMeetingHubBatchCallbacks({
   };
 }
 
+const ACTION_ITEMS_HIGHLIGHT_MS = 1800;
+const actionItemsHighlightTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
+
+function scrollToActionItemsAnchor(): boolean {
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+    return false;
+  }
+  const target = document.getElementById('handoff-actions');
+  if (!target) return false;
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  target.scrollIntoView?.({
+    behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    block: 'center',
+  });
+  const existing = actionItemsHighlightTimers.get(target);
+  if (existing !== undefined) clearTimeout(existing);
+  target.setAttribute?.('data-hub-highlight', 'true');
+  const timer = setTimeout(() => {
+    target.removeAttribute?.('data-hub-highlight');
+    actionItemsHighlightTimers.delete(target);
+  }, ACTION_ITEMS_HIGHLIGHT_MS);
+  actionItemsHighlightTimers.set(target, timer);
+  const candidates = target.querySelectorAll?.<HTMLElement>(
+    'button, a[href], input, select, textarea, [tabindex]',
+  );
+  const focusable = candidates
+    ? Array.from(candidates).find((el) => {
+        if ((el as HTMLButtonElement).disabled === true || el.hidden === true) return false;
+        if ((el as HTMLInputElement).type === 'hidden' || el.getAttribute?.('type') === 'hidden') return false;
+        if (el.getAttribute?.('disabled') !== null) return false;
+        if (el.getAttribute?.('hidden') !== null) return false;
+        if (el.getAttribute?.('aria-disabled') === 'true') return false;
+        if (el.getAttribute?.('aria-hidden') === 'true') return false;
+        const rawTabIndex = el.getAttribute?.('tabindex');
+        if (rawTabIndex !== null && Number(rawTabIndex) < 0) return false;
+        return true;
+      })
+    : undefined;
+  if (focusable) {
+    focusable.focus?.({ preventScroll: true });
+    return true;
+  }
+  const heading = target.querySelector?.<HTMLElement>('h2, h3, h4, [role="heading"]') ?? target;
+  if (heading.getAttribute?.('tabindex') === null) {
+    heading.tabIndex = -1;
+    heading.setAttribute?.('tabindex', '-1');
+  }
+  heading.focus?.({ preventScroll: true });
+  return true;
+}
+
 // `template` is the meeting's minutes template (A4, #3162); `minutesLink` is the "Xem biên bản" link the page puts beside the title (it knows the route; this panel does not); `title` is
 // the meeting's title, for the heading of the text "Gửi qua Zalo" prepares (B5, #3169).
 interface MeetingResultsProps {
@@ -2284,6 +2366,9 @@ interface MeetingResultsProps {
   onOpenQuickShare?: ((tab: PostMeetingQuickShareTab) => void) | undefined;
   jumpRequest?: MeetingResultsJumpRequest | undefined;
   isSummaryTabActive?: boolean | undefined;
+  onActiveItemEditChange?: ((active: boolean) => void) | undefined;
+  onUnsavedDraftForNoteChange?: ((unsaved: boolean) => void) | undefined;
+  onSelectedNotebookChange?: ((notebookId: string) => void) | undefined;
 }
 
 // Everything typed, opened or in flight belongs to one meeting of one org. Another meeting or org is a new panel, so nothing of the old one shows there and a late answer finds no state to write to.
@@ -2314,6 +2399,9 @@ function MeetingResultsPanel({
   onOpenQuickShare,
   jumpRequest,
   isSummaryTabActive = true,
+  onActiveItemEditChange,
+  onUnsavedDraftForNoteChange,
+  onSelectedNotebookChange,
 }: MeetingResultsProps) {
   const t = useTranslations('meetings.results');
   const rootT = useTranslations();
@@ -2450,6 +2538,18 @@ function MeetingResultsPanel({
   const loadedSavedSummaryNoteId = handoffQuery.data?.summaryNoteId ?? null;
   const loadedHasActiveItemEdit = loadedItems.some((entry) => editingItemIds.has(entry.id));
   const loadedUnsavedDraftForNote = !hasSummaryText(loadedPublished) && hasUnsavedDraft;
+  useEffect(() => {
+    onActiveItemEditChange?.(loadedHasActiveItemEdit);
+  }, [loadedHasActiveItemEdit, onActiveItemEditChange]);
+  useEffect(() => () => onActiveItemEditChange?.(false), [onActiveItemEditChange]);
+  useEffect(() => {
+    onUnsavedDraftForNoteChange?.(loadedUnsavedDraftForNote);
+  }, [loadedUnsavedDraftForNote, onUnsavedDraftForNoteChange]);
+  useEffect(() => () => onUnsavedDraftForNoteChange?.(false), [onUnsavedDraftForNoteChange]);
+  useEffect(() => {
+    onSelectedNotebookChange?.(effectiveHandoffNotebookId);
+  }, [effectiveHandoffNotebookId, onSelectedNotebookChange]);
+  useEffect(() => () => onSelectedNotebookChange?.(''), [onSelectedNotebookChange]);
   const {
     input: postHubInput,
     unsavedEligibleTodoItems,
@@ -2484,22 +2584,37 @@ function MeetingResultsPanel({
     editGuardMessage: t('editPendingBulkGuard'),
     unsavedDraftMessage: t('saveAsNoteUnsavedDraft'),
   });
+  const hasActionItems = loadedItems.length > 0;
+  const scrollToHubAnchor = useCallback(
+    (anchorId: PostMeetingHubAnchor) => {
+      // `open_actions` is the only Tier 2 review item carrying anchorId='handoff-note'; route it
+      // to Zone 1's action items section (`#handoff-actions`) rather than the Zone 3 note card.
+      if (anchorId === 'handoff-note' && hasActionItems && scrollToActionItemsAnchor()) {
+        return;
+      }
+      scrollToMeetingHandoffAnchor(anchorId);
+    },
+    [hasActionItems],
+  );
   const handleJumpToAnchor = useCallback(
     (anchorId: PostMeetingHubAnchor) => {
+      if (anchorId === 'handoff-note' && hasActionItems && scrollToActionItemsAnchor()) {
+        return;
+      }
       if (handoffGroup !== 'all') {
         setHandoffGroup('all');
         setPendingScrollAnchor((prev) => ({ anchorId, token: (prev?.token ?? 0) + 1 }));
         return;
       }
-      scrollToMeetingHandoffAnchor(anchorId);
+      scrollToHubAnchor(anchorId);
     },
-    [handoffGroup],
+    [handoffGroup, hasActionItems, scrollToHubAnchor],
   );
   useEffect(() => {
     if (!isSummaryTabActive || !pendingScrollAnchor || handoffGroup !== 'all') return;
-    scrollToMeetingHandoffAnchor(pendingScrollAnchor.anchorId);
+    scrollToHubAnchor(pendingScrollAnchor.anchorId);
     setPendingScrollAnchor(null);
-  }, [isSummaryTabActive, pendingScrollAnchor, handoffGroup]);
+  }, [isSummaryTabActive, pendingScrollAnchor, handoffGroup, scrollToHubAnchor]);
   useEffect(() => {
     if (
       !isSummaryTabActive ||
@@ -2510,13 +2625,16 @@ function MeetingResultsPanel({
       return;
     }
     lastExternalJumpTokenRef.current = jumpRequest.token;
+    if (jumpRequest.anchorId === 'handoff-note' && hasActionItems && scrollToActionItemsAnchor()) {
+      return;
+    }
     if (handoffGroup !== 'all') {
       setHandoffGroup('all');
       setPendingScrollAnchor({ anchorId: jumpRequest.anchorId, token: jumpRequest.token });
       return;
     }
-    scrollToMeetingHandoffAnchor(jumpRequest.anchorId);
-  }, [isSummaryTabActive, jumpRequest, meetingId, handoffGroup]);
+    scrollToHubAnchor(jumpRequest.anchorId);
+  }, [isSummaryTabActive, jumpRequest, meetingId, handoffGroup, hasActionItems, scrollToHubAnchor]);
   const publish = useMutation({
     mutationFn: () =>
       orpc.meetings.results.publish.call(
@@ -2724,7 +2842,8 @@ function MeetingResultsPanel({
 
           {items.length > 0 && (
             <section
-              {...(!canSaveAsNote ? { id: 'handoff-note', className: 'meetings-handoff-anchor' } : {})}
+              id="handoff-actions"
+              className="meetings-handoff-anchor"
               data-testid="meeting-results-action-items"
             >
               <div className="flex items-center justify-between">
