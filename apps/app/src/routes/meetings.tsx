@@ -811,6 +811,7 @@ export function MeetingsPage() {
   const askPanelRef = useRef<HTMLDivElement | null>(null);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [attentionDismissedSlug, setAttentionDismissedSlug] = useState<string | null>(null);
   const [filter, setFilter] = useState<MeetingListFilter>(() => initialUrlState.filter);
   const [sort, setSort] = useState<MeetingSort>(() => initialUrlState.sort);
   const [trackedSlug, setTrackedSlug] = useState(slug);
@@ -1420,8 +1421,11 @@ export function MeetingsPage() {
           <MeetingsHubAttentionBar
             slug={slug}
             summary={attentionSummary}
+            serverTotalOpenActions={openActionsTotalQuery.data?.totalOpen}
             openActionsFilterActive={filter.hasOpenActions}
             onToggleOpenActionsFilter={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
+            dismissed={attentionDismissedSlug === slug}
+            onDismiss={() => setAttentionDismissedSlug(slug)}
           />
 
           <div className="space-y-2">

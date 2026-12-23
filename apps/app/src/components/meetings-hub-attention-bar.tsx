@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -10,8 +9,12 @@ import type { MeetingsHubAttentionSummary } from '../lib/meetings-hub-attention.
 export interface MeetingsHubAttentionBarProps {
   slug: string;
   summary: MeetingsHubAttentionSummary;
+  /** Optional server-wide open-actions total (e.g. openActionsTotalQuery.data?.totalOpen) so the strip matches the Actions tab badge in orgs with > 200 meetings. */
+  serverTotalOpenActions?: number;
   openActionsFilterActive: boolean;
   onToggleOpenActionsFilter: () => void;
+  dismissed: boolean;
+  onDismiss: () => void;
 }
 
 /**
@@ -21,17 +24,25 @@ export interface MeetingsHubAttentionBarProps {
 export function MeetingsHubAttentionBar({
   slug,
   summary,
+  serverTotalOpenActions,
   openActionsFilterActive,
   onToggleOpenActionsFilter,
+  dismissed,
+  onDismiss,
 }: MeetingsHubAttentionBarProps) {
   const t = useTranslations('meetings');
   const f = useFormat();
-  const [dismissedSlug, setDismissedSlug] = useState<string | null>(null);
-  const dismissed = dismissedSlug === slug;
 
   if (!summary.hasAttention || dismissed) {
     return null;
   }
+
+  const displayTotalOpenActions =
+    typeof serverTotalOpenActions === 'number' &&
+    Number.isFinite(serverTotalOpenActions) &&
+    serverTotalOpenActions > 0
+      ? Math.floor(serverTotalOpenActions)
+      : summary.totalOpenActions;
 
   return (
     <section
@@ -42,7 +53,7 @@ export function MeetingsHubAttentionBar({
     >
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="warning" className="shrink-0 tabular-nums" data-testid="meetings-attention-open-count">
-          {t('openActions.totalOpen', { count: summary.totalOpenActions })}
+          {t('openActions.totalOpen', { count: displayTotalOpenActions })}
         </Badge>
         <span className="shrink-0 text-muted-foreground tabular-nums" data-testid="meetings-attention-meetings-count">
           {t('digest.summaryMeetings', { count: summary.meetingsWithOpenActionsCount })}
@@ -93,7 +104,7 @@ export function MeetingsHubAttentionBar({
         type="button"
         size="sm"
         variant="ghost"
-        onClick={() => setDismissedSlug(slug)}
+        onClick={onDismiss}
         data-testid="meetings-attention-dismiss"
         className="ml-auto h-7 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground max-md:min-h-[44px] max-md:min-w-[44px] pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
       >

@@ -18,6 +18,7 @@ import {
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+const FIXED_NOW_MS = Date.parse('2026-12-23T00:00:00.000Z');
 const RECORDER_ID = '11111111-1111-4111-8111-111111111111';
 const MEETING_1_ID = '00000000-0000-4000-8000-000000000001';
 const MEETING_2_ID = '00000000-0000-4000-8000-000000000002';
@@ -142,23 +143,25 @@ function makeMeeting(over: Partial<MeetingListItem> = {}): MeetingListItem {
   };
 }
 
-function seedHub(items: MeetingListItem[]): void {
+function seedHub(items: MeetingListItem[], serverTotalOpen?: number): void {
   mockState.client.setQueryData(['org', 'get'], { role: 'owner', members: [] });
   mockState.client.setQueryData(['me', 'get'], { userId: RECORDER_ID, orgs: [{ slug: 'acme', role: 'owner' }] });
   mockState.client.setQueryData(['meetings', 'list', { limit: 200 }], items);
   mockState.client.setQueryData(['meetings', 'sample', 'status'], { dismissed: true });
   mockState.client.setQueryData(['meetings', 'agenda', 'list', { range: 'upcoming' }], { enabled: false, events: [] });
-  mockState.client.setQueryData(
-    ['meetings', 'actionItems', 'openList', { scope: 'all', status: 'open', overdueOnly: false, offset: 0, limit: 50 }],
-    { rows: [], hasMore: false, totalOpen: 0, overdueCount: 0, partyOptions: [], dealOptions: [], projectOptions: [] },
-  );
+  if (serverTotalOpen !== undefined) {
+    mockState.client.setQueryData(
+      ['meetings', 'actionItems', 'openList', { scope: 'all', status: 'open', overdueOnly: false, offset: 0, limit: 50 }],
+      { rows: [], hasMore: false, totalOpen: serverTotalOpen, overdueCount: 0, partyOptions: [], dealOptions: [], projectOptions: [] },
+    );
+  }
   mockState.client.setQueryData(['meetingPlatform', 'recordings'], []);
 }
 
 describe('buildMeetingsHubAttention (#11993)', () => {
   it('returns an empty zero-attention summary for empty or nullish inputs', () => {
     for (const input of [undefined, null, []] as const) {
-      expect(buildMeetingsHubAttention(input)).toEqual({
+      expect(buildMeetingsHubAttention(input, { nowMs: FIXED_NOW_MS })).toEqual({
         meetingsWithOpenActionsCount: 0,
         totalOpenActions: 0,
         readyRecentCount: 0,
@@ -168,12 +171,20 @@ describe('buildMeetingsHubAttention (#11993)', () => {
     }
   });
 
-  it('keeps hasAttention false when meetings are ready or completed with zero open actions', () => {
-    const summary = buildMeetingsHubAttention([
-      makeMeeting({ id: MEETING_1_ID, status: 'ready', openActionCount: 0 }),
-      makeMeeting({ id: MEETING_2_ID, status: 'ready', openActionCount: undefined }),
-      makeMeeting({ id: MEETING_3_ID, status: 'completed', openActionCount: 0 }),
-    ]);
+  it('keeps hasAttention false when meetings have zero open actions and counts only recent transcript-ready or completed meetings', () => {
+    const summary = buildMeetingsHubAttention(
+      [
+        // Recent ready meeting with transcript: counts
+        makeMeeting({ id: MEETING_1_ID, status: 'ready', hasTranscript: true, startedAt: '2026-12-20T02:00:00.000Z', openActionCount: 0 }),
+        // In-progress/empty ready meeting without transcript: must NOT count
+        makeMeeting({ id: MEETING_2_ID, status: 'ready', hasTranscript: false, startedAt: '2026-12-22T02:00:00.000Z', openActionCount: undefined }),
+        // Recent completed meeting: counts even if hasTranscript is false
+        makeMeeting({ id: MEETING_3_ID, status: 'completed', hasTranscript: false, startedAt: '2026-12-19T02:00:00.000Z', openActionCount: 0 }),
+        // Old completed/ready meeting outside the 7-day recent window: must NOT count
+        makeMeeting({ id: MEETING_4_ID, status: 'ready', hasTranscript: true, startedAt: '2026-12-01T02:00:00.000Z', createdAt: '2026-12-01T02:00:00.000Z', openActionCount: 0 }),
+      ],
+      { nowMs: FIXED_NOW_MS },
+    );
     expect(summary).toEqual({
       meetingsWithOpenActionsCount: 0,
       totalOpenActions: 0,
@@ -187,14 +198,15 @@ describe('buildMeetingsHubAttention (#11993)', () => {
     const malformed = [
       null,
       undefined,
-      makeMeeting({ id: MEETING_1_ID, title: '  Alpha\t\nReview\u200b  ', status: 'ready', openActionCount: Number.NaN }),
-      makeMeeting({ id: MEETING_2_ID, title: 'Beta', status: 'processing', openActionCount: Number.POSITIVE_INFINITY }),
-      makeMeeting({ id: MEETING_3_ID, title: 'Gamma', status: 'ready', openActionCount: -3 }),
-      makeMeeting({ id: MEETING_4_ID, title: 'Delta', status: 'completed', openActionCount: 0.4 }),
+      makeMeeting({ id: MEETING_1_ID, title: '  Alpha\t\nReview\u200b  ', status: 'ready', hasTranscript: true, startedAt: '2026-12-20T02:00:00.000Z', openActionCount: Number.NaN }),
+      makeMeeting({ id: MEETING_2_ID, title: 'Beta', status: 'processing', hasTranscript: false, startedAt: '2026-12-21T02:00:00.000Z', openActionCount: Number.POSITIVE_INFINITY }),
+      makeMeeting({ id: MEETING_3_ID, title: 'Gamma', status: 'ready', hasTranscript: false, startedAt: '2026-12-22T02:00:00.000Z', openActionCount: -3 }),
+      makeMeeting({ id: MEETING_4_ID, title: 'Delta', status: 'completed', hasTranscript: true, startedAt: '2026-12-22T02:00:00.000Z', openActionCount: 0.4 }),
       {
         id: '   ',
         title: 'Blank ID',
         status: 'ready',
+        hasTranscript: true,
         startedAt: null,
         createdAt: 'not-a-date',
         openActionCount: 2,
@@ -203,14 +215,15 @@ describe('buildMeetingsHubAttention (#11993)', () => {
         id: MEETING_1_ID,
         title: '  Valid\u0007\nMeeting  ',
         status: 'completed',
+        hasTranscript: true,
         startedAt: 'not-a-date',
         createdAt: 'invalid',
         openActionCount: 3.9,
       },
     ] as unknown as readonly (MeetingsHubAttentionInputItem | null | undefined)[];
 
-    const summary = buildMeetingsHubAttention(malformed);
-    expect(summary.readyRecentCount).toBe(3);
+    const summary = buildMeetingsHubAttention(malformed, { nowMs: FIXED_NOW_MS });
+    expect(summary.readyRecentCount).toBe(2);
     expect(summary.meetingsWithOpenActionsCount).toBe(2);
     expect(summary.totalOpenActions).toBe(5);
     expect(summary.hasAttention).toBe(true);
@@ -220,15 +233,19 @@ describe('buildMeetingsHubAttention (#11993)', () => {
   });
 
   it('sorts topMeetings by most recent timestamp first, tie-breaks deterministically, and caps at 3', () => {
-    const summary = buildMeetingsHubAttention([
-      makeMeeting({ id: MEETING_1_ID, title: 'Oldest', startedAt: '2026-12-10T01:00:00.000Z', openActionCount: 5 }),
-      makeMeeting({ id: MEETING_2_ID, title: 'Second newest', startedAt: null, createdAt: '2026-12-19T05:00:00.000Z', openActionCount: 2 }),
-      makeMeeting({ id: MEETING_3_ID, title: 'Newest tie fewer', startedAt: '2026-12-21T08:00:00.000Z', openActionCount: 1 }),
-      makeMeeting({ id: MEETING_4_ID, title: 'Newest tie more', startedAt: '2026-12-21T08:00:00.000Z', openActionCount: 4 }),
-    ]);
+    const summary = buildMeetingsHubAttention(
+      [
+        makeMeeting({ id: MEETING_1_ID, title: 'Oldest', startedAt: '2026-12-10T01:00:00.000Z', openActionCount: 5 }),
+        makeMeeting({ id: MEETING_2_ID, title: 'Second newest', startedAt: null, createdAt: '2026-12-19T05:00:00.000Z', openActionCount: 2 }),
+        makeMeeting({ id: MEETING_3_ID, title: 'Newest tie fewer', startedAt: '2026-12-21T08:00:00.000Z', openActionCount: 1 }),
+        makeMeeting({ id: MEETING_4_ID, title: 'Newest tie more', startedAt: '2026-12-21T08:00:00.000Z', openActionCount: 4 }),
+      ],
+      { nowMs: FIXED_NOW_MS },
+    );
 
     expect(summary.meetingsWithOpenActionsCount).toBe(4);
     expect(summary.totalOpenActions).toBe(12);
+    expect(summary.readyRecentCount).toBe(3);
     expect(summary.hasAttention).toBe(true);
     expect(summary.topMeetings).toEqual([
       { id: MEETING_4_ID, title: 'Newest tie more', openActionCount: 4 },
@@ -245,25 +262,44 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
     await domHarness.teardownScopedDom();
   });
 
-  it('renders nothing when summary.hasAttention is false', () => {
-    const html = renderToStaticMarkup(
+  it('renders nothing when summary.hasAttention is false or dismissed is true', () => {
+    const htmlEmpty = renderToStaticMarkup(
       <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
         <MeetingsHubAttentionBar
           slug="acme"
-          summary={buildMeetingsHubAttention([makeMeeting({ openActionCount: 0 })])}
+          summary={buildMeetingsHubAttention([makeMeeting({ openActionCount: 0 })], { nowMs: FIXED_NOW_MS })}
           openActionsFilterActive={false}
           onToggleOpenActionsFilter={() => undefined}
+          dismissed={false}
+          onDismiss={() => undefined}
         />
       </IntlProvider>,
     );
-    expect(html).toBe('');
+    expect(htmlEmpty).toBe('');
+
+    const htmlDismissed = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+        <MeetingsHubAttentionBar
+          slug="acme"
+          summary={buildMeetingsHubAttention([makeMeeting({ openActionCount: 3 })], { nowMs: FIXED_NOW_MS })}
+          openActionsFilterActive={false}
+          onToggleOpenActionsFilter={() => undefined}
+          dismissed
+          onDismiss={() => undefined}
+        />
+      </IntlProvider>,
+    );
+    expect(htmlDismissed).toBe('');
   });
 
-  it('renders localized counts, accessible controls, 44px mobile targets, and jump links in EN and VI', () => {
-    const summary = buildMeetingsHubAttention([
-      makeMeeting({ id: MEETING_1_ID, title: 'Q4 pricing review', status: 'ready', startedAt: '2026-12-22T02:00:00.000Z', openActionCount: 3 }),
-      makeMeeting({ id: MEETING_2_ID, title: '', status: 'completed', startedAt: '2026-12-21T02:00:00.000Z', openActionCount: 1 }),
-    ]);
+  it('renders localized counts, prefers server-wide totalOpen when provided, and keeps accessible controls in EN and VI', () => {
+    const summary = buildMeetingsHubAttention(
+      [
+        makeMeeting({ id: MEETING_1_ID, title: 'Q4 pricing review', status: 'ready', hasTranscript: true, startedAt: '2026-12-22T02:00:00.000Z', openActionCount: 3 }),
+        makeMeeting({ id: MEETING_2_ID, title: '', status: 'ready', hasTranscript: false, startedAt: '2026-12-21T02:00:00.000Z', openActionCount: 1 }),
+      ],
+      { nowMs: FIXED_NOW_MS },
+    );
 
     const enHtml = renderToStaticMarkup(
       <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
@@ -272,6 +308,8 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
           summary={summary}
           openActionsFilterActive={false}
           onToggleOpenActionsFilter={() => undefined}
+          dismissed={false}
+          onDismiss={() => undefined}
         />
       </IntlProvider>,
     );
@@ -292,6 +330,22 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
     expect(enHtml).not.toContain('data-slot="badge" data-variant="default"');
     expect(enHtml).not.toContain('\u2014');
 
+    const serverTotalHtml = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+        <MeetingsHubAttentionBar
+          slug="acme"
+          summary={summary}
+          serverTotalOpenActions={201}
+          openActionsFilterActive={false}
+          onToggleOpenActionsFilter={() => undefined}
+          dismissed={false}
+          onDismiss={() => undefined}
+        />
+      </IntlProvider>,
+    );
+    expect(serverTotalHtml).toContain('201 open actions');
+    expect(serverTotalHtml).not.toContain('4 open actions');
+
     const viHtml = renderToStaticMarkup(
       <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
         <MeetingsHubAttentionBar
@@ -299,6 +353,8 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
           summary={summary}
           openActionsFilterActive
           onToggleOpenActionsFilter={() => undefined}
+          dismissed={false}
+          onDismiss={() => undefined}
         />
       </IntlProvider>,
     );
@@ -310,7 +366,7 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
     expect(viHtml).toContain(viMessages.meetings.agenda.untitled);
   });
 
-  it('toggles filter callback, collapses cleanly on dismiss, and resets dismiss when org slug changes', async () => {
+  it('invokes filter toggle and dismiss callbacks cleanly', async () => {
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -318,26 +374,30 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
     domHarness.setMountedRoot(root);
 
     const onToggle = vi.fn();
-    const summary = buildMeetingsHubAttention([
-      makeMeeting({ id: MEETING_1_ID, title: 'Customer handoff', openActionCount: 2 }),
-    ]);
+    const onDismiss = vi.fn();
+    const summary = buildMeetingsHubAttention(
+      [makeMeeting({ id: MEETING_1_ID, title: 'Customer handoff', openActionCount: 2 })],
+      { nowMs: FIXED_NOW_MS },
+    );
 
-    const renderBar = async (slug: string, active: boolean) => {
+    const renderBar = async (active: boolean, dismissed: boolean) => {
       await act(async () => {
         root.render(
           <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
             <MeetingsHubAttentionBar
-              slug={slug}
+              slug="acme"
               summary={summary}
               openActionsFilterActive={active}
               onToggleOpenActionsFilter={onToggle}
+              dismissed={dismissed}
+              onDismiss={onDismiss}
             />
           </IntlProvider>,
         );
       });
     };
 
-    await renderBar('acme', false);
+    await renderBar(false, false);
     const filterBtn = container.querySelector('[data-testid="meetings-attention-filter-open"]');
     expect(filterBtn?.getAttribute('aria-pressed')).toBe('false');
 
@@ -346,7 +406,7 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
     });
     expect(onToggle).toHaveBeenCalledTimes(1);
 
-    await renderBar('acme', true);
+    await renderBar(true, false);
     expect(container.querySelector('[data-testid="meetings-attention-filter-open"]')?.getAttribute('aria-pressed')).toBe('true');
 
     const dismissBtn = container.querySelector('[data-testid="meetings-attention-dismiss"]');
@@ -354,11 +414,10 @@ describe('MeetingsHubAttentionBar (#11993)', () => {
     await act(async () => {
       dismissBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).toBeNull();
+    expect(onDismiss).toHaveBeenCalledTimes(1);
 
-    // Switching org slug restores the strip for the newly visited workspace.
-    await renderBar('other-org', false);
-    expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).not.toBeNull();
+    await renderBar(true, true);
+    expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).toBeNull();
   });
 });
 
@@ -376,12 +435,14 @@ describe('MeetingsPage attention strip integration and CSS contracts (#11993)', 
     await domHarness.teardownScopedDom();
   });
 
-  it('mounts the strip above FilterBar with zero extra RPCs, toggles the open-actions filter, and preserves lazy today.facts', async () => {
+  it('mounts with zero extra RPCs, aligns server totalOpen with Actions tab, toggles filter, preserves lazy today.facts, and keeps dismiss across tab switches', async () => {
+    const recentIso = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const olderIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const items = [
-      makeMeeting({ id: MEETING_1_ID, title: 'Follow-up call', openActionCount: 3, startedAt: '2026-12-22T02:00:00.000Z' }),
-      makeMeeting({ id: MEETING_2_ID, title: 'Closed retro', openActionCount: 0, startedAt: '2026-12-20T02:00:00.000Z' }),
+      makeMeeting({ id: MEETING_1_ID, title: 'Follow-up call', openActionCount: 3, startedAt: recentIso, createdAt: recentIso }),
+      makeMeeting({ id: MEETING_2_ID, title: 'Closed retro', openActionCount: 0, startedAt: olderIso, createdAt: olderIso }),
     ];
-    seedHub(items);
+    seedHub(items, 201);
 
     const body = domHarness.installScopedDom();
     const savedHistory = (globalThis as { history?: unknown }).history;
@@ -413,7 +474,10 @@ describe('MeetingsPage attention strip integration and CSS contracts (#11993)', 
       });
 
       expect(mockState.fetchedRoutes).not.toContain('meetings.today.facts');
-      expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).not.toBeNull();
+      const bar = container.querySelector('[data-testid="meetings-hub-attention-bar"]');
+      expect(bar).not.toBeNull();
+      expect(container.querySelector('[data-testid="meetings-attention-open-count"]')?.textContent).toContain('201 open actions');
+      expect(container.querySelector('[data-testid="meetings-tab-actions"]')?.textContent).toContain('201');
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(2);
 
       const jumpLinks = container.querySelectorAll('[data-testid="meetings-attention-jump-link"]');
@@ -439,6 +503,22 @@ describe('MeetingsPage attention strip integration and CSS contracts (#11993)', 
       await act(async () => {
         dismissBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
+      expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).toBeNull();
+      expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(1);
+
+      // Switching tabs (Recorded -> Today -> Recorded) keeps the strip dismissed in the same workspace.
+      const todayTab = container.querySelector('[data-testid="meetings-tab-today"]');
+      const recordedTab = container.querySelector('[data-testid="meetings-tab-recorded"]');
+      expect(todayTab).not.toBeNull();
+      expect(recordedTab).not.toBeNull();
+      await act(async () => {
+        todayTab?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(container.querySelector('[data-testid="meetings-utility-strip"]')).toBeNull();
+      await act(async () => {
+        recordedTab?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(container.querySelector('[data-testid="meetings-utility-strip"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="meetings-hub-attention-bar"]')).toBeNull();
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(1);
     } finally {

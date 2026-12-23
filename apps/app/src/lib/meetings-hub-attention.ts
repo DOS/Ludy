@@ -2,11 +2,18 @@
 import type { MeetingListItem } from '@ludy/kernel-contract';
 
 const MAX_ATTENTION_TOP_MEETINGS = 3;
+const RECENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type MeetingsHubAttentionInputItem = Pick<
   MeetingListItem,
-  'id' | 'title' | 'status' | 'startedAt' | 'createdAt' | 'openActionCount'
+  'id' | 'title' | 'status' | 'hasTranscript' | 'startedAt' | 'createdAt' | 'openActionCount'
 >;
+
+export interface BuildMeetingsHubAttentionOptions {
+  readonly maxTopMeetings?: number;
+  readonly nowMs?: number;
+  readonly recentWindowMs?: number;
+}
 
 export interface MeetingsHubAttentionItem {
   readonly id: string;
@@ -67,19 +74,33 @@ function positiveWholeCount(raw: unknown): number {
 /**
  * Derives a zero-RPC Post-Meeting Attention Summary from the already-loaded Meetings list.
  * Defensive against null, missing, or non-finite fields so malformed list rows never throw.
+ * Counts readyRecentCount only for meetings that are completed or ready with a transcript
+ * within the recent window (default 7 days) on startedAt ?? createdAt.
  */
 export function buildMeetingsHubAttention(
   meetings: readonly (MeetingsHubAttentionInputItem | null | undefined)[] | null | undefined,
-  maxTopMeetings: number = MAX_ATTENTION_TOP_MEETINGS,
+  options: BuildMeetingsHubAttentionOptions = {},
 ): MeetingsHubAttentionSummary {
   if (!Array.isArray(meetings) || meetings.length === 0) {
     return EMPTY_SUMMARY;
   }
 
+  const maxTopMeetings = options.maxTopMeetings ?? MAX_ATTENTION_TOP_MEETINGS;
   const limit =
     typeof maxTopMeetings === 'number' && Number.isFinite(maxTopMeetings) && maxTopMeetings > 0
       ? Math.floor(maxTopMeetings)
       : 0;
+  const nowMs =
+    typeof options.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const windowMs =
+    typeof options.recentWindowMs === 'number' &&
+    Number.isFinite(options.recentWindowMs) &&
+    options.recentWindowMs > 0
+      ? options.recentWindowMs
+      : RECENT_WINDOW_MS;
+  const recentCutoffMs = nowMs - windowMs;
 
   let meetingsWithOpenActionsCount = 0;
   let totalOpenActions = 0;
@@ -92,7 +113,10 @@ export function buildMeetingsHubAttention(
 
   for (const rawItem of meetings) {
     if (!rawItem || typeof rawItem !== 'object') continue;
-    if (rawItem.status === 'ready') {
+    const timestampMs = parseTimestampMs(rawItem);
+    const isTranscriptReady =
+      rawItem.status === 'completed' || (rawItem.status === 'ready' && rawItem.hasTranscript === true);
+    if (isTranscriptReady && Number.isFinite(timestampMs) && timestampMs >= recentCutoffMs) {
       readyRecentCount += 1;
     }
 
@@ -109,7 +133,7 @@ export function buildMeetingsHubAttention(
       id: safeId,
       title: sanitizeTitle(rawItem.title),
       openActionCount: openCount,
-      timestampMs: parseTimestampMs(rawItem),
+      timestampMs,
     };
     const existing = candidatesById.get(safeId);
     if (
