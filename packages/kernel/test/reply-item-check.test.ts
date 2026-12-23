@@ -1196,5 +1196,23 @@ describe('reply-item-check (#6821)', () => {
 
     expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, giảm cho anh 50 % ạ.', [COFFEE]).status).toBe('mismatch');
     expect(checkReplyItemFigures('Cà phê Arabica 500g giá 250.000đ, giảm cho anh 50 phần trăm ạ.', [COFFEE]).status).toBe('mismatch');
+
+    // 38. Conjunction-joined multi-item order quantities ("2 túi A và 3 hộp B") and sub-1 decimal prices ("0.125 USD").
+    expect(
+      checkReplyItemFigures(
+        'Anh đặt 2 túi Cà phê Arabica 500g và 3 hộp Trà xanh hữu cơ. Tổng cộng 1.040.000đ ạ.',
+        [COFFEE, teaPriced],
+      ).status,
+    ).toBe('verified');
+    expect(
+      checkReplyItemFigures(
+        'Anh đặt 2 túi Cà phê Arabica 500g và 3 hộp Trà xanh hữu cơ. Tổng cộng 540.000đ ạ.',
+        [COFFEE, teaPriced],
+      ).status,
+    ).toBe('mismatch');
+    const cupSubDollar: VerifiedReplyItemSource = { ...cupZeroSource, onHand: '10', lastSoldPrice: '0.125', currency: 'USD' };
+    const cupHundredTwentyFive: VerifiedReplyItemSource = { ...cupZeroSource, onHand: '10', lastSoldPrice: '125', currency: 'USD' };
+    expect(checkReplyItemFigures('Cốc giá 0.125 USD ạ.', [cupSubDollar]).status).toBe('verified');
+    expect(checkReplyItemFigures('Cốc giá 0.125 USD ạ.', [cupHundredTwentyFive]).status).toBe('mismatch');
   });
 });

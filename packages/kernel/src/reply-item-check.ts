@@ -308,15 +308,28 @@ const STOCK_CONTEXT_BEFORE_RE = /(?:hiện\s+còn|hien\s+con|đang\s+còn|dang\s
 // ("bên em giao 500 cái") are still verified against on-hand stock.
 const ORDER_QTY_FILLER = '(?:\\s+(?:thêm|them|cho|hàng|hang|anh|chị|chi|bạn|ban|em|khoảng|khoang|tầm|tam|đúng|dung)){0,2}';
 const ORDER_QTY_BEFORE_DIACRITIC_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}_])(?:đặt|dat|lấy|lay|mua|order|chốt|chot|cần|muốn|muon|yêu\\s+cầu|yeu\\s+cau|báo\\s+giá|bao\\s+gia|nhận\\s+đơn|nhan\\s+don|xác\\s+nhận\\s+đơn|xac\\s+nhan\\s+don|đơn\\s+hàng|don\\s+hang|đơn|don|need(?:s|ed)?|want(?:s|ed)?|request(?:s|ed|ing)?|require(?:s|d)?|buy(?:ing)?|purchas(?:e|ing))${ORDER_QTY_FILLER}\\s*$`,
+  `(?<![\\p{L}\\p{N}_])(?:đặt|dat|lấy|lay|mua|order|chốt|chot|cần|muốn|muon|yêu\\s+cầu|yeu\\s+cau|báo\\s+giá|bao\\s+gia|nhận\\s+đơn|nhan\\s+don|xác\\s+nhận\\s+đơn|xac\\s+nhan\\s+don|đơn\\s+hàng|don\\s+hang|đơn|don|need(?:s|ed)?|want(?:s|ed)?|request(?:s|ed|ing)?|requir(?:e|es|ed)|buy(?:ing)?|purchas(?:e|ing))${ORDER_QTY_FILLER}\\s*$`,
   'iu',
 );
 const ORDER_QTY_BEFORE_FOLDED_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}_])(?:dat|lay|mua|order|chot|can|muon|yeu\\s+cau|bao\\s+gia|nhan\\s+don|xac\\s+nhan\\s+don|don\\s+hang|don|need(?:s|ed)?|want(?:s|ed)?|request(?:s|ed|ing)?|require(?:s|d)?|buy(?:ing)?|purchas(?:e|ing))${ORDER_QTY_FILLER}\\s*$`,
+  `(?<![\\p{L}\\p{N}_])(?:dat|lay|mua|order|chot|can|muon|yeu\\s+cau|bao\\s+gia|nhan\\s+don|xac\\s+nhan\\s+don|don\\s+hang|don|need(?:s|ed)?|want(?:s|ed)?|request(?:s|ed|ing)?|requir(?:e|es|ed)|buy(?:ing)?|purchas(?:e|ing))${ORDER_QTY_FILLER}\\s*$`,
   'iu',
 );
+const ORDER_QTY_CONTINUATION_BEFORE_RE =
+  /(?:,|(?<![\p{L}\p{N}_])(?:và|va|and|cùng|cung|với|voi|kèm|kem|thêm|them)|[+&])(?:\s+(?:thêm|them|khoảng|khoang|tầm|tam|đúng|dung))?\s*$/iu;
+const ORDER_QTY_GAP_BLOCK_RE =
+  /(?<![\p{L}\p{N}_])(?:tồn|ton|còn|con|hết|het|in\s+stock|out\s+of\s+stock|on\s+hand|available|giá|gia|price)(?![\p{L}\p{N}_])/iu;
 const isOrderQtyBefore = (before: string, clauseHasDiacritics: boolean): boolean =>
   clauseHasDiacritics ? ORDER_QTY_BEFORE_DIACRITIC_RE.test(before) : ORDER_QTY_BEFORE_FOLDED_RE.test(before);
+function isOrderQtyContinuation(out: readonly ExtractedFigure[], cleaned: string, idx: number, before: string): boolean {
+  const prev = out.at(-1);
+  if (!prev || prev.kind !== 'order_qty') return false;
+  if (!ORDER_QTY_CONTINUATION_BEFORE_RE.test(before)) return false;
+  const gap = cleaned.slice(prev.end, idx);
+  if (/[.!?;]/.test(gap)) return false;
+  if (ORDER_QTY_GAP_BLOCK_RE.test(gap)) return false;
+  return true;
+}
 const SPACED_PERCENT_AFTER_RE = /^\s+(?:%|phần\s+trăm|phan\s+tram|percent)(?![\p{L}\p{N}_])/iu;
 const COMPOUND_MONEY_SUFFIX_RE = /^(k|m|b|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty)(đ|₫|d|đồng|dong|vnđ|vnd|usd|eur|euros?|\p{Sc})$/iu;
 const MONEY_LIKE_UNRECOGNIZED_SUFFIX_RE = /(?:vnđ|vnd|usd|eur|euros?|đồng|dong|đ|\p{Sc}|triệu|trieu|nghìn|nghin|ngàn|ngan)/iu;
@@ -331,7 +344,7 @@ const OTHER_CURRENCY_CODES = 'gbp|jpy|cny|krw|thb|sgd|aud|cad|chf|hkd|twd|myr';
 const OTHER_CURRENCY_SUFFIX_WORDS = 'đô(?:\\s+la)?|do\\s+la|bảng|yên|baht|won|tệ|dollars?|pounds?|yen|yuan';
 const OTHER_CURRENCY_WORDS = `${OTHER_CURRENCY_CODES}|${OTHER_CURRENCY_SUFFIX_WORDS}`;
 const CURRENCY_PREFIX = `(?:vnđ|vnd|usd|eur|euros?|\\p{Sc}|${OTHER_CURRENCY_CODES})`;
-const NUMBER_CORE = '(?:-?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|-?\\d{1,3}(?:\\.\\d{3})+(?:,\\d+)?|-?\\d+(?:[.,]\\d+)?)';
+const NUMBER_CORE = '(?:-?[1-9]\\d{0,2}(?:,\\d{3})+(?:\\.\\d+)?|-?[1-9]\\d{0,2}(?:\\.\\d{3})+(?:,\\d+)?|-?\\d+(?:[.,]\\d+)?)';
 const COMPOUND_MULTIPLIER = '(?:triệu|trieu|nghìn|ngàn|nghin|ngan|tỷ|ty|tr|k)';
 const SPACED_MONEY_UNIT = `(?:triệu|trieu|nghìn|ngàn|nghin|ngan|tỷ|ty|tr|k|đồng|dong|vnđ|vnd|usd|eur|euros?|\\p{Sc}|${OTHER_CURRENCY_WORDS})`;
 
@@ -368,7 +381,7 @@ const PRICE_AFTER_UNIT_REST_RE =
   /^\s+(?:(?:(?:giá|gia|đơn\s+giá|don\s+gia)(?:\s+(?:là|la|chỉ|chi|khoảng|khoang|tầm|tam|:))?|(?:là|la|chỉ|chi|:))\s*(?:(?:vnđ|vnd|usd|eur|\$|₫)\s*)?\d|(?:vnđ|vnd|usd|eur|\$|₫)\s*\d|\d[\d.,]*\s*(?:k|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty|vnđ|vnd|đồng|dong|usd|eur|đ|₫))/iu;
 const NUMERIC_SKU_RE = /^\d{3,40}$/;
 const NUMERIC_SKU_CUE_BEFORE_RE = /(?:^|[\s,;.(])(?:mã|ma|sku)(?:\s+(?:sp|sản\s+phẩm|san\s+pham|hàng|hang))?\s*[:#-]?\s*$/iu;
-const THOUSANDS_GROUPED_RE = /^-?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?$/;
+const THOUSANDS_GROUPED_RE = /^-?[1-9]\d{0,2}(?:[.,]\d{3})+(?:[.,]\d+)?$/;
 
 function normalizePreservingDiacritics(input: string): string {
   return input
@@ -411,15 +424,16 @@ function tokenCandidates(raw: string): string[] {
     const c = canonicalNumber(s);
     if (c !== null) out.add(c);
   };
-  if (/^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) {
+  if (/^-?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) {
     // English/US thousands grouping (e.g. `5,000`, `12,500`, `$5,000`): never interpret comma-plus-3-digits
     // as a 1000x smaller decimal (so `5,000 túi` never matches `5` and `$5,000` never matches `$5`).
     push(trimmed.replaceAll(',', ''));
     return [...out];
   }
-  if (/^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(trimmed)) {
+  if (/^-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$/.test(trimmed)) {
     // Vietnamese thousands grouping (e.g. `12.500`, `250.000`, `1.250.000`): never interpret dot-plus-3-digits
-    // as a 1000x smaller decimal (so `12.500 túi` can never pass against `onHand = "12.5"`).
+    // as a 1000x smaller decimal (so `12.500 túi` can never pass against `onHand = "12.5"`), while preserving
+    // sub-1 decimals like `0.125` as decimal values rather than `125`.
     const stripped = trimmed.replaceAll('.', '').replace(',', '.');
     push(stripped);
     return [...out];
@@ -1508,6 +1522,8 @@ function extractFiguresFromClause(
       nextUnitFolded !== undefined &&
       (itemUnits.has(nextUnitLower) || itemUnitsFolded.has(nextUnitFolded) || QUANTITY_UNITS.has(nextUnitLower) || QUANTITY_UNITS.has(nextUnitFolded));
 
+    const isOrderQtyContext = isOrderQtyBefore(before, clauseHasDiacritics) || isOrderQtyContinuation(out, cleaned, idx, before);
+
     // Skip per-unit denominator `1` immediately after `/` or a price ("250.000đ/1 túi", "250.000đ 1 túi"),
     // or directly before a price cue/amount ("1 túi giá 250.000đ", "1 hộp lớn giá 250.000đ") when not preceded by a stock/order cue
     // (the price's `extractPerUnitBefore` still enforces the unit check).
@@ -1517,7 +1533,7 @@ function extractFiguresFromClause(
       (before.trimEnd().endsWith('/') ||
         PRICE_BEFORE_PER_UNIT_ONE_RE.test(before) ||
         (!STOCK_CONTEXT_BEFORE_RE.test(before) &&
-          !isOrderQtyBefore(before, clauseHasDiacritics) &&
+          !isOrderQtyContext &&
           (matchedMultiWordNext ? PRICE_AFTER_UNIT_REST_RE.test(after.slice(nextUnitFullLength)) : PRICE_AFTER_PER_UNIT_ONE_RE.test(after))))
     ) {
       continue;
@@ -1589,7 +1605,7 @@ function extractFiguresFromClause(
       // Customer order/inquiry quantities ("Anh đặt 2 túi...", "Anh cần 2 túi...", "Shop đã nhận đơn 2 hộp...") are kept as
       // `order_qty` context so a subsequent non-per-unit total price must equal `qty × lastSoldPrice`, instead of
       // being checked as an inventory on-hand count.
-      if (!isStockBefore && isUnitAfter && isOrderQtyBefore(before, clauseHasDiacritics)) {
+      if (!isStockBefore && isUnitAfter && isOrderQtyContext) {
         out.push({
           raw,
           start: idx,
