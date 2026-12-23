@@ -1062,7 +1062,7 @@ suite('eSign Wave 39C: sign.template.create_from_envelope on PostgreSQL 17 (#120
             hNorm: 0.05,
             required: false,
             proposedByAi: false,
-            validation: { preset: 'custom', minLength: 1, maxLength: 100, hint: 'Annual monthly fee' },
+            validation: { preset: 'none', minLength: 1, maxLength: 100, hint: 'Annual monthly fee' },
           },
           {
             signerId: signerAn.signerId,
