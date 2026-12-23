@@ -25,7 +25,8 @@ import {
   INSURANCE_PLACE,
   MANAGERS,
   lockEmployeeErasure,
-  requireKnownBank,
+  requireKnownBankForOrg,
+  requireValidTaxCodeForOrg,
   TAX_CODE_PLACE,
   subjectOf,
   userOf,
@@ -294,8 +295,9 @@ export const selfOnboardingSubmit = defineCommand({
       throw new DomainError('VALIDATION', 422, 'Khi cập nhật ngân hàng cần nhập đầy đủ cả mã ngân hàng và số tài khoản');
     }
     if (input.bankCode !== undefined) {
-      requireKnownBank(input.bankCode);
+      await requireKnownBankForOrg(ctx, input.bankCode);
     }
+    await requireValidTaxCodeForOrg(ctx, input.taxCode);
 
     const existingPending = await ctx.trx
       .selectFrom('ludy_hr.onboarding_submission')
@@ -508,7 +510,7 @@ export const onboardingApprove = defineCommand({
       throw new DomainError('VALIDATION', 422, 'Thông tin ngân hàng phải có đủ cả mã ngân hàng và số tài khoản đi kèm');
     }
     if (existing.bank_code !== null) {
-      requireKnownBank(existing.bank_code);
+      await requireKnownBankForOrg(ctx, existing.bank_code);
     }
 
     const empPatch: {
