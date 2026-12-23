@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { ADS_PROPOSAL_KIND_PREFIX, ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EINVOICE_ISSUE_KIND, EXPENSE_CLAIM_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageCardKind, isEngageProposalKind, type ConfidenceTier } from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
+import { UNIFIED_INBOX_CATEGORIES } from './unified-inbox.ts';
 
 // A request to open the way to spend on an ad platform (ADR-0043 point 1, #2294): the org switch, an account's flag, a cap set
 // or raised, launches opened again. It posts nothing to the books, so it has no invoice, no checks and no "matched" badge.
@@ -22,9 +23,11 @@ export const isEInvoiceIssueKind = (kind: string): boolean => kind === EINVOICE_
 export const INBOX_TABS = ['pending', 'executed', 'rejected', 'expired'] as const;
 export type InboxTab = (typeof INBOX_TABS)[number];
 
-// ?status= of the Inbox (#1513): the tab, left out for the pending proposals. Not ?tab=, which the Social screen's
-// search reducer types for its own tabs.
-const zInboxSearch = z.object({ status: z.enum(INBOX_TABS).optional().catch(undefined) });
+// ?status= of the Inbox (#1513): the tab, left out for the pending proposals. ?category= picks the unified Ludy Inbox section (#11990).
+const zInboxSearch = z.object({
+  status: z.enum(INBOX_TABS).optional().catch(undefined),
+  category: z.enum(UNIFIED_INBOX_CATEGORIES).optional().catch(undefined),
+});
 export type InboxSearch = Defined<z.output<typeof zInboxSearch>>;
 export const parseInboxSearch = (search: Record<string, unknown>): InboxSearch => readSearch(zInboxSearch, search);
 
