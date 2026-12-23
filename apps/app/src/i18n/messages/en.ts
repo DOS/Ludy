@@ -63265,6 +63265,7 @@ export const en = {
       agingOverdue30d: 'Overdue > 30d',
       clearFilters: 'Clear filters',
       showingCount: 'Showing {shown} of {total} advances',
+      truncatedNotice: 'Loaded list reached the {limit}-record limit; counts and CSV export reflect loaded rows only.',
     },
     fields: {
       employee: 'Employee / recipient',
@@ -63471,7 +63472,6 @@ export const en = {
         unrefunded: 'Open (unrefunded)',
         partially_settled_or_refunded: 'Partially settled / refunded',
         settled_or_refunded: 'Settled / refunded',
-        pending_approval: 'Refund pending approval',
       },
       yes: 'Yes',
       no: 'No',

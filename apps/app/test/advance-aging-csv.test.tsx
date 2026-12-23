@@ -20,6 +20,7 @@ import {
   filterAdvancesByAging,
   formatAdvanceCsvDecimal,
   isAdvanceOverdue30d,
+  mergeAdvancesById,
   summarizeAdvanceAging,
   type AdvancesCsvExportLabels,
 } from '../src/lib/accounting-advances.ts';
@@ -173,7 +174,6 @@ const EN_CSV_LABELS: AdvancesCsvExportLabels = {
     unrefunded: en.accountingAdvances.csv.refundStatus.unrefunded,
     partially_settled_or_refunded: en.accountingAdvances.csv.refundStatus.partially_settled_or_refunded,
     settled_or_refunded: en.accountingAdvances.csv.refundStatus.settled_or_refunded,
-    pending_approval: en.accountingAdvances.csv.refundStatus.pending_approval,
   },
   yesLabel: en.accountingAdvances.csv.yes,
   noLabel: en.accountingAdvances.csv.no,
@@ -208,8 +208,8 @@ describe('TK 141 advance aging math & filter helpers (#12021)', () => {
 
   it('flags only disbursed or partially_settled advances > 30 days as overdue and never settled/refunded', () => {
     const asOf = '2026-12-01';
-    const disbursed31d = makeAdvance({ id: 'a1', status: 'disbursed', advanceDate: '2026-10-31' });
-    const disbursed30d = makeAdvance({ id: 'a2', status: 'disbursed', advanceDate: '2026-11-01' });
+    const disbursed31d = makeAdvance({ id: 'a1', status: 'disbursed', advanceDate: '2026-10-31', dueDate: '2027-01-15' });
+    const disbursed30d = makeAdvance({ id: 'a2', status: 'disbursed', advanceDate: '2026-11-01', dueDate: '2026-11-10' });
     const partial45d = makeAdvance({
       id: 'a3',
       status: 'partially_settled',
@@ -243,23 +243,32 @@ describe('TK 141 advance aging math & filter helpers (#12021)', () => {
     expect(filterAdvancesByAging(list, 'overdue_30d', asOf).map((a) => a.id)).toEqual(['a1', 'a3']);
   });
 
-  it('derives refund status accurately across open, pending refund, partially settled, settled, and non-open rows', () => {
-    const pendingIds = new Set(['id-pending-refund']);
-    expect(
-      deriveAdvanceRefundStatus(
-        { id: 'id-pending-refund', status: 'disbursed', settledAmount: '0' },
-        pendingIds,
-      ),
-    ).toBe('pending_approval');
-    expect(deriveAdvanceRefundStatus({ id: 'a1', status: 'disbursed', settledAmount: '0' })).toBe('unrefunded');
-    expect(deriveAdvanceRefundStatus({ id: 'a2', status: 'partially_settled', settledAmount: '2500000' })).toBe(
+  it('merges supplemental open advances without duplicates and sorts deterministically by date desc', () => {
+    const recentSettled = makeAdvance({ id: 'b2', status: 'settled', advanceDate: '2026-12-20' });
+    const openNew = makeAdvance({ id: 'b1', status: 'disbursed', advanceDate: '2026-12-10' });
+    const openOldMissingFromTop200 = makeAdvance({
+      id: 'b0',
+      status: 'partially_settled',
+      advanceDate: '2026-09-01',
+    });
+
+    const merged = mergeAdvancesById([recentSettled, openNew], [openNew], [openOldMissingFromTop200]);
+    expect(merged.map((a) => a.id)).toEqual(['b2', 'b1', 'b0']);
+  });
+
+  it('derives refund status accurately from server advance fields across open, partially settled, settled, and non-open rows', () => {
+    expect(deriveAdvanceRefundStatus({ status: 'disbursed', settledAmount: '0' })).toBe('unrefunded');
+    expect(deriveAdvanceRefundStatus({ status: 'disbursed', settledAmount: '1000000' })).toBe(
       'partially_settled_or_refunded',
     );
-    expect(deriveAdvanceRefundStatus({ id: 'a3', status: 'settled', settledAmount: '10000000' })).toBe(
+    expect(deriveAdvanceRefundStatus({ status: 'partially_settled', settledAmount: '2500000' })).toBe(
+      'partially_settled_or_refunded',
+    );
+    expect(deriveAdvanceRefundStatus({ status: 'settled', settledAmount: '10000000' })).toBe(
       'settled_or_refunded',
     );
-    expect(deriveAdvanceRefundStatus({ id: 'a4', status: 'draft', settledAmount: '0' })).toBe('not_applicable');
-    expect(deriveAdvanceRefundStatus({ id: 'a5', status: 'cancelled', settledAmount: '0' })).toBe('not_applicable');
+    expect(deriveAdvanceRefundStatus({ status: 'draft', settledAmount: '0' })).toBe('not_applicable');
+    expect(deriveAdvanceRefundStatus({ status: 'cancelled', settledAmount: '0' })).toBe('not_applicable');
   });
 });
 
@@ -311,17 +320,27 @@ describe('TK 141 safe UTF-8 BOM CSV export (#12021)', () => {
         remainingAmount: '3000000',
         status: 'disbursed',
       }),
+      makeAdvance({
+        id: '11111111-1111-4111-8111-111111111104',
+        partyName: '\n=1+1',
+        advanceDate: '2026-12-15',
+        purpose: 'Regular business trip',
+        currency: 'VND',
+        amount: '1500000',
+        settledAmount: '0',
+        remainingAmount: '1500000',
+        status: 'disbursed',
+      }),
     ];
 
     const csv = buildAdvancesCsv(items, {
       asOfDate: asOf,
       labels: EN_CSV_LABELS,
-      pendingRefundAdvanceIds: new Set(['11111111-1111-4111-8111-111111111103']),
     });
 
     expect(csv.startsWith(ADVANCES_CSV_UTF8_BOM)).toBe(true);
     const lines = csv.slice(1).split('\r\n');
-    expect(lines).toHaveLength(4);
+    expect(lines).toHaveLength(5);
 
     // Header row
     expect(lines[0]).toContain('"Advance reference","Employee","Advance date"');
@@ -339,15 +358,21 @@ describe('TK 141 safe UTF-8 BOM CSV export (#12021)', () => {
     expect(lines[2]).toContain('"USD","500","500","0"');
     expect(lines[2]).toContain('"Settled","Settled / refunded","","No"');
 
-    // Row 3: tab and CR formula triggers neutralized, pending refund status reflected, 22 days open (not overdue)
+    // Row 3: tab and CR formula triggers neutralized, unrefunded status reflected, 22 days open (not overdue)
     expect(lines[3]).toContain('"\'\t=1+1"');
     expect(lines[3]).toContain('"\'\r=HYPERLINK(""https://evil"")"');
-    expect(lines[3]).toContain('"Disbursed","Refund pending approval","22","No"');
+    expect(lines[3]).toContain('"Disbursed","Open (unrefunded)","22","No"');
+
+    // Row 4: leading newline formula trigger neutralized
+    expect(lines[4]).toContain('"\'\n=1+1"');
   });
 
-  it('generates clean ASCII CSV filenames for each aging filter', () => {
+  it('generates clean ASCII CSV filenames for each aging and status filter', () => {
     expect(advancesCsvFilename('all', 'Công Ty Mẫu', '2026-12-23')).toBe('cong-ty-mau-tk141-advances-all-2026-12-23.csv');
     expect(advancesCsvFilename('open', 'demo-org', '2026-12-23')).toBe('demo-org-tk141-advances-open-2026-12-23.csv');
+    expect(advancesCsvFilename('open', 'demo-org', '2026-12-23', 'partially_settled')).toBe(
+      'demo-org-tk141-advances-open-partially-settled-2026-12-23.csv',
+    );
     expect(advancesCsvFilename('overdue_30d', undefined, '2026-12-23')).toBe('tk141-advances-overdue-30d-2026-12-23.csv');
   });
 });
@@ -484,7 +509,9 @@ describe('AccountingAdvancesPage aging filter pills, overdue badge, and CSV expo
       `demo-org-tk141-advances-overdue-30d-${today}.csv`,
     );
     expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:advances-test');
-    const overdueCsvText = await capturedBlobs[0]!.text();
+    const rawBytes = new Uint8Array(await capturedBlobs[0]!.arrayBuffer());
+    expect(Array.from(rawBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    const overdueCsvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(rawBytes);
     expect(overdueCsvText.startsWith(ADVANCES_CSV_UTF8_BOM)).toBe(true);
     expect(overdueCsvText).toContain('Nguyễn Minh An');
     expect(overdueCsvText).toContain('"7500000"');
@@ -503,6 +530,67 @@ describe('AccountingAdvancesPage aging filter pills, overdue badge, and CSV expo
       root.unmount();
     });
     harness.setMountedRoot(null);
+  });
+
+  it('shows truncation notice and merges supplemental open advances when primary list hits 200-row limit', () => {
+    const today = vietnamToday();
+    const settledBatch = Array.from({ length: 200 }, (_, i) =>
+      makeAdvance({
+        id: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`,
+        partyName: `Settled ${i}`,
+        advanceDate: shiftIsoDays(today, -1),
+        settledAmount: '1000000',
+        remainingAmount: '0',
+        status: 'settled',
+      }),
+    );
+    const oldOverdueOpen = makeAdvance({
+      id: '99999999-9999-4999-8999-999999999999',
+      partyName: 'Old Overdue Open',
+      advanceDate: shiftIsoDays(today, -60),
+      amount: '8000000',
+      settledAmount: '0',
+      remainingAmount: '8000000',
+      status: 'disbursed',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(['org', 'get'], { role: 'accountant' });
+    qc.setQueryData(
+      ['advanceRequests', 'list', { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', limit: 200 }],
+      { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', items: settledBatch },
+    );
+    qc.setQueryData(
+      [
+        'advanceRequests',
+        'list',
+        { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', status: 'disbursed', limit: 200 },
+      ],
+      { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', items: [oldOverdueOpen] },
+    );
+    qc.setQueryData(
+      [
+        'advanceRequests',
+        'list',
+        { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', status: 'partially_settled', limit: 200 },
+      ],
+      { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', items: [] },
+    );
+    qc.setQueryData(
+      ['expenseClaims', 'list', { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', limit: 200 }],
+      { legalEntityId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', items: [] },
+    );
+
+    const html = renderToString(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <AccountingAdvancesPage />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-testid="advances-truncated-notice"');
+    expect(html).toContain('Old Overdue Open');
+    expect(html).toMatch(/data-testid="advances-overdue-count-badge"[^>]*>1</);
   });
 
   it('renders vi/en copy, >= 44px touch targets, zero coworker chat controls, and zero vendor branding', () => {

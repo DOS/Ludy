@@ -63271,6 +63271,7 @@ export const vi = {
       agingOverdue30d: 'Quá hạn > 30 ngày',
       clearFilters: 'Xóa bộ lọc',
       showingCount: 'Hiển thị {shown}/{total} khoản tạm ứng',
+      truncatedNotice: 'Danh sách đạt giới hạn hiển thị {limit} bản ghi gần nhất; tổng hợp và tệp CSV chỉ gồm các dòng đang tải.',
     },
     fields: {
       employee: 'Nhân viên / người nhận',
@@ -63477,7 +63478,6 @@ export const vi = {
         unrefunded: 'Chưa hoàn ứng',
         partially_settled_or_refunded: 'Đã hoàn / quyết toán một phần',
         settled_or_refunded: 'Đã hoàn / quyết toán đủ',
-        pending_approval: 'Đang chờ duyệt hoàn ứng',
       },
       yes: 'Có',
       no: 'Không',

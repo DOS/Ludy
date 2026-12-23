@@ -12,6 +12,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   ADVANCE_REFUND_COMMAND,
   EMPLOYEE_ADVANCE_LINE_MAX,
+  EMPLOYEE_ADVANCE_LIST_MAX,
   cashRootOf,
   isCalendarDate,
   isInternationalRegime,
@@ -81,6 +82,7 @@ import {
   isNonNegativeWholeVnd,
   isOpenAdvanceStatus,
   isPositiveWholeVnd,
+  mergeAdvancesById,
   normalizeMoneyInput,
   normalizeRefundAmount,
   previewAdvanceRefundJournalLines,
@@ -1695,7 +1697,25 @@ export function AccountingAdvancesPage() {
   const advancesInput = useMemo(
     () => ({
       ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
-      limit: 200,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
+    }),
+    [entity.legalEntityId],
+  );
+
+  const openDisbursedInput = useMemo(
+    () => ({
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      status: 'disbursed' as const,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
+    }),
+    [entity.legalEntityId],
+  );
+
+  const openPartialInput = useMemo(
+    () => ({
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      status: 'partially_settled' as const,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
     }),
     [entity.legalEntityId],
   );
@@ -1703,7 +1723,7 @@ export function AccountingAdvancesPage() {
   const claimsInput = useMemo(
     () => ({
       ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
-      limit: 200,
+      limit: EMPLOYEE_ADVANCE_LIST_MAX,
     }),
     [entity.legalEntityId],
   );
@@ -1711,6 +1731,22 @@ export function AccountingAdvancesPage() {
   const advancesQuery = useQuery({
     ...orpc.advanceRequests.list.queryOptions({ input: advancesInput }),
     enabled: entity.ready,
+    staleTime: 60_000,
+  });
+
+  const primaryAdvancesHitLimit = (advancesQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX;
+
+  // When the general 200-row list hits the server cap, fetch open statuses separately so long-open
+  // disbursed/partially_settled advances are not hidden behind newer settled/cancelled records.
+  const openDisbursedQuery = useQuery({
+    ...orpc.advanceRequests.list.queryOptions({ input: openDisbursedInput }),
+    enabled: entity.ready && primaryAdvancesHitLimit,
+    staleTime: 60_000,
+  });
+
+  const openPartialQuery = useQuery({
+    ...orpc.advanceRequests.list.queryOptions({ input: openPartialInput }),
+    enabled: entity.ready && primaryAdvancesHitLimit,
     staleTime: 60_000,
   });
 
@@ -1870,7 +1906,29 @@ export function AccountingAdvancesPage() {
     }
   }, [feedbackError]);
 
-  const advances = useMemo(() => advancesQuery.data?.items ?? [], [advancesQuery.data?.items]);
+  const advances = useMemo(() => {
+    const base = advancesQuery.data?.items ?? [];
+    if (!primaryAdvancesHitLimit) return base;
+    return mergeAdvancesById(
+      base,
+      openDisbursedQuery.data?.items ?? [],
+      openPartialQuery.data?.items ?? [],
+    );
+  }, [
+    advancesQuery.data?.items,
+    primaryAdvancesHitLimit,
+    openDisbursedQuery.data?.items,
+    openPartialQuery.data?.items,
+  ]);
+  const openSupplementLoading =
+    primaryAdvancesHitLimit && (openDisbursedQuery.isPending || openPartialQuery.isPending);
+  const openAdvancesTruncated =
+    (openDisbursedQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX ||
+    (openPartialQuery.data?.items.length ?? 0) >= EMPLOYEE_ADVANCE_LIST_MAX;
+  const activeViewMayBeTruncated =
+    advanceAgingFilter === 'all' && (advanceStatusFilter === 'all' || !isOpenAdvanceStatus(advanceStatusFilter))
+      ? primaryAdvancesHitLimit
+      : openAdvancesTruncated;
   const claims = useMemo(() => claimsQuery.data?.items ?? [], [claimsQuery.data?.items]);
 
   const openAdvances = useMemo(
@@ -1914,17 +1972,8 @@ export function AccountingAdvancesPage() {
   };
 
   const handleExportAdvancesCsv = () => {
-    const activePendingRefundIds = new Set<string>();
-    for (const adv of filteredAdvances) {
-      if (!isOpenAdvanceStatus(adv.status)) continue;
-      const pendingEntry = pendingRefundByAdvance[adv.id];
-      if (pendingEntry && pendingEntry.remainingAmount === adv.remainingAmount) {
-        activePendingRefundIds.add(adv.id);
-      }
-    }
     const csv = buildAdvancesCsv(filteredAdvances, {
       asOfDate: today,
-      pendingRefundAdvanceIds: activePendingRefundIds,
       labels: {
         headers: {
           reference: t('csv.headers.reference'),
@@ -1954,13 +2003,12 @@ export function AccountingAdvancesPage() {
           unrefunded: t('csv.refundStatus.unrefunded'),
           partially_settled_or_refunded: t('csv.refundStatus.partially_settled_or_refunded'),
           settled_or_refunded: t('csv.refundStatus.settled_or_refunded'),
-          pending_approval: t('csv.refundStatus.pending_approval'),
         },
         yesLabel: t('csv.yes'),
         noLabel: t('csv.no'),
       },
     });
-    downloadAdvancesCsv(advancesCsvFilename(advanceAgingFilter, slug, today), csv);
+    downloadAdvancesCsv(advancesCsvFilename(advanceAgingFilter, slug, today, advanceStatusFilter), csv);
   };
 
   const filteredClaims = useMemo(
@@ -2161,7 +2209,7 @@ export function AccountingAdvancesPage() {
                         <>
                           <span>{t('filters.agingOverdue30d')}</span>
                           <Badge
-                            variant={agingSummary.overdue30d > 0 ? 'warning' : 'secondary'}
+                            variant={active ? 'secondary' : agingSummary.overdue30d > 0 ? 'warning' : 'secondary'}
                             className="ml-1.5 tabular-nums"
                             data-testid="advances-overdue-count-badge"
                           >
@@ -2196,7 +2244,11 @@ export function AccountingAdvancesPage() {
 
             <div className="flex flex-wrap items-center gap-3">
               {advances.length > 0 && (
-                <p className="text-xs text-subtle-foreground tabular-nums" data-testid="advances-showing-count">
+                <p
+                  className="text-xs text-subtle-foreground tabular-nums"
+                  aria-live="polite"
+                  data-testid="advances-showing-count"
+                >
                   {t('filters.showingCount', {
                     shown: String(filteredAdvances.length),
                     total: String(advances.length),
@@ -2208,7 +2260,7 @@ export function AccountingAdvancesPage() {
                 variant="outline"
                 size="sm"
                 className="min-h-11"
-                disabled={advancesQuery.isPending || filteredAdvances.length === 0}
+                disabled={advancesQuery.isPending || openSupplementLoading || filteredAdvances.length === 0}
                 aria-label={t('actions.exportCsvAria', { count: String(filteredAdvances.length) })}
                 onClick={handleExportAdvancesCsv}
                 data-testid="advances-export-csv-btn"
@@ -2217,6 +2269,12 @@ export function AccountingAdvancesPage() {
               </Button>
             </div>
           </div>
+
+          {activeViewMayBeTruncated && (
+            <div data-testid="advances-truncated-notice">
+              <Notice>{t('filters.truncatedNotice', { limit: String(EMPLOYEE_ADVANCE_LIST_MAX) })}</Notice>
+            </div>
+          )}
 
           {advancesQuery.isError ? (
             <LoadError

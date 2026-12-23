@@ -39,8 +39,7 @@ export type AdvanceRefundStatus =
   | 'not_applicable'
   | 'unrefunded'
   | 'partially_settled_or_refunded'
-  | 'settled_or_refunded'
-  | 'pending_approval';
+  | 'settled_or_refunded';
 
 export interface AdvanceAgingSummary {
   all: number;
@@ -580,13 +579,29 @@ export function summarizeAdvanceAging(
   return { all: advances.length, open, overdue30d };
 }
 
-export function deriveAdvanceRefundStatus(
-  advance: Pick<EmployeeAdvanceView, 'id' | 'status' | 'settledAmount'>,
-  pendingRefundAdvanceIds?: ReadonlySet<string> | undefined,
-): AdvanceRefundStatus {
-  if (isOpenAdvanceStatus(advance.status) && pendingRefundAdvanceIds?.has(advance.id)) {
-    return 'pending_approval';
+export function mergeAdvancesById<T extends Pick<EmployeeAdvanceView, 'id' | 'advanceDate'>>(
+  primary: readonly T[],
+  ...supplements: ReadonlyArray<readonly T[]>
+): T[] {
+  const byId = new Map<string, T>();
+  for (const item of primary) {
+    byId.set(item.id, item);
   }
+  for (const list of supplements) {
+    for (const item of list) {
+      if (!byId.has(item.id)) {
+        byId.set(item.id, item);
+      }
+    }
+  }
+  return [...byId.values()].sort(
+    (a, b) => b.advanceDate.localeCompare(a.advanceDate) || a.id.localeCompare(b.id),
+  );
+}
+
+export function deriveAdvanceRefundStatus(
+  advance: Pick<EmployeeAdvanceView, 'status' | 'settledAmount'>,
+): AdvanceRefundStatus {
   if (advance.status === 'settled') {
     return 'settled_or_refunded';
   }
@@ -646,10 +661,9 @@ export function buildAdvancesCsv(
   options: {
     asOfDate: string;
     labels: AdvancesCsvExportLabels;
-    pendingRefundAdvanceIds?: ReadonlySet<string> | undefined;
   },
 ): string {
-  const { asOfDate, labels, pendingRefundAdvanceIds } = options;
+  const { asOfDate, labels } = options;
   const headerCells = [
     labels.headers.reference,
     labels.headers.employee,
@@ -672,7 +686,7 @@ export function buildAdvancesCsv(
     const open = isOpenAdvanceStatus(adv.status);
     const daysOpen = open ? String(computeAdvanceDaysOpen(adv.advanceDate, asOfDate)) : '';
     const overdue = isAdvanceOverdue30d(adv, asOfDate);
-    const refundStatus = deriveAdvanceRefundStatus(adv, pendingRefundAdvanceIds);
+    const refundStatus = deriveAdvanceRefundStatus(adv);
     const rowCells = [
       adv.id,
       adv.partyName,
@@ -694,7 +708,12 @@ export function buildAdvancesCsv(
   return `${ADVANCES_CSV_UTF8_BOM}${lines.join('\r\n')}`;
 }
 
-export function advancesCsvFilename(filter: AdvanceAgingFilter, orgSlug?: string, dateStr?: string): string {
+export function advancesCsvFilename(
+  filter: AdvanceAgingFilter,
+  orgSlug?: string,
+  dateStr?: string,
+  statusFilter: EmployeeAdvanceStatusContract | 'all' = 'all',
+): string {
   const cleanSlug = (orgSlug ?? '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -705,8 +724,9 @@ export function advancesCsvFilename(filter: AdvanceAgingFilter, orgSlug?: string
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
   const filterSlug = filter === 'overdue_30d' ? 'overdue-30d' : filter;
+  const statusSlug = statusFilter === 'all' ? '' : `-${statusFilter.replaceAll('_', '-')}`;
   const safeDate = dateStr && isCalendarDate(dateStr) ? dateStr : vietnamToday();
-  return `${cleanSlug ? `${cleanSlug}-` : ''}tk141-advances-${filterSlug}-${safeDate}.csv`;
+  return `${cleanSlug ? `${cleanSlug}-` : ''}tk141-advances-${filterSlug}${statusSlug}-${safeDate}.csv`;
 }
 
 export function downloadAdvancesCsv(filename: string, csvContent: string): void {
