@@ -271,11 +271,14 @@ describe('brand name (#1040)', () => {
       // #11923: useTranslations enforces strict namespace, key, ICU, and lazy branded-token types without TS2589.
       const tCommon = useTranslations('common');
       const tJournal = useTranslations('journal');
+      const tCommitted = useTranslations('ads.committed');
       const tRoot = useTranslations();
       tCommon('error');
       tCommon('serverUnreachable');
       tJournal('exportFile', { org: 'acme' });
       tRoot('common.reload');
+      const unionCommittedKey: 'noCap' | 'capCurrency' = 'noCap' as 'noCap' | 'capCurrency';
+      tCommitted(unionCommittedKey, { currency: 'VND' });
       // @ts-expect-error unknown namespace must fail typecheck
       useTranslations('nonExistentNamespaceForTypeTest');
       // @ts-expect-error unknown key in namespace must fail typecheck

@@ -100,43 +100,34 @@ type FastNamespacedValue<
   TargetKey extends string,
 > = FastNestedValueOf<NamespaceSubtree<TranslatorMessages, Namespace>, TargetKey>;
 
-type EmptyRecord = Record<never, never>;
-type HasBrace = `${string}{${string}`;
-type HasAngle = `${string}<${string}`;
 type Prettify<T> = { [K in keyof T]: T[K] } & {};
 type OnlyOptional<T> = Partial<T> extends T ? true : false;
 
-type BrandedLeaf<V> = V extends string ? (V extends HasBrace ? FillBranded<V> : V) : string;
+type BrandedLeaf<V> = V extends string ? (V extends `${string}{${string}` ? FillBranded<V> : V) : string;
 
-type FastICUArgsWithTags<
+type ICUArgsWithTags<
   MessageString extends string,
   TagsFn extends RichTagsFunction | MarkupTagsFunction = never,
-> = (MessageString extends HasBrace
-  ? ICUArgs<
-      MessageString,
-      {
-        ICUArgument: string;
-        ICUNumberArgument: number | bigint;
-        ICUDateArgument: Date;
-      }
-    >
-  : EmptyRecord) &
-  ([TagsFn] extends [never] ? EmptyRecord : MessageString extends HasAngle ? ICUTags<MessageString, TagsFn> : EmptyRecord);
+> = ICUArgs<
+  MessageString,
+  {
+    ICUArgument: string;
+    ICUNumberArgument: number | bigint;
+    ICUDateArgument: Date;
+  }
+> &
+  ([TagsFn] extends [never] ? {} : ICUTags<MessageString, TagsFn>);
 
 type FastTranslateArgs<
-  Value,
+  Value extends string,
   TagsFn extends RichTagsFunction | MarkupTagsFunction = never,
-> = [Value] extends [string]
-  ? string extends Value
-    ? [values?: Record<string, TranslationValues[string] | TagsFn>, formats?: Formats]
-    : (Value extends string ? (key: FastICUArgsWithTags<BrandedLeaf<Value>, TagsFn>) => void : never) extends (
-          key: infer Args,
-        ) => void
-      ? OnlyOptional<Args> extends true
-        ? [values?: undefined, formats?: Formats]
-        : [values: Prettify<Args>, formats?: Formats]
-      : never
-  : [values?: Record<string, TranslationValues[string] | TagsFn>, formats?: Formats];
+> = string extends Value
+  ? [values?: Record<string, TranslationValues[string] | TagsFn>, formats?: Formats]
+  : (Value extends unknown ? (key: ICUArgsWithTags<Value, TagsFn>) => void : never) extends (key: infer Args) => void
+    ? OnlyOptional<Args> extends true
+      ? [values?: undefined, formats?: Formats]
+      : [values: Prettify<Args>, formats?: Formats]
+    : never;
 
 export type _Translator<
   TranslatorMessages extends Record<string, unknown> = Record<string, unknown>,
@@ -144,15 +135,15 @@ export type _Translator<
 > = {
   <TargetKey extends FastNamespacedMessageKeys<TranslatorMessages, Namespace>>(
     key: TargetKey,
-    ...args: FastTranslateArgs<FastNamespacedValue<TranslatorMessages, Namespace, TargetKey>>
+    ...args: FastTranslateArgs<BrandedLeaf<FastNamespacedValue<TranslatorMessages, Namespace, TargetKey>>>
   ): string;
   rich<TargetKey extends FastNamespacedMessageKeys<TranslatorMessages, Namespace>>(
     key: TargetKey,
-    ...args: FastTranslateArgs<FastNamespacedValue<TranslatorMessages, Namespace, TargetKey>, RichTagsFunction>
+    ...args: FastTranslateArgs<BrandedLeaf<FastNamespacedValue<TranslatorMessages, Namespace, TargetKey>>, RichTagsFunction>
   ): ReactNode;
   markup<TargetKey extends FastNamespacedMessageKeys<TranslatorMessages, Namespace>>(
     key: TargetKey,
-    ...args: FastTranslateArgs<FastNamespacedValue<TranslatorMessages, Namespace, TargetKey>, MarkupTagsFunction>
+    ...args: FastTranslateArgs<BrandedLeaf<FastNamespacedValue<TranslatorMessages, Namespace, TargetKey>>, MarkupTagsFunction>
   ): string;
   raw<TargetKey extends FastNamespacedMessageKeys<TranslatorMessages, Namespace>>(key: TargetKey): unknown;
   has<TargetKey extends FastNamespacedMessageKeys<TranslatorMessages, Namespace>>(key: TargetKey): boolean;
