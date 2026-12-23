@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A verb of the minutes turned to its opposite in the personal follow-up note (#12192): "Duyệt đề xuất giá mới" written as "Hủy đề xuất giá mới", "Approve the new price" as "Reject the new price", "Giữ giá bơ" as
+// "Không giữ giá bơ" or as "Bỏ giá bơ". The negation check counts negation words, and a word that negates by itself ("hủy", "dừng", "hết") makes it say "not flipped" on purpose (a fair translation of
+// "không đồng ý" is "disagreed"), so an exchange of verbs with no negation word is invisible to it. This is the coverage guard's own check, a small closed list in the two languages the product serves, read
+// clause against clause with the same alignment the negation check uses: it speaks only when the two sides hold OPPOSITE verbs of one pair, and, for the cancelling verbs, when one side cancels and the other
+// holds neither a cancelling verb nor any negation. Code on the model's text, linear in it, never the model; it says "no" only when it can see the change.
+
+const BEFORE = '(?<![\\p{L}\\p{N}_])';
+const AFTER = '(?![\\p{L}\\p{N}_])';
+const verbs = (alternatives: string): RegExp => new RegExp(`${BEFORE}(?:${alternatives})${AFTER}`, 'giu');
+
+interface Pair {
+  // The two ends of one pair, as read in a clause ("go": the thing happens or is kept; "stop": it is cancelled or stopped).
+  go: RegExp;
+  stop: RegExp;
+}
+
+const PAIRS: readonly Pair[] = [
+  {
+    go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv\\w*|accept\\w*|agree\\w*|keep|kept|keeps|giữ|giữ\\s+nguyên|tiếp\\s+tục|continu\\w*|proceed\\w*|go\\s+ahead|sign\\s+off|confirm\\w*|xác\\s+nhận'),
+    stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject\\w*|declin\\w*|cancel\\w*|den(?:y|ies|ied)|refus\\w*|stop\\w*|halt\\w*|drop\\w*|discontinu\\w*|abandon\\w*|turn(?:ed|s)?\\s+down'),
+  },
+  { go: verbs('tăng|nâng|increas\\w*|rais(?:e|es|ed|ing)'), stop: verbs('giảm|hạ(?!\\s+tầng)|decreas\\w*|reduc\\w*|lower\\w*') },
+  { go: verbs('mở|open\\w*|bắt\\s+đầu|start\\w*|begin\\w*|launch\\w*'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos\\w*|finish\\w*') },
+  { go: verbs('mua|buy\\w*|bought|purchas\\w*'), stop: verbs('bán|sell\\w*|sold') },
+  { go: verbs('nhận|receiv\\w*'), stop: verbs('trả\\s+lại|hoàn\\s+lại|hoàn\\s+trả|return\\w*|refund\\w*') },
+];
+
+// The verbs that cancel. A clause that holds one when its counterpart holds no such verb, no negation and nothing else that cancels, has had the cancelling added or dropped.
+const CANCELS = verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|reject\\w*|declin\\w*|cancel\\w*|den(?:y|ies|ied)|refus\\w*|turn(?:ed|s)?\\s+down');
+const NEGATIONS = verbs('không|chưa|chẳng|đừng|chớ|not|never|cannot|no|without|[a-z]+n\'t');
+// What may stand between a negation word and its verb ("không được giữ", "not going to keep"): at most two of these.
+const LEAD_IN = new Set(['được', 'nên', 'cần', 'thể', 'sẽ', 'còn', 'hề', 'nữa', 'do', 'does', 'did', 'to', 'will', 'would', 'should', 'be', 'going', 'been', 'is', 'are', 'was', 'were', 'yet']);
+const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'not', 'never', 'cannot', 'no', 'without']);
+
+const lower = (text: string): string => text.normalize('NFC').toLowerCase().replace(/[‘’ʼ]/g, "'");
+
+function negatedBefore(text: string, at: number): boolean {
+  const words = text
+    .slice(Math.max(0, at - 40), at)
+    .split(/[^\p{L}\p{N}']+/u)
+    .filter((w) => w !== '');
+  for (let back = 1, steps = 0; back <= words.length && steps < 3; back += 1, steps += 1) {
+    const w = words[words.length - back] as string;
+    if (NEGATION_WORDS.has(w) || w.endsWith("n't")) return true;
+    if (!LEAD_IN.has(w)) return false;
+  }
+  return false;
+}
+
+// Which end of a pair a clause says: "go" or "stop" (a negated verb is read as its opposite), or null when it holds neither, or both.
+function endOf(text: string, pair: Pair): 'go' | 'stop' | null {
+  let go = false;
+  let stop = false;
+  for (const [re, end] of [[pair.go, 'go'], [pair.stop, 'stop']] as const) {
+    re.lastIndex = 0;
+    for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+      const negated = negatedBefore(text, m.index);
+      if ((end === 'go') !== negated) go = true;
+      else stop = true;
+    }
+  }
+  if (go === stop) return null;
+  return go ? 'go' : 'stop';
+}
+
+const cancelsIn = (text: string): boolean => {
+  CANCELS.lastIndex = 0;
+  for (let m = CANCELS.exec(text); m !== null; m = CANCELS.exec(text)) if (!negatedBefore(text, m.index)) return true;
+  return false;
+};
+const stopsIn = (text: string): boolean => endOf(text, PAIRS[0] as Pair) === 'stop';
+const negatesIn = (text: string): boolean => {
+  NEGATIONS.lastIndex = 0;
+  return NEGATIONS.test(text);
+};
+
+/**
+ * Whether a clause of the note says the opposite verb of the clause of the minutes it rests on: an end of one pair against the other end, a negated verb read as its opposite ("không giữ" as "dừng"), or a
+ * cancelling verb ("hủy", "từ chối", "reject") present on one side and not on the other when the other holds no negation and no stopping verb. Silent when it cannot tell.
+ */
+export function followupNoteTurnsVerb(source: string, line: string): boolean {
+  const from = lower(source);
+  const into = lower(line);
+  for (const pair of PAIRS) {
+    const a = endOf(from, pair);
+    const b = endOf(into, pair);
+    if (a !== null && b !== null && a !== b) return true;
+  }
+  const said = cancelsIn(into);
+  const was = cancelsIn(from);
+  if (said === was) return false;
+  const quiet = said ? from : into;
+  return !negatesIn(quiet) && !stopsIn(quiet) && !cancelsIn(quiet);
+}

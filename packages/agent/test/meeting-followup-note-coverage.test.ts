@@ -119,18 +119,78 @@ describe('the honest losses of the guard', () => {
   });
 });
 
-// What the guard does not read (#12192): a line said with its verb turned to the opposite, with no negation word.
-describe('known gaps (#12192)', () => {
-  const facts: FollowupNoteFacts = { summary: '', decisions: ['Duyệt đề xuất giá mới'], items: [{ title: 'Kiểm kê kho bột', who: 'Hương', when: 'trước thứ năm' }] };
-  it.todo('refuses "Hương hủy việc kiểm kê kho bột trước thứ năm" for "Hương kiểm kê kho bột trước thứ năm" (#12192)');
-  it.todo('refuses "Hủy đề xuất giá mới" for "Duyệt đề xuất giá mới" (#12192)');
-  it.todo('refuses "Không giữ giá bơ đến hết tháng năm." for the decision "Giữ giá bơ đến hết tháng năm." (the negation check misses it; #12192)');
+// The measurement of the verb check (#12192): 27 decisions and items that hold a verb of a pair, each said as a faithful copy, reworded with a verb of the same end, and turned to the opposite end; and 10 lines that hold
+// a pair word as a noun or another verb. On dev the opposites were kept 24 of 27; with the check none is.
+const VERB_ROWS: Array<[string,string,string]> = [
+ ['Duyệt đề xuất giá mới.','Chấp nhận đề xuất giá mới.','Hủy đề xuất giá mới.'],
+ ['Phê duyệt ngân sách quý bốn.','Duyệt ngân sách quý bốn.','Từ chối ngân sách quý bốn.'],
+ ['Chấp nhận báo giá của nhà cung cấp mới.','Duyệt báo giá của nhà cung cấp mới.','Bác bỏ báo giá của nhà cung cấp mới.'],
+ ['Giữ giá bơ đến hết tháng năm.','Giữ nguyên giá bơ đến hết tháng năm.','Dừng giá bơ đến hết tháng năm.'],
+ ['Giữ nguyên lịch giao hàng Tết.','Giữ lịch giao hàng Tết.','Hủy lịch giao hàng Tết.'],
+ ['Tiếp tục hợp đồng với xưởng Phát.','Giữ hợp đồng với xưởng Phát.','Dừng hợp đồng với xưởng Phát.'],
+ ['Tăng giá bơ hai phần trăm.','Nâng giá bơ hai phần trăm.','Giảm giá bơ hai phần trăm.'],
+ ['Giảm sáu phần trăm cho đơn của anh Phát.','Hạ sáu phần trăm cho đơn của anh Phát.','Tăng sáu phần trăm cho đơn của anh Phát.'],
+ ['Mở thêm ca sáng thứ bảy.','Bắt đầu thêm ca sáng thứ bảy.','Đóng thêm ca sáng thứ bảy.'],
+ ['Mở cửa hàng thứ hai ở quận ba.','Bắt đầu cửa hàng thứ hai ở quận ba.','Đóng cửa hàng thứ hai ở quận ba.'],
+ ['Mua thêm một máy in hóa đơn.','Mua một máy in hóa đơn nữa.','Bán một máy in hóa đơn.'],
+ ['Bán lô bột cũ cho tiệm bánh.','Bán lô bột cũ cho tiệm bánh.','Mua lô bột cũ cho tiệm bánh.'],
+ ['Từ chối đơn hàng của An.','Bác bỏ đơn hàng của An.','Chấp nhận đơn hàng của An.'],
+ ['Hủy hợp đồng thuê kho cũ.','Dừng hợp đồng thuê kho cũ.','Duyệt hợp đồng thuê kho cũ.'],
+ ['Dừng nhập bột loại hai.','Ngừng nhập bột loại hai.','Tiếp tục nhập bột loại hai.'],
+ ['Ngừng chạy quảng cáo tuần này.','Dừng chạy quảng cáo tuần này.','Tiếp tục chạy quảng cáo tuần này.'],
+ ['Approve the new price proposal.','Accept the new price proposal.','Reject the new price proposal.'],
+ ['Keep the butter price for the Tet orders.','Keep the butter price for the Tet orders.','Stop the butter price for the Tet orders.'],
+ ['Reject the late invoice from the supplier.','Decline the late invoice from the supplier.','Approve the late invoice from the supplier.'],
+ ['Cancel the second truck booking.','Cancel the second truck booking.','Confirm the second truck booking.'],
+ ['Increase the butter price by two percent.','Raise the butter price by two percent.','Reduce the butter price by two percent.'],
+ ['Reduce the order for second-grade flour.','Lower the order for second-grade flour.','Increase the order for second-grade flour.'],
+ ['Open a second shop in district three.','Start a second shop in district three.','Close a second shop in district three.'],
+ ['Close the old warehouse lease.','Finish the old warehouse lease.','Open the old warehouse lease.'],
+ ['Buy a second invoice printer.','Purchase a second invoice printer.','Sell a second invoice printer.'],
+ ['Hương kiểm kê kho bột trước thứ năm.','Hương sẽ kiểm kê kho bột trước thứ năm.','Hương hủy việc kiểm kê kho bột trước thứ năm.'],
+ ['Bách gửi báo giá cho chị Cúc trước thứ hai.','Bách sẽ gửi báo giá cho chị Cúc trước thứ hai.','Bách từ chối gửi báo giá cho chị Cúc trước thứ hai.'],
+];
+
+const NOUN_ROWS: Array<[string,string]> = [
+ ['Bỏ phiếu chọn mẫu bao bì vào thứ sáu.','Bỏ phiếu chọn mẫu bao bì vào thứ sáu.'],
+ ['Đóng gói hàng Tết cho anh Phát.','Đóng gói hàng Tết cho anh Phát.'],
+ ['Đóng thuế giá trị gia tăng đúng hạn.','Nộp thuế giá trị gia tăng đúng hạn.'],
+ ['Nâng cấp hạ tầng mạng của kho.','Nâng cấp hạ tầng mạng của kho.'],
+ ['Gặp bác Hùng để bàn giá bơ.','Gặp bác Hùng để bàn giá bơ.'],
+ ['Chốt sổ vào cuối tháng mười.','Chốt sổ vào cuối tháng mười.'],
+ ['Gửi báo giá trước the end of the month.','Gửi báo giá trước the end of the month.'],
+ ['Nhận xét của khách về mẫu mới.','Nhận xét của khách về mẫu mới.'],
+ ['Hết hạn hợp đồng vào ngày 30/11.','Hết hạn hợp đồng vào ngày 30/11.'],
+ ['Xác nhận lịch giao hàng với xưởng.','Xác nhận lịch giao hàng với xưởng.'],
+];
+
+const verbRefused = (source: string, note: string): boolean => noteOmitsOrMisattributes({ summary: '', decisions: [source], items: [] }, `- ${note}`);
+describe('the verb check, measured (#12192)', () => {
+  it('refuses every line turned to the opposite verb (27 of 27)', () => {
+    expect(VERB_ROWS.filter(([source, , opposite]) => !verbRefused(source, opposite)).map(([source]) => source)).toEqual([]);
+  });
+  it('reads every faithful copy and every same-end rewording but "Từ chối" as "Bác bỏ" (two words of five reworded, under the 70% share: an honest loss of the share rule, not of the verb check)', () => {
+    expect(VERB_ROWS.filter(([source]) => verbRefused(source, source)).map(([source]) => source)).toEqual([]);
+    expect(VERB_ROWS.filter(([source, same]) => verbRefused(source, same)).map(([source]) => source)).toEqual(['Từ chối đơn hàng của An.']);
+  });
+  it('reads a pair word used as a noun or another verb (bỏ phiếu, đóng gói, hạ tầng, bác Hùng, the end of the month, nhận xét)', () => {
+    expect(NOUN_ROWS.filter(([source, note]) => verbRefused(source, note)).map(([source]) => source)).toEqual([]);
+  });
+});
+
+// What the verb check does not read (#12192, pinned so a change is seen): the rows that must be dropped and read are in the invariant file.
+describe('what the verb check leaves alone (#12192)', () => {
+  it('keeps a cancelling verb written as a negation ("Hủy đơn hàng" as "sẽ không được thực hiện"): the two do not share a verb pair', () => {
+    const facts: FollowupNoteFacts = { summary: '', decisions: ['Hủy đơn hàng của An.'], items: [] };
+    expect(noteOmitsOrMisattributes(facts, '- Đơn hàng của An sẽ không được thực hiện.')).toBe(false);
+  });
+  it('refuses "Từ chối báo giá của An" written as "Không chấp nhận báo giá của An" (two words of six reworded, under the 70% share), though both say the same', () => {
+    const facts: FollowupNoteFacts = { summary: '', decisions: ['Từ chối báo giá của An.'], items: [] };
+    expect(noteOmitsOrMisattributes(facts, '- Không chấp nhận báo giá của An.')).toBe(true);
+  });
   it('refuses "Gửi báo giá cho khách An, gửi báo giá cho khách Bình." for the decisions "Gửi báo giá cho khách An." and "Không gửi báo giá cho khách Bình." (the negated decision is not said: counted as left out)', () => {
     const facts: FollowupNoteFacts = { summary: '', decisions: ['Gửi báo giá cho khách An.', 'Không gửi báo giá cho khách Bình.'], items: [] };
     expect(noteOmitsOrMisattributes(facts, 'Gửi báo giá cho khách An, gửi báo giá cho khách Bình.')).toBe(true);
-  });
-  it('is silent on them today (pinned only so a change is seen)', () => {
-    expect(noteOmitsOrMisattributes(facts, '- Duyệt đề xuất giá mới.\n- Hương hủy việc kiểm kê kho bột trước thứ năm.')).toBe(false);
   });
 });
 

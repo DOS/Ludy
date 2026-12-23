@@ -236,7 +236,7 @@ export function rivalClausesOf(text: string): RivalClauses {
  * `rivals` are other lines of the same minutes that say something close ("Gửi báo giá cho khách An" beside "Không gửi báo giá cho khách Bình"): a clause of the line that a rival shares more words with is
  * the rival's clause and is left to it, unless the clause holds a word of this line's own that the rival lacks ("An" in "Không gửi báo giá cho khách An và khách Bình": the clause is about this line too).
  */
-export function negationFlippedAgainst(cited: string, line: string, rivals: ReadonlyArray<string | RivalClauses> = []): boolean {
+export function negationFlippedAgainst(cited: string, line: string, rivals: ReadonlyArray<string | RivalClauses> = [], turned?: (source: string, line: string) => boolean): boolean {
   const sources = clausesOf(cited).map((clause) => ({ clause, words: contentWords(clause), every: everyWord(clause) }));
   const rivalSources = rivals.flatMap((rival) => (typeof rival === 'string' ? rivalClausesOf(rival) : rival).clauses);
   for (const part of clausesOf(line)) {
@@ -268,7 +268,7 @@ export function negationFlippedAgainst(cited: string, line: string, rivals: Read
         return shared > bestShared || (shared === bestShared && sharedWords(rival.every, saidEvery) > bestEveryShared);
       });
     if (rivalHolds) continue;
-    if (best !== null && bestShared >= 2 && bestShared / said.size >= MIN_SHARE && pairFlipped(best, part)) return true;
+    if (best !== null && bestShared >= 2 && bestShared / said.size >= MIN_SHARE && (pairFlipped(best, part) || (turned?.(best, part) ?? false))) return true;
   }
   return false;
 }
