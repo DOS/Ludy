@@ -28484,6 +28484,40 @@ export const en = {
       humanApprovalNotice: 'Human approval required: submitting creates a pending general journal voucher proposal in the approval queue and never auto-posts.',
       unbalancedError: 'Draft entry is not balanced and cannot be submitted.',
     },
+    intl: {
+      subtitleInfo: 'Register of fixed assets and prepaid expenses: cost, useful life, posted depreciation or amortization, and remaining value. Straight-line by month.',
+      newIntro: 'Each month {brand} spreads the cost evenly across the useful life in {currency}, and the final month takes the remainder.',
+      cost: 'Cost ({currency})',
+      broughtForwardHint: 'For an asset carried in with the opening balances: enter its original cost and start month above, plus the opening accumulated depreciation and months already used.',
+      broughtAmount: 'Opening accumulated depreciation ({currency})',
+      fromLineIntro: 'From the purchase invoice dated {date}: cost and asset account come from the line. Enter the useful life in months.',
+      depreciationIntro: '{brand} builds the monthly journal entry from the register dated the last day of the month. An owner or admin approves it in the Inbox before posting.',
+      endKindHint: 'Disposal or write-off: {finance} prepares the disposal journal voucher proposal. It posts only after human approval; sale proceeds are recorded separately.',
+      newPrepaid: 'Add prepaid expense',
+      tabs: {
+        prepaid: 'Prepaid expenses',
+        fixed_asset: 'Fixed assets',
+      },
+      emptyTab: {
+        prepaidTitle: 'No prepaid expenses yet',
+        prepaidHint: 'Add a prepaid expense so {brand} amortizes it each month.',
+        fixedAssetTitle: 'No fixed assets yet',
+        fixedAssetHint: 'Add a fixed asset so {brand} depreciates it each month.',
+      },
+      unregisteredBanner: {
+        both: '{fixedAssetCount} fixed asset purchases and {prepaidCount} prepaid expense purchases are not yet in the register',
+        fixedOnly: '{fixedAssetCount} fixed asset purchases are not yet in the register',
+        prepaidOnly: '{prepaidCount} prepaid expense purchases are not yet in the register',
+      },
+      openingCheck: {
+        hint: 'Compares registered opening accumulated depreciation against the opening journal entry by exact account code. A difference blocks nothing.',
+        ok: 'Opening accumulated depreciation matches the opening journal entry.',
+      },
+      formProblems: {
+        cost: 'Enter a positive cost in {currency} matching its decimal precision.',
+        accounts: 'Use 1500/1510 or 1600/1610 for fixed assets, or 1300 for prepaid expenses, with an expense or WIP account (1220, 5xxx, 6xxx, 71xx, 79xx, 8xxx except 8900).',
+      },
+    },
   },
   yearClosing: {
     title: 'Year-end closing',
@@ -28579,6 +28613,9 @@ export const en = {
     reverse: 'Reverse entry',
     reversalPendingBadge: 'Reversal pending',
     reversalPendingLink: 'View the pending reversal proposal',
+    intl: {
+      subtitleInfo: 'General journal entries. Export to Excel with one debit or credit per line for your accountant.',
+    },
   },
   salesGaps: {
     title: 'Sales invoices missing or cancelled ({count})',
@@ -31393,6 +31430,7 @@ export const en = {
     stepUpApproveAdvanceRefund: 'approve and post this TK 141 cash refund',
     advanceRefundSubtitle: 'Cash refund from {name} on {date}: approve to issue receipt voucher and credit TK 141.',
     advanceRefundCardSource: 'TK 141 employee advance cash refund submitted by a member, awaiting human approval.',
+    intlAdvanceRefundCardSource: 'Employee advance cash refund submitted by a member, awaiting human approval.',
     advanceRefundDateLabel: 'Refund date',
     advanceRefundNoteLabel: 'Refund note',
     advanceRefundReceiptAccountLabel: 'Receipt account',
@@ -31400,6 +31438,7 @@ export const en = {
     stepUpApproveExpenseClaim: 'approve and post this expense claim',
     expenseClaimSubtitle: 'Expense claim / settlement for {name} on {date}: approve to post expenses and any delta voucher.',
     advanceRequestCardSource: 'TK 141 employee advance request submitted by a member, awaiting human approval.',
+    intlAdvanceRequestCardSource: 'Employee advance request submitted by a member, awaiting human approval.',
     expenseClaimCardSource: 'Expense claim / advance settlement submitted by a member, awaiting human approval.',
     advanceRequestPostingPreview: 'Accounting entry on approval',
     expenseClaimLinesHeading: 'Expense lines & receipts',
@@ -65059,6 +65098,66 @@ export const en = {
       intlBankAccount: 'Bank account',
       adminExpenseAccount: 'General & administrative expense',
       salesExpenseAccount: 'Selling expense',
+      intlOperatingExpenseAccount: 'Other operating expenses',
+    },
+    intl: {
+      title: 'Employee Advances & Expense Claims',
+      kpis: {
+        openAdvances: 'Open advances',
+        overdueHint: 'Open employee advances needing settlement',
+      },
+      tabs: {
+        advances: 'Advances ({count})',
+      },
+      fields: {
+        amountCurrency: 'Amount ({currency})',
+        amountNetCurrency: 'Net amount ({currency})',
+        vatAmountCurrency: 'Tax / VAT ({currency})',
+        payoutAccount: 'Cash / bank account',
+        linkedAdvance: 'Open employee advance',
+        vatDeductible: 'Recoverable input tax / VAT',
+      },
+      placeholders: {
+        selectOpenAdvance: 'Select an open employee advance',
+        purpose: 'e.g. Client travel advance, event supplies...',
+      },
+      claimKinds: {
+        advance_settlement: 'Advance settlement',
+      },
+      deltaModes: {
+        keep_open: 'Keep remaining advance open',
+      },
+      flags: {
+        deterministicSource: 'Deterministic checks on open advance aging and invoice documentation (works with AI off).',
+        overdueSummary: '{count} open employee advances are overdue for settlement (oldest overdue by {days} days).',
+      },
+      newAdvance: {
+        title: 'New employee advance request',
+      },
+      returnRefund: {
+        title: 'Return cash / bank refund',
+        postingPreviewHeading: 'Expected journal entry on approval (Dr Cash/Bank / Cr Employee Advances)',
+      },
+      newClaim: {
+        description: 'Enter multi-line receipts with automatic tax totals and advance delta calculation.',
+      },
+      actions: {
+        exportCsvAria: 'Export CSV: {count} employee advances',
+        openAdvancesWorkspace: 'Open employee advances workspace',
+      },
+      validation: {
+        advanceRequired: 'Please select an open employee advance.',
+        amountNonNegativeCurrency: 'Amount must be 0 or greater and match {currency} decimal precision.',
+      },
+      feedback: {
+        advanceDraftCreated: 'Employee advance draft saved.',
+        refundSubmitted: 'Cash refund proposal submitted to the Inbox for approval.',
+      },
+      empty: {
+        advancesTitle: 'No employee advance requests yet',
+        advancesDescription: 'Create your first advance request to track disbursements, due dates, and open balances.',
+        claimsDescription: 'Create an advance settlement or direct reimbursement claim with automatic delta calculation.',
+      },
     },
   },
   recurringSalesInvoices: {

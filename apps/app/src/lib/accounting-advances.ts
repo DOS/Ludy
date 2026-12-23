@@ -66,6 +66,68 @@ export function nonCashThresholdForDate(isoDate: string): string {
   return isoDate >= NON_CASH_VAT_EFFECTIVE_DATE ? NON_CASH_VAT_THRESHOLD_VND : LEGACY_NON_CASH_VAT_THRESHOLD_VND;
 }
 
+export function advanceAccountCodeOf(regime?: AccountingRegime): string {
+  return regime !== undefined && isInternationalRegime(regime) ? '1130' : ADVANCE_ACCOUNT_CODE;
+}
+
+export function isClaimExpenseAccount(accountCode: string, regime?: AccountingRegime): boolean {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    if (accountCode === '8900' || accountCode === '1290') return false;
+    return (
+      accountCode.startsWith('5') ||
+      accountCode.startsWith('6') ||
+      accountCode.startsWith('71') ||
+      accountCode.startsWith('79') ||
+      accountCode.startsWith('80') ||
+      accountCode.startsWith('12') ||
+      accountCode.startsWith('130')
+    );
+  }
+  return accountCode.startsWith('6') || accountCode.startsWith('15') || accountCode.startsWith('242');
+}
+
+export function resolveDefaultClaimExpenseAccount(
+  accounts: readonly { code: string }[],
+  regime?: AccountingRegime,
+): string {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    const preferred = accounts.find((a) => a.code === '6200') ?? accounts.find((a) => a.code.startsWith('6'));
+    return preferred?.code ?? accounts[0]?.code ?? '6200';
+  }
+  const preferred = accounts.find((a) => a.code === '6422') ?? accounts.find((a) => a.code.startsWith('6'));
+  return preferred?.code ?? accounts[0]?.code ?? '6422';
+}
+
+function canonicalDecimalString(value: InstanceType<typeof Decimal>): string {
+  if (value.isZero()) return '0';
+  const fixed = value.toFixed();
+  return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
+}
+
+export function isPositiveBookAmount(raw: string, currency = 'VND', locale?: Locale): boolean {
+  const normalized = normalizeAmount(raw, currency, locale);
+  if (!isVoucherAmount(normalized, currency)) return false;
+  try {
+    return money(normalized).greaterThan(0);
+  } catch {
+    return false;
+  }
+}
+
+export function isNonNegativeBookAmount(raw: string, currency = 'VND', locale?: Locale): boolean {
+  const trimmed = raw.trim();
+  if (trimmed === '') return false;
+  const normalized = normalizeAmount(trimmed, currency, locale);
+  const minor = minorUnitsOf(currency);
+  const pattern = minor === 0 ? /^\d{1,15}$/ : new RegExp(`^\\d{1,15}(?:\\.\\d{1,${minor}})?$`);
+  if (!pattern.test(normalized)) return false;
+  try {
+    return money(normalized).greaterThanOrEqualTo(0);
+  } catch {
+    return false;
+  }
+}
+
 export function isCashOrBankPayoutAccount(accountCode: string, regime?: AccountingRegime): boolean {
   if (regime !== undefined && isInternationalRegime(regime)) {
     const cashRoot = cashRootOf('cash_receipt', regime);
@@ -188,27 +250,15 @@ export function parseDecimalSafe(raw: string): InstanceType<typeof Decimal> | nu
   }
 }
 
-export function isPositiveWholeVnd(raw: string): boolean {
-  const cleaned = normalizeMoneyInput(raw);
-  if (!/^\d+$/.test(cleaned)) return false;
-  const d = parseDecimalSafe(cleaned);
-  return d !== null && d.greaterThan(0) && d.isInteger();
-}
-
-export function isNonNegativeWholeVnd(raw: string): boolean {
-  const cleaned = normalizeMoneyInput(raw);
-  if (!/^\d+$/.test(cleaned)) return false;
-  const d = parseDecimalSafe(cleaned);
-  return d !== null && d.greaterThanOrEqualTo(0) && d.isInteger();
-}
-
 export interface DraftExpenseClaimLine {
   localId: string;
   expenseDate: string;
   description: string;
   expenseAccount: string;
   amountNet: string;
+  amountNetLocale?: Locale | undefined;
   vatAmount: string;
+  vatAmountLocale?: Locale | undefined;
   vatDeductible: boolean;
   paymentMethod: ExpenseClaimLinePaymentMethodContract;
   vendorName: string;
@@ -237,12 +287,24 @@ function foldVietnamese(text: string): string {
     .toLowerCase();
 }
 
+export interface EvaluateDraftClaimOptions {
+  isGlobalPack?: boolean | undefined;
+  currency?: string | undefined;
+  locale?: Locale | undefined;
+}
+
 // Mirrors backend modules/finance/src/domain/employee-advance.ts & non-cash-payment.ts:
-// - flags non-bank lines >= 5M VND (or >= 20M VND before 2025-07-01);
+// - flags non-bank lines >= 5M VND (or >= 20M VND before 2025-07-01) for VN orgs only (skipped on Global pack);
 // - includes bank lines in the same-day same-vendor cumulative 5M sum while only flagging non-bank lines;
 // - folds Vietnamese diacritics on vendorName when vendorTaxCode is blank;
 // - flags lines with VAT > 0 and no invoice number (matching backend missingVatInvoice).
-export function evaluateDraftClaimLines(lines: readonly DraftExpenseClaimLine[]): DraftClaimEvaluation {
+export function evaluateDraftClaimLines(
+  lines: readonly DraftExpenseClaimLine[],
+  options?: EvaluateDraftClaimOptions,
+): DraftClaimEvaluation {
+  const isGlobal = options?.isGlobalPack === true;
+  const currency = options?.currency;
+  const locale = options?.locale;
   let totalNet = new Decimal(0);
   let totalVat = new Decimal(0);
   let totalAmount = new Decimal(0);
@@ -260,8 +322,10 @@ export function evaluateDraftClaimLines(lines: readonly DraftExpenseClaimLine[])
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
-    const net = parseDecimalSafe(line.amountNet) ?? new Decimal(0);
-    const vat = parseDecimalSafe(line.vatAmount) ?? new Decimal(0);
+    const rawNet = currency ? normalizeAmount(line.amountNet, currency, line.amountNetLocale ?? locale) : line.amountNet;
+    const rawVat = currency ? normalizeAmount(line.vatAmount, currency, line.vatAmountLocale ?? locale) : line.vatAmount;
+    const net = parseDecimalSafe(rawNet) ?? new Decimal(0);
+    const vat = parseDecimalSafe(rawVat) ?? new Decimal(0);
     const safeNet = net.lessThan(0) ? new Decimal(0) : net;
     const safeVat = vat.lessThan(0) ? new Decimal(0) : vat;
     const total = safeNet.plus(safeVat);
@@ -287,44 +351,46 @@ export function evaluateDraftClaimLines(lines: readonly DraftExpenseClaimLine[])
   }
 
   // Mirrors backend findPaymentChecks(): group ALL lines (both bank and non-bank) by same vendor & same date
-  // for Decree 181/2025/ND-CP cumulative 5M VND check, while only flagging non-bank lines.
+  // for Decree 181/2025/ND-CP cumulative 5M VND check (VN orgs only), while only flagging non-bank lines.
   const sameDayVendorGroups = new Map<string, typeof lineTotals>();
   const nonCashSet = new Set<number>();
 
-  for (const item of lineTotals) {
-    const threshold = money(nonCashThresholdForDate(item.date || NON_CASH_VAT_EFFECTIVE_DATE));
-    if (item.paymentMethod !== 'bank' && item.total.greaterThanOrEqualTo(threshold)) {
-      nonCashSet.add(item.lineNo);
-    }
-    if (item.vendorKey && item.date) {
-      const groupKey = `${item.vendorKey}\0${item.date}`;
-      const list = sameDayVendorGroups.get(groupKey);
-      if (list) {
-        list.push(item);
-      } else {
-        sameDayVendorGroups.set(groupKey, [item]);
+  if (!isGlobal) {
+    for (const item of lineTotals) {
+      const threshold = money(nonCashThresholdForDate(item.date || NON_CASH_VAT_EFFECTIVE_DATE));
+      if (item.paymentMethod !== 'bank' && item.total.greaterThanOrEqualTo(threshold)) {
+        nonCashSet.add(item.lineNo);
+      }
+      if (item.vendorKey && item.date) {
+        const groupKey = `${item.vendorKey}\0${item.date}`;
+        const list = sameDayVendorGroups.get(groupKey);
+        if (list) {
+          list.push(item);
+        } else {
+          sameDayVendorGroups.set(groupKey, [item]);
+        }
       }
     }
-  }
 
-  for (const group of sameDayVendorGroups.values()) {
-    if (group.length < 2) continue;
-    const first = group[0];
-    if (!first) continue;
-    const threshold = money(nonCashThresholdForDate(first.date || NON_CASH_VAT_EFFECTIVE_DATE));
-    let dayTotal = new Decimal(0);
-    let hasNonBank = false;
-    for (const item of group) {
-      dayTotal = dayTotal.plus(item.total);
-      if (item.total.greaterThan(0) && item.paymentMethod !== 'bank') {
-        hasNonBank = true;
+    for (const group of sameDayVendorGroups.values()) {
+      if (group.length < 2) continue;
+      const first = group[0];
+      if (!first) continue;
+      const threshold = money(nonCashThresholdForDate(first.date || NON_CASH_VAT_EFFECTIVE_DATE));
+      let dayTotal = new Decimal(0);
+      let hasNonBank = false;
+      for (const item of group) {
+        dayTotal = dayTotal.plus(item.total);
+        if (item.total.greaterThan(0) && item.paymentMethod !== 'bank') {
+          hasNonBank = true;
+        }
       }
-    }
-    if (!hasNonBank || !dayTotal.greaterThanOrEqualTo(threshold)) continue;
-    for (const item of group) {
-      if (!item.total.greaterThan(0)) continue;
-      if (item.paymentMethod === 'bank') continue;
-      nonCashSet.add(item.lineNo);
+      if (!hasNonBank || !dayTotal.greaterThanOrEqualTo(threshold)) continue;
+      for (const item of group) {
+        if (!item.total.greaterThan(0)) continue;
+        if (item.paymentMethod === 'bank') continue;
+        nonCashSet.add(item.lineNo);
+      }
     }
   }
 
@@ -332,7 +398,7 @@ export function evaluateDraftClaimLines(lines: readonly DraftExpenseClaimLine[])
   const missingVatInvoiceLineNos: number[] = [];
 
   for (const item of lineTotals) {
-    if (item.vat.greaterThan(0) && nonCashSet.has(item.lineNo)) {
+    if (!isGlobal && item.vat.greaterThan(0) && nonCashSet.has(item.lineNo)) {
       nonCashVatRiskLineNos.push(item.lineNo);
     }
     if (item.vat.greaterThan(0) && !item.hasInvoiceNumber) {
@@ -341,9 +407,9 @@ export function evaluateDraftClaimLines(lines: readonly DraftExpenseClaimLine[])
   }
 
   return {
-    totalNet: totalNet.toFixed(0),
-    totalVat: totalVat.toFixed(0),
-    totalAmount: totalAmount.toFixed(0),
+    totalNet: canonicalDecimalString(totalNet),
+    totalVat: canonicalDecimalString(totalVat),
+    totalAmount: canonicalDecimalString(totalAmount),
     nonCashVatRiskLineNos,
     missingVatInvoiceLineNos,
     hasVatNonCashRisk: nonCashVatRiskLineNos.length > 0,
@@ -366,8 +432,8 @@ export function computeClaimDeltaPreview(
   const total = parseDecimalSafe(totalAmountRaw) ?? new Decimal(0);
   if (kind === 'direct_reimbursement') {
     return {
-      deltaAmount: total.toFixed(0),
-      absDeltaAmount: total.abs().toFixed(0),
+      deltaAmount: canonicalDecimalString(total),
+      absDeltaAmount: canonicalDecimalString(total.abs()),
       suggestedDeltaMode: 'payout_now',
       direction: 'direct',
     };
@@ -384,15 +450,15 @@ export function computeClaimDeltaPreview(
   }
   if (delta.lessThan(0)) {
     return {
-      deltaAmount: delta.toFixed(0),
-      absDeltaAmount: delta.abs().toFixed(0),
+      deltaAmount: canonicalDecimalString(delta),
+      absDeltaAmount: canonicalDecimalString(delta.abs()),
       suggestedDeltaMode: 'keep_open',
       direction: 'refund',
     };
   }
   return {
-    deltaAmount: delta.toFixed(0),
-    absDeltaAmount: delta.abs().toFixed(0),
+    deltaAmount: canonicalDecimalString(delta),
+    absDeltaAmount: canonicalDecimalString(delta.abs()),
     suggestedDeltaMode: 'payout_now',
     direction: 'payout',
   };
@@ -409,7 +475,9 @@ export interface AdvancesWorkspaceKpis {
 export function computeAdvancesKpis(
   advances: readonly EmployeeAdvanceView[],
   claims: readonly ExpenseClaimView[],
+  options?: { isGlobalPack?: boolean | undefined },
 ): AdvancesWorkspaceKpis {
+  const isGlobal = options?.isGlobalPack === true;
   let openAdvanceTotal = new Decimal(0);
   let openAdvanceCount = 0;
   let overdueCount = 0;
@@ -428,13 +496,13 @@ export function computeAdvancesKpis(
     if (claim.status === 'pending_approval') {
       pendingClaimsCount += 1;
     }
-    if (claim.status !== 'cancelled' && claim.status !== 'rejected' && claim.hasVatNonCashRisk) {
+    if (!isGlobal && claim.status !== 'cancelled' && claim.status !== 'rejected' && claim.hasVatNonCashRisk) {
       vatRiskCount += 1;
     }
   }
 
   return {
-    openAdvanceTotal: openAdvanceTotal.toFixed(0),
+    openAdvanceTotal: canonicalDecimalString(openAdvanceTotal),
     openAdvanceCount,
     overdueCount,
     pendingClaimsCount,
@@ -453,7 +521,9 @@ export interface WorkspaceLyFlagsSummary {
 export function collectWorkspaceLyFlags(
   advances: readonly EmployeeAdvanceView[],
   claims: readonly ExpenseClaimView[],
+  options?: { isGlobalPack?: boolean | undefined },
 ): WorkspaceLyFlagsSummary {
+  const isGlobal = options?.isGlobalPack === true;
   let overdueAdvancesCount = 0;
   let maxDaysOverdue = 0;
   for (const adv of advances) {
@@ -470,7 +540,7 @@ export function collectWorkspaceLyFlags(
   let missingInvoiceClaimsCount = 0;
   for (const claim of claims) {
     if (claim.status === 'cancelled' || claim.status === 'rejected') continue;
-    if (claim.lyFlags.some((f) => f.code === 'non_cash_vat_risk_5m') || claim.hasVatNonCashRisk) {
+    if (!isGlobal && (claim.lyFlags.some((f) => f.code === 'non_cash_vat_risk_5m') || claim.hasVatNonCashRisk)) {
       nonCashVatRiskClaimsCount += 1;
     }
     if (claim.lyFlags.some((f) => f.code === 'missing_vat_invoice') || claim.hasMissingInvoice) {
@@ -493,17 +563,25 @@ export interface AdvanceJournalPreviewLine {
   credit: string;
 }
 
-export function previewAdvanceJournalLines(advance: Pick<InboxAdvanceRequestPreview, 'amount' | 'payoutAccount'>): AdvanceJournalPreviewLine[] {
+export function previewAdvanceJournalLines(
+  advance: Pick<InboxAdvanceRequestPreview, 'amount' | 'payoutAccount'>,
+  regime?: AccountingRegime,
+): AdvanceJournalPreviewLine[] {
+  const advCode = advanceAccountCodeOf(regime);
   return [
-    { account: ADVANCE_ACCOUNT_CODE, debit: advance.amount, credit: '0' },
+    { account: advCode, debit: advance.amount, credit: '0' },
     { account: advance.payoutAccount, debit: '0', credit: advance.amount },
   ];
 }
 
-export function previewAdvanceRefundJournalLines(refund: Pick<InboxAdvanceRefundPreview, 'amount' | 'receiptAccount'>): AdvanceJournalPreviewLine[] {
+export function previewAdvanceRefundJournalLines(
+  refund: Pick<InboxAdvanceRefundPreview, 'amount' | 'receiptAccount'>,
+  regime?: AccountingRegime,
+): AdvanceJournalPreviewLine[] {
+  const advCode = advanceAccountCodeOf(regime);
   return [
     { account: refund.receiptAccount, debit: refund.amount, credit: '0' },
-    { account: ADVANCE_ACCOUNT_CODE, debit: '0', credit: refund.amount },
+    { account: advCode, debit: '0', credit: refund.amount },
   ];
 }
 
@@ -723,6 +801,7 @@ export function advancesCsvFilename(
   orgSlug?: string,
   dateStr?: string,
   statusFilter: EmployeeAdvanceStatusContract | 'all' = 'all',
+  isGlobalPack = false,
 ): string {
   const cleanSlug = (orgSlug ?? '')
     .normalize('NFD')
@@ -736,7 +815,8 @@ export function advancesCsvFilename(
   const filterSlug = filter === 'overdue_30d' ? 'overdue-30d' : filter;
   const statusSlug = statusFilter === 'all' ? '' : `-${statusFilter.replaceAll('_', '-')}`;
   const safeDate = dateStr && isCalendarDate(dateStr) ? dateStr : vietnamToday();
-  return `${cleanSlug ? `${cleanSlug}-` : ''}tk141-advances-${filterSlug}${statusSlug}-${safeDate}.csv`;
+  const base = isGlobalPack ? 'employee-advances' : 'tk141-advances';
+  return `${cleanSlug ? `${cleanSlug}-` : ''}${base}-${filterSlug}${statusSlug}-${safeDate}.csv`;
 }
 
 export function downloadAdvancesCsv(filename: string, csvContent: string): void {
