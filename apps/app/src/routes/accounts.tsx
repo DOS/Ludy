@@ -274,7 +274,7 @@ export function ChartOfAccountsCard({
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
-              disabled={browserAccountsQuery.isLoading || exportedAccounts.length === 0}
+              disabled={browserAccountsQuery.isPending || exportedAccounts.length === 0}
               aria-label={t('exportCsvLabel', { count: String(exportedAccounts.length) })}
               onClick={handleExportCsv}
               data-testid="coa-export-csv"
@@ -290,6 +290,15 @@ export function ChartOfAccountsCard({
         <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : (
         <>
+          {!browserOpen && browserAccountsQuery.error && !browserAccountsQuery.data && (
+            <div className="mt-3">
+              <LoadError
+                error={browserAccountsQuery.error}
+                refetch={browserAccountsQuery.refetch}
+                isFetching={browserAccountsQuery.isFetching}
+              />
+            </div>
+          )}
           {own.length === 0 ? (
             <p className="mt-3 text-sm text-subtle-foreground">{t('empty')}</p>
           ) : (
@@ -308,14 +317,14 @@ export function ChartOfAccountsCard({
           )}
           {browserOpen && (
             <div id={browserPanelId} className="mt-4 space-y-3 border-t pt-4" data-testid="coa-browser-panel">
-              {browserAccountsQuery.isLoading ? (
-                <RowsSkeleton />
-              ) : browserAccountsQuery.error && !browserAccountsQuery.data ? (
+              {browserAccountsQuery.error && !browserAccountsQuery.data ? (
                 <LoadError
                   error={browserAccountsQuery.error}
                   refetch={browserAccountsQuery.refetch}
                   isFetching={browserAccountsQuery.isFetching}
                 />
+              ) : browserAccountsQuery.isPending ? (
+                <RowsSkeleton />
               ) : (
                 <>
                   <div className="flex flex-wrap items-center gap-2">

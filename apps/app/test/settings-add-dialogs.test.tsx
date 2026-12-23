@@ -242,6 +242,9 @@ describe('duplicate lines are wired to the dialogs and worded in both languages'
     expect(read('routes/bank-account-numbers.tsx')).toContain('submitDisabled={repeated !== null}');
     expect(read('routes/accounts.tsx')).toContain('duplicateAccountCode(accounts, code)');
     expect(read('routes/accounts.tsx')).toContain('repeated !== null');
+    // Switching Global accounting standards must invalidate accounts.list so the COA browser and CSV export refresh immediately (#12112).
+    expect(read('components/finance/global-books-settings-card.tsx')).toContain('orpc.accounts.list.key()');
+    expect(read('components/finance/global-finance-setup-card.tsx')).toContain('orpc.accounts.list.key()');
     expect(read('routes/account-rules.tsx')).toContain('duplicateKeywordRule(rules, keyword, vendorPartyId, direction)');
     expect(read('routes/account-rules.tsx')).toContain('repeated !== null');
     expect(read('routes/settings/members-card.tsx')).toContain('invitedEmailState(email, members, pendingInvites.data ?? [])');
