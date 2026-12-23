@@ -2174,6 +2174,7 @@ export const candidateHire = defineCommand({
       'staging_subject_ref',
       'updated_at',
     ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
   handler: async (ctx, input): Promise<HrCandidateHireResult> => {
     const userId = userOf(ctx.actor);

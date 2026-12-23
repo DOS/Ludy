@@ -401,8 +401,6 @@ export async function syncPreboardingEmployeeForHire(
       if (resolvedBankCode !== null) {
         patch.bank_code = resolvedBankCode;
       }
-    } else if (emp.bank_code === null && resolvedBankCode !== null) {
-      patch.bank_code = resolvedBankCode;
     }
 
     await ctx.trx

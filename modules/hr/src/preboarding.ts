@@ -8,6 +8,7 @@
 //    SubjectVault sealed columns verbatim without exposing plaintext.
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
+import { kernelManifest } from '@ludy/kernel';
 import {
   HR_PREBOARDING_INVITE_KINDS,
   HR_PREBOARDING_PAGE_PATH,
@@ -371,6 +372,13 @@ export const preboardingInviteCreate = defineCommand({
     const expiresAt = new Date(ctx.now.getTime() + input.expiresInHours * 3_600_000);
     const inviteKind: HrPreboardingInviteKind =
       input.inviteKind ?? (employeeId ? 'employee_self_onboarding' : 'candidate');
+    if (inviteKind === 'employee_self_onboarding' && !employeeId) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Liên kết tự khai hồ sơ nhân viên bắt buộc phải gắn với employeeId hợp lệ',
+      );
+    }
     const requestedFieldsJson =
       input.requestedFields !== undefined ? JSON.stringify([...new Set(input.requestedFields)]) : null;
 
@@ -640,6 +648,7 @@ export const preboardingInviteRevoke = defineCommand({
       'staging_subject_ref',
       'updated_at',
     ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
   handler: async (ctx, input): Promise<HrPreboardingInviteActionResult> => {
     const actorUserId = userOf(ctx.actor);
@@ -701,9 +710,13 @@ export const preboardingInviteReject = defineCommand({
       'status',
       'reviewed_at',
       'reviewed_by',
+      'address',
+      'birth_date',
+      'bank_code',
       'emergency_contact',
       'bank_name',
       'bank_routing_code',
+      'dependents_json',
       'national_id_sealed',
       'tax_code_sealed',
       'insurance_number_sealed',
@@ -711,6 +724,7 @@ export const preboardingInviteReject = defineCommand({
       'staging_subject_ref',
       'updated_at',
     ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
   handler: async (ctx, input): Promise<HrPreboardingInviteActionResult> => {
     const actorUserId = userOf(ctx.actor);
@@ -728,9 +742,13 @@ export const preboardingInviteReject = defineCommand({
         reviewed_by: actorUserId,
         ...(stagingRef !== null
           ? {
+              address: null,
+              birth_date: null,
+              bank_code: null,
               emergency_contact: null,
               bank_name: null,
               bank_routing_code: null,
+              dependents_json: null,
               national_id_sealed: null,
               tax_code_sealed: null,
               insurance_number_sealed: null,
@@ -781,6 +799,7 @@ export const preboardingInviteApprove = defineCommand({
       'staging_subject_ref',
       'updated_at',
     ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
   handler: async (ctx, input): Promise<HrPreboardingInviteApproveResult> => {
     const actorUserId = userOf(ctx.actor);
@@ -804,8 +823,14 @@ export const preboardingInviteApprove = defineCommand({
       input.jobTitle ?? (await resolveOfferJobTitle(ctx, existing.job_offer_id, existing.candidate_id, existing.employee_id));
 
     const stagingRef = existing.staging_subject_ref;
+    const requestedFields = parseRequestedFieldsJson(existing.requested_fields);
+    const requestedSet =
+      requestedFields && requestedFields.length > 0 ? new Set<HrPreboardingRequestableField>(requestedFields) : null;
+    const fieldAllowed = (field: HrPreboardingRequestableField): boolean =>
+      requestedSet === null || requestedSet.has(field);
     let employeeId = existing.employee_id;
     let createdEmployee = false;
+    const changed: string[] = [];
 
     if (employeeId) {
       const emp = await ctx.trx
@@ -821,10 +846,10 @@ export const preboardingInviteApprove = defineCommand({
         throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Không thể duyệt tiếp nhận cho nhân viên đã nghỉ việc');
       }
 
-      let nationalIdSealed = existing.national_id_sealed;
-      let taxCodeSealed = existing.tax_code_sealed;
-      let insuranceNumberSealed = existing.insurance_number_sealed;
-      let bankAccountSealed = existing.bank_account_sealed;
+      let nationalIdSealed = fieldAllowed('nationalId') ? existing.national_id_sealed : null;
+      let taxCodeSealed = fieldAllowed('taxCode') ? existing.tax_code_sealed : null;
+      let insuranceNumberSealed = fieldAllowed('insuranceNumber') ? existing.insurance_number_sealed : null;
+      let bankAccountSealed = fieldAllowed('bankPayout') ? existing.bank_account_sealed : null;
 
       if (stagingRef !== null) {
         const resealItems: { field: 'nationalId' | 'taxCode' | 'insuranceNumber' | 'bankAccount'; sealed: string; place: string }[] = [];
@@ -866,25 +891,60 @@ export const preboardingInviteApprove = defineCommand({
         display_name: existing.display_name,
         updated_at: ctx.now,
       };
-      if (existing.address !== null) patch.address = existing.address;
-      if (existing.phone !== null) patch.phone = existing.phone;
-      if (existing.emergency_contact !== null) patch.emergency_contact = existing.emergency_contact;
-      if (existing.birth_date !== null) patch.birth_date = toIsoDate(existing.birth_date);
-      if (resolvedBankCode !== null) {
-        patch.bank_code = resolvedBankCode;
-      } else if (
-        bankAccountSealed !== null &&
-        (existing.bank_name !== null || existing.bank_routing_code !== null)
-      ) {
-        // Avoid pairing a newly submitted Global bank account with an obsolete bank_code.
-        patch.bank_code = null;
+      changed.push('displayName');
+      if (fieldAllowed('address') && existing.address !== null) {
+        patch.address = existing.address;
+        changed.push('address');
       }
-      if (nationalIdSealed !== null) patch.national_id_sealed = nationalIdSealed;
-      if (taxCodeSealed !== null) patch.tax_code_sealed = taxCodeSealed;
-      if (insuranceNumberSealed !== null) patch.insurance_number_sealed = insuranceNumberSealed;
-      if (bankAccountSealed !== null) patch.bank_account_sealed = bankAccountSealed;
-      if (dept !== null) patch.department_id = dept.id;
-      if (offerJobTitle !== null) patch.job_title = offerJobTitle;
+      if (fieldAllowed('phone') && existing.phone !== null) {
+        patch.phone = existing.phone;
+        changed.push('phone');
+      }
+      if (fieldAllowed('emergencyContact') && existing.emergency_contact !== null) {
+        patch.emergency_contact = existing.emergency_contact;
+        changed.push('emergencyContact');
+      }
+      if (fieldAllowed('birthDate') && existing.birth_date !== null) {
+        patch.birth_date = toIsoDate(existing.birth_date);
+        changed.push('birthDate');
+      }
+      if (fieldAllowed('bankPayout')) {
+        if (resolvedBankCode !== null) {
+          patch.bank_code = resolvedBankCode;
+          changed.push('bankCode');
+        } else if (
+          bankAccountSealed !== null &&
+          (existing.bank_name !== null || existing.bank_routing_code !== null)
+        ) {
+          // Avoid pairing a newly submitted Global bank account with an obsolete bank_code.
+          patch.bank_code = null;
+          changed.push('bankCode');
+        }
+        if (bankAccountSealed !== null) {
+          patch.bank_account_sealed = bankAccountSealed;
+          changed.push('bankAccount');
+        }
+      }
+      if (nationalIdSealed !== null) {
+        patch.national_id_sealed = nationalIdSealed;
+        changed.push('nationalId');
+      }
+      if (taxCodeSealed !== null) {
+        patch.tax_code_sealed = taxCodeSealed;
+        changed.push('taxCode');
+      }
+      if (insuranceNumberSealed !== null) {
+        patch.insurance_number_sealed = insuranceNumberSealed;
+        changed.push('insuranceNumber');
+      }
+      if (dept !== null) {
+        patch.department_id = dept.id;
+        changed.push('departmentId');
+      }
+      if (offerJobTitle !== null) {
+        patch.job_title = offerJobTitle;
+        changed.push('jobTitle');
+      }
 
       await ctx.trx
         .updateTable('ludy_hr.payroll_employee')
@@ -957,6 +1017,7 @@ export const preboardingInviteApprove = defineCommand({
       legalEntityId: existing.legal_entity_id,
       createdEmployee,
       shreddedStagingKey: stagingRef !== null,
+      ...(changed.length > 0 ? { changed } : {}),
     });
 
     return {

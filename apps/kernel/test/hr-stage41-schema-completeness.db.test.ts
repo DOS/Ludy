@@ -254,6 +254,13 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       identityNumber: '079095000777',
     });
 
+    // employee_self_onboarding without employeeId is rejected with 422 VALIDATION.
+    await expect(
+      o.exec(o.admin, 'hr.preboarding.invite.create', {
+        inviteKind: 'employee_self_onboarding',
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+
     const invite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
       employeeId: added.employeeId,
       inviteKind: 'employee_self_onboarding',
@@ -319,6 +326,7 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     ).toBe(422);
 
     // Valid VN submission succeeds with ZERO HR_PREBOARDING_SUBJECT_KEY_CONFLICT despite existing employee subject_key!
+    // Also submits an unrequested nationalId to verify approve respects requestedFields and does not overwrite it.
     const submitRes = await postSubmit({
       token: invite.token,
       pdplConsentAccepted: true,
@@ -327,6 +335,7 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       birthDate: '1996-05-20',
       address: 'District 3, Ho Chi Minh City',
       emergencyContact: 'Le Van Anh - 0900000111',
+      nationalId: '079095999999',
       taxCode: '8123456789',
       insuranceNumber: '7909600123',
       bankCode: 'VCB',
@@ -424,7 +433,7 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     expect(afterApproveDb.inv?.staging_subject_ref).toBeNull();
     expect(afterApproveDb.inv?.tax_code_sealed).toBeNull();
 
-    // Employee record now opens BOTH previously-sealed identityNumber and newly re-sealed fields!
+    // Employee record keeps original identityNumber (outside requestedFields) and opens newly re-sealed fields!
     const empAfter = await o.query<HrEmployee>(
       o.admin,
       'hr.payroll.employee.get',
@@ -432,6 +441,7 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       asMfa(o.admin),
     );
     expect(empAfter.identityNumber).toBe('079095000777');
+    expect(empAfter.address).toBeNull();
     expect(empAfter.taxCode).toBe('8123456789');
     expect(empAfter.insuranceNumber).toBe('7909600123');
     expect(empAfter.accountNumber).toBe('0071001234567');
