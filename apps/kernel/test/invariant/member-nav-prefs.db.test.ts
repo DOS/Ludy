@@ -508,16 +508,19 @@ suite('invariant: member_nav_prefs security, RLS, CHECK, recipient stream, and o
       const res = await purgeClient.query<{ outcome: string; counts: { deleted?: Record<string, number> } }>(
         'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
       );
-      await purgeClient.query('COMMIT');
       expect(res.rows[0]?.outcome).toBe('ok');
       expect(res.rows[0]?.counts?.deleted?.['ludy_kernel.member_nav_prefs']).toBe(1);
+      const remaining = await purgeClient.query<{ n: string }>(
+        'SELECT count(*)::text AS n FROM ludy_kernel.member_nav_prefs WHERE org_id = $1',
+        [created.orgId],
+      );
+      expect(remaining.rows[0]?.n).toBe('0');
+      // Roll back the direct SQL org_purge test transaction so the deferred tenant_close_requires_purge
+      // constraint (which requires the full kernel.org.purge audit wrapper on commit) stays clean.
+      await purgeClient.query('ROLLBACK');
     } finally {
       await purgeClient.query('ROLLBACK').catch(() => {});
       await purgeClient.end();
     }
-    const remaining = await admin((c) =>
-      c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.member_nav_prefs WHERE org_id = $1', [created.orgId]),
-    );
-    expect(remaining.rows[0]?.n).toBe('0');
   });
 });
