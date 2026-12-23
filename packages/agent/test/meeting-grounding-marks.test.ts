@@ -56,3 +56,9 @@ describe('the second reading is only for a text that has a stray mark, and costs
     }
   });
 });
+
+// Left as found, not part of #11907 / #11903 (the PO asked for them to stay out of this change):
+describe('the stray-mark cases that stay open', () => {
+  it.todo('(#11922) drops "Có hai mươi tư\ufe0f ngày." for a cited "Có hai mươi bốn người.": a mark on the sentence side before a unit tail hides the unit from the comparison of `numberWordsIn`');
+  it.todo('(#11899) drops "Có hai mươi bốn người." for a cited "Có hai mươi tư\ufe0f tư nhân.": a mark between two number words splits the cited run');
+});
