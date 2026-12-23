@@ -251,6 +251,22 @@ describe('Contract-field KYC consistency check & confidential AI exclusion (#118
       nationalId: null,
       companyName: null,
     });
+
+    // When one signer owns conflicting MST or CCCD values, return null rather than picking arbitrarily.
+    const ambiguous = extractContractKycExpectations(
+      [
+        { signerId: 'signer-b', fieldKey: 'mst_1', label: 'MST bên A', valueText: '0101111111' },
+        { signerId: 'signer-b', fieldKey: 'mst_2', label: 'MST bên B', valueText: '0312222222' },
+        { signerId: 'signer-b', fieldKey: 'cccd_1', label: 'Số CCCD', valueText: '079099111111' },
+        { signerId: 'signer-b', fieldKey: 'cccd_2', label: 'CCCD bảo lãnh', valueText: '079099222222' },
+      ],
+      'signer-b',
+    );
+    expect(ambiguous).toEqual({
+      taxCode: null,
+      nationalId: null,
+      companyName: null,
+    });
   });
 
   it('flags CCCD mismatch against contract field using masked last-4 digits in findings', () => {

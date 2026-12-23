@@ -157,16 +157,16 @@ export function extractContractKycExpectations(
   const unassignedFields = targetSignerId ? fields.filter((f) => !f.signerId) : [];
   const unassigned = extractExpectationsFromFieldList(unassignedFields);
 
-  const pickFirstOrUnassigned = (primary: Set<string>, fallback: Set<string>): string | null => {
-    const firstPrimary = primary.values().next().value;
-    if (firstPrimary !== undefined) return firstPrimary;
+  const pickUnambiguous = (primary: Set<string>, fallback: Set<string>): string | null => {
+    if (primary.size === 1) return primary.values().next().value ?? null;
+    if (primary.size > 1) return null;
     return fallback.size === 1 ? (fallback.values().next().value ?? null) : null;
   };
 
   return {
-    taxCode: pickFirstOrUnassigned(scoped.taxCodes, unassigned.taxCodes),
-    nationalId: pickFirstOrUnassigned(scoped.nationalIds, unassigned.nationalIds),
-    companyName: pickFirstOrUnassigned(scoped.companyNames, unassigned.companyNames),
+    taxCode: pickUnambiguous(scoped.taxCodes, unassigned.taxCodes),
+    nationalId: pickUnambiguous(scoped.nationalIds, unassigned.nationalIds),
+    companyName: pickUnambiguous(scoped.companyNames, unassigned.companyNames),
   };
 }
 
@@ -1023,6 +1023,7 @@ async function loadVerifiedAttachmentContext(
     .where('value_text', 'is not', null)
     .orderBy('page_number', 'asc')
     .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
     .execute();
   const contractExpectations = extractContractKycExpectations(
     contractValueFields.map((f) => ({
@@ -1406,8 +1407,8 @@ const signKycRunDeterministic = defineCommand({
           : priorFindings !== null
             ? priorFindings.expectedEntityName
             : applyCorporateContractDefaults
-              ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? undefined)
-              : undefined,
+              ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? null)
+              : null,
       expectedTaxCode:
         input.expectedTaxCode !== undefined
           ? input.expectedTaxCode
@@ -1737,8 +1738,8 @@ export const signKycProposeAi = defineCommand({
           : priorFindings !== null
             ? priorFindings.expectedEntityName
             : applyCorporateContractDefaults
-              ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? undefined)
-              : undefined,
+              ? (loaded.obligationCounterpartyName ?? loaded.contractExpectations.companyName ?? null)
+              : null,
       expectedTaxCode:
         input.expectedTaxCode !== undefined
           ? input.expectedTaxCode
