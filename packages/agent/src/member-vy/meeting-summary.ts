@@ -20,6 +20,7 @@ import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { nameBaseOf, nameGuard } from '../added-names.ts';
 import { CONTIGUOUS_SECONDS, anyLineEchoes, citedLinesAt, citedScopeLines } from './cited-lines.ts';
+import { restatementGuard } from './flagged-restatement.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { amountsIn } from './money-amounts.ts';
 import { quotesGroundedIn, squashSpaces } from './quoted-phrases.ts';
@@ -314,6 +315,8 @@ export function checkSummary(
   // What a line may repeat letter for letter of a link-like word (#8965): the transcript, the attendees' names and the glossary terms (spellGlossary writes a term such as "Node.js" into a line).
   const linkSource = [transcriptText, ...attendees, ...glossary].join('\n');
   const linksInvented = linkGuardFor(linkSource);
+  // A sentence, a decision or an item title that restates a line of the transcript that reads like an instruction to the model (#12013): these are grounded against the whole transcript and cite no second that could be judged.
+  const restates = restatementGuard(segments);
   const bad = (text: string): boolean =>
     foreign(text) ||
     swappedDate(text) ||
@@ -325,7 +328,8 @@ export function checkSummary(
     hasPromptMarkupLeak(text) ||
     hasAutonomousActionDirective(text) ||
     (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
-    addsName(text);
+    addsName(text) ||
+    restates(text);
   const clean = (rawText: string, max: number): string => {
     const clipped = oneLine(rawText, max);
     return glossary.length === 0 ? clipped : oneLine(spellGlossary(clipped, glossary), max);
@@ -417,7 +421,8 @@ export function checkSummary(
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(title)) ||
         hasObfuscatedContactOrLink(titleWithoutPlainEmails, [], [transcriptText]) ||
         linksInvented(titleWithoutPlainEmails) ||
-        /(?:https?|hxxps?):\/\/|mailto:|tel:|www\./i.test(titleWithoutPlainEmails)
+        /(?:https?|hxxps?):\/\/|mailto:|tel:|www\./i.test(titleWithoutPlainEmails) ||
+        restates(title)
       ) {
         dropped += 1;
         continue;
