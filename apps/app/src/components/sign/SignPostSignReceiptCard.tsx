@@ -129,7 +129,7 @@ export function SignPostSignReceiptCard({
             )}
             data-testid="post-sign-receipt-next-step"
           >
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-semibold text-muted-foreground">
               {t('nextStepHeading')}
             </p>
             <p className="mt-1 font-medium text-foreground [overflow-wrap:anywhere]">{nextStepMessage}</p>

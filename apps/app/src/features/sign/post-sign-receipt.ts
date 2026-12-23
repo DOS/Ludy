@@ -21,7 +21,7 @@ export interface PostSignReceiptInput {
   readonly title: string;
   readonly orgName?: string | null | undefined;
   readonly status: string;
-  readonly signerRole?: 'signer' | 'approver' | undefined;
+  readonly signerRole?: 'signer' | 'approver' | 'cc' | undefined;
   readonly signerName?: string | null | undefined;
   readonly roleLabel?: string | null | undefined;
   readonly signedAt?: string | null | undefined;

@@ -500,7 +500,7 @@ describe('SignPostSignReceiptCard mounted DOM print interaction (#12135)', () =>
     expect(printBtn?.getAttribute('class') ?? '').toContain('min-h-11');
 
     await act(async () => {
-      printBtn?.click();
+      printBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
 
     expect(printSpy).toHaveBeenCalledTimes(1);
@@ -542,7 +542,7 @@ describe('SignPostSignReceiptCard mounted DOM print interaction (#12135)', () =>
     expect(printBtn?.textContent).toContain('Print / Save receipt');
 
     await act(async () => {
-      printBtn?.click();
+      printBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
 
     expect(printSpy).toHaveBeenCalledTimes(1);
