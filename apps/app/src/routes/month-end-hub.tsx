@@ -66,6 +66,7 @@ import {
   GntReceiptAutoPrefill,
   buildGntPrefillPatch,
   isValidTaxFilingPeriodClient,
+  resetUnmodifiedGntField,
 } from '../components/tax-receipt-gnt-prefill.tsx';
 import { WormVerifierPanel } from '../components/worm-verifier-panel.tsx';
 import { VnOnlyRouteNotice } from '../components/vn-only-notice.tsx';
@@ -1534,6 +1535,15 @@ export function TaxFilingReceiptsPanel({
     setFileError(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
+    if (gntParsed) {
+      const prevPatch = buildGntPrefillPatch(gntParsed);
+      setReceiptNumber((curr) => resetUnmodifiedGntField(curr, prevPatch.receiptNumber, ''));
+      setSubmittedOn((curr) =>
+        resetUnmodifiedGntField(curr, prevPatch.submittedOn, defaultSubmittedOnRef.current),
+      );
+      setReturnKind((curr) => resetUnmodifiedGntField(curr, prevPatch.returnKind, 'vat_01_gtgt'));
+      setReceiptPeriod((curr) => resetUnmodifiedGntField(curr, prevPatch.period, month));
+    }
     setGntParsed(null);
     setSelectedFile(null);
     setHashing(false);

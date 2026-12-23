@@ -34,7 +34,11 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
-import { GntReceiptAutoPrefill, buildGntPrefillPatch } from '../components/tax-receipt-gnt-prefill.tsx';
+import {
+  GntReceiptAutoPrefill,
+  buildGntPrefillPatch,
+  resetUnmodifiedGntField,
+} from '../components/tax-receipt-gnt-prefill.tsx';
 import {
   DataTable,
   Empty,
@@ -367,6 +371,12 @@ export function FctPage() {
     setFileError(null);
     setReceiptNotice(null);
     setUploadedPrefill(null);
+    if (gntParsed) {
+      const prevPatch = buildGntPrefillPatch(gntParsed);
+      const prevReceiptNumber = prevPatch.receiptNumber?.slice(0, 120);
+      setReceiptNumber((curr) => resetUnmodifiedGntField(curr, prevReceiptNumber, ''));
+      setSubmittedOn((curr) => resetUnmodifiedGntField(curr, prevPatch.submittedOn, today));
+    }
     setGntParsed(null);
     setHashing(false);
     if (!file) {
