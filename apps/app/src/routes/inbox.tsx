@@ -480,7 +480,7 @@ export function InboxPage() {
           {activeCategory === 'social' ? (
             <SocialInboxCategoryPanel slug={slug} data={unifiedData} />
           ) : activeCategory === 'email' ? (
-            <EmailInboxCategoryPanel slug={slug} isManager={isManager} data={unifiedData} />
+            <EmailInboxCategoryPanel slug={slug} isManager={isManager} roleLoaded={Boolean(org.data?.role)} data={unifiedData} />
           ) : activeCategory === 'quotes-esign' ? (
             <QuotesEsignCategoryPanel slug={slug} modules={modules} bookCurrency={bookCurrency} data={unifiedData} />
           ) : (

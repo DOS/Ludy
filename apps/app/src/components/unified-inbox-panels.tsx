@@ -16,12 +16,11 @@ import { orpc } from '../lib/api.ts';
 import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import {
-  INBOX_RECENT_DECLINE_DAYS,
   aggregateInboxCounts,
-  countReportDeclinedQuotes,
   formatInboxBadge,
   isQuoteActionNeeded,
   isRecentDeclinedQuote,
+  isRecentEmailIssue,
   isSignEnvelopeActionNeeded,
   sortUnifiedStream,
   visibleInboxCategories,
@@ -328,7 +327,6 @@ export function useUnifiedInboxData({
 
   const needSocialDetails = socialOn && (activeCategory === 'all' || activeCategory === 'social');
   const needEmailIssues = emailOn && isManager;
-  const needQuotesDetails = crmOn && (activeCategory === 'all' || activeCategory === 'quotes-esign');
   const needQuotesSent = crmOn && activeCategory === 'quotes-esign';
   const needSignActive = signOn && (activeCategory === 'all' || activeCategory === 'quotes-esign');
 
@@ -388,16 +386,9 @@ export function useUnifiedInboxData({
     refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
   });
 
-  const quotesReportQuery = useQuery({
-    ...orpc.crm.quotes.report.queryOptions({ input: { days: INBOX_RECENT_DECLINE_DAYS } }),
-    enabled: crmOn,
-    staleTime: 60_000,
-    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
-  });
-
   const quotesDeclinedQuery = useQuery({
     ...orpc.crm.quotes.list.queryOptions({ input: { status: 'declined', limit: 20 } }),
-    enabled: needQuotesDetails,
+    enabled: crmOn,
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
@@ -440,14 +431,11 @@ export function useUnifiedInboxData({
       ...(emailBouncedQuery.data?.messages ?? []),
       ...(emailComplainedQuery.data?.messages ?? []),
       ...(emailFailedQuery.data?.messages ?? []),
-    ];
+    ].filter((msg) => isRecentEmailIssue(msg));
     return merged.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   }, [emailBouncedQuery.data?.messages, emailComplainedQuery.data?.messages, emailFailedQuery.data?.messages]);
 
-  const emailIssuesTotal =
-    (emailBouncedQuery.data?.total ?? 0) +
-    (emailComplainedQuery.data?.total ?? 0) +
-    (emailFailedQuery.data?.total ?? 0);
+  const emailIssuesTotal = emailIssues.length;
 
   const emailReplies = emailRepliesQuery.data?.conversations ?? [];
 
@@ -489,9 +477,7 @@ export function useUnifiedInboxData({
     return combined;
   }, [unacknowledgedSignDeclines, signInProgressQuery.data?.items, signSentQuery.data?.items]);
 
-  const recentDeclinedQuotesCount = quotesReportQuery.data
-    ? countReportDeclinedQuotes(quotesReportQuery.data)
-    : recentDeclinedQuotes.length;
+  const recentDeclinedQuotesCount = recentDeclinedQuotes.length;
 
   const counts = useMemo(
     () =>
@@ -624,7 +610,9 @@ export function useUnifiedInboxData({
     quotes,
     signEnvelopes,
     loading: {
-      social: socialOn && (socialConversationsQuery.isLoading || socialAttentionQuery.isLoading),
+      social:
+        socialOn &&
+        (socialConversationsQuery.isLoading || socialAttentionQuery.isLoading || socialReviewsQuery.isLoading),
       email:
         (needEmailIssues &&
           (emailBouncedQuery.isLoading || emailComplainedQuery.isLoading || emailFailedQuery.isLoading)) ||
@@ -634,7 +622,7 @@ export function useUnifiedInboxData({
         (signOn && (signDeclinedQuery.isLoading || signInProgressQuery.isLoading || signSentQuery.isLoading)),
     },
     errors: {
-      social: socialConversationsQuery.error ?? socialAttentionQuery.error ?? null,
+      social: socialConversationsQuery.error ?? socialAttentionQuery.error ?? socialReviewsQuery.error ?? null,
       email:
         (needEmailIssues ? (emailBouncedQuery.error ?? emailComplainedQuery.error ?? emailFailedQuery.error) : null) ??
         emailRepliesQuery.error ??
@@ -663,7 +651,6 @@ export function useUnifiedInboxData({
       },
       quotesEsign: () => {
         if (crmOn) {
-          void quotesReportQuery.refetch();
           void quotesDeclinedQuery.refetch();
           if (needQuotesSent) void quotesSentQuery.refetch();
         }
@@ -812,13 +799,15 @@ export function SocialInboxCategoryPanel({
         }
       />
 
+      {Boolean(data.errors.social) && (
+        <LoadError error={data.errors.social} refetch={data.refetch.social} isFetching={data.loading.social} />
+      )}
+
       {data.loading.social ? (
         <StreamRowSkeleton rows={4} />
-      ) : data.errors.social && totalItems === 0 ? (
-        <LoadError error={data.errors.social} refetch={data.refetch.social} isFetching={false} />
-      ) : totalItems === 0 ? (
+      ) : totalItems === 0 && !data.errors.social ? (
         <Empty title={t('social.emptyTitle')} hint={t('social.emptyHint')} />
-      ) : (
+      ) : totalItems === 0 ? null : (
         <div className="space-y-4">
           {data.socialConversations.length > 0 && (
             <Card className="p-4">
@@ -923,10 +912,12 @@ export function SocialInboxCategoryPanel({
 export function EmailInboxCategoryPanel({
   slug,
   isManager,
+  roleLoaded,
   data,
 }: {
   slug: string;
   isManager: boolean;
+  roleLoaded: boolean;
   data: UnifiedInboxLiveData;
 }) {
   const t = useTranslations('inbox.unified');
@@ -950,19 +941,21 @@ export function EmailInboxCategoryPanel({
         }
       />
 
-      {!isManager && (
+      {roleLoaded && !isManager && (
         <p className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground" data-testid="email-managers-only-hint">
           {t('email.managersOnlyHint')}
         </p>
       )}
 
-      {data.loading.email ? (
+      {Boolean(data.errors.email) && (
+        <LoadError error={data.errors.email} refetch={data.refetch.email} isFetching={data.loading.email} />
+      )}
+
+      {!roleLoaded || data.loading.email ? (
         <StreamRowSkeleton rows={4} />
-      ) : data.errors.email && totalItems === 0 ? (
-        <LoadError error={data.errors.email} refetch={data.refetch.email} isFetching={false} />
-      ) : totalItems === 0 ? (
+      ) : totalItems === 0 && !data.errors.email ? (
         <Empty title={t('email.emptyTitle')} hint={t('email.emptyHint')} />
-      ) : (
+      ) : totalItems === 0 ? null : (
         <div className="space-y-4">
           {data.emailReplies.length > 0 && (
             <Card className="p-4">
@@ -1075,13 +1068,15 @@ export function QuotesEsignCategoryPanel({
         }
       />
 
+      {Boolean(data.errors.quotesEsign) && (
+        <LoadError error={data.errors.quotesEsign} refetch={data.refetch.quotesEsign} isFetching={data.loading.quotesEsign} />
+      )}
+
       {data.loading.quotesEsign ? (
         <StreamRowSkeleton rows={4} />
-      ) : data.errors.quotesEsign && totalItems === 0 ? (
-        <LoadError error={data.errors.quotesEsign} refetch={data.refetch.quotesEsign} isFetching={false} />
-      ) : totalItems === 0 ? (
+      ) : totalItems === 0 && !data.errors.quotesEsign ? (
         <Empty title={t('quotesEsign.emptyTitle')} hint={t('quotesEsign.emptyHint')} />
-      ) : (
+      ) : totalItems === 0 ? null : (
         <div className="space-y-4">
           {crmOn && data.quotes.length > 0 && (
             <Card className="p-4">

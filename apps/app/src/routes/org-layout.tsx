@@ -70,10 +70,10 @@ import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
 import { totalMessengerUnread } from '../lib/messenger.ts';
 import {
-  INBOX_RECENT_DECLINE_DAYS,
   aggregateInboxCounts,
-  countReportDeclinedQuotes,
   formatInboxBadge,
+  isRecentDeclinedQuote,
+  isRecentEmailIssue,
 } from '../lib/unified-inbox.ts';
 import { unreadLabel } from '../lib/social-notifications.ts';
 import { canUseVy as hasVyPermission, isVyWorkspacePath } from '../lib/vy.ts';
@@ -342,26 +342,26 @@ export function OrgLayout() {
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
   });
-  const inboxQuotesReportQuery = useQuery({
-    ...orpc.crm.quotes.report.queryOptions({ input: { days: INBOX_RECENT_DECLINE_DAYS } }),
+  const inboxQuotesDeclinedQuery = useQuery({
+    ...orpc.crm.quotes.list.queryOptions({ input: { status: 'declined', limit: 20 } }),
     enabled: crmOn && Boolean(org),
     staleTime: 60_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
   const inboxEmailBouncedQuery = useQuery({
-    ...orpc.email.messages.queryOptions({ input: { status: 'bounced', limit: 1, offset: 0 } }),
+    ...orpc.email.messages.queryOptions({ input: { status: 'bounced', limit: 20, offset: 0 } }),
     enabled: emailOn && managerHere && Boolean(org),
     staleTime: 60_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
   const inboxEmailComplainedQuery = useQuery({
-    ...orpc.email.messages.queryOptions({ input: { status: 'complained', limit: 1, offset: 0 } }),
+    ...orpc.email.messages.queryOptions({ input: { status: 'complained', limit: 20, offset: 0 } }),
     enabled: emailOn && managerHere && Boolean(org),
     staleTime: 60_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
   const inboxEmailFailedQuery = useQuery({
-    ...orpc.email.messages.queryOptions({ input: { status: 'failed', limit: 1, offset: 0 } }),
+    ...orpc.email.messages.queryOptions({ input: { status: 'failed', limit: 20, offset: 0 } }),
     enabled: emailOn && managerHere && Boolean(org),
     staleTime: 60_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
@@ -372,11 +372,12 @@ export function OrgLayout() {
     staleTime: 60_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
-  const declinedQuotesCount = countReportDeclinedQuotes(inboxQuotesReportQuery.data);
-  const emailIssuesCount =
-    (inboxEmailBouncedQuery.data?.total ?? 0) +
-    (inboxEmailComplainedQuery.data?.total ?? 0) +
-    (inboxEmailFailedQuery.data?.total ?? 0);
+  const declinedQuotesCount = (inboxQuotesDeclinedQuery.data?.items ?? []).filter((q) => isRecentDeclinedQuote(q)).length;
+  const emailIssuesCount = [
+    ...(inboxEmailBouncedQuery.data?.messages ?? []),
+    ...(inboxEmailComplainedQuery.data?.messages ?? []),
+    ...(inboxEmailFailedQuery.data?.messages ?? []),
+  ].filter((msg) => isRecentEmailIssue(msg)).length;
   const esignDeclinedCount = (inboxSignDeclinedQuery.data?.items ?? []).filter(
     (env) => !env.declineAcknowledgedAt,
   ).length;

@@ -101,8 +101,20 @@ export function isEmailIssueStatus(status: string): boolean {
   return status === 'bounced' || status === 'complained' || status === 'failed';
 }
 
-/** Recent window (days) for declined CRM quotes to surface as actionable inbox work (#11990). */
+/** Recent window (days) for email alerts and declined CRM quotes to surface as actionable inbox work (#11990). */
 export const INBOX_RECENT_DECLINE_DAYS = 30;
+
+/** True when an email alert status is actionable and updated within the recent window (default 30 days). */
+export function isRecentEmailIssue(
+  message: { status: string; updatedAt: string },
+  nowMs: number = Date.now(),
+  windowDays: number = INBOX_RECENT_DECLINE_DAYS,
+): boolean {
+  if (!isEmailIssueStatus(message.status)) return false;
+  const updatedMs = Date.parse(message.updatedAt);
+  if (!Number.isFinite(updatedMs)) return false;
+  return nowMs - updatedMs <= windowDays * 24 * 60 * 60 * 1000;
+}
 
 /** True for CRM quotes needing follow-up or revision review (declined or open sent quotes). */
 export function isQuoteActionNeeded(quote: { status: string }): boolean {

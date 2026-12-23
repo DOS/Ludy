@@ -18,6 +18,7 @@ import {
   isInboxWorkspacePath,
   isQuoteActionNeeded,
   isRecentDeclinedQuote,
+  isRecentEmailIssue,
   isSignEnvelopeActionNeeded,
   resolveInboxCategory,
   sortUnifiedStream,
@@ -229,8 +230,13 @@ describe('unified-inbox pure helpers (#11990)', () => {
     expect(isSignEnvelopeActionNeeded({ status: 'completed' })).toBe(false);
 
     const nowMs = Date.parse('2026-12-23T00:00:00Z');
+    // Old quote created 45 days ago but declined recently counts as actionable; stale declines > 30d do not.
     expect(isRecentDeclinedQuote({ status: 'declined', updatedAt: '2026-12-20T00:00:00Z' }, nowMs)).toBe(true);
     expect(isRecentDeclinedQuote({ status: 'declined', updatedAt: '2026-10-01T00:00:00Z' }, nowMs)).toBe(false);
+    // Email alerts also enforce the 30-day recency window so historical campaign bounces never stick badges at 99+.
+    expect(isRecentEmailIssue({ status: 'bounced', updatedAt: '2026-12-20T00:00:00Z' }, nowMs)).toBe(true);
+    expect(isRecentEmailIssue({ status: 'bounced', updatedAt: '2026-10-01T00:00:00Z' }, nowMs)).toBe(false);
+    expect(isRecentEmailIssue({ status: 'delivered', updatedAt: '2026-12-20T00:00:00Z' }, nowMs)).toBe(false);
     expect(
       countReportDeclinedQuotes({
         byStatus: [{ status: 'declined', count: 2 }],
@@ -303,6 +309,7 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
     });
     state.qc.setQueryData(['social', 'attentionInbox', {}], { total: 0, channels: [], posts: [] });
     state.qc.setQueryData(['social', 'reviewInbox', {}], { total: 0, items: [] });
+    const recentIso = new Date().toISOString();
     state.qc.setQueryData(['email', 'messages', { status: 'bounced', limit: 20, offset: 0 }], {
       messages: [
         {
@@ -311,7 +318,7 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
           status: 'bounced',
           templateKey: 'campaign_dec',
           errorCode: '550',
-          updatedAt: '2026-12-22T09:00:00Z',
+          updatedAt: recentIso,
         },
       ],
       total: 1,
@@ -319,11 +326,6 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
     state.qc.setQueryData(['email', 'messages', { status: 'complained', limit: 20, offset: 0 }], { messages: [], total: 0 });
     state.qc.setQueryData(['email', 'messages', { status: 'failed', limit: 20, offset: 0 }], { messages: [], total: 0 });
     state.qc.setQueryData(['conversations', 'list', { kind: 'email', status: 'new', limit: 20 }], { conversations: [], more: false });
-    state.qc.setQueryData(['crm', 'quotes', 'report', { days: 30 }], {
-      days: 30,
-      sent: { count: 1, total: '15000000' },
-      byStatus: [{ status: 'declined', count: 1, total: '15000000' }],
-    });
     state.qc.setQueryData(['crm', 'quotes', 'list', { status: 'declined', limit: 20 }], {
       items: [
         {
@@ -335,7 +337,8 @@ describe('Unified InboxPage category switching & rendering (#11990)', () => {
           status: 'declined',
           total: '15000000',
           currency: 'VND',
-          updatedAt: new Date().toISOString(),
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: recentIso,
         },
       ],
       next: null,
