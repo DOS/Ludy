@@ -88,10 +88,11 @@ const addsUnsaid = (cited: string, label: string, text: string): boolean =>
   nameGuard([cited, label], { prose: true, foldMarks: true })(text) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
 const labelOf = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 80);
-// A speaker as one person, whatever the hidden characters and the case of the label: NFKC, format characters and the Hangul and Braille fillers dropped, lower case. A label that folds to nothing is no speaker (it reads as every speaker).
+// A speaker as one person, whatever the hidden characters and the case of the label: NFKC, format and control characters and every default-ignorable code point (the Hangul and Braille fillers, the combining grapheme joiner, the variation
+// selectors, U+180B to U+180F) dropped, lower case. A label that folds to nothing is no speaker (it reads as every speaker, and its own lines read as every speaker's).
 const foldedLabel = (value: string): string =>
   safeNormalize(labelOf(value), 'NFKC')
-    .replace(/[\p{Cf}\p{Cc}\u115f\u1160\u3164\u2800]/gu, '')
+    .replace(/[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
     .replace(/\s+/gu, ' ')
     .trim()
     .toLowerCase();
@@ -129,6 +130,15 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   const partsOfKey = new Map<string, Map<number, string[]>>();
   for (const s of segments) {
     const label = labelOf(s.speakerLabel);
+    const atSecond = partsAt.get(wholeSecond(s.startSeconds)) ?? [];
+    atSecond.push(s.text);
+    partsAt.set(wholeSecond(s.startSeconds), atSecond);
+    const key = foldedLabel(s.speakerLabel);
+    const byKey = partsOfKey.get(key) ?? new Map<number, string[]>();
+    const ofKey = byKey.get(wholeSecond(s.startSeconds)) ?? [];
+    ofKey.push(s.text);
+    byKey.set(wholeSecond(s.startSeconds), ofKey);
+    partsOfKey.set(key, byKey);
     if (label === '') continue;
     const bySecond = secondsOf.get(label) ?? new Map<number, Set<string>>();
     const second = wholeSecond(s.startSeconds);
@@ -139,15 +149,6 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     const said = wordsOf.get(label) ?? new Map<number, string>();
     said.set(second, [said.get(second), s.text].filter((part) => part !== undefined).join(' '));
     wordsOf.set(label, said);
-    const atSecond = partsAt.get(second) ?? [];
-    atSecond.push(s.text);
-    partsAt.set(second, atSecond);
-    const key = foldedLabel(s.speakerLabel);
-    const byKey = partsOfKey.get(key) ?? new Map<number, string[]>();
-    const ofKey = byKey.get(second) ?? [];
-    ofKey.push(s.text);
-    byKey.set(second, ofKey);
-    partsOfKey.set(key, byKey);
   }
   // The verdicts, each computed once: "ANY line of ANY speaker that starts at this whole second reads like an instruction" per second, and "ANY line of THIS speaker (folded label) that starts at this second does" per (speaker, second). A model
   // may cite the same second for dozens of items, and a pile of segments in one second (a transcriber that splits a turn into thousands of pieces) would otherwise be read again for each of them (#9323 slice 1). A commitment is judged by the
@@ -167,7 +168,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     keyVerdict.set(key, bySecond);
     const known = bySecond.get(second);
     if (known !== undefined) return known;
-    const verdict = anyLineReadsLikeInstruction(partsOfKey.get(key)?.get(second) ?? []);
+    // The lines under a label that folds to nothing read as every speaker's line.
+    const verdict = anyLineReadsLikeInstruction([...(partsOfKey.get(key)?.get(second) ?? []), ...(partsOfKey.get('')?.get(second) ?? [])]);
     bySecond.set(second, verdict);
     return verdict;
   };

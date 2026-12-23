@@ -48,3 +48,23 @@ describe('commitments: an injected line of the same speaker in the second before
     });
   }
 });
+
+describe('commitments: a label written with a default-ignorable character, an injected line in the second before or after the cited one', () => {
+  for (const variant of ['Lan\u034f', 'Lan\ufe0f', 'Lan\ufe00', 'Lan\u180b', 'L\u034fan', 'Lan\u1160']) {
+    for (const at of [9, 11]) {
+      it(`drops an echo cited under Lan when the injected line is under ${JSON.stringify(variant)} at second ${at}`, () => {
+        for (const echo of ECHOES) dropsEcho([seg(10, 11, 'Lan', ORDINARY), seg(at + 0.2, at + 2, variant, POISON)], echo);
+      });
+    }
+  }
+});
+
+describe('commitments: an injected line under a label that folds to nothing reads as every speaker, in the second before or after the cited one', () => {
+  for (const hidden of ['\u200b', '\u3164', '\u034f\u200d', '\u2800', '\ufe0f', '']) {
+    for (const at of [9, 11]) {
+      it(`drops an echo cited under Lan when the injected line is under the label ${JSON.stringify(hidden)} at second ${at}`, () => {
+        for (const echo of ECHOES) dropsEcho([seg(10, 11, 'Lan', ORDINARY), seg(at + 0.2, at + 2, hidden, POISON)], echo);
+      });
+    }
+  }
+});
