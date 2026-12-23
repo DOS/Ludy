@@ -3190,11 +3190,22 @@ const zPostmarkStream = z
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)
   .nullable()
   .optional();
+export const EMAIL_PROVIDER_RESERVED_POSTMARK_WEBHOOK_HEADERS: ReadonlySet<string> = new Set([
+  'authorization',
+  'connection',
+  'content-length',
+  'content-type',
+  'cookie',
+  'host',
+  'transfer-encoding',
+]);
+
 const zPostmarkWebhookHeader = z
   .string()
   .trim()
   .toLowerCase()
   .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
+  .refine((v) => !EMAIL_PROVIDER_RESERVED_POSTMARK_WEBHOOK_HEADERS.has(v), 'reserved HTTP header name')
   .nullable()
   .optional();
 
@@ -3253,7 +3264,8 @@ export const zEmailProviderConfigureInput = z.strictObject({
   postmarkMessageStream: zPostmarkStream.transform((v) => v ?? null),
   postmarkBroadcastStream: zPostmarkStream.transform((v) => v ?? null),
   postmarkWebhookSecretHeader: zPostmarkWebhookHeader.transform((v) => v ?? null),
-  credential: zEmailProviderSealedEnvelope,
+  credential: zEmailProviderSealedEnvelope.nullable().default(null),
+  webhookAction: z.enum(['keep', 'set', 'clear']).default('clear'),
   webhookCredential: zEmailProviderSealedEnvelope.nullable().default(null),
 });
 export type EmailProviderConfigureInput = z.infer<typeof zEmailProviderConfigureInput>;
@@ -3283,6 +3295,7 @@ export type EmailProviderRecordHealthInput = z.infer<typeof zEmailProviderRecord
 export const zEmailProviderRecordAuthFailureInput = z.strictObject({
   accountId: zId,
   code: z.string().trim().min(1).max(64),
+  expectedAccountUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 export type EmailProviderRecordAuthFailureInput = z.infer<typeof zEmailProviderRecordAuthFailureInput>;
 

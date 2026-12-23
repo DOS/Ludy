@@ -682,8 +682,9 @@ TO ludy_app;
 -- ============================================================================
 -- 6. Worker-only dispatch, webhook claim, and credential-reseal definers (ludy_worker)
 -- ============================================================================
-CREATE OR REPLACE FUNCTION ludy_email.provider_account_worker_get(
-  p_org uuid
+CREATE OR REPLACE FUNCTION ludy_email.provider_account_worker_for_mail(
+  p_org uuid,
+  p_message_id uuid
 )
 RETURNS TABLE (
   account_id uuid,
@@ -695,7 +696,9 @@ RETURNS TABLE (
   postmark_message_stream text,
   postmark_broadcast_stream text,
   key_id text,
-  envelope bytea
+  envelope bytea,
+  account_updated_at timestamptz,
+  default_sender_domain text
 )
 LANGUAGE plpgsql
 STABLE
@@ -706,6 +709,8 @@ BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'EMAIL_PROVIDER_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
+  -- Strictly scope BYO dispatch to Email-app templates (email.*) so auth/OTP/signing/HR/private-member
+  -- mail stays on Ludy's trusted platform mailer and never leaks to a tenant's third-party ESP dashboard.
   RETURN QUERY
   SELECT
     a.id AS account_id,
@@ -717,16 +722,27 @@ BEGIN
     a.postmark_message_stream,
     a.postmark_broadcast_stream,
     s.key_id,
-    s.envelope
-  FROM ludy_email.provider_account a
+    s.envelope,
+    a.updated_at AS account_updated_at,
+    (
+      SELECT sd.domain
+      FROM ludy_email.sender_domain sd
+      WHERE sd.org_id = a.org_id AND sd.status = 'verified'
+      ORDER BY sd.verified_at ASC NULLS LAST, sd.id ASC
+      LIMIT 1
+    ) AS default_sender_domain
+  FROM ludy_kernel.mail_message m
+  JOIN ludy_email.provider_account a
+    ON a.org_id = m.org_id AND a.is_active IS TRUE
   JOIN ludy_kernel.tenant t
     ON t.org_id = a.org_id AND t.status = 'active'
   LEFT JOIN ludy_email.provider_account_secret s
     ON s.org_id = a.org_id
    AND s.provider_account_id = a.id
    AND s.purpose = 'outbound'
-  WHERE a.org_id = p_org
-    AND a.is_active IS TRUE
+  WHERE m.org_id = p_org
+    AND m.id = p_message_id
+    AND m.template_key LIKE 'email.%'
     AND ludy_kernel.org_app_on(a.org_id, 'email')
   LIMIT 1;
 END $$;
@@ -910,7 +926,7 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION
-  ludy_email.provider_account_worker_get(uuid),
+  ludy_email.provider_account_worker_for_mail(uuid, uuid),
   ludy_email.provider_event_claim(integer),
   ludy_email.provider_account_secret_reseal_due(text, integer, timestamptz, uuid),
   ludy_email.provider_account_secret_key_counts(),
@@ -929,7 +945,7 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format(
       'REVOKE ALL ON FUNCTION '
-      'ludy_email.provider_account_worker_get(uuid), '
+      'ludy_email.provider_account_worker_for_mail(uuid, uuid), '
       'ludy_email.provider_event_claim(integer), '
       'ludy_email.provider_account_secret_reseal_due(text, integer, timestamptz, uuid), '
       'ludy_email.provider_account_secret_key_counts(), '
@@ -941,13 +957,131 @@ BEGIN
 END $$;
 
 GRANT EXECUTE ON FUNCTION
-  ludy_email.provider_account_worker_get(uuid),
+  ludy_email.provider_account_worker_for_mail(uuid, uuid),
   ludy_email.provider_event_claim(integer),
   ludy_email.provider_account_secret_reseal_due(text, integer, timestamptz, uuid),
   ludy_email.provider_account_secret_key_counts(),
   ludy_email.provider_account_secret_reseal_get(uuid, uuid),
   ludy_email.provider_account_secret_reseal(uuid, uuid, text, text, text, bytea)
 TO ludy_worker;
+
+-- ============================================================================
+-- 6b. Restate ludy_kernel.mail_queued_due() for per-row ambiguous retry safety,
+--     same-account pinning, and BYO auth_error pause on email.* mail (#11940)
+-- ============================================================================
+-- migration-lint: cross-module #11940 update ludy_kernel.mail_queued_due for per-row retry_safety, account-pinned ambiguous retries, and BYO auth_error pause on email.* rows
+CREATE OR REPLACE FUNCTION ludy_kernel.mail_queued_due(p_limit int, p_stale_seconds int, p_retry_ambiguous boolean)
+RETURNS TABLE (org_id uuid, message_id uuid, stream text, state text, attempts int)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT d.org_id, d.id, d.stream, d.state, d.attempts FROM (
+    SELECT m.org_id, m.id, m.stream, 'queued'::text AS state, m.attempts, COALESCE(m.scheduled_at, m.created_at) AS due_at
+    FROM ludy_kernel.mail_message m
+    WHERE (
+      m.status = 'queued'
+      OR (m.status = 'scheduled' AND m.scheduled_at IS NOT NULL AND m.scheduled_at <= pg_catalog.now())
+    )
+      AND (
+        m.source IS DISTINCT FROM 'email.api_v1'
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ludy_email.marketing_setting ms
+          WHERE ms.org_id = m.org_id
+            AND ms.api_guard_paused_at IS NOT NULL
+        )
+      )
+      AND (
+        m.template_key NOT LIKE 'email.%'
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ludy_email.provider_account pa
+          WHERE pa.org_id = m.org_id
+            AND pa.is_active IS TRUE
+            AND pa.status = 'auth_error'
+            AND ludy_kernel.org_app_on(m.org_id, 'email')
+        )
+      )
+    UNION ALL
+    SELECT m.org_id, m.id, m.stream, 'stale', m.attempts, m.created_at AS due_at
+    FROM ludy_kernel.mail_message m
+    JOIN ludy_kernel.external_call e ON e.org_id = m.org_id AND e.key = 'mail:' || m.id::text || ':' || m.attempts::text
+    WHERE m.status = 'sending' AND e.state = 'started'
+      AND e.started_at < pg_catalog.now() - pg_catalog.make_interval(secs => GREATEST(COALESCE(p_stale_seconds, 600), 60))
+    UNION ALL
+    SELECT m.org_id, m.id, m.stream, 'ambiguous', m.attempts, m.created_at AS due_at
+    FROM ludy_kernel.mail_message m
+    JOIN ludy_kernel.external_call e
+      ON e.org_id = m.org_id
+     AND e.key = 'mail:' || m.id::text || ':' || m.attempts::text
+    LEFT JOIN ludy_email.provider_account pa
+      ON pa.org_id = m.org_id
+     AND pa.is_active IS TRUE
+     AND m.template_key LIKE 'email.%'
+     AND ludy_kernel.org_app_on(m.org_id, 'email')
+    WHERE m.status = 'ambiguous'
+      AND m.stream <> 'marketing'
+      AND m.attempts < 3
+      AND m.updated_at < pg_catalog.now() - interval '5 minutes'
+      AND e.retry_safety IN ('idempotent', 'safe')
+      AND (
+        (
+          pa.id IS NOT NULL
+          AND pa.status = 'active'
+          AND pa.provider = 'resend'
+          AND e.target = 'resend'
+          AND e.request_hash = (
+            'sha256:' || pg_catalog.encode(
+              pg_catalog.sha256(pg_catalog.convert_to('mail-account:resend:' || pa.id::text, 'UTF8')),
+              'hex'
+            )
+          )
+        )
+        OR (
+          pa.id IS NULL
+          AND COALESCE(p_retry_ambiguous, false)
+          AND (
+            e.request_hash IS NULL
+            OR e.request_hash = (
+              'sha256:' || pg_catalog.encode(
+                pg_catalog.sha256(pg_catalog.convert_to('mail-account:' || e.target || ':platform', 'UTF8')),
+                'hex'
+              )
+            )
+          )
+        )
+      )
+      AND (
+        m.source IS DISTINCT FROM 'email.api_v1'
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ludy_email.marketing_setting ms
+          WHERE ms.org_id = m.org_id
+            AND ms.api_guard_paused_at IS NOT NULL
+        )
+      )
+  ) d
+  JOIN ludy_kernel.tenant t ON t.org_id = d.org_id AND t.status = 'active'
+  ORDER BY (d.state = 'queued' AND d.stream = 'marketing'), d.due_at
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 1000)
+$$;
+
+-- migration-lint: cross-module #11940 restated mail_queued_due EXECUTE matrix: revoke from PUBLIC
+REVOKE ALL ON FUNCTION ludy_kernel.mail_queued_due(int, int, boolean) FROM PUBLIC;
+-- migration-lint: cross-module #11940 restated mail_queued_due EXECUTE matrix: revoke from non-owner roles
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('anon', 'authenticated', 'supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    -- migration-lint: cross-module #11940 restated mail_queued_due EXECUTE matrix: revoke from non-owner roles
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.mail_queued_due(int, int, boolean) FROM %I', v_role);
+  END LOOP;
+END $$;
+-- migration-lint: cross-module #11940 restated mail_queued_due EXECUTE matrix: grant to ludy_worker only
+GRANT EXECUTE ON FUNCTION ludy_kernel.mail_queued_due(int, int, boolean) TO ludy_worker;
 
 -- ============================================================================
 -- 7. Restate ludy_kernel.org_purge(integer) to wipe all 3 BYO email tables

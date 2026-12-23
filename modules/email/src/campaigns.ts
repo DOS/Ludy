@@ -75,6 +75,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadAudienceRow, resolveSubscribedAudienceCandidates } from './audiences.ts';
 import { resolveFrom, type SenderDomainState } from './domain.ts';
+import { activeProviderAccountOf } from './provider.ts';
 import {
   buildRankedCampaignLinkBreakdown,
   campaignContentHash,
@@ -677,6 +678,7 @@ async function computeGuardMetrics(
   `.execute(ctx.trx);
   const apiDailySentToday = Number(apiTodayRows[0]?.cnt ?? 0);
   const evalResult = evaluateMarketingGuardRates({ sentCount, complaintCount, hardBounceCount });
+  const activeByo = await activeProviderAccountOf(ctx);
 
   return {
     metrics: {
@@ -691,7 +693,7 @@ async function computeGuardMetrics(
       sentThisMonth,
       effectiveMonthlyCap: setting.monthlySendCap ?? defaultMonthlySendCap(),
       apiDailySentToday,
-      complaintsSupported: complaintsSupported(),
+      complaintsSupported: activeByo ? activeByo.webhook_configured : complaintsSupported(),
     },
     breached: evalResult.breached,
     pauseReason: evalResult.reason,

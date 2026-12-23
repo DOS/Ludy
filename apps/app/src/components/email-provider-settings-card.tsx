@@ -22,11 +22,14 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { StepUpPrompt } from './two-factor.tsx';
 import { CardSkeleton, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
+
+export type EmailProviderStepUpAction = 'save' | 'test' | 'disconnect';
 
 export interface EmailProviderSettingsViewProps {
   data: EmailProviderGetResult;
@@ -36,6 +39,10 @@ export interface EmailProviderSettingsViewProps {
   saveError: unknown;
   testError: unknown;
   disconnectError: unknown;
+  stepUpAction?: EmailProviderStepUpAction | null;
+  onStepUpVerified?: () => void;
+  onStepUpCancel?: () => void;
+  onResetErrors?: () => void;
   onSave: (input: EmailProviderConfigureCall) => void;
   onTest: () => void;
   onDisconnect: () => void;
@@ -61,6 +68,10 @@ export function EmailProviderSettingsView({
   saveError,
   testError,
   disconnectError,
+  stepUpAction = null,
+  onStepUpVerified,
+  onStepUpCancel,
+  onResetErrors,
   onSave,
   onTest,
   onDisconnect,
@@ -105,6 +116,7 @@ export function EmailProviderSettingsView({
   const webhookDisplayUrl = account ? (account.webhookUrl ?? account.webhookPath) : null;
 
   function openEditor() {
+    onResetErrors?.();
     setProvider(initialProviderOf(account));
     setResendApiKey('');
     setResendWebhookSecret('');
@@ -179,6 +191,14 @@ export function EmailProviderSettingsView({
   }
 
   const busy = saving || testing || disconnecting;
+  const stepUpLabel =
+    stepUpAction === 'save'
+      ? t('stepUpSave')
+      : stepUpAction === 'test'
+        ? t('stepUpTest')
+        : stepUpAction === 'disconnect'
+          ? t('stepUpDisconnect')
+          : null;
 
   return (
     <Card padding="md" className="space-y-4" data-testid="email-provider-settings-card">
@@ -206,6 +226,17 @@ export function EmailProviderSettingsView({
           )}
         </div>
       </div>
+
+      {stepUpLabel ? (
+        <div data-testid="email-provider-step-up">
+          <StepUpPrompt
+            enroll={false}
+            action={stepUpLabel}
+            onVerified={() => onStepUpVerified?.()}
+            onCancel={() => onStepUpCancel?.()}
+          />
+        </div>
+      ) : null}
 
       {account?.status === 'auth_error' && (
         <div
@@ -390,8 +421,8 @@ export function EmailProviderSettingsView({
             </p>
           )}
 
-          {testError ? <ErrorText>{errorMessage(testError)}</ErrorText> : null}
-          {disconnectError ? <ErrorText>{errorMessage(disconnectError)}</ErrorText> : null}
+          {testError && !isStepUpRequired(testError) ? <ErrorText>{errorMessage(testError)}</ErrorText> : null}
+          {disconnectError && !isStepUpRequired(disconnectError) ? <ErrorText>{errorMessage(disconnectError)}</ErrorText> : null}
         </div>
       )}
 
@@ -404,19 +435,21 @@ export function EmailProviderSettingsView({
           <p className="text-xs text-muted-foreground">{t('mfaSecurityNote')}</p>
 
           <Field id={`${baseId}-provider`} label={t('fields.provider')}>
-            <NativeSelect
-              id={`${baseId}-provider`}
-              value={provider}
-              onChange={(e) => setProvider(e.target.value as EmailByoProvider)}
-              disabled={saving}
-              data-testid="email-provider-select"
-            >
-              {EMAIL_BYO_PROVIDERS.map((item) => (
-                <NativeSelectOption key={item} value={item}>
-                  {providerDisplayName(t, item)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            {(control) => (
+              <NativeSelect
+                {...control}
+                value={provider}
+                onChange={(e) => setProvider(e.target.value as EmailByoProvider)}
+                disabled={saving}
+                data-testid="email-provider-select"
+              >
+                {EMAIL_BYO_PROVIDERS.map((item) => (
+                  <NativeSelectOption key={item} value={item}>
+                    {providerDisplayName(t, item)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
           </Field>
 
           {provider === 'resend' && (
@@ -426,41 +459,49 @@ export function EmailProviderSettingsView({
                 label={t('fields.resendApiKey')}
                 hint={isUpdatingSameProvider ? t('keepSecretHint', { hint: account.maskedKeyHint }) : t('fields.resendApiKeyHint')}
               >
-                <Input
-                  id={`${baseId}-resend-key`}
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={resendApiKey}
-                  onChange={(e) => setResendApiKey(e.target.value)}
-                  placeholder="re_..."
-                  required={!isUpdatingSameProvider}
-                  disabled={saving}
-                  data-testid="email-provider-resend-api-key"
-                />
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={resendApiKey}
+                    onChange={(e) => setResendApiKey(e.target.value)}
+                    placeholder="re_..."
+                    required={!isUpdatingSameProvider}
+                    disabled={saving}
+                    data-testid="email-provider-resend-api-key"
+                  />
+                )}
               </Field>
               <Field
                 id={`${baseId}-resend-webhook`}
                 label={t('fields.resendWebhookSecret')}
                 hint={t('fields.resendWebhookSecretHint')}
               >
-                <Input
-                  id={`${baseId}-resend-webhook`}
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={resendWebhookSecret}
-                  onChange={(e) => setResendWebhookSecret(e.target.value)}
-                  placeholder="whsec_..."
-                  disabled={saving || clearResendWebhookSecret}
-                  data-testid="email-provider-resend-webhook-secret"
-                />
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={resendWebhookSecret}
+                    onChange={(e) => setResendWebhookSecret(e.target.value)}
+                    placeholder="whsec_..."
+                    disabled={saving || clearResendWebhookSecret}
+                    data-testid="email-provider-resend-webhook-secret"
+                  />
+                )}
               </Field>
               {isUpdatingSameProvider && account.webhookConfigured && (
                 <label className="flex min-h-[44px] items-center gap-2 text-xs text-foreground">
                   <Checkbox
                     checked={clearResendWebhookSecret}
-                    onCheckedChange={(checked) => setClearResendWebhookSecret(checked === true)}
+                    onCheckedChange={(checked) => {
+                      const next = checked === true;
+                      setClearResendWebhookSecret(next);
+                      if (next) setResendWebhookSecret('');
+                    }}
                     disabled={saving}
                   />
                   <span>{t('fields.clearWebhookSecret')}</span>
@@ -472,19 +513,21 @@ export function EmailProviderSettingsView({
           {provider === 'ses' && (
             <div className="space-y-3">
               <Field id={`${baseId}-ses-region`} label={t('fields.sesRegion')}>
-                <NativeSelect
-                  id={`${baseId}-ses-region`}
-                  value={sesRegion}
-                  onChange={(e) => setSesRegion(e.target.value as EmailProviderSesRegion)}
-                  disabled={saving}
-                  data-testid="email-provider-ses-region"
-                >
-                  {EMAIL_PROVIDER_SES_REGIONS.map((region) => (
-                    <NativeSelectOption key={region} value={region}>
-                      {region}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                {(control) => (
+                  <NativeSelect
+                    {...control}
+                    value={sesRegion}
+                    onChange={(e) => setSesRegion(e.target.value as EmailProviderSesRegion)}
+                    disabled={saving}
+                    data-testid="email-provider-ses-region"
+                  >
+                    {EMAIL_PROVIDER_SES_REGIONS.map((region) => (
+                      <NativeSelectOption key={region} value={region}>
+                        {region}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
               </Field>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field
@@ -492,35 +535,39 @@ export function EmailProviderSettingsView({
                   label={t('fields.sesAccessKeyId')}
                   hint={isUpdatingSameProvider ? t('keepSecretHint', { hint: account.maskedKeyHint }) : undefined}
                 >
-                  <Input
-                    id={`${baseId}-ses-access`}
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={sesAccessKeyId}
-                    onChange={(e) => setSesAccessKeyId(e.target.value)}
-                    placeholder="AKIA..."
-                    required={!isUpdatingSameProvider}
-                    disabled={saving}
-                    data-testid="email-provider-ses-access-key"
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={sesAccessKeyId}
+                      onChange={(e) => setSesAccessKeyId(e.target.value)}
+                      placeholder="AKIA..."
+                      required={!isUpdatingSameProvider}
+                      disabled={saving}
+                      data-testid="email-provider-ses-access-key"
+                    />
+                  )}
                 </Field>
                 <Field
                   id={`${baseId}-ses-secret`}
                   label={t('fields.sesSecretAccessKey')}
                   hint={isUpdatingSameProvider ? t('keepSecretOnlyHint') : undefined}
                 >
-                  <Input
-                    id={`${baseId}-ses-secret`}
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={sesSecretAccessKey}
-                    onChange={(e) => setSesSecretAccessKey(e.target.value)}
-                    required={!isUpdatingSameProvider}
-                    disabled={saving}
-                    data-testid="email-provider-ses-secret-key"
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={sesSecretAccessKey}
+                      onChange={(e) => setSesSecretAccessKey(e.target.value)}
+                      required={!isUpdatingSameProvider}
+                      disabled={saving}
+                      data-testid="email-provider-ses-secret-key"
+                    />
+                  )}
                 </Field>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -529,30 +576,34 @@ export function EmailProviderSettingsView({
                   label={t('fields.sesConfigurationSet')}
                   hint={t('fields.optionalHint')}
                 >
-                  <Input
-                    id={`${baseId}-ses-config-set`}
-                    type="text"
-                    value={sesConfigurationSet}
-                    onChange={(e) => setSesConfigurationSet(e.target.value)}
-                    placeholder="my-config-set"
-                    disabled={saving}
-                    data-testid="email-provider-ses-config-set"
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="text"
+                      value={sesConfigurationSet}
+                      onChange={(e) => setSesConfigurationSet(e.target.value)}
+                      placeholder="my-config-set"
+                      disabled={saving}
+                      data-testid="email-provider-ses-config-set"
+                    />
+                  )}
                 </Field>
                 <Field
                   id={`${baseId}-ses-sns-arn`}
                   label={t('fields.sesSnsTopicArn')}
                   hint={t('fields.sesSnsTopicArnHint')}
                 >
-                  <Input
-                    id={`${baseId}-ses-sns-arn`}
-                    type="text"
-                    value={sesSnsTopicArn}
-                    onChange={(e) => setSesSnsTopicArn(e.target.value)}
-                    placeholder={`arn:aws:sns:${sesRegion}:123456789012:ses-events`}
-                    disabled={saving}
-                    data-testid="email-provider-ses-sns-arn"
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="text"
+                      value={sesSnsTopicArn}
+                      onChange={(e) => setSesSnsTopicArn(e.target.value)}
+                      placeholder={`arn:aws:sns:${sesRegion}:123456789012:ses-events`}
+                      disabled={saving}
+                      data-testid="email-provider-ses-sns-arn"
+                    />
+                  )}
                 </Field>
               </div>
             </div>
@@ -565,17 +616,19 @@ export function EmailProviderSettingsView({
                 label={t('fields.postmarkServerToken')}
                 hint={isUpdatingSameProvider ? t('keepSecretHint', { hint: account.maskedKeyHint }) : undefined}
               >
-                <Input
-                  id={`${baseId}-pm-token`}
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={postmarkServerToken}
-                  onChange={(e) => setPostmarkServerToken(e.target.value)}
-                  required={!isUpdatingSameProvider}
-                  disabled={saving}
-                  data-testid="email-provider-postmark-token"
-                />
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={postmarkServerToken}
+                    onChange={(e) => setPostmarkServerToken(e.target.value)}
+                    required={!isUpdatingSameProvider}
+                    disabled={saving}
+                    data-testid="email-provider-postmark-token"
+                  />
+                )}
               </Field>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field
@@ -583,28 +636,32 @@ export function EmailProviderSettingsView({
                   label={t('fields.postmarkMessageStream')}
                   hint={t('fields.optionalHint')}
                 >
-                  <Input
-                    id={`${baseId}-pm-stream`}
-                    type="text"
-                    value={postmarkMessageStream}
-                    onChange={(e) => setPostmarkMessageStream(e.target.value)}
-                    placeholder="outbound"
-                    disabled={saving}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="text"
+                      value={postmarkMessageStream}
+                      onChange={(e) => setPostmarkMessageStream(e.target.value)}
+                      placeholder="outbound"
+                      disabled={saving}
+                    />
+                  )}
                 </Field>
                 <Field
                   id={`${baseId}-pm-bstream`}
                   label={t('fields.postmarkBroadcastStream')}
                   hint={t('fields.optionalHint')}
                 >
-                  <Input
-                    id={`${baseId}-pm-bstream`}
-                    type="text"
-                    value={postmarkBroadcastStream}
-                    onChange={(e) => setPostmarkBroadcastStream(e.target.value)}
-                    placeholder="broadcast"
-                    disabled={saving}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="text"
+                      value={postmarkBroadcastStream}
+                      onChange={(e) => setPostmarkBroadcastStream(e.target.value)}
+                      placeholder="broadcast"
+                      disabled={saving}
+                    />
+                  )}
                 </Field>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -613,29 +670,33 @@ export function EmailProviderSettingsView({
                   label={t('fields.postmarkWebhookHeader')}
                   hint={t('fields.optionalHint')}
                 >
-                  <Input
-                    id={`${baseId}-pm-wh-header`}
-                    type="text"
-                    value={postmarkWebhookSecretHeader}
-                    onChange={(e) => setPostmarkWebhookSecretHeader(e.target.value)}
-                    placeholder="x-postmark-webhook-secret"
-                    disabled={saving}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="text"
+                      value={postmarkWebhookSecretHeader}
+                      onChange={(e) => setPostmarkWebhookSecretHeader(e.target.value)}
+                      placeholder="x-postmark-webhook-secret"
+                      disabled={saving}
+                    />
+                  )}
                 </Field>
                 <Field
                   id={`${baseId}-pm-wh-secret`}
                   label={t('fields.postmarkWebhookSecret')}
                   hint={t('fields.optionalHint')}
                 >
-                  <Input
-                    id={`${baseId}-pm-wh-secret`}
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={postmarkWebhookSecret}
-                    onChange={(e) => setPostmarkWebhookSecret(e.target.value)}
-                    disabled={saving || clearPostmarkWebhookSecret}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={postmarkWebhookSecret}
+                      onChange={(e) => setPostmarkWebhookSecret(e.target.value)}
+                      disabled={saving || clearPostmarkWebhookSecret}
+                    />
+                  )}
                 </Field>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -644,29 +705,33 @@ export function EmailProviderSettingsView({
                   label={t('fields.postmarkWebhookUsername')}
                   hint={t('fields.optionalHint')}
                 >
-                  <Input
-                    id={`${baseId}-pm-basic-user`}
-                    type="text"
-                    autoComplete="off"
-                    value={postmarkWebhookUsername}
-                    onChange={(e) => setPostmarkWebhookUsername(e.target.value)}
-                    disabled={saving || clearPostmarkWebhookBasicAuth}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="text"
+                      autoComplete="off"
+                      value={postmarkWebhookUsername}
+                      onChange={(e) => setPostmarkWebhookUsername(e.target.value)}
+                      disabled={saving || clearPostmarkWebhookBasicAuth}
+                    />
+                  )}
                 </Field>
                 <Field
                   id={`${baseId}-pm-basic-pass`}
                   label={t('fields.postmarkWebhookPassword')}
                   hint={t('fields.optionalHint')}
                 >
-                  <Input
-                    id={`${baseId}-pm-basic-pass`}
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={postmarkWebhookPassword}
-                    onChange={(e) => setPostmarkWebhookPassword(e.target.value)}
-                    disabled={saving || clearPostmarkWebhookBasicAuth}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={postmarkWebhookPassword}
+                      onChange={(e) => setPostmarkWebhookPassword(e.target.value)}
+                      disabled={saving || clearPostmarkWebhookBasicAuth}
+                    />
+                  )}
                 </Field>
               </div>
               {isUpdatingSameProvider && account.webhookConfigured && (
@@ -674,7 +739,11 @@ export function EmailProviderSettingsView({
                   <label className="flex min-h-[44px] items-center gap-2 text-xs text-foreground">
                     <Checkbox
                       checked={clearPostmarkWebhookSecret}
-                      onCheckedChange={(checked) => setClearPostmarkWebhookSecret(checked === true)}
+                      onCheckedChange={(checked) => {
+                        const next = checked === true;
+                        setClearPostmarkWebhookSecret(next);
+                        if (next) setPostmarkWebhookSecret('');
+                      }}
                       disabled={saving}
                     />
                     <span>{t('fields.clearWebhookSecret')}</span>
@@ -682,7 +751,14 @@ export function EmailProviderSettingsView({
                   <label className="flex min-h-[44px] items-center gap-2 text-xs text-foreground">
                     <Checkbox
                       checked={clearPostmarkWebhookBasicAuth}
-                      onCheckedChange={(checked) => setClearPostmarkWebhookBasicAuth(checked === true)}
+                      onCheckedChange={(checked) => {
+                        const next = checked === true;
+                        setClearPostmarkWebhookBasicAuth(next);
+                        if (next) {
+                          setPostmarkWebhookUsername('');
+                          setPostmarkWebhookPassword('');
+                        }
+                      }}
                       disabled={saving}
                     />
                     <span>{t('fields.clearWebhookBasicAuth')}</span>
@@ -692,7 +768,7 @@ export function EmailProviderSettingsView({
             </div>
           )}
 
-          {saveError ? <ErrorText>{errorMessage(saveError)}</ErrorText> : null}
+          {saveError && !isStepUpRequired(saveError) ? <ErrorText>{errorMessage(saveError)}</ErrorText> : null}
 
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -708,7 +784,10 @@ export function EmailProviderSettingsView({
               variant="ghost"
               className={TOUCH_BUTTON}
               disabled={saving}
-              onClick={() => setEditing(false)}
+              onClick={() => {
+                onResetErrors?.();
+                setEditing(false);
+              }}
               data-testid="email-provider-cancel-btn"
             >
               {t('cancelButton')}
@@ -723,6 +802,7 @@ export function EmailProviderSettingsView({
 export function EmailProviderSettingsCard() {
   const t = useTranslations('email.provider');
   const query = useQuery(orpc.email.providerGet.queryOptions());
+  const [stepUpAction, setStepUpAction] = useState<EmailProviderStepUpAction | null>(null);
 
   const invalidate = async () => {
     await Promise.all([
@@ -734,8 +814,14 @@ export function EmailProviderSettingsCard() {
   const configure = useMutation(
     orpc.email.providerConfigure.mutationOptions({
       onSuccess: async () => {
+        setStepUpAction(null);
         toast(t('savedToast'));
         await invalidate();
+      },
+      onError: (err) => {
+        if (isStepUpRequired(err)) {
+          setStepUpAction('save');
+        }
       },
     }),
   );
@@ -743,8 +829,14 @@ export function EmailProviderSettingsCard() {
   const testConn = useMutation(
     orpc.email.providerTest.mutationOptions({
       onSuccess: async (res) => {
+        setStepUpAction(null);
         toast(res.ok ? t('testOkToast') : t('testFailedToast', { code: res.code }));
         await invalidate();
+      },
+      onError: (err) => {
+        if (isStepUpRequired(err)) {
+          setStepUpAction('test');
+        }
       },
     }),
   );
@@ -752,11 +844,36 @@ export function EmailProviderSettingsCard() {
   const disconnect = useMutation(
     orpc.email.providerDisconnect.mutationOptions({
       onSuccess: async () => {
+        setStepUpAction(null);
         toast(t('disconnectedToast'));
         await invalidate();
       },
+      onError: (err) => {
+        if (isStepUpRequired(err)) {
+          setStepUpAction('disconnect');
+        }
+      },
     }),
   );
+
+  const handleResetErrors = () => {
+    setStepUpAction(null);
+    configure.reset();
+    testConn.reset();
+    disconnect.reset();
+  };
+
+  const handleStepUpVerified = () => {
+    const action = stepUpAction;
+    setStepUpAction(null);
+    if (action === 'save' && configure.variables) {
+      configure.mutate(configure.variables);
+    } else if (action === 'test' && testConn.variables) {
+      testConn.mutate(testConn.variables);
+    } else if (action === 'disconnect' && disconnect.variables) {
+      disconnect.mutate(disconnect.variables);
+    }
+  };
 
   if (query.isError) {
     return <ErrorText>{errorMessage(query.error)}</ErrorText>;
@@ -775,6 +892,10 @@ export function EmailProviderSettingsCard() {
       saveError={configure.error}
       testError={testConn.error}
       disconnectError={disconnect.error}
+      stepUpAction={stepUpAction}
+      onStepUpVerified={handleStepUpVerified}
+      onStepUpCancel={handleResetErrors}
+      onResetErrors={handleResetErrors}
       onSave={(input) => configure.mutate(input)}
       onTest={() => testConn.mutate({ idempotencyKey: crypto.randomUUID() })}
       onDisconnect={() => disconnect.mutate({ idempotencyKey: crypto.randomUUID() })}

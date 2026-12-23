@@ -839,6 +839,10 @@ export async function testSesConnection(options: SesConnectionTestOptions): Prom
     return { ok: false, status: 'error', code: 'SES_REDIRECT' };
   }
   const code = errorType ? `SES_${response.status}_${errorType}` : `SES_${response.status}`;
+  // Least-privilege IAM users granted ses:SendRawEmail without ses:GetAccount pass SigV4 auth and get 403 AccessDeniedException.
+  if (response.status === 403 && errorType === 'AccessDeniedException') {
+    return { ok: true, status: 'ok', code: 'SES_SEND_ONLY_OK' };
+  }
   if (response.status === 401 || response.status === 403 || (errorType !== undefined && AUTH_ERROR_TYPES.has(errorType))) {
     return { ok: false, status: 'auth_error', code };
   }

@@ -1455,6 +1455,9 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Per-org and deployment-wide rate limits on live outbound BYO email provider health checks (#11940).
+  const emailProviderTestsPerOrg = new RateLimiter({ perMinute: 10, ...connectClock });
+  const emailProviderTestsAll = new RateLimiter({ perMinute: 60, maxKeys: 1, ...connectClock });
   // Per-org cap on manual channel avatar backfill requests (#9013).
   const avatarSyncsPerOrg = new RateLimiter({ perMinute: 6, ...connectClock });
   // Per-org cap on deterministic GNT XML/PDF tax receipt parse requests (#10904).
@@ -12121,16 +12124,19 @@ export function createRpcHandler(
         ),
       ),
       providerTest: os.email.providerTest.handler(({ context, input }) =>
-        inEmail(context, (orgId, actor) =>
-          testEmailProviderAccount({
+        inEmail(context, (orgId, actor) => {
+          if (!emailProviderTestsPerOrg.take(orgId) || !emailProviderTestsAll.take('all')) {
+            throw new DomainError('RATE_LIMITED', 429, 'Bạn vừa kiểm tra kết nối quá nhiều lần, vui lòng thử lại sau một phút');
+          }
+          return testEmailProviderAccount({
             runtime,
             broker: channels?.broker,
             orgId,
             actor,
             idempotencyKey: input.idempotencyKey,
             apiBaseUrl: channels?.apiUrl ?? channels?.publicUrl ?? '',
-          }),
-        ),
+          });
+        }),
       ),
       providerDisconnect: os.email.providerDisconnect.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) =>

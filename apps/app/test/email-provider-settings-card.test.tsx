@@ -14,6 +14,7 @@ vi.mock('../src/lib/api.ts', () => ({
   orpc: {},
   queryClient: { invalidateQueries: vi.fn() },
   errorMessage: (e: unknown) => String(e),
+  isStepUpRequired: () => false,
 }));
 
 const { EmailProviderSettingsView } = await import('../src/components/email-provider-settings-card.tsx');

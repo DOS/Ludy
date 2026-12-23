@@ -42,6 +42,42 @@ function retryAfterMs(response: Response): number | undefined {
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) * 1000 : undefined;
 }
 
+const MAX_ERROR_BODY_BYTES = 4096;
+
+async function readBoundedErrorJson(response: Response): Promise<{ name?: string; message?: string } | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < MAX_ERROR_BODY_BYTES) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        const remaining = MAX_ERROR_BODY_BYTES - total;
+        chunks.push(value.byteLength <= remaining ? value : value.subarray(0, remaining));
+        total += Math.min(value.byteLength, remaining);
+      }
+    }
+  } catch {
+    return null;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  if (total === 0) return null;
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks, total).toString('utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    return {
+      ...(typeof rec.name === 'string' ? { name: rec.name } : {}),
+      ...(typeof rec.message === 'string' ? { message: rec.message } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function classifyResponse(response: Response): Promise<SendResult> {
   const code = `RESEND_${response.status}`;
   if (response.ok) {
@@ -50,10 +86,26 @@ async function classifyResponse(response: Response): Promise<SendResult> {
     return id ? { status: 'accepted', providerMessageId: id } : { status: 'accepted' };
   }
   if (response.status === 429) {
+    await response.body?.cancel().catch(() => undefined);
     const wait = retryAfterMs(response);
     return { status: 'rejected', error: 'rate_limited', code, ...(wait ? { retryAfterMs: wait } : {}) };
   }
-  if (response.status === 401 || response.status === 403) return { status: 'rejected', error: 'auth', code };
+  if (response.status === 401) {
+    await response.body?.cancel().catch(() => undefined);
+    return { status: 'rejected', error: 'auth', code };
+  }
+  if (response.status === 403) {
+    const errBody = await readBoundedErrorJson(response);
+    const errName = (errBody?.name ?? '').toLowerCase();
+    const errMsg = (errBody?.message ?? '').toLowerCase();
+    // Resend returns 403 validation_error when the sender domain is not verified in the org's Resend account;
+    // do not misclassify a domain verification mismatch as an invalid API key.
+    if (errName === 'validation_error' || errMsg.includes('domain is not verified') || errMsg.includes('not verified')) {
+      return { status: 'rejected', error: 'bad_request', code: 'RESEND_DOMAIN_NOT_VERIFIED' };
+    }
+    return { status: 'rejected', error: 'auth', code };
+  }
+  await response.body?.cancel().catch(() => undefined);
   // 409: a request with the same idempotency key is still being processed; the retry gets its answer.
   if (response.status === 409) return { status: 'rejected', error: 'transient', code };
   if (response.status >= 500) return { status: 'unknown', code };
@@ -233,15 +285,23 @@ export async function testResendConnection(options: {
       code: error instanceof Error && error.name === 'TimeoutError' ? 'RESEND_TIMEOUT' : 'RESEND_NETWORK',
     };
   }
-  await response.body?.cancel().catch(() => undefined);
   if (response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     return { ok: true, status: 'ok', code: 'RESEND_OK' };
   }
   if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel().catch(() => undefined);
     return { ok: false, status: 'error', code: 'RESEND_REDIRECT' };
   }
   if (response.status === 401 || response.status === 403) {
+    const errBody = await readBoundedErrorJson(response);
+    // Resend's least-privilege sending-only API keys return 401/403 with name = 'restricted_api_key' on GET /domains;
+    // the key itself is valid and authenticated for sending.
+    if (errBody?.name?.toLowerCase() === 'restricted_api_key') {
+      return { ok: true, status: 'ok', code: 'RESEND_SEND_ONLY_OK' };
+    }
     return { ok: false, status: 'auth_error', code: `RESEND_${response.status}` };
   }
+  await response.body?.cancel().catch(() => undefined);
   return { ok: false, status: 'error', code: `RESEND_${response.status}` };
 }

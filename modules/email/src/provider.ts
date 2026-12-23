@@ -207,6 +207,8 @@ export const emailProviderSealedGet = defineQuery({
 export const emailProviderConfigure = defineCommand({
   name: 'email.provider.configure',
   input: zEmailProviderConfigureInput,
+  // Mask sealed AEAD envelopes out of idempotency input hashes (fresh nonces replay cleanly) and error/audit logs.
+  sealedInput: ['credential.envelope', 'webhookCredential.envelope'],
   risk: 'R3',
   sideEffect: 'internal',
   access: OWNERS,
@@ -266,7 +268,17 @@ export const emailProviderConfigure = defineCommand({
     const postmarkWebhookSecretHeader = input.provider === 'postmark' ? input.postmarkWebhookSecretHeader : null;
 
     let saved: ProviderAccountRow;
-    if (existing && existing.id === input.accountId && existing.provider === input.provider) {
+    const isSameAccountUpdate = existing !== undefined && existing.id === input.accountId && existing.provider === input.provider;
+    if (!isSameAccountUpdate && !input.credential) {
+      throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Vui lòng nhập thông tin xác thực nhà cung cấp email');
+    }
+    if (!isSameAccountUpdate && input.webhookAction === 'keep') {
+      throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Không thể giữ khóa webhook cũ khi đổi nhà cung cấp email');
+    }
+    if (input.webhookAction === 'set' && !input.webhookCredential) {
+      throw new DomainError('EMAIL_PROVIDER_INVALID', 422, 'Thiếu khóa webhook đã niêm phong');
+    }
+    if (isSameAccountUpdate) {
       saved = (await ctx.trx
         .updateTable('ludy_email.provider_account')
         .set({
@@ -329,10 +341,22 @@ export const emailProviderConfigure = defineCommand({
         .executeTakeFirstOrThrow()) as ProviderAccountRow;
     }
 
-    await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, ${`outbound:${input.credential.keyId}`}, decode(${input.credential.envelope}, 'base64'))`.execute(ctx.trx);
-    if (input.webhookCredential) {
-      await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, ${`webhook:${input.webhookCredential.keyId}`}, decode(${input.webhookCredential.envelope}, 'base64'))`.execute(ctx.trx);
-    } else {
+    if (input.credential) {
+      const outboundBuf = Buffer.from(input.credential.envelope, 'base64');
+      try {
+        await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, ${`outbound:${input.credential.keyId}`}::text, ${outboundBuf}::bytea)`.execute(ctx.trx);
+      } finally {
+        outboundBuf.fill(0);
+      }
+    }
+    if (input.webhookAction === 'set' && input.webhookCredential) {
+      const webhookBuf = Buffer.from(input.webhookCredential.envelope, 'base64');
+      try {
+        await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, ${`webhook:${input.webhookCredential.keyId}`}::text, ${webhookBuf}::bytea)`.execute(ctx.trx);
+      } finally {
+        webhookBuf.fill(0);
+      }
+    } else if (input.webhookAction === 'clear') {
       await sql`SELECT ludy_email.provider_account_secret_put(${saved.id}::uuid, 'webhook:clear', NULL::bytea)`.execute(ctx.trx);
     }
 
@@ -467,13 +491,21 @@ export const emailProviderRecordAuthFailure = defineCommand({
   handler: async (ctx, input): Promise<{ recorded: boolean }> => {
     const existing = await ctx.trx
       .selectFrom('ludy_email.provider_account')
-      .select(['id', 'provider'])
+      .select(['id', 'provider', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.accountId)
       .where('is_active', '=', true)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) return { recorded: false };
+    // Ignore stale in-flight auth failures if the owner has already updated credentials or health since this send started.
+    if (input.expectedAccountUpdatedAt) {
+      const expectedMs = Date.parse(input.expectedAccountUpdatedAt);
+      const currentMs = Math.floor(new Date(existing.updated_at).getTime());
+      if (Number.isFinite(expectedMs) && currentMs !== expectedMs) {
+        return { recorded: false };
+      }
+    }
     await ctx.trx
       .updateTable('ludy_email.provider_account')
       .set({

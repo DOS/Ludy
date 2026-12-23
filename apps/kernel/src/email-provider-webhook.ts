@@ -215,17 +215,21 @@ export async function acceptEmailProviderWebhook(
   // An event type Ludy does not record (e.g. opened/clicked): acknowledged so the provider stops retrying.
   if (events.length === 0) return { status: 200, queued: 0 };
 
-  try {
-    const queued = await runtime.orgless(async (db) => {
+  const enqueueOutcome = await runtime.orgless(async (db) => {
+    try {
       const { rows } = await sql<{ queued: number }>`
         SELECT ludy_email.provider_event_enqueue(${found.org_id}::uuid, ${found.provider}, ${JSON.stringify(events)}::jsonb) AS queued`.execute(db);
-      return Number(rows[0]?.queued ?? 0);
-    });
-    return { status: 202, queued };
-  } catch (error) {
-    if (pgErrorCodeOf(error) === '53000') {
-      return { status: 503, code: 'WEBHOOK_CAPACITY', retryAfterSeconds: CAPACITY_RETRY_AFTER_SECONDS };
+      return { ok: true as const, queued: Number(rows[0]?.queued ?? 0) };
+    } catch (error) {
+      // Catch PG 53000 inside runtime.orgless before Runtime wraps DB exceptions into DomainError('INTERNAL', 500).
+      if (pgErrorCodeOf(error) === '53000') {
+        return { ok: false as const, capacity: true as const };
+      }
+      throw error;
     }
-    throw error;
+  });
+  if (!enqueueOutcome.ok) {
+    return { status: 503, code: 'WEBHOOK_CAPACITY', retryAfterSeconds: CAPACITY_RETRY_AFTER_SECONDS };
   }
+  return { status: 202, queued: enqueueOutcome.queued };
 }

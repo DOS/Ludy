@@ -7,35 +7,41 @@
 //    ludy_email.provider_account_secret with separate purpose IN ('outbound', 'webhook') rows and strict AAD
 //    (orgId, provider, providerAccountId, purpose); cross-purpose AAD replay fails; ludy_app and ludy_worker have
 //    zero direct table grants; zero plaintext secrets ever appear in provider_account, read API responses,
-//    audit_event, outbox_event, or idempotency_key.
+//    audit_event, outbox_event, or idempotency_key; idempotent retries with random AEAD nonces replay cleanly.
 // 3. Cross-tenant RLS isolation: Org B cannot read, modify, or invoke secret definers against Org A's account.
 // 4. Key rotation (credential-reseal.ts): resealCredentials rotates BOTH outbound and webhook envelopes from k1 -> k2
 //    cleanly and detects unopenable keys.
-// 5. Per-org signed webhook isolation: provider_account_webhook_lookup returns ONLY purpose = 'webhook' material
-//    (never outbound API keys; NULL envelope for SES), verifies signature BEFORE JSON.parse, enforces appOn + billing
-//    entitlement -> opaque 404, binds queued events to the authenticated account's org_id, and processMailEvent drops
-//    cross-org message IDs.
-// 6. Outbound dispatch & zero silent fallback: org without BYO uses platform mailer; org with BYO dispatches via
-//    scoped adapter; BYO auth failure (401/403 or unseal failure) marks status = 'auth_error' and NEVER falls back
-//    to platform mailer.
+// 5. Per-org signed webhook isolation & HTTP pre-body guards: provider_account_webhook_lookup returns ONLY
+//    purpose = 'webhook' material (never outbound API keys; NULL envelope for SES), HTTP route enforces
+//    404/413/429 + Cache-Control: no-store before body/auth, signature fails closed BEFORE JSON.parse,
+//    appOn + billing entitlement -> opaque 404, events bind strictly to the authenticated account's org_id,
+//    and processMailEvent drops cross-org message IDs.
+// 6. Outbound dispatch, non-email.* isolation, mail_queued_due non-starvation, and zero silent fallback:
+//    non-email.* mail stays on platform mailer; email.* mail dispatches via BYO provider; BYO auth failure
+//    (401/403 or unseal failure) marks status = 'auth_error', pauses subsequent email.* mail without platform
+//    fallback; BYO SES ambiguous mail neither starves mail_queued_due nor replays under another account/provider.
 // 7. Offboarding purge: ludy_kernel.org_purge removes provider_account, provider_account_secret, and provider_event_pending.
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { buildKernelCommands, createMailMessage, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { emailProviderSecretBinding, type EmailProviderGetResult } from '@ludy/kernel-contract';
-import { CredentialVault, parseVaultKey, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, defineCommand, parseVaultKey, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import type { MailProvider } from '@ludy/mail';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
+import { loadConfig } from '../../src/config.ts';
 import { resealCredentials } from '../../src/credential-reseal.ts';
 import { configureEmailProviderAccount, testEmailProviderAccount } from '../../src/email-provider-rpc.ts';
 import { acceptEmailProviderWebhook } from '../../src/email-provider-webhook.ts';
+import { createHttpApp } from '../../src/http.ts';
 import { mailEventJob, processMailEvent, type OrgMailEventRow } from '../../src/mail-events.ts';
-import { runMailJob, type MailTemplates } from '../../src/mail-queue.ts';
+import { runMailJob, sweepMail, type MailJob, type MailTemplates } from '../../src/mail-queue.ts';
 import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
+import { RateLimiter } from '../../src/rate-limit.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -53,6 +59,29 @@ const noBlobs: BlobStore = {
   },
   delete: async () => {},
 };
+
+const queueTestMail = defineCommand({
+  sideEffect: 'none',
+  name: 'kernel.byo_test.queue',
+  input: z.object({
+    to: z.string(),
+    stream: z.enum(['system', 'transactional', 'marketing']),
+    templateKey: z.string(),
+    source: z.string().optional(),
+  }),
+  risk: 'R1',
+  access: ['owner', 'admin', 'member', 'viewer'],
+  handler: async (ctx, input) =>
+    createMailMessage(ctx, {
+      stream: input.stream,
+      source: input.source ?? input.templateKey,
+      templateKey: input.templateKey,
+      to: input.to,
+      subject: 'BYO test subject',
+      payload: {},
+      status: 'queued',
+    }),
+});
 
 function signSvix(secret: string, id: string, timestampSec: number, body: string): Record<string, string> {
   const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
@@ -77,15 +106,17 @@ suite('BYO email provider accounts invariants (#11940)', () => {
 
   const key1Raw = randomBytes(32).toString('base64');
   const key2Raw = randomBytes(32).toString('base64');
-  const vault1 = new CredentialVault([parseVaultKey(`k1:${key1Raw}`)]);
-  const vault2WithPrev = new CredentialVault([parseVaultKey(`k2:${key2Raw}`), parseVaultKey(`k1:${key1Raw}`)]);
-  const vault2Only = new CredentialVault([parseVaultKey(`k2:${key2Raw}`)]);
+  const key1 = parseVaultKey(key1Raw);
+  const key2 = parseVaultKey(key2Raw);
+  const vault1 = new CredentialVault([key1]);
+  const vault2WithPrev = new CredentialVault([key2, key1]);
+  const vault2Only = new CredentialVault([key2]);
 
   const asFreshOwner = (userId: string): UserActor => ({
     type: 'user',
     userId,
     aal: 'aal2',
-    mfaAt: Date.now(),
+    mfaAt: Math.floor(Date.now() / 1000),
   });
   const asStaleUser = (userId: string): UserActor => ({
     type: 'user',
@@ -155,7 +186,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const commands = [...buildKernelCommands({ shippedModules: ['kernel', 'email'] }), ...emailCommands];
+    const commands = [...buildKernelCommands({ shippedModules: ['kernel', 'email'] }), ...emailCommands, queueTestMail];
     const queries = [...kernelQueries({ inboundDomain: null }), ...emailQueries];
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({ commands, queries });
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS })
@@ -177,7 +208,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     }
   });
 
-  it('enforces owner + fresh MFA step-up, read boundaries, MACHINERY zero grants, and zero secret leakage', async () => {
+  it('enforces owner + fresh MFA step-up, read boundaries, MACHINERY zero grants, idempotency, and zero secret leakage', async () => {
     const { orgId, owner, adminUser, member, viewer } = await makeOrg();
     const apiKeySecret = `re_live_secret_${randomBytes(12).toString('hex')}`;
     const webhookSecret = `whsec_${randomBytes(24).toString('base64')}`;
@@ -229,7 +260,9 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       }),
     ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
 
-    // Owner WITH fresh MFA configures Resend BYO account cleanly.
+    // Owner WITH fresh MFA configures Resend BYO account cleanly; retrying with same idempotencyKey replays cleanly
+    // even though AEAD sealing generates fresh random nonces on each call.
+    const cfgIdem = randomUUID();
     const configured = await configureEmailProviderAccount({
       runtime: api,
       broker: vault1,
@@ -239,10 +272,24 @@ suite('BYO email provider accounts invariants (#11940)', () => {
         provider: 'resend',
         apiKey: apiKeySecret,
         webhookSecret,
-        idempotencyKey: randomUUID(),
+        idempotencyKey: cfgIdem,
       },
       apiBaseUrl: 'https://api.ludy.test',
     });
+    const replayed = await configureEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId,
+      actor: asFreshOwner(owner),
+      input: {
+        provider: 'resend',
+        apiKey: apiKeySecret,
+        webhookSecret,
+        idempotencyKey: cfgIdem,
+      },
+      apiBaseUrl: 'https://api.ludy.test',
+    });
+    expect(replayed.id).toBe(configured.id);
     expect(configured.provider).toBe('resend');
     expect(configured.status).toBe('active');
     expect(configured.webhookConfigured).toBe(true);
@@ -348,16 +395,16 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       apiBaseUrl: 'https://api.ludy.test',
     });
 
-    // Before rotation: vault2Only cannot open k1 -> reported as unopenable.
+    // Before rotation: vault2Only cannot open key1 -> reported as unopenable.
     const unopenableCheck = await resealCredentials({ runtime: worker, broker: vault2Only, workerDb });
-    expect(unopenableCheck.unopenable.some((u) => u.keyId === 'k1' && u.active >= 2)).toBe(true);
+    expect(unopenableCheck.unopenable.some((u) => u.keyId === vault1.keyId && u.active >= 2)).toBe(true);
 
-    // With k2 primary + k1 previous: reseals BOTH outbound and webhook rows cleanly to k2.
+    // With key2 primary + key1 previous: reseals BOTH outbound and webhook rows cleanly to key2.
     const rotated = await resealCredentials({ runtime: worker, broker: vault2WithPrev, workerDb });
     expect(rotated.resealed).toBeGreaterThanOrEqual(2);
     expect(rotated.leftActive).toBe(0);
 
-    // Verify k2-only broker now opens BOTH resealed envelopes under their purpose-specific AAD bindings.
+    // Verify key2-only broker now opens BOTH resealed envelopes under their purpose-specific AAD bindings.
     const rows = await admin(async (c) => {
       const r = await c.query<{ purpose: 'outbound' | 'webhook'; key_id: string; envelope: Buffer }>(
         'SELECT purpose, key_id, envelope FROM ludy_email.provider_account_secret WHERE org_id = $1 AND provider_account_id = $2 ORDER BY purpose',
@@ -367,7 +414,7 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     });
     expect(rows.length).toBe(2);
     for (const row of rows) {
-      expect(row.key_id).toBe('k2');
+      expect(row.key_id).toBe(vault2Only.keyId);
       const opened = JSON.parse(
         vault2Only.open(
           { keyId: row.key_id, envelope: Buffer.from(row.envelope) },
@@ -384,11 +431,58 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     }
   });
 
-  it('isolates per-org signed webhooks (including SES zero-secret lookup) and prevents cross-org event mutation', async () => {
+  it('enforces HTTP pre-body guard order (404/413/429 + Cache-Control: no-store), isolates per-org webhooks, and drops cross-org events', async () => {
     const orgA = await makeOrg();
     const orgB = await makeOrg();
     const orgSes = await makeOrg();
     const whSecretA = `whsec_${randomBytes(24).toString('base64')}`;
+
+    // HTTP-layer pre-body guard test on POST /webhooks/mail/org/:provider/:webhookKey.
+    const config = loadConfig({
+      DATABASE_URL: adminUrl,
+      AUTH_JWT_SECRET: 'x'.repeat(32),
+      AUTH_ISSUER: 'ludy-auth',
+      WEB_DIST: '/nonexistent',
+    });
+    const http = createHttpApp({
+      config,
+      runtime: api,
+      store: noBlobs,
+      authenticate: (async () => {
+        throw new Error('org mail webhook must never call authenticate');
+      }) as never,
+      pool: appPool,
+      aiEnabled: false,
+      broker: vault1,
+      emailProviderWebhookLimit: new RateLimiter({ perMinute: 2 }),
+    });
+
+    // Invalid provider / malformed webhookKey -> 404 + no-store without spending rate-limit tokens.
+    for (let i = 0; i < 4; i++) {
+      const badProvider = await http.request('/webhooks/mail/org/smtp/0123456789abcdef0123456789abcdef', { method: 'POST', body: '{}' });
+      expect(badProvider.status).toBe(404);
+      expect(badProvider.headers.get('cache-control')).toBe('no-store');
+      const badKey = await http.request('/webhooks/mail/org/resend/not-32-hex', { method: 'POST', body: '{}' });
+      expect(badKey.status).toBe(404);
+      expect(badKey.headers.get('cache-control')).toBe('no-store');
+    }
+
+    // Valid-format unknown webhookKey: 1st -> 404 (spends token 1), oversized (>512 KiB) -> 413 (spends token 2), 3rd -> 429!
+    const unknownWebhookSlug = randomBytes(16).toString('hex');
+    const missRes = await http.request(`/webhooks/mail/org/resend/${unknownWebhookSlug}`, { method: 'POST', body: '{}' });
+    expect(missRes.status).toBe(404);
+    expect(missRes.headers.get('cache-control')).toBe('no-store');
+
+    const tooLarge = await http.request(`/webhooks/mail/org/resend/${unknownWebhookSlug}`, {
+      method: 'POST',
+      body: 'x'.repeat(512 * 1024 + 64),
+    });
+    expect(tooLarge.status).toBe(413);
+    expect(tooLarge.headers.get('cache-control')).toBe('no-store');
+
+    const limited = await http.request(`/webhooks/mail/org/resend/${unknownWebhookSlug}`, { method: 'POST', body: '{}' });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('cache-control')).toBe('no-store');
 
     // Verify SES webhook lookup returns NULL secret envelope (AWS IAM keys never leave DB on webhook path).
     const sesAccount = await configureEmailProviderAccount({
@@ -399,8 +493,8 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       input: {
         provider: 'ses',
         sesRegion: 'ap-southeast-1',
-        sesAccessKeyId: 'AKIAIOSFODNN7EXAMPLE',
-        sesSecretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
         sesSnsTopicArn: 'arn:aws:sns:ap-southeast-1:123456789012:ludy-ses-events',
         idempotencyKey: randomUUID(),
       },
@@ -457,17 +551,24 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(unentitled).toEqual({ status: 404 });
 
-    // Insert a sent mail_message belonging to Org B with a known provider_message_id.
-    const orgBMsgId = randomUUID();
+    // Create a sent mail_message belonging to Org B with a known provider_message_id via the real queue lifecycle.
     const orgBProviderMsgId = `re_msg_org_b_${randomUUID().slice(0, 8)}`;
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.mail_message
-          (org_id, id, stream, template_key, to_address, to_hash, status, provider, provider_message_id, message_id_header, bounce_token, inbound_token, attempts, sent_at)
-         VALUES ($1, $2, 'marketing', 'test.tpl', 'victim@orgb.test', encode(digest('victim@orgb.test', 'sha256'), 'hex'), 'sent', 'resend', $3, $4, $5, $6, 1, now())`,
-        [orgB.orgId, orgBMsgId, orgBProviderMsgId, `<${orgBMsgId}@ludy.test>`, randomBytes(12).toString('hex'), randomBytes(12).toString('hex')],
-      );
-    });
+    const orgBMsg = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'marketing', templateKey: 'email.test_byo', to: 'victim@orgb.test' },
+      { actor: asFreshOwner(orgB.owner), orgId: orgB.orgId },
+    );
+    const begunB = await worker.execute<{ action: string; attempt: number }>(
+      'kernel.mail.queue.begin',
+      { messageId: orgBMsg.id, provider: 'resend', retrySafety: 'idempotent' },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgB.orgId },
+    );
+    expect(begunB.action).toBe('send');
+    await worker.execute(
+      'kernel.mail.queue.record',
+      { messageId: orgBMsg.id, attempt: begunB.attempt, outcome: 'sent', providerMessageId: orgBProviderMsgId },
+      { actor: { type: 'system', component: 'mail-worker' }, orgId: orgB.orgId },
+    );
 
     // Org A signs a valid Resend hard-bounce webhook naming Org B's provider_message_id.
     const nowSec = Math.floor(Date.now() / 1000);
@@ -498,14 +599,14 @@ suite('BYO email provider accounts invariants (#11940)', () => {
 
     // Org B's message status and suppression list remain untouched.
     await admin(async (c) => {
-      const msg = await c.query<{ status: string }>('SELECT status FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2', [orgB.orgId, orgBMsgId]);
+      const msg = await c.query<{ status: string }>('SELECT status FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2', [orgB.orgId, orgBMsg.id]);
       expect(msg.rows[0]?.status).toBe('sent');
       const sup = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.mail_suppression WHERE org_id = $1', [orgB.orgId]);
       expect(Number(sup.rows[0]?.n ?? 0)).toBe(0);
     });
   });
 
-  it('dispatches outbound mail via BYO provider, never falls back silently on auth error, and cleans up on org_purge', async () => {
+  it('scopes BYO strictly to email.*, pauses on auth_error without platform fallback, avoids sweep starvation, and cleans up on org_purge', async () => {
     const { orgId, owner } = await makeOrg();
     const apiKey = `re_dispatch_${randomBytes(8).toString('hex')}`;
     const saved = await configureEmailProviderAccount({
@@ -519,30 +620,60 @@ suite('BYO email provider accounts invariants (#11940)', () => {
 
     const platformCalls: string[] = [];
     const platformMailer: MailProvider = {
-      name: 'smtp',
+      name: 'resend',
       enabled: true,
-      sendRetrySafety: 'never',
+      sendRetrySafety: 'idempotent',
       async send(mail) {
         platformCalls.push(mail.to);
-        return { status: 'accepted', providerMessageId: 'platform_should_not_run' };
+        return { status: 'accepted', providerMessageId: `platform_${randomUUID().slice(0, 8)}` };
       },
     };
     const templates: MailTemplates = {
-      'test.byo': {
+      'email.test_byo': {
         async render() {
           return { subject: 'Hello BYO', text: 'Plain', html: '<p>HTML</p>', fromAddress: 'hello@org.test' };
         },
       },
+      'kernel.test_system': {
+        async render() {
+          return { subject: 'System Auth', text: 'System', html: '<p>System</p>', fromAddress: 'auth@ludy.test' };
+        },
+      },
     };
 
-    // Queue a mail message for this org.
-    const msg1 = await worker.execute<{ id: string }>(
-      'kernel.mail.queue',
-      { stream: 'transactional', templateKey: 'test.byo', to: 'customer1@example.test', source: 'test.byo', payload: {} },
-      { actor: { type: 'system', component: 'test' }, orgId },
+    // 1. Non-email.* template stays strictly on platformMailer even when org has BYO configured!
+    const nonEmailMsg = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'system', templateKey: 'kernel.test_system', to: 'auth-user@example.test' },
+      { actor: asFreshOwner(owner), orgId },
     );
+    let byoCalls = 0;
+    const nonEmailOutcome = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: vault1,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+        byoFetch: async () => {
+          byoCalls += 1;
+          return new Response(JSON.stringify({ id: 'should_not_be_called' }), { status: 200 });
+        },
+      },
+      { orgId, messageId: nonEmailMsg.id },
+    );
+    expect(nonEmailOutcome).toEqual({ action: 'recorded', outcome: 'sent', code: null });
+    expect(platformCalls).toEqual(['auth-user@example.test']);
+    expect(byoCalls).toBe(0);
 
-    // 1. Happy path: BYO Resend sends the email; platformMailer is NEVER invoked.
+    // 2. email.* message dispatches via BYO Resend; platformMailer is NOT invoked.
+    const msg1 = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'transactional', templateKey: 'email.test_byo', to: 'customer1@example.test' },
+      { actor: asFreshOwner(owner), orgId },
+    );
     let seenAuthHeader = '';
     const okOutcome = await runMailJob(
       {
@@ -563,13 +694,13 @@ suite('BYO email provider accounts invariants (#11940)', () => {
     );
     expect(okOutcome).toEqual({ action: 'recorded', outcome: 'sent', code: null });
     expect(seenAuthHeader).toBe(`Bearer ${apiKey}`);
-    expect(platformCalls).toEqual([]);
+    expect(platformCalls).toEqual(['auth-user@example.test']);
 
-    // 2. Auth failure path: Resend returns 401 -> marks account status = 'auth_error', fails explicitly, NEVER falls back!
+    // 3. Auth failure path: Resend 401 -> marks status = 'auth_error', fails explicitly, NEVER falls back!
     const msg2 = await worker.execute<{ id: string }>(
-      'kernel.mail.queue',
-      { stream: 'transactional', templateKey: 'test.byo', to: 'customer2@example.test', source: 'test.byo', payload: {} },
-      { actor: { type: 'system', component: 'test' }, orgId },
+      'kernel.byo_test.queue',
+      { stream: 'transactional', templateKey: 'email.test_byo', to: 'customer2@example.test' },
+      { actor: asFreshOwner(owner), orgId },
     );
     const failOutcome = await runMailJob(
       {
@@ -585,14 +716,106 @@ suite('BYO email provider accounts invariants (#11940)', () => {
       { orgId, messageId: msg2.id },
     );
     expect(failOutcome).toEqual({ action: 'recorded', outcome: 'failed', code: 'RESEND_401' });
-    expect(platformCalls).toEqual([]);
+    expect(platformCalls).toEqual(['auth-user@example.test']);
 
     const afterFail = await api.query<EmailProviderGetResult>('email.provider.get', {}, { actor: asFreshOwner(owner), orgId });
     expect(afterFail.account?.id).toBe(saved.id);
     expect(afterFail.account?.status).toBe('auth_error');
     expect(afterFail.account?.lastErrorCode).toBe('RESEND_401');
 
-    // 3. org_purge deletes provider_account, provider_account_secret, and provider_event_pending.
+    // 4. While status = 'auth_error', subsequent email.* mail is paused (excluded from sweepMail & skipped in runMailJob
+    //    without calling vendor API or falling back to platformMailer).
+    const msg3 = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'transactional', templateKey: 'email.test_byo', to: 'customer3@example.test' },
+      { actor: asFreshOwner(owner), orgId },
+    );
+    const sweptWhilePaused: MailJob[] = [];
+    await sweepMail(
+      {
+        send: async (_q, data) => {
+          sweptWhilePaused.push(data);
+        },
+      },
+      workerDb,
+      worker,
+      platformMailer,
+    );
+    expect(sweptWhilePaused.some((j) => j.messageId === msg3.id)).toBe(false);
+
+    let fetchWhilePaused = 0;
+    const pausedOutcome = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: vault1,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+        byoFetch: async () => {
+          fetchWhilePaused += 1;
+          return new Response(JSON.stringify({ id: 'should_not_run' }), { status: 200 });
+        },
+      },
+      { orgId, messageId: msg3.id },
+    );
+    expect(pausedOutcome).toEqual({ action: 'skipped', reason: 'BYO_AUTH_PAUSED' });
+    expect(fetchWhilePaused).toBe(0);
+    expect(platformCalls).toEqual(['auth-user@example.test']);
+
+    // 5. Cross-tenant mail_queued_due non-starvation + account pinning:
+    //    Org with BYO SES (sendRetrySafety = 'never') leaves an ambiguous mail on 503; mail_queued_due MUST NOT
+    //    re-return that SES ambiguous row even though platformMailer is idempotent Resend.
+    const sesOrg = await makeOrg();
+    await configureEmailProviderAccount({
+      runtime: api,
+      broker: vault1,
+      orgId: sesOrg.orgId,
+      actor: asFreshOwner(sesOrg.owner),
+      input: {
+        provider: 'ses',
+        sesRegion: 'ap-southeast-1',
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        idempotencyKey: randomUUID(),
+      },
+      apiBaseUrl: 'https://api.ludy.test',
+    });
+    const sesMsg = await worker.execute<{ id: string }>(
+      'kernel.byo_test.queue',
+      { stream: 'transactional', templateKey: 'email.test_byo', to: 'ses-ambig@example.test' },
+      { actor: asFreshOwner(sesOrg.owner), orgId: sesOrg.orgId },
+    );
+    const sesAmbig = await runMailJob(
+      {
+        runtime: worker,
+        mailer: platformMailer,
+        templates,
+        broker: vault1,
+        publicUrl: 'https://app.ludy.test',
+        bounceDomain: null,
+        workerDb,
+        byoFetch: async () => new Response(JSON.stringify({ message: 'Unavailable' }), { status: 503 }),
+      },
+      { orgId: sesOrg.orgId, messageId: sesMsg.id },
+    );
+    expect(sesAmbig).toEqual({ action: 'recorded', outcome: 'ambiguous', code: 'SES_503' });
+
+    const sweptAfterSesAmbig: MailJob[] = [];
+    await sweepMail(
+      {
+        send: async (_q, data) => {
+          sweptAfterSesAmbig.push(data);
+        },
+      },
+      workerDb,
+      worker,
+      platformMailer,
+    );
+    expect(sweptAfterSesAmbig.some((j) => j.messageId === sesMsg.id)).toBe(false);
+
+    // 6. org_purge deletes provider_account, provider_account_secret, and provider_event_pending.
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_email.provider_event_pending

@@ -199,38 +199,52 @@ interface OrgByoProviderRow {
   postmark_broadcast_stream: string | null;
   key_id: string | null;
   envelope: Buffer | null;
+  account_updated_at: Date;
+  default_sender_domain: string | null;
 }
 
 type ResolvedOrgMailer =
   | { kind: 'platform'; mailer: MailProvider }
-  | { kind: 'byo_ok'; accountId: string; mailer: MailProvider; clearSecrets: () => void }
-  | { kind: 'byo_failed'; accountId: string; provider: EmailByoProvider; code: string };
+  | { kind: 'byo_paused'; reason: string }
+  | { kind: 'byo_ok'; accountId: string; accountUpdatedAt: string; mailer: MailProvider; clearSecrets: () => void }
+  | { kind: 'byo_failed'; accountId: string; accountUpdatedAt: string; provider: EmailByoProvider; code: string };
 
-function byoFallbackFrom(deps: MailQueueDeps): string {
+function byoFallbackFrom(deps: MailQueueDeps, defaultSenderDomain: string | null): string {
+  if (defaultSenderDomain) return `no-reply@${defaultSenderDomain.toLowerCase()}`;
   const configured = process.env.SMTP_FROM?.trim();
   if (configured) return configured;
   if (deps.bounceDomain) return `noreply@${deps.bounceDomain.toLowerCase()}`;
   return 'noreply@ludy.local';
 }
 
-async function resolveOrgMailer(deps: MailQueueDeps, orgId: string): Promise<ResolvedOrgMailer> {
+async function resolveOrgMailer(deps: MailQueueDeps, orgId: string, messageId: string): Promise<ResolvedOrgMailer> {
   if (!deps.workerDb || !deps.runtime.installed('email')) {
     return { kind: 'platform', mailer: deps.mailer };
   }
   const { rows } = await sql<OrgByoProviderRow>`
     SELECT account_id, provider, status, ses_region, ses_configuration_set, ses_sns_topic_arn,
-           postmark_message_stream, postmark_broadcast_stream, key_id, envelope
-    FROM ludy_email.provider_account_worker_get(${orgId}::uuid)`.execute(deps.workerDb);
+           postmark_message_stream, postmark_broadcast_stream, key_id, envelope,
+           account_updated_at, default_sender_domain
+    FROM ludy_email.provider_account_worker_for_mail(${orgId}::uuid, ${messageId}::uuid)`.execute(deps.workerDb);
   const row = rows[0];
   if (!row) {
     return { kind: 'platform', mailer: deps.mailer };
   }
+  // Enforce ADR-0053 billing entitlement before touching BYO secrets; never fall back to platform credentials.
+  if (!(await deps.runtime.appEntitled(orgId, 'email'))) {
+    return { kind: 'byo_paused', reason: 'EMAIL_UNENTITLED' };
+  }
+  // Once a BYO account is in auth_error, pause queued email.* messages instead of hammering the vendor API or falling back.
+  if (row.status === 'auth_error') {
+    return { kind: 'byo_paused', reason: 'BYO_AUTH_PAUSED' };
+  }
+  const accountUpdatedAt = new Date(row.account_updated_at).toISOString();
   // Never silently fall back to the platform mailer when an org has configured a BYO provider.
   if (!deps.broker || deps.broker.id === 'none') {
-    return { kind: 'byo_failed', accountId: row.account_id, provider: row.provider, code: 'BYO_BROKER_UNAVAILABLE' };
+    return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_BROKER_UNAVAILABLE' };
   }
   if (!row.key_id || !row.envelope) {
-    return { kind: 'byo_failed', accountId: row.account_id, provider: row.provider, code: 'BYO_SECRET_MISSING' };
+    return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_MISSING' };
   }
   const envelopeCopy = Buffer.from(row.envelope);
   let rawSecretJson: string | null = null;
@@ -242,11 +256,11 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string): Promise<Res
     );
     const parsed = zEmailProviderOutboundSecretPayload.safeParse(JSON.parse(rawSecretJson));
     if (!parsed.success || parsed.data.provider !== row.provider) {
-      return { kind: 'byo_failed', accountId: row.account_id, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
+      return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
     }
     secretPayload = parsed.data;
   } catch {
-    return { kind: 'byo_failed', accountId: row.account_id, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
+    return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_SECRET_UNSEAL_FAILED' };
   } finally {
     envelopeCopy.fill(0);
     rawSecretJson = null;
@@ -266,7 +280,7 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string): Promise<Res
   };
 
   try {
-    const from = byoFallbackFrom(deps);
+    const from = byoFallbackFrom(deps, row.default_sender_domain);
     const senderName = deps.brand ?? DEFAULT_BRAND_NAME;
     const fetchOpt = deps.byoFetch ? { fetch: deps.byoFetch } : {};
     let mailer: MailProvider;
@@ -279,7 +293,7 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string): Promise<Res
     } else if (secretPayload.provider === 'ses') {
       if (!row.ses_region) {
         clearSecrets();
-        return { kind: 'byo_failed', accountId: row.account_id, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
+        return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
       }
       mailer = createSesProvider({
         region: row.ses_region,
@@ -297,14 +311,14 @@ async function resolveOrgMailer(deps: MailQueueDeps, orgId: string): Promise<Res
         from,
         senderName,
         ...(row.postmark_message_stream ? { messageStream: row.postmark_message_stream } : {}),
-        ...(row.postmark_broadcast_stream ? { broadcastMessageStream: row.postmark_broadcast_stream } : {}),
+        broadcastMessageStream: row.postmark_broadcast_stream || 'broadcast',
         ...fetchOpt,
       });
     }
-    return { kind: 'byo_ok', accountId: row.account_id, mailer, clearSecrets };
+    return { kind: 'byo_ok', accountId: row.account_id, accountUpdatedAt, mailer, clearSecrets };
   } catch {
     clearSecrets();
-    return { kind: 'byo_failed', accountId: row.account_id, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
+    return { kind: 'byo_failed', accountId: row.account_id, accountUpdatedAt, provider: row.provider, code: 'BYO_CONFIG_INVALID' };
   }
 }
 
@@ -313,7 +327,10 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
   const ctx = { actor: ACTOR, orgId: job.orgId };
   // A job queued before the switch went on leaves its mail queued, untouched; the sweep queues it again once released.
   if (deps.workerDb && (await mailHeld(deps.workerDb))) return { action: 'none', reason: 'held' };
-  const resolved = await resolveOrgMailer(deps, job.orgId);
+  const resolved = await resolveOrgMailer(deps, job.orgId, job.messageId);
+  if (resolved.kind === 'byo_paused') {
+    return { action: 'none', reason: resolved.reason };
+  }
   const beginProvider = resolved.kind === 'byo_failed' ? resolved.provider : resolved.mailer.name;
   const beginSafety =
     resolved.kind === 'byo_failed'
@@ -321,8 +338,13 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
         ? 'idempotent'
         : 'never'
       : resolved.mailer.sendRetrySafety;
+  const beginAccountId = resolved.kind === 'platform' ? null : resolved.accountId;
   try {
-    const begun = await deps.runtime.execute<QueuedMailBegin>('kernel.mail.queue.begin', { messageId: job.messageId, provider: beginProvider, safety: beginSafety }, ctx);
+    const begun = await deps.runtime.execute<QueuedMailBegin>(
+      'kernel.mail.queue.begin',
+      { messageId: job.messageId, provider: beginProvider, safety: beginSafety, providerAccountId: beginAccountId },
+      ctx,
+    );
     if (begun.action !== 'send') {
       if (deps.runtime.installed('email')) {
         if (begun.action === 'suppressed') {
@@ -350,13 +372,21 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
     if (resolved.kind === 'byo_failed') {
       result = { outcome: 'failed', code: resolved.code, kind: 'auth' };
       await deps.runtime
-        .execute('email.provider.record_auth_failure', { accountId: resolved.accountId, code: resolved.code }, ctx)
+        .execute(
+          'email.provider.record_auth_failure',
+          { accountId: resolved.accountId, code: resolved.code, expectedAccountUpdatedAt: resolved.accountUpdatedAt },
+          ctx,
+        )
         .catch((error: unknown) => console.error(`[mail] byo auth failure ${job.messageId.slice(0, 8)} not recorded: ${mailErrorCode(error)}`));
     } else {
       result = await sendOne(deps, job, begun, resolved.mailer);
       if (resolved.kind === 'byo_ok' && result.outcome === 'failed' && result.kind === 'auth') {
         await deps.runtime
-          .execute('email.provider.record_auth_failure', { accountId: resolved.accountId, code: result.code }, ctx)
+          .execute(
+            'email.provider.record_auth_failure',
+            { accountId: resolved.accountId, code: result.code, expectedAccountUpdatedAt: resolved.accountUpdatedAt },
+            ctx,
+          )
           .catch((error: unknown) => console.error(`[mail] byo auth failure ${job.messageId.slice(0, 8)} not recorded: ${mailErrorCode(error)}`));
       }
     }

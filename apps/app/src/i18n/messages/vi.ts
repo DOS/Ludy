@@ -24671,7 +24671,7 @@ export const vi = {
     },
     provider: {
       title: 'Nhà cung cấp gửi email riêng (BYO)',
-      subtitle: 'Dùng ngay máy chủ mặc định của Ludy không cần cài đặt, hoặc tùy chọn kết nối tài khoản Resend, Amazon SES hay Postmark của riêng bạn.',
+      subtitle: 'Dùng mặc định Ludy, hoặc kết nối Resend, Amazon SES hay Postmark.',
       modePlatformBadge: 'Mặc định Ludy',
       modeByoBadge: 'Tài khoản riêng: {provider}',
       providers: {
@@ -24690,7 +24690,7 @@ export const vi = {
         error: 'Kiểm tra thất bại',
       },
       platformDefaultTitle: 'Đang dùng máy chủ email mặc định của Ludy (không cần cấu hình)',
-      platformDefaultHint: 'Tổ chức của bạn có thể gửi email ngay lập tức. Chỉ cần kết nối tài khoản riêng nếu bạn muốn tự quản lý uy tín gửi thư hoặc thanh toán trực tiếp với nhà cung cấp.',
+      platformDefaultHint: 'Gửi email ngay với mặc định Ludy, hoặc kết nối tài khoản riêng để tự quản lý uy tín gửi và thanh toán.',
       connectButton: 'Kết nối nhà cung cấp riêng',
       ownerOnlyNote: 'Chỉ chủ sở hữu tổ chức đã xác thực hai lớp (MFA) gần đây mới được kết nối, chỉnh sửa, kiểm tra hoặc ngắt kết nối nhà cung cấp email riêng.',
       mfaSecurityNote: 'Khóa bí mật được mã hóa bảo vệ (AEAD) trước khi lưu và không bao giờ hiển thị lại. Mọi thay đổi yêu cầu xác thực hai lớp (MFA) gần đây.',
@@ -24705,7 +24705,7 @@ export const vi = {
       webhookConfigured: 'Đã bật ký xác thực',
       webhookNotConfigured: 'Chưa cấu hình',
       webhookUrlLabel: 'Địa chỉ webhook nhận phản hồi gửi thư của tổ chức',
-      webhookUrlHint: 'Dán địa chỉ này vào cấu hình webhook hoặc AWS SNS của nhà cung cấp để phản hồi thư trả lại và khiếu nại được tách biệt riêng cho tổ chức của bạn.',
+      webhookUrlHint: 'Dán địa chỉ này vào cấu hình webhook hoặc AWS SNS để tách biệt phản hồi trả lại và khiếu nại cho tổ chức.',
       copyWebhookButton: 'Sao chép URL',
       copiedButton: 'Đã chép',
       webhookCopiedToast: 'Đã sao chép địa chỉ webhook vào bộ nhớ tạm.',
@@ -24727,6 +24727,9 @@ export const vi = {
       disconnectedToast: 'Đã ngắt kết nối tài khoản riêng và quay về máy chủ mặc định của Ludy.',
       keepSecretHint: 'Khóa đang lưu: {hint}. Để trống nếu giữ nguyên khóa cũ.',
       keepSecretOnlyHint: 'Để trống nếu giữ nguyên khóa bí mật cũ.',
+      stepUpSave: 'lưu cấu hình nhà cung cấp email riêng',
+      stepUpTest: 'kiểm tra kết nối nhà cung cấp email riêng',
+      stepUpDisconnect: 'ngắt kết nối nhà cung cấp email riêng',
       fields: {
         provider: 'Nhà cung cấp email',
         optionalHint: 'Tùy chọn',

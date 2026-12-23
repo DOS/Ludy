@@ -793,7 +793,13 @@ export const emailDeliverabilityHealth = defineQuery({
         mailProvider: activeByo ? activeByo.provider : configuredMailProvider(),
         complaintsSupported: activeByo ? activeByo.webhook_configured : complaintsSupported(),
         requireVerifiedDomain: apiRequiresVerifiedDomain(),
-        spfInclude: spfIncludeOf(),
+        spfInclude: activeByo
+          ? activeByo.provider === 'ses'
+            ? 'amazonses.com'
+            : activeByo.provider === 'postmark'
+              ? 'spf.mtasv.net'
+              : null
+          : spfIncludeOf(),
         byoProvider: byoSummary,
       },
       domains: domainRows.map((d) => ({

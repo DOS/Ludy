@@ -24650,7 +24650,7 @@ export const en = {
     },
     provider: {
       title: 'Email sending provider (BYO)',
-      subtitle: 'Use Ludy default mail out of the box, or optionally connect your own Resend, Amazon SES, or Postmark account.',
+      subtitle: 'Use Ludy default mail, or connect Resend, Amazon SES, or Postmark.',
       modePlatformBadge: 'Ludy default',
       modeByoBadge: 'BYO: {provider}',
       providers: {
@@ -24669,7 +24669,7 @@ export const en = {
         error: 'Check failed',
       },
       platformDefaultTitle: 'Using Ludy platform mail (no setup needed)',
-      platformDefaultHint: 'Your organization can send email immediately using Ludy defaults. Connect your own provider only if you need dedicated sending reputation or billing.',
+      platformDefaultHint: 'Send email immediately with Ludy defaults, or connect your own provider for dedicated reputation and billing.',
       connectButton: 'Connect own provider',
       ownerOnlyNote: 'Only an organization owner with recent two-factor verification can connect, update, test, or disconnect a custom email provider.',
       mfaSecurityNote: 'Credentials are encrypted with AEAD before storage and never shown again. Changing provider settings requires recent two-factor authentication (MFA).',
@@ -24684,7 +24684,7 @@ export const en = {
       webhookConfigured: 'Signed & active',
       webhookNotConfigured: 'Not configured',
       webhookUrlLabel: 'Organization delivery webhook URL',
-      webhookUrlHint: 'Paste this URL into your provider webhook or SNS subscription settings so bounces and complaints stay isolated to your organization.',
+      webhookUrlHint: 'Paste this URL into your provider webhook or AWS SNS settings to isolate bounces and complaints to this org.',
       copyWebhookButton: 'Copy URL',
       copiedButton: 'Copied',
       webhookCopiedToast: 'Webhook URL copied to clipboard.',
@@ -24706,6 +24706,9 @@ export const en = {
       disconnectedToast: 'Disconnected custom provider and returned to Ludy default mail.',
       keepSecretHint: 'Saved key: {hint}. Leave blank to keep existing key.',
       keepSecretOnlyHint: 'Leave blank to keep existing secret.',
+      stepUpSave: 'save custom email provider settings',
+      stepUpTest: 'test custom email provider connection',
+      stepUpDisconnect: 'disconnect custom email provider',
       fields: {
         provider: 'Email provider',
         optionalHint: 'Optional',

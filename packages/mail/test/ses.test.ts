@@ -4,7 +4,7 @@
 // RSA-SHA1/RSA-SHA256 signatures, SubscriptionConfirmation, and Event Publishing / legacy SES notifications.
 import { createHash, createHmac, createSign, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { createSesProvider, signSesRequest, type WebhookRequest } from '../src/index.ts';
+import { createSesProvider, signSesRequest, testSesConnection, type WebhookRequest } from '../src/index.ts';
 
 const REGION = 'ap-southeast-1';
 const TOPIC_ARN = `arn:aws:sns:${REGION}:123456789012:ludy-pilot-ses-events`;
@@ -400,5 +400,36 @@ describe('SES SNS event parsing & cache behavior', () => {
     const provider = createSesProvider({ region: REGION, accessKeyId: 'k', secretAccessKey: 's', from: 'noreply@example.com', snsTopicArn: TOPIC_ARN, fetch: unsubFetch.fetchImpl });
     expect(await provider.parseWebhook?.(unsub, NOW)).toEqual([]);
     expect(unsubFetch.calls.map((c) => c.url)).toEqual([CERT_URL]);
+  });
+});
+
+describe('SES connection test (#11940)', () => {
+  it('accepts full-access keys (200) and send-only IAM keys (403 AccessDeniedException) while rejecting bad credentials', async () => {
+    const okFetch = fakeFetch(() => Response.json({ SendingEnabled: true }, { status: 200 }));
+    expect(
+      await testSesConnection({ region: REGION, accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'secret', fetch: okFetch.fetchImpl }),
+    ).toEqual({ ok: true, status: 'ok', code: 'SES_OK' });
+    expect(okFetch.calls[0]?.url).toBe(`https://email.${REGION}.amazonaws.com/v2/email/account`);
+    expect(okFetch.calls[0]?.init.redirect).toBe('manual');
+
+    const sendOnlyFetch = fakeFetch(() =>
+      Response.json(
+        { message: 'User is not authorized to perform: ses:GetAccount' },
+        { status: 403, headers: { 'x-amzn-errortype': 'AccessDeniedException' } },
+      ),
+    );
+    expect(
+      await testSesConnection({ region: REGION, accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'secret', fetch: sendOnlyFetch.fetchImpl }),
+    ).toEqual({ ok: true, status: 'ok', code: 'SES_SEND_ONLY_OK' });
+
+    const invalidFetch = fakeFetch(() =>
+      Response.json(
+        { message: 'The security token included in the request is invalid.' },
+        { status: 403, headers: { 'x-amzn-errortype': 'InvalidClientTokenId' } },
+      ),
+    );
+    expect(
+      await testSesConnection({ region: REGION, accessKeyId: 'AKIABAD', secretAccessKey: 'bad', fetch: invalidFetch.fetchImpl }),
+    ).toEqual({ ok: false, status: 'auth_error', code: 'SES_403_InvalidClientTokenId' });
   });
 });
