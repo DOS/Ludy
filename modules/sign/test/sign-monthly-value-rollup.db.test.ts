@@ -88,6 +88,7 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
         title: params.title,
         routingMode: 'parallel',
         sourceKind: params.sourceKind ?? 'standalone',
+        ...(params.sourceKind && params.sourceKind !== 'standalone' ? { sourceId: randomUUID() } : {}),
         sourceFileId: fileId,
       },
       { actor: asUser(params.userId), orgId: params.orgId },
@@ -237,28 +238,34 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
       );
     }
 
-    // Awaiting signature pending installment schedule (full contract schedule)
+    // Awaiting signature installment schedule (includes both upfront-paid and pending installments)
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_installment
-         (id, org_id, envelope_id, seq, label, amount, currency, memo_token, status)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'Dot 1', 35000000, 'VND', 'CK-AWAIT1', 'pending'),
-              ($4::uuid, $2::uuid, $3::uuid, 2, 'Dot 2', 15000000, 'VND', 'CK-AWAIT2', 'pending')`,
-      [randomUUID(), orgA, envSent, randomUUID()],
+         (org_id, envelope_id, seq, label, amount, currency, due_date, memo_token, status, paid_at, created_by)
+       VALUES ($1::uuid, $2::uuid, 1, 'Dot 1', '35000000', 'VND', current_date + 5, 'CK-AWAIT1', 'paid', now(), $3::uuid),
+              ($1::uuid, $2::uuid, 2, 'Dot 2', '15000000', 'VND', current_date + 15, 'CK-AWAIT2', 'pending', null, $3::uuid)`,
+      [orgA, envSent, ownerA],
     );
 
-    // Completed envelope: 1 unpaid deposit + 1 settled deposit (paid installment matching memo_token)
+    // Completed envelopes:
+    // 1. Unpaid frozen deposit on envVnd ('CK-UNPAID1') + duplicate pending installment with same memo (counted ONCE)
+    // 2. Settled frozen deposit on envUsd ('CK-SETTL2') with matching paid installment (excluded)
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_deposit
-         (id, org_id, envelope_id, amount, currency, memo_token, snapshot_frozen_at)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 20000000, 'VND', 'CK-UNPAID', now()),
-              ($4::uuid, $2::uuid, $5::uuid, 500.25, 'USD', 'CK-SETTLED', now())`,
-      [randomUUID(), orgA, envVnd, randomUUID(), envUsd],
+         (org_id, envelope_id, amount, currency, memo_token, due_days, snapshot_frozen_at,
+          snapshot_bank_code, snapshot_bank_name, snapshot_account_number, snapshot_account_holder, created_by)
+       VALUES ($1::uuid, $2::uuid, '20000000', 'VND', 'CK-UNPAID1', 7, now() - interval '1 day',
+          'VCB', 'Vietcombank', '0123456789', 'CONG TY ORG A', $3::uuid),
+              ($1::uuid, $4::uuid, '10000000', 'VND', 'CK-SETTL2', 7, now() - interval '1 day',
+          'VCB', 'Vietcombank', '0123456789', 'CONG TY ORG A', $3::uuid)`,
+      [orgA, envVnd, ownerA, envUsd],
     );
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_installment
-         (id, org_id, envelope_id, seq, label, amount, currency, memo_token, status)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'Deposit Paid', 500.25, 'USD', 'ck-settled', 'paid')`,
-      [randomUUID(), orgA, envUsd],
+         (org_id, envelope_id, seq, label, amount, currency, due_date, memo_token, status, paid_at, created_by)
+       VALUES ($1::uuid, $2::uuid, 1, 'Dot coc trung memo', '20000000', 'VND', current_date + 5, 'CK-UNPAID1', 'pending', null, $3::uuid),
+              ($1::uuid, $4::uuid, 1, 'Deposit Paid', '10000000', 'VND', current_date + 5, 'CK-SETTL2', 'paid', now(), $3::uuid)`,
+      [orgA, envVnd, ownerA, envUsd],
     );
 
     const res = await runtime.query<SignObligationRenewalsListResult>(

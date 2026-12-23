@@ -1645,7 +1645,7 @@ async function loadMonthlyValueRollup(
         sql<string>`pg_catalog.count(DISTINCT i.envelope_id)::text`.as('cnt'),
       ])
       .where('i.org_id', '=', ctx.orgId)
-      .where('i.status', '=', 'pending')
+      .where('i.status', 'in', ['pending', 'paid'])
       .where(sql<boolean>`i.amount > 0`)
       .where('e.status', 'in', ['sent', 'in_progress'])
       .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
@@ -1694,6 +1694,18 @@ async function loadMonthlyValueRollup(
       .where(sql<boolean>`i.amount > 0`)
       .where('e.status', '=', 'completed')
       .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.envelope_deposit AS sd
+          WHERE sd.org_id = i.org_id
+            AND sd.envelope_id = i.envelope_id
+            AND sd.snapshot_frozen_at IS NOT NULL
+            AND sd.amount IS NOT NULL
+            AND sd.amount > 0
+            AND UPPER(TRIM(sd.memo_token)) = UPPER(TRIM(i.memo_token))
+        )`,
+      )
       .groupBy(sql`COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), 'VND')`)
       .execute(),
     excludedHrQuery.executeTakeFirst(),
