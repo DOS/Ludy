@@ -23,11 +23,11 @@ const DECLINE = '(?:(?<=^|[,;:.!?\\n]\\s*|(?<![\\p{L}\\p{N}_])(?:we|i|they|he|sh
 
 const PAIRS: readonly Pair[] = [
   {
-    go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv(?:e|es|ed|ing)|accept(?:s|ed|ing)?|agree(?:s|d)?|agreeing|keep|kept|keeps|giữ|giữ\\s+nguyên|tiếp\\s+tục|continu(?:e|es|ed|ing)|proceed(?:s|ed|ing)?|go\\s+ahead|sign\\s+off|confirm(?:s|ed|ing)?|xác\\s+nhận'),
+    go: verbs('duyệt|phê\\s+duyệt|chấp\\s+nhận|chấp\\s+thuận|đồng\\s+ý|approv(?:e|es|ed|ing)|accept(?:s|ed|ing)?|agree(?:s|d)?|agreeing|keep|kept|keeps|giữ|giữ\\s+nguyên|tiếp\\s+tục|continu(?:e|es|ed|ing)(?!\\s+to(?![\\p{L}\\p{N}_]))|proceed(?:s|ed|ing)?(?!\\s+to(?![\\p{L}\\p{N}_]))|go\\s+ahead|sign\\s+off|confirm(?:s|ed|ing)?|xác\\s+nhận'),
     stop: verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|dừng|ngừng|bỏ(?!\\s+(?:phiếu|vào|túi))|reject(?:s|ed|ing)?|' + DECLINE + '|cancel(?:s|l?ed|l?ing)?|den(?:y|ies|ied)|refus(?:e|es|ed|ing)|stop(?:s|ped|ping)?|halt(?:s|ed|ing)?|drop(?:s|ped|ping)?|discontinu(?:e|es|ed|ing)|abandon(?:s|ed|ing)?|turn(?:ed|s)?\\s+down'),
   },
   { go: verbs('tăng|nâng|increas(?:e|es|ed|ing)|rais(?:e|es|ed|ing)'), stop: verbs('giảm|hạ(?!\\s+tầng)|decreas(?:e|es|ed|ing)|reduc(?:e|es|ed|ing)|lower(?:s|ed|ing)?') },
-  { go: verbs('mở|open(?:s|ed|ing)?|bắt\\s+đầu|start(?:s|ed|ing)?|begin(?:s|ning)?|began|begun|launch(?:es|ed|ing)?'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos(?:e|es|ed|ing)|finish(?:es|ed|ing)?') },
+  { go: verbs('mở|open(?:s|ed|ing)?|bắt\\s+đầu|start(?:s|ed|ing)?(?!\\s+to(?![\\p{L}\\p{N}_]))|(?:begin(?:s|ning)?|began|begun)(?!\\s+to(?![\\p{L}\\p{N}_]))|launch(?:es|ed|ing)?'), stop: verbs('đóng(?!\\s+(?:gói|góp|thuế|tiền|phí|bảo|học))|kết\\s+thúc|clos(?:e|es|ed|ing)|finish(?:es|ed|ing)?') },
 ];
 
 // The verbs that cancel. A clause that holds one when its counterpart holds no such verb, no negation and nothing else that cancels, has had the cancelling added or dropped.
@@ -36,9 +36,9 @@ const CANCELS = verbs('hủy|huỷ|từ\\s+chối|bác\\s+bỏ|reject(?:s|ed|ing
 const OTHER_CANCELS = verbs('xóa|xoá|loại\\s+bỏ|rút\\s+lại|thu\\s+hồi|bãi\\s+bỏ|delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|call(?:s|ed|ing)?\\s+off|void(?:s|ed|ing)?|scrap(?:s|ped|ping)?|withdr(?:aw|aws|ew|awn|awing)|revok(?:e|es|ed|ing)|annul(?:s|led|ling)?');
 const NEGATIONS = verbs('không|chưa|chẳng|đừng|chớ|not|never|cannot|no|without|[a-z]+n\'t');
 // What may stand between a negation word and its verb ("không được giữ", "not going to keep"): up to six words back, only these.
-const LEAD_IN = new Set(['được', 'nên', 'cần', 'thể', 'sẽ', 'còn', 'hề', 'nữa', 'do', 'does', 'did', 'to', 'will', 'would', 'should', 'be', 'going', 'been', 'is', 'are', 'was', 'were', 'yet', 'immediately', 'always', 'really', 'ever', 'simply', 'just', 'actually', 'currently', 'still', 'also', 'then', 'now', 'ngay', 'luôn', 'vẫn', 'đâu']);
+const LEAD_IN = new Set(['được', 'nên', 'cần', 'thể', 'sẽ', 'còn', 'hề', 'nữa', 'do', 'does', 'did', 'to', 'will', 'would', 'should', 'be', 'going', 'been', 'is', 'are', 'was', 'were', 'yet', 'immediately', 'always', 'really', 'ever', 'simply', 'just', 'actually', 'currently', 'still', 'also', 'then', 'now', 'from', 'ngay', 'luôn', 'vẫn', 'đâu']);
 // "Cấm" and the English prohibitions turn the verb after them around the way a negation does ("Không được hủy" and "Cấm hủy" say the same).
-const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'cấm', 'not', 'never', 'cannot', 'no', 'without', 'prohibit', 'prohibits', 'prohibited', 'forbid', 'forbids', 'forbidden', 'avoid']);
+const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'cấm', 'not', 'never', 'cannot', 'no', 'without', 'prohibit', 'prohibits', 'prohibited', 'forbid', 'forbids', 'forbidden', 'avoid', 'refrain', 'refrains', 'refrained', 'refraining', 'abstain']);
 
 const lower = (text: string): string => safeNormalize(text, 'NFC').toLowerCase().replace(/[‘’ʼ]/g, "'");
 

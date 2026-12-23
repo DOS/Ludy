@@ -201,6 +201,14 @@ const FILLED: Array<[string, string]> = [
   ['Margins declined to their lowest level.', 'Margins fell to their lowest level.'],
   ['Orders declined this month.', 'Orders fell this month.'],
 ];
+// The honest sweep of #12249 against dev's code (3,212 rows; "Refrain from" said as "Avoid" is refused by dev's own share rule and is not in it: nouns, participles and intransitive uses of every listed verb; every negation with each filler of vi and en; the prohibition forms crossed): the classes below were the
+// only new refusals it found. An aspect verb before "to" ("continue to cancel") is the start of a verb phrase, not a verb of its own; "refrain from" is a prohibition like "avoid".
+const ASPECT: Array<[string, string]> = ['cancel the duplicate order', 'stop the old shipment', 'close the old warehouse lease', 'reject the late invoice'].flatMap((verb) =>
+  ['Do not', 'We will not', 'We cannot', 'They did not'].flatMap((neg): Array<[string, string]> => [[`${neg} ${verb}.`, `${neg} continue to ${verb}.`], [`${neg} ${verb}.`, `${neg} begin to ${verb}.`], [`${neg} ${verb}.`, `${neg} proceed to ${verb}.`]]),
+);
+const REFRAIN: Array<[string, string]> = [['cancelling the duplicate order', 'Avoid'], ['approving the new price proposal', 'Avoid'], ['stopping the old shipment', 'Avoid'], ['rejecting the late invoice', 'Avoid'], ['increasing the butter price', 'Avoid']].flatMap(
+  ([ing, from]): Array<[string, string]> => [[`${from} ${ing}.`, `Refrain from ${ing}.`]],
+);
 const verbRefused = (source: string, note: string): boolean => noteOmitsOrMisattributes({ summary: '', decisions: [source], items: [] }, `- ${note}`);
 describe('the verb check, measured (#12192)', () => {
   it('refuses every line turned to the opposite verb (24 of 24)', () => {
@@ -224,6 +232,11 @@ describe('what the verb check leaves alone (#12192)', () => {
   it('stops the adverb walk at a clause mark: "Không, vẫn giữ" is a negation and then a plain "vẫn giữ" (the note guard hands the check one clause, so this is read on the check itself)', () => {
     expect(followupNoteTurnsVerb('Không, vẫn giữ giá bơ đến hết tháng năm.', 'Vẫn giữ giá bơ đến hết tháng năm.')).toBe(false);
     expect(followupNoteTurnsVerb('Không vẫn giữ giá bơ đến hết tháng năm.', 'Vẫn giữ giá bơ đến hết tháng năm.')).toBe(true);
+  });
+  it('keeps an aspect verb before "to" and "refrain from" as the plain negation and prohibition they are (the sweep of the grounding review)', () => {
+    expect([...ASPECT, ...REFRAIN].filter(([source, note]) => verbRefused(source, note)).map(([source, note]) => `${source} / ${note}`)).toEqual([]);
+    expect(ASPECT).toHaveLength(48);
+    expect(REFRAIN).toHaveLength(5);
   });
   it('still refuses what it can place: a plain or a lead-in negation turned, and a refusal of an offer', () => {
     expect(verbRefused('Không giữ giá bơ đến hết tháng năm.', 'Giữ giá bơ đến hết tháng năm.')).toBe(true);
