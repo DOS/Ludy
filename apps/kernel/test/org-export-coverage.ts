@@ -36,6 +36,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.native_push_sent': 'worker delivery ledger of native push dispatches; no member data',
   'ludy_kernel.today_mail': "private to its member: a member's own daily mail setting is readable by that member alone",
   'ludy_kernel.member_home_layout': "private to its member: a member's own Global Home layout preference is readable by that member alone",
+  'ludy_kernel.member_nav_prefs': "private to its member: a member's own pinned AppRail sub-apps preference is readable by that member alone (#12196)",
   'ludy_kernel.member_coworker_thread': "private to its member: a member's own external coworker chat threads are readable by that member alone in a user context (#5681)",
   'ludy_messenger.channel': 'private channels and 1:1 DMs carry member-scoped visibility; excluded from system-context org snapshot export to prevent exposing other members private DMs (#9580)',
   'ludy_messenger.channel_member': 'private channel and DM memberships carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',

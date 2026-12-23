@@ -3478,6 +3478,14 @@ export function createRpcHandler(
         ),
       },
     },
+    navPrefs: {
+      get: os.navPrefs.get.handler(({ context }) =>
+        inOrg(context, (orgId, actor) => runtime.query('kernel.member_nav_prefs.get', {}, { actor, orgId })),
+      ),
+      set: os.navPrefs.set.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.member_nav_prefs.set', input, { actor, orgId })),
+      ),
+    },
     org: {
       create: os.org.create.handler(({ context, input }) =>
         guard(async () => {
