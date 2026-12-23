@@ -18,6 +18,7 @@ import { DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, isAdProviderId, zId, 
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { decideApproval, eligibleApprovers } from './approval.ts';
+import { filterReadableMentionUserIds } from './conversations.ts';
 import { uploaderEntity } from './extraction.ts';
 import { offAppsOf } from './org-apps.ts';
 import { PERSONAL_DATA_NOTICE_ITEMS } from './personal-data.ts';
@@ -444,15 +445,27 @@ export const notificationDispatch = defineCommand({
           })
           .safeParse(event.payload);
         if (!e.success) return { sent: 0 };
-        const { rows } = await sql<{ ids: string[] }>`
-          SELECT ludy_kernel.conversation_filter_readable_mentions(${e.data.conversationId}::uuid, ${e.data.mentionedUserIds}::uuid[]) AS ids`.execute(ctx.trx);
-        const recipients = rows[0]?.ids ?? [];
+        const note = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_note')
+          .select('conversation_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.noteId)
+          .executeTakeFirst();
+        if (!note) return { sent: 0 };
+        const conv = await ctx.trx
+          .selectFrom('ludy_kernel.conversation')
+          .select(['id', 'kind', 'channel_connection_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', note.conversation_id)
+          .executeTakeFirst();
+        if (!conv) return { sent: 0 };
+        const recipients = await filterReadableMentionUserIds(ctx, conv, e.data.mentionedUserIds);
         if (recipients.length === 0) return { sent: 0 };
         const sent = await notifyMembers(ctx, {
           kind: CONVERSATION_NOTE_MENTION,
           users: recipients,
           key: `conversation_note_mention:${e.data.noteId}`,
-          subject: { type: 'kernel.conversation', id: e.data.conversationId },
+          subject: { type: 'kernel.conversation', id: conv.id },
           detail: { noteId: e.data.noteId },
           eventId: event.id,
           actor: event.actor,

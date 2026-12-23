@@ -2,7 +2,6 @@
 // Unit and mounted DOM tests for Front-style internal note @mentions, amber note cards,
 // "Chỉ ghi chú nội bộ" timeline filter, and N / R keyboard shortcuts (#12218).
 import { act, type ReactElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -113,7 +112,16 @@ vi.mock('../src/lib/api.ts', () => {
   };
 });
 
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { ConversationThread, ReplyBox } = await import('../src/components/conversation-inbox.tsx');
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 const CONV_ID = '00000000-0000-4000-8000-000000000010';
 const U1 = '00000000-0000-4000-8000-000000000001';
@@ -175,6 +183,7 @@ const baseDetail: ConversationDetail = {
   draft: null,
   suggestions: [],
   others: [],
+  gap: null,
 };
 
 describe('conversation-note-mentions pure helpers (#12218)', () => {
@@ -223,6 +232,8 @@ describe('conversation-note-mentions pure helpers (#12218)', () => {
     expect(resolveInboxShortcut({ ...base, key: 'n', editable: true })).toBeNull();
     expect(resolveInboxShortcut({ ...base, key: 'r', hasBlockingOverlay: true })).toBeNull();
     expect(resolveInboxShortcut({ ...base, key: 'n', canWrite: false })).toBeNull();
+    expect(resolveInboxShortcut({ ...base, key: 'n', readingVisible: false })).toBeNull();
+    expect(resolveInboxShortcut({ ...base, key: 'r', readingVisible: false })).toBeNull();
   });
 });
 
@@ -310,10 +321,9 @@ describe('ConversationThread timeline filter, amber note mention chips & Note @m
 
     // Type "@duc" to open mention popover
     await act(async () => {
-      textarea.value = 'Nhờ @duc';
+      valueSetter.call(textarea, 'Nhờ @duc');
       textarea.selectionStart = 8;
-      textarea.dispatchEvent({ type: 'input', bubbles: true });
-      textarea.dispatchEvent({ type: 'change', bubbles: true });
+      textarea.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
     });
 
     const popover = container.querySelector('[data-testid="note-mention-popover"]');
@@ -327,9 +337,9 @@ describe('ConversationThread timeline filter, amber note mention chips & Note @m
 
     expect(container.querySelector('[data-testid="note-mention-selected"]')?.textContent).toContain('@Đức Kế Toán');
 
-    const addBtn = container.querySelector('[data-testid="conversation-note-add"]')!;
+    const form = container.querySelector('form')!;
     await act(async () => {
-      addBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       await Promise.resolve();
     });
 

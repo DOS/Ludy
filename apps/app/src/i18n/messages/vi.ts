@@ -21503,7 +21503,6 @@ export const vi = {
     notePlaceholder: 'Ghi chú chỉ nhóm bạn thấy, gõ @ để nhắc tên đồng nghiệp…',
     noteMentionListLabel: 'Chọn đồng nghiệp để nhắc tên',
     noteMentionRemove: 'Bỏ nhắc tên {name}',
-    noteMentionHint: 'Gõ @ để nhắc tên đồng nghiệp',
     timelineFilterLabel: 'Lọc dòng thời gian hội thoại',
     timelineFilterAll: 'Tất cả',
     timelineFilterNotes: 'Chỉ ghi chú nội bộ',

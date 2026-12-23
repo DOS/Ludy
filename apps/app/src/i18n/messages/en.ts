@@ -21481,7 +21481,6 @@ export const en = {
     notePlaceholder: 'A note only your team sees, type @ to mention a teammate…',
     noteMentionListLabel: 'Select teammate to mention',
     noteMentionRemove: 'Remove mention {name}',
-    noteMentionHint: 'Type @ to mention a teammate',
     timelineFilterLabel: 'Filter conversation timeline',
     timelineFilterAll: 'All',
     timelineFilterNotes: 'Internal notes only',

@@ -200,6 +200,29 @@ suite('internal note @mentions & channel-access RBAC notifications (#12218)', ()
     );
     expect(note2Notices).toHaveLength(0);
 
+    // Permission-override deny (allowed = false): even with channel_access restored, a member denied
+    // kernel.conversation.direct.read via member_permission_override must never be stored or notified.
+    await rows('DELETE FROM ludy_kernel.channel_access WHERE org_id = $1 AND user_id = $2', [orgId, deskAllowed]);
+    await rows(
+      'INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by) VALUES ($1, $2, $3, $4)',
+      [orgId, deskAllowed, chAllowed, owner],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.member_permission_override (org_id, user_id, permission, allowed, set_by)
+       VALUES ($1, $2, 'kernel.conversation.direct.read', false, $3)`,
+      [orgId, deskAllowed, owner],
+    );
+    const { noteId: note3Id } = await rt.execute<{ noteId: string }>(
+      'kernel.conversation.note',
+      { conversationId: convId, body: 'Ghi chu thu 3', mentionedUserIds: [deskAllowed] },
+      { actor: asUser(owner), orgId },
+    );
+    const note3Row = await rows<{ mentioned_user_ids: string[] }>(
+      'SELECT mentioned_user_ids FROM ludy_kernel.conversation_note WHERE id = $1',
+      [note3Id],
+    );
+    expect(note3Row[0]?.mentioned_user_ids).toEqual([]);
+
     // Note immutability preserved: app role cannot UPDATE conversation_note.
     await expect(
       pool.query('UPDATE ludy_kernel.conversation_note SET mentioned_user_ids = $1 WHERE id = $2', [[], noteId]),

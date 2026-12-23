@@ -1125,6 +1125,10 @@ export const zConversationBulkResult = z.strictObject({
   skipped: z.array(z.strictObject({ conversationId: zId, reason: z.enum(CONVERSATION_BULK_SKIP_REASONS) })),
 });
 export type ConversationBulkResult = z.infer<typeof zConversationBulkResult>;
+export const zMcpConversationNoteAdd = z.strictObject({
+  conversationId: zId,
+  body: z.string().trim().min(1).max(CONVERSATION_NOTE_MAX).refine(noNul, 'NUL character'),
+});
 export const zConversationNoteAdd = z.strictObject({
   conversationId: zId,
   body: z.string().trim().min(1).max(CONVERSATION_NOTE_MAX).refine(noNul, 'NUL character'),

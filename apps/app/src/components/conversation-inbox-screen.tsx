@@ -381,6 +381,7 @@ export function resolveInboxShortcut(args: {
   itemIds: readonly string[];
   openId: string | null;
   activeCanResolve: boolean;
+  readingVisible?: boolean | undefined;
 }): InboxShortcutAction | null {
   if (
     args.covered ||
@@ -418,11 +419,11 @@ export function resolveInboxShortcut(args: {
     return { type: 'resolve', conversationId: args.openId };
   }
   if (key === 'n') {
-    if (!args.canWrite || !args.openId) return null;
+    if (!args.canWrite || !args.openId || args.readingVisible === false) return null;
     return { type: 'composer', mode: 'note' };
   }
   if (key === 'r') {
-    if (!args.canWrite || !args.openId) return null;
+    if (!args.canWrite || !args.openId || args.readingVisible === false) return null;
     return { type: 'composer', mode: 'reply' };
   }
   return null;
@@ -1264,6 +1265,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         itemIds: items.map((c) => c.id),
         openId,
         activeCanResolve,
+        readingVisible,
       });
       if (!action) return;
       e.preventDefault();

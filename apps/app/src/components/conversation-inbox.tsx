@@ -4,7 +4,7 @@
 // hide a comment, note). Social passes the comment kind (the comment inbox, and the threads under one post); Service will
 // pass the direct kind. What a viewer may read is the database's decision, not this screen's: a thread the reader may not
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
@@ -2730,7 +2730,19 @@ export function ConversationThread({
               {newer && (
                 <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground" data-testid="conversation-newer">
                   <span>{t('newer')}</span>
-                  <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" onClick={() => setSeen(c.lastSeq)}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={TOUCH_BUTTON}
+                    variant="outline"
+                    onClick={() => {
+                      if (timelineFilter === 'notes') {
+                        setTimelineFilter('all');
+                        return;
+                      }
+                      setSeen(c.lastSeq);
+                    }}
+                  >
                     {t('seenIt')}
                   </Button>
                 </div>
@@ -3279,6 +3291,7 @@ export function ReplyBox({
   const [movedNote, setMovedNote] = useState(false);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
+  const mentionListboxId = useId();
   const lastSignalSeqRef = useRef<number>(composerSignal?.seq ?? 0);
   // Keep Reply mode active while masked (transient error) so in-progress reply text stays mounted.
   const activeMode: 'reply' | 'note' = enableNotes && !masked ? (kind === 'lead' ? 'note' : composerMode) : 'reply';
@@ -3304,7 +3317,17 @@ export function ReplyBox({
   }, [composerSignal, enableNotes, kind]);
   const pickMention = (member: Member) => {
     if (!mentionRange) return;
+    if (mentionedUserIds.length >= CONVERSATION_NOTE_MENTIONS_MAX && !mentionedUserIds.includes(member.userId)) {
+      setMentionRange(null);
+      setMentionHighlight(0);
+      return;
+    }
     const { nextText, nextCursor } = insertMentionToken(noteText, mentionRange, member);
+    if (nextText.length > CONVERSATION_NOTE_MAX) {
+      setMentionRange(null);
+      setMentionHighlight(0);
+      return;
+    }
     setNoteText(nextText);
     setMentionedUserIds((prev) => addMentionedUserId(prev, member.userId, CONVERSATION_NOTE_MENTIONS_MAX));
     setMentionRange(null);
@@ -3584,6 +3607,7 @@ export function ReplyBox({
           <div className="relative px-3 pt-2 pb-1">
             {activeMode === 'note' && mentionRange && mentionCandidates.length > 0 && (
               <div
+                id={mentionListboxId}
                 role="listbox"
                 aria-label={t('noteMentionListLabel')}
                 data-testid="note-mention-popover"
@@ -3595,6 +3619,7 @@ export function ReplyBox({
                   return (
                     <button
                       key={member.userId}
+                      id={`${mentionListboxId}-opt-${member.userId}`}
                       type="button"
                       role="option"
                       aria-selected={active}
@@ -3606,7 +3631,6 @@ export function ReplyBox({
                       )}
                       onMouseDown={(e) => {
                         e.preventDefault();
-                        pickMention(member);
                       }}
                       onClick={() => pickMention(member)}
                     >
@@ -3628,6 +3652,13 @@ export function ReplyBox({
                 <Textarea
                   ref={noteInputRef}
                   aria-label={t('noteLabel')}
+                  aria-expanded={Boolean(mentionRange && mentionCandidates.length > 0)}
+                  aria-controls={mentionRange && mentionCandidates.length > 0 ? mentionListboxId : undefined}
+                  aria-activedescendant={
+                    mentionRange && mentionCandidates[mentionHighlight]
+                      ? `${mentionListboxId}-opt-${mentionCandidates[mentionHighlight]!.userId}`
+                      : undefined
+                  }
                   rows={2}
                   maxLength={CONVERSATION_NOTE_MAX}
                   value={noteText}
@@ -3687,7 +3718,7 @@ export function ReplyBox({
                             type="button"
                             aria-label={t('noteMentionRemove', { name: label })}
                             className={cn(
-                              'inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                              'inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-sm:min-w-11 pointer-coarse:min-w-11',
                               TOUCH_BUTTON,
                             )}
                             onClick={() => setMentionedUserIds((prev) => prev.filter((idItem) => idItem !== uid))}
