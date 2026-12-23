@@ -201,12 +201,14 @@ let nextKey = 1;
 const blank = (kind: 'item' | 'text', vatRate: string): LineDraft => ({ key: nextKey++, kind, description: '', unit: '', quantity: '1', unitPrice: '', discount: '', vatRate, stockItemId: null, optional: false, selected: true });
 const decimal = (value: string): string => value.trim().replace(',', '.');
 
+const normalizeUnit = (value: string): string => value.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+
 const isStockUnitMismatch = (line: Pick<LineDraft, 'stockItemId' | 'stockUnit' | 'unit'>): boolean =>
   line.stockItemId !== null &&
   line.stockUnit != null &&
-  line.stockUnit.trim() !== '' &&
-  line.unit.trim() !== '' &&
-  line.unit.trim().toLowerCase() !== line.stockUnit.trim().toLowerCase();
+  normalizeUnit(line.stockUnit) !== '' &&
+  normalizeUnit(line.unit) !== '' &&
+  normalizeUnit(line.unit) !== normalizeUnit(line.stockUnit);
 
 function fromQuote(quote: Quote): LineDraft[] {
   return quote.lines.map((l) => ({
@@ -541,6 +543,14 @@ export function QuoteEditor({
           };
         }
         if (line.stockPriceMismatch && line.stockPriceMismatch.currency === normalizedNext) {
+          if (line.unitPrice.trim() === '') {
+            return {
+              ...line,
+              unitPrice: line.stockPriceMismatch.price,
+              stockPriceCurrency: normalizedNext,
+              stockPriceMismatch: null,
+            };
+          }
           return { ...line, stockPriceMismatch: null };
         }
         return line;

@@ -86,8 +86,13 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+// Set oninput/onchange on document before importing react-dom/client so React 19 binds native input/change listeners cleanly on FakeDomNode.
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 const { QuoteStockPicker, buildStockLineDraft, computeLineStockWarning, isStockOutOfStock } = await import(
   '../src/components/quote-stock-picker.tsx'
@@ -152,7 +157,44 @@ function setCatalogData(currency: string, result: QuoteStockCatalogResult) {
 
 async function flushAsync(): Promise<void> {
   for (let i = 0; i < 8; i += 1) await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+}
+
+function mountScoped() {
+  const body = domHarness.installScopedDom();
+  (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+  (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+  const container = new FakeDomNode(1, 'div');
+  body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  domHarness.setMountedRoot(root);
+  return { container, root };
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function typeInput(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function keydownNode(node: FakeDomNode, key: string): boolean {
+  // Returns true when preventDefault() was invoked.
+  return !node.dispatchEvent({ type: 'keydown', key, bubbles: true, cancelable: true });
+}
+
+function blurNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'blur', bubbles: true, cancelable: true });
+  node.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
+}
+
+function submitForm(container: FakeDomNode): void {
+  const form = container.querySelector('form');
+  if (!form) throw new Error('Form not found');
+  form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
 }
 
 describe('Quote stock picker helpers (#11934)', () => {
@@ -277,11 +319,8 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
       items: [ITEM_1, ITEM_2],
       hasMore: false,
     });
-    const body = domHarness.installScopedDom();
-    const container = new FakeDomNode(1, 'div');
-    body.appendChild(container);
+    const { container, root } = mountScoped();
     const onInsert = vi.fn();
-    const root = createRoot(container as unknown as Element);
 
     await act(async () => {
       root.render(
@@ -296,28 +335,20 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
 
     const input = container.querySelector('[data-testid="quote-stock-picker-search"]');
     expect(input).not.toBeNull();
-    const getProps = (node: FakeDomNode) =>
-      Object.entries(node as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
-        | { onKeyDown?: (e: { key: string; preventDefault: () => void }) => void }
-        | undefined;
 
     let prevented = false;
     await act(async () => {
-      getProps(input!)?.onKeyDown?.({ key: 'ArrowDown', preventDefault: () => { prevented = true; } });
+      prevented = keydownNode(input!, 'ArrowDown');
     });
     expect(prevented).toBe(true);
 
     let enterPrevented = false;
     await act(async () => {
-      getProps(input!)?.onKeyDown?.({ key: 'Enter', preventDefault: () => { enterPrevented = true; } });
+      enterPrevented = keydownNode(input!, 'Enter');
     });
     expect(enterPrevented).toBe(true);
     expect(onInsert).toHaveBeenCalledTimes(1);
     expect(onInsert).toHaveBeenCalledWith(ITEM_2);
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   it('ignores Enter and hides stale options while search debounce or placeholder fetch is pending', async () => {
@@ -337,11 +368,8 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
       });
     };
 
-    const body = domHarness.installScopedDom();
-    const container = new FakeDomNode(1, 'div');
-    body.appendChild(container);
+    const { container, root } = mountScoped();
     const onInsert = vi.fn();
-    const root = createRoot(container as unknown as Element);
 
     await act(async () => {
       root.render(
@@ -355,24 +383,17 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
     });
 
     expect(container.querySelectorAll('[data-testid="quote-stock-picker-option"]')).toHaveLength(2);
-    const getInputProps = () => {
-      const node = container.querySelector('[data-testid="quote-stock-picker-search"]')!;
-      return Object.entries(node as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
-        | {
-            onChange?: (e: { target: { value: string } }) => void;
-            onKeyDown?: (e: { key: string; preventDefault: () => void }) => void;
-          }
-        | undefined;
-    };
+    const getInput = () => container.querySelector('[data-testid="quote-stock-picker-search"]')!;
 
     // 1. Type "TRA-02" and press Enter immediately (during 200ms debounce): must NOT insert stale ITEM_1.
     await act(async () => {
-      getInputProps()?.onChange?.({ target: { value: 'TRA-02' } });
+      typeInput(getInput(), 'TRA-02');
+      await flushAsync();
     });
     expect(container.querySelectorAll('[data-testid="quote-stock-picker-option"]')).toHaveLength(0);
     let preventedDuringDebounce = false;
     await act(async () => {
-      getInputProps()?.onKeyDown?.({ key: 'Enter', preventDefault: () => { preventedDuringDebounce = true; } });
+      preventedDuringDebounce = keydownNode(getInput(), 'Enter');
     });
     expect(preventedDuringDebounce).toBe(true);
     expect(onInsert).not.toHaveBeenCalled();
@@ -386,7 +407,7 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
     expect(container.querySelectorAll('[data-testid="quote-stock-picker-option"]')).toHaveLength(0);
     let preventedDuringFetch = false;
     await act(async () => {
-      getInputProps()?.onKeyDown?.({ key: 'Enter', preventDefault: () => { preventedDuringFetch = true; } });
+      preventedDuringFetch = keydownNode(getInput(), 'Enter');
     });
     expect(preventedDuringFetch).toBe(true);
     expect(onInsert).not.toHaveBeenCalled();
@@ -403,17 +424,13 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
     });
     expect(container.querySelectorAll('[data-testid="quote-stock-picker-option"]')).toHaveLength(1);
     await act(async () => {
-      getInputProps()?.onKeyDown?.({ key: 'Enter', preventDefault: () => undefined });
+      keydownNode(getInput(), 'Enter');
     });
     expect(onInsert).toHaveBeenCalledTimes(1);
     expect(onInsert).toHaveBeenCalledWith(ITEM_2);
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
-  it('unlinks stockItemId in QuoteEditor when a saved/reopened stock-linked line unit is changed', async () => {
+  it('unlinks stockItemId in QuoteEditor when a saved/reopened stock-linked line unit is changed while preserving NFC/whitespace-equivalent units', async () => {
     setActiveLocale('en');
     const savedQuote: Quote = {
       id: QUOTE_ID,
@@ -449,7 +466,7 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
           lineNo: 1,
           kind: 'item',
           description: 'Bottled tea',
-          unit: 'chai',
+          unit: 'hộp nhỏ',
           quantity: '2',
           unitPrice: '120000',
           discountPercent: '0',
@@ -464,10 +481,7 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
       links: [],
     };
 
-    const body = domHarness.installScopedDom();
-    const container = new FakeDomNode(1, 'div');
-    body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
+    const { container, root } = mountScoped();
 
     await act(async () => {
       root.render(
@@ -483,60 +497,46 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
     // Saved stock link badge is initially shown on the reopened line.
     expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).not.toBeNull();
 
-    // Locate the unit input ("chai") inside the first quote line.
-    const findUnitProps = () => {
+    const getUnitInput = () => {
       const lineEl = container.querySelector('[data-testid="quote-line"]')!;
-      const unitInput = lineEl.querySelectorAll('input')[2];
-      return Object.entries(unitInput as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
-        | { value?: string; onChange?: (e: { target: { value: string } }) => void; onBlur?: () => void }
-        | undefined;
+      return lineEl.querySelectorAll('input')[2]!;
     };
-    expect(findUnitProps()?.value).toBe('chai');
+    expect(getUnitInput().value).toBe('hộp nhỏ');
 
-    // Clearing and retyping "chai" mid-keystroke must NOT destroy the stock link.
+    // Retyping mid-keystroke and restoring NFC/whitespace-equivalent unit ("  HỘP   NHỎ  " in NFD) keeps the stock link.
     await act(async () => {
-      findUnitProps()?.onChange?.({ target: { value: 'c' } });
+      typeInput(getUnitInput(), 'h');
       await flushAsync();
     });
     expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).toBeNull();
     await act(async () => {
-      findUnitProps()?.onChange?.({ target: { value: 'chai' } });
+      typeInput(getUnitInput(), '  HỘP   NHỎ  '.normalize('NFD'));
+      blurNode(getUnitInput());
       await flushAsync();
     });
     expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).not.toBeNull();
 
     // Changing to a mismatched unit ("thùng") hides the stock badge and unlinks on blur + submit.
     await act(async () => {
-      findUnitProps()?.onChange?.({ target: { value: 'thùng' } });
+      typeInput(getUnitInput(), 'thùng');
       await flushAsync();
     });
     expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).toBeNull();
     await act(async () => {
-      findUnitProps()?.onBlur?.();
+      blurNode(getUnitInput());
       await flushAsync();
     });
     expect(container.querySelector('[data-testid="quote-line-stock-sku"]')).toBeNull();
 
     // Submitting the form sends stockItemId: null for the edited line.
-    const form = container.querySelector('form')!;
-    const formProps = Object.entries(form as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
-      | { onSubmit?: (e: { preventDefault: () => void; currentTarget: unknown }) => void }
-      | undefined;
     await act(async () => {
-      formProps?.onSubmit?.({
-        preventDefault: () => undefined,
-        currentTarget: { querySelectorAll: () => [] },
-      });
+      submitForm(container);
       await flushAsync();
     });
 
     expect(testState.saveCalls).toHaveLength(1);
     const savedPayload = testState.saveCalls[0] as { lines: Array<{ unit: string | null; stockItemId: string | null }> };
     expect(savedPayload.lines[0]).toMatchObject({ unit: 'thùng', stockItemId: null });
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   it('renders Dy stock badges/warnings in QuoteSuggestions and forwards quoteId and stockItemId on Apply', async () => {
@@ -561,11 +561,8 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
     };
     testState.suggest.mockResolvedValueOnce(payload);
 
-    const body = domHarness.installScopedDom();
-    const container = new FakeDomNode(1, 'div');
-    body.appendChild(container);
+    const { container, root } = mountScoped();
     const onApply = vi.fn();
-    const root = createRoot(container as unknown as Element);
 
     await act(async () => {
       root.render(
@@ -580,17 +577,11 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
 
     const askBtn = container.querySelector('[data-testid="quote-suggest-ask"]');
     expect(askBtn).not.toBeNull();
-    const clickNode = async (node: FakeDomNode) => {
-      const props = Object.entries(node as unknown as Record<string, unknown>).find(([k]) => k.startsWith('__reactProps$'))?.[1] as
-        | { onClick?: () => void }
-        | undefined;
-      await act(async () => {
-        props?.onClick?.();
-        await flushAsync();
-      });
-    };
+    await act(async () => {
+      clickNode(askBtn!);
+      await flushAsync();
+    });
 
-    await clickNode(askBtn!);
     expect(testState.suggest).toHaveBeenCalledWith({ dealId: DEAL_ID, quoteId: QUOTE_ID, currency: 'VND' });
     expect(container.querySelector('[data-testid="quote-suggest-stock-sku"]')?.textContent).toContain('BANH-01');
     expect(container.querySelector('[data-testid="quote-suggest-stock-onhand"]')?.textContent).toContain('12');
@@ -600,7 +591,10 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
 
     const applyBtn = container.querySelector('[aria-label="Use suggested line 1"]');
     expect(applyBtn).not.toBeNull();
-    await clickNode(applyBtn!);
+    await act(async () => {
+      clickNode(applyBtn!);
+      await flushAsync();
+    });
 
     expect(onApply).toHaveBeenCalledTimes(1);
     expect(onApply.mock.calls[0]?.[0]?.[0]).toMatchObject({
@@ -610,10 +604,6 @@ describe('QuoteStockPicker UI & keyboard accessibility (#11934)', () => {
       stockOnHand: '12',
       stockWarning: 'low_stock',
       suggested: true,
-    });
-
-    await act(async () => {
-      root.unmount();
     });
   });
 

@@ -168,7 +168,7 @@ export function quoteSuggestPrompt(request: QuoteSuggestRequest): string {
 }
 
 const DECIMAL = /^\d{1,12}(\.\d{1,6})?$/;
-const SIGNED_DECIMAL = /^-?\d{1,12}(\.\d{1,6})?$/;
+const SIGNED_DECIMAL = /^-?\d{1,18}(\.\d{1,6})?$/;
 // A decimal as it compares: no trailing zeros ("120000.00" is "120000"), or null when it is not one a quote line takes.
 function plainDecimal(value: string): string | null {
   const text = value.trim();
@@ -730,7 +730,8 @@ export function checkQuoteLines(request: QuoteSuggestRequest, output: QuoteModel
       stockItems.length > 0
         ? matchStockItem(description, match?.stockItemId, byStockId, byStockName, byStockSku, embeddedSkuMatchers, allowStockNameMatch)
         : null;
-    const baseUnit = unitText ?? match?.unit ?? presetMatch?.unit ?? null;
+    const sourceUnit = match ? match.unit : (presetMatch?.unit ?? null);
+    const baseUnit = unitText ?? sourceUnit;
     // Never attach stockItemId when the line's explicit unit conflicts with the stock item's inventory unit:
     // Finance handoff issues linked stock lines at factor 1, so linking "thùng" to a "chai" SKU would issue wrong quantities.
     const unitConflictsWithStock =
@@ -739,7 +740,7 @@ export function checkQuoteLines(request: QuoteSuggestRequest, output: QuoteModel
       baseUnit !== null &&
       key(baseUnit) !== key(candidateStock.unit);
     const matchedStock = unitConflictsWithStock ? null : candidateStock;
-    const matchedUnit = match?.unit ?? presetMatch?.unit ?? matchedStock?.unit ?? null;
+    const matchedUnit = sourceUnit ?? matchedStock?.unit ?? null;
     const matchedVat = match ? normalizeVatRate(match.vatRate) : presetMatch ? normalizeVatRate(presetMatch.vatRate) : null;
     const proposedLine: QuoteProposedLine = {
       description,
@@ -750,20 +751,22 @@ export function checkQuoteLines(request: QuoteSuggestRequest, output: QuoteModel
       vatRate: vatRate ?? matchedVat,
     };
     if (matchedStock) {
-      const normalizedOnHand = signedDecimal(matchedStock.onHand) ?? '0';
-      const onHandMoney = money(normalizedOnHand);
-      const qtyMoney = money(quantity);
-      let stockWarning: QuoteStockWarning | null = null;
-      if (onHandMoney.lessThanOrEqualTo(0)) {
-        stockWarning = 'out_of_stock';
-      } else if (qtyMoney.greaterThan(onHandMoney)) {
-        stockWarning = 'low_stock';
-      }
       proposedLine.stockItemId = matchedStock.id;
       proposedLine.stockSku = matchedStock.sku;
-      proposedLine.stockOnHand = normalizedOnHand;
-      proposedLine.stockWarning = stockWarning;
       proposedLine.stockProvisional = true;
+      const normalizedOnHand = signedDecimal(matchedStock.onHand);
+      if (normalizedOnHand !== null) {
+        const onHandMoney = money(normalizedOnHand);
+        const qtyMoney = money(quantity);
+        let stockWarning: QuoteStockWarning | null = null;
+        if (onHandMoney.lessThanOrEqualTo(0)) {
+          stockWarning = 'out_of_stock';
+        } else if (qtyMoney.greaterThan(onHandMoney)) {
+          stockWarning = 'low_stock';
+        }
+        proposedLine.stockOnHand = normalizedOnHand;
+        proposedLine.stockWarning = stockWarning;
+      }
     }
     return proposedLine;
   };

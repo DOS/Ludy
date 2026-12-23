@@ -980,4 +980,61 @@ describe('deterministic Finance stock linkage (#11934)', () => {
       ],
     });
   });
+
+  it('handles 13+ digit onHand quantities without false out_of_stock and ignores unused preset units when an earlier line matched', () => {
+    const req: QuoteSuggestRequest = {
+      ...REQUEST,
+      dealAmount: null,
+      messages: ['Lấy 5 chai Bánh A và 2 hộp Hàng lớn'],
+      earlier: [
+        { description: 'Bánh A', unit: null, unitPrice: '150000', vatRate: '8%', stockItemId: STOCK_A },
+      ],
+      presets: [
+        { name: 'Bánh A', description: 'Bánh A', unit: 'thùng', unitPrice: '900000', vatRate: '10%' },
+      ],
+      stockItems: [
+        { id: STOCK_A, sku: 'BANH-A', name: 'Bánh A', unit: 'chai', onHand: '100' },
+        { id: STOCK_B, sku: 'BIG-01', name: 'Hàng lớn', unit: 'hộp', onHand: '1000000000000' },
+      ],
+    };
+    const got = checkQuoteLines(req, {
+      lines: [
+        // Earlier line had unit: null, so preset's conflicting unit ("thùng") must NOT block STOCK_A ("chai").
+        line({ description: 'Bánh A', unit: null, quantity: '5', unitPrice: null }),
+        // 13-digit onHand must be preserved with stockWarning: null (never coerced to '0' / 'out_of_stock').
+        line({ description: 'Hàng lớn', unit: 'hộp', quantity: '2', unitPrice: null }),
+      ],
+    });
+    expect(got).toEqual({
+      kind: 'proposal',
+      lines: [
+        {
+          description: 'Bánh A',
+          unit: 'chai',
+          quantity: '5',
+          unitPrice: '150000',
+          priceFrom: 'earlier',
+          vatRate: '8%',
+          stockItemId: STOCK_A,
+          stockSku: 'BANH-A',
+          stockOnHand: '100',
+          stockWarning: null,
+          stockProvisional: true,
+        },
+        {
+          description: 'Hàng lớn',
+          unit: 'hộp',
+          quantity: '2',
+          unitPrice: null,
+          priceFrom: null,
+          vatRate: null,
+          stockItemId: STOCK_B,
+          stockSku: 'BIG-01',
+          stockOnHand: '1000000000000',
+          stockWarning: null,
+          stockProvisional: true,
+        },
+      ],
+    });
+  });
 });
