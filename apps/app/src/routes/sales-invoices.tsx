@@ -101,7 +101,13 @@ export const fromDraft = (d: EInvoiceDraft, locale: Locale): FormState => ({
   lines: d.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: showDecimal(l.quantity, locale), unitPrice: showDecimal(l.unitPrice, locale), vatRate: l.vatRate, ai: null })),
 });
 const orNull = (value: string): string | null => (value.trim() === '' ? null : value.trim());
-const normalizeVatRateToSend = (rate: string): string => rate.trim().replace(/(\d),(\d)/g, '$1.$2');
+const normalizeVatRateToSend = (rate: string): string => {
+  const trimmed = rate.trim();
+  const lower = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  if (lower === 'exempt' || lower === 'not subject to tax' || lower === 'không chịu thuế' || lower === 'khong chiu thue') return 'KCT';
+  if (lower === 'not declared' || lower === 'không kê khai' || lower === 'khong ke khai') return 'KKKNT';
+  return trimmed.replace(/(\d),(\d)/g, '$1.$2');
+};
 // The form as the server takes it. A quantity or price is read the reader's way ("1.500.000", "1,5") into the plain decimal; one that is empty or unclear goes
 // as empty, so the server's check says so on the field and the app never picks a meaning (#8169).
 const toInput = (s: FormState, locale: Locale): EInvoiceDraftForm => ({

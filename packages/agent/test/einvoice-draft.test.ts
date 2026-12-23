@@ -3131,5 +3131,84 @@ describe('per-clause figure and VAT rate binding (#4119)', () => {
         answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '50000', vatRate: null })], 1),
       ),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // KWD / BHD / CLF are refused as foreign currencies in a USD org, and 3-decimal KWD prices preserve ".ddd" as a decimal.
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at 50 KWD for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'USD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '50', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at KWD 1.250 for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'KWD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '1.25', vatRate: null })], 1),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '1.25', vatRate: null }],
+      buyerIndex: 0,
+    });
+    expect(
+      checkEInvoiceDraft(
+        { text: '2 hours Advisory at KWD 1.250 for Acme Corp', date: '2026-11-05', parties: [{ name: 'Acme Corp' }], international: true, currency: 'KWD' },
+        answer([line({ description: 'Advisory', unit: 'hours', quantity: '2', unitPrice: '1250', vatRate: null })], 1),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+  });
+
+  it('recognizes international tax labels (GST, HST, tax), refuses omitted stated taxes, and blocks tax-inclusive gross prices', () => {
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, GST 9%', date: '2026-11-05', parties: [], international: true, currency: 'SGD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '9%' })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '9%' }],
+      buyerIndex: null,
+    });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each with 20% tax', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '20%' })], null),
+      ),
+    ).toEqual({
+      kind: 'proposal',
+      lines: [{ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: '20%' }],
+      buyerIndex: null,
+    });
+
+    // Omitting a stated international tax (vatRate: null) is refused with RATE instead of silently falling back.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, GST 9%', date: '2026-11-05', parties: [], international: true, currency: 'SGD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each with 20% tax', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'RATE' });
+
+    // Tax-inclusive / gross prices are refused as pre-tax unit prices.
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each, tax included', date: '2026-11-05', parties: [], international: true, currency: 'USD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    expect(
+      checkEInvoiceDraft(
+        { text: '10 units of Consulting at $120 each including GST', date: '2026-11-05', parties: [], international: true, currency: 'SGD' },
+        answer([line({ description: 'Consulting', unit: 'units', quantity: '10', unitPrice: '120', vatRate: null })], null),
+      ),
+    ).toEqual({ kind: 'none', code: 'FIGURES' });
   });
 });

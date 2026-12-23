@@ -13125,7 +13125,7 @@ export const vi = {
       aiLabel: 'Soạn dòng hóa đơn từ mô tả giao dịch',
       aiPlaceholder: 'Ví dụ: 10 gói dịch vụ tư vấn A đơn giá 120 cho Acme Corp, thuế 0%',
       aiButton: 'Gợi ý dòng hóa đơn',
-      lineTaxRateInvalid: 'Dòng {line}: nhập thuế suất hợp lệ từ 0% đến 100% (hoặc Không chịu thuế).',
+      lineTaxRateInvalid: 'Dòng {line}: nhập thuế suất hợp lệ từ 0% đến 100%, hoặc Không chịu thuế (KCT).',
       states: {
         pending: 'Đang chờ xử lý',
       },
