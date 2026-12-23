@@ -5,7 +5,7 @@
 // ACCOUNTING_PARTNER_DIRECTORY_JSON parsing with zero vendor coupling.
 import { z } from 'zod';
 import { zAccountingRegime } from './accounting-standards.ts';
-import { zDocumentRequestStatus } from './finance-document-request.ts';
+import { zDocumentRequestItemStatus, zDocumentRequestStatus } from './finance-document-request.ts';
 import { zAccountCode, zCountryCode, zId, zLocalDate, zLocalizationPack, zMoney } from './schemas.ts';
 
 // ---------------------------------------------------------------------------
@@ -878,3 +878,87 @@ export const zPartnerProposalsListResponse = z.strictObject({
   hasMore: z.boolean(),
 });
 export type PartnerProposalsListResponse = z.infer<typeof zPartnerProposalsListResponse>;
+
+// ---------------------------------------------------------------------------
+// Org-facing Partner Requests & Proposals Inbox (#11953, Refs #11267, ADR-0070)
+// ---------------------------------------------------------------------------
+
+export const zPartnerInboxInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+export type PartnerInboxInput = z.infer<typeof zPartnerInboxInput>;
+
+export const zPartnerInboxDocumentRequestItem = z.strictObject({
+  id: zId,
+  bankLineId: zId,
+  status: zDocumentRequestItemStatus,
+  receivedFileCount: z.number().int().nonnegative(),
+  bankAccount: z.string(),
+  valueDate: zLocalDate,
+  amount: zMoney,
+  currency: zPartnerCurrencyCode,
+  description: z.string(),
+});
+export type PartnerInboxDocumentRequestItem = z.infer<typeof zPartnerInboxDocumentRequestItem>;
+
+export const zPartnerInboxDocumentRequest = z.strictObject({
+  id: zId,
+  legalEntityId: zId,
+  status: zDocumentRequestStatus,
+  partnerGrantId: zId.nullable(),
+  partnerName: z.string().nullable(),
+  recipientName: z.string(),
+  dueDate: zLocalDate,
+  overdue: z.boolean(),
+  note: z.string().nullable(),
+  openItemCount: z.number().int().nonnegative(),
+  receivedItemCount: z.number().int().nonnegative(),
+  totalItemCount: z.number().int().nonnegative(),
+  generalFileCount: z.number().int().nonnegative(),
+  items: z.array(zPartnerInboxDocumentRequestItem),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type PartnerInboxDocumentRequest = z.infer<typeof zPartnerInboxDocumentRequest>;
+
+export const zPartnerInboxProposal = z.strictObject({
+  id: zId,
+  kind: zPartnerProposalKind,
+  status: zPartnerProposalStatus,
+  legalEntityId: zId.nullable(),
+  partnerGrantId: zId.nullable(),
+  partnerName: z.string().nullable(),
+  summary: z.string(),
+  currency: zPartnerCurrencyCode,
+  totalAmount: zMoney,
+  reviewerNote: z.string().nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  decidedAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type PartnerInboxProposal = z.infer<typeof zPartnerInboxProposal>;
+
+export const zPartnerInboxResponse = z.strictObject({
+  hasPartnerGrants: z.boolean(),
+  activeGrantCount: z.number().int().nonnegative(),
+  documentRequests: z.array(zPartnerInboxDocumentRequest),
+  proposals: z.array(zPartnerInboxProposal),
+});
+export type PartnerInboxResponse = z.infer<typeof zPartnerInboxResponse>;
+
+export const zPartnerDocumentRequestFulfillInput = z.strictObject({
+  requestId: zId,
+  itemId: zId.optional(),
+  fileId: zId,
+});
+export type PartnerDocumentRequestFulfillInput = z.infer<typeof zPartnerDocumentRequestFulfillInput>;
+
+export const zPartnerDocumentRequestFulfillResult = z.strictObject({
+  requestId: zId,
+  itemId: zId.nullable(),
+  fileId: zId,
+  requestStatus: zDocumentRequestStatus,
+  itemStatus: zDocumentRequestItemStatus.nullable(),
+  alreadyAttached: z.boolean(),
+});
+export type PartnerDocumentRequestFulfillResult = z.infer<typeof zPartnerDocumentRequestFulfillResult>;

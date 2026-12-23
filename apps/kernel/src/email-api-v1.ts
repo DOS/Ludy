@@ -256,7 +256,7 @@ export interface EmailApiV1MessageDetail {
 
 export interface EmailApiV1RuntimeConfig {
   publicUrl: string;
-  mailProvider: 'smtp' | 'resend' | 'ses';
+  mailProvider: 'smtp' | 'resend' | 'ses' | 'postmark';
   smtpFrom?: string | undefined;
 }
 

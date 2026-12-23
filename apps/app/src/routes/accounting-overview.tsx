@@ -26,6 +26,7 @@ import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
 import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
 import { GlobalFinanceSetupCard } from '../components/finance/global-finance-setup-card.tsx';
+import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
@@ -322,6 +323,7 @@ export function AccountingOverviewPage() {
         />
       )}
       <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+      <PartnerRequestsPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} role={org.data?.role} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
       {!data && !overview.isError && (
         <StatStrip columns={4} aria-busy="true">
