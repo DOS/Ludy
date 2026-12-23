@@ -342,8 +342,9 @@ suite('the follow-up email of a meeting (#2590)', () => {
           for (const [domain, status] of [['brand-mail.test', 'verified'], ['second-mail.test', 'verified'], ['pending-mail.test', 'pending']] as const) {
             await c.query(
               `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key, txt_ok, spf_ok, dkim_ok, dmarc_present, verified_at, checked_at)
-               VALUES ($1, $2, $3, $4, 'ludy1', $5, true, true, true, true, now(), now())`,
-              [orgId, domain, status, '0123456789abcdef0123456789abcdef', 'A'.repeat(120)],
+               VALUES ($1, $2, $3, $4, 'ludy1', $5, true, true, true, true, $6, now())`,
+              // The table's check ties verified_at to the status: a pending domain has none, a verified one has the time it passed.
+              [orgId, domain, status, '0123456789abcdef0123456789abcdef', 'A'.repeat(120), status === 'pending' ? null : new Date()],
             );
           }
           await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
