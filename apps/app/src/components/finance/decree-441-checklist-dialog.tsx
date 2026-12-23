@@ -163,6 +163,7 @@ export interface BuildDecree441ReviewCsvInput {
   locale: 'vi' | 'en';
   findings: readonly TaxRiskFindingContract[];
   candidates?: readonly TaxRiskDecree441CandidateContract[] | undefined;
+  truncated?: boolean | undefined;
 }
 
 /**
@@ -271,6 +272,18 @@ export function buildDecree441ReviewCsv(input: BuildDecree441ReviewCsvInput): st
     );
   }
 
+  if (input.truncated) {
+    const truncatedNotice =
+      input.locale === 'en'
+        ? 'PARTIAL SCAN: Exceeded 1,000-row scan cap; older period records were not scanned and must be reviewed manually.'
+        : 'QUÉT CHƯA ĐỦ: Vượt giới hạn quét 1.000 chứng từ/kỳ; các chứng từ cũ hơn chưa được quét và cần kiểm tra thủ công.';
+    lines.push(
+      [input.period, 'decree441_scan_truncated', '', '', '', '', '', truncatedNotice, truncatedNotice]
+        .map(escapeDecree441CsvCell)
+        .join(','),
+    );
+  }
+
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }
 
@@ -283,11 +296,14 @@ export function downloadDecree441ReviewCsv(input: BuildDecree441ReviewCsvInput):
   anchor.href = url;
   anchor.download = `decree-441-review-${safePeriod || 'period'}.csv`;
   document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 1000);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
+  }
 }
 
 interface ChecklistStepSpec {
@@ -307,6 +323,7 @@ export interface Decree441ChecklistDialogProps {
   onClose: () => void;
   finding: TaxRiskFindingContract | null;
   candidates: readonly TaxRiskDecree441CandidateContract[];
+  truncated?: boolean | undefined;
   period: string;
   slug: string;
   drawerId?: string | undefined;
@@ -320,6 +337,7 @@ export function Decree441ChecklistDialog({
   onClose,
   finding,
   candidates,
+  truncated = false,
   period,
   slug,
   drawerId,
@@ -404,9 +422,21 @@ export function Decree441ChecklistDialog({
                 </AlertDescription>
               </Alert>
 
+              {truncated ? (
+                <Alert
+                  className="border-warning/40 bg-warning/10 text-foreground"
+                  data-testid="decree441-drawer-truncated-warning"
+                >
+                  <AlertTitle>{t('truncatedTitle')}</AlertTitle>
+                  <AlertDescription className="text-foreground">
+                    {t('truncatedBody')}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
               <section className="space-y-2.5" data-testid="decree441-drawer-checklist">
                 <div className="space-y-0.5">
-                  <h2 className="text-sm font-semibold text-foreground">{t('checklistHeading')}</h2>
+                  <h3 className="text-sm font-semibold text-foreground">{t('checklistHeading')}</h3>
                   <p className="text-xs text-muted-foreground">{t('checklistHint')}</p>
                 </div>
                 <ol className="space-y-2">
@@ -443,11 +473,11 @@ export function Decree441ChecklistDialog({
               </section>
 
               <section className="space-y-2" data-testid="decree441-drawer-candidates">
-                <h2 id={candidatesHeadingId} className="text-sm font-semibold text-foreground">
+                <h3 id={candidatesHeadingId} className="text-sm font-semibold text-foreground">
                   {t('candidatesHeading', {
                     count: String(matchingCandidates.length > 0 ? matchingCandidates.length : finding.count),
                   })}
-                </h2>
+                </h3>
 
                 {matchingCandidates.length > 0 ? (
                   <Table

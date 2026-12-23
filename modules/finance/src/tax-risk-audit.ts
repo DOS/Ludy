@@ -720,6 +720,7 @@ async function readCitDecree441Candidates(
   payrollCount: number;
   payrollAmount: string;
   candidates: TaxRiskDecree441Candidate[];
+  truncated: boolean;
 }> {
   const [voucherRes, purchaseDocRes] = await Promise.all([
     sql<{
@@ -805,7 +806,7 @@ async function readCitDecree441Candidates(
         AND v.voucher_date <= ${b.last}::date
         AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
       ORDER BY v.voucher_date DESC, v.id ASC
-      LIMIT ${DECREE_441_SCAN_CAP}`.execute(ctx.trx),
+      LIMIT ${DECREE_441_SCAN_CAP + 1}`.execute(ctx.trx),
     sql<{
       id: string;
       invoice_date: string;
@@ -859,19 +860,27 @@ async function readCitDecree441Candidates(
           WHERE v.org_id = d.org_id AND v.document_id = d.id
         )
       ORDER BY d.invoice_date DESC, d.id ASC
-      LIMIT ${DECREE_441_SCAN_CAP}`.execute(ctx.trx),
+      LIMIT ${DECREE_441_SCAN_CAP + 1}`.execute(ctx.trx),
   ]);
+
+  const vouchersTruncated = voucherRes.rows.length > DECREE_441_SCAN_CAP;
+  const purchaseDocsTruncated = purchaseDocRes.rows.length > DECREE_441_SCAN_CAP;
+  const truncated = vouchersTruncated || purchaseDocsTruncated;
+  const voucherRows = vouchersTruncated ? voucherRes.rows.slice(0, DECREE_441_SCAN_CAP) : voucherRes.rows;
+  const purchaseDocRows = purchaseDocsTruncated
+    ? purchaseDocRes.rows.slice(0, DECREE_441_SCAN_CAP)
+    : purchaseDocRes.rows;
 
   const docSettlements = await readVerifiedBankSettlementsByDoc(
     ctx,
     entity,
-    purchaseDocRes.rows.map((d) => d.id),
+    purchaseDocRows.map((d) => d.id),
   );
 
   const docPurchases: CitDecree441CashPurchaseInput[] = [];
   const docPartyById = new Map<string, string | null>();
   const docMetaById = new Map<string, { reference: string; counterparty: string | null }>();
-  for (const d of purchaseDocRes.rows) {
+  for (const d of purchaseDocRows) {
     const isVnd = d.currency.trim().toUpperCase() === 'VND';
     const vndAmount = isVnd
       ? d.total
@@ -924,10 +933,10 @@ async function readCitDecree441Candidates(
   const voucherPurchases: CitDecree441CashPurchaseInput[] = [];
   const voucherMetaById = new Map<string, { reference: string; counterparty: string | null }>();
 
-  for (const v of voucherRes.rows) {
+  for (const v of voucherRows) {
     voucherMetaById.set(v.id, {
       reference: voucherCode(v.voucher_type, Number(v.number)),
-      counterparty: (v.party_name ?? v.person_name)?.trim() || null,
+      counterparty: v.party_name?.trim() || v.person_name?.trim() || null,
     });
     if (isExcludedPayrollRemittanceKind(v.payroll_payment_kind)) continue;
 
@@ -1046,6 +1055,7 @@ async function readCitDecree441Candidates(
     payrollCount: evaluated.payrollCandidateCount,
     payrollAmount: evaluated.payrollCandidateTotal,
     candidates,
+    truncated,
   };
 }
 
@@ -1268,6 +1278,7 @@ async function readCitDeductibilityProvisionalFacts(
           payrollCount: 0,
           payrollAmount: '0',
           candidates: [] as TaxRiskDecree441Candidate[],
+          truncated: false,
         }),
   ]);
 
@@ -1325,6 +1336,7 @@ async function readCitDeductibilityProvisionalFacts(
     decree441PayrollCandidateCount: decree441Res.payrollCount,
     decree441PayrollCandidateAmount: decree441Res.payrollAmount,
     decree441Candidates: decree441Res.candidates,
+    decree441Truncated: decree441Res.truncated,
   };
 }
 

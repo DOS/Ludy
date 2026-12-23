@@ -413,6 +413,7 @@ export const zTaxRiskAuditOut = z.object({
   findings: z.array(zTaxRiskFinding),
   supplierRisk: zSupplierRiskScanOut.optional(),
   decree441Candidates: z.array(zTaxRiskDecree441Candidate).optional(),
+  decree441Truncated: z.boolean().optional(),
   explainedCount: z.number().int().nonnegative().optional(),
   reopenedCount: z.number().int().nonnegative().optional(),
 });

@@ -491,6 +491,7 @@ describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (
         year: 2026,
         decree441PurchaseCandidateCount: 1,
         decree441PurchaseCandidateAmount: '5500000',
+        decree441Truncated: true,
         decree441Candidates: [
           {
             id: 'cv-2026-1',
@@ -510,5 +511,6 @@ describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (
     );
     expect(reportWithCandidates.decree441Candidates).toHaveLength(1);
     expect(reportWithCandidates.decree441Candidates?.[0]?.reference).toBe('PC00001');
+    expect(reportWithCandidates.decree441Truncated).toBe(true);
   });
 });

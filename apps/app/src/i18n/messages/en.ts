@@ -61790,6 +61790,9 @@ export const en = {
       disclaimerTitle: 'CIT tax deductibility is never auto-decided',
       disclaimerBody:
         'Ludy only surfaces candidate items for review under Decree 441/2026/ND-CP and never auto-approves CIT deductibility. An accountant must verify original supporting records; input VAT non-cash rules (>= 5M VND) remain separate under Decree 181/2025/ND-CP.',
+      truncatedTitle: 'Partial scan: exceeded the 1,000-record period cap',
+      truncatedBody:
+        'This period has more than 1,000 cash payment vouchers or matching purchase documents. Older records are omitted from this drawer and CSV and must be reviewed in the cash book or Form 01/TNDN.',
       checklistHeading: 'Required supporting evidence checklist',
       checklistHint: 'Verify the original supporting records below before concluding CIT deductibility for tax finalization.',
       itemRequiredBadge: 'Required',

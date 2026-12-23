@@ -61816,6 +61816,9 @@ export const vi = {
       disclaimerTitle: 'Không tự quyết định chi phí được trừ thuế TNDN',
       disclaimerBody:
         'Ludy chỉ tổng hợp các khoản thuộc nhóm cần rà soát theo Nghị định 441/2026/NĐ-CP và không tự duyệt chi phí được trừ. Kế toán cần kiểm tra chứng từ gốc; điều kiện khấu trừ thuế GTGT đầu vào (>= 5 triệu) vẫn áp dụng riêng theo Nghị định 181/2025/NĐ-CP.',
+      truncatedTitle: 'Danh sách quét chưa đủ do vượt giới hạn 1.000 chứng từ',
+      truncatedBody:
+        'Kỳ này có hơn 1.000 phiếu chi hoặc chứng từ mua vào. Các chứng từ cũ hơn chưa được liệt kê trong ngăn này và tệp CSV, cần rà soát bổ sung trên sổ quỹ/bảng kê.',
       checklistHeading: 'Danh mục hồ sơ chứng minh cần đối chiếu',
       checklistHint: 'Kiểm tra đầy đủ chứng từ gốc bên dưới trước khi kết luận chi phí được trừ khi quyết toán TNDN.',
       itemRequiredBadge: 'Bắt buộc đối chiếu',

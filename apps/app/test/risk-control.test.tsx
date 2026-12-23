@@ -848,10 +848,11 @@ describe('RiskControlView (#8259)', () => {
     expect(lines[2]).toContain(',7500000,');
     expect(lines[2]).toContain('địa bàn kinh tế - xã hội khó khăn');
 
-    // Aggregate fallback when candidates are omitted
+    // Aggregate fallback + truncated notice when scan hit 1,000-row cap
     const csvEnFallback = buildDecree441ReviewCsv({
       period: '2026-12',
       locale: 'en',
+      truncated: true,
       findings: [
         {
           pair: 'cit_deductibility_provisional',
@@ -870,5 +871,7 @@ describe('RiskControlView (#8259)', () => {
     expect(csvEnFallback).toContain('Period summary (2 items)');
     expect(csvEnFallback).toContain(',5500000,');
     expect(csvEnFallback).toContain('Needs accountant verification under Decree 441/2026/ND-CP');
+    expect(csvEnFallback).toContain('decree441_scan_truncated');
+    expect(csvEnFallback).toContain('PARTIAL SCAN');
   });
 });
