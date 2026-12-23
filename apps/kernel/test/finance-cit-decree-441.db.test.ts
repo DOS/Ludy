@@ -655,6 +655,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
   });
 
   it('paginates periods with >1,000 cash vouchers and >1,000 purchase documents and reports explicit truncation on hardCap (#12060)', async () => {
+    const paginationEntity = randomUUID();
     const bulkCorpVendorId = randomUUID();
     const page1FarmerId = randomUUID();
     const page2FarmerId = randomUUID();
@@ -664,6 +665,11 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
       await c.query('BEGIN');
       try {
         await c.query(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+           VALUES ($1, $2, 'Cong ty Pagination Test', 'company', $3)`,
+          [orgId, paginationEntity, owner],
+        );
+        await c.query(
           `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
            VALUES ($1, $2, 'organization', 'Cong Ty Van Phong Pham Bulk'),
                   ($1, $3, 'person', 'Nguyen Van Page 1'),
@@ -672,10 +678,10 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
           [orgId, bulkCorpVendorId, page1FarmerId, page2FarmerId, page2DocSellerId],
         );
 
-        // Seed 1,003 non-candidate cash vouchers on 2026-09-02..2026-09-25 plus:
-        // - 2 same-day agricultural vouchers (3M + 2.5M = 5.5M) on 2026-09-01 (Page 1)
-        // - 2 same-day agricultural vouchers (3M + 2.5M = 5.5M) on 2026-09-28 (Page 2, beyond row 1,000!)
-        // Total = 1,007 cash vouchers in 2026-09.
+        // Seed 1,003 non-candidate cash vouchers on 2026-12-02..2026-12-25 plus:
+        // - 2 same-day agricultural vouchers (3M + 2.5M = 5.5M) on 2026-12-01 (Page 1)
+        // - 2 same-day agricultural vouchers (3M + 2.5M = 5.5M) on 2026-12-28 (Page 2, beyond row 1,000!)
+        // Total = 1,007 cash vouchers in 2026-12 on paginationEntity.
         // Insert sequentially (cash_voucher -> journal_entry -> journal_line) with explicit numeric casts so
         // journal_line_entry_open sees every parent journal_entry and UNION ALL stays strictly numeric.
         const bulkVoucherCount = 1003;
@@ -688,7 +694,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
           bulkVoucherEntryIds.push(randomUUID());
           bulkVoucherNums.push(1001 + i);
           const day = String(2 + (i % 24)).padStart(2, '0');
-          bulkVoucherDates.push(`2026-09-${day}`);
+          bulkVoucherDates.push(`2026-12-${day}`);
         }
         await c.query(
           `INSERT INTO ludy_finance.cash_voucher (
@@ -697,7 +703,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            SELECT
              $1::uuid, t.voucher_id, $2::uuid, 'cash_payment', t.num, t.v_date, '1111', $3::uuid, 'Chi phi van phong nho', '10000'::numeric, $4::uuid
            FROM UNNEST($5::uuid[], $6::int[], $7::date[]) AS t(voucher_id, num, v_date)`,
-          [orgId, companyEntity, bulkCorpVendorId, owner, bulkVoucherIds, bulkVoucherNums, bulkVoucherDates],
+          [orgId, paginationEntity, bulkCorpVendorId, owner, bulkVoucherIds, bulkVoucherNums, bulkVoucherDates],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_entry (
@@ -706,7 +712,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            SELECT
              $1::uuid, t.entry_id, t.v_date, 'Chi phi van phong nho', 'finance.cash_voucher', t.voucher_id, $2::uuid
            FROM UNNEST($3::uuid[], $4::uuid[], $5::date[]) AS t(voucher_id, entry_id, v_date)`,
-          [orgId, companyEntity, bulkVoucherIds, bulkVoucherEntryIds, bulkVoucherDates],
+          [orgId, paginationEntity, bulkVoucherIds, bulkVoucherEntryIds, bulkVoucherDates],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
@@ -715,7 +721,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            UNION ALL
            SELECT $1::uuid, entry_id, 2, '1111', '0'::numeric, '10000'::numeric, $2::uuid
            FROM UNNEST($3::uuid[]) AS t(entry_id)`,
-          [orgId, companyEntity, bulkVoucherEntryIds],
+          [orgId, paginationEntity, bulkVoucherEntryIds],
         );
 
         const seedCashPurchaseVoucher = async (num: number, date: string, partyId: string, amount: string) => {
@@ -725,30 +731,30 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
             `INSERT INTO ludy_finance.cash_voucher (
                org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, created_by
              ) VALUES ($1, $2, $3, 'cash_payment', $4, $5::date, '1111', $6, 'Thu mua nong san 01/TNDN', $7, $8)`,
-            [orgId, vId, companyEntity, num, date, partyId, amount, owner],
+            [orgId, vId, paginationEntity, num, date, partyId, amount, owner],
           );
           await c.query(
             `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
              VALUES ($1, $2, $3::date, 'Thu mua nong san', 'finance.cash_voucher', $4, $5)`,
-            [orgId, jeId, date, vId, companyEntity],
+            [orgId, jeId, date, vId, paginationEntity],
           );
           await c.query(
             `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
              VALUES ($1, $2, 1, '152', $3, '0', $4),
                     ($1, $2, 2, '1111', '0', $3, $4)`,
-            [orgId, jeId, amount, companyEntity],
+            [orgId, jeId, amount, paginationEntity],
           );
         };
 
-        await seedCashPurchaseVoucher(2101, '2026-09-01', page1FarmerId, '3000000');
-        await seedCashPurchaseVoucher(2102, '2026-09-01', page1FarmerId, '2500000');
-        await seedCashPurchaseVoucher(2103, '2026-09-28', page2FarmerId, '3000000');
-        await seedCashPurchaseVoucher(2104, '2026-09-28', page2FarmerId, '2500000');
+        await seedCashPurchaseVoucher(2101, '2026-12-01', page1FarmerId, '3000000');
+        await seedCashPurchaseVoucher(2102, '2026-12-01', page1FarmerId, '2500000');
+        await seedCashPurchaseVoucher(2103, '2026-12-28', page2FarmerId, '3000000');
+        await seedCashPurchaseVoucher(2104, '2026-12-28', page2FarmerId, '2500000');
 
-        // Seed 1,003 small (<5M) individual purchase documents on 2026-09-02..2026-09-25 plus
-        // 2 same-day split purchase documents (3M + 2.5M = 5.5M) on 2026-09-28 (Page 2, beyond row 1,000!),
+        // Seed 1,003 small (<5M) individual purchase documents on 2026-12-02..2026-12-25 plus
+        // 2 same-day split purchase documents (3M + 2.5M = 5.5M) on 2026-12-28 (Page 2, beyond row 1,000!),
         // each with its required posted journal_entry and balanced journal_line rows before COMMIT.
-        // Total = 1,005 candidate purchase documents in 2026-09.
+        // Total = 1,005 candidate purchase documents in 2026-12 on paginationEntity.
         const bulkDocIds: string[] = [];
         const bulkDocEntryIds: string[] = [];
         const bulkDocInvNos: string[] = [];
@@ -759,13 +765,13 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
           bulkDocEntryIds.push(randomUUID());
           bulkDocInvNos.push(`BULK-${i + 1}`);
           const day = String(2 + (i % 24)).padStart(2, '0');
-          bulkDocDates.push(`2026-09-${day}`);
+          bulkDocDates.push(`2026-12-${day}`);
           bulkDocAmounts.push('10000');
         }
         bulkDocIds.push(randomUUID(), randomUUID());
         bulkDocEntryIds.push(randomUUID(), randomUUID());
         bulkDocInvNos.push('SPLIT-1', 'SPLIT-2');
-        bulkDocDates.push('2026-09-28', '2026-09-28');
+        bulkDocDates.push('2026-12-28', '2026-12-28');
         bulkDocAmounts.push('3000000', '2500000');
 
         await c.query(
@@ -777,7 +783,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
              $1::uuid, t.doc_id, $2::uuid, 'purchase', $3::uuid, '', t.inv_no, t.inv_date,
              'VND', t.amt, '0'::numeric, t.amt, 'TM', $4::uuid
            FROM UNNEST($5::uuid[], $6::text[], $7::date[], $8::numeric[]) AS t(doc_id, inv_no, inv_date, amt)`,
-          [orgId, companyEntity, page2DocSellerId, owner, bulkDocIds, bulkDocInvNos, bulkDocDates, bulkDocAmounts],
+          [orgId, paginationEntity, page2DocSellerId, owner, bulkDocIds, bulkDocInvNos, bulkDocDates, bulkDocAmounts],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_entry (
@@ -786,7 +792,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            SELECT
              $1::uuid, t.entry_id, t.inv_date, 'Mua hang bang ke 01/TNDN', 'finance.purchase_document', t.doc_id, $2::uuid
            FROM UNNEST($3::uuid[], $4::uuid[], $5::date[]) AS t(doc_id, entry_id, inv_date)`,
-          [orgId, companyEntity, bulkDocIds, bulkDocEntryIds, bulkDocDates],
+          [orgId, paginationEntity, bulkDocIds, bulkDocEntryIds, bulkDocDates],
         );
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
@@ -795,25 +801,28 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
            UNION ALL
            SELECT $1::uuid, t.entry_id, 2, '331', '0'::numeric, t.amt, $5::uuid, $2::uuid
            FROM UNNEST($3::uuid[], $4::numeric[]) AS t(entry_id, amt)`,
-          [orgId, companyEntity, bulkDocEntryIds, bulkDocAmounts, page2DocSellerId],
+          [orgId, paginationEntity, bulkDocEntryIds, bulkDocAmounts, page2DocSellerId],
         );
 
         await c.query('COMMIT');
+        await c.query(
+          'ANALYZE ludy_finance.cash_voucher, ludy_finance.purchase_document, ludy_finance.journal_entry, ludy_finance.journal_line',
+        );
       } catch (err) {
         await c.query('ROLLBACK');
         throw err;
       }
     });
 
-    const reportSep = await rt.query<TaxRiskAuditReport>(
+    const reportBulk = await rt.query<TaxRiskAuditReport>(
       'finance.tax_risk_audit.period',
-      { month: '2026-09', legalEntityId: companyEntity },
+      { month: '2026-12', legalEntityId: paginationEntity },
       { actor: asUser(owner), orgId },
     );
-    const p7Sep = reportSep.pairs.find((p) => p.key === 'cit_deductibility_provisional');
+    const p7Bulk = reportBulk.pairs.find((p) => p.key === 'cit_deductibility_provisional');
     // All 6 split items across Page 1 + Page 2 are evaluated:
     // 2 Page-1 vouchers (5.5M) + 2 Page-2 vouchers (5.5M) + 2 Page-2 purchase docs (5.5M) = 6 items, 16.5M.
-    expect(p7Sep?.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toMatchObject({
+    expect(p7Bulk?.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toMatchObject({
       pair: 'cit_deductibility_provisional',
       severity: 'medium',
       hardBlocker: false,
@@ -821,7 +830,7 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
       amount: '16500000',
       legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
     });
-    expect(reportSep.decree441Scan).toEqual({
+    expect(reportBulk.decree441Scan).toEqual({
       vouchersScanned: 1007,
       purchaseDocumentsScanned: 1005,
       vouchersTruncated: false,
@@ -834,8 +843,8 @@ suite('CIT Decree 441/2026/ND-CP non-cash exceptions separated from VAT checks (
       await sql`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${contextToken(owner, orgId)}::text)`.execute(trx);
       return readCitDecree441Candidates(
         { trx, orgId },
-        companyEntity,
-        { month: '2026-09', from: '2026-09-01', next: '2026-10-01', last: '2026-09-30' },
+        paginationEntity,
+        { month: '2026-12', from: '2026-12-01', next: '2027-01-01', last: '2026-12-31' },
         { pageSize: 2, hardCap: 3 },
       );
     });
