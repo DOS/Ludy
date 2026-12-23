@@ -1,0 +1,684 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure Hermes-safe Vy Recipes (/) catalog, slash-command parser/filter, custom recipe validation,
+// and tenant/user-scoped KeyValue persistence for Ludy Mobile Meetings (issue #12058).
+
+import type { KeyValue } from '../../auth/vault.ts';
+import type { Locale } from '../approvals/format.ts';
+import { isCombiningMarkCodePoint, sanitizeHermesDisplayLine } from './hermes-unicode.ts';
+import { ASK_QUESTION_MAX, ASK_QUESTION_MIN } from './model.ts';
+
+export const MOBILE_VY_CUSTOM_RECIPES_MAX = 10;
+export const MOBILE_VY_RECIPE_SLUG_MIN = 2;
+export const MOBILE_VY_RECIPE_SLUG_MAX = 24;
+export const MOBILE_VY_RECIPE_LABEL_MAX = 40;
+export const MOBILE_VY_RECIPE_PROMPT_MIN = ASK_QUESTION_MIN;
+export const MOBILE_VY_RECIPE_PROMPT_MAX = ASK_QUESTION_MAX;
+
+const RECIPE_STORAGE_KEY_PREFIX = 'ludy.meetings.vy.recipes.v1.';
+const RECIPE_STORAGE_VERSION = 1;
+const MAX_RECIPE_CHUNK_BYTES = 1600;
+const MAX_RECIPE_CHUNKS = 12;
+
+export interface MobileVyRecipe {
+  readonly id: string;
+  readonly slug: string;
+  readonly command: `/${string}`;
+  readonly label: string;
+  readonly description: string;
+  readonly prompt: string;
+  readonly builtIn: boolean;
+}
+
+export interface CustomMobileVyRecipeInput {
+  readonly slug: string;
+  readonly label?: string;
+  readonly prompt: string;
+}
+
+export interface MobileVyRecipeScope {
+  readonly serverUrl: string;
+  readonly orgSlug: string;
+  readonly userId: string | null;
+}
+
+export interface SlashRecipeQuery {
+  readonly active: boolean;
+  readonly token: string;
+  readonly remainder: string;
+}
+
+export type CustomRecipeValidationFailure =
+  | 'invalid-slug'
+  | 'reserved-slug'
+  | 'prompt-too-short'
+  | 'limit-reached';
+
+export type CustomRecipeValidationResult =
+  | { readonly ok: true; readonly recipe: MobileVyRecipe; readonly updatedExisting: boolean }
+  | { readonly ok: false; readonly reason: CustomRecipeValidationFailure };
+
+interface BuiltInRecipeSpec {
+  readonly slug: string;
+  readonly vi: { readonly label: string; readonly description: string; readonly prompt: string };
+  readonly en: { readonly label: string; readonly description: string; readonly prompt: string };
+}
+
+const BUILT_IN_RECIPE_SPECS: readonly BuiltInRecipeSpec[] = [
+  {
+    slug: 'tomtat',
+    vi: {
+      label: 'Tóm tắt',
+      description: 'Tóm tắt 5 ý chính quan trọng nhất',
+      prompt: 'Tóm tắt 5 ý chính quan trọng nhất đã trao đổi trong cuộc họp này.',
+    },
+    en: {
+      label: 'Summary',
+      description: 'Summarize the 5 most important points',
+      prompt: 'Summarize the 5 most important points discussed in this meeting.',
+    },
+  },
+  {
+    slug: 'quyetdinh',
+    vi: {
+      label: 'Quyết định',
+      description: 'Các quyết định đã chốt và người chốt',
+      prompt: 'Liệt kê các quyết định đã thống nhất trong cuộc họp này kèm lý do và người chốt.',
+    },
+    en: {
+      label: 'Decisions',
+      description: 'Agreed decisions and decision owners',
+      prompt: 'List all decisions agreed in this meeting along with reasons and decision owners.',
+    },
+  },
+  {
+    slug: 'viec',
+    vi: {
+      label: 'Việc cần làm',
+      description: 'Đầu việc, người phụ trách và thời hạn',
+      prompt: 'Liệt kê các việc cần làm sau cuộc họp này, ghi rõ ai phụ trách và thời hạn nếu có.',
+    },
+    en: {
+      label: 'Action items',
+      description: 'Tasks, owners, and deadlines',
+      prompt: 'List all action items from this meeting with owners and deadlines if mentioned.',
+    },
+  },
+  {
+    slug: 'chotgia',
+    vi: {
+      label: 'Chốt giá',
+      description: 'Giá, chiết khấu và điều khoản thanh toán',
+      prompt: 'Tóm tắt toàn bộ mức giá, chiết khấu, số lượng và điều khoản thanh toán đã nhắc trong cuộc họp.',
+    },
+    en: {
+      label: 'Pricing',
+      description: 'Prices, discounts, and payment terms',
+      prompt: 'Summarize all prices, discounts, quantities, and payment terms mentioned in this meeting.',
+    },
+  },
+  {
+    slug: 'ruiro',
+    vi: {
+      label: 'Rủi ro',
+      description: 'Rủi ro, vướng mắc và điểm chưa chốt',
+      prompt: 'Nêu các rủi ro, vướng mắc, phản đối hoặc điểm chưa thống nhất trong cuộc họp này.',
+    },
+    en: {
+      label: 'Risks',
+      description: 'Risks, blockers, and open issues',
+      prompt: 'List all risks, blockers, objections, or unresolved points raised in this meeting.',
+    },
+  },
+  {
+    slug: 'followup',
+    vi: {
+      label: 'Follow-up',
+      description: 'Ý chính để nhắn tin hoặc gửi email theo dõi',
+      prompt: 'Soạn các ý chính ngắn gọn để gửi tin nhắn hoặc email theo dõi sau cuộc họp này.',
+    },
+    en: {
+      label: 'Follow-up',
+      description: 'Concise points for a follow-up note',
+      prompt: 'Draft concise bullet points for a follow-up message or email after this meeting.',
+    },
+  },
+  {
+    slug: 'hoidap',
+    vi: {
+      label: 'Hỏi đáp',
+      description: 'Câu hỏi đã nêu và câu trả lời tương ứng',
+      prompt: 'Liệt kê các câu hỏi đã được đặt ra trong cuộc họp cùng câu trả lời hoặc câu hỏi còn bỏ ngỏ.',
+    },
+    en: {
+      label: 'Q&A',
+      description: 'Questions raised and answers given',
+      prompt: 'List the questions asked during this meeting along with their answers or unanswered items.',
+    },
+  },
+];
+
+export const BUILT_IN_MOBILE_VY_RECIPE_SLUGS: ReadonlySet<string> = new Set(
+  BUILT_IN_RECIPE_SPECS.map((spec) => spec.slug),
+);
+
+function capCodePoints(value: string, maxLength: number): string {
+  const limit =
+    typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0
+      ? Math.floor(maxLength)
+      : 0;
+  if (limit <= 0 || value === '') return '';
+  let out = '';
+  let count = 0;
+  for (const cp of Array.from(value)) {
+    if (count + 1 > limit || out.length + cp.length > limit) break;
+    out += cp;
+    count += 1;
+  }
+  return out.trim();
+}
+
+/**
+ * Hermes-safe Vietnamese diacritic folding to lowercase ASCII (no Unicode property escapes or
+ * lookbehind regexes): strips combining marks via `isCombiningMarkCodePoint` and maps d-stroke.
+ */
+export function foldMobileRecipeText(raw: unknown): string {
+  const scrubbed = sanitizeHermesDisplayLine(raw);
+  if (scrubbed === '') return '';
+  const decomposed = scrubbed.normalize('NFD');
+  let out = '';
+  for (let i = 0; i < decomposed.length; i += 1) {
+    const code = decomposed.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < decomposed.length) {
+      const next = decomposed.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        if (!isCombiningMarkCodePoint(cp)) {
+          out += decomposed.slice(i, i + 2);
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (code === 0x0110 || code === 0x0111) {
+      out += 'd';
+      continue;
+    }
+    if (isCombiningMarkCodePoint(code)) continue;
+    out += decomposed.charAt(i);
+  }
+  return out.toLowerCase();
+}
+
+/**
+ * Returns the localized built-in SME/OPC Vy Recipes for Ludy Mobile Meetings.
+ */
+export function getBuiltInMobileVyRecipes(locale: Locale = 'vi'): MobileVyRecipe[] {
+  const lang = locale === 'en' ? 'en' : 'vi';
+  return BUILT_IN_RECIPE_SPECS.map((spec) => {
+    const localized = spec[lang];
+    return {
+      id: `builtin:${spec.slug}`,
+      slug: spec.slug,
+      command: `/${spec.slug}`,
+      label: localized.label,
+      description: localized.description,
+      prompt: localized.prompt,
+      builtIn: true,
+    };
+  });
+}
+
+/**
+ * Sanitizes a user-supplied slash recipe slug to lowercase ASCII `[a-z0-9_-]`, length 2..24.
+ * Leading `/` characters and Vietnamese accents are folded cleanly.
+ */
+export function sanitizeMobileVyRecipeSlug(raw: unknown): string | null {
+  const folded = foldMobileRecipeText(raw);
+  if (folded === '') return null;
+  let stripped = folded;
+  while (stripped.startsWith('/')) {
+    stripped = stripped.slice(1);
+  }
+  let normalized = '';
+  let prevDash = false;
+  for (let i = 0; i < stripped.length; i += 1) {
+    const ch = stripped.charAt(i);
+    const code = ch.charCodeAt(0);
+    const isAsciiAlphaNum =
+      (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39);
+    if (isAsciiAlphaNum) {
+      normalized += ch;
+      prevDash = false;
+    } else if (ch === '-' || ch === '_' || ch === ' ') {
+      if (normalized.length > 0 && !prevDash) {
+        normalized += ch === '_' ? '_' : '-';
+        prevDash = true;
+      }
+    }
+  }
+  while (normalized.endsWith('-') || normalized.endsWith('_')) {
+    normalized = normalized.slice(0, -1);
+  }
+  if (normalized.length > MOBILE_VY_RECIPE_SLUG_MAX) {
+    normalized = normalized.slice(0, MOBILE_VY_RECIPE_SLUG_MAX);
+    while (normalized.endsWith('-') || normalized.endsWith('_')) {
+      normalized = normalized.slice(0, -1);
+    }
+  }
+  if (normalized.length < MOBILE_VY_RECIPE_SLUG_MIN) {
+    return null;
+  }
+  return normalized;
+}
+
+/**
+ * Scrubs and clamps a recipe prompt to `MOBILE_VY_RECIPE_PROMPT_MAX` (300) code points.
+ */
+export function sanitizeMobileVyRecipePrompt(raw: unknown): string {
+  const cleaned = sanitizeHermesDisplayLine(raw);
+  if (cleaned === '') return '';
+  return capCodePoints(cleaned, MOBILE_VY_RECIPE_PROMPT_MAX);
+}
+
+/**
+ * Validates a personal custom recipe input (slug sanitized, built-in collision checked,
+ * prompt clamped to 6..300 code points, max 10 custom recipes per scope).
+ */
+export function validateCustomMobileVyRecipe(
+  input: CustomMobileVyRecipeInput,
+  existingCustom: readonly MobileVyRecipe[],
+): CustomRecipeValidationResult {
+  const slug = sanitizeMobileVyRecipeSlug(input?.slug);
+  if (slug === null) {
+    return { ok: false, reason: 'invalid-slug' };
+  }
+  if (BUILT_IN_MOBILE_VY_RECIPE_SLUGS.has(slug)) {
+    return { ok: false, reason: 'reserved-slug' };
+  }
+  const prompt = sanitizeMobileVyRecipePrompt(input?.prompt);
+  if (Array.from(prompt).length < MOBILE_VY_RECIPE_PROMPT_MIN) {
+    return { ok: false, reason: 'prompt-too-short' };
+  }
+  const existingIndex = existingCustom.findIndex((item) => item.slug === slug);
+  if (existingIndex === -1 && existingCustom.length >= MOBILE_VY_CUSTOM_RECIPES_MAX) {
+    return { ok: false, reason: 'limit-reached' };
+  }
+  const rawLabel = sanitizeHermesDisplayLine(input?.label ?? '');
+  const label = rawLabel ? capCodePoints(rawLabel, MOBILE_VY_RECIPE_LABEL_MAX) : `/${slug}`;
+  return {
+    ok: true,
+    updatedExisting: existingIndex !== -1,
+    recipe: {
+      id: `custom:${slug}`,
+      slug,
+      command: `/${slug}`,
+      label,
+      description: prompt,
+      prompt,
+      builtIn: false,
+    },
+  };
+}
+
+/**
+ * Parses an Ask Vy input box value to determine if slash-recipe autocomplete (`/`) is active.
+ */
+export function parseMobileSlashQuery(input: unknown): SlashRecipeQuery {
+  if (typeof input !== 'string') {
+    return { active: false, token: '', remainder: '' };
+  }
+  const trimmedStart = input.trimStart();
+  if (!trimmedStart.startsWith('/')) {
+    return { active: false, token: '', remainder: '' };
+  }
+  const body = trimmedStart.slice(1);
+  let splitIdx = -1;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body.charAt(i);
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      splitIdx = i;
+      break;
+    }
+  }
+  const rawToken = splitIdx === -1 ? body : body.slice(0, splitIdx);
+  const rawRemainder = splitIdx === -1 ? '' : body.slice(splitIdx + 1);
+  return {
+    active: true,
+    token: foldMobileRecipeText(rawToken).replace(/\s+/g, ''),
+    remainder: sanitizeHermesDisplayLine(rawRemainder),
+  };
+}
+
+/**
+ * Filters built-in + custom recipes for an active `/` query, ranking exact and prefix slug matches first.
+ */
+export function filterMobileVyRecipes(
+  recipes: readonly MobileVyRecipe[],
+  input: unknown,
+): MobileVyRecipe[] {
+  const query = parseMobileSlashQuery(input);
+  if (!query.active) return [];
+  if (query.token === '') {
+    return recipes.slice();
+  }
+  const exact: MobileVyRecipe[] = [];
+  const prefix: MobileVyRecipe[] = [];
+  const partial: MobileVyRecipe[] = [];
+  for (const recipe of recipes) {
+    if (recipe.slug === query.token) {
+      exact.push(recipe);
+    } else if (recipe.slug.startsWith(query.token)) {
+      prefix.push(recipe);
+    } else if (
+      recipe.slug.includes(query.token) ||
+      foldMobileRecipeText(recipe.label).includes(query.token) ||
+      foldMobileRecipeText(recipe.description).includes(query.token)
+    ) {
+      partial.push(recipe);
+    }
+  }
+  return [...exact, ...prefix, ...partial];
+}
+
+/**
+ * Resolves the final Ask Vy question text for a selected recipe, appending optional extra context
+ * while keeping total length within `ASK_QUESTION_MAX` (300 code points).
+ */
+export function resolveMobileRecipeQuestion(
+  recipe: Pick<MobileVyRecipe, 'prompt'>,
+  extraContext?: string,
+): string {
+  const base = sanitizeMobileVyRecipePrompt(recipe.prompt);
+  const extra = sanitizeHermesDisplayLine(extraContext ?? '');
+  if (!extra) return base;
+  return capCodePoints(`${base} (${extra})`, MOBILE_VY_RECIPE_PROMPT_MAX);
+}
+
+/**
+ * If the user typed an exact slash command (for example `/tomtat` or `/chotgia khach A`) and
+ * pressed Submit directly, expands it to the matching recipe prompt; otherwise returns the input.
+ */
+export function expandMobileSlashCommandInput(
+  input: string,
+  recipes: readonly MobileVyRecipe[],
+): string {
+  const query = parseMobileSlashQuery(input);
+  if (!query.active || query.token === '') return input;
+  const matched = recipes.find((r) => r.slug === query.token);
+  if (!matched) return input;
+  return resolveMobileRecipeQuestion(matched, query.remainder);
+}
+
+/**
+ * Merges built-in localized recipes with valid personal custom recipes (built-ins first, no duplicate slugs).
+ */
+export function mergeMobileVyRecipes(
+  locale: Locale,
+  customRecipes: readonly MobileVyRecipe[],
+): MobileVyRecipe[] {
+  const builtIns = getBuiltInMobileVyRecipes(locale);
+  const seen = new Set<string>(builtIns.map((r) => r.slug));
+  const merged: MobileVyRecipe[] = [...builtIns];
+  for (const item of customRecipes) {
+    if (!item || seen.has(item.slug)) continue;
+    seen.add(item.slug);
+    merged.push(item);
+  }
+  return merged;
+}
+
+/**
+ * Canonical tenant/user scope string `${serverUrl}:${orgSlug}:${userId}`, or null when incomplete.
+ */
+export function normalizeMobileVyRecipeScope(scope: MobileVyRecipeScope): string | null {
+  if (!scope || typeof scope !== 'object') return null;
+  const serverUrl = typeof scope.serverUrl === 'string' ? scope.serverUrl.trim() : '';
+  const orgSlug = typeof scope.orgSlug === 'string' ? scope.orgSlug.trim() : '';
+  const userId = typeof scope.userId === 'string' ? scope.userId.trim() : '';
+  if (!serverUrl || !orgSlug || !userId) return null;
+  return `${serverUrl}:${orgSlug}:${userId}`;
+}
+
+function hashScopeHex(canonicalScope: string): string {
+  // Dual independent 32-bit FNV-1a hashes formatted as 16 lowercase hex chars (Keychain-safe key charset).
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < canonicalScope.length; i += 1) {
+    const code = canonicalScope.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= code ^ ((i + 1) & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * Builds a Keychain/Keystore-safe storage key (`[A-Za-z0-9._-]`) scoped to `${serverUrl}:${orgSlug}:${userId}`.
+ */
+export function buildMobileVyRecipeStorageKey(scope: MobileVyRecipeScope): string | null {
+  const normalized = normalizeMobileVyRecipeScope(scope);
+  if (normalized === null) return null;
+  return `${RECIPE_STORAGE_KEY_PREFIX}${hashScopeHex(normalized)}`;
+}
+
+interface StoredCustomRecipeRow {
+  slug: string;
+  label: string;
+  prompt: string;
+}
+
+interface StoredRecipesEnvelope {
+  v: 1;
+  scope: string;
+  items?: StoredCustomRecipeRow[];
+  chunks?: number;
+}
+
+const utf8Encoder = new TextEncoder();
+
+function splitIntoUtf8Chunks(serialized: string, maxChunkBytes: number): string[] {
+  const chunks: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  for (const ch of Array.from(serialized)) {
+    const chBytes = utf8Encoder.encode(ch).length;
+    if (currentBytes + chBytes > maxChunkBytes && current.length > 0) {
+      chunks.push(current);
+      current = ch;
+      currentBytes = chBytes;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+function sanitizeStoredCustomRows(rows: unknown): MobileVyRecipe[] {
+  if (!Array.isArray(rows)) return [];
+  const out: MobileVyRecipe[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const candidate = row as Partial<StoredCustomRecipeRow>;
+    const slug = sanitizeMobileVyRecipeSlug(candidate.slug);
+    if (slug === null || BUILT_IN_MOBILE_VY_RECIPE_SLUGS.has(slug) || seen.has(slug)) {
+      continue;
+    }
+    const prompt = sanitizeMobileVyRecipePrompt(candidate.prompt);
+    if (Array.from(prompt).length < MOBILE_VY_RECIPE_PROMPT_MIN) {
+      continue;
+    }
+    const rawLabel = sanitizeHermesDisplayLine(candidate.label ?? '');
+    const label = rawLabel ? capCodePoints(rawLabel, MOBILE_VY_RECIPE_LABEL_MAX) : `/${slug}`;
+    seen.add(slug);
+    out.push({
+      id: `custom:${slug}`,
+      slug,
+      command: `/${slug}`,
+      label,
+      description: prompt,
+      prompt,
+      builtIn: false,
+    });
+    if (out.length >= MOBILE_VY_CUSTOM_RECIPES_MAX) break;
+  }
+  return out;
+}
+
+/**
+ * Loads personal custom Vy Recipes for one `${serverUrl}:${orgSlug}:${userId}` scope from KeyValue
+ * storage with fail-closed scope verification and safe error handling.
+ */
+export async function loadCustomMobileVyRecipes(
+  kv: KeyValue | null | undefined,
+  scope: MobileVyRecipeScope,
+): Promise<MobileVyRecipe[]> {
+  if (!kv) return [];
+  const canonicalScope = normalizeMobileVyRecipeScope(scope);
+  const baseKey = buildMobileVyRecipeStorageKey(scope);
+  if (!canonicalScope || !baseKey) return [];
+
+  let raw: string | null;
+  try {
+    raw = await kv.get(baseKey);
+  } catch {
+    return [];
+  }
+  if (!raw) return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object') return [];
+  const env = parsed as Partial<StoredRecipesEnvelope>;
+  if (env.v !== RECIPE_STORAGE_VERSION || env.scope !== canonicalScope) {
+    return [];
+  }
+
+  if (Array.isArray(env.items)) {
+    return sanitizeStoredCustomRows(env.items);
+  }
+
+  if (
+    typeof env.chunks === 'number' &&
+    Number.isInteger(env.chunks) &&
+    env.chunks > 0 &&
+    env.chunks <= MAX_RECIPE_CHUNKS
+  ) {
+    const parts: string[] = [];
+    for (let i = 0; i < env.chunks; i += 1) {
+      try {
+        const chunk = await kv.get(`${baseKey}.${i}`);
+        if (typeof chunk !== 'string') return [];
+        parts.push(chunk);
+      } catch {
+        return [];
+      }
+    }
+    try {
+      const inner = JSON.parse(parts.join('')) as unknown;
+      return sanitizeStoredCustomRows(inner);
+    } catch {
+      return [];
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Persists up to 10 personal custom Vy Recipes for one `${serverUrl}:${orgSlug}:${userId}` scope
+ * into KeyValue storage (chunked under 1600 UTF-8 bytes per key when needed) with safe error handling.
+ */
+export async function saveCustomMobileVyRecipes(
+  kv: KeyValue | null | undefined,
+  scope: MobileVyRecipeScope,
+  recipes: readonly MobileVyRecipe[],
+): Promise<boolean> {
+  if (!kv) return false;
+  const canonicalScope = normalizeMobileVyRecipeScope(scope);
+  const baseKey = buildMobileVyRecipeStorageKey(scope);
+  if (!canonicalScope || !baseKey) return false;
+
+  const cleaned = sanitizeStoredCustomRows(recipes);
+  const rows: StoredCustomRecipeRow[] = cleaned.map((r) => ({
+    slug: r.slug,
+    label: r.label,
+    prompt: r.prompt,
+  }));
+
+  if (rows.length === 0) {
+    try {
+      await kv.remove(baseKey);
+      for (let i = 0; i < MAX_RECIPE_CHUNKS; i += 1) {
+        await kv.remove(`${baseKey}.${i}`).catch(() => undefined);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const inlinePayload: StoredRecipesEnvelope = {
+    v: RECIPE_STORAGE_VERSION,
+    scope: canonicalScope,
+    items: rows,
+  };
+  const inlineSerialized = JSON.stringify(inlinePayload);
+
+  try {
+    if (utf8Encoder.encode(inlineSerialized).length <= MAX_RECIPE_CHUNK_BYTES) {
+      await kv.set(baseKey, inlineSerialized);
+      for (let i = 0; i < MAX_RECIPE_CHUNKS; i += 1) {
+        await kv.remove(`${baseKey}.${i}`).catch(() => undefined);
+      }
+      return true;
+    }
+
+    const chunks = splitIntoUtf8Chunks(JSON.stringify(rows), MAX_RECIPE_CHUNK_BYTES);
+    if (chunks.length > MAX_RECIPE_CHUNKS) {
+      return false;
+    }
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      if (chunk === undefined) return false;
+      await kv.set(`${baseKey}.${i}`, chunk);
+    }
+    const manifest: StoredRecipesEnvelope = {
+      v: RECIPE_STORAGE_VERSION,
+      scope: canonicalScope,
+      chunks: chunks.length,
+    };
+    await kv.set(baseKey, JSON.stringify(manifest));
+    for (let i = chunks.length; i < MAX_RECIPE_CHUNKS; i += 1) {
+      await kv.remove(`${baseKey}.${i}`).catch(() => undefined);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let cachedSecureKvPromise: Promise<KeyValue | null> | null = null;
+
+/**
+ * Lazily resolves the platform `secureKeyValue` store without introducing a top-level native
+ * module import that would fail in pure unit-test environments.
+ */
+export function resolveDefaultMobileRecipeKeyValue(): Promise<KeyValue | null> {
+  if (cachedSecureKvPromise === null) {
+    cachedSecureKvPromise = import('../../platform/secure-store.ts')
+      .then((mod) => mod.secureKeyValue ?? null)
+      .catch(() => null);
+  }
+  return cachedSecureKvPromise;
+}
