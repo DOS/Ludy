@@ -295,7 +295,7 @@ export function DealsPage() {
   const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: stagesQueryInput }));
   // When the Deals list is filtered to a single pipeline in a multi-pipeline org, load all pipelines' stages
   // for DealBulkBar so users can bulk-move deals across active pipelines without clearing the filter (#12026).
-  const needsAllStagesForBulk = view === 'list' && hasMultiplePipelines && Boolean(listOrAnalyticsPipelineId);
+  const needsAllStagesForBulk = canEdit && view === 'list' && hasMultiplePipelines && Boolean(listOrAnalyticsPipelineId);
   const allStages = useQuery({
     ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
     enabled: needsAllStagesForBulk,

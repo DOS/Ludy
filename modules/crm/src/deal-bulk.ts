@@ -25,7 +25,6 @@ interface LockedDealRow {
   id: string;
   party_id: string;
   stage_id: string;
-  stage_kind: string;
   sort_key: string;
   expected_close: Date | string | null;
   owner_user_id: string | null;
@@ -57,29 +56,29 @@ function requireHumanBrowserUser(ctx: CommandContext): string {
   return ctx.actor.userId;
 }
 
+// Keep this single-table FOR UPDATE without joining pipeline_stage so READ COMMITTED EvalPlanQual rechecks
+// never drop rows when a concurrent crm.deal.move updates stage_id while reassign_owner/set_close_date waits.
 async function lockDealsInOrder(ctx: CommandContext, sortedIds: readonly string[]): Promise<LockedDealRow[]> {
   if (sortedIds.length === 0) return [];
   return ctx.trx
-    .selectFrom('ludy_crm.deal as d')
-    .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
+    .selectFrom('ludy_crm.deal')
     .select([
-      'd.id',
-      'd.party_id',
-      'd.stage_id',
-      's.kind as stage_kind',
-      'd.sort_key',
-      'd.expected_close',
-      'd.owner_user_id',
-      'd.lost_reason',
-      'd.closed_at',
-      'd.referred_by_party_id',
-      'd.referral_won_at',
-      'd.version',
+      'id',
+      'party_id',
+      'stage_id',
+      'sort_key',
+      'expected_close',
+      'owner_user_id',
+      'lost_reason',
+      'closed_at',
+      'referred_by_party_id',
+      'referral_won_at',
+      'version',
     ])
-    .where('d.org_id', '=', ctx.orgId)
-    .where(sql<boolean>`d.id = ANY(${[...sortedIds]}::uuid[])`)
-    .orderBy('d.id', 'asc')
-    .forUpdate('d')
+    .where('org_id', '=', ctx.orgId)
+    .where(sql<boolean>`id = ANY(${[...sortedIds]}::uuid[])`)
+    .orderBy('id', 'asc')
+    .forUpdate()
     .execute();
 }
 
@@ -188,8 +187,17 @@ export const dealBulkUpdate = defineCommand({
         }
 
         const movingIds = stageChangedDeals.map((d) => d.id);
+        // Safe to read source stage kinds in a separate query because move_stage holds lockPipeline(ctx).
+        const fromStageIds = [...new Set(stageChangedDeals.map((d) => d.stage_id))];
+        const fromStageRows = await ctx.trx
+          .selectFrom('ludy_crm.pipeline_stage')
+          .select(['id', 'kind'])
+          .where('org_id', '=', ctx.orgId)
+          .where(sql<boolean>`id = ANY(${fromStageIds}::uuid[])`)
+          .execute();
+        const fromStageKindById = new Map(fromStageRows.map((r) => [r.id, r.kind]));
         // Preserve closed_at (and lost_reason on lost-to-lost when not replaced) for cross-pipeline same-closed-kind moves (#12026).
-        const preserveClosed = stageChangedDeals.map((d) => closing && d.stage_kind === stageKind);
+        const preserveClosed = stageChangedDeals.map((d) => closing && fromStageKindById.get(d.stage_id) === stageKind);
 
         if (stageKind === 'won') {
           await sql`
@@ -259,12 +267,24 @@ export const dealBulkUpdate = defineCommand({
           )
           .execute();
 
-        const activityKind = stageKind === 'won' ? 'deal.won' : stageKind === 'lost' ? 'deal.lost' : 'deal.stage_changed';
-        const activitySummary =
-          stageKind === 'won' ? 'Cơ hội đã thắng' : stageKind === 'lost' ? 'Cơ hội đã thua' : 'Chuyển cơ hội sang giai đoạn khác';
+        const newlyClosedDeals = closing
+          ? stageChangedDeals.filter((d) => fromStageKindById.get(d.stage_id) !== stageKind)
+          : [];
+        const newlyClosedIds = new Set(newlyClosedDeals.map((d) => d.id));
 
         for (const d of stageChangedDeals) {
           await closeNextSteps(ctx, d.id, closing ? 'deal_closed' : 'deal_moved');
+          const enteredClosedKind = newlyClosedIds.has(d.id);
+          const activityKind = enteredClosedKind
+            ? stageKind === 'won'
+              ? 'deal.won'
+              : 'deal.lost'
+            : 'deal.stage_changed';
+          const activitySummary = enteredClosedKind
+            ? stageKind === 'won'
+              ? 'Cơ hội đã thắng'
+              : 'Cơ hội đã thua'
+            : 'Chuyển cơ hội sang giai đoạn khác';
           await ctx.activity('kernel.party', d.party_id, activityKind, activitySummary);
           if (stageKind === 'won' && d.referred_by_party_id !== null && d.referral_won_at === null) {
             await ctx.activity('kernel.party', d.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
@@ -272,7 +292,7 @@ export const dealBulkUpdate = defineCommand({
         }
 
         if (stageKind === 'won' || stageKind === 'lost') {
-          const triggeredPartyIds = [...new Set(stageChangedDeals.map((d) => d.party_id))];
+          const triggeredPartyIds = [...new Set(newlyClosedDeals.map((d) => d.party_id))];
           if (triggeredPartyIds.length > 0) {
             await triggerEmailSequencesForCrm(ctx, {
               triggerKind: stageKind === 'won' ? 'deal_won' : 'deal_lost',

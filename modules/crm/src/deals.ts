@@ -672,10 +672,15 @@ export const dealMove = defineCommand({
       ...(firstReferralWon && before.referred_by_party_id ? { referralWon: true, referredByPartyId: before.referred_by_party_id } : {}),
     });
     if (stage.id !== before.stage_id) {
-      const kind = stage.kind === 'won' ? 'deal.won' : stage.kind === 'lost' ? 'deal.lost' : 'deal.stage_changed';
-      const summary = stage.kind === 'won' ? 'Cơ hội đã thắng' : stage.kind === 'lost' ? 'Cơ hội đã thua' : 'Chuyển cơ hội sang giai đoạn khác';
+      const enteredClosedKind = !sameClosedKind && (stage.kind === 'won' || stage.kind === 'lost');
+      const kind = enteredClosedKind ? (stage.kind === 'won' ? 'deal.won' : 'deal.lost') : 'deal.stage_changed';
+      const summary = enteredClosedKind
+        ? stage.kind === 'won'
+          ? 'Cơ hội đã thắng'
+          : 'Cơ hội đã thua'
+        : 'Chuyển cơ hội sang giai đoạn khác';
       await ctx.activity('kernel.party', before.party_id, kind, summary);
-      if (stage.kind === 'won' || stage.kind === 'lost') {
+      if (enteredClosedKind) {
         await triggerEmailSequencesForCrm(ctx, {
           triggerKind: stage.kind === 'won' ? 'deal_won' : 'deal_lost',
           partyIds: [before.party_id],
