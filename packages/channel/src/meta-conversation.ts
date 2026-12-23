@@ -19,6 +19,8 @@ import {
   type ConversationLeadInput,
   type ConversationLeadResult,
   type ConversationNotice,
+  type ConversationProfileInput,
+  type ConversationProfileResult,
   type ConversationReplyInput,
   type InboundConversationEvent,
   type InboundLeadRef,
@@ -672,6 +674,41 @@ function conversationHideError(error: unknown): ConversationHideResult {
   return { kind: 'unknown', ...(res.kind === 'unknown' && res.code ? { code: res.code } : {}) };
 }
 
+// Graph error codes where Meta withholds customer profile data (missing Business Asset User Profile Access 2018218,
+// permission 10 / 200-299, or unavailable/restricted PSID/IGSID 100): degrade silently to initials and stamp synced (#11991).
+const META_PROFILE_SILENT_CODES = new Set([10, 100, 2018218]);
+// Graph rate-limit codes that can also be returned with HTTP 403 and must stay retryable rather than stamping synced.
+const META_PROFILE_RATE_CODES = new Set([4, 17, 32, 613, 80001]);
+
+function metaProfileFailure(error: unknown): ConversationProfileResult {
+  if (error instanceof GraphError) {
+    if (error.code === 190 || error.status === 401) {
+      return { kind: 'failed', retry: false, code: 'META_TOKEN_EXPIRED' };
+    }
+    if (
+      error.status === 429 ||
+      error.status >= 500 ||
+      (error.code !== undefined && META_PROFILE_RATE_CODES.has(error.code))
+    ) {
+      return { kind: 'failed', retry: true, code: error.code !== undefined ? `META_${error.code}` : `META_${error.status}` };
+    }
+    if (
+      error.status === 403 ||
+      (error.code !== undefined && (META_PROFILE_SILENT_CODES.has(error.code) || (error.code >= 200 && error.code <= 299))) ||
+      error.subcode === 2018218
+    ) {
+      return { kind: 'ok', displayName: null };
+    }
+  }
+  const res = graphPublishResult(error);
+  if (res.kind === 'rejected') {
+    if (res.error === 'token_expired') return { kind: 'failed', retry: false, code: 'META_TOKEN_EXPIRED' };
+    if (res.error === 'permission' || res.error === 'bad_request') return { kind: 'ok', displayName: null };
+    return { kind: 'failed', retry: true, ...(res.code ? { code: res.code } : {}) };
+  }
+  return { kind: 'failed', retry: true, ...(res.kind === 'unknown' && res.code ? { code: res.code } : {}) };
+}
+
 interface PublishedPostsAnswer {
   data?: Array<{ id?: unknown; created_time?: unknown }>;
 }
@@ -899,6 +936,31 @@ export class FacebookPageConversations implements ConversationAdapter {
         fields,
       },
     };
+  }
+
+  // Best-effort customer profile lookup (`GET /{psid}?fields=first_name,last_name,profile_pic`, #11991).
+  // Degrades silently to `{ kind: 'ok', displayName: null }` when Meta withholds Business Asset User Profile Access (2018218 / 10 / 100 / 403).
+  async profile(input: ConversationProfileInput): Promise<ConversationProfileResult> {
+    const token = pageToken(input.secret);
+    if (!token) return { kind: 'failed', retry: false, code: 'NO_PAGE_TOKEN' };
+    if (!NUMERIC_ID.test(input.externalAccountId)) return { kind: 'failed', retry: false, code: 'BAD_PAGE_ID' };
+    if (!META_USER_ID.test(input.contactId)) return { kind: 'ok', displayName: null };
+    try {
+      const answer = await this.graph.call<{ first_name?: unknown; last_name?: unknown; name?: unknown; profile_pic?: unknown }>('GET', input.contactId, {
+        token,
+        params: { fields: 'first_name,last_name,profile_pic' },
+        timeoutMs: 10_000,
+      });
+      const first = typeof answer.first_name === 'string' ? clean(answer.first_name).trim() : '';
+      const last = typeof answer.last_name === 'string' ? clean(answer.last_name).trim() : '';
+      const combined = [first, last].filter(Boolean).join(' ').slice(0, ID_MAX);
+      const fallbackName = typeof answer.name === 'string' ? clean(answer.name).trim().slice(0, ID_MAX) : '';
+      const displayName = combined !== '' ? combined : fallbackName !== '' ? fallbackName : null;
+      const avatarUrl = isImageUrl(answer.profile_pic) ? answer.profile_pic : null;
+      return { kind: 'ok', displayName, ...(avatarUrl ? { avatarUrl } : {}) };
+    } catch (error) {
+      return metaProfileFailure(error);
+    }
   }
 
   // Reconciles the Page's comment threads (plan section 6.3): re-subscribes the Page (idempotent, also repairing Messenger-only Pages
@@ -1178,6 +1240,29 @@ export class InstagramConversations implements ConversationAdapter {
       }
       if (res.kind === 'rejected') return { ok: false, error: res.error, ...(res.code ? { code: res.code } : {}) };
       return { ok: false, error: 'unknown', ...(res.kind === 'unknown' && res.code ? { code: res.code } : {}) };
+    }
+  }
+
+  // Best-effort customer profile lookup (`GET /{igsid}?fields=name,username,profile_pic`, #11991).
+  // Degrades silently when Meta withholds Business Asset User Profile Access (2018218 / 10 / 100 / 403).
+  async profile(input: ConversationProfileInput): Promise<ConversationProfileResult> {
+    const s = instagramSecret(input.secret);
+    if (!s) return { kind: 'failed', retry: false, code: 'NO_PAGE_TOKEN' };
+    if (!NUMERIC_ID.test(input.externalAccountId)) return { kind: 'failed', retry: false, code: 'BAD_IG_ID' };
+    if (!META_USER_ID.test(input.contactId)) return { kind: 'ok', displayName: null };
+    try {
+      const answer = await this.graph.call<{ name?: unknown; username?: unknown; profile_pic?: unknown }>('GET', input.contactId, {
+        token: s.accessToken,
+        params: { fields: 'name,username,profile_pic' },
+        timeoutMs: 10_000,
+      });
+      const rawName = typeof answer.name === 'string' && answer.name.trim() !== '' ? answer.name : answer.username;
+      const cleanedName = typeof rawName === 'string' ? clean(rawName).trim().slice(0, ID_MAX) : '';
+      const displayName = cleanedName !== '' ? cleanedName : null;
+      const avatarUrl = isImageUrl(answer.profile_pic) ? answer.profile_pic : null;
+      return { kind: 'ok', displayName, ...(avatarUrl ? { avatarUrl } : {}) };
+    } catch (error) {
+      return metaProfileFailure(error);
     }
   }
 

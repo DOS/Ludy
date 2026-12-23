@@ -16,6 +16,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import type { KeyValue } from '../../auth/vault.ts';
 import { normalizeServerUrl } from '../../config.ts';
 import {
   buildMobilePostStripModel,
@@ -69,6 +70,11 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import type { CachedMeetingDetail } from './cache.ts';
+import {
+  evaluateMobileClipBound,
+  type ActiveMobileAudioClip,
+  type MobileAudioClipRange,
+} from './clips.ts';
 import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import { ActionItemForm, actionItemFormErrorText } from './ActionItemForm.tsx';
 import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
@@ -89,6 +95,7 @@ import {
 import { MeetingBriefCard } from './MeetingBriefCard.tsx';
 import { MeetingChaptersCard } from './MeetingChaptersCard.tsx';
 import { MeetingContextHistoryCard } from './MeetingContextHistoryCard.tsx';
+import { MeetingEcosystemSyncCard } from './MeetingEcosystemSyncCard.tsx';
 import { MeetingHighlightsCard } from './MeetingHighlightsCard.tsx';
 import { MeetingLabelsCard } from './MeetingLabelsCard.tsx';
 import { MeetingLinksCard } from './MeetingLinksCard.tsx';
@@ -228,6 +235,7 @@ interface MeetingDetailScreenProps {
   onMeetingRenamed?: (meetingId: string, title: string) => void;
   sharePort?: SharePort;
   audioPlayerPort?: MeetingAudioPlayerPort;
+  recipeStorage?: KeyValue;
 }
 
 type ActionItemEditSubmitOutcome =
@@ -784,6 +792,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [extraAfter, setExtraAfter] = useState(0);
   const [jumpToken, setJumpToken] = useState(0);
   const [autoFollow, setAutoFollow] = useState(true);
+  const [activeClip, setActiveClip] = useState<ActiveMobileAudioClip | null>(null);
   const [windowAnchorSegmentId, setWindowAnchorSegmentId] = useState<string | null>(null);
   const [summaryRunId, setSummaryRunId] = useState<string | null>(
     isValidUuid(initialSummaryRunId) ? initialSummaryRunId : null,
@@ -798,6 +807,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [titleDraft, setTitleDraft] = useState('');
   const [renamingPending, setRenamingPending] = useState(false);
   const [renameErrorText, setRenameErrorText] = useState<string | null>(null);
+  const clipBoundGuardRef = useRef<string | null>(null);
+  const clipSeekSeqRef = useRef(0);
+  const clipSeekPendingSeqRef = useRef(0);
   const [renameSuccessNotice, setRenameSuccessNotice] = useState<string | null>(null);
   const [editingPlace, setEditingPlace] = useState(false);
   const [placeDraft, setPlaceDraft] = useState('');
@@ -1072,6 +1084,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setContextJumpSegmentId(null);
     setExportingTranscriptFormat(null);
     setTranscriptExportFeedback(null);
+    setActiveClip(null);
+    clipBoundGuardRef.current = null;
+    clipSeekPendingSeqRef.current = 0;
     resetRenameEditor();
     resetPlaceEditor();
     resetVoiceCueState();
@@ -1752,6 +1767,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       if (!stillValid && mountedRef.current) {
         confirmAlertOpenRef.current = false;
         confirmAlertSeqRef.current += 1;
+        setActiveClip(null);
+        clipBoundGuardRef.current = null;
+        clipSeekPendingSeqRef.current = 0;
         resetRenameEditor();
         resetPlaceEditor();
         resetVoiceCueState();
@@ -1884,9 +1902,88 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   useEffect(() => {
     if (mustStopAudio) {
+      setActiveClip(null);
+      clipBoundGuardRef.current = null;
+      clipSeekPendingSeqRef.current = 0;
       void activeAudioPort.dispose({ serverUrl, orgSlug, meetingId });
     }
   }, [mustStopAudio, serverUrl, orgSlug, meetingId, activeAudioPort]);
+
+  useEffect(() => {
+    if (!activeClip) {
+      clipBoundGuardRef.current = null;
+      clipSeekPendingSeqRef.current = 0;
+      return;
+    }
+    const normalizedMeeting = meetingId.trim().toLowerCase();
+    const snapshotSameMeeting =
+      typeof audioSnapshot.meetingId === 'string' &&
+      audioSnapshot.meetingId.trim().toLowerCase() === normalizedMeeting;
+    const resetMargin = Math.min(0.5, Math.max(0.05, (activeClip.endSeconds - activeClip.startSeconds) / 4));
+    const insideClipBounds =
+      snapshotSameMeeting &&
+      Number.isFinite(audioSnapshot.currentSeconds) &&
+      audioSnapshot.currentSeconds < activeClip.endSeconds - resetMargin &&
+      !audioSnapshot.didJustFinish;
+    if (insideClipBounds) {
+      clipBoundGuardRef.current = null;
+    }
+    if (clipSeekPendingSeqRef.current !== 0) {
+      return;
+    }
+    const decision = evaluateMobileClipBound({
+      clip: activeClip,
+      snapshot: audioSnapshot,
+      meetingId,
+    });
+    if (decision.action === 'noop') return;
+    const guardKey = `${activeClip.meetingId}:${activeClip.startSeconds}:${activeClip.endSeconds}:${activeClip.loop ? 'loop' : 'stop'}`;
+    if (clipBoundGuardRef.current === guardKey) return;
+    clipBoundGuardRef.current = guardKey;
+
+    if (decision.action === 'loop') {
+      if (!audioTarget) return;
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+      const seekSeq = ++clipSeekSeqRef.current;
+      clipSeekPendingSeqRef.current = seekSeq;
+      void activeAudioPort
+        .seekAndPlay(decision.seekToSeconds, audioTarget)
+        .then((outcome) => {
+          if (clipSeekPendingSeqRef.current === seekSeq) {
+            clipSeekPendingSeqRef.current = 0;
+          }
+          handleAudioActionOutcome(outcome, activeScope, startEpoch);
+        })
+        .catch(() => {
+          if (clipSeekPendingSeqRef.current === seekSeq) {
+            clipSeekPendingSeqRef.current = 0;
+          }
+        });
+      return;
+    }
+
+    activeAudioPort.pause();
+    if (audioTarget) {
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+      void activeAudioPort.seekTo(decision.seekToSeconds, audioTarget).then((outcome) => {
+        handleAudioActionOutcome(outcome, activeScope, startEpoch);
+      });
+    }
+  }, [
+    activeClip,
+    audioSnapshot.status,
+    audioSnapshot.meetingId,
+    audioSnapshot.currentSeconds,
+    audioSnapshot.didJustFinish,
+    meetingId,
+    audioTarget,
+    activeAudioPort,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
 
   function clearAllTranscriptFilters() {
     setActiveTranscriptFilter(null);
@@ -2075,15 +2172,81 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
-    const outcome =
-      latestSnapshot.status === 'playing'
-        ? await activeAudioPort.togglePlayPause(audioTarget)
-        : await activeAudioPort.play({ target: audioTarget, autoplay: true });
+    let outcome: MeetingAudioActionResult;
+    if (latestSnapshot.status === 'playing') {
+      outcome = await activeAudioPort.togglePlayPause(audioTarget);
+    } else if (
+      activeClip &&
+      activeClip.meetingId.trim().toLowerCase() === meetingId.trim().toLowerCase() &&
+      (latestSnapshot.currentSeconds < activeClip.startSeconds ||
+        latestSnapshot.currentSeconds >= activeClip.endSeconds ||
+        latestSnapshot.didJustFinish)
+    ) {
+      clipBoundGuardRef.current = null;
+      const seekSeq = ++clipSeekSeqRef.current;
+      clipSeekPendingSeqRef.current = seekSeq;
+      try {
+        outcome = await activeAudioPort.seekAndPlay(activeClip.startSeconds, audioTarget);
+      } finally {
+        if (clipSeekPendingSeqRef.current === seekSeq) {
+          clipSeekPendingSeqRef.current = 0;
+        }
+      }
+    } else {
+      clipBoundGuardRef.current = null;
+      clipSeekPendingSeqRef.current = 0;
+      outcome = await activeAudioPort.play({ target: audioTarget, autoplay: true });
+    }
     handleAudioActionOutcome(outcome, activeScope, startEpoch);
   }
 
-  async function handleSeekAndPlay(seconds: number, scrollToTranscriptSegment: boolean) {
-    if (!audioTarget || !Number.isFinite(seconds) || seconds < 0) return;
+  function handlePlayHighlightClip(clip: MobileAudioClipRange) {
+    if (!canPlayAudio || !audioTarget) return;
+    clipBoundGuardRef.current = null;
+    const seekSeq = ++clipSeekSeqRef.current;
+    clipSeekPendingSeqRef.current = seekSeq;
+    setActiveClip({
+      meetingId,
+      startSeconds: clip.startSeconds,
+      endSeconds: clip.endSeconds,
+      highlightId: clip.highlightId ?? null,
+      loop: false,
+    });
+    void handleSeekAndPlay(clip.startSeconds, true, true, seekSeq);
+  }
+
+  function handleToggleClipLoop() {
+    clipBoundGuardRef.current = null;
+    setActiveClip((prev) => (prev ? { ...prev, loop: !prev.loop } : prev));
+  }
+
+  function handleClearClip() {
+    clipBoundGuardRef.current = null;
+    clipSeekPendingSeqRef.current = 0;
+    setActiveClip(null);
+  }
+
+  async function handleSeekAndPlay(
+    seconds: number,
+    scrollToTranscriptSegment: boolean,
+    preserveActiveClip = false,
+    clipSeekSeq?: number,
+  ) {
+    if (!audioTarget || !Number.isFinite(seconds) || seconds < 0) {
+      if (
+        preserveActiveClip &&
+        clipSeekSeq !== undefined &&
+        clipSeekPendingSeqRef.current === clipSeekSeq
+      ) {
+        clipSeekPendingSeqRef.current = 0;
+      }
+      return;
+    }
+    if (!preserveActiveClip) {
+      clipBoundGuardRef.current = null;
+      clipSeekPendingSeqRef.current = 0;
+      setActiveClip(null);
+    }
     const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
     const effectiveDuration =
       latestSnapshot.durationSeconds > 0 ? latestSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
@@ -2121,12 +2284,26 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    const outcome = await activeAudioPort.seekAndPlay(clamped, audioTarget);
+    let outcome: MeetingAudioActionResult;
+    try {
+      outcome = await activeAudioPort.seekAndPlay(clamped, audioTarget);
+    } finally {
+      if (
+        preserveActiveClip &&
+        clipSeekSeq !== undefined &&
+        clipSeekPendingSeqRef.current === clipSeekSeq
+      ) {
+        clipSeekPendingSeqRef.current = 0;
+      }
+    }
     handleAudioActionOutcome(outcome, activeScope, startEpoch);
   }
 
   function handleJumpToChapter(startSeconds: number) {
     if (!Number.isFinite(startSeconds) || startSeconds < 0) return;
+    clipBoundGuardRef.current = null;
+    clipSeekPendingSeqRef.current = 0;
+    setActiveClip(null);
     setActiveTab('transcript');
     if (transcriptSegments.length > 0) {
       const targetIdx = findChapterTranscriptSegmentIndex(transcriptSegments, startSeconds);
@@ -2203,6 +2380,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function handleSeekOnly(seconds: number) {
     if (!audioTarget || !Number.isFinite(seconds)) return;
+    if (
+      activeClip &&
+      (seconds < activeClip.startSeconds || seconds >= activeClip.endSeconds)
+    ) {
+      clipBoundGuardRef.current = null;
+      clipSeekPendingSeqRef.current = 0;
+      setActiveClip(null);
+    }
     const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
     const effectiveDuration =
       latestSnapshot.durationSeconds > 0 ? latestSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
@@ -2219,6 +2404,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
     const effectiveDuration =
       latestSnapshot.durationSeconds > 0 ? latestSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
+    const clampedNext = clampAudioSeconds(
+      resolveSkipBaseSeconds(latestSnapshot) + deltaSeconds,
+      effectiveDuration,
+    );
+    if (
+      activeClip &&
+      (clampedNext < activeClip.startSeconds || clampedNext >= activeClip.endSeconds)
+    ) {
+      clipBoundGuardRef.current = null;
+      clipSeekPendingSeqRef.current = 0;
+      setActiveClip(null);
+    }
     applyManualSeekScroll(resolveSkipBaseSeconds(latestSnapshot) + deltaSeconds, effectiveDuration);
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
@@ -2255,6 +2452,32 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     if (!audioTarget) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
+    const shouldSeekClip =
+      activeClip !== null &&
+      activeClip.meetingId.trim().toLowerCase() === meetingId.trim().toLowerCase() &&
+      (latestSnapshot.currentSeconds < activeClip.startSeconds ||
+        latestSnapshot.currentSeconds >= activeClip.endSeconds ||
+        latestSnapshot.didJustFinish);
+    if (shouldSeekClip && activeClip) {
+      clipBoundGuardRef.current = null;
+      const seekSeq = ++clipSeekSeqRef.current;
+      clipSeekPendingSeqRef.current = seekSeq;
+      void activeAudioPort
+        .seekAndPlay(activeClip.startSeconds, audioTarget)
+        .then((outcome) => {
+          if (clipSeekPendingSeqRef.current === seekSeq) {
+            clipSeekPendingSeqRef.current = 0;
+          }
+          handleAudioActionOutcome(outcome, activeScope, startEpoch);
+        })
+        .catch(() => {
+          if (clipSeekPendingSeqRef.current === seekSeq) {
+            clipSeekPendingSeqRef.current = 0;
+          }
+        });
+      return;
+    }
     void activeAudioPort.play({ target: audioTarget, autoplay: true }).then((outcome) => {
       handleAudioActionOutcome(outcome, activeScope, startEpoch);
     });
@@ -5508,6 +5731,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               onJumpToCitation={handleJumpToCitation}
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
+              recipeStorage={props.recipeStorage}
+              recipeChipsContainer={ScrollView}
             />
           ) : null}
 
@@ -5530,6 +5755,21 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               onJumpToHighlight={handleJumpToChapter}
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
+              canPlayAudio={canPlayAudio}
+              durationSeconds={
+                audioSnapshot.durationSeconds > 0
+                  ? audioSnapshot.durationSeconds
+                  : (meeting.lengthSeconds ?? null)
+              }
+              activeClipHighlightId={
+                activeClip &&
+                audioSnapshot.status === 'playing' &&
+                activeClip.meetingId.trim().toLowerCase() === meetingId.trim().toLowerCase()
+                  ? (activeClip.highlightId ?? null)
+                  : null
+              }
+              onPlayClip={canPlayAudio ? handlePlayHighlightClip : undefined}
+              serverPolicy={SERVER_POLICY}
             />
           ) : null}
 
@@ -6483,6 +6723,39 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
             />
+
+            {role !== 'viewer' ? (
+              <MeetingEcosystemSyncCard
+                key={`ecosystem-sync:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                meetingId={meetingId}
+                meetingTitle={meeting.title}
+                meetingVisibility={meeting.visibility}
+                meetingStartedAt={meeting.startedAt ?? meeting.createdAt}
+                meetingDurationSeconds={
+                  audioSnapshot.durationSeconds > 0
+                    ? audioSnapshot.durationSeconds
+                    : (meeting.lengthSeconds ?? null)
+                }
+                publishedSummary={resultsRestricted ? null : minutesView.publishedSummary}
+                publishedDecisions={resultsRestricted ? null : minutesView.publishedDecisions}
+                actionItems={resultsRestricted ? [] : minutesView.publishedItems}
+                hasPublishedMinutes={
+                  (hasPublishedMinutes || minutesView.publishedItems.length > 0) &&
+                  !resultsRestricted
+                }
+                aiEnabled={aiEnabled}
+                serverUrl={serverUrl}
+                orgSlug={orgSlug}
+                userId={userId}
+                role={role}
+                isRecorder={effectiveIsRecorder}
+                isReadOnly={effectiveReadOnly}
+                isDetailPending={detailQuery.isPending && !isReadOnly}
+                hasLiveDetail={Boolean(liveData?.meeting)}
+                onScopeRevoked={handleScopeRevokedFromDraft}
+                onMeetingNotFound={handleMeetingNotFoundFromDraft}
+              />
+            ) : null}
           </View>
 
           <View
@@ -6644,6 +6917,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           onCycleRate={() => activeAudioPort.cycleRate()}
           onToggleAutoFollow={handleToggleAutoFollow}
           onRetry={handleRetryAudio}
+          activeClip={activeClip}
+          onToggleClipLoop={handleToggleClipLoop}
+          onClearClip={handleClearClip}
         />
       ) : null}
 

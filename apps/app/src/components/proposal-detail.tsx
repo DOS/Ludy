@@ -808,23 +808,24 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   }, [id]);
 
   // Saving an edit creates a new revision authored by this user; the page then reloads the server's decision.
+  // Clear local drafts only after refetching so the save button stays visible and busy until the new revision commits (#12119).
   const edit = useMutation(
     orpc.inbox.edit.mutationOptions({
       onSuccess: async (_data, variables) => {
+        await queryClient.invalidateQueries();
         if (variables.lineAccounts || variables.exchangeRate) setLineAccounts({});
         if (variables.dueDate !== undefined) setDueDateDraft(null);
-        await queryClient.invalidateQueries();
       },
     }),
   );
   // Reading the file again replaces the content with a new reading (a new revision), or makes a new proposal
-  // after a rejected one. Unsaved account changes are dropped.
+  // after a rejected one. Unsaved account changes are dropped once the refetched revision has committed (#12119).
   const reextract = useMutation(
     orpc.files.reextract.mutationOptions({
       onSuccess: async () => {
+        await queryClient.invalidateQueries();
         setLineAccounts({});
         setDueDateDraft(null);
-        await queryClient.invalidateQueries();
       },
     }),
   );
@@ -930,9 +931,27 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   };
   useReviewShortcuts(handlers);
 
-  if (detail.isLoading) return <ProposalSkeleton />;
-  if (detail.error) return <ErrorText>{errorMessage(detail.error)}</ErrorText>;
-  if (!item) return null;
+  // (#12077) The page is never without its one h1: while the proposal loads, when it fails and when it is not there, the screen is named for assistive technology (and the 360px axe walk, page-has-heading-one); the
+  // proposal's own header below is the h1 once it is loaded. Embedded in the Inbox it is an h2 under that page's own h1, so only the page mode names itself here.
+  // The placeholder has NO size, not the 1px of `sr-only`: a browser test that waits for the first visible `main h1` (screen-titles.spec.ts) treats a box with no area as not there yet, so it reads the real title and not this placeholder.
+  const screenName = mode === 'page' ? <h1 className="absolute size-0 overflow-hidden">{ti('title')}</h1> : null;
+  if (detail.isLoading) {
+    return (
+      <>
+        {screenName}
+        <ProposalSkeleton />
+      </>
+    );
+  }
+  if (detail.error) {
+    return (
+      <>
+        {screenName}
+        <ErrorText>{errorMessage(detail.error)}</ErrorText>
+      </>
+    );
+  }
+  if (!item) return screenName;
   // A foreign-currency invoice converted at a rate is shown in the org book currency, its amounts as booked (#918, #11184).
   const foreign = payload?.invoice.foreign ?? null;
   const currency = foreign ? bookCurrency : (payload?.invoice.currency ?? bookCurrency);
@@ -1513,7 +1532,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           <p className="text-sm text-muted-foreground">{t('signatureUnverifiedHint')}</p>
           {pending && item.canApprove && (
             <Label className="font-normal text-muted-foreground">
-              <Checkbox checked={acceptUnverified} onCheckedChange={(checked) => setAcceptUnverifiedRevision(checked ? item.revision : null)} />
+              <Checkbox checked={acceptUnverified} disabled={busy} onCheckedChange={(checked) => setAcceptUnverifiedRevision(checked ? item.revision : null)} />
               {t('acceptUnverified')}
             </Label>
           )}
@@ -1523,7 +1542,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         <div className="mb-4 space-y-2">
           <ErrorText>{t('failedChecks', { count: failed })}</ErrorText>
           <Label className="font-normal text-muted-foreground">
-            <Checkbox checked={acceptFailed} onCheckedChange={(checked) => setAcceptFailed(checked)} />
+            <Checkbox checked={acceptFailed} disabled={busy} onCheckedChange={(checked) => setAcceptFailed(checked)} />
             {t('acceptFailed')}
           </Label>
         </div>

@@ -5,6 +5,23 @@ import {
   zId,
 } from './schemas.ts';
 import {
+  zProjectProofArchiveInput,
+  zProjectProofArchiveResult,
+  zProjectProofCreateInput,
+  zProjectProofDecideInput,
+  zProjectProofDetail,
+  zProjectProofGetInput,
+  zProjectProofListInput,
+  zProjectProofListResult,
+  zProjectProofMutateResult,
+  zProjectProofPinCreateInput,
+  zProjectProofPinLinkTaskInput,
+  zProjectProofPinLinkTaskResult,
+  zProjectProofPinMutateResult,
+  zProjectProofPinResolveInput,
+  zProjectProofUpdateInput,
+} from './projects-proofs.ts';
+import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
   zProjectMessengerThreadActionsInput,
@@ -1091,6 +1108,13 @@ import {
   zEmailApiGuardResumeCall,
   zEmailApiGuardResumeResult,
   zEmailDeliverabilityHealth,
+  zEmailProviderAccountView,
+  zEmailProviderConfigureCall,
+  zEmailProviderDisconnectCall,
+  zEmailProviderDisconnectResult,
+  zEmailProviderGetResult,
+  zEmailProviderTestCall,
+  zEmailProviderTestResult,
   zEmailApiPlaygroundPreviewResult,
   zEmailApiPlaygroundTestSendCall,
   zEmailApiPlaygroundTestSendResult,
@@ -1115,6 +1139,10 @@ export const emailContract = {
   removeDomain: oc.input(zEmailSenderDomainRefCall).output(z.strictObject({ removed: z.literal(true) })),
   setDefaultDomain: oc.input(zEmailSenderDomainRefCall).output(zEmailSenderDomain),
   deliverabilityHealth: oc.output(zEmailDeliverabilityHealth),
+  providerGet: oc.output(zEmailProviderGetResult),
+  providerConfigure: oc.input(zEmailProviderConfigureCall).output(zEmailProviderAccountView),
+  providerTest: oc.input(zEmailProviderTestCall).output(zEmailProviderTestResult),
+  providerDisconnect: oc.input(zEmailProviderDisconnectCall).output(zEmailProviderDisconnectResult),
   resumeApiGuard: oc.input(zEmailApiGuardResumeCall).output(zEmailApiGuardResumeResult),
   from: oc.input(zEmailFromInput).output(zEmailFrom),
   topics: oc.output(zEmailTopicList),
@@ -2461,6 +2489,31 @@ export const projectsContract = {
     advise: oc
       .input(zProjectWarrantyAdvisorInput)
       .output(zProjectWarrantyAdvisorResult),
+  },
+  proofs: {
+    list: oc.input(zProjectProofListInput).output(zProjectProofListResult),
+    get: oc.input(zProjectProofGetInput).output(zProjectProofDetail),
+    create: oc
+      .input(zProjectProofCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofMutateResult),
+    update: oc
+      .input(zProjectProofUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofMutateResult),
+    pinCreate: oc
+      .input(zProjectProofPinCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofPinMutateResult),
+    pinResolve: oc
+      .input(zProjectProofPinResolveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofPinMutateResult),
+    pinLinkTask: oc
+      .input(zProjectProofPinLinkTaskInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofPinLinkTaskResult),
+    decide: oc
+      .input(zProjectProofDecideInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofMutateResult),
+    archive: oc
+      .input(zProjectProofArchiveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectProofArchiveResult),
   },
   costControl: {
     summary: oc

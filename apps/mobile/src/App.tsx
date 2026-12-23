@@ -20,10 +20,12 @@ import {
   session,
   stepUp,
   teamworkBriefCache,
+  teamworkBoqCache,
   teamworkCache,
   teamworkCaptureQueue,
   teamworkEodCache,
   teamworkFieldOpsCache,
+  teamworkSnagsWarrantyCache,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
   teamworkProjectsCache,
@@ -97,7 +99,9 @@ export default function App() {
         void teamworkBriefCache.clear();
         void teamworkEodCache.clear();
         void teamworkProjectsCache.clear();
+        void teamworkBoqCache.clear();
         void teamworkFieldOpsCache.clear();
+        void teamworkSnagsWarrantyCache.clear();
         void teamworkManagerApprovalsCache.clear();
         void teamworkSopCache.clear();
         void teamworkCaptureQueue.clear();
@@ -122,7 +126,9 @@ export default function App() {
         clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
         clearTeamworkEodCache: () => teamworkEodCache.clear(),
         clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
+        clearTeamworkBoqCache: () => teamworkBoqCache.clear(),
         clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear(),
+        clearTeamworkSnagsWarrantyCache: () => teamworkSnagsWarrantyCache.clear(),
         clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
         clearTeamworkSopCache: () => teamworkSopCache.clear(),
         clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),

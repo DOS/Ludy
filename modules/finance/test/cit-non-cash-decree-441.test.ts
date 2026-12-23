@@ -8,9 +8,14 @@ import {
   CIT_DECREE_441_REVIEW_LABEL_EN,
   CIT_DECREE_441_REVIEW_LABEL_VI,
   CIT_DECREE_441_REVIEW_STATUS,
+  DECREE_441_SCAN_CAP,
   evaluateCitDecree441Exceptions,
+  extractCitDecree441SettlementLinks,
   findCitDecree441PayrollCandidates,
   findCitDecree441PurchaseCandidates,
+  resolveCitDecree441VoucherPurchaseAmounts,
+  scanPaginatedDecree441Rows,
+  sliceDecree441ScanRows,
 } from '../src/domain/cit-non-cash-decree-441.ts';
 import {
   VAT_NON_CASH_CHECK_KIND,
@@ -462,11 +467,384 @@ describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (
           decree441PurchaseCandidateAmount: '5500000',
           decree441PayrollCandidateCount: 1,
           decree441PayrollCandidateAmount: '8500000',
+          decree441Candidates: [
+            {
+              id: 'cv-2025',
+              findingCode: 'cit_decree441_cash_purchase_review',
+              sourceKind: 'cash_voucher',
+              reference: 'PC00010',
+              transactionDate: '2025-12-15',
+              counterparty: 'Nguyen Van A',
+              amount: '5500000',
+              groupDayTotal: '5500000',
+              category: 'agricultural_or_01_tndn_cash_purchase',
+              triggerReason: 'single',
+              legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+            },
+          ],
         }),
       ),
       '2025-12-31',
     );
     expect(report2025.findings.find((f) => f.code === 'cit_decree441_cash_purchase_review')).toBeUndefined();
     expect(report2025.findings.find((f) => f.code === 'cit_decree441_cash_payroll_review')).toBeUndefined();
+    expect(report2025.decree441Candidates).toBeUndefined();
+    expect(report2025.decree441Scan).toBeUndefined();
+
+    // 2026+ propagates per-candidate metadata onto TaxRiskAuditReport for checklist drawer and CSV export (#12020)
+    const reportWithCandidates = evaluateTaxRiskAudit(
+      baseAuditFacts({
+        year: 2026,
+        decree441PurchaseCandidateCount: 1,
+        decree441PurchaseCandidateAmount: '5500000',
+        decree441Truncated: true,
+        decree441Candidates: [
+          {
+            id: 'cv-2026-1',
+            findingCode: 'cit_decree441_cash_purchase_review',
+            sourceKind: 'cash_voucher',
+            reference: 'PC00001',
+            transactionDate: '2026-12-15',
+            counterparty: 'Nguyen Van Nong Dan',
+            amount: '5500000',
+            groupDayTotal: '5500000',
+            category: 'agricultural_or_01_tndn_cash_purchase',
+            triggerReason: 'single',
+            legalRefId: 'vn/nd/441-2026-nd-cp/art-1',
+          },
+        ],
+      }),
+    );
+    expect(reportWithCandidates.decree441Candidates).toHaveLength(1);
+    expect(reportWithCandidates.decree441Candidates?.[0]?.reference).toBe('PC00001');
+    expect(reportWithCandidates.decree441Truncated).toBe(true);
+
+    // Boundary tests for DECREE_441_SCAN_CAP (1,000 exact vs 1,001 truncated)
+    const exactCapRows = Array.from({ length: DECREE_441_SCAN_CAP }, (_, i) => i + 1);
+    const exactSlice = sliceDecree441ScanRows(exactCapRows);
+    expect(exactSlice.truncated).toBe(false);
+    expect(exactSlice.rows).toHaveLength(DECREE_441_SCAN_CAP);
+
+    const overCapRows = Array.from({ length: DECREE_441_SCAN_CAP + 1 }, (_, i) => i + 1);
+    const overSlice = sliceDecree441ScanRows(overCapRows);
+    expect(overSlice.truncated).toBe(true);
+    expect(overSlice.rows).toHaveLength(DECREE_441_SCAN_CAP);
+    expect(overSlice.rows[overSlice.rows.length - 1]).toBe(DECREE_441_SCAN_CAP);
+  });
+
+  it('surfaces explicit decree441Scan truncation metadata when scan cap is reached in 2026+ and omits it pre-2026 or for households (#12060)', () => {
+    const truncatedReport = evaluateTaxRiskAudit(
+      baseAuditFacts({
+        year: 2026,
+        decree441PurchaseCandidateCount: 1,
+        decree441PurchaseCandidateAmount: '6000000',
+        decree441VouchersScanned: 10000,
+        decree441PurchaseDocumentsScanned: 150,
+        decree441VouchersTruncated: true,
+        decree441PurchaseDocumentsTruncated: false,
+        decree441ScanTruncated: true,
+      }),
+    );
+    expect(truncatedReport.decree441Truncated).toBe(true);
+    expect(truncatedReport.decree441Scan).toEqual({
+      vouchersScanned: 10000,
+      purchaseDocumentsScanned: 150,
+      vouchersTruncated: true,
+      purchaseDocumentsTruncated: false,
+      truncated: true,
+    });
+
+    // Mixed truncation flags stay consistent between decree441Truncated and decree441Scan.truncated
+    const mixedFlagReport = evaluateTaxRiskAudit(
+      baseAuditFacts({
+        year: 2026,
+        decree441VouchersScanned: 10000,
+        decree441PurchaseDocumentsScanned: 50,
+        decree441VouchersTruncated: true,
+        decree441PurchaseDocumentsTruncated: false,
+        decree441ScanTruncated: false,
+      }),
+    );
+    expect(mixedFlagReport.decree441Truncated).toBe(true);
+    expect(mixedFlagReport.decree441Scan?.truncated).toBe(true);
+
+    const householdReport = evaluateTaxRiskAudit(
+      baseAuditFacts({
+        applicable: false,
+        year: 2026,
+        decree441ScanTruncated: true,
+      }),
+    );
+    expect(householdReport.decree441Scan).toBeUndefined();
+  });
+});
+
+describe('Decree 441 AP cash voucher dedup scoping and keyset pagination (#12060)', () => {
+  it('never lets a Day 20 unpaid purchase document swallow a Day 5 Dr 331 cash voucher settling prior-month AP', () => {
+    const resolved = resolveCitDecree441VoucherPurchaseAmounts({
+      flaggedDocs: [
+        {
+          documentId: 'doc-day-20',
+          partyId: 'supplier-a',
+          invoiceDate: '2026-12-20',
+          apDedupBudget: '6000000',
+        },
+      ],
+      vouchers: [
+        {
+          voucherId: 'cv-day-05-prior-ap',
+          voucherDate: '2026-12-05',
+          partyId: 'supplier-a',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+        },
+      ],
+    });
+
+    expect(resolved.get('cv-day-05-prior-ap')).toBe('6000000');
+
+    const evaluated = evaluateCitDecree441Exceptions({
+      purchases: [
+        {
+          id: 'doc-day-20',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-20',
+          amount: '6000000',
+          paymentMethod: 'TM',
+          partyId: 'supplier-a',
+          partyKind: 'person',
+        },
+        {
+          id: 'cv-day-05-prior-ap',
+          sourceKind: 'cash_voucher',
+          transactionDate: '2026-12-05',
+          amount: resolved.get('cv-day-05-prior-ap') ?? '0',
+          partyId: 'supplier-a',
+          partyKind: 'person',
+        },
+      ],
+      payrollPayments: [],
+    });
+
+    expect(evaluated.purchaseCandidateCount).toBe(2);
+    expect(evaluated.purchaseCandidateTotal).toBe('12000000');
+  });
+
+  it('deduplicates same-day or later unlinked Dr 331 vouchers against eligible earlier flagged docs, while preserving uncovered remainders', () => {
+    const resolved = resolveCitDecree441VoucherPurchaseAmounts({
+      flaggedDocs: [
+        {
+          documentId: 'doc-day-20',
+          partyId: 'supplier-b',
+          invoiceDate: '2026-12-20',
+          apDedupBudget: '6000000',
+        },
+      ],
+      vouchers: [
+        {
+          voucherId: 'cv-day-20-same-doc',
+          voucherDate: '2026-12-20',
+          partyId: 'supplier-b',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+        },
+        {
+          voucherId: 'cv-day-22-extra',
+          voucherDate: '2026-12-22',
+          partyId: 'supplier-b',
+          debitPurchaseAmount: '0',
+          debit331Amount: '5500000',
+        },
+      ],
+    });
+
+    expect(resolved.has('cv-day-20-same-doc')).toBe(false);
+    expect(resolved.get('cv-day-22-extra')).toBe('5500000');
+  });
+
+  it('honors explicit settlement links first so prior-month invoiceAllocations never consume an earlier same-month flagged doc', () => {
+    const priorLinks = extractCitDecree441SettlementLinks({
+      invoiceAllocations: [{ documentId: 'doc-nov-prior', amount: '6000000' }],
+    });
+    const sameMonthLinks = extractCitDecree441SettlementLinks({
+      invoiceAllocations: [{ documentId: 'doc-dec-02', amount: '6000000' }],
+    });
+
+    // Case 1: Voucher explicitly settles prior-month doc -> earlier Dec 2 unpaid doc stays untouched.
+    const priorResolved = resolveCitDecree441VoucherPurchaseAmounts({
+      flaggedDocs: [
+        {
+          documentId: 'doc-dec-02',
+          partyId: 'supplier-c',
+          invoiceDate: '2026-12-02',
+          apDedupBudget: '6000000',
+        },
+      ],
+      vouchers: [
+        {
+          voucherId: 'cv-dec-05-linked-nov',
+          voucherDate: '2026-12-05',
+          partyId: 'supplier-c',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+          settlementLinks: priorLinks,
+        },
+      ],
+    });
+    expect(priorResolved.get('cv-dec-05-linked-nov')).toBe('6000000');
+
+    // Case 2: Later voucher explicitly linked to Dec 2 doc claims Dec 2 in Pass 1 so earlier unlinked Dec 5 voucher is NOT swallowed.
+    const twoPassResolved = resolveCitDecree441VoucherPurchaseAmounts({
+      flaggedDocs: [
+        {
+          documentId: 'doc-dec-02',
+          partyId: 'supplier-c',
+          invoiceDate: '2026-12-02',
+          apDedupBudget: '6000000',
+        },
+      ],
+      vouchers: [
+        {
+          voucherId: 'cv-dec-05-unlinked',
+          voucherDate: '2026-12-05',
+          partyId: 'supplier-c',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+        },
+        {
+          voucherId: 'cv-dec-10-linked-dec-02',
+          voucherDate: '2026-12-10',
+          partyId: 'supplier-c',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+          settlementLinks: sameMonthLinks,
+        },
+      ],
+    });
+    expect(twoPassResolved.has('cv-dec-10-linked-dec-02')).toBe(false);
+    expect(twoPassResolved.get('cv-dec-05-unlinked')).toBe('6000000');
+  });
+
+  it('ignores zero-budget direct-cash documents, respects late postingDate, normalizes partyId casing, and combines direct + uncovered 331 debits', () => {
+    const resolved = resolveCitDecree441VoucherPurchaseAmounts({
+      flaggedDocs: [
+        {
+          documentId: 'doc-direct-cash-no-331',
+          partyId: 'supplier-d',
+          invoiceDate: '2026-12-01',
+          apDedupBudget: '0',
+        },
+        {
+          // Invoice dated Dec 2 but posted on Dec 10: must NOT swallow a Dec 5 cash voucher settling prior AP.
+          documentId: 'doc-late-posted',
+          partyId: 'SUPPLIER-E',
+          invoiceDate: '2026-12-02',
+          postingDate: '2026-12-10',
+          apDedupBudget: '6000000',
+        },
+      ],
+      vouchers: [
+        {
+          voucherId: 'cv-mixed',
+          voucherDate: '2026-12-05',
+          partyId: 'supplier-d',
+          debitPurchaseAmount: '2000000',
+          debit331Amount: '3500000',
+        },
+        {
+          voucherId: 'cv-before-late-posting',
+          voucherDate: '2026-12-05',
+          partyId: 'supplier-e',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+        },
+        {
+          voucherId: 'cv-on-late-posting',
+          voucherDate: '2026-12-10',
+          partyId: 'supplier-e',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+        },
+      ],
+    });
+    expect(resolved.get('cv-mixed')).toBe('5500000');
+    expect(resolved.get('cv-before-late-posting')).toBe('6000000');
+    expect(resolved.has('cv-on-late-posting')).toBe(false);
+
+    // Explicit document_id link still deduplicates even if the document's JE was later revised (postingDate > voucherDate)
+    // and numeric JSON amounts are parsed safely.
+    const revisedLinks = extractCitDecree441SettlementLinks({
+      invoiceAllocations: [{ documentId: 'doc-revised', amount: 6000000 }],
+    });
+    const revisedResolved = resolveCitDecree441VoucherPurchaseAmounts({
+      flaggedDocs: [
+        {
+          documentId: 'doc-revised',
+          partyId: 'supplier-f',
+          invoiceDate: '2026-12-02',
+          postingDate: '2026-12-10',
+          apDedupBudget: '6000000',
+        },
+      ],
+      vouchers: [
+        {
+          voucherId: 'cv-explicit-before-revision',
+          voucherDate: '2026-12-05',
+          partyId: 'supplier-f',
+          debitPurchaseAmount: '0',
+          debit331Amount: '6000000',
+          settlementLinks: revisedLinks,
+        },
+      ],
+    });
+    expect(revisedResolved.has('cv-explicit-before-revision')).toBe(false);
+  });
+
+  it('paginates cleanly beyond 1,000 rows without truncation and flags exact hardCap overflow', async () => {
+    const dataset = Array.from({ length: 1205 }, (_, i) => ({
+      date: `2026-12-${String((i % 28) + 1).padStart(2, '0')}`,
+      id: `row-${String(i + 1).padStart(5, '0')}`,
+    })).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+
+    const fetchFromDataset = async (cursor: { date: string; id: string } | null, limit: number) => {
+      const startIdx =
+        cursor === null
+          ? 0
+          : dataset.findIndex(
+              (r) => r.date > cursor.date || (r.date === cursor.date && r.id > cursor.id),
+            );
+      if (startIdx < 0) return [];
+      return dataset.slice(startIdx, startIdx + limit);
+    };
+
+    // >1,000 rows with hardCap 10,000: scans all 1,205 rows across 2 pages with truncated=false
+    const fullScan = await scanPaginatedDecree441Rows({
+      pageSize: 1000,
+      hardCap: 10000,
+      fetchPage: fetchFromDataset,
+      cursorOf: (row) => row,
+    });
+    expect(fullScan.rows).toHaveLength(1205);
+    expect(fullScan.truncated).toBe(false);
+
+    // Exact hardCap match (1,205 === hardCap): truncated=false
+    const exactCap = await scanPaginatedDecree441Rows({
+      pageSize: 500,
+      hardCap: 1205,
+      fetchPage: fetchFromDataset,
+      cursorOf: (row) => row,
+    });
+    expect(exactCap.rows).toHaveLength(1205);
+    expect(exactCap.truncated).toBe(false);
+
+    // Overflow past hardCap (1,205 > hardCap 1,000): stops at 1,000 and sets truncated=true
+    const capped = await scanPaginatedDecree441Rows({
+      pageSize: 400,
+      hardCap: 1000,
+      fetchPage: fetchFromDataset,
+      cursorOf: (row) => row,
+    });
+    expect(capped.rows).toHaveLength(1000);
+    expect(capped.truncated).toBe(true);
   });
 });

@@ -11,12 +11,14 @@ import {
   PROJECT_PORTAL_FEEDBACK_VERDICTS,
   vietnamToday,
   type ProjectPortalFeedbackVerdict,
+  type ProjectPortalProofDecideResult,
   type ProjectPortalPublicChangeOrder,
   type ProjectPortalPublicCsatRating,
   type ProjectPortalPublicDefectTicket,
   type ProjectPortalPublicDeliverable,
   type ProjectPortalPublicDocumentRequest,
   type ProjectPortalPublicFeedback,
+  type ProjectPortalPublicProofPin,
   type ProjectPortalPublicView,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -34,6 +36,7 @@ import { PortalDocumentRequestsChecklist } from '../components/projects/portal-d
 import { PortalHandoverCsatCard } from '../components/projects/portal-handover-csat-card.tsx';
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
 import { PortalPaymentStripCard } from '../components/projects/portal-payment-strip-card.tsx';
+import { PortalProofingSection } from '../components/projects/portal-proofing-section.tsx';
 import { PortalRetainerStatementCard } from '../components/projects/portal-retainer-statement-card.tsx';
 import { PortalWarrantyCard } from '../components/projects/portal-warranty-card.tsx';
 import { PortalWikiGuideCard } from '../components/projects/portal-wiki-guide-card.tsx';
@@ -95,6 +98,8 @@ export function PublicPortalView({
   onCsatSubmitted,
   onDefectSubmitted,
   onDefectUpdated,
+  onProofPinCreated,
+  onProofDecided,
   initialApprovalFilter = 'all',
   initialTab = 'overview',
 }: {
@@ -108,6 +113,8 @@ export function PublicPortalView({
   onCsatSubmitted?: ((rating: ProjectPortalPublicCsatRating) => void) | undefined;
   onDefectSubmitted?: ((ticket: ProjectPortalPublicDefectTicket) => void) | undefined;
   onDefectUpdated?: ((ticket: ProjectPortalPublicDefectTicket) => void) | undefined;
+  onProofPinCreated?: ((proofId: string, pin: ProjectPortalPublicProofPin) => void) | undefined;
+  onProofDecided?: ((proof: ProjectPortalProofDecideResult['proof']) => void) | undefined;
   initialApprovalFilter?: PortalDeliverableApprovalFilter | undefined;
   initialTab?: 'overview' | 'request' | undefined;
 }) {
@@ -883,6 +890,21 @@ export function PublicPortalView({
             </section>
           )}
 
+          {(openView.proofs?.length ?? 0) > 0 && (
+            <PortalProofingSection
+              proofs={openView.proofs ?? []}
+              allowProofFeedback={openView.allowClientFeedback}
+              token={token}
+              defaultAuthorName={feedbackAuthor}
+              onAuthorNameChange={setFeedbackAuthor}
+              onPinCreated={onProofPinCreated}
+              onProofDecided={onProofDecided}
+              onOtpRequired={onRetry}
+              onInvalidLink={onRetry}
+              onRefresh={onRetry}
+            />
+          )}
+
           {openView.csat && (
             <PortalHandoverCsatCard
               csat={openView.csat}
@@ -1242,6 +1264,65 @@ export function PublicPortalPage({ token }: { token: string }) {
                 defectTickets: exists
                   ? current.map((item) => (item.id === ticket.id ? ticket : item))
                   : [ticket, ...current],
+              },
+            };
+          },
+        );
+        void query.refetch();
+      }}
+      onProofPinCreated={(proofId, pin) => {
+        queryClient.setQueryData(
+          ['projects.portal.public.view', token],
+          (prev: Awaited<ReturnType<typeof loadProjectPortalView>> | undefined) => {
+            if (!prev || prev.kind !== 'ok' || prev.view.requiresEmailOtp) return prev;
+            const current = prev.view.proofs ?? [];
+            return {
+              kind: 'ok' as const,
+              view: {
+                ...prev.view,
+                proofs: current.map((proof) => {
+                  if (proof.id !== proofId) return proof;
+                  return {
+                    ...proof,
+                    revisions: proof.revisions.map((rev) => {
+                      if (rev.id !== pin.revisionId) return rev;
+                      if (rev.pins.some((item) => item.id === pin.id)) return rev;
+                      return { ...rev, pins: [...rev.pins, pin] };
+                    }),
+                  };
+                }),
+              },
+            };
+          },
+        );
+        void query.refetch();
+      }}
+      onProofDecided={(decided) => {
+        queryClient.setQueryData(
+          ['projects.portal.public.view', token],
+          (prev: Awaited<ReturnType<typeof loadProjectPortalView>> | undefined) => {
+            if (!prev || prev.kind !== 'ok' || prev.view.requiresEmailOtp) return prev;
+            const current = prev.view.proofs ?? [];
+            return {
+              kind: 'ok' as const,
+              view: {
+                ...prev.view,
+                proofs: current.map((proof) =>
+                  proof.id === decided.id
+                    ? {
+                        ...proof,
+                        status: decided.status,
+                        decision: decided.decision,
+                        decisionRevisionId: decided.decisionRevisionId,
+                        decisionNote: decided.decisionNote,
+                        decidedVia: decided.decidedVia,
+                        decidedByName: decided.decidedByName,
+                        decidedAt: decided.decidedAt,
+                        tainted: decided.tainted,
+                        updatedAt: decided.updatedAt,
+                      }
+                    : proof,
+                ),
               },
             };
           },

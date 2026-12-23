@@ -135,9 +135,17 @@ import {
 import type { QueuedTaskPhotoItem } from './photo-queue.ts';
 import { TaskDetailSheet } from './TaskDetailSheet.tsx';
 import {
+  ProjectBoqSheet,
+  type ProjectBoqTarget,
+} from './ProjectBoqSheet.tsx';
+import {
   ProjectFieldOpsSheet,
   type ProjectFieldOpsTarget,
 } from './ProjectFieldOpsSheet.tsx';
+import {
+  ProjectSnagsWarrantySheet,
+  type ProjectSnagsWarrantyTarget,
+} from './ProjectSnagsWarrantySheet.tsx';
 import type { EnqueueTaskPhotoControllerResult } from './task-photo-uploader.ts';
 import {
   appendChecklistStep,
@@ -364,6 +372,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   } | null>(null);
   const [fieldOpsTarget, setFieldOpsTarget] = useState<ProjectFieldOpsTarget | null>(null);
   const [fieldOpsRefreshToken, setFieldOpsRefreshToken] = useState(0);
+  const [snagsWarrantyTarget, setSnagsWarrantyTarget] =
+    useState<ProjectSnagsWarrantyTarget | null>(null);
+  const [snagsWarrantyRefreshToken, setSnagsWarrantyRefreshToken] = useState(0);
+  const [boqTarget, setBoqTarget] = useState<ProjectBoqTarget | null>(null);
+  const [boqRefreshToken, setBoqRefreshToken] = useState(0);
   const [taskDetailData, setTaskDetailData] = useState<TaskDetailData | null>(null);
   const [taskDetailLoading, setTaskDetailLoading] = useState(false);
   const [taskDetailRefreshing, setTaskDetailRefreshing] = useState(false);
@@ -502,6 +515,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setTimeFeedback(null);
       setSelectedTaskTarget(null);
       setFieldOpsTarget(null);
+      setSnagsWarrantyTarget(null);
+      setBoqTarget(null);
       setTaskDetailData(null);
       selectedTaskTargetRef.current = null;
       taskDetailDataRef.current = null;
@@ -1935,6 +1950,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setManagerApprovalsNeedsMfa(false);
       if (fieldOpsTarget) {
         setFieldOpsRefreshToken((v) => v + 1);
+      }
+      if (snagsWarrantyTarget) {
+        setSnagsWarrantyRefreshToken((v) => v + 1);
+      }
+      if (boqTarget) {
+        setBoqRefreshToken((v) => v + 1);
       }
       await Promise.all([
         myWorkQuery.refetch(),
@@ -6735,6 +6756,26 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               </View>
             </Banner>
           </View>
+        ) : boqTarget ? (
+          <ProjectBoqSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${boqTarget.projectId}`}
+            client={client}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={boqTarget.projectId}
+            projectName={boqTarget.projectName}
+            locale={locale}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={boqRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setBoqTarget(null)}
+          />
         ) : fieldOpsTarget ? (
           <ProjectFieldOpsSheet
             key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${fieldOpsTarget.projectId}`}
@@ -6757,6 +6798,54 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             onVerifyMfa={() => void handleVerifyMfa()}
             onKernelError={(err) => void session.reportKernelError(err)}
             onBack={() => setFieldOpsTarget(null)}
+          />
+        ) : snagsWarrantyTarget ? (
+          <ProjectSnagsWarrantySheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${snagsWarrantyTarget.projectId}`}
+            client={client}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={snagsWarrantyTarget.projectId}
+            projectName={snagsWarrantyTarget.projectName}
+            projectStatus={snagsWarrantyTarget.projectStatus}
+            canManageFallback={snagsWarrantyTarget.canManage}
+            canWriteFallback={snagsWarrantyTarget.canWrite}
+            locale={locale}
+            todayIso={todayIso}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={snagsWarrantyRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onQueueSnagTaskPhoto={
+              queueScope
+                ? async ({ projectId: pId, taskId: tId, asset }) => {
+                    const res = await teamworkPhotoController.enqueue(
+                      queueScope,
+                      {
+                        projectId: pId,
+                        taskId: tId,
+                        projectTaskId: null,
+                        asset,
+                      },
+                      {
+                        isOffline: isOfflineOrReadOnly || projectsOfflineOrReadOnly,
+                        isReadOnly,
+                        autoDrain: true,
+                      },
+                    );
+                    if (isScopeStillActive() && res.ok) {
+                      setQueuedTaskPhotos(res.items);
+                    }
+                    return { ok: res.ok };
+                  }
+                : undefined
+            }
+            onBack={() => setSnagsWarrantyTarget(null)}
           />
         ) : selectedTaskTarget ? (
           <TaskDetailSheet
@@ -6863,19 +6952,37 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setProjectsFeedback(null);
               setSelectedTaskTarget(null);
               setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
               setSelectedProjectId(projectId);
             }}
             onBackToProjectsList={() => {
               setProjectsFeedback(null);
               setSelectedTaskTarget(null);
               setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
               setSelectedProjectId(null);
             }}
             onOpenApprovals={onOpenApprovals}
             onOpenTimeLog={handleOpenTimeLog}
             onOpenFieldOps={(target) => {
               setSelectedTaskTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
               setFieldOpsTarget(target);
+            }}
+            onOpenSnagsWarranty={(target) => {
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setBoqTarget(null);
+              setSnagsWarrantyTarget(target);
+            }}
+            onOpenBoq={(target) => {
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(target);
             }}
             onOpenTaskDetail={handleOpenTaskDetail}
             onToggleTaskStatus={(projectId, task) =>

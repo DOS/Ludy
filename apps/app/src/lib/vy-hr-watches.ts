@@ -16,6 +16,7 @@ const READY_FOR_REVIEW = new Set<HrActionFeedItem['category']>([
   'kiosk_anomaly_review',
   'chuyen_can_near_miss',
   'branch_cost_spike',
+  'self_onboarding_pending_review',
 ]);
 const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>([
   'contract_renewal',
@@ -44,7 +45,8 @@ export function hrWatchStatus(
     item.category === 'staff_expense_pending' ||
     item.category === 'commission_pending_approval' ||
     item.category === 'commission_clawback_review' ||
-    item.category === 'global_payroll_missing_payout_details'
+    item.category === 'global_payroll_missing_payout_details' ||
+    item.category === 'onboarding_missing_payroll_fields'
   ) {
     return 'needsInput';
   }
@@ -122,6 +124,12 @@ export function hrWatchHref(
   }
   if (base === '/hr/my' && item.tabHint === 'headcount_slots') {
     return safeHrHref('/hr/my?tab=headcount_slots');
+  }
+  if (base === '/hr/employees' && item.category === 'onboarding_missing_payroll_fields') {
+    return safeHrHref('/hr/employees?missing=payroll_blocking');
+  }
+  if (base === '/hr/employees' && item.category === 'self_onboarding_pending_review') {
+    return safeHrHref('/hr/employees?onboarding=submitted');
   }
   return base;
 }

@@ -1039,8 +1039,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               bankSummaryQuery.data?.missingAccountCount ??
               closeHubQuery.data?.gates.disbursementBank.missingBankCount ??
               null,
-            varianceAnomalyCount:
-              closeHubQuery.data?.gates.runApproval.varianceAnomalyCount ?? null,
+            // Do not pass Close Hub's >20% / refused-lines anomaly count into the >=25% Global check.
+            varianceAnomalyCount: null,
             reason: fallbackReason,
           }),
         });
@@ -1316,7 +1316,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
           bankSummaryQuery.data?.missingAccountCount ??
           closeHub?.gates.disbursementBank.missingBankCount ??
           null,
-        varianceAnomalyCount: closeHub?.gates.runApproval.varianceAnomalyCount ?? null,
+        // Keep global_net_variance_outlier unavailable until hr.payroll.globalBrief evaluates >=25%
+        // same-currency calculated lines (Close Hub uses >20% and includes refused lines).
+        varianceAnomalyCount: null,
         run: selectedRun,
       })
     : [];

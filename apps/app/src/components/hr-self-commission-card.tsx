@@ -4,7 +4,7 @@
 // Strictly isolated to the signed-in linked employee's own orders, clawbacks, and earned commission
 // with zero salary/BHXH/PIT queries or peer rows; auto-hides cleanly when unused.
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -236,10 +236,7 @@ export function HrSelfCommissionStatementCard({
     }
   }, [scrollOnReady, hidden]);
 
-  const ownEligibleRevenueVnd = useMemo(
-    () => (data ? sumSelfEligibleRevenueVnd(data.items) : '0'),
-    [data],
-  );
+  const ownEligibleRevenueVnd = data?.summary.eligibleRevenueVnd ?? '0';
 
   if (!enabled && dataOverride === undefined) {
     return null;

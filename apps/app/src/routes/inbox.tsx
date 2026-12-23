@@ -23,15 +23,7 @@ import { ProposalBadges } from '../components/proposal-badges.tsx';
 import { ProposalDetail } from '../components/proposal-detail.tsx';
 import { ProposalGroups } from '../components/proposal-groups.tsx';
 import { StepUpPrompt, TwoFactorOffer } from '../components/two-factor.tsx';
-import {
-  EmailInboxCategoryPanel,
-  QuotesEsignCategoryPanel,
-  SocialInboxCategoryPanel,
-  UnifiedAllSummaryStrip,
-  UnifiedInboxSidebar,
-  useUnifiedInboxData,
-} from '../components/unified-inbox-panels.tsx';
-import { DataTable, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { listedEntity } from '../lib/legal-entity-choice.ts';
 import { cleanGroups } from '../lib/proposal-groups.ts';
@@ -68,7 +60,6 @@ import {
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
-import { resolveInboxCategory, type UnifiedInboxCategory } from '../lib/unified-inbox.ts';
 
 // What the upload takes, and what a photo of a receipt is taken as.
 const PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp';
@@ -123,13 +114,13 @@ function InboxBulkActionBar({
           <div className="flex flex-wrap items-center gap-2">
             <span>{chosenCount > 0 ? t('bulk.selected', { count: chosenCount }) : t('bulk.hint')}</span>
             {sending && bulk && (
-              <span role="status" className="text-foreground">
+              <span role="status" aria-live="polite" className="text-foreground">
                 {t('bulk.sending', { done: Math.min(bulk.progress.next + 1, bulk.batches.length), total: bulk.batches.length })}
               </span>
             )}
           </div>
           {unverifiedChosen > 0 && (
-            <Label className="font-normal text-warning">
+            <Label className="min-h-11 font-normal text-warning md:min-h-0">
               <Checkbox checked={confirmUnverified} disabled={sending} onCheckedChange={(checked) => onConfirmUnverifiedChange(checked === true)} />
               {t('bulk.confirmUnverified', { count: unverifiedChosen })}
             </Label>
@@ -159,32 +150,8 @@ export function InboxPage() {
   // The tab lives in the address (#1513), left out for the pending proposals.
   const search: InboxSearch = useSearch({ strict: false });
   const navigate = useNavigate();
-  useModulesVersion(); // the apps of the org can change while this screen is open
-  const modules = installedModules();
-  const activeCategory: UnifiedInboxCategory = resolveInboxCategory(search.category, modules);
   const tab: InboxTab = search.status ?? 'pending';
-  const setTab = (next: InboxTab) =>
-    void navigate({
-      to: '/$slug/inbox',
-      params: { slug },
-      search: {
-        ...(activeCategory === 'approvals' ? { category: 'approvals' as const } : {}),
-        ...(next === 'pending' ? {} : { status: next }),
-      },
-    });
-  const setCategory = (next: UnifiedInboxCategory) =>
-    void navigate({
-      to: '/$slug/inbox',
-      params: { slug },
-      search:
-        next === 'all'
-          ? tab === 'pending'
-            ? {}
-            : { status: tab }
-          : next === 'approvals'
-            ? { category: 'approvals', ...(tab === 'pending' ? {} : { status: tab }) }
-            : { category: next },
-    });
+  const setTab = (next: InboxTab) => void navigate({ to: '/$slug/inbox', params: { slug }, search: next === 'pending' ? {} : { status: next } });
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   // Where focus goes once the two-factor offer is gone (#3599).
@@ -202,30 +169,6 @@ export function InboxPage() {
     refetchInterval: (query) => pollEvery(live, (query.state.data ?? []).some((f) => f.status === 'processing') ? 2000 : 30_000, SAFETY_POLL_MS),
   });
   const items = useQuery({ ...orpc.inbox.list.queryOptions({ input: { status: tab } }), refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS) });
-  const pendingForBadge = useQuery({
-    ...orpc.inbox.list.queryOptions({ input: { status: 'pending' } }),
-    enabled: tab !== 'pending',
-    staleTime: 30_000,
-    refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
-  });
-  const isManager = org.data?.role === 'owner' || org.data?.role === 'admin';
-  const raisedJobs = useQuery({
-    ...orpc.inbox.raised.queryOptions({ input: {} }),
-    enabled: isManager,
-    staleTime: 30_000,
-    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
-  });
-  const pendingApprovalsCount = tab === 'pending' ? (items.data?.length ?? 0) : (pendingForBadge.data?.length ?? 0);
-  const failedJobsCount = raisedJobs.data?.total ?? 0;
-  const bookCurrency = org.data?.baseCurrency ?? 'VND';
-  const unifiedData = useUnifiedInboxData({
-    modules,
-    activeCategory,
-    isManager,
-    pendingApprovalsCount,
-    failedJobsCount,
-    bookCurrency,
-  });
 
   // The "Chưa phân loại" filter (#2091) and deterministic 3-tier confidence triage filter (#8837).
   const [unclassifiedOnly, setUnclassifiedOnly] = useState(false);
@@ -316,7 +259,8 @@ export function InboxPage() {
   const highSelectable = bulkEnabled ? highConfidenceSelectable(listed, REVERSAL_KIND) : [];
   // Clean purchases grouped by vendor and learned rule (#2379), with the rules behind them of the entity chosen in the shell.
   const shellEntity = useChosenEntity();
-  const groupsOn = bulkEnabled && modules.includes('finance');
+  useModulesVersion(); // the apps of the org can change while this screen is open
+  const groupsOn = bulkEnabled && installedModules().includes('finance');
   const groups = groupsOn ? cleanGroups(listed, REVERSAL_KIND) : [];
   const groupRules = useQuery({ ...orpc.accountRules.list.queryOptions({ input: { legalEntityId: shellEntity.legalEntityId } }), enabled: groupsOn && groups.length > 0 && shellEntity.ready, staleTime: 30_000 });
   const chosen = selectable.filter((item) => selected.has(item.id));
@@ -467,31 +411,8 @@ export function InboxPage() {
     tab === 'pending';
 
   return (
-    <div className="flex min-h-[calc(100dvh-3rem)] w-full min-w-0 flex-col md:flex-row" data-testid="unified-inbox-workspace">
-      <UnifiedInboxSidebar
-        slug={slug}
-        activeCategory={activeCategory}
-        modules={modules}
-        counts={unifiedData.counts}
-        onSelectCategory={setCategory}
-      />
-      <div className="min-w-0 flex-1 px-4 py-6 md:px-8 md:py-8">
-        <div className="mx-auto w-full max-w-6xl">
-          {activeCategory === 'social' ? (
-            <SocialInboxCategoryPanel slug={slug} data={unifiedData} />
-          ) : activeCategory === 'email' ? (
-            <EmailInboxCategoryPanel
-              slug={slug}
-              isManager={isManager}
-              roleLoaded={Boolean(org.data?.role)}
-              socialOn={modules.includes('social')}
-              data={unifiedData}
-            />
-          ) : activeCategory === 'quotes-esign' ? (
-            <QuotesEsignCategoryPanel slug={slug} modules={modules} bookCurrency={bookCurrency} data={unifiedData} />
-          ) : (
-            <>
-              <PageHeader
+    <>
+      <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
@@ -592,7 +513,7 @@ export function InboxPage() {
 
       {/* Transient live feedback for files currently being read in background; clears once settled into proposals. */}
       {processingFiles.length > 0 && (
-        <div className="mt-4">
+        <div className="accounting-panel-reveal mt-4">
           <p className="mb-2 text-sm font-medium text-muted-foreground">
             {t('recentFiles')}{' '}
             <span className="ml-1 text-link normal-case">· {t('readingCount', { count: processingFiles.length })}</span>
@@ -615,10 +536,6 @@ export function InboxPage() {
         reextractError={reextract.error}
       />
 
-      {activeCategory === 'all' && (
-        <UnifiedAllSummaryStrip slug={slug} streamItems={unifiedData.streamItems} onOpenCategory={setCategory} />
-      )}
-
       <Tabs
         className="mt-4 gap-4"
         value={tab}
@@ -632,7 +549,11 @@ export function InboxPage() {
         <div className="-mb-1 overflow-x-auto pb-1">
           <TabsList variant="line" className="w-max min-w-full justify-start border-b">
             {INBOX_TABS.map((id) => (
-              <TabsTrigger key={id} value={id} className="flex-none px-3">
+              <TabsTrigger
+                key={id}
+                value={id}
+                className="flex-none px-3 focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+              >
                 {t(`tabs.${id}`)}
               </TabsTrigger>
             ))}
@@ -641,12 +562,12 @@ export function InboxPage() {
 
         <TabsContent value={tab}>
           {bulk && isStepUpRequired(bulkError) && (
-            <div className="mb-4">
+            <div className="accounting-panel-reveal mb-4">
               <StepUpPrompt action={t('bulk.stepUp', { count: bulkNotSent })} onVerified={() => void sendBulk(bulk)} onCancel={stopBulk} />
             </div>
           )}
           {bulk && bulkError !== null && !isStepUpRequired(bulkError) && (
-            <div className="mb-4 space-y-2">
+            <div className="accounting-panel-reveal mb-4 space-y-2">
               <ErrorText>{errorMessage(bulkError)}</ErrorText>
               <div className="flex gap-2">
                 <Button size="lg" onClick={() => void sendBulk(bulk)}>
@@ -659,7 +580,7 @@ export function InboxPage() {
             </div>
           )}
           {bulk && bulkFinished && (
-            <Card className="mb-4 block space-y-2 p-4" role="status">
+            <Card className="accounting-panel-reveal mb-4 block space-y-2 p-4" role="status" aria-live="polite">
               {bulkApproved > 0 && <p className="text-sm text-foreground">{t('bulk.approved', { count: bulkApproved })}</p>}
               {bulkRefused.length > 0 && (
                 <>
@@ -667,7 +588,11 @@ export function InboxPage() {
                   <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
                     {bulkRefused.map((r) => (
                       <li key={r.id}>
-                        <Link to="/$slug/inbox/$id" params={{ slug, id: r.id }} className="text-link hover:underline">
+                        <Link
+                          to="/$slug/inbox/$id"
+                          params={{ slug, id: r.id }}
+                          className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                        >
                           {bulk.names[r.id] ?? r.id}
                         </Link>
                         {': '}
@@ -699,7 +624,7 @@ export function InboxPage() {
             </CollapsibleAlertBar>
           )}
           {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled)) && (
-            <div className="mb-3 overflow-hidden rounded-xl border border-border bg-card">
+            <div className="accounting-panel-reveal mb-3 overflow-hidden rounded-xl border border-border bg-card">
               <FilterBar
                 variant="embedded"
                 className="border-b-0"
@@ -800,40 +725,85 @@ export function InboxPage() {
             </div>
           )}
           {excludedCount > 0 && <p className="mb-3 text-xs text-subtle-foreground">{t('bulk.excludedSummary', { count: excludedCount })}</p>}
+          {!items.isLoading && !items.error && (
+            <p className="sr-only" role="status" aria-live="polite" data-testid="inbox-live-status">
+              {unclassifiedFilter && activeConfidenceFilter === 'all'
+                ? t('filter.unclassified', { count: listed.length })
+                : !unclassifiedFilter && activeConfidenceFilter === 'high'
+                  ? t('filter.confidenceHigh', { count: listed.length })
+                  : !unclassifiedFilter && activeConfidenceFilter === 'medium'
+                    ? t('filter.confidenceMedium', { count: listed.length })
+                    : !unclassifiedFilter && activeConfidenceFilter === 'low'
+                      ? t('filter.confidenceLow', { count: listed.length })
+                      : !unclassifiedFilter && activeConfidenceFilter === 'all'
+                        ? t('filter.all', { count: listed.length })
+                        : `${t(`tabs.${tab}`)}: ${listed.length}`}
+            </p>
+          )}
           {items.isLoading ? (
-            <TableSkeleton columns={split ? 2 : 5} />
+            split ? (
+              <div
+                className="grid grid-cols-[minmax(19rem,0.75fr)_minmax(0,1.25fr)] items-start gap-6"
+                data-testid="inbox-skeleton"
+              >
+                <TableSkeleton columns={bulkEnabled ? 3 : 2} rows={6} rowClassName="min-h-15 py-2" />
+                <CardSkeleton className="min-h-[28rem]" />
+              </div>
+            ) : wide ? (
+              <div data-testid="inbox-skeleton">
+                <TableSkeleton columns={(bulkEnabled ? 1 : 0) + 5 + (showEntity ? 1 : 0)} rows={6} rowClassName="min-h-15 py-2" />
+              </div>
+            ) : (
+              <div className="space-y-2" data-testid="inbox-skeleton">
+                {[0, 1, 2, 3].map((i) => (
+                  <CardSkeleton key={i} className="min-h-[112px]" />
+                ))}
+              </div>
+            )
           ) : items.error && listed.length === 0 ? (
             // A list that failed to load is not an empty one: say so, and offer the retry (#6193).
-            <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
+            <div className="accounting-panel-reveal">
+              <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
+            </div>
           ) : listed.length === 0 ? (
-            <Empty
-              title={
-                unclassifiedFilter
-                  ? t('filter.unclassifiedEmpty')
-                  : activeConfidenceFilter !== 'all'
-                    ? t('filter.confidenceEmpty')
-                    : tab === 'pending'
-                      ? t('emptyPending')
-                      : t('emptyOther')
-              }
-              hint={tab === 'pending' && !unclassifiedFilter && activeConfidenceFilter === 'all' ? t('emptyPendingHint') : undefined}
-              action={
-                tab === 'pending' && installedModules().includes('finance') ? (
-                  <Link to="/$slug/guide" params={{ slug }} className="text-sm text-link hover:underline">
-                    {t('guideLink')}
-                  </Link>
-                ) : undefined
-              }
-            />
+            <div className="accounting-panel-reveal">
+              <Empty
+                title={
+                  unclassifiedFilter
+                    ? t('filter.unclassifiedEmpty')
+                    : activeConfidenceFilter !== 'all'
+                      ? t('filter.confidenceEmpty')
+                      : tab === 'pending'
+                        ? t('emptyPending')
+                        : t('emptyOther')
+                }
+                hint={tab === 'pending' && !unclassifiedFilter && activeConfidenceFilter === 'all' ? t('emptyPendingHint') : undefined}
+                action={
+                  tab === 'pending' && installedModules().includes('finance') ? (
+                    <Link
+                      to="/$slug/guide"
+                      params={{ slug }}
+                      className="inline-flex min-h-11 items-center rounded-sm text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {t('guideLink')}
+                    </Link>
+                  ) : undefined
+                }
+              />
+            </div>
           ) : split ? (
-            <div className="grid grid-cols-[minmax(19rem,0.75fr)_minmax(0,1.25fr)] items-start gap-6" data-testid="inbox-split-layout">
+            <div
+              className="accounting-entry-reveal grid grid-cols-[minmax(19rem,0.75fr)_minmax(0,1.25fr)] items-start gap-6"
+              data-testid="inbox-split-layout"
+            >
               <section
                 aria-label={t('queueRegion')}
                 data-testid="inbox-split-queue"
                 className="sticky top-16 max-h-[calc(100dvh-5rem)] overflow-y-auto"
               >
                 <div className="overflow-hidden rounded-xl border bg-card">
-                  <Table className="w-full [&_td]:whitespace-normal [&_th]:whitespace-normal">
+                  <div className="accounting-table-region">
+                    <Table className="w-full [&_td]:whitespace-normal [&_th]:whitespace-normal">
                     <TableHeader className="bg-muted [&_th]:text-subtle-foreground">
                       <TableRow className="hover:bg-transparent">
                         {bulkEnabled && <TableHead className="w-9" />}
@@ -858,13 +828,13 @@ export function InboxPage() {
                           >
                             {bulkEnabled && <TableCell className="w-9 py-2 align-top">{selectBox(item)}</TableCell>}
                             <TableCell className="py-2 align-top">
-                              <Link
-                                data-proposal-link
-                                data-proposal-id={item.id}
-                                to="/$slug/inbox/$id"
-                                params={{ slug, id: item.id }}
-                                className="font-medium text-foreground hover:text-link focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              >
+                                <Link
+                                  data-proposal-link
+                                  data-proposal-id={item.id}
+                                  to="/$slug/inbox/$id"
+                                  params={{ slug, id: item.id }}
+                                  className="rounded-sm font-medium text-foreground hover:text-link focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
                                 {proposalName(item)}
                               </Link>
                               <p className="mt-0.5 text-xs text-subtle-foreground">{item.title}</p>
@@ -884,27 +854,29 @@ export function InboxPage() {
                             <TableCell className="py-2 text-right align-top">
                               <p className="font-medium text-foreground tabular-nums whitespace-nowrap">{f.money(item.total)}</p>
                               <div className="mt-1.5 flex justify-end">
-                                <Button
-                                  type="button"
-                                  variant={isSelected ? 'secondary' : 'ghost'}
-                                  size="xs"
-                                  data-testid="inbox-preview-select"
-                                  aria-pressed={isSelected}
-                                  aria-label={t('preview.selectItem', { name: proposalName(item) })}
-                                  onClick={() => setSelectedPreviewId(item.id)}
-                                >
-                                  <NavIcon name="expand" className="size-3.5 -rotate-90" />
-                                </Button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
+                                  <Button
+                                    type="button"
+                                    variant={isSelected ? 'secondary' : 'ghost'}
+                                    size="xs"
+                                    className="max-md:min-h-11 max-md:min-w-11"
+                                    data-testid="inbox-preview-select"
+                                    aria-pressed={isSelected}
+                                    aria-label={t('preview.selectItem', { name: proposalName(item) })}
+                                    onClick={() => setSelectedPreviewId(item.id)}
+                                  >
+                                    <NavIcon name="expand" className="size-3.5 -rotate-90" />
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
                 </div>
               </section>
-              <section aria-label={t('preview.region')} data-testid="inbox-split-preview" className="min-w-0">
+              <section aria-label={t('preview.region')} data-testid="inbox-split-preview" className="accounting-panel-reveal min-w-0">
                 {activePreviewId ? (
                   <ProposalDetail
                     key={activePreviewId}
@@ -925,79 +897,83 @@ export function InboxPage() {
               </section>
             </div>
           ) : wide ? (
-            <DataTable
-              numeric={[bulkEnabled ? 3 : 2]}
-              head={[
-                ...(bulkEnabled ? [''] : []),
-                t('columns.document'),
-                t('columns.issueDate'),
-                t('columns.total'),
-                ...(showEntity ? [t('columns.entity')] : []),
-                t('columns.checks'),
-                t('columns.received'),
-              ]}
-            >
-              {listed.map((item) => (
-                <TableRow key={item.id}>
-                  {bulkEnabled && <TableCell className="w-10 px-4 py-3">{selectBox(item)}</TableCell>}
-                  <TableCell className="px-4 py-3">
-                    <Link
-                      data-proposal-link
-                      data-proposal-id={item.id}
-                      to="/$slug/inbox/$id"
-                      params={{ slug, id: item.id }}
-                      className="font-medium text-foreground hover:text-link"
-                    >
-                      {proposalName(item)}
-                    </Link>
-                    <p className="text-xs text-subtle-foreground">{item.title}</p>
-                    {excludedReason(item) && <p className="text-xs text-subtle-foreground">{excludedReason(item)}</p>}
-                    {(() => {
-                      const note = expiredNote(item);
-                      return note ? <p className={cn('text-xs', note.tone)}>{note.text}</p> : null;
-                    })()}
-                  </TableCell>
-                  <TableCell className="px-4 py-3 text-muted-foreground">{f.date(item.issueDate)}</TableCell>
-                  <TableCell className="px-4 py-3 text-right text-foreground tabular-nums">{f.money(item.total)}</TableCell>
-                  {showEntity && <TableCell className="px-4 py-3 text-muted-foreground">{entityOf(item)}</TableCell>}
-                  <TableCell className="px-4 py-3">
-                    <ProposalBadges item={item} hideSignature={allUnverified} />
-                  </TableCell>
-                  <TableCell className="px-4 py-3 text-xs text-subtle-foreground">{f.dateTime(item.createdAt)}</TableCell>
-                </TableRow>
-              ))}
-            </DataTable>
-          ) : (
-            <ul className="space-y-2">
-              {listed.map((item) => (
-                <li key={item.id} className="flex gap-3 rounded-xl border bg-card p-3">
-                  {bulkEnabled && <div className="pt-0.5">{selectBox(item)}</div>}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-start justify-between gap-3">
+            <div className="accounting-table-region accounting-entry-reveal">
+              <DataTable
+                numeric={[bulkEnabled ? 3 : 2]}
+                head={[
+                  ...(bulkEnabled ? [''] : []),
+                  t('columns.document'),
+                  t('columns.issueDate'),
+                  t('columns.total'),
+                  ...(showEntity ? [t('columns.entity')] : []),
+                  t('columns.checks'),
+                  t('columns.received'),
+                ]}
+              >
+                {listed.map((item) => (
+                  <TableRow key={item.id}>
+                    {bulkEnabled && <TableCell className="w-10 px-4 py-3">{selectBox(item)}</TableCell>}
+                    <TableCell className="px-4 py-3">
                       <Link
                         data-proposal-link
                         data-proposal-id={item.id}
                         to="/$slug/inbox/$id"
                         params={{ slug, id: item.id }}
-                        className="min-w-0 font-medium text-foreground hover:text-link"
+                        className="rounded-sm font-medium text-foreground hover:text-link focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         {proposalName(item)}
                       </Link>
-                      <span className="shrink-0 text-right text-foreground tabular-nums">{f.money(item.total)}</span>
+                      <p className="text-xs text-subtle-foreground">{item.title}</p>
+                      {excludedReason(item) && <p className="text-xs text-subtle-foreground">{excludedReason(item)}</p>}
+                      {(() => {
+                        const note = expiredNote(item);
+                        return note ? <p className={cn('text-xs', note.tone)}>{note.text}</p> : null;
+                      })()}
+                    </TableCell>
+                    <TableCell className="px-4 py-3 text-muted-foreground">{f.date(item.issueDate)}</TableCell>
+                    <TableCell className="px-4 py-3 text-right text-foreground tabular-nums">{f.money(item.total)}</TableCell>
+                    {showEntity && <TableCell className="px-4 py-3 text-muted-foreground">{entityOf(item)}</TableCell>}
+                    <TableCell className="px-4 py-3">
+                      <ProposalBadges item={item} hideSignature={allUnverified} />
+                    </TableCell>
+                    <TableCell className="px-4 py-3 text-xs text-subtle-foreground">{f.dateTime(item.createdAt)}</TableCell>
+                  </TableRow>
+                ))}
+              </DataTable>
+            </div>
+          ) : (
+            <div className="accounting-entry-reveal">
+              <ul className="space-y-2">
+                {listed.map((item) => (
+                  <li key={item.id} className="flex gap-3 rounded-xl border bg-card p-3">
+                    {bulkEnabled && <div className="pt-0.5">{selectBox(item)}</div>}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-start justify-between gap-3">
+                        <Link
+                          data-proposal-link
+                          data-proposal-id={item.id}
+                          to="/$slug/inbox/$id"
+                          params={{ slug, id: item.id }}
+                          className="inline-flex min-h-11 min-w-0 items-center rounded-sm font-medium text-foreground hover:text-link focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {proposalName(item)}
+                        </Link>
+                        <span className="shrink-0 text-right text-foreground tabular-nums">{f.money(item.total)}</span>
+                      </div>
+                      <p className="text-xs text-subtle-foreground">{item.title}</p>
+                      <p className="text-xs text-muted-foreground">{f.date(item.issueDate)}</p>
+                      {showEntity && entityOf(item) && <p className="text-xs text-muted-foreground">{entityOf(item)}</p>}
+                      {(() => {
+                        const note = expiredNote(item);
+                        return note ? <p className={cn('text-xs', note.tone)}>{note.text}</p> : null;
+                      })()}
+                      {excludedReason(item) && <p className="text-xs text-subtle-foreground">{excludedReason(item)}</p>}
+                      <ProposalBadges item={item} hideSignature={allUnverified} />
                     </div>
-                    <p className="text-xs text-subtle-foreground">{item.title}</p>
-                    <p className="text-xs text-muted-foreground">{f.date(item.issueDate)}</p>
-                    {showEntity && entityOf(item) && <p className="text-xs text-muted-foreground">{entityOf(item)}</p>}
-                    {(() => {
-                      const note = expiredNote(item);
-                      return note ? <p className={cn('text-xs', note.tone)}>{note.text}</p> : null;
-                    })()}
-                    {excludedReason(item) && <p className="text-xs text-subtle-foreground">{excludedReason(item)}</p>}
-                    <ProposalBadges item={item} hideSignature={allUnverified} />
-                  </div>
-                </li>
-              ))}
-            </ul>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
           {listed.length > 0 && <p className="mt-3 text-xs text-subtle-foreground">{t('listShortcuts')}</p>}
           {bulkEnabled && selectable.length > 0 && (
@@ -1014,10 +990,6 @@ export function InboxPage() {
           )}
         </TabsContent>
       </Tabs>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+    </>
   );
 }

@@ -12,6 +12,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
@@ -181,6 +182,7 @@ function VendorPicker({
               ref={inputRef}
               type="text"
               role="combobox"
+              className="focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
               maxLength={100}
               autoComplete="off"
               aria-autocomplete="list"
@@ -207,13 +209,21 @@ function VendorPicker({
               onKeyDown={handleKeyDown}
             />
             {(selected !== null || query !== '') && (
-              <Button type="button" variant="ghost" size="sm" className="shrink-0" aria-label={copy.clearAria} data-testid="account-rule-vendor-clear" onClick={resetToAll}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="shrink-0 max-md:min-h-11"
+                aria-label={copy.clearAria}
+                data-testid="account-rule-vendor-clear"
+                onClick={resetToAll}
+              >
                 {t('clearVendor')}
               </Button>
             )}
           </div>
           {open && (
-            <div className="mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 text-sm">
+            <div className="accounting-panel-reveal mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 text-sm">
               {partiesError ? (
                 <ErrorText>{errorMessage(partiesError)}</ErrorText>
               ) : (
@@ -252,12 +262,17 @@ function VendorPicker({
                     <p className="px-2.5 py-1.5 text-xs text-muted-foreground">{copy.noMatch}</p>
                   ) : null}
                   {partiesPending && (
-                    <p className="px-2.5 py-1.5 text-xs text-muted-foreground" role="status">
+                    <p className="px-2.5 py-1.5 text-xs text-muted-foreground" role="status" aria-live="polite">
                       {copy.loading}
                     </p>
                   )}
                   {(matched.total > matched.items.length || serverTruncated) && (
-                    <p className="px-2.5 py-1 text-xs text-muted-foreground" role="status" data-testid="account-rule-vendor-truncated">
+                    <p
+                      className="px-2.5 py-1 text-xs text-muted-foreground"
+                      role="status"
+                      aria-live="polite"
+                      data-testid="account-rule-vendor-truncated"
+                    >
                       {t('vendorMoreHint', { shown: matched.items.length })}
                     </p>
                   )}
@@ -357,6 +372,7 @@ export function AddKeywordRuleDialog({
         {(control) => (
           <Input
             {...control}
+            className="max-md:min-h-11"
             required
             maxLength={500}
             placeholder={direction === 'sale' ? t('keywordPlaceholderSale') : t('keywordPlaceholder')}
@@ -422,10 +438,16 @@ function RuleRow({ rule, canManage }: { rule: CategorizationRule; canManage: boo
         <div className="min-w-0">
           <p className="break-words text-foreground">{text}</p>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-subtle-foreground">
-            <Badge variant={rule.direction === 'sale' ? 'secondary' : 'outline'} data-testid="rule-direction">
+            <Badge
+              variant={rule.direction === 'sale' ? 'secondary' : 'outline'}
+              className="accounting-status-badge"
+              data-testid="rule-direction"
+            >
               {rule.direction === 'sale' ? t('directionSale') : t('directionPurchase')}
             </Badge>
-            <Badge variant="secondary">{rule.matchKind === 'description' ? t('kindDescription') : t('kindKeyword')}</Badge>
+            <Badge variant="secondary" className="accounting-status-badge">
+              {rule.matchKind === 'description' ? t('kindDescription') : t('kindKeyword')}
+            </Badge>
             <span data-testid="rule-vendor">{partyLabel}</span>
             <span aria-hidden>·</span>
             <span className="font-mono">{t('toAccount', { code: rule.accountCode })}</span>
@@ -435,18 +457,37 @@ function RuleRow({ rule, canManage }: { rule: CategorizationRule; canManage: boo
           <p className="mt-1 text-xs text-subtle-foreground">{invoice ? t('learnedFrom', { name, date, invoice }) : t('addedBy', { name, date })}</p>
         </div>
         {canManage && !confirming && (
-          <Button variant="ghost" size="sm" disabled={remove.isPending} onClick={() => setConfirming(true)} aria-label={t('removeOf', { rule: text })}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="max-md:min-h-11"
+            disabled={remove.isPending}
+            onClick={() => setConfirming(true)}
+            aria-label={t('removeOf', { rule: text })}
+          >
             {t('remove')}
           </Button>
         )}
       </div>
       {confirming && (
-        <div className="mt-2 flex flex-wrap items-center gap-2" role="alert">
+        <div className="accounting-panel-reveal mt-2 flex flex-wrap items-center gap-2" role="alert">
           <span className="text-sm text-foreground">{t('confirmRemove')}</span>
-          <Button loading={remove.isPending} variant="destructive" size="sm" onClick={() => remove.mutate({ id: rule.id })}>
+          <Button
+            loading={remove.isPending}
+            variant="destructive"
+            size="sm"
+            className="max-md:min-h-11"
+            onClick={() => remove.mutate({ id: rule.id })}
+          >
             {t('confirm')}
           </Button>
-          <Button variant="ghost" size="sm" disabled={remove.isPending} onClick={() => setConfirming(false)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="max-md:min-h-11"
+            disabled={remove.isPending}
+            onClick={() => setConfirming(false)}
+          >
             {tc('cancel')}
           </Button>
         </div>
@@ -516,13 +557,24 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
       {rules.isPending ? (
-        <RowsSkeleton />
+        <div className="mt-3 space-y-3" data-testid="account-rules-skeleton">
+          <div className="flex flex-wrap items-center gap-2">
+            <Skeleton className="h-11 w-full rounded-md sm:w-36 md:h-8" />
+            <Skeleton className="h-11 w-full rounded-md sm:w-48 md:h-8" />
+          </div>
+          <RowsSkeleton rows={5} className="mt-0" />
+        </div>
       ) : rules.error ? (
-        <ErrorText>{errorMessage(rules.error)}</ErrorText>
+        <div className="accounting-panel-reveal mt-3">
+          <ErrorText>{errorMessage(rules.error)}</ErrorText>
+        </div>
       ) : allRules.length === 0 ? (
         <p className="mt-3 text-sm text-subtle-foreground">{t('empty')}</p>
       ) : (
         <>
+          <p className="sr-only" role="status" aria-live="polite" data-testid="account-rules-live-status">
+            {`${t('title')}: ${filteredRules.length}/${allRules.length}`}
+          </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Label htmlFor={directionFilterId} className="text-xs font-normal text-subtle-foreground">
               {t('filterDirection')}
@@ -558,27 +610,36 @@ export function AccountRulesCard({ canManage }: { canManage: boolean }) {
               ))}
             </NativeSelect>
             {(validFilter !== '' || directionFilter !== '') && (
-              <Button type="button" variant="ghost" size="sm" onClick={clearFilter} data-testid="account-rules-vendor-filter-clear">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="max-md:min-h-11"
+                onClick={clearFilter}
+                data-testid="account-rules-vendor-filter-clear"
+              >
                 {t('clearFilter')}
               </Button>
             )}
           </div>
           {filteredRules.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle-foreground" data-testid="account-rules-filtered-empty">
+            <p className="accounting-panel-reveal mt-3 text-sm text-subtle-foreground" data-testid="account-rules-filtered-empty">
               {emptyText}
             </p>
           ) : (
-            <ul className="mt-3 divide-y">
-              {filteredRules.map((r) => (
-                <RuleRow key={r.id} rule={r} canManage={canManage} />
-              ))}
-            </ul>
+            <div className="accounting-table-region accounting-entry-reveal -mx-1 px-1">
+              <ul className="mt-3 divide-y">
+                {filteredRules.map((r) => (
+                  <RuleRow key={r.id} rule={r} canManage={canManage} />
+                ))}
+              </ul>
+            </div>
           )}
         </>
       )}
       {canManage && (
         <div className="mt-4">
-          <Button type="button" variant="outline" size="sm" onClick={() => setAdding(true)}>
+          <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setAdding(true)}>
             {t('addTitle')}
           </Button>
         </div>

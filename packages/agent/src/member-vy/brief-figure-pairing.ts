@@ -11,7 +11,7 @@
 import { amountPairingGuard } from './amount-pairing.ts';
 import { figuresIn, sameFigure, type Figure } from './meeting-ask.ts';
 import * as base from './brief-count-labels-base.ts';
-import { countsAgreeWith, eSignTail, isContractClause, labelledFactOfTyped, withoutTypedPieces, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenCountsAsDigits, typedTitlesOf, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
+import { bareNounList, countsAgreeWith, eSignTail, isContractClause, labelledFactOfTyped, withoutTypedPieces, orphanClassesOf, orphanSubjectsOf, sentenceCountsOf, spokenBeforeSoftNoun, spokenCountsAsDigits, typedTitlesOf, type LabelledFact, type SentenceCount } from './brief-count-labels.ts';
 import { safeNormalize } from '../mark-run-cap.ts';
 
 // A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
@@ -948,6 +948,8 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
   });
   if (!facts.some((f) => f.labelled !== null || f.spoofable)) return true;
   const parts = safeNormalize(spokenCountsAsDigits(sentenceText), 'NFKC').split(CLAUSE_SEP);
+  // The clauses as written (a count in words is read as a digit in `parts`): "công nợ" and "chứng từ" are head nouns only after a digit as written, so a clause that has a count in words before one is read as on dev (#11407).
+  const written = safeNormalize(sentenceText, 'NFKC').split(CLAUSE_SEP);
   // The TITLES a person typed in the cited facts (not a party's name): the only things a clause can quote as written (a title head and a number that begin a clause are a title quoted, #11547).
   const quotes = citedTexts.flatMap((text, k) => typedTitlesOf(text, typedPieces?.[k]));
   // The last count of the sentence and the labelled facts that judged it: a clause with no figure that holds a qualifier ("2 hóa đơn mở, quá hạn") is a candidate label for that count.
@@ -973,14 +975,17 @@ function countLabelsAgree(sentenceText: string, citedTexts: readonly string[], t
     // A clause that the figure rules passed as written and that no fact holds now: a count in words that no fact writes.
     if (holders.length === 0) return false;
     const labelledHolders = holders.filter((h) => h.labelled !== null);
+    const noSoft = written.length !== parts.length || spokenBeforeSoftNoun(written[i] ?? '');
+    // (#12080) A clause that follows "và" or "and" continues a list of nouns only when the clause before is a bare list of head nouns ("Nghĩa vụ và hóa đơn của Tiệm Bánh Nắng Mai hiện có 1 quá hạn."): then its first noun is not the only head noun of the count and the far noun is not read there. After any other clause ("Hợp đồng đã ký xong và nghĩa vụ của ... hiện có 1 quá hạn.") the far noun is read as before.
+    const afterAnd = i > 1 && /^\s(?:và|and)\s$/iu.test(parts[i - 1] ?? '') && bareNounList(parts[i - 2] ?? '');
     // The noun next to a figure may stand for the count (#11539) only in a plain window, with nothing after the clause but one "." or "!" ("?" is a question, no claim; a newline, a bracket, another mark or another clause closes the window).
     const after = parts.slice(i + 1);
     const restEmpty = after.length === 0 || (after.length <= 2 && ['.', '!'].includes((after[0] ?? '').trim()) && (after[1] ?? '').trim() === '');
     // (#11771) A count that a line of the builder holds with no typed pieces given: the line's typed parts are unknown, so what labels its counts cannot be told from a name or a title (fail closed: only ever a drop).
-    if (holders.some((h) => h.spoofable) && sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause).length > 0) return false;
+    if (holders.some((h) => h.spoofable) && sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause, noSoft, afterAnd).length > 0) return false;
     if (labelledHolders.length === 0) continue;
     // The title is compared with the clause AS WRITTEN, dates in place (`clause`), against the title as typed: a date taken out of either side would shrink the title to a shorter head and a paraphrase could read as the quote (#11547).
-    const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause);
+    const counts = sentenceCountsOf(clauseNoDays, restEmpty, quotes, clause, noSoft, afterAnd);
     if (counts.length === 0) continue;
     const leaders = sureLeaders(clauseNoDays, clauseFigures, clauseDays, holders, facts);
     const named = leaders === null ? [] : labelledHolders.filter((h) => leaders.includes(h));

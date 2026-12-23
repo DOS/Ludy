@@ -3,16 +3,25 @@
 // streaming <= 25 MiB byte cap, magic-byte MIME classification, forced Content-Disposition: attachment + sandbox CSP,
 // and BlobStore put/rollback without ever touching ludy_kernel.file.
 import { randomUUID } from 'node:crypto';
+import { inflateSync } from 'node:zlib';
 import {
   PROJECT_COMMS_ATTACHMENT_FILENAME_MAX,
   PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
+  PROJECT_PROOF_ALLOWED_MIMES,
+  PROJECT_PROOF_REVISION_FILENAME_MAX,
+  PROJECT_PROOF_REVISION_MAX_BYTES,
+  PROJECT_PROOF_REVISION_NOTES_MAX,
+  PROJECT_PROOF_REVISION_PAGE_COUNT_MAX,
   PROJECT_TASK_ATTACHMENT_FILENAME_MAX,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
   type ProjectCommsAttachmentItem,
+  type ProjectProofAllowedMime,
+  type ProjectProofRevisionUploadResult,
   type ProjectTaskAttachment,
 } from '@ludy/kernel-contract';
 import type {
   ProjectCommsAttachmentDownloadMeta,
+  ProjectProofRevisionDownloadMeta,
   ProjectTaskAttachmentDownloadMeta,
 } from '@ludy/mod-projects';
 import {
@@ -235,6 +244,351 @@ export async function handleProjectCommsAttachmentDownload(deps: {
   } catch (error) {
     if (error instanceof BlobNotFoundError) {
       throw new DomainError('PROJECT_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    }
+    throw error;
+  }
+
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      'content-type': meta.contentType,
+      'content-length': String(bytes.byteLength),
+      'content-disposition': formatAttachmentContentDisposition(meta.filename, 'attachment'),
+      'content-security-policy': PROJECT_ATTACHMENT_CSP,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+      'referrer-policy': 'no-referrer',
+    },
+  });
+}
+
+const PROOF_ALLOWED_MIME_SET = new Set<string>(PROJECT_PROOF_ALLOWED_MIMES);
+const PROOF_MIME_EXTENSIONS: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+};
+
+function safeProofRevisionFilename(rawName: string, contentType: ProjectProofAllowedMime): string {
+  const canonicalExt = PROOF_MIME_EXTENSIONS[contentType] ?? 'bin';
+  const sanitized = sanitizeAttachmentFilename(rawName, contentType, PROJECT_PROOF_REVISION_FILENAME_MAX);
+  const dot = sanitized.lastIndexOf('.');
+  const rawBase = dot > 0 ? sanitized.slice(0, dot) : sanitized;
+  const maxBaseLen = Math.max(1, PROJECT_PROOF_REVISION_FILENAME_MAX - canonicalExt.length - 1);
+  const base = (rawBase.replace(/\.+$/g, '') || 'ban-duyet').slice(0, maxBaseLen);
+  return `${base}.${canonicalExt}`;
+}
+
+const PDF_MAX_OBJ_STREAMS = 16;
+const PDF_MAX_INFLATE_BYTES = 2 * 1024 * 1024;
+const PDF_DICT_WINDOW_BYTES = 4096;
+const PDF_MAX_TYPE_HITS = 4000;
+
+function isPdfWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c || code === 0x00;
+}
+
+function isPdfIdentChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x5f // _
+  );
+}
+
+function skipPdfWhitespace(latin1: string, pos: number, limit: number): number {
+  let i = pos;
+  while (i < limit && isPdfWhitespace(latin1.charCodeAt(i))) {
+    i += 1;
+  }
+  return i;
+}
+
+function findEnclosingDictBounds(latin1: string, anchor: number): { start: number; end: number } | null {
+  const minStart = Math.max(0, anchor - PDF_DICT_WINDOW_BYTES);
+  let start = -1;
+  let backDepth = 0;
+  for (let i = anchor - 1; i >= minStart; i -= 1) {
+    const c1 = latin1.charCodeAt(i);
+    const c2 = i + 1 < latin1.length ? latin1.charCodeAt(i + 1) : 0;
+    if (c1 === 0x3e && c2 === 0x3e) {
+      backDepth += 1;
+      i -= 1;
+    } else if (c1 === 0x3c && c2 === 0x3c) {
+      if (backDepth === 0) {
+        start = i;
+        break;
+      }
+      backDepth -= 1;
+      i -= 1;
+    }
+  }
+  if (start === -1) return null;
+
+  const maxEnd = Math.min(latin1.length, anchor + PDF_DICT_WINDOW_BYTES);
+  let depth = 1;
+  for (let i = start + 2; i + 1 < maxEnd; i += 1) {
+    const c1 = latin1.charCodeAt(i);
+    const c2 = latin1.charCodeAt(i + 1);
+    if (c1 === 0x3c && c2 === 0x3c) {
+      depth += 1;
+      i += 1;
+    } else if (c1 === 0x3e && c2 === 0x3e) {
+      depth -= 1;
+      if (depth === 0) {
+        return { start, end: i + 2 };
+      }
+      i += 1;
+    }
+  }
+  return null;
+}
+
+function scanPdfPageCountInText(latin1: string): number {
+  let maxPagesCount = 0;
+  let leafCount = 0;
+  let pos = 0;
+  let hits = 0;
+
+  while (pos < latin1.length && hits < PDF_MAX_TYPE_HITS) {
+    const idx = latin1.indexOf('/Type', pos);
+    if (idx === -1) break;
+    pos = idx + 5;
+    hits += 1;
+
+    // Require /Type to be a standalone PDF name token.
+    if (pos < latin1.length && isPdfIdentChar(latin1.charCodeAt(pos))) continue;
+    const next = skipPdfWhitespace(latin1, pos, Math.min(latin1.length, pos + 64));
+    if (latin1.startsWith('/Pages', next)) {
+      const after = next + 6;
+      if (after < latin1.length && isPdfIdentChar(latin1.charCodeAt(after))) continue;
+      const bounds = findEnclosingDictBounds(latin1, idx);
+      if (bounds) {
+        const dictSlice = latin1.slice(bounds.start, bounds.end);
+        const countMatch = /\/Count\s+(\d{1,6})\b/.exec(dictSlice);
+        if (countMatch) {
+          const n = Number(countMatch[1]);
+          if (Number.isInteger(n) && n > maxPagesCount) {
+            maxPagesCount = n;
+          }
+        }
+      }
+    } else if (latin1.startsWith('/Page', next)) {
+      const after = next + 5;
+      if (after < latin1.length && isPdfIdentChar(latin1.charCodeAt(after))) continue;
+      leafCount += 1;
+    }
+  }
+
+  return maxPagesCount > 0 ? maxPagesCount : leafCount;
+}
+
+function estimatePdfPageCount(bytes: Uint8Array): number {
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const latin1 = buf.toString('latin1');
+  let best = scanPdfPageCountInText(latin1);
+
+  // Also inspect bounded FlateDecode /Type /ObjStm streams for PDF 1.5+ compressed page trees
+  // (including hybrid PDFs that mix uncompressed /Page objects with a compressed /Pages tree).
+  let pos = 0;
+  let hits = 0;
+  let scanned = 0;
+  while (pos < latin1.length && hits < PDF_MAX_TYPE_HITS && scanned < PDF_MAX_OBJ_STREAMS) {
+    const idx = latin1.indexOf('/Type', pos);
+    if (idx === -1) break;
+    pos = idx + 5;
+    hits += 1;
+
+    if (pos < latin1.length && isPdfIdentChar(latin1.charCodeAt(pos))) continue;
+    const next = skipPdfWhitespace(latin1, pos, Math.min(latin1.length, pos + 64));
+    if (!latin1.startsWith('/ObjStm', next)) continue;
+    const after = next + 7;
+    if (after < latin1.length && isPdfIdentChar(latin1.charCodeAt(after))) continue;
+
+    const bounds = findEnclosingDictBounds(latin1, idx);
+    if (!bounds) continue;
+
+    const streamKeywordPos = skipPdfWhitespace(latin1, bounds.end, Math.min(latin1.length, bounds.end + 64));
+    if (!latin1.startsWith('stream', streamKeywordPos)) continue;
+    let streamStart = streamKeywordPos + 6;
+    if (latin1.charCodeAt(streamStart) === 0x0d && latin1.charCodeAt(streamStart + 1) === 0x0a) {
+      streamStart += 2;
+    } else if (latin1.charCodeAt(streamStart) === 0x0a) {
+      streamStart += 1;
+    } else {
+      continue;
+    }
+
+    scanned += 1;
+    const streamEnd = latin1.indexOf('endstream', streamStart);
+    if (streamEnd <= streamStart) continue;
+    pos = streamEnd + 9;
+    const slice = buf.subarray(streamStart, streamEnd);
+    try {
+      const inflated = inflateSync(slice, { maxOutputLength: PDF_MAX_INFLATE_BYTES }).toString('latin1');
+      const found = scanPdfPageCountInText(inflated);
+      if (found > best) best = found;
+    } catch {
+      // Ignore non-deflate or malformed compressed object streams.
+    }
+  }
+
+  return Math.min(Math.max(best, 1), PROJECT_PROOF_REVISION_PAGE_COUNT_MAX);
+}
+
+export async function handleProjectProofRevisionUpload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  projectId: string;
+  proofId: string;
+  req: Request;
+}): Promise<ProjectProofRevisionUploadResult> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+  }
+  if (!UUID_RE.test(deps.projectId) || !UUID_RE.test(deps.proofId)) {
+    throw new DomainError('PROJECT_PROOF_NOT_FOUND', 404, 'Không tìm thấy bản duyệt bàn giao này trong dự án');
+  }
+  const projectId = deps.projectId.toLowerCase();
+  const proofId = deps.proofId.toLowerCase();
+
+  // Verify project/proof visibility, manager role, and mutable proof state BEFORE reading or parsing upload bytes.
+  const precheck = await deps.runtime.query<{ canManage: boolean; proof: { status: string } }>(
+    'projects.proof.get',
+    { projectId, proofId },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+  if (!precheck.canManage) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới thực hiện được việc này',
+    );
+  }
+  if (precheck.proof.status === 'archived') {
+    throw new DomainError('PROJECT_PROOF_ARCHIVED', 409, 'Bản duyệt bàn giao này đã được lưu trữ');
+  }
+  if (precheck.proof.status === 'approved') {
+    throw new DomainError(
+      'PROJECT_PROOF_ALREADY_APPROVED',
+      409,
+      'Bản duyệt này đã được chốt duyệt, không thể tải thêm phiên bản mới',
+    );
+  }
+
+  const { bytes, rawName, declaredType, formNotes } = await readAttachmentUploadRequest(
+    deps.req,
+    PROJECT_PROOF_REVISION_MAX_BYTES,
+  );
+  const classified = classifyAttachmentBytes(bytes, rawName, declaredType);
+  if (!PROOF_ALLOWED_MIME_SET.has(classified.contentType)) {
+    throw new DomainError(
+      'UNSUPPORTED_FILE_TYPE',
+      415,
+      'Chỉ chấp nhận tệp PNG, JPEG, WebP hoặc PDF cho bản duyệt bàn giao',
+    );
+  }
+  const contentType = classified.contentType as ProjectProofAllowedMime;
+  const filename = safeProofRevisionFilename(rawName, contentType);
+  // Prefer multipart form field 'notes' (zero custom CORS header needed); fall back to x-proof-notes header for raw uploads.
+  const rawNotesSource =
+    formNotes !== undefined && formNotes !== null
+      ? formNotes
+      : deps.req.headers.get('x-proof-notes');
+  let notes: string | null = null;
+  if (rawNotesSource && rawNotesSource.trim().length > 0) {
+    let decoded = rawNotesSource.trim();
+    if (formNotes === undefined || formNotes === null) {
+      try {
+        decoded = decodeURIComponent(decoded).trim();
+      } catch {
+        // Keep raw trimmed header if not percent-encoded.
+      }
+    }
+    if (decoded.includes('\u0000') || decoded.length > PROJECT_PROOF_REVISION_NOTES_MAX) {
+      throw new DomainError('VALIDATION', 422, 'Ghi chú phiên bản bản duyệt không hợp lệ');
+    }
+    notes = decoded.length > 0 ? decoded : null;
+  }
+
+  const sha256 = sha256Hex(bytes);
+  const revisionId = randomUUID();
+  const storageKey = projectTaskAttachmentKey(deps.orgId, revisionId);
+
+  // Per-org daily upload cap (#7263): admit before PDF page scanning and blob storage writes.
+  await deps.runtime.execute(
+    'kernel.file.upload.admit',
+    { sizeBytes: bytes.byteLength },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
+  const pageCount = contentType === 'application/pdf' ? estimatePdfPageCount(bytes) : 1;
+
+  await deps.store.put(storageKey, bytes, contentType);
+  let created: ProjectProofRevisionUploadResult;
+  try {
+    created = await deps.runtime.execute<ProjectProofRevisionUploadResult>(
+      'projects.proof.revision_add',
+      {
+        revisionId,
+        projectId,
+        proofId,
+        filename,
+        contentType,
+        sizeBytes: bytes.byteLength,
+        sha256,
+        storageKey,
+        pageCount,
+        notes,
+      },
+      { actor: actorOf(deps.user), orgId: deps.orgId },
+    );
+  } catch (error) {
+    await deps.store.delete(storageKey).catch((cleanupErr: unknown) => {
+      console.error(
+        '[project-attachments] failed to roll back uploaded proof revision blob',
+        cleanupErr instanceof Error ? cleanupErr.name : 'error',
+      );
+    });
+    throw error;
+  }
+
+  return created;
+}
+
+export async function handleProjectProofRevisionDownload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  revisionId: string;
+}): Promise<Response> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+  }
+  if (!UUID_RE.test(deps.revisionId)) {
+    throw new DomainError('PROJECT_PROOF_REVISION_NOT_FOUND', 404, 'Không tìm thấy phiên bản tệp của bản duyệt này');
+  }
+  const meta = await deps.runtime.query<ProjectProofRevisionDownloadMeta>(
+    'projects.proof.revision_download_meta',
+    { revisionId: deps.revisionId.toLowerCase() },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      deps.store,
+      { key: meta.storageKey, generation: null, sha256: meta.sha256 },
+      PROJECT_PROOF_REVISION_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      throw new DomainError('PROJECT_PROOF_REVISION_NOT_FOUND', 404, 'Không tìm thấy phiên bản tệp của bản duyệt này');
     }
     throw error;
   }

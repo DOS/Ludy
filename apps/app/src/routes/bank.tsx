@@ -7,6 +7,9 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
+  isGlobalPack,
+  isInternationalRegime,
   vietnamToday,
   type BankAccountBalanceCheck,
   type BankCashTransferCandidate,
@@ -21,6 +24,7 @@ import {
   type BankSignDepositCandidate,
   type BankStatementParsePdfResult,
   type DocumentRequestByBankLineRow,
+  type InternationalAccountingRegime,
   type PdfBankCodeContract,
   type SkippedStatementRow,
 } from '@ludy/kernel-contract';
@@ -339,10 +343,12 @@ export function StatementImportedNotice({
 export function StatementImport({
   bankAccount,
   slug,
+  isInternational = false,
   onImported,
 }: {
   bankAccount: string;
   slug?: string;
+  isInternational?: boolean | undefined;
   onImported: (result: BankImportResult, to: string | null) => void;
 }) {
   const t = useTranslations('bank');
@@ -443,7 +449,7 @@ export function StatementImport({
     <Card className="mb-6 block space-y-4 p-4" data-testid="bank-statement-import-card">
       <div>
         <h2 className="text-sm font-semibold text-foreground">{t('importTitle')}</h2>
-        <p className="text-sm text-muted-foreground">{t('importHint')}</p>
+        <p className="text-sm text-muted-foreground">{isInternational ? t('intl.importHint') : t('importHint')}</p>
       </div>
       {/* A file area like the Inbox's (#3602): the browser's own "Choose file" text is in the browser's language, so the input is hidden and this area, in the app's language, opens it or takes a dropped file. */}
       <div
@@ -482,7 +488,11 @@ export function StatementImport({
           {t('pickFile')}
         </Button>
         <p className="max-w-full break-words text-xs text-subtle-foreground" aria-live="polite" data-testid="bank-statement-file-hint">
-          {file.status === 'read' || file.status === 'read_pdf' ? t('chosenFile', { name: file.name }) : t('fileFormats')}
+          {file.status === 'read' || file.status === 'read_pdf'
+            ? t('chosenFile', { name: file.name })
+            : isInternational
+              ? t('intl.fileFormats')
+              : t('fileFormats')}
         </p>
       </div>
       {file.status === 'reading' && <Spinner />}
@@ -810,6 +820,58 @@ function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
   );
 }
 
+export function InternationalBankCoaBanner({
+  slug,
+  regime,
+}: {
+  slug: string;
+  regime: InternationalAccountingRegime | null;
+}) {
+  const t = useTranslations('bank');
+  const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
+  return (
+    <Card className="mb-4 p-4" data-testid="bank-intl-coa-banner">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary" data-testid="bank-intl-standard-badge">
+              {meta ? meta.displayLabel : t('intl.standardNotConfigured')}
+            </Badge>
+            <span className="text-sm font-medium text-foreground">{t('intl.bannerTitle')}</span>
+          </div>
+          <p className="text-xs text-muted-foreground">{t('intl.bannerSubtitle')}</p>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1" data-testid="bank-intl-coa-hints">
+            <span className="text-xs text-subtle-foreground">{t('intl.coaHintsLabel')}</span>
+            <Badge variant="outline" className="font-mono text-xs">
+              1000 · {t('intl.coaCash')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              1010 · {t('intl.coaBank')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              1100 · {t('intl.coaAr')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              2000 · {t('intl.coaAp')}
+            </Badge>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/$slug/ledger"
+            params={{ slug }}
+            search={{ report: 'trialBalance' }}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+            data-testid="bank-intl-trial-balance-link"
+          >
+            {t('intl.openTrialBalance')}
+          </Link>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export function BankPage() {
   const t = useTranslations('bank');
   const tShortcuts = useTranslations('financeIntake.shortcuts');
@@ -817,13 +879,46 @@ export function BankPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const search: { account?: string; month?: string; docRequests?: 'open' } = useSearch({ strict: false });
+  // The statement lines of the entity chosen in the shell (#1280).
+  const entity = useChosenEntity();
+  const todayYmd = vietnamToday();
   const org = useQuery(orpc.org.get.queryOptions());
-  const accounts = useQuery(orpc.accounts.list.queryOptions());
-  // The org's bank accounts: TT133 accounts under 112 and its sub-accounts rolling up to one (the 112 group itself
-  // holds none).
-  const bankAccounts = (accounts.data ?? []).filter((a) => a.rootCode.startsWith('112') && a.code !== '112');
+  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready,
+  });
+  const activeIntlRegime: InternationalAccountingRegime | null =
+    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+      ? booksEffective.data.regime
+      : null;
+  const accounts = useQuery({
+    ...(isGlobalOrg
+      ? orpc.accounts.list.queryOptions({
+          input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : { date: todayYmd },
+        })
+      : orpc.accounts.list.queryOptions()),
+    enabled: !org.isPending && orgMatchesSlug && entity.ready,
+  });
+  // The org's bank accounts: under Vietnam regimes TT133 accounts under 112 (excluding the 112 group header);
+  // under international regimes, account 1010 and its sub-accounts.
+  const bankAccounts = useMemo(() => {
+    const all = accounts.data ?? [];
+    if (isGlobalOrg || activeIntlRegime !== null) {
+      const intl = all.filter((a) => a.code === '1010' || a.rootCode === '1010' || a.rootCode.startsWith('1010.'));
+      if (intl.length > 0 || !search.account) return intl;
+      // Allow read-only viewing of an explicitly requested legacy 112x account if one was linked before standard setup.
+      return all.filter((a) => a.code === search.account && a.rootCode.startsWith('112') && a.code !== '112');
+    }
+    return all.filter((a) => a.rootCode.startsWith('112') && a.code !== '112');
+  }, [accounts.data, activeIntlRegime, isGlobalOrg, search.account]);
+  const defaultBankAccount = isGlobalOrg || activeIntlRegime !== null ? '1010' : '1121';
   const [picked, setPicked] = useState<string | null>(search.account ?? null);
-  const account = picked ?? bankAccounts.find((a) => a.active)?.code ?? null;
+  const validPicked = picked && bankAccounts.some((a) => a.code === picked) ? picked : null;
+  const account = validPicked ?? bankAccounts.find((a) => a.active)?.code ?? null;
   const current = bankAccounts.find((a) => a.code === account);
   const [month, setMonth] = useState(() => search.month ?? lastFullMonth());
   // A link to another account or month while the page is open (back and forward between two of them) moves it there.
@@ -833,20 +928,20 @@ export function BankPage() {
   useEffect(() => {
     if (search.month) setMonth(search.month);
   }, [search.month]);
-  const canImport = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
-  // Bank accounts are sub-accounts of 112 in the chart of accounts, which owners and admins keep (#319).
+  const canImport =
+    (org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member') &&
+    (!isGlobalOrg || activeIntlRegime !== null);
+  // Bank accounts are sub-accounts of 112 (VN) or 1010 (Global) in the chart of accounts, which owners and admins keep (#319).
   const canManageAccounts = org.data?.role === 'owner' || org.data?.role === 'admin';
-  // The statement lines of the entity chosen in the shell (#1280).
-  const entity = useChosenEntity();
   const lines = useQuery({
-    ...orpc.bank.lines.queryOptions({ input: { bankAccount: account ?? '1121', period: month, legalEntityId: entity.legalEntityId } }),
+    ...orpc.bank.lines.queryOptions({ input: { bankAccount: account ?? defaultBankAccount, period: month, legalEntityId: entity.legalEntityId } }),
     enabled: entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
   });
   const balanceCheck = useQuery({
     ...orpc.bank.balanceCheck.queryOptions({
       input: {
         month,
-        bankAccount: account ?? '1121',
+        bankAccount: account ?? defaultBankAccount,
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
@@ -886,7 +981,7 @@ export function BankPage() {
   const openInflowLines = new Set(openInflowLineIds);
   const signDepositMatches = useQuery({
     ...orpc.bank.signDepositMatches.queryOptions({ input: { bankLineIds: openInflowLineIds } }),
-    enabled: openInflowLineIds.length > 0,
+    enabled: !org.isPending && orgMatchesSlug && !isGlobalOrg && openInflowLineIds.length > 0,
     staleTime: BANK_MATCH_STALE_TIME_MS,
   });
   const signDepositCandidatesByLine = new Map(
@@ -915,7 +1010,7 @@ export function BankPage() {
   const feeSettlementCandidates = useQuery({
     ...orpc.bank.feeSettlementCandidates.queryOptions({
       input: {
-        bankAccount: account ?? '1121',
+        bankAccount: account ?? defaultBankAccount,
         period: month,
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
@@ -964,7 +1059,6 @@ export function BankPage() {
       }
     }
   }
-  const todayYmd = vietnamToday();
 
   // The line whose voucher is being entered.
   const [entering, setEntering] = useState<BankLine | null>(null);
@@ -1089,7 +1183,7 @@ export function BankPage() {
   const [lineStatusFilter, setLineStatusFilter] = useState<'all' | 'open' | 'matched'>('all');
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
   const matchGroups = useQuery({
-    ...orpc.bank.matchGroups.queryOptions({ input: { bankAccount: account ?? '1121', period: month, legalEntityId: entity.legalEntityId } }),
+    ...orpc.bank.matchGroups.queryOptions({ input: { bankAccount: account ?? defaultBankAccount, period: month, legalEntityId: entity.legalEntityId } }),
     enabled: canImport && entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
     staleTime: BANK_MATCH_STALE_TIME_MS,
   });
@@ -1209,19 +1303,38 @@ export function BankPage() {
           </div>
         }
       />
-      {accounts.isLoading ? (
+      {isGlobalOrg && !booksEffective.isPending && !booksEffective.error && (
+        <InternationalBankCoaBanner slug={slug} regime={activeIntlRegime} />
+      )}
+      {org.error && !org.data ? (
+        <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+      ) : isGlobalOrg && booksEffective.error && !booksEffective.data ? (
+        <LoadError error={booksEffective.error} refetch={booksEffective.refetch} isFetching={booksEffective.isFetching} />
+      ) : org.isPending || !orgMatchesSlug || !entity.ready || (isGlobalOrg && booksEffective.isPending) || accounts.isPending || accounts.isLoading ? (
         <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
       ) : accounts.error ? (
         <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : account === null ? (
         <Empty
-          title={t('noAccounts')}
-          hint={t('noAccountsHint')}
+          title={isGlobalOrg ? t('intl.noAccounts') : t('noAccounts')}
+          hint={isGlobalOrg ? t('intl.noAccountsHint') : t('noAccountsHint')}
           action={
             canManageAccounts ? (
-              <Link to="/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9')}>
-                {t('openSettings')}
-              </Link>
+              isGlobalOrg ? (
+                <Link
+                  to="/$slug/settings/accounting"
+                  params={{ slug }}
+                  hash="books-regime"
+                  className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9')}
+                  data-testid="bank-intl-open-accounting-settings"
+                >
+                  {t('intl.openAccountingSettings')}
+                </Link>
+              ) : (
+                <Link to="/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9')}>
+                  {t('openSettings')}
+                </Link>
+              )
             ) : undefined
           }
         />
@@ -1240,6 +1353,7 @@ export function BankPage() {
               key={`${account}:${entity.legalEntityId ?? ''}`}
               bankAccount={account}
               slug={slug}
+              isInternational={isGlobalOrg}
               onImported={(_result, to) => to && setMonth(to.slice(0, 7))}
             />
           )}
@@ -1672,7 +1786,7 @@ export function BankPage() {
                         match={supplierMatches.isError ? null : (supplierMatchByLine.get(line.id) ?? null)}
                       />
                     )}
-                    {openInflowLines.has(line.id) && (
+                    {!isGlobalOrg && openInflowLines.has(line.id) && (
                       <BankSignDepositLine
                         line={line}
                         candidates={signDepositCandidatesByLine.get(line.id) ?? []}
@@ -1699,6 +1813,7 @@ export function BankPage() {
                       <BankInternalTransferLine
                         line={line}
                         match={internalTransferByLine.get(line.id)}
+                        isInternational={isGlobalOrg}
                         onPreparePair={(pickedLine: BankLine, pair: BankInternalTransferCandidate) => {
                           setEntering(null);
                           setEnteringDeposit(null);

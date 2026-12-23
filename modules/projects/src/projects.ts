@@ -871,6 +871,7 @@ export const projectTaskRemove = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_cash_advance', ['task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_material_issue', ['task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_snag', ['linked_task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_deliverable_proof_pin', ['linked_task_id']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; taskId: string; removed: boolean }> => {

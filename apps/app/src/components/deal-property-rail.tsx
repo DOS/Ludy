@@ -25,6 +25,7 @@ import {
   type NextStepSnoozeDays,
   type PartyChoice,
   type PipelineStage,
+  type SalesPipeline,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
@@ -60,6 +61,7 @@ import { dealCurrencyScale, isDealOverdue, parseDealAmountInput } from '../lib/d
 import { stageVisualStyleById } from '../lib/deal-stage-style.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
+import { activePipelinesOf } from '../lib/pipelines.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const NEXT_STEP_REASON_KEY = {
@@ -206,6 +208,8 @@ export interface DealPropertyRailProps {
   slug: string;
   deal: Deal;
   stages: readonly PipelineStage[];
+  allStages?: readonly PipelineStage[] | undefined;
+  pipelines?: readonly SalesPipeline[] | undefined;
   members: readonly Member[];
   canEdit: boolean;
   partyContact: Contact | null;
@@ -216,6 +220,8 @@ export function DealPropertyRail({
   slug,
   deal,
   stages,
+  allStages,
+  pipelines = [],
   members,
   canEdit,
   partyContact,
@@ -247,7 +253,14 @@ export function DealPropertyRail({
   const [kickoffOpen, setKickoffOpen] = useState(false);
   const extraFieldsId = useId();
 
-  const currentStage = stages.find((s) => s.id === deal.stageId);
+  const selectableStages = allStages && allStages.length > 0 ? allStages : stages;
+  const activePipelines = activePipelinesOf(pipelines);
+  const dealPipeline = deal.pipelineId ? pipelines.find((p) => p.id === deal.pipelineId) ?? null : null;
+  const dealPipelineArchived = dealPipeline?.archivedAt !== null && dealPipeline?.archivedAt !== undefined;
+  const useGroupedStages =
+    (activePipelines.length >= 2 || dealPipelineArchived) &&
+    selectableStages.some((s) => typeof s.pipelineId === 'string' && s.pipelineId.length > 0);
+  const currentStage = selectableStages.find((s) => s.id === deal.stageId) ?? stages.find((s) => s.id === deal.stageId);
   const stageStyle = stageVisualStyleById(stages, deal.stageId);
   const isWonDeal = deal.stageKind === 'won' || currentStage?.kind === 'won';
   const projectsEnabled = useProjectsAppEnabled(isWonDeal);
@@ -423,7 +436,7 @@ export function DealPropertyRail({
 
   const handleStageSelect = (nextStageId: string) => {
     if (nextStageId === deal.stageId) return;
-    const nextStage = stages.find((s) => s.id === nextStageId);
+    const nextStage = selectableStages.find((s) => s.id === nextStageId);
     if (!nextStage) return;
     if (nextStage.kind === 'lost') {
       resetMoveStage();
@@ -560,8 +573,17 @@ export function DealPropertyRail({
         toggleTestId="deal-rail-toggle-info"
       >
         <div className="space-y-1.5 border-b border-border/60 pb-3">
+          {(activePipelines.length >= 2 || dealPipelineArchived) && (deal.pipelineName || dealPipeline?.name) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1 text-xs" data-testid="deal-detail-pipeline">
+              <span className="font-medium text-muted-foreground">{t('pipeline.pipelineLabel')}</span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <span>{deal.pipelineName ?? dealPipeline?.name}</span>
+                {dealPipelineArchived && <Badge variant="outline">{t('pipeline.archivedBadge')}</Badge>}
+              </span>
+            </div>
+          )}
           <span className="block text-xs font-medium text-muted-foreground">{t('columns.stage')}</span>
-          {canEdit && stages.length > 0 ? (
+          {canEdit && selectableStages.length > 0 ? (
             <div className="flex items-center gap-2">
               {stageStyle && <span aria-hidden="true" className={cn('size-2.5 shrink-0 rounded-full', stageStyle.dot)} />}
               <NativeSelect
@@ -573,11 +595,34 @@ export function DealPropertyRail({
                 disabled={moveStage.isPending}
                 onChange={(e) => handleStageSelect(e.target.value)}
               >
-                {stages.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
+                {useGroupedStages ? (
+                  <>
+                    {dealPipelineArchived && currentStage && (
+                      <option value={currentStage.id} disabled>
+                        {`${dealPipeline?.name ?? deal.pipelineName ?? ''} · ${currentStage.name}`}
+                      </option>
+                    )}
+                    {activePipelines.map((pipeline) => {
+                      const groupStages = selectableStages.filter((s) => s.pipelineId === pipeline.id);
+                      if (groupStages.length === 0) return null;
+                      return (
+                        <optgroup key={pipeline.id} label={pipeline.name}>
+                          {groupStages.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      );
+                    })}
+                  </>
+                ) : (
+                  stages.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))
+                )}
               </NativeSelect>
             </div>
           ) : (

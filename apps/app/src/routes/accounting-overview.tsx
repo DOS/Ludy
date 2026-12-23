@@ -527,7 +527,7 @@ export function AccountingOverviewPage() {
                   {t('tabs.overview')}
                 </Button>
               </div>
-              <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+              <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
             </div>
           ) : (
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof OVERVIEW_TABS)[number])} className="mt-2">
@@ -559,7 +559,7 @@ export function AccountingOverviewPage() {
                 <FrequentReportsCard slug={slug} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
               </TabsContent>
               <TabsContent value="workingCapital" className="pt-4 accounting-entry-reveal">
-                <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
               </TabsContent>
               <TabsContent value="books" className="pt-2 accounting-entry-reveal">
                 <MonthCloseCard slug={slug} />

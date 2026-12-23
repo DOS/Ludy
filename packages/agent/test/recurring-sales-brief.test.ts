@@ -5,6 +5,7 @@ import {
   checkRecurringSalesBrief,
   recurringSalesBriefFactsText,
   recurringSalesBriefFallbackText,
+  recurringSalesBriefInstructions,
   recurringSalesBriefQuiet,
   type RecurringSalesBriefFacts,
 } from '../src/recurring-sales-brief.ts';
@@ -63,6 +64,51 @@ describe('Ly finance.recurring_sales_brief validator and fallback (#10100)', () 
       { sentence: 'There appears to be an overdue unissued recurring e-invoice draft awaiting review before issuance.' },
     );
     expect(en.kind).toBe('sentence');
+  });
+
+  it('uses neutral non-e-invoice English wording and guards for Global orgs while keeping VN copy unchanged (#12108)', () => {
+    const globalOverdue: RecurringSalesBriefFacts = {
+      ...ACTIVE_FACTS,
+      language: 'en',
+      currency: 'USD',
+      localizationPack: 'global',
+    };
+    const overdueFallback = recurringSalesBriefFallbackText(globalOverdue);
+    expect(overdueFallback).toContain('1 overdue unissued recurring invoice draft(s)');
+    expect(overdueFallback).not.toMatch(/e-?invoice/i);
+
+    const unissuedFallback = recurringSalesBriefFallbackText({
+      ...globalOverdue,
+      overdueUnissuedDraftCount: 0,
+    });
+    expect(unissuedFallback).toContain('2 unissued recurring invoice draft(s) awaiting review');
+    expect(unissuedFallback).not.toMatch(/e-?invoice/i);
+
+    const instructions = recurringSalesBriefInstructions('en', 'global');
+    expect(instructions).toContain('unissued or overdue invoice drafts');
+    expect(instructions).toContain('Do not use Vietnam e-invoice terminology');
+
+    expect(
+      checkRecurringSalesBrief(globalOverdue, {
+        sentence: 'There appears to be an overdue unissued recurring e-invoice draft awaiting review.',
+      }),
+    ).toEqual({ kind: 'none', code: 'VN_TERMS' });
+
+    expect(
+      checkRecurringSalesBrief(
+        { ...globalOverdue, language: 'vi' },
+        { sentence: 'Có dấu hiệu tồn bản nháp hóa đơn điện tử quá hạn đang chờ rà soát.' },
+      ),
+    ).toEqual({ kind: 'none', code: 'VN_TERMS' });
+
+    expect(
+      checkRecurringSalesBrief(globalOverdue, {
+        sentence: 'There appears to be an overdue unissued recurring invoice draft awaiting review.',
+      }),
+    ).toEqual({
+      kind: 'sentence',
+      text: 'There appears to be an overdue unissued recurring invoice draft awaiting review.',
+    });
   });
 
   it('rejects digits, links, promises, advice, and unhedged claims', () => {

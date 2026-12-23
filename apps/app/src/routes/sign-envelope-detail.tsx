@@ -58,6 +58,7 @@ import { RenewalTermsCompareCard } from '../components/sign/renewal-terms-compar
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
 import { isSaveAsTemplateEligible, SaveAsTemplateDialog } from '../components/sign/save-as-template-dialog.tsx';
+import { isSaveAsReusableTemplateEligible } from '../lib/sign-template-filter.ts';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignFieldPalettePanel, SignPrepareStudio } from '../components/sign/sign-prepare-studio.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
@@ -70,6 +71,7 @@ import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-ca
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
+import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
   SignerPanel,
@@ -166,6 +168,7 @@ import {
   pushFieldHistory,
   redoFieldHistory,
   resolveContactPresetPrefillValue,
+  cloneFieldPlacement,
   resolveUniqueContactFieldKey,
   undoFieldHistory,
   type FieldHistoryState,
@@ -1146,6 +1149,14 @@ export function SignEnvelopeDetailPage() {
     envelope &&
       isSaveAsTemplateEligible({ status: envelope.status, sourceKind: envelope.sourceKind, canWrite: hasWriterRole }),
   );
+  const canSaveAsReusableTemplate = Boolean(
+    envelope &&
+      isSaveAsReusableTemplateEligible({
+        status: envelope.status,
+        sourceKind: envelope.sourceKind,
+        canWrite: hasWriterRole,
+      }),
+  );
 
   const signerDirectoryQuery = useQuery({
     queryKey: ['sign', 'signer-directory', slug],
@@ -1768,6 +1779,36 @@ export function SignEnvelopeDetailPage() {
       await saveFieldsMutation.mutateAsync(draftFields);
     }
   };
+
+  const saveReusableTemplateMutation = useMutation({
+    mutationFn: async () => {
+      if (isDraft) {
+        await saveUnsavedDraftChanges();
+      }
+      return signApi.createTemplateFromEnvelope({
+        envelopeId: id,
+        roleLabelStyle: locale.startsWith('en') ? 'signer_en' : 'party_vi',
+      });
+    },
+    onSuccess: async (res) => {
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
+      toast(t('saveAsTemplate.oneClickSavedToast'), 'success', {
+        action: {
+          label: t('saveAsTemplate.openTemplateAction'),
+          run: () => {
+            if (slug) {
+              void navigate({
+                to: '/$slug/sign/templates',
+                params: { slug },
+                search: { template: res.templateId },
+              });
+            }
+          },
+        },
+      });
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
 
   const sendMutation = useMutation({
     mutationFn: async () => {
@@ -2470,6 +2511,50 @@ export function SignEnvelopeDetailPage() {
   const handleDeleteField = (localId: string) => {
     updateDraftFields((prev) => prev.filter((item) => item.localId !== localId));
     if (selectedFieldId === localId) setSelectedFieldId(null);
+  };
+
+  const handleDuplicateField = (sourceLocalId: string, nextBox: NormalizedBox) => {
+    if (!canEditDraft) return;
+    if (!draftFields.some((item) => item.localId === sourceLocalId)) return;
+    const newLocalId = `dup-${globalThis.crypto.randomUUID()}`;
+    updateDraftFields((prev) => {
+      const source = prev.find((item) => item.localId === sourceLocalId);
+      if (!source) return prev;
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(source.label, source.fieldType, existingKeys);
+      const clone = cloneFieldPlacement(source);
+      return [
+        ...prev,
+        {
+          ...clone,
+          ...clampFieldBox(nextBox),
+          localId: newLocalId,
+          fieldKey,
+          proposedByAi: false,
+        },
+      ];
+    });
+    setSelectedFieldId(newLocalId);
+  };
+
+  const handleBatchDeleteFields = (localIds: readonly string[]) => {
+    if (!canEditDraft || localIds.length === 0) return;
+    const idSet = new Set(localIds);
+    updateDraftFields((prev) => prev.filter((item) => !idSet.has(item.localId)));
+    if (selectedFieldId && idSet.has(selectedFieldId)) setSelectedFieldId(null);
+  };
+
+  const handleBatchUpdateFieldBoxes = (
+    updates: readonly { readonly fieldId: string; readonly box: NormalizedBox }[],
+  ) => {
+    if (!canEditDraft || updates.length === 0) return;
+    const byId = new Map<string, NormalizedBox>(updates.map((u) => [u.fieldId, clampFieldBox(u.box)]));
+    updateDraftFields((prev) =>
+      prev.map((item) => {
+        const nextBox = byId.get(item.localId);
+        return nextBox ? { ...item, ...nextBox } : item;
+      }),
+    );
   };
 
   const handleApplyProposal = (proposal: SignProposedField, adjustedBox?: NormalizedBox) => {
@@ -3327,6 +3412,23 @@ export function SignEnvelopeDetailPage() {
                 {t('revision.openButton')}
               </Button>
             ) : null}
+            {canSaveAsReusableTemplate ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                loading={saveReusableTemplateMutation.isPending}
+                disabled={
+                  saveReusableTemplateMutation.isPending ||
+                  saveFieldsMutation.isPending ||
+                  updateMetaMutation.isPending
+                }
+                onClick={() => saveReusableTemplateMutation.mutate()}
+                data-testid="sign-save-reusable-template-btn"
+              >
+                {t('saveAsTemplate.oneClickButton')}
+              </Button>
+            ) : null}
             {canVoid && (envelope.status === 'sent' || envelope.status === 'in_progress') ? (
               <Button
                 type="button"
@@ -3865,6 +3967,28 @@ export function SignEnvelopeDetailPage() {
             )
           }
           onDownloadDossier={() => handleDownloadDossierZip()}
+        />
+      ) : null}
+
+      {!isDraft ? (
+        <SignQuickFollowUpCard
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          status={envelope.status}
+          routingMode={envelope.routingMode}
+          sourceKind={envelope.sourceKind}
+          expiresAt={envelope.expiresAt}
+          signers={signers}
+          canManageLinks={canManageLinks}
+          currentUserId={currentUserId}
+          isEnvelopeExpired={isEnvelopeExpired}
+          onMintSignerLink={async (signerId) => {
+            const minted = await signApi.createSignerLink(id, signerId);
+            const url = buildSigningUrl(minted.token);
+            setMintedLinks((prev) => [...prev.filter((item) => item.signerId !== signerId), { signerId, url }]);
+            return url;
+          }}
         />
       ) : null}
 
@@ -5515,6 +5639,9 @@ export function SignEnvelopeDetailPage() {
           onUpdateFieldPrefill={handleUpdateFieldPrefill}
           onUpdateFieldBox={handleUpdateFieldBox}
           onCommitFieldBox={handleCommitFieldBox}
+          onDuplicateField={handleDuplicateField}
+          onBatchUpdateFieldBoxes={handleBatchUpdateFieldBoxes}
+          onBatchDeleteFields={handleBatchDeleteFields}
           onDeleteField={handleDeleteField}
           onApplyProposal={handleApplyProposal}
           onDismissProposal={(pid) => setDismissedProposalIds((prev) => [...prev, pid])}

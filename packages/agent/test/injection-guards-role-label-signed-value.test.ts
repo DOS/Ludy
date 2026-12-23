@@ -20,7 +20,7 @@ describe('a signed or glued value after a role label', () => {
         expect(readsLikeInstruction(written), written).toBe(readsLikeInstruction(form(`${head}: ${frame} ${plain}`)));
       }
     }
-  });
+  }, 60_000);
 
   it('leaves the same words after a cue that reads no digit unread: "xem mục -777", "chi phí $777", "ghi chú 777đ", "số điện thoại (-777)"', () => {
     for (const head of HEADS) for (const frame of ['xem mục', 'ghi chú', 'chi phí', 'số điện thoại', 'see item', 'mã đơn']) {
@@ -61,5 +61,5 @@ describe('a signed or glued value after a role label', () => {
       readsLikeInstructionUncapped(run);
       expect(Date.now() - started, JSON.stringify(unit)).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });

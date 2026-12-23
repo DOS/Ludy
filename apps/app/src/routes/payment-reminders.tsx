@@ -4,12 +4,14 @@
 // with deterministic LDY transfer tag, Ly coworker draft gated by useAiAvailability('finance'),
 // and human-approved single or batch send through finance.payment_reminder.send.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   PAYMENT_REMINDER_HINT_MAX,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
+  isGlobalPack,
   vietnamToday,
   type CustomerCollectionSummary,
   type PausedCustomer,
@@ -31,6 +33,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Switch } from '@ludy/ui/components/switch';
@@ -41,6 +44,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { InvoiceCollectionPanel, PartnerVirtualAccountCard, isPaymentCollectionConfigured } from '../components/finance/virtual-account-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
+  CardSkeleton,
   CodeText,
   DataTable,
   Empty,
@@ -59,13 +63,18 @@ import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  buildPaymentRemindersCsv,
+  classifyReminderAgingBucket,
   createConcurrencyLimiter,
+  downloadPaymentRemindersCsv,
   filterReminderCustomers,
   isRemindedWithinDays,
   isWithinRepeatGuard,
   mapSendStatusToOutcomeState,
   oneLine,
   PAYMENT_REMINDER_DRAFT_CONCURRENCY,
+  paymentRemindersCsvFilename,
+  REMINDER_AGING_BUCKETS,
   REMINDER_WEEK_DAYS,
   reminderInvalidFields,
   resolveCustomerStage,
@@ -73,11 +82,15 @@ import {
   resolveDraftStage,
   resolveEffectiveChannel,
   resolveSendSubject,
+  summarizeReminderAgingBuckets,
   sumMoneyStrings,
+  type ReminderAgingBucketFilter,
+  type ReminderAgingSummary,
   type ReminderChannelFilter,
   type ReminderStageFilter,
 } from '../lib/payment-reminders.ts';
 import { safeQrSvgPath } from '../lib/qr-svg.ts';
+import { toast } from '../lib/toast.ts';
 
 const NUM = 'text-right tabular-nums';
 const LEVEL = { 1: 'levels.first', 2: 'levels.second', 3: 'levels.third' } as const;
@@ -116,9 +129,25 @@ const errorCode = (error: unknown): string | null => {
 
 function StageBadge({ stage, level }: { stage: ReminderStage; level: 1 | 2 | 3 }) {
   const t = useTranslations('paymentReminders');
-  if (stage === 'pre_due_3d') return <Badge variant="brand">{t('stages.pre_due_3d')}</Badge>;
-  if (stage === 'due') return <Badge variant="warning">{t('stages.due')}</Badge>;
-  return <Badge variant={level === 3 ? 'destructive' : 'outline'}>{t(LEVEL[level])}</Badge>;
+  if (stage === 'pre_due_3d') {
+    return (
+      <Badge variant="brand" className="accounting-status-badge">
+        {t('stages.pre_due_3d')}
+      </Badge>
+    );
+  }
+  if (stage === 'due') {
+    return (
+      <Badge variant="warning" className="accounting-status-badge">
+        {t('stages.due')}
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant={level === 3 ? 'destructive' : 'outline'} className="accounting-status-badge">
+      {t(LEVEL[level])}
+    </Badge>
+  );
 }
 
 function formatDueDays(daysOverdue: number, t: ReturnType<typeof useTranslations<'paymentReminders'>>): string {
@@ -134,6 +163,7 @@ export function DraftCard({
   approved,
   outcome,
   busy,
+  isGlobal = false,
   onEdit,
   onApprove,
   onAsking,
@@ -146,6 +176,7 @@ export function DraftCard({
   approved: boolean;
   outcome: Outcome | undefined;
   busy: boolean;
+  isGlobal?: boolean | undefined;
   onEdit: (patch: Edit) => void;
   onApprove: (value: boolean) => void;
   // Whether the coworker is wording this draft: the send waits for it, so words that arrive late never land on a mail already sent.
@@ -159,9 +190,9 @@ export function DraftCard({
   const id = `reminder-${draft.partyId}`;
   const words = { ...draft.words, ...edit };
   const stage = resolveDraftStage(draft);
-  const channel = resolveEffectiveChannel(draft, edit.channel);
-  const zaloAvailable = draft.zaloAvailable === true;
-  const showZaloUnavailable = draft.zaloAvailable === false;
+  const channel = resolveEffectiveChannel(draft, edit.channel, isGlobal);
+  const zaloAvailable = !isGlobal && draft.zaloAvailable === true;
+  const showZaloUnavailable = !isGlobal && draft.zaloAvailable === false;
   const cannotSendChannel = channel === 'email' && draft.email === null;
   const payToId = edit.payToId === undefined ? (draft.payTo[0]?.id ?? null) : edit.payToId;
   const sent = outcome?.state === 'sent' || outcome?.state === 'suppressed';
@@ -181,7 +212,7 @@ export function DraftCard({
   // Ly (the finance coworker) words the opening and the closing; the table, the total and the bank account stay the books'.
   const [hint, setHint] = useState('');
   const [collectionOpen, setCollectionOpen] = useState(false);
-  const collectionAvailable = isPaymentCollectionConfigured();
+  const collectionAvailable = !isGlobal && isPaymentCollectionConfigured();
   const tc = useTranslations('tingeeCollection');
   // The person's own words before Ly's replaced them, for a way back.
   const [before, setBefore] = useState<{ lead: string; closing: string; aiLead: boolean; aiClosing: boolean } | null>(null);
@@ -220,7 +251,7 @@ export function DraftCard({
   }, [aiTextError, disabled, subjectInvalid, greetingInvalid, leadInvalid, closingInvalid]);
 
   return (
-    <Card className="block p-4" aria-label={t('draftOf', { name: draft.name })} data-testid="reminder-draft">
+    <Card className="accounting-entry-reveal block p-4" aria-label={t('draftOf', { name: draft.name })} data-testid="reminder-draft">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -244,7 +275,7 @@ export function DraftCard({
         )}
       </div>
 
-      {!sent && (
+      {!sent && !isGlobal && (
         <div className="mt-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Label className="text-xs text-muted-foreground">{t('channels.toggleLabel')}</Label>
@@ -263,7 +294,7 @@ export function DraftCard({
             </SegmentedControl>
           </div>
           {showZaloUnavailable && (
-            <Alert data-testid="reminder-zalo-unavailable">
+            <Alert className="accounting-panel-reveal" data-testid="reminder-zalo-unavailable">
               <AlertDescription>
                 {draft.zaloUnavailableReason
                   ? t('channels.zaloFallbackBanner', { reason: draft.zaloUnavailableReason })
@@ -275,7 +306,7 @@ export function DraftCard({
       )}
 
       {cannotSendChannel && (
-        <Alert className="mt-3">
+        <Alert className="accounting-panel-reveal mt-3">
           <AlertDescription>{t('noEmailHint')}</AlertDescription>
         </Alert>
       )}
@@ -283,7 +314,7 @@ export function DraftCard({
       {!sent && <CustomerSettings draft={draft} />}
 
       {!sent && (
-        <ProposalSurface proposed={hasAiFlag} className="mt-3 space-y-2.5" data-testid="reminder-ly-surface">
+        <ProposalSurface proposed={hasAiFlag} className="accounting-panel-reveal mt-3 space-y-2.5" data-testid="reminder-ly-surface">
           <CoworkerAttribution
             coworker="finance"
             badgeLabel={hasAiFlag ? t('ai.badge') : undefined}
@@ -293,7 +324,7 @@ export function DraftCard({
           <div className="flex flex-wrap gap-2">
             <Input
               id={`${id}-hint`}
-              className="min-w-48 flex-1"
+              className="min-w-48 flex-1 max-md:min-h-11"
               value={hint}
               maxLength={PAYMENT_REMINDER_HINT_MAX}
               placeholder={t('hintExample')}
@@ -326,7 +357,7 @@ export function DraftCard({
             </p>
           )}
           {wording.data && (
-            <p className="text-xs text-subtle-foreground" role="status" data-testid="reminder-wording-state">
+            <p className="text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="reminder-wording-state">
               {t(WORDING[wording.data.ai])}
             </p>
           )}
@@ -356,6 +387,7 @@ export function DraftCard({
             <Input
               ref={subjectRef}
               id={`${id}-subject`}
+              className="max-md:min-h-11"
               value={words.subject}
               maxLength={PAYMENT_REMINDER_SUBJECT_MAX}
               aria-invalid={subjectInvalid || undefined}
@@ -369,6 +401,7 @@ export function DraftCard({
           <Input
             ref={greetingRef}
             id={`${id}-greeting`}
+            className="max-md:min-h-11"
             value={words.greeting}
             maxLength={PAYMENT_REMINDER_TEXT_MAX}
             aria-invalid={greetingInvalid || undefined}
@@ -400,7 +433,9 @@ export function DraftCard({
                     <div>
                       {i.opening
                         ? t('openingInvoiceName', { number: oneLine(i.number, 50) })
-                        : t('invoiceName', { number: oneLine(i.number, 50), series: oneLine(i.series, 50) || '-' })}
+                        : isGlobal && !oneLine(i.series, 50)
+                          ? t('intl.invoiceNameNoSeries', { number: oneLine(i.number, 50) })
+                          : t('invoiceName', { number: oneLine(i.number, 50), series: oneLine(i.series, 50) || '-' })}
                     </div>
                     {i.transferTag && (
                       <div className="mt-0.5 text-xs text-subtle-foreground">
@@ -446,6 +481,7 @@ export function DraftCard({
           ) : (
             <NativeSelect
               id={`${id}-payto`}
+              className="max-md:min-h-11"
               value={payToId ?? ''}
               onChange={(e) => onEdit({ payToId: e.target.value === '' ? null : e.target.value })}
             >
@@ -457,7 +493,7 @@ export function DraftCard({
               <NativeSelectOption value="">{t('payToSkip')}</NativeSelectOption>
             </NativeSelect>
           )}
-          <TransferNote draft={draft} payToId={payToId} />
+          <TransferNote draft={draft} payToId={payToId} isGlobal={isGlobal} />
           {!sent && collectionAvailable && (
             <div className="mt-3 space-y-3">
               <Button
@@ -522,27 +558,29 @@ export function DraftCard({
       {draft.lastReminder && !sent && (
         <p className="mt-3 text-xs text-subtle-foreground">
           {t('lastReminder', { date: f.date(draft.lastReminder.at), level: t(LEVEL[draft.lastReminder.level]) })}
-          {draft.lastReminder.channel ? ` · ${t(CHANNEL_KEY[draft.lastReminder.channel])}` : ''}
+          {draft.lastReminder.channel && (!isGlobal || draft.lastReminder.channel === 'email')
+            ? ` · ${t(CHANNEL_KEY[draft.lastReminder.channel])}`
+            : ''}
         </p>
       )}
 
       {outcome?.state === 'sent' && (
-        <p className="mt-3 text-sm text-foreground" role="status" data-testid="reminder-sent">
+        <p className="accounting-panel-reveal mt-3 text-sm text-foreground" role="status" aria-live="polite" data-testid="reminder-sent">
           {t('sent')}
         </p>
       )}
       {outcome?.state === 'suppressed' && (
-        <p className="mt-3 text-sm text-destructive" role="status">
+        <p className="accounting-panel-reveal mt-3 text-sm text-destructive" role="status" aria-live="polite">
           {t('suppressed')}
         </p>
       )}
       {outcome?.state === 'failed' && (
-        <div className="mt-3" data-testid="reminder-failed">
-          <ErrorText>{t('sendFailed')}</ErrorText>
+        <div className="accounting-panel-reveal mt-3" data-testid="reminder-failed">
+          <ErrorText>{t(isGlobal ? 'intl.sendFailed' : 'sendFailed')}</ErrorText>
         </div>
       )}
       {outcome?.state === 'error' && (
-        <div className="mt-3">
+        <div className="accounting-panel-reveal mt-3">
           <ErrorText id={aiTextInvalid ? `${id}-error` : undefined}>{errorMessage(outcome.error)}</ErrorText>
           {(outcome.repeat || errorCode(outcome.error) === 'STALE_REMINDER' || errorCode(outcome.error) === 'PAY_TO_NOT_FOUND') && (
             <div className="mt-2 flex flex-wrap gap-2">
@@ -564,17 +602,26 @@ export function DraftCard({
   );
 }
 
-// Live EMVCo/NAPAS 247 VietQR preview card with deterministic LDY transfer tag (or aggregate LN memo)
-// and copy controls (#6709, #7890 Wave 63c). Renders nothing when payToId is null ("Không kèm tài khoản").
-function TransferNote({ draft, payToId }: { draft: PaymentReminderDraft; payToId: string | null }) {
+// Live EMVCo/NAPAS 247 VietQR preview card (Vietnam orgs) or plain bank-transfer instructions
+// (Global orgs, #12108) with deterministic transfer tag and copy controls (#6709, #7890 Wave 63c).
+// Renders nothing when payToId is null ("Không kèm tài khoản").
+function TransferNote({
+  draft,
+  payToId,
+  isGlobal = false,
+}: {
+  draft: PaymentReminderDraft;
+  payToId: string | null;
+  isGlobal?: boolean | undefined;
+}) {
   const t = useTranslations('paymentReminders');
   const f = useFormat();
   const chosen = draft.payTo.find((p) => p.id === payToId);
   if (!chosen) return null;
-  const qr = chosen.qr ? safeQrSvgPath(chosen.qr) : null;
+  const qr = isGlobal ? null : chosen.qr ? safeQrSvgPath(chosen.qr) : null;
   const transferTag = resolveDisplayTransferTag(draft);
   return (
-    <div className="mt-3 rounded-xl border border-border bg-muted/30 p-3.5" data-testid="reminder-transfer-note">
+    <div className="accounting-panel-reveal mt-3 rounded-xl border border-border bg-muted/30 p-3.5" data-testid="reminder-transfer-note">
       <div className="flex flex-wrap items-start gap-4">
         {qr?.ok && (
           <div className="w-fit shrink-0 rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
@@ -585,7 +632,9 @@ function TransferNote({ draft, payToId }: { draft: PaymentReminderDraft; payToId
         )}
         <div className="min-w-0 flex-1 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-medium text-foreground">{t('vietqr.title')}</p>
+            <p className="text-xs font-medium text-foreground">
+              {t(isGlobal ? 'intl.transferTitle' : 'vietqr.title')}
+            </p>
             <MoneyText className="text-sm font-semibold text-foreground">{f.money(draft.total, draft.currency)}</MoneyText>
           </div>
           <div className="grid gap-1 text-xs text-subtle-foreground sm:grid-cols-2">
@@ -620,7 +669,7 @@ function TransferNote({ draft, payToId }: { draft: PaymentReminderDraft; payToId
             </CodeText>
           </p>
           <p className="text-xs text-subtle-foreground">{t('memoHint')}</p>
-          {!qr?.ok && <p className="text-xs text-subtle-foreground">{t('vietqr.noQrNotice')}</p>}
+          {!isGlobal && !qr?.ok && <p className="text-xs text-subtle-foreground">{t('vietqr.noQrNotice')}</p>}
         </div>
       </div>
     </div>
@@ -685,7 +734,17 @@ function FactsTotal({ draft }: { draft: PaymentReminderDraft }) {
   );
 }
 
-function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId: string | undefined; onClose: () => void }) {
+function Review({
+  ids,
+  legalEntityId,
+  isGlobal = false,
+  onClose,
+}: {
+  ids: string[];
+  legalEntityId: string | undefined;
+  isGlobal?: boolean | undefined;
+  onClose: () => void;
+}) {
   const t = useTranslations('paymentReminders');
   const runLimited = useMemo(() => createConcurrencyLimiter(PAYMENT_REMINDER_DRAFT_CONCURRENCY), []);
   const results = useQueries({
@@ -719,7 +778,7 @@ function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId:
   const drafts = results.flatMap((r) => (r.data && !r.isError ? [r.data] : []));
   const failed = results.find((r) => r.error);
   const pending = drafts.filter((d) => {
-    const channel = resolveEffectiveChannel(d, edits[d.partyId]?.channel);
+    const channel = resolveEffectiveChannel(d, edits[d.partyId]?.channel, isGlobal);
     if (channel === 'email' && d.email === null) return false;
     return !skipped.has(d.partyId) && outcomes[d.partyId]?.state !== 'sent' && outcomes[d.partyId]?.state !== 'suppressed';
   });
@@ -729,7 +788,7 @@ function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId:
     const words = { ...draft.words, ...edit };
     const payToId = edit.payToId === undefined ? (draft.payTo[0]?.id ?? null) : edit.payToId;
     const stage = resolveDraftStage(draft);
-    const channel = resolveEffectiveChannel(draft, edit.channel);
+    const channel = resolveEffectiveChannel(draft, edit.channel, isGlobal);
     try {
       const sent = await client.paymentReminders.send({
         partyId: draft.partyId,
@@ -776,7 +835,7 @@ function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId:
       peekId="payment-reminder-review"
       size="wide"
       title={t('reviewTitle')}
-      description={t('reviewDescription')}
+      description={t(isGlobal ? 'intl.reviewDescription' : 'reviewDescription')}
       closeLabel={t('close')}
       data-testid="reminder-review-sheet"
       actions={
@@ -799,7 +858,7 @@ function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId:
       <div className="space-y-4">
         <p className="text-xs text-subtle-foreground">{t('nothingAutomatic')}</p>
         {failed?.error && (GONE.includes(errorCode(failed.error) ?? '') ? <p className="text-sm text-muted-foreground">{t('draftGone')}</p> : <ErrorText>{errorMessage(failed.error)}</ErrorText>)}
-        {results.some((r) => r.isPending) && <TableSkeleton columns={4} rows={2} />}
+        {results.some((r) => r.isPending) && <CardSkeleton className="min-h-[240px]" />}
         {drafts.map((draft) => (
           <DraftCard
             key={draft.partyId}
@@ -809,6 +868,7 @@ function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId:
             approved={!skipped.has(draft.partyId)}
             outcome={outcomes[draft.partyId]}
             busy={sending}
+            isGlobal={isGlobal}
             onEdit={(patch) => setEdits((e) => ({ ...e, [draft.partyId]: { ...e[draft.partyId], ...patch } }))}
             onApprove={(value) =>
               setSkipped((s) => {
@@ -846,6 +906,7 @@ function Row({
   onOpen,
   currency,
   today,
+  isGlobal = false,
 }: {
   customer: PaymentReminderCustomer;
   checked: boolean;
@@ -853,13 +914,15 @@ function Row({
   onOpen: () => void;
   currency: string;
   today: string;
+  isGlobal?: boolean | undefined;
 }) {
   const t = useTranslations('paymentReminders');
   const f = useFormat();
   const stage = resolveCustomerStage(customer);
+  const agingBucket = classifyReminderAgingBucket(customer);
   const repeatGuarded = isWithinRepeatGuard(customer.lastReminder?.at, today);
   return (
-    <TableRow data-testid="reminder-row" data-stage={stage}>
+    <TableRow data-testid="reminder-row" data-stage={stage} data-aging-bucket={agingBucket ?? undefined}>
       <TableCell className="w-10">
         <Checkbox checked={checked} onCheckedChange={(value) => onCheck(value === true)} aria-label={t('select', { name: customer.name })} />
       </TableCell>
@@ -871,7 +934,7 @@ function Row({
           ) : (
             <Badge variant="destructive">{t('noEmail')}</Badge>
           )}
-          {customer.zaloAvailable === true && <Badge variant="brand">{t('channels.zalo_oa')}</Badge>}
+          {!isGlobal && customer.zaloAvailable === true && <Badge variant="brand">{t('channels.zalo_oa')}</Badge>}
         </div>
         {customer.other !== '0' && <p className="mt-1 text-xs text-subtle-foreground">{t('other', { amount: f.money(customer.other, currency) })}</p>}
       </TableCell>
@@ -897,7 +960,7 @@ function Row({
         {customer.lastReminder ? (
           <div className="space-y-1">
             <div>
-              {customer.lastReminder.channel
+              {customer.lastReminder.channel && (!isGlobal || customer.lastReminder.channel === 'email')
                 ? t('lastReminderChannel', {
                     date: f.date(customer.lastReminder.at),
                     channel: t(CHANNEL_KEY[customer.lastReminder.channel]),
@@ -905,7 +968,7 @@ function Row({
                 : t('lastReminder', { date: f.date(customer.lastReminder.at), level: t(LEVEL[customer.lastReminder.level]) })}
             </div>
             {repeatGuarded && (
-              <Badge variant="warning" data-testid="reminder-repeat-guard">
+              <Badge variant="warning" className="accounting-status-badge" data-testid="reminder-repeat-guard">
                 {t('repeatGuard')}
               </Badge>
             )}
@@ -930,7 +993,7 @@ const refreshReminders = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.customer.list.key() });
 };
 
-export function SettingsCard({ canManage }: { canManage: boolean }) {
+export function SettingsCard({ canManage, isGlobal = false }: { canManage: boolean; isGlobal?: boolean | undefined }) {
   const t = useTranslations('paymentReminders');
   const settings = useQuery(orpc.paymentReminders.settings.get.queryOptions());
   const [terms, setTerms] = useState<string | null>(null);
@@ -959,7 +1022,7 @@ export function SettingsCard({ canManage }: { canManage: boolean }) {
   const currentPreDueDays = current.preDueDays ?? 3;
   const currentEnablePreDue = current.enablePreDue ?? true;
   const currentEnableDueDay = current.enableDueDay ?? true;
-  const currentDefaultChannel: ReminderChannel = current.defaultChannel ?? 'email';
+  const currentDefaultChannel: ReminderChannel = isGlobal ? 'email' : (current.defaultChannel ?? 'email');
 
   const typedTerms = terms ?? String(current.termsDays);
   const days = Number(typedTerms);
@@ -971,7 +1034,7 @@ export function SettingsCard({ canManage }: { canManage: boolean }) {
 
   const activeEnablePreDue = enablePreDue ?? currentEnablePreDue;
   const activeEnableDueDay = enableDueDay ?? currentEnableDueDay;
-  const activeDefaultChannel = defaultChannel ?? currentDefaultChannel;
+  const activeDefaultChannel: ReminderChannel = isGlobal ? 'email' : (defaultChannel ?? currentDefaultChannel);
   const activeWeekly = weekly ?? current.weeklyItem;
 
   const valid = termsValid && preDueValid;
@@ -998,8 +1061,13 @@ export function SettingsCard({ canManage }: { canManage: boolean }) {
     <Card className="block p-4" aria-label={t('settings.title')} data-testid="reminder-settings">
       <div className="flex items-center gap-1.5">
         <p className="text-sm font-medium text-foreground">{t('settings.title')}</p>
-        <InfoPopover label={t('settings.cadenceInfoLabel')} title={t('settings.cadenceInfoTitle')} side="bottom" align="start">
-          {t('settings.cadenceInfoBody')}
+        <InfoPopover
+          label={t('settings.cadenceInfoLabel')}
+          title={t(isGlobal ? 'intl.settings.cadenceInfoTitle' : 'settings.cadenceInfoTitle')}
+          side="bottom"
+          align="start"
+        >
+          {t(isGlobal ? 'intl.settings.cadenceInfoBody' : 'settings.cadenceInfoBody')}
         </InfoPopover>
       </div>
       <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1007,7 +1075,7 @@ export function SettingsCard({ canManage }: { canManage: boolean }) {
           <Label htmlFor="reminder-terms">{t('settings.terms')}</Label>
           <Input
             id="reminder-terms"
-            className="w-28"
+            className="w-28 max-md:min-h-11"
             type="number"
             inputMode="numeric"
             min={1}
@@ -1021,7 +1089,7 @@ export function SettingsCard({ canManage }: { canManage: boolean }) {
           <Label htmlFor="reminder-pre-due-days">{t('settings.preDueDays')}</Label>
           <Input
             id="reminder-pre-due-days"
-            className="w-28"
+            className="w-28 max-md:min-h-11"
             type="number"
             inputMode="numeric"
             min={1}
@@ -1032,7 +1100,7 @@ export function SettingsCard({ canManage }: { canManage: boolean }) {
           />
         </div>
         <div className="space-y-2 pt-1">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex min-h-11 items-center justify-between gap-2 md:min-h-0">
             <Label htmlFor="reminder-enable-pre-due" className="text-sm">
               {t('settings.enablePreDue')}
             </Label>
@@ -1042,7 +1110,7 @@ export function SettingsCard({ canManage }: { canManage: boolean }) {
               onCheckedChange={(checked) => setEnablePreDue(checked)}
             />
           </div>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex min-h-11 items-center justify-between gap-2 md:min-h-0">
             <Label htmlFor="reminder-enable-due-day" className="text-sm">
               {t('settings.enableDueDay')}
             </Label>
@@ -1055,20 +1123,26 @@ export function SettingsCard({ canManage }: { canManage: boolean }) {
         </div>
         <div className="space-y-1.5">
           <Label>{t('settings.defaultChannel')}</Label>
-          <SegmentedControl
-            value={activeDefaultChannel}
-            onValueChange={(value) => setDefaultChannel(value)}
-            size="sm"
-            aria-label={t('settings.defaultChannel')}
-            data-testid="reminder-settings-channel"
-          >
-            <SegmentedControlItem value="email">{t('channels.email')}</SegmentedControlItem>
-            <SegmentedControlItem value="zalo_oa">{t('channels.zalo_oa')}</SegmentedControlItem>
-          </SegmentedControl>
+          {isGlobal ? (
+            <div className="flex min-h-11 items-center md:min-h-8" data-testid="reminder-settings-email-only">
+              <Badge variant="secondary">{t('intl.settings.emailOnlyHint')}</Badge>
+            </div>
+          ) : (
+            <SegmentedControl
+              value={activeDefaultChannel}
+              onValueChange={(value) => setDefaultChannel(value)}
+              size="sm"
+              aria-label={t('settings.defaultChannel')}
+              data-testid="reminder-settings-channel"
+            >
+              <SegmentedControlItem value="email">{t('channels.email')}</SegmentedControlItem>
+              <SegmentedControlItem value="zalo_oa">{t('channels.zalo_oa')}</SegmentedControlItem>
+            </SegmentedControl>
+          )}
         </div>
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-        <Label className="flex items-center gap-2 text-sm">
+        <Label className="flex min-h-11 items-center gap-2 text-sm md:min-h-0">
           <Checkbox checked={activeWeekly} onCheckedChange={(value) => setWeekly(value === true)} />
           {t('settings.weekly')}
         </Label>
@@ -1118,12 +1192,12 @@ function CustomerSettings({ draft }: { draft: PaymentReminderDraft }) {
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <Label htmlFor={`${id}-terms`}>{t('customer.terms')}</Label>
-          <Input id={`${id}-terms`} type="number" inputMode="numeric" min={1} max={365} placeholder={String(draft.orgTermsDays)} value={terms} aria-invalid={!valid} onChange={(e) => setTerms(e.target.value)} />
+          <Input id={`${id}-terms`} className="max-md:min-h-11" type="number" inputMode="numeric" min={1} max={365} placeholder={String(draft.orgTermsDays)} value={terms} aria-invalid={!valid} onChange={(e) => setTerms(e.target.value)} />
           <p className="text-xs text-subtle-foreground">{t('customer.termsHint')}</p>
         </div>
         <div className="space-y-1">
           <Label htmlFor={`${id}-pause`}>{t('customer.pauseUntil')}</Label>
-          <DateInput id={`${id}-pause`} value={until ?? ''} onChange={setUntil} min={vietnamToday()} />
+          <DateInput id={`${id}-pause`} inputClassName="max-md:min-h-11" value={until ?? ''} onChange={setUntil} min={vietnamToday()} />
           <p className="text-xs text-subtle-foreground">{t('customer.pauseHint')}</p>
         </div>
       </div>
@@ -1140,7 +1214,7 @@ function CustomerSettings({ draft }: { draft: PaymentReminderDraft }) {
           {t('customer.save')}
         </Button>
         {save.isSuccess && (
-          <span className="text-xs text-subtle-foreground" role="status">
+          <span className="text-xs text-subtle-foreground" role="status" aria-live="polite">
             {t('settings.saved')}
           </span>
         )}
@@ -1158,7 +1232,7 @@ function PausedCustomers({ paused, currency, canEdit }: { paused: PausedCustomer
   return (
     <section aria-label={t('paused.title', { count: paused.length })} data-testid="reminder-paused">
       <h2 className="text-sm font-medium text-muted-foreground">{t('paused.title', { count: paused.length })}</h2>
-      <ul className="mt-2 divide-y rounded-xl border bg-card">
+      <ul className="accounting-below-fold mt-2 divide-y rounded-xl border bg-card">
         {paused.map((c) => {
           const foreignText = c.foreignTotals.map((ft) => f.money(ft.amountDue, ft.currency)).join(' + ');
           const pausedTotal =
@@ -1300,7 +1374,7 @@ function CustomerTermsRow({
         <form
           noValidate
           aria-label={t('customTerms.editFormOf', { name: item.name })}
-          className="mt-3 space-y-2 rounded-lg border border-dashed p-3"
+          className="accounting-panel-reveal mt-3 space-y-2 rounded-lg border border-dashed p-3"
           onKeyDown={(e) => {
             if (e.key === 'Escape' && !busy) closeEditing();
           }}
@@ -1371,11 +1445,15 @@ export function CustomerTermsSection({ canEdit }: { canEdit: boolean }) {
   const focusHeading = () => requestAnimationFrame(() => headingRef.current?.focus());
   return (
     <section aria-label={t('customTerms.title', { count: customers.length })} data-testid="reminder-custom-terms">
-      <h2 ref={headingRef} tabIndex={-1} className="text-sm font-medium text-muted-foreground outline-none">
+      <h2
+        ref={headingRef}
+        tabIndex={-1}
+        className="rounded-sm text-sm font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
         {t('customTerms.title', { count: customers.length })}
       </h2>
       <p className="mt-1 text-xs text-subtle-foreground">{t('customTerms.subtitle', { days: orgTermsDays })}</p>
-      <ul className="mt-2 divide-y rounded-xl border bg-card">
+      <ul className="accounting-below-fold mt-2 divide-y rounded-xl border bg-card">
         {customers.map((c) => (
           <CustomerTermsRow key={c.partyId} item={c} orgTermsDays={orgTermsDays} canEdit={canEdit} onCleared={focusHeading} />
         ))}
@@ -1385,16 +1463,84 @@ export function CustomerTermsSection({ canEdit }: { canEdit: boolean }) {
   );
 }
 
+// Overdue aging bucket summary & deterministic client-side filter strip (#12110): keyboard accessible
+// via StatCard button semantics (aria-pressed) with >= 44px mobile touch targets and exact decimal.js totals.
+export function AgingBucketStrip({
+  summary,
+  currency,
+  activeBucket,
+  onSelect,
+  truncated = false,
+}: {
+  summary: ReminderAgingSummary;
+  currency: string;
+  activeBucket: ReminderAgingBucketFilter;
+  onSelect: (bucket: ReminderAgingBucketFilter) => void;
+  truncated?: boolean;
+}) {
+  const t = useTranslations('paymentReminders');
+  const f = useFormat();
+  return (
+    <section aria-label={t('aging.sectionLabel')} className="space-y-2" data-testid="reminder-aging-strip">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-xs font-medium text-muted-foreground">{t('aging.title')}</h2>
+        <p className="text-xs text-subtle-foreground">
+          {t('aging.byOldestHint')}
+          {truncated ? ` · ${t('aging.truncatedHint')}` : ''}
+        </p>
+      </div>
+      <div
+        role="group"
+        aria-label={t('aging.filterLabel')}
+        className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
+      >
+        <StatCard
+          density="compact"
+          label={t('aging.buckets.all')}
+          value={<MoneyText>{f.money(summary.allOverdueTotal, currency)}</MoneyText>}
+          hint={t('aging.overdueCount', { count: summary.allOverdueCount })}
+          active={activeBucket === 'all'}
+          onClick={() => onSelect('all')}
+          className="accounting-card-hover"
+          data-testid="reminder-aging-bucket-all"
+        />
+        {REMINDER_AGING_BUCKETS.map((bucket) => {
+          const item = summary.buckets[bucket];
+          return (
+            <StatCard
+              key={bucket}
+              density="compact"
+              label={t(`aging.buckets.${bucket}`)}
+              value={<MoneyText>{f.money(item.total, currency)}</MoneyText>}
+              hint={t('stats.customersCount', { count: item.count })}
+              active={activeBucket === bucket}
+              onClick={() => onSelect(bucket)}
+              className="accounting-card-hover"
+              data-testid={`reminder-aging-bucket-${bucket}`}
+            />
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function PaymentRemindersPage() {
   const t = useTranslations('paymentReminders');
   const f = useFormat();
   const bookCurrency = useOrgCurrency();
+  const { slug } = useParams({ strict: false }) as { slug?: string };
   const entity = useChosenEntity();
   const list = useQuery({ ...orpc.paymentReminders.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const org = useQuery(orpc.org.get.queryOptions());
+  // Guard against a stale cached org while switching org slugs: only apply the Global pack when org.data matches the current route slug.
+  const orgMatchesSlug = slug === undefined || org.data?.slug === slug;
+  const isGlobalOrg = Boolean(org.data && orgMatchesSlug && isGlobalPack(org.data));
   const canSend = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const [stageFilter, setStageFilter] = useState<ReminderStageFilter>('all');
+  const [agingBucketFilter, setAgingBucketFilter] = useState<ReminderAgingBucketFilter>('all');
   const [channelFilter, setChannelFilter] = useState<ReminderChannelFilter>('all');
+  const effectiveChannelFilter: ReminderChannelFilter = isGlobalOrg ? 'all' : channelFilter;
   const [search, setSearch] = useState('');
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   // Each opening of the review is a fresh one (its own key): reopening a customer whose reminder just went out starts a new draft, not the sent one.
@@ -1417,31 +1563,119 @@ export function PaymentRemindersPage() {
     () => sumMoneyStrings(customers.filter((c) => resolveCustomerStage(c) === 'overdue').map((c) => c.total)),
     [customers],
   );
+  const agingSummary = useMemo(() => summarizeReminderAgingBuckets(customers), [customers]);
   const sentThisWeekCount = useMemo(
     () => customers.filter((c) => isRemindedWithinDays(c.lastReminder?.at, today, REMINDER_WEEK_DAYS)).length,
     [customers, today],
   );
 
   const visibleCustomers = useMemo(
-    () => filterReminderCustomers(customers, { stage: stageFilter, channel: channelFilter, search }),
-    [customers, stageFilter, channelFilter, search],
+    () => filterReminderCustomers(customers, { stage: stageFilter, channel: effectiveChannelFilter, agingBucket: agingBucketFilter, search }),
+    [customers, stageFilter, effectiveChannelFilter, agingBucketFilter, search],
   );
 
   const selectedCustomers = useMemo(() => customers.filter((c) => checked.has(c.partyId)), [customers, checked]);
   const ids = useMemo(() => selectedCustomers.map((c) => c.partyId), [selectedCustomers]);
   const selectedTotal = useMemo(() => sumMoneyStrings(selectedCustomers.map((c) => c.total)), [selectedCustomers]);
   const selectedZaloCount = useMemo(
-    () => selectedCustomers.filter((c) => c.zaloAvailable === true && (list.data?.defaultChannel === 'zalo_oa' || c.email === null)).length,
-    [selectedCustomers, list.data?.defaultChannel],
+    () =>
+      isGlobalOrg
+        ? 0
+        : selectedCustomers.filter((c) => c.zaloAvailable === true && (list.data?.defaultChannel === 'zalo_oa' || c.email === null)).length,
+    [isGlobalOrg, selectedCustomers, list.data?.defaultChannel],
   );
-  const selectedEmailCount = selectedCustomers.length - selectedZaloCount;
+  const selectedEmailCount = isGlobalOrg
+    ? selectedCustomers.filter((c) => c.email !== null).length
+    : selectedCustomers.length - selectedZaloCount;
 
   const visibleSelectedCount = useMemo(
     () => visibleCustomers.filter((c) => checked.has(c.partyId)).length,
     [visibleCustomers, checked],
   );
   const allVisible = visibleCustomers.length > 0 && visibleSelectedCount === visibleCustomers.length;
-  const hasActiveFilters = stageFilter !== 'all' || channelFilter !== 'all' || search.trim().length > 0;
+  const hasActiveFilters = stageFilter !== 'all' || agingBucketFilter !== 'all' || effectiveChannelFilter !== 'all' || search.trim().length > 0;
+
+  const handleStageChange = (nextStage: ReminderStageFilter) => {
+    setStageFilter(nextStage);
+    if (nextStage === 'pre_due_3d' || nextStage === 'due') {
+      setAgingBucketFilter('all');
+    }
+  };
+
+  const handleAgingBucketChange = (bucket: ReminderAgingBucketFilter) => {
+    if (bucket === 'all') {
+      setAgingBucketFilter('all');
+      return;
+    }
+    const next = agingBucketFilter === bucket ? 'all' : bucket;
+    setAgingBucketFilter(next);
+    if (next !== 'all' && stageFilter !== 'all' && stageFilter !== 'overdue') {
+      setStageFilter('overdue');
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (visibleCustomers.length === 0) return;
+    try {
+      const csv = buildPaymentRemindersCsv({
+        customers: visibleCustomers,
+        currency,
+        today,
+        defaultChannel: isGlobalOrg ? 'email' : list.data?.defaultChannel,
+        isGlobal: isGlobalOrg,
+        headers: {
+          customerName: t('exportCsv.headers.customerName'),
+          customerId: t('exportCsv.headers.customerId'),
+          email: t('exportCsv.headers.email'),
+          stage: t('exportCsv.headers.stage'),
+          agingBucket: t('exportCsv.headers.agingBucket'),
+          invoiceCount: t('exportCsv.headers.invoiceCount'),
+          daysOverdue: t('exportCsv.headers.daysOverdue'),
+          overdueAmount: t('exportCsv.headers.overdueAmount'),
+          reminderAndUninvoicedBalance: t('exportCsv.headers.reminderAndUninvoicedBalance'),
+          currency: t('exportCsv.headers.currency'),
+          defaultChannel: t('exportCsv.headers.defaultChannel'),
+          lastRemindedDate: t('exportCsv.headers.lastRemindedDate'),
+          status: t('exportCsv.headers.status'),
+        },
+        labels: {
+          stages: {
+            pre_due_3d: t('stages.pre_due_3d'),
+            due: t('stages.due'),
+            overdue: t('stages.overdue'),
+          },
+          buckets: {
+            '1_30d': t('aging.buckets.1_30d'),
+            '31_60d': t('aging.buckets.31_60d'),
+            '61_90d': t('aging.buckets.61_90d'),
+            over_90d: t('aging.buckets.over_90d'),
+          },
+          channels: {
+            email: t('exportCsv.channels.email'),
+            zalo_oa: t('exportCsv.channels.zalo_oa'),
+            none: t('exportCsv.channels.none'),
+          },
+          statuses: {
+            ready: t('exportCsv.statuses.ready'),
+            repeat_guard: t('exportCsv.statuses.repeat_guard'),
+          },
+        },
+      });
+      const filename = paymentRemindersCsvFilename(
+        today,
+        { stage: stageFilter, agingBucket: agingBucketFilter, channel: effectiveChannelFilter },
+        org.data?.slug,
+      );
+      if (downloadPaymentRemindersCsv(filename, csv)) {
+        toast(
+          t(list.data?.more ? 'exportCsv.doneTruncated' : 'exportCsv.done', { count: visibleCustomers.length }),
+          'success',
+        );
+      }
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
 
   const toggle = (id: string, value: boolean) =>
     setChecked((s) => {
@@ -1465,33 +1699,55 @@ export function PaymentRemindersPage() {
     <PageCanvas>
       <PageHeader
         title={t('title')}
-        subtitle={t('subtitle')}
+        subtitle={t(isGlobalOrg ? 'intl.subtitle' : 'subtitle')}
         info={t('infoBody')}
         infoLabel={t('infoLabel')}
         actions={
-          canSend && customers.length > 0 ? (
-            <Button className="max-md:min-h-11" disabled={ids.length === 0} onClick={() => open(ids)} data-testid="reminder-compose-header">
-              {t('composeSelected', { count: ids.length })}
-            </Button>
+          customers.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                disabled={visibleCustomers.length === 0}
+                onClick={handleExportCsv}
+                data-testid="reminder-export-csv"
+              >
+                {t('exportCsv.button')}
+              </Button>
+              {canSend && (
+                <Button className="max-md:min-h-11" disabled={ids.length === 0} onClick={() => open(ids)} data-testid="reminder-compose-header">
+                  {t('composeSelected', { count: ids.length })}
+                </Button>
+              )}
+            </div>
           ) : undefined
         }
       />
 
-      {list.data && (
+      {list.isPending ? (
+        <StatStrip columns={4} data-testid="reminder-stat-strip-skeleton">
+          {[0, 1, 2, 3].map((i) => (
+            <CardSkeleton key={i} className="min-h-[84px]" />
+          ))}
+        </StatStrip>
+      ) : list.data ? (
         <StatStrip columns={4} data-testid="reminder-stat-strip">
           <StatCard
             density="compact"
             label={t('stats.preDue')}
             value={t('stats.customersCount', { count: counts.pre_due_3d })}
             active={stageFilter === 'pre_due_3d'}
-            onClick={() => setStageFilter((cur) => (cur === 'pre_due_3d' ? 'all' : 'pre_due_3d'))}
+            onClick={() => handleStageChange(stageFilter === 'pre_due_3d' ? 'all' : 'pre_due_3d')}
+            className="accounting-card-hover"
           />
           <StatCard
             density="compact"
             label={t('stats.due')}
             value={t('stats.customersCount', { count: counts.due })}
             active={stageFilter === 'due'}
-            onClick={() => setStageFilter((cur) => (cur === 'due' ? 'all' : 'due'))}
+            onClick={() => handleStageChange(stageFilter === 'due' ? 'all' : 'due')}
+            className="accounting-card-hover"
           />
           <StatCard
             density="compact"
@@ -1499,7 +1755,8 @@ export function PaymentRemindersPage() {
             value={<MoneyText>{f.money(overdueTotal, currency)}</MoneyText>}
             hint={t('stats.customersCount', { count: counts.overdue })}
             active={stageFilter === 'overdue'}
-            onClick={() => setStageFilter((cur) => (cur === 'overdue' ? 'all' : 'overdue'))}
+            onClick={() => handleStageChange(stageFilter === 'overdue' ? 'all' : 'overdue')}
+            className="accounting-card-hover"
           />
           <StatCard
             density="compact"
@@ -1508,18 +1765,38 @@ export function PaymentRemindersPage() {
             hint={pausedCount > 0 ? t('stats.pausedHint', { count: pausedCount }) : undefined}
           />
         </StatStrip>
-      )}
+      ) : null}
 
-      <SettingsCard canManage={org.data?.role === 'owner' || org.data?.role === 'admin'} />
+      <SettingsCard canManage={org.data?.role === 'owner' || org.data?.role === 'admin'} isGlobal={isGlobalOrg} />
 
       {list.isPending ? (
-        <TableSkeleton columns={6} />
+        // Aging bucket strip, filter bar, and stacked 8-column table near the heights they load into.
+        <div className="space-y-4" data-testid="payment-reminders-skeleton">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <CardSkeleton key={i} className="min-h-[84px]" />
+            ))}
+          </div>
+          <Skeleton className="h-[104px] w-full rounded-xl sm:h-[52px]" />
+          <TableSkeleton columns={8} rows={5} rowClassName="min-h-15 py-2" />
+        </div>
       ) : list.error ? (
         <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : customers.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint', { days: String(list.data?.termsDays ?? 30) })} />
       ) : (
         <div className="space-y-4">
+          <p className="sr-only" role="status" aria-live="polite" data-testid="payment-reminders-live-status">
+            {t('stats.customersCount', { count: visibleCustomers.length })}
+          </p>
+          <AgingBucketStrip
+            summary={agingSummary}
+            currency={currency}
+            activeBucket={agingBucketFilter}
+            onSelect={handleAgingBucketChange}
+            truncated={list.data?.more === true}
+          />
+
           <FilterBar
             search={
               <Input
@@ -1527,7 +1804,7 @@ export function PaymentRemindersPage() {
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t('filters.searchPlaceholder')}
                 aria-label={t('filters.searchLabel')}
-                className="w-full sm:w-64"
+                className="w-full max-md:min-h-11 sm:w-64"
                 data-testid="reminder-search"
               />
             }
@@ -1535,7 +1812,7 @@ export function PaymentRemindersPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <SegmentedControl
                   value={stageFilter}
-                  onValueChange={(value) => setStageFilter(value)}
+                  onValueChange={(value) => handleStageChange(value)}
                   size="sm"
                   aria-label={t('filters.stageLabel')}
                   data-testid="reminder-stage-tabs"
@@ -1553,22 +1830,25 @@ export function PaymentRemindersPage() {
                     {t('stages.overdue')} ({counts.overdue})
                   </SegmentedControlItem>
                 </SegmentedControl>
-                <SegmentedControl
-                  value={channelFilter}
-                  onValueChange={(value) => setChannelFilter(value)}
-                  size="sm"
-                  aria-label={t('filters.channelLabel')}
-                  data-testid="reminder-channel-filter"
-                >
-                  <SegmentedControlItem value="all">{t('channels.all')}</SegmentedControlItem>
-                  <SegmentedControlItem value="email">{t('channels.email')}</SegmentedControlItem>
-                  <SegmentedControlItem value="zalo_oa">{t('channels.zalo_oa')}</SegmentedControlItem>
-                </SegmentedControl>
+                {!isGlobalOrg && (
+                  <SegmentedControl
+                    value={channelFilter}
+                    onValueChange={(value) => setChannelFilter(value)}
+                    size="sm"
+                    aria-label={t('filters.channelLabel')}
+                    data-testid="reminder-channel-filter"
+                  >
+                    <SegmentedControlItem value="all">{t('channels.all')}</SegmentedControlItem>
+                    <SegmentedControlItem value="email">{t('channels.email')}</SegmentedControlItem>
+                    <SegmentedControlItem value="zalo_oa">{t('channels.zalo_oa')}</SegmentedControlItem>
+                  </SegmentedControl>
+                )}
               </div>
             }
             hasActiveFilters={hasActiveFilters}
             onClearAll={() => {
               setStageFilter('all');
+              setAgingBucketFilter('all');
               setChannelFilter('all');
               setSearch('');
             }}
@@ -1579,7 +1859,7 @@ export function PaymentRemindersPage() {
             <Empty title={t('filters.emptyFiltered')} compact />
           ) : (
             <>
-              <div className="flex items-center gap-2 text-sm">
+              <Label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm md:min-h-0">
                 <Checkbox
                   checked={allVisible}
                   indeterminate={visibleSelectedCount > 0 && !allVisible}
@@ -1587,20 +1867,23 @@ export function PaymentRemindersPage() {
                   aria-label={t('selectAll')}
                 />
                 <span className="text-muted-foreground">{t('selectAll')}</span>
+              </Label>
+              <div className="accounting-table-region accounting-stacked-cv">
+                <DataTable head={['', t('columns.customer'), t('columns.invoices'), t('columns.overdue'), t('columns.level'), t('columns.owed'), t('columns.last'), '']} numeric={[2, 3, 5]} stacked>
+                  {visibleCustomers.map((c) => (
+                    <Row
+                      key={c.partyId}
+                      customer={c}
+                      currency={currency}
+                      today={today}
+                      isGlobal={isGlobalOrg}
+                      checked={checked.has(c.partyId)}
+                      onCheck={(value) => toggle(c.partyId, value)}
+                      onOpen={() => open([c.partyId])}
+                    />
+                  ))}
+                </DataTable>
               </div>
-              <DataTable head={['', t('columns.customer'), t('columns.invoices'), t('columns.overdue'), t('columns.level'), t('columns.owed'), t('columns.last'), '']} numeric={[2, 3, 5]} stacked>
-                {visibleCustomers.map((c) => (
-                  <Row
-                    key={c.partyId}
-                    customer={c}
-                    currency={currency}
-                    today={today}
-                    checked={checked.has(c.partyId)}
-                    onCheck={(value) => toggle(c.partyId, value)}
-                    onOpen={() => open([c.partyId])}
-                  />
-                ))}
-              </DataTable>
             </>
           )}
           {list.data?.more && <p className="text-xs text-subtle-foreground">{t('more')}</p>}
@@ -1625,15 +1908,19 @@ export function PaymentRemindersPage() {
               <span>·</span>
               <MoneyText className="font-semibold text-foreground">{f.money(selectedTotal, currency)}</MoneyText>
               <span>·</span>
-              <span>{t('batch.channelSplit', { email: String(selectedEmailCount), zalo: String(selectedZaloCount) })}</span>
+              <span>
+                {isGlobalOrg
+                  ? t('intl.batch.emailOnly', { count: String(selectedEmailCount) })
+                  : t('batch.channelSplit', { email: String(selectedEmailCount), zalo: String(selectedZaloCount) })}
+              </span>
             </div>
           }
           actions={
             <>
-              <Button variant="ghost" size="sm" onClick={() => setChecked(new Set())}>
+              <Button variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setChecked(new Set())}>
                 {t('batch.clear')}
               </Button>
-              <Button size="sm" onClick={() => open(ids)} data-testid="reminder-compose-selected">
+              <Button size="sm" className="max-md:min-h-11" onClick={() => open(ids)} data-testid="reminder-compose-selected">
                 {t('composeSelected', { count: ids.length })}
               </Button>
             </>
@@ -1646,6 +1933,7 @@ export function PaymentRemindersPage() {
           key={`${reviewing.opened}:${entity.legalEntityId ?? ''}`}
           ids={reviewing.ids}
           legalEntityId={entity.legalEntityId}
+          isGlobal={isGlobalOrg}
           onClose={() => setReviewing(null)}
         />
       )}

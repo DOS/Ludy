@@ -29,6 +29,7 @@ export type HrActionOutcome<T> =
       ok: false;
       reason: HrActionFailureReason;
       code?: string | null;
+      subcode?: string | null;
       status?: number | null;
       message?: string;
     };
@@ -45,6 +46,7 @@ function mapHrError<T>(
     ok: false,
     reason: classified.reason,
     code: classified.code,
+    ...(classified.subcode ? { subcode: classified.subcode } : {}),
     status: classified.status,
     message: classified.message,
   };

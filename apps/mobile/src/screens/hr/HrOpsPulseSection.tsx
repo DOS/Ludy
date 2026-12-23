@@ -62,6 +62,7 @@ import {
   type SalaryFreeBranchSummary,
 } from './branch-coverage-model.ts';
 import { DEFAULT_HR_CURRENCY, resolveHrCurrency } from './currency.ts';
+import { hrSelfOnboardingScopeKey } from './self-onboarding-model.ts';
 import {
   loadHrOpsActionFeed,
   loadHrOpsExecutiveDashboard,
@@ -120,6 +121,7 @@ export interface HrOpsPulseSectionProps {
   isReadOnly: boolean;
   headerContent?: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
+  onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   localAuth?: LocalAuthPort;
 }
@@ -134,10 +136,18 @@ interface ActionFeedCardProps {
   canOpenTeam: boolean;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusKioskOffline?: (options: { filterHighSkew: boolean }) => void;
+  onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
 }
 
 const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) {
-  const { item, locale, canOpenTeam, onNavigateHrTab, onFocusKioskOffline } = props;
+  const {
+    item,
+    locale,
+    canOpenTeam,
+    onNavigateHrTab,
+    onFocusKioskOffline,
+    onFocusSelfOnboarding,
+  } = props;
   const palette = usePalette();
   const daysHint = formatActionFeedDaysHint(item.daysRemaining, t);
   const navTarget = resolveActionFeedNavigation(item, { canOpenTeam });
@@ -187,12 +197,21 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
           label={t(navTarget.buttonLabelKey)}
           onPress={() => onNavigateHrTab(navTarget.targetTab)}
         />
-      ) : navTarget.kind === 'in-app-section' && onFocusKioskOffline ? (
+      ) : navTarget.kind === 'in-app-section' &&
+        navTarget.section === 'kiosk-offline' &&
+        onFocusKioskOffline ? (
         <SecondaryButton
           label={t(navTarget.buttonLabelKey)}
           onPress={() =>
             onFocusKioskOffline({ filterHighSkew: Boolean(navTarget.filterHighSkew) })
           }
+        />
+      ) : navTarget.kind === 'in-app-section' &&
+        navTarget.section === 'self-onboarding' &&
+        onFocusSelfOnboarding ? (
+        <SecondaryButton
+          label={t(navTarget.buttonLabelKey)}
+          onPress={() => onFocusSelfOnboarding({ filter: navTarget.onboardingFilter })}
         />
       ) : (
         <Text style={[styles.meta, { color: palette.muted }]}>
@@ -280,6 +299,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     isReadOnly,
     headerContent,
     onNavigateHrTab,
+    onFocusSelfOnboarding,
     onScopeRevoked,
     localAuth = deviceLocalAuth,
   } = props;
@@ -322,6 +342,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   } | null>(null);
 
   const mountedRef = useRef(true);
+  const listRef = useRef<FlatList<HrActionFeedItem> | null>(null);
   const digestReqRef = useRef(0);
   const revokedNotifiedRef = useRef<string | null>(null);
   const isActiveRef = useRef(isActive);
@@ -804,6 +825,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     void executiveQuery.refetch();
     void opsBranchSummaryQuery.refetch();
     void opsBranchGapsQuery.refetch();
+    void qc.invalidateQueries({ queryKey: hrSelfOnboardingScopeKey(serverUrl, orgSlug) });
     if (isBranchCostUnlocked) {
       void opsBranchCostQuery.refetch();
     }
@@ -815,6 +837,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     executiveQuery.refetch,
     opsBranchSummaryQuery.refetch,
     opsBranchGapsQuery.refetch,
+    qc,
+    serverUrl,
+    orgSlug,
     isBranchCostUnlocked,
     opsBranchCostQuery.refetch,
   ]);
@@ -973,6 +998,14 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setKioskOfflineHighSkew(options.filterHighSkew);
   }, []);
 
+  const handleFocusSelfOnboarding = useCallback(
+    (options: { filter: 'payroll_blocking' | 'pending_review' }) => {
+      onFocusSelfOnboarding?.(options);
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    },
+    [onFocusSelfOnboarding],
+  );
+
   const handleKioskOfflineDecided = useCallback(() => {
     void actionFeedQuery.refetch();
   }, [actionFeedQuery.refetch]);
@@ -985,9 +1018,17 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         canOpenTeam={canOpenTeam}
         onNavigateHrTab={onNavigateHrTab}
         onFocusKioskOffline={handleFocusKioskOffline}
+        onFocusSelfOnboarding={onFocusSelfOnboarding ? handleFocusSelfOnboarding : undefined}
       />
     ),
-    [locale, canOpenTeam, onNavigateHrTab, handleFocusKioskOffline],
+    [
+      locale,
+      canOpenTeam,
+      onNavigateHrTab,
+      handleFocusKioskOffline,
+      onFocusSelfOnboarding,
+      handleFocusSelfOnboarding,
+    ],
   );
 
   const feedKeyExtractor = useCallback((item: HrActionFeedItem) => item.id, []);
@@ -1846,6 +1887,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
   return (
     <FlatList
+      ref={listRef}
       style={[styles.scrollContainer, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.scrollContent}
       data={isAccessDenied || isReadOnly ? [] : filteredFeedItems}

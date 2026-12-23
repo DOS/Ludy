@@ -29,6 +29,7 @@ import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { listeningHookKeyHash } from './social-listening-webhook.ts';
 import { runSocialListeningAiTriage } from './social-listening-ai.ts';
+import { runInboxWorkloadDigestAi } from './inbox-routing-ai.ts';
 import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -64,7 +65,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -90,6 +91,11 @@ import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
+import {
+  attachProviderGetWebhookUrl,
+  configureEmailProviderAccount,
+  testEmailProviderAccount,
+} from './email-provider-rpc.ts';
 import { makeMessengerOutgoingWebhookSecret } from './messenger-hook.ts';
 import {
   makeMessengerIncomingWebhookCredentials,
@@ -136,6 +142,8 @@ import {
   type SchedulingReader,
   type SocialListeningAiTriageCheckResult,
   type SocialListeningAiTriageInput,
+  type InboxBottleneckDigestCheckResult,
+  type InboxBottleneckDigestInput,
   type SocialWriter,
   type WriterChannel,
 } from '@ludy/agent';
@@ -851,6 +859,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     weekly?: (facts: WeeklyFacts) => Promise<WeeklyResult>;
     // Uy's structured triage for BYO social listening items (#9894), through the same endpoint and budget meter.
     triageListening?: (input: SocialListeningAiTriageInput) => Promise<SocialListeningAiTriageCheckResult>;
+    // Uy's PII-free Inbox workload bottleneck digest & routing proposals (#12124, Wave D4).
+    analyzeInboxBottlenecks?: (input: InboxBottleneckDigestInput) => Promise<InboxBottleneckDigestCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -1454,6 +1464,9 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Per-org and deployment-wide rate limits on live outbound BYO email provider health checks (#11940).
+  const emailProviderTestsPerOrg = new RateLimiter({ perMinute: 10, ...connectClock });
+  const emailProviderTestsAll = new RateLimiter({ perMinute: 60, maxKeys: 1, ...connectClock });
   // Per-org cap on manual channel avatar backfill requests (#9013).
   const avatarSyncsPerOrg = new RateLimiter({ perMinute: 6, ...connectClock });
   // Per-org cap on deterministic GNT XML/PDF tax receipt parse requests (#10904).
@@ -6157,7 +6170,11 @@ export function createRpcHandler(
     },
     crm: {
       pipeline: {
-        stages: os.crm.pipeline.stages.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', {}, { actor, orgId }))),
+        list: os.crm.pipeline.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.pipeline.list', input, { actor, orgId }))),
+        create: os.crm.pipeline.create.handler(crmCommand('crm.pipeline.create')),
+        update: os.crm.pipeline.update.handler(crmCommand('crm.pipeline.update')),
+        archive: os.crm.pipeline.archive.handler(crmCommand('crm.pipeline.archive')),
+        stages: os.crm.pipeline.stages.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.stage.list', input, { actor, orgId }))),
         setup: os.crm.pipeline.setup.handler(crmCommand('crm.pipeline.setup')),
         addStage: os.crm.pipeline.addStage.handler(crmCommand('crm.stage.add')),
         renameStage: os.crm.pipeline.renameStage.handler(crmCommand('crm.stage.rename')),
@@ -8777,7 +8794,9 @@ export function createRpcHandler(
     },
     conversations: {
       list: os.conversations.list.handler(({ context, input }) => inOrg(context, async (orgId, actor) => markableListed((await runtime.query('kernel.conversation.list', input, { actor, orgId })) as ConversationListed, channels?.emailSenderCheck === true))),
+      avatars: os.conversations.avatars.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.avatars', input, { actor, orgId }))),
       counts: os.conversations.counts.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.counts', input, { actor, orgId }))),
+      inboxFacets: os.conversations.inboxFacets.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.inbox_facets', input, { actor, orgId }))),
       postCounts: os.conversations.postCounts.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.post_counts', input, { actor, orgId }))),
       get: os.conversations.get.handler(({ context, input }) => inOrg(context, async (orgId, actor) => markableDetail((await runtime.query('kernel.conversation.get', input, { actor, orgId })) as ConversationDetail, channels?.emailSenderCheck === true))),
       reply: os.conversations.reply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.reply', input, { actor, orgId }))),
@@ -8895,6 +8914,27 @@ export function createRpcHandler(
       zaloBroadcastDraftSave: os.conversations.zaloBroadcastDraftSave.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_draft_save', input, { actor, orgId }))),
       zaloBroadcastSend: os.conversations.zaloBroadcastSend.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_send', input, { actor, orgId }))),
       zaloBroadcastOptOutAdd: os.conversations.zaloBroadcastOptOutAdd.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_opt_out_add', input, { actor, orgId }))),
+      routingSettings: os.conversations.routingSettings.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.routing_settings', {}, { actor, orgId }))),
+      setRoutingSettings: os.conversations.setRoutingSettings.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_settings_set', input, { actor, orgId }))),
+      routingRules: os.conversations.routingRules.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.routing_rules', {}, { actor, orgId }))),
+      createRoutingRule: os.conversations.createRoutingRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_create', input, { actor, orgId }))),
+      updateRoutingRule: os.conversations.updateRoutingRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_update', input, { actor, orgId }))),
+      deleteRoutingRule: os.conversations.deleteRoutingRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_delete', input, { actor, orgId }))),
+      reorderRoutingRules: os.conversations.reorderRoutingRules.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.routing_rule_reorder', input, { actor, orgId }))),
+      autoAssign: os.conversations.autoAssign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.auto_assign', input, { actor, orgId }))),
+      workloadDigest: os.conversations.workloadDigest.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.workload_digest', input, { actor, orgId }))),
+      workloadDigestAi: os.conversations.workloadDigestAi.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          runInboxWorkloadDigestAi({
+            runtime,
+            orgId,
+            actor,
+            days: input.days ?? 7,
+            analyzer: socialWriter?.analyzeInboxBottlenecks ?? null,
+            budget: drafts,
+          }),
+        ),
+      ),
       sandboxComment: os.conversations.sandboxComment.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           if (!channels?.sandbox) throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh thử nghiệm (sandbox) chưa được bật');
@@ -10616,10 +10656,21 @@ export function createRpcHandler(
                 summaryInput,
                 { actor, orgId },
               ),
-              runtime.query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId }).catch(() => ({ baseCurrency: 'VND' })),
+              runtime
+                .query<{ baseCurrency?: string; localizationPack?: 'vn' | 'global' }>('kernel.org.get', {}, { actor, orgId })
+                .catch(() => ({ baseCurrency: 'VND', localizationPack: 'vn' as const })),
             ]);
             const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeRecurringSalesBriefAi);
-            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi', Date.now, org?.baseCurrency ?? 'VND');
+            return explainRecurringSalesBrief(
+              briefAi,
+              orgId,
+              actor.userId,
+              summary,
+              lang ?? 'vi',
+              Date.now,
+              org?.baseCurrency ?? 'VND',
+              org?.localizationPack,
+            );
           }),
         ),
         create: os.einvoice.recurringSales.create.handler(({ context, input }) =>
@@ -12110,6 +12161,56 @@ export function createRpcHandler(
       deliverabilityHealth: os.email.deliverabilityHealth.handler(({ context }) =>
         inEmail(context, (orgId, actor) => runtime.query('email.deliverability.health', {}, { actor, orgId })),
       ),
+      providerGet: os.email.providerGet.handler(({ context }) =>
+        inEmail(context, async (orgId, actor) => {
+          const result = await runtime.query<EmailProviderGetResult>('email.provider.get', {}, { actor, orgId });
+          return attachProviderGetWebhookUrl(result, channels?.apiUrl ?? channels?.publicUrl ?? '');
+        }),
+      ),
+      providerConfigure: os.email.providerConfigure.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          configureEmailProviderAccount({
+            runtime,
+            broker: channels?.broker,
+            orgId,
+            actor,
+            input,
+            apiBaseUrl: channels?.apiUrl ?? channels?.publicUrl ?? '',
+          }),
+        ),
+      ),
+      providerTest: os.email.providerTest.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          testEmailProviderAccount({
+            runtime,
+            broker: channels?.broker,
+            orgId,
+            actor,
+            idempotencyKey: input.idempotencyKey,
+            apiBaseUrl: channels?.apiUrl ?? channels?.publicUrl ?? '',
+            beforeOutbound: () => {
+              const orgLimit = emailProviderTestsPerOrg.take(orgId);
+              if (!orgLimit.allowed) {
+                throw new DomainError('RATE_LIMITED', 429, 'Bạn vừa kiểm tra kết nối quá nhiều lần, vui lòng thử lại sau một phút');
+              }
+              const globalLimit = emailProviderTestsAll.take('all');
+              if (!globalLimit.allowed) {
+                emailProviderTestsPerOrg.refund(orgId);
+                throw new DomainError('RATE_LIMITED', 429, 'Hệ thống đang bận kiểm tra kết nối nhà cung cấp email, vui lòng thử lại sau ít phút');
+              }
+            },
+          }),
+        ),
+      ),
+      providerDisconnect: os.email.providerDisconnect.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) =>
+          runtime.execute<EmailProviderDisconnectResult>(
+            'email.provider.disconnect',
+            {},
+            { actor, orgId, idempotencyKey: input.idempotencyKey },
+          ),
+        ),
+      ),
       resumeApiGuard: os.email.resumeApiGuard.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) =>
           runtime.execute('email.api_guard.resume', {}, { actor, orgId, idempotencyKey: input.idempotencyKey }),
@@ -12747,6 +12848,21 @@ export function createRpcHandler(
               clickedLinksCount = positive.length;
               topLinkClicks = positive.slice(0, 3).map((link) => link.totalClicks);
             }
+            let byoProvider:
+              | { provider: 'resend' | 'ses' | 'postmark'; status: 'active' | 'auth_error'; webhookConfigured: boolean }
+              | undefined;
+            if (role === 'owner' || role === 'admin') {
+              const providerState = await runtime
+                .query<EmailProviderGetResult>('email.provider.get', {}, { actor, orgId })
+                .catch(() => null);
+              if (providerState?.account) {
+                byoProvider = {
+                  provider: providerState.account.provider,
+                  status: providerState.account.status,
+                  webhookConfigured: providerState.account.webhookConfigured,
+                };
+              }
+            }
             summaryResult = await emailWriter.summarizeCampaign({
               campaignName: detail.campaign.name,
               status: detail.campaign.status,
@@ -12778,6 +12894,7 @@ export function createRpcHandler(
                     abVariantBClicks: detail.analytics.ab.variantB.clicked,
                   }
                 : { abEnabled: detail.campaign.abEnabled, abWinner: detail.campaign.abWinner }),
+              ...(byoProvider ? { byoProvider } : {}),
             });
           } catch (error: unknown) {
             refuseBudget(error);
@@ -16092,6 +16209,17 @@ export function createRpcHandler(
           }),
         ),
       },
+      proofs: {
+        list: os.projects.proofs.list.handler(projectsQuery('projects.proof.list')),
+        get: os.projects.proofs.get.handler(projectsQuery('projects.proof.get')),
+        create: os.projects.proofs.create.handler(projectsCommand('projects.proof.create')),
+        update: os.projects.proofs.update.handler(projectsCommand('projects.proof.update')),
+        pinCreate: os.projects.proofs.pinCreate.handler(projectsCommand('projects.proof.pin_create')),
+        pinResolve: os.projects.proofs.pinResolve.handler(projectsCommand('projects.proof.pin_resolve')),
+        pinLinkTask: os.projects.proofs.pinLinkTask.handler(projectsCommand('projects.proof.pin_link_task')),
+        decide: os.projects.proofs.decide.handler(projectsCommand('projects.proof.decide')),
+        archive: os.projects.proofs.archive.handler(projectsCommand('projects.proof.archive')),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
@@ -17090,6 +17218,7 @@ export function createRpcHandler(
           }),
         ),
         create: os.sign.template.create.handler(signCommand('sign.template.create')),
+        create_from_envelope: os.sign.template.create_from_envelope.handler(signCommand('sign.template.create_from_envelope')),
         update: os.sign.template.update.handler(signCommand('sign.template.update')),
         shared_summary_set: os.sign.template.shared_summary_set.handler(signCommand('sign.template.shared_summary_set')),
         roles_set: os.sign.template.roles_set.handler(signCommand('sign.template.roles_set')),

@@ -465,6 +465,14 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_snags_warranty_retention.sql',
       // #11871 (eSign Wave 38B Slice 108): org_purge restates the full table list adding ludy_sign.envelope_change_request ahead of ludy_sign.signer and ludy_sign.envelope, preserving the meetings translation policy intact.
       'ludy_sign_envelope_change_request.sql',
+      // #11938 (Wave C4 CRM-2 Multiple sales pipelines): org_purge restates the full table list adding ludy_crm.pipeline strictly after ludy_crm.pipeline_stage, preserving the meetings translation policy intact.
+      'ludy_crm_multiple_pipelines.sql',
+      // #11940 (Email Wave C5b): org_purge restates the full table list adding ludy_email.provider_event_pending, ludy_email.provider_account_secret, and ludy_email.provider_account ahead of ludy_email.sender_domain, preserving the meetings translation policy intact.
+      'ludy_email_provider_account.sql',
+      // #12078 (Projects Wave 38A Slice 1): org_purge restates the full table list adding ludy_projects.project_deliverable_proof_pin, project_deliverable_proof_revision, and project_deliverable_proof ahead of ludy_projects.project_task/project and unioning proof revision storage keys, preserving the meetings translation policy intact.
+      'ludy_projects_deliverable_proofing.sql',
+      // #12124 (Wave D4 Inbox smart routing): org_purge restates the full table list adding ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule before channel_connection, preserving the meetings translation policy intact.
+      'ludy_kernel_conversation_routing.sql',
     ]);
   });
 });

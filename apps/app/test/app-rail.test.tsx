@@ -204,7 +204,7 @@ describe('AppRail', () => {
 
   it('uses the same English product names in both languages (#11989)', () => {
     const names = {
-      messenger: 'Messenger',
+      messenger: 'Chat',
       teamwork: 'Teamwork',
       finance: 'Finance',
       crm: 'CRM',
@@ -218,7 +218,7 @@ describe('AppRail', () => {
     expect(en.nav.apps).toEqual(names);
     // Settings and the notification filter name a one-module app from `modules`.
     for (const { modules } of [viMessages, en]) {
-      expect(modules).toMatchObject({ messenger: 'Messenger', finance: 'Finance', crm: 'CRM', hr: 'HRM', sign: 'eSign', analytics: 'Analytics' });
+      expect(modules).toMatchObject({ messenger: 'Chat', finance: 'Finance', crm: 'CRM', hr: 'HRM', sign: 'eSign', analytics: 'Analytics' });
     }
   });
 
@@ -423,64 +423,138 @@ describe('AppRail', () => {
     expect(drawerHtml).toContain('min-h-[44px] min-w-[44px]');
   });
 
-  it('renders top-level Inbox link with live aggregated badge and exclusive aria-current on /inbox (#11990)', () => {
-    mockCollapsed = false;
-    mockPathname = '/acme/inbox';
+  it('omits the pinned section when pinnedItems is empty (clean default rail, #12161)', () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/tasks';
     const html = renderToStaticMarkup(
       <AppRail
         slug="acme"
         apps={mockApps}
-        currentAppId={'finance' as AppId}
-        badges={{ inbox: 7 }}
+        pinnedItems={[]}
+        currentAppId={'teamwork' as AppId}
+        badges={{}}
         appDots={{}}
         canUseVy={true}
         gmName="Vy"
       />,
     );
-    expect(html).toContain('data-testid="rail-inbox-link"');
-    expect(html).toContain('href="/acme/inbox"');
-    expect(html).toContain('<span class="sr-only"> (7)</span>');
-    expect(html).toContain('data-testid="rail-inbox-badge"');
-    expect(html).toMatch(/<a[^>]*href="\/acme\/inbox"[^>]*aria-current="page"[^>]*data-testid="rail-inbox-link"/);
-    // Active-state exclusivity: Inbox is active, Finance is not also aria-current="page".
-    const activeCount = (html.match(/aria-current="page"/g) || []).length;
-    expect(activeCount).toBe(1);
+    expect(html).not.toContain('data-testid="rail-pinned-section"');
+  });
 
-    // Collapsed 72px desktop rail renders stacked label under icon via RailItemBody (#11989 + #11990).
-    mockCollapsed = true;
-    const collapsedHtml = renderToStaticMarkup(
+  it('renders pinned sub-apps with divider, badges, and non-duplicated active highlight (#12161)', () => {
+    mockCollapsed = false;
+    mockPathname = '/acme/tasks';
+    const pinnedItems: NavItem[] = [
+      { to: '/$slug/tasks', label: 'tasks' as any, module: 'kernel' } as NavItem,
+      { to: '/$slug/inbox', label: 'documents' as any, module: 'finance' } as NavItem,
+    ];
+    const html = renderToStaticMarkup(
       <AppRail
         slug="acme"
         apps={mockApps}
-        currentAppId={'finance' as AppId}
-        badges={{ inbox: 7 }}
+        pinnedItems={pinnedItems}
+        currentAppId={'teamwork' as AppId}
+        badges={{ documents: 7 }}
+        appDots={{}}
+        onUnpinItem={vi.fn()}
+        onReorderPin={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+
+    expect(html).toContain('data-testid="rail-pinned-section"');
+    expect(html).toContain('border-y border-sidebar-border/60');
+    expect(html).toContain('data-testid="rail-pinned-item-tasks"');
+    expect(html).toContain('data-testid="rail-pinned-item-documents"');
+    expect(html).toContain('data-testid="rail-pin-actions-tasks"');
+    expect(html).toContain('aria-label="documents (7)"');
+
+    // Active highlight sits ONLY on the pinned item; parent Teamwork app is NOT double-highlighted.
+    const activeCount = (html.match(/aria-current="page"/g) || []).length;
+    expect(activeCount).toBe(1);
+    expect(html).toMatch(/<a[^>]*href="\/acme\/tasks"[^>]*aria-current="page"/);
+    expect(html).not.toMatch(/<a[^>]*aria-current="page"[^>]*aria-label="apps\.teamwork/);
+
+    // When on another screen inside Teamwork that is NOT pinned, the parent Teamwork icon highlights instead.
+    mockPathname = '/acme/projects';
+    const parentActiveHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        pinnedItems={pinnedItems}
+        currentAppId={'teamwork' as AppId}
+        badges={{}}
         appDots={{}}
         canUseVy={true}
         gmName="Vy"
       />,
     );
-    expect(collapsedHtml).toContain('md:w-[72px]');
-    expect(collapsedHtml).toContain('data-testid="rail-inbox-link"');
-    expect(collapsedHtml).toContain('<span class="w-full truncate text-center text-xs leading-4 font-medium">inboxRail</span>');
-    expect(collapsedHtml).toContain('-top-1 left-3');
+    expect((parentActiveHtml.match(/aria-current="page"/g) || []).length).toBe(1);
+    expect(parentActiveHtml).toMatch(/<a[^>]*aria-current="page"[^>]*aria-label="apps\.teamwork"/);
+  });
 
-    mockCollapsed = false;
-    mockPathname = '/acme/tasks';
+  it('supports unlimited pinned items with scrollable middle region and 44px drawer targets (#12161)', () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/deals';
+    const manyPins: NavItem[] = [
+      { to: '/$slug/tasks', label: 'tasks' as any, module: 'kernel' } as NavItem,
+      { to: '/$slug/projects', label: 'projects' as any, module: 'projects' } as NavItem,
+      { to: '/$slug/notes', label: 'notes' as any, module: 'notes' } as NavItem,
+      { to: '/$slug/social/inbox', label: 'socialInbox' as any, module: 'social' } as NavItem,
+      { to: '/$slug/deals', label: 'deals' as any, module: 'crm' } as NavItem,
+      { to: '/$slug/contacts', label: 'contacts' as any, module: 'crm' } as NavItem,
+      { to: '/$slug/inbox', label: 'documents' as any, module: 'finance' } as NavItem,
+    ];
+
+    const desktopHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        pinnedItems={manyPins}
+        currentAppId={'crm' as AppId}
+        badges={{}}
+        appDots={{}}
+        onUnpinItem={vi.fn()}
+        onReorderPin={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(desktopHtml).toContain('overflow-y-auto');
+    expect(desktopHtml).toContain('data-testid="rail-settings-link"');
+    for (const item of manyPins) {
+      expect(desktopHtml).toContain(`data-testid="rail-pinned-item-${item.label}"`);
+    }
+
     const drawerHtml = renderToStaticMarkup(
       <AppRail
         variant="drawer"
         slug="acme"
         apps={mockApps}
+        pinnedItems={manyPins.slice(0, 2)}
         currentAppId={'teamwork' as AppId}
-        badges={{ inbox: '99+' }}
+        badges={{}}
         appDots={{}}
         onNavigate={vi.fn()}
+        onUnpinItem={vi.fn()}
+        onReorderPin={vi.fn()}
         canUseVy={true}
         gmName="Vy"
       />,
     );
-    expect(drawerHtml).toContain('data-testid="rail-inbox-link"');
-    expect(drawerHtml).toContain('aria-label="inboxRail (99+)"');
+    expect(drawerHtml).toContain('data-testid="rail-pinned-section"');
     expect(drawerHtml).toContain('min-h-[44px] min-w-[44px]');
+    expect(drawerHtml).not.toContain('data-testid="rail-pin-actions-tasks"');
+
+    // i18n keys present in both vi and en.
+    for (const { nav } of [viMessages, en]) {
+      expect(nav.pinMenu.sectionLabel).toBeTruthy();
+      expect(nav.pinMenu.pin).toBeTruthy();
+      expect(nav.pinMenu.unpin).toBeTruthy();
+      expect(nav.pinMenu.moveUp).toBeTruthy();
+      expect(nav.pinMenu.moveDown).toBeTruthy();
+      expect(nav.pinMenu.actions).toContain('{name}');
+    }
   });
 });

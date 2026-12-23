@@ -17,7 +17,9 @@ import {
   zId,
   zSignDirectIntakeSchema,
   zSignTemplateArchiveInput,
+  zSignTemplateCreateFromEnvelopeInput,
   zSignTemplateCreateInput,
+  type SignTemplateRoleLabelStyle,
   zSignTemplateDirectLinkRotateInput,
   zSignTemplateDirectLinkSetInput,
   zSignTemplateDocumentAddInput,
@@ -5995,8 +5997,1006 @@ export const templateInstallStarter = defineCommand({
   },
 });
 
+const PARTY_VI_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/**
+ * Generates a clean, PII-free reusable role label for a template role cloned from an envelope (#12008).
+ * Never echoes signer names, emails, phones, or ad-hoc envelope role labels.
+ */
+export function buildGenericReusableRoleLabel(
+  index: number,
+  signerRole: string,
+  style: SignTemplateRoleLabelStyle = 'party_vi',
+): string {
+  const safeIndex = Math.max(0, Math.floor(index));
+  if (signerRole === 'cc') {
+    return style === 'signer_en' ? `CC ${safeIndex + 1}` : `Người nhận bản sao ${safeIndex + 1}`;
+  }
+  if (signerRole === 'approver') {
+    return style === 'signer_en' ? `Approver ${safeIndex + 1}` : `Người phê duyệt ${safeIndex + 1}`;
+  }
+  if (style === 'signer_en') {
+    return `Signer ${safeIndex + 1}`;
+  }
+  const letter = safeIndex < PARTY_VI_LETTERS.length ? PARTY_VI_LETTERS[safeIndex] : null;
+  return letter ? `Bên ${letter}` : `Bên ${safeIndex + 1}`;
+}
+
+export const templateCreateFromEnvelope = defineCommand({
+  name: 'sign.template.create_from_envelope',
+  input: zSignTemplateCreateFromEnvelopeInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SIGN_WRITERS,
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'template', [
+      'org_id',
+      'title',
+      'description',
+      'routing_mode',
+      'allow_delegation',
+      'subject',
+      'message',
+      'expires_in_hours',
+      'source_file_id',
+      'source_storage_key',
+      'source_generation',
+      'source_sha256',
+      'inspect_status',
+      'page_count',
+      'page_dimensions_json',
+      'detected_tags_json',
+      'share_summary_with_signers',
+      'shared_summary_json',
+      'merge_variables_json',
+      'approval_mode',
+      'status',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_document', [
+      'org_id',
+      'template_id',
+      'doc_index',
+      'title',
+      'file_id',
+      'storage_key',
+      'generation',
+      'source_sha256',
+      'merge_variables_json',
+      'inspect_status',
+      'page_count',
+      'page_dimensions_json',
+      'detected_tags_json',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_role', [
+      'org_id',
+      'template_id',
+      'role_key',
+      'signer_role',
+      'role_label',
+      'routing_order',
+      'delivery_mode',
+      'require_email_otp',
+      'fixed_user_id',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_field', [
+      'org_id',
+      'template_id',
+      'template_role_id',
+      'doc_index',
+      'field_type',
+      'page_number',
+      'x_norm',
+      'y_norm',
+      'w_norm',
+      'h_norm',
+      'label',
+      'required',
+      'font_size_pt',
+      'options_json',
+      'field_key',
+      'condition_json',
+      'formula_json',
+      'validation_json',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input) => {
+    const userId = userIdOf(ctx);
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'title',
+        'status',
+        'source_kind',
+        'source_id',
+        'parent_envelope_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+        'routing_mode',
+        'allow_delegation',
+        'pending_merge_values_json',
+        'source_file_id',
+        'source_storage_key',
+        'source_generation',
+        'source_sha256',
+        'inspect_status',
+        'page_count',
+        'page_dimensions_json',
+        'detected_tags_json',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .forShare()
+      .executeTakeFirst();
+
+    if (!env) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Source envelope not found');
+    }
+
+    // Strict confidentiality boundary: unauthorized callers get 404 (no existence oracle);
+    // even authorized callers cannot leak confidential HR contracts or meeting minutes into org-wide templates.
+    assertCanAccessEnvelopeRow(ctx, env, 'Source envelope not found');
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env, 'Source envelope not found');
+    if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_FORBIDDEN',
+        403,
+        'Confidential HR contract or meeting minutes envelopes cannot be converted into organization-wide templates',
+      );
+    }
+
+    if (env.source_kind === 'external_archived') {
+      throw new DomainError(
+        'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED',
+        409,
+        'Externally archived signed contracts already contain baked-in signatures and cannot be converted into reusable templates',
+      );
+    }
+
+    if (
+      env.source_kind === 'crm_quote' ||
+      env.source_kind === 'crm_order' ||
+      env.source_kind === 'project_acceptance'
+    ) {
+      throw new DomainError(
+        'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+        409,
+        'Envelopes generated from quotes, orders, or project acceptances contain customer-specific values in the PDF and cannot be converted into reusable templates',
+      );
+    }
+
+    if (
+      env.status !== 'draft' &&
+      env.status !== 'sent' &&
+      env.status !== 'in_progress' &&
+      env.status !== 'completed'
+    ) {
+      throw new DomainError(
+        'SIGN_ENVELOPE_NOT_ACTIVE',
+        409,
+        'Only draft, sent, in progress, or completed envelopes can be saved as a reusable template',
+      );
+    }
+
+    if (env.pending_merge_values_json !== null) {
+      throw new DomainError(
+        'SIGN_DOCX_MERGE_PENDING',
+        409,
+        'Envelope Word merge is still in progress; duplicate the source template instead',
+      );
+    }
+
+    const createdEvt = await ctx.trx
+      .selectFrom('ludy_sign.signing_event')
+      .select(['payload_json'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('event_type', '=', 'envelope_created')
+      .orderBy('seq', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    const createdPayload = createdEvt?.payload_json as {
+      pendingDocxMerge?: unknown;
+      duplicatedFromEnvelopeId?: unknown;
+    } | null | undefined;
+    if (createdPayload?.pendingDocxMerge === true) {
+      throw new DomainError(
+        'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+        409,
+        'Envelopes generated from Word merge templates contain filled counterparty values in the PDF; duplicate the source template instead',
+      );
+    }
+
+    // Walk duplicatedFromEnvelopeId and parent_envelope_id lineage (depth cap 8, cycle guard) so
+    // duplicating a merged/quote/order/acceptance/external_archived envelope and editing its pages
+    // (which rotates file_id/sha256) cannot bypass the non-reusable PDF guards.
+    const visitedAncestors = new Set<string>([env.id]);
+    const ancestorQueue: string[] = [];
+    if (typeof createdPayload?.duplicatedFromEnvelopeId === 'string') {
+      ancestorQueue.push(createdPayload.duplicatedFromEnvelopeId);
+    }
+    if (env.parent_envelope_id) {
+      ancestorQueue.push(env.parent_envelope_id);
+    }
+    for (let depth = 0; depth < 8 && ancestorQueue.length > 0; depth += 1) {
+      const nextIds = ancestorQueue.splice(0, ancestorQueue.length).filter((aid) => !visitedAncestors.has(aid));
+      if (nextIds.length === 0) break;
+      for (const aid of nextIds) visitedAncestors.add(aid);
+
+      const ancRows = await ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select(['id', 'source_kind', 'parent_envelope_id', 'pending_merge_values_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', nextIds)
+        .execute();
+      for (const anc of ancRows) {
+        if (anc.source_kind === 'hr_contract' || anc.source_kind === 'meeting_minutes') {
+          throw new DomainError(
+            'SIGN_FORBIDDEN',
+            403,
+            'Confidential HR contract or meeting minutes envelopes cannot be converted into organization-wide templates',
+          );
+        }
+        if (anc.source_kind === 'external_archived') {
+          throw new DomainError(
+            'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED',
+            409,
+            'Externally archived signed contracts already contain baked-in signatures and cannot be converted into reusable templates',
+          );
+        }
+        if (
+          anc.source_kind === 'crm_quote' ||
+          anc.source_kind === 'crm_order' ||
+          anc.source_kind === 'project_acceptance'
+        ) {
+          throw new DomainError(
+            'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+            409,
+            'Envelopes generated from quotes, orders, or project acceptances contain customer-specific values in the PDF and cannot be converted into reusable templates',
+          );
+        }
+        if (anc.pending_merge_values_json !== null) {
+          throw new DomainError(
+            'SIGN_DOCX_MERGE_PENDING',
+            409,
+            'Envelope Word merge is still in progress; duplicate the source template instead',
+          );
+        }
+        if (anc.parent_envelope_id && !visitedAncestors.has(anc.parent_envelope_id)) {
+          ancestorQueue.push(anc.parent_envelope_id);
+        }
+      }
+
+      const ancEvents = await ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['envelope_id', 'payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', 'in', nextIds)
+        .where('event_type', '=', 'envelope_created')
+        .execute();
+      for (const ev of ancEvents) {
+        const pl = ev.payload_json as {
+          pendingDocxMerge?: unknown;
+          duplicatedFromEnvelopeId?: unknown;
+        } | null | undefined;
+        if (pl?.pendingDocxMerge === true) {
+          throw new DomainError(
+            'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+            409,
+            'Envelopes generated from Word merge templates contain filled counterparty values in the PDF; duplicate the source template instead',
+          );
+        }
+        if (typeof pl?.duplicatedFromEnvelopeId === 'string' && !visitedAncestors.has(pl.duplicatedFromEnvelopeId)) {
+          ancestorQueue.push(pl.duplicatedFromEnvelopeId);
+        }
+      }
+    }
+
+    const roleLabelStyle: SignTemplateRoleLabelStyle = input.roleLabelStyle ?? 'party_vi';
+    // Never echo env.title by default because envelope titles frequently include counterparty names.
+    const resolvedTitle =
+      input.title?.trim() ||
+      (roleLabelStyle === 'signer_en' ? 'Reusable signing template' : 'Mẫu ký dùng lại');
+    const neutralDocTitle = (docIndex: number): string =>
+      roleLabelStyle === 'signer_en' ? `Document ${docIndex}` : `Tài liệu ${docIndex}`;
+
+    interface ClonedDocSeed {
+      docIndex: number;
+      title: string;
+      fileId: string;
+      storageKey: string;
+      generation: string;
+      sourceSha256: string;
+      inspectStatus: 'pending' | 'passed';
+      pageCount: number | null;
+      pageDimensionsJson: unknown;
+      detectedTagsJson: unknown;
+    }
+
+    const envDocs = await ctx.trx
+      .selectFrom('ludy_sign.envelope_document')
+      .select([
+        'id',
+        'doc_index',
+        'title',
+        'file_id',
+        'storage_key',
+        'generation',
+        'source_sha256',
+        'inspect_status',
+        'page_count',
+        'page_dimensions_json',
+        'detected_tags_json',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .orderBy('doc_index', 'asc')
+      .orderBy('id', 'asc')
+      .limit(SIGN_MAX_PACKET_DOCS + 1)
+      .forShare()
+      .execute();
+
+    if (envDocs.length > SIGN_MAX_PACKET_DOCS) {
+      throw new DomainError(
+        'SIGN_PACKET_DOC_LIMIT',
+        422,
+        `A template bundle can contain at most ${SIGN_MAX_PACKET_DOCS} documents`,
+      );
+    }
+
+    const docSeeds: ClonedDocSeed[] = [];
+    const envDocIdToDocIndex = new Map<string, number>();
+    let allPassed = true;
+    let totalPages = 0;
+
+    if (envDocs.length > 0) {
+      for (let idx = 0; idx < envDocs.length; idx += 1) {
+        const ed = envDocs[idx]!;
+        if (ed.inspect_status === 'failed') {
+          throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Source envelope PDF inspection failed');
+        }
+        await assertNonConfidentialTemplateFile(
+          ctx,
+          ed.file_id,
+          'Confidential HR contract or meeting minutes documents cannot be converted into organization-wide templates',
+        );
+        const docIndex = idx + 1;
+        envDocIdToDocIndex.set(ed.id, docIndex);
+        const passed = ed.inspect_status === 'passed' && ed.page_count !== null;
+        const reused = passed
+          ? {
+              pageCount: ed.page_count!,
+              pageDimensionsJson: ed.page_dimensions_json,
+              detectedTagsJson: ed.detected_tags_json,
+            }
+          : await findPassedInspectForFile(ctx, {
+              id: ed.file_id,
+              storage_key: ed.storage_key,
+              generation: ed.generation,
+              sha256: ed.source_sha256,
+            });
+        if (!reused) {
+          allPassed = false;
+        } else {
+          totalPages += reused.pageCount;
+        }
+        docSeeds.push({
+          docIndex,
+          title: neutralDocTitle(docIndex),
+          fileId: ed.file_id,
+          storageKey: ed.storage_key,
+          generation: ed.generation,
+          sourceSha256: ed.source_sha256,
+          inspectStatus: reused ? 'passed' : 'pending',
+          pageCount: reused ? reused.pageCount : null,
+          pageDimensionsJson: reused ? reused.pageDimensionsJson : null,
+          detectedTagsJson: reused ? reused.detectedTagsJson : null,
+        });
+      }
+      if (allPassed && totalPages > SIGN_MAX_PAGES) {
+        throw new DomainError(
+          'SIGN_PAGE_LIMIT_EXCEEDED',
+          422,
+          `Total template pages (${totalPages}) exceed ${SIGN_MAX_PAGES} page limit`,
+        );
+      }
+    } else {
+      if (!env.source_file_id || !env.source_storage_key || !env.source_generation) {
+        throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Source envelope PDF not found');
+      }
+      if (env.inspect_status === 'failed') {
+        throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Source envelope PDF inspection failed');
+      }
+      await assertNonConfidentialTemplateFile(
+        ctx,
+        env.source_file_id,
+        'Confidential HR contract or meeting minutes documents cannot be converted into organization-wide templates',
+      );
+      const baseFile = {
+        id: env.source_file_id,
+        storage_key: env.source_storage_key,
+        generation: env.source_generation,
+        sha256: env.source_sha256,
+      };
+      const passed = env.inspect_status === 'passed' && env.page_count !== null;
+      const reused = passed
+        ? {
+            pageCount: env.page_count!,
+            pageDimensionsJson: env.page_dimensions_json,
+            detectedTagsJson: env.detected_tags_json,
+          }
+        : await findPassedInspectForFile(ctx, baseFile);
+      if (!reused) {
+        allPassed = false;
+      } else {
+        totalPages = reused.pageCount;
+        if (totalPages > SIGN_MAX_PAGES) {
+          throw new DomainError(
+            'SIGN_PAGE_LIMIT_EXCEEDED',
+            422,
+            `Total template pages (${totalPages}) exceed ${SIGN_MAX_PAGES} page limit`,
+          );
+        }
+      }
+      docSeeds.push({
+        docIndex: 1,
+        title: neutralDocTitle(1),
+        fileId: baseFile.id,
+        storageKey: baseFile.storage_key,
+        generation: baseFile.generation,
+        sourceSha256: baseFile.sha256,
+        inspectStatus: reused ? 'passed' : 'pending',
+        pageCount: reused ? reused.pageCount : null,
+        pageDimensionsJson: reused ? reused.pageDimensionsJson : null,
+        detectedTagsJson: reused ? reused.detectedTagsJson : null,
+      });
+    }
+
+    const inspectStatus: 'pending' | 'passed' = allPassed ? 'passed' : 'pending';
+    const desiredStatus = input.status ?? (allPassed ? 'active' : 'draft');
+    if (desiredStatus === 'active' && inspectStatus !== 'passed') {
+      throw new DomainError('SIGN_TEMPLATE_NOT_INSPECTED', 409, 'Source PDF must pass inspection before template becomes active');
+    }
+
+    // Reject files that belong to any externally archived signed contract or were generated by a Word merge
+    // (catches duplicated or revised envelopes that reuse a previously merged or externally signed PDF).
+    const seedFileIds = Array.from(new Set(docSeeds.map((s) => s.fileId)));
+    const seedSha256s = Array.from(new Set(docSeeds.map((s) => s.sourceSha256)));
+    if (seedFileIds.length > 0) {
+      const restrictedKinds = ['external_archived', 'crm_quote', 'crm_order', 'project_acceptance'] as const;
+      const restrictedDirect = await ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .select(['source_kind'])
+        .where('org_id', '=', ctx.orgId)
+        .where('source_kind', 'in', restrictedKinds)
+        .where('source_file_id', 'in', seedFileIds)
+        .limit(1)
+        .executeTakeFirst();
+      const restrictedDoc = restrictedDirect
+        ? restrictedDirect
+        : await ctx.trx
+            .selectFrom('ludy_sign.envelope_document as ed')
+            .innerJoin('ludy_sign.envelope as e', (join) =>
+              join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+            )
+            .select(['e.source_kind'])
+            .where('ed.org_id', '=', ctx.orgId)
+            .where('e.source_kind', 'in', restrictedKinds)
+            .where('ed.file_id', 'in', seedFileIds)
+            .limit(1)
+            .executeTakeFirst();
+      if (restrictedDoc) {
+        if (restrictedDoc.source_kind === 'external_archived') {
+          throw new DomainError(
+            'SIGN_EXTERNAL_ARCHIVE_UNSUPPORTED',
+            409,
+            'Externally archived signed contracts already contain baked-in signatures and cannot be converted into reusable templates',
+          );
+        }
+        throw new DomainError(
+          'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+          409,
+          'Envelopes generated from quotes, orders, or project acceptances contain customer-specific values in the PDF and cannot be converted into reusable templates',
+        );
+      }
+    }
+    if (seedSha256s.length > 0) {
+      const { rows: mergedRows } = await sql<{ found: number }>`
+        SELECT 1 AS found
+        FROM ludy_sign.signing_event
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND event_type = 'document_inspected'
+          AND document_sha256 = ANY(${seedSha256s}::text[])
+          AND payload_json ? 'mergedFromDocxSha256'
+        LIMIT 1
+      `.execute(ctx.trx);
+      if (mergedRows.length > 0) {
+        throw new DomainError(
+          'SIGN_MERGED_ENVELOPE_CONTAINS_VALUES',
+          409,
+          'Envelopes generated from Word merge templates contain filled counterparty values in the PDF; duplicate the source template instead',
+        );
+      }
+    }
+
+    const serializeJson = (v: unknown): string | null =>
+      v === null || v === undefined ? null : typeof v === 'string' ? v : JSON.stringify(v);
+
+    const firstDoc = docSeeds[0]!;
+    const routingMode = input.routingMode ?? env.routing_mode;
+    const tpl = await ctx.trx
+      .insertInto('ludy_sign.template')
+      .values({
+        org_id: ctx.orgId,
+        title: resolvedTitle,
+        description: input.description ?? null,
+        routing_mode: routingMode,
+        approval_mode: 'sequential',
+        allow_delegation: input.allowDelegation ?? env.allow_delegation,
+        // Strictly strip envelope invite subject/message/summary to avoid leaking counterparty PII.
+        subject: input.subject ?? null,
+        message: input.message ?? null,
+        expires_in_hours: input.expiresInHours ?? null,
+        source_file_id: firstDoc.fileId,
+        source_storage_key: firstDoc.storageKey,
+        source_generation: firstDoc.generation,
+        source_sha256: firstDoc.sourceSha256,
+        merge_variables_json: '[]',
+        inspect_status: inspectStatus,
+        page_count: allPassed ? firstDoc.pageCount : null,
+        page_dimensions_json: allPassed ? serializeJson(firstDoc.pageDimensionsJson) : null,
+        detected_tags_json: allPassed ? serializeJson(firstDoc.detectedTagsJson) : null,
+        share_summary_with_signers: false,
+        shared_summary_json: null,
+        status: desiredStatus,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'status', 'inspect_status', 'version'])
+      .executeTakeFirstOrThrow();
+
+    const insertedDocs = await ctx.trx
+      .insertInto('ludy_sign.template_document')
+      .values(
+        docSeeds.map((seed) => ({
+          org_id: ctx.orgId,
+          template_id: tpl.id,
+          doc_index: seed.docIndex,
+          title: seed.title,
+          file_id: seed.fileId,
+          storage_key: seed.storageKey,
+          generation: seed.generation,
+          source_sha256: seed.sourceSha256,
+          merge_variables_json: '[]',
+          inspect_status: seed.inspectStatus,
+          page_count: seed.pageCount,
+          page_dimensions_json: serializeJson(seed.pageDimensionsJson),
+          detected_tags_json: serializeJson(seed.detectedTagsJson),
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })),
+      )
+      .returning(['id', 'doc_index', 'inspect_status'])
+      .execute();
+
+    // Select structural columns plus name/email/phone ONLY in memory for scrubbing personal identifiers from field labels
+    // (never persisted to template_role or returned).
+    const envSigners = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select([
+        'id',
+        'role_key',
+        'signer_role',
+        'routing_order',
+        'delivery_mode',
+        'require_email_otp',
+        'name',
+        'email',
+        'phone',
+        'delegated_from_name',
+        'delegated_from_email',
+        'created_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .orderBy('routing_order', 'asc')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(SIGN_MAX_SIGNERS)
+      .forShare()
+      .execute();
+
+    const slugifyPii = (value: string): string =>
+      value
+        .replace(/[đĐ]/g, 'd')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+
+    const piiSlugTokens: string[] = [];
+    const piiDigitTokens: string[] = [];
+    const addPiiText = (value: string | null | undefined) => {
+      const slug = value ? slugifyPii(value) : '';
+      if (slug && slug.length >= 3) piiSlugTokens.push(slug);
+    };
+    for (const s of envSigners) {
+      addPiiText(s.name);
+      addPiiText(s.email);
+      addPiiText(s.delegated_from_name);
+      addPiiText(s.delegated_from_email);
+      const phoneDigits = s.phone?.replace(/\D+/g, '') ?? '';
+      if (phoneDigits.length >= 7) {
+        piiDigitTokens.push(phoneDigits);
+        if (phoneDigits.startsWith('84') && phoneDigits.length >= 9) {
+          piiDigitTokens.push(`0${phoneDigits.slice(2)}`);
+        } else if (phoneDigits.startsWith('0') && phoneDigits.length >= 8) {
+          piiDigitTokens.push(`84${phoneDigits.slice(1)}`);
+        }
+      }
+    }
+    const containsPii = (value: string): boolean => {
+      const paddedSlug = `_${slugifyPii(value)}_`;
+      if (paddedSlug.length > 2 && piiSlugTokens.some((tok) => paddedSlug.includes(`_${tok}_`))) {
+        return true;
+      }
+      const digits = value.replace(/\D+/g, '');
+      return digits.length >= 7 && piiDigitTokens.some((tok) => digits.includes(tok));
+    };
+    const sanitizeFieldLabel = (label: string | null): string | null => {
+      if (!label) return null;
+      return containsPii(label) ? null : label;
+    };
+
+    const signerToTemplateRole = new Map<string, { id: string; signerRole: string; routingOrder: number }>();
+    let rolesCount = 0;
+    let fieldsCount = 0;
+
+    if (envSigners.length > 0) {
+      let signerIdx = 0;
+      let approverIdx = 0;
+      let ccIdx = 0;
+      const cleanRoleKeyPattern = /^r[1-9]\d*$/;
+      const usedRoleKeys = new Set<string>(
+        envSigners.flatMap((s) => (s.role_key && cleanRoleKeyPattern.test(s.role_key) ? [s.role_key] : [])),
+      );
+      let fallbackIdx = 1;
+      const allocateFallbackKey = (): string => {
+        while (usedRoleKeys.has(`r${fallbackIdx}`)) {
+          fallbackIdx += 1;
+        }
+        const key = `r${fallbackIdx}`;
+        usedRoleKeys.add(key);
+        fallbackIdx += 1;
+        return key;
+      };
+      const assignedKeys = new Set<string>();
+      const roleValues = envSigners.map((s) => {
+        let kindIndex = 0;
+        if (s.signer_role === 'cc') {
+          kindIndex = ccIdx;
+          ccIdx += 1;
+        } else if (s.signer_role === 'approver') {
+          kindIndex = approverIdx;
+          approverIdx += 1;
+        } else {
+          kindIndex = signerIdx;
+          signerIdx += 1;
+        }
+        const roleKey =
+          s.role_key && cleanRoleKeyPattern.test(s.role_key) && !assignedKeys.has(s.role_key)
+            ? s.role_key
+            : allocateFallbackKey();
+        assignedKeys.add(roleKey);
+        return {
+          org_id: ctx.orgId,
+          template_id: tpl.id,
+          role_key: roleKey,
+          signer_role: s.signer_role,
+          role_label: buildGenericReusableRoleLabel(kindIndex, s.signer_role, roleLabelStyle),
+          routing_order: s.routing_order,
+          delivery_mode: s.delivery_mode,
+          require_email_otp: s.signer_role === 'cc' ? false : s.require_email_otp,
+          fixed_user_id: null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        };
+      });
+
+      let insertedRoles: Array<{ id: string }>;
+      try {
+        insertedRoles = await ctx.trx
+          .insertInto('ludy_sign.template_role')
+          .values(roleValues)
+          .returning(['id'])
+          .execute();
+      } catch (err) {
+        rethrowSignInvalidSigner(err);
+      }
+      rolesCount = insertedRoles.length;
+      envSigners.forEach((s, idx) => {
+        const inserted = insertedRoles[idx];
+        if (inserted) {
+          signerToTemplateRole.set(s.id, {
+            id: inserted.id,
+            signerRole: s.signer_role,
+            routingOrder: s.routing_order,
+          });
+        }
+      });
+
+      // Select ONLY layout/schema columns from ludy_sign.field (never value_text, value_checked, signature_png_base64, or KYC attachments).
+      const envFields = await ctx.trx
+        .selectFrom('ludy_sign.field')
+        .select([
+          'document_id',
+          'signer_id',
+          'field_type',
+          'page_number',
+          'x_norm',
+          'y_norm',
+          'w_norm',
+          'h_norm',
+          'label',
+          'required',
+          'font_size_pt',
+          'options_json',
+          'field_key',
+          'condition_json',
+          'formula_json',
+          'validation_json',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .orderBy('page_number', 'asc')
+        .orderBy('id', 'asc')
+        .limit(SIGN_MAX_FIELDS)
+        .forShare()
+        .execute();
+
+      const existingSafeKeys = new Set<string>(
+        envFields.flatMap((f) => (f.field_key && !containsPii(f.field_key) ? [f.field_key] : [])),
+      );
+      const fieldKeyRemap = new Map<string, string>();
+      const fieldTypeCounters = new Map<string, number>();
+      const allocateNeutralKey = (fieldType: string): string => {
+        let counter = (fieldTypeCounters.get(fieldType) ?? 0) + 1;
+        while (existingSafeKeys.has(`${fieldType}_${counter}`)) {
+          counter += 1;
+        }
+        fieldTypeCounters.set(fieldType, counter);
+        const key = `${fieldType}_${counter}`;
+        existingSafeKeys.add(key);
+        return key;
+      };
+      for (const f of envFields) {
+        if (f.field_key && containsPii(f.field_key) && !fieldKeyRemap.has(f.field_key)) {
+          fieldKeyRemap.set(f.field_key, allocateNeutralKey(f.field_type));
+        }
+      }
+      const remapFieldKey = (key: string | null): string | null =>
+        key ? (fieldKeyRemap.get(key) ?? key) : null;
+
+      // Pre-scrub choice options & pricing tables so condition rules referencing a scrubbed option value can be remapped cleanly.
+      const optionRemapByKey = new Map<string, Map<string, string>>();
+      const scrubbedOptionsByFieldIndex = new Map<number, ReturnType<typeof parseFieldOptions>>();
+      envFields.forEach((f, idx) => {
+        const parsed = parseFieldOptions(f.options_json);
+        if (!parsed) {
+          scrubbedOptionsByFieldIndex.set(idx, null);
+          return;
+        }
+        if (Array.isArray(parsed)) {
+          const taken = new Set<string>(parsed.filter((opt) => !containsPii(opt)));
+          const localMap = new Map<string, string>();
+          let optCounter = 1;
+          const nextOpts = parsed.map((opt) => {
+            if (!containsPii(opt)) return opt;
+            const prefix = roleLabelStyle === 'signer_en' ? 'Option' : 'Lựa chọn';
+            while (taken.has(`${prefix} ${optCounter}`)) {
+              optCounter += 1;
+            }
+            const neutral = `${prefix} ${optCounter}`;
+            optCounter += 1;
+            taken.add(neutral);
+            localMap.set(opt, neutral);
+            return neutral;
+          });
+          if (localMap.size > 0 && f.field_key) {
+            optionRemapByKey.set(f.field_key, localMap);
+          }
+          scrubbedOptionsByFieldIndex.set(idx, nextOpts);
+          return;
+        }
+        // Pricing table config: neutralize package/addon names matching PII and drop matching descriptions.
+        const pkgPrefix = roleLabelStyle === 'signer_en' ? 'Package' : 'Gói';
+        const addonPrefix = roleLabelStyle === 'signer_en' ? 'Add-on' : 'Tùy chọn';
+        scrubbedOptionsByFieldIndex.set(idx, {
+          ...parsed,
+          packages: parsed.packages.map((pkg, pIdx) => ({
+            ...pkg,
+            name: containsPii(pkg.name) ? `${pkgPrefix} ${pIdx + 1}` : pkg.name,
+            ...(pkg.description !== undefined
+              ? { description: containsPii(pkg.description) ? undefined : pkg.description }
+              : {}),
+          })),
+          addons: parsed.addons.map((addon, aIdx) => ({
+            ...addon,
+            name: containsPii(addon.name) ? `${addonPrefix} ${aIdx + 1}` : addon.name,
+            ...(addon.description !== undefined
+              ? { description: containsPii(addon.description) ? undefined : addon.description }
+              : {}),
+          })),
+        });
+      });
+
+      const clonedFields = envFields.flatMap((f, idx) => {
+        const targetDocIndex =
+          f.document_id !== null && envDocIdToDocIndex.size > 0
+            ? envDocIdToDocIndex.get(f.document_id)
+            : 1;
+        if (!targetDocIndex) return [];
+        const mappedRole = signerToTemplateRole.get(f.signer_id);
+        if (!mappedRole || mappedRole.signerRole === 'cc') return [];
+        const effectiveFieldKey = remapFieldKey(f.field_key ?? null);
+        const clonedOptions = scrubbedOptionsByFieldIndex.get(idx) ?? null;
+        const rawCondition = parseFieldCondition(f.condition_json);
+        let clonedCondition: ReturnType<typeof parseFieldCondition> = null;
+        if (rawCondition) {
+          const keptRules = rawCondition.rules.flatMap((rule) => {
+            const remappedKey = fieldKeyRemap.get(rule.fieldKey) ?? rule.fieldKey;
+            const optMap = optionRemapByKey.get(rule.fieldKey);
+            let nextValue = rule.value;
+            if (nextValue !== undefined) {
+              if (optMap?.has(nextValue)) {
+                nextValue = optMap.get(nextValue)!;
+              } else if (
+                rule.op !== 'gt' &&
+                rule.op !== 'gte' &&
+                rule.op !== 'lt' &&
+                rule.op !== 'lte' &&
+                containsPii(nextValue)
+              ) {
+                return [];
+              }
+            }
+            return [
+              {
+                ...rule,
+                fieldKey: remappedKey,
+                ...(nextValue !== undefined ? { value: nextValue } : {}),
+              },
+            ];
+          });
+          clonedCondition = keptRules.length > 0 ? { ...rawCondition, rules: keptRules } : null;
+        }
+        const rawFormula = parseFieldFormula(f.formula_json);
+        const clonedFormula =
+          rawFormula && fieldKeyRemap.size > 0
+            ? {
+                ...rawFormula,
+                expression: rawFormula.expression.replace(
+                  /\b[a-zA-Z_][a-zA-Z0-9_]*\b/g,
+                  (ident) => fieldKeyRemap.get(ident) ?? ident,
+                ),
+              }
+            : rawFormula;
+        const clonedValidationRaw = parseFieldValidation(f.validation_json);
+        const clonedValidation =
+          clonedValidationRaw && clonedValidationRaw.hint
+            ? {
+                ...clonedValidationRaw,
+                ...(sanitizeFieldLabel(clonedValidationRaw.hint)
+                  ? { hint: sanitizeFieldLabel(clonedValidationRaw.hint)! }
+                  : { hint: undefined }),
+              }
+            : clonedValidationRaw;
+        return [
+          {
+            row: {
+              org_id: ctx.orgId,
+              template_id: tpl.id,
+              template_role_id: mappedRole.id,
+              doc_index: targetDocIndex,
+              field_key: effectiveFieldKey,
+              field_type: f.field_type,
+              page_number: f.page_number,
+              x_norm: String(f.x_norm),
+              y_norm: String(f.y_norm),
+              w_norm: String(f.w_norm),
+              h_norm: String(f.h_norm),
+              label: sanitizeFieldLabel(f.label),
+              required: f.required,
+              font_size_pt: f.font_size_pt,
+              options_json: serializeFieldOptionsForType(f.field_type, clonedOptions),
+              condition_json: serializeFieldCondition(f.field_type, clonedCondition),
+              formula_json: serializeFieldFormula(f.field_type, clonedFormula),
+              validation_json: serializeFieldValidation(f.field_type, clonedValidation),
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            },
+            logicNode: {
+              fieldKey: effectiveFieldKey,
+              fieldType: f.field_type,
+              ownerId: mappedRole.id,
+              routingOrder: mappedRole.routingOrder,
+              condition: clonedCondition,
+              formula: clonedFormula,
+            },
+          },
+        ];
+      });
+
+      if (clonedFields.length > 0) {
+        const logicCheck = validateSignFieldLogicGraph(
+          clonedFields.map((item) => item.logicNode),
+          { routingMode },
+        );
+        if (!logicCheck.ok) {
+          throw new DomainError('SIGN_INVALID_FIELD', 422, logicCheck.errors[0] ?? 'Invalid field logic');
+        }
+        await ctx.trx
+          .insertInto('ludy_sign.template_field')
+          .values(clonedFields.map((item) => item.row))
+          .execute();
+        fieldsCount = clonedFields.length;
+      }
+    }
+
+    const pendingInserted = insertedDocs.filter((d) => d.inspect_status === 'pending');
+    if (pendingInserted.length > 0) {
+      if (insertedDocs.length === 1) {
+        await ctx.emit('sign.template.inspect_queued', { templateId: tpl.id });
+      } else {
+        for (const pd of pendingInserted) {
+          await ctx.emit('sign.template.document_inspect_queued', {
+            templateId: tpl.id,
+            documentId: pd.id,
+          });
+        }
+      }
+    }
+
+    ctx.audit({
+      templateId: tpl.id,
+      sourceEnvelopeId: env.id,
+      status: tpl.status,
+      inspectStatus,
+      documentCount: insertedDocs.length,
+      rolesCount,
+      fieldsCount,
+      strippedPii: true,
+    });
+
+    return {
+      templateId: tpl.id,
+      title: resolvedTitle,
+      status: tpl.status,
+      inspectStatus,
+      version: tpl.version,
+      rolesCount,
+      fieldsCount,
+      documentCount: insertedDocs.length,
+      strippedPii: true as const,
+    };
+  },
+});
+
 export const signTemplateCommands: SignCommandList = [
   templateCreate,
+  templateCreateFromEnvelope,
   templateInstallStarter,
   templateInspectComplete,
   templateUpdate,

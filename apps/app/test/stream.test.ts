@@ -387,11 +387,12 @@ describe('invalidateHint', () => {
     const counts = orpc.conversations.counts.queryKey({ input: {} });
     const postCounts = orpc.conversations.postCounts.queryKey({ input: { posts: [{ connectionId: P1, externalPostId: 'post-1' }] } });
     const youtube = orpc.conversations.youtubeComments.queryKey({ input: {} });
+    const workloadDigest = orpc.conversations.workloadDigest.queryKey({ input: { days: 7 } });
     const thread1 = orpc.conversations.get.queryKey({ input: { conversationId: CONV1 } });
     const thread2 = orpc.conversations.get.queryKey({ input: { conversationId: CONV2 } });
     const me = orpc.me.get.queryKey();
     const seed = (key: QueryKey) => qc.setQueryData(key, {});
-    for (const key of [list, searchList, olderSlice, counts, postCounts, youtube, thread1, thread2, me]) seed(key);
+    for (const key of [list, searchList, olderSlice, counts, postCounts, youtube, workloadDigest, thread1, thread2, me]) seed(key);
     await invalidateHint(qc, { type: 'conversation', id: CONV1 });
     expect(qc.getQueryState(list)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(searchList)?.isInvalidated).toBe(true);
@@ -399,6 +400,7 @@ describe('invalidateHint', () => {
     expect(qc.getQueryState(counts)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(postCounts)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(youtube)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(workloadDigest)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(thread1)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(thread2)?.isInvalidated).toBe(false);
     expect(qc.getQueryState(me)?.isInvalidated).toBe(false);

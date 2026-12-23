@@ -12,6 +12,7 @@ import {
   type DealBulkUpdate,
   type DealBulkUpdateResult,
   type PipelineStage,
+  type SalesPipeline,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -27,6 +28,7 @@ import {
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { useLocaleSetting } from '../i18n/provider.tsx';
+import { activePipelinesOf, activeStagesOf } from '../lib/pipelines.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { buildDealsCsv, dealsCsvFilename, downloadDealsCsv } from '../lib/deal-csv-export.ts';
 import { formatDate } from '../lib/format.ts';
@@ -45,6 +47,7 @@ export interface DealBulkBarProps {
   cappedAtMax: boolean;
   canEdit: boolean;
   stages: readonly PipelineStage[];
+  pipelines?: readonly SalesPipeline[] | undefined;
   members: readonly Member[];
   orgSlug?: string | undefined;
   onClearSelection: () => void;
@@ -56,6 +59,7 @@ export function DealBulkBar({
   cappedAtMax,
   canEdit,
   stages,
+  pipelines = [],
   members,
   orgSlug,
   onClearSelection,
@@ -142,7 +146,18 @@ export function DealBulkBar({
   };
 
   const count = selectedDeals.length;
-  const selectedStage = stages.find((s) => s.id === targetStageId) ?? null;
+  const activePipelines = activePipelinesOf(pipelines);
+  const selectableStages = activeStagesOf(stages, pipelines);
+  const selectedStage = selectableStages.find((s) => s.id === targetStageId) ?? null;
+  const selectedStagePipeline =
+    activePipelines.length >= 2 && selectedStage?.pipelineId
+      ? (activePipelines.find((p) => p.id === selectedStage.pipelineId) ?? null)
+      : null;
+  const selectedStageTarget = selectedStage
+    ? selectedStagePipeline
+      ? `${selectedStagePipeline.name} · ${selectedStage.name}`
+      : selectedStage.name
+    : '';
   const selectedMember =
     targetOwnerChoice && targetOwnerChoice !== UNASSIGNED_SENTINEL
       ? (members.find((m) => m.userId === targetOwnerChoice) ?? null)
@@ -362,11 +377,29 @@ export function DealBulkBar({
                         }}
                       >
                         <option value="">{t('bulk.stagePlaceholder')}</option>
-                        {stages.map((stage) => (
-                          <option key={stage.id} value={stage.id}>
-                            {stage.name}
-                          </option>
-                        ))}
+                        {(() => {
+                          const hasTagged = selectableStages.some((s) => Boolean(s.pipelineId));
+                          if (activePipelines.length >= 2 && hasTagged) {
+                            return activePipelines.map((pipeline) => {
+                              const groupStages = selectableStages.filter((s) => s.pipelineId === pipeline.id);
+                              if (groupStages.length === 0) return null;
+                              return (
+                                <optgroup key={pipeline.id} label={pipeline.name}>
+                                  {groupStages.map((stage) => (
+                                    <option key={stage.id} value={stage.id}>
+                                      {stage.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              );
+                            });
+                          }
+                          return selectableStages.map((stage) => (
+                            <option key={stage.id} value={stage.id}>
+                              {stage.name}
+                            </option>
+                          ));
+                        })()}
                       </NativeSelect>
                     )}
                   </Field>
@@ -444,7 +477,7 @@ export function DealBulkBar({
                   className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground"
                 >
                   {modalAction === 'move_stage' && selectedStage
-                    ? t('bulk.confirmSummary.move_stage', { count, target: selectedStage.name })
+                    ? t('bulk.confirmSummary.move_stage', { count, target: selectedStageTarget })
                     : modalAction === 'reassign_owner'
                       ? t('bulk.confirmSummary.reassign_owner', { count, target: targetOwnerLabel })
                       : clearCloseDate

@@ -78,6 +78,7 @@ import {
   HR_PAYSLIP_DISPUTE_REASON_MAX,
   payslipFailureMessageKey,
   resolveGlobalPayslipDeductions,
+  resolvePayslipsSectionPacks,
   varianceDriverMessageKey,
   type HrCoworkerPayslipExplainResult,
   type HrPayslipDetail,
@@ -981,15 +982,17 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
   const pitSummary = hubData?.pitSummary ?? null;
   const aiStatus = aiStatusQuery.data ?? null;
   const detailCurrency = resolveHrCurrency(activeDetail?.currency, baseCurrency);
-  const detailPack = resolveHrLocalizationPack(activeDetail?.localizationPack, localizationPack);
+  const { screenPack, detailPack, variancePack, ytdPack } = resolvePayslipsSectionPacks({
+    orgLocalizationPack: localizationPack,
+    detailLocalizationPack: activeDetail?.localizationPack,
+    varianceCurrentLocalizationPack: variance?.current?.localizationPack,
+  });
   const isGlobalDetail = isGlobalHrPack(detailPack);
-  const screenPack = resolveHrLocalizationPack(
-    activeDetail?.localizationPack ?? variance?.current?.localizationPack,
-    localizationPack,
-  );
   const isGlobalScreen = isGlobalHrPack(screenPack);
+  const isGlobalVariance = isGlobalHrPack(variancePack);
+  const isGlobalYtd = isGlobalHrPack(ytdPack);
   const varianceCurrency = resolveHrCurrency(variance?.current?.currency, baseCurrency);
-  const visibleVarianceRows = getVisibleVarianceComponentRows(screenPack);
+  const visibleVarianceRows = getVisibleVarianceComponentRows(variancePack);
   const globalDeductions =
     activeDetail && breakdown && isGlobalDetail
       ? resolveGlobalPayslipDeductions(activeDetail, breakdown)
@@ -1774,7 +1777,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
             </View>
 
             {(() => {
-              const visibleDrivers = isGlobalScreen
+              const visibleDrivers = isGlobalVariance
                 ? variance.drivers.filter((driver) => driver !== 'insurance_changed')
                 : variance.drivers;
               if (visibleDrivers.length === 0) return null;
@@ -1785,7 +1788,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                       key={driver}
                       tone="info"
                       label={t(
-                        isGlobalScreen && driver === 'pit_changed'
+                        isGlobalVariance && driver === 'pit_changed'
                           ? 'hr.payslips.global.variance.drivers.pit_changed'
                           : varianceDriverMessageKey(driver),
                       )}
@@ -1813,7 +1816,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                   const diffVal = variance.deltas![row.key];
                   const tone = deltaTone(diffVal, row.invertGood);
                   const rowLabel =
-                    isGlobalScreen && row.key === 'pit'
+                    isGlobalVariance && row.key === 'pit'
                       ? t('hr.payslips.global.variance.components.pit')
                       : t(`hr.payslips.variance.components.${row.key}` as MessageKey);
                   return (
@@ -1874,7 +1877,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
           <Badge
             tone="info"
             label={
-              isGlobalScreen
+              isGlobalVariance
                 ? t('hr.payslips.global.variance.privacyBadge', { currency: varianceCurrency })
                 : t('hr.payslips.variance.privacyBadge')
             }
@@ -1968,7 +1971,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
               ) : null}
 
               <Text style={[styles.meta, { color: palette.muted }]}>
-                {isGlobalScreen
+                {isGlobalVariance
                   ? t('hr.payslips.global.variance.lyDisclaimer', { currency: varianceCurrency })
                   : t('hr.payslips.variance.lyDisclaimer')}
               </Text>
@@ -1988,12 +1991,12 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         ]}
       >
         <SectionHeading>
-          {isGlobalScreen ? t('hr.payslips.global.ytd.heading') : t('hr.payslips.pit.heading')}
+          {isGlobalYtd ? t('hr.payslips.global.ytd.heading') : t('hr.payslips.pit.heading')}
         </SectionHeading>
 
         <View style={{ gap: 6 }}>
           <Text style={[styles.meta, { color: palette.muted }]}>
-            {isGlobalScreen
+            {isGlobalYtd
               ? t('hr.payslips.global.ytd.yearLabel')
               : t('hr.payslips.pit.taxYearLabel')}
           </Text>
@@ -2010,7 +2013,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         </View>
 
         {pitSummary ? (
-          isGlobalScreen ? (
+          isGlobalYtd ? (
             <>
               <View style={styles.actionsRow}>
                 <Badge

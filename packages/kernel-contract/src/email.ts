@@ -23,6 +23,47 @@ export const EMAIL_DELIVERABILITY_STATUSES = ['healthy', 'warning', 'paused'] as
 export type EmailDeliverabilityStatus = (typeof EMAIL_DELIVERABILITY_STATUSES)[number];
 export const EMAIL_MAIL_PROVIDERS = ['ses', 'resend', 'postmark', 'smtp', 'log'] as const;
 export type EmailMailProvider = (typeof EMAIL_MAIL_PROVIDERS)[number];
+export const EMAIL_BYO_PROVIDERS = ['resend', 'ses', 'postmark'] as const;
+export type EmailByoProvider = (typeof EMAIL_BYO_PROVIDERS)[number];
+export const EMAIL_PROVIDER_ACCOUNT_STATUSES = ['active', 'auth_error'] as const;
+export type EmailProviderAccountStatus = (typeof EMAIL_PROVIDER_ACCOUNT_STATUSES)[number];
+export const EMAIL_PROVIDER_HEALTH_CHECK_STATUSES = ['untested', 'ok', 'auth_error', 'error'] as const;
+export type EmailProviderHealthCheckStatus = (typeof EMAIL_PROVIDER_HEALTH_CHECK_STATUSES)[number];
+export const EMAIL_PROVIDER_SES_REGIONS = [
+  'us-east-1',
+  'us-east-2',
+  'us-west-1',
+  'us-west-2',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'ap-northeast-1',
+  'ap-northeast-2',
+  'ap-south-1',
+  'eu-west-1',
+  'eu-west-2',
+  'eu-west-3',
+  'eu-central-1',
+  'eu-north-1',
+  'ca-central-1',
+  'sa-east-1',
+] as const;
+export type EmailProviderSesRegion = (typeof EMAIL_PROVIDER_SES_REGIONS)[number];
+export const EMAIL_PROVIDER_ACCOUNT_BINDING = 'email_provider_account' as const;
+export const EMAIL_PROVIDER_SECRET_PURPOSES = ['outbound', 'webhook'] as const;
+export type EmailProviderSecretPurpose = (typeof EMAIL_PROVIDER_SECRET_PURPOSES)[number];
+export function emailProviderSecretBinding(
+  orgId: string,
+  provider: EmailByoProvider,
+  accountId: string,
+  purpose: EmailProviderSecretPurpose,
+): { orgId: string; provider: string; externalAccountId: string } {
+  return {
+    orgId,
+    provider: `${EMAIL_PROVIDER_ACCOUNT_BINDING}:${provider}:${purpose}`,
+    externalAccountId: accountId,
+  };
+}
+export const EMAIL_PROVIDER_WEBHOOK_PATH_PREFIX = '/webhooks/mail/org' as const;
 export const EMAIL_RECORD_PURPOSES = ['verify', 'spf', 'dkim', 'dmarc'] as const;
 export type EmailRecordPurpose = (typeof EMAIL_RECORD_PURPOSES)[number];
 export const EMAIL_STREAMS = ['system', 'transactional', 'marketing'] as const;
@@ -181,6 +222,7 @@ export const zEmailSenderDomainRecordCheck = z.strictObject({
   id: zId,
   txtOk: z.boolean(),
   spfOk: z.boolean(),
+  spfCheckedInclude: z.string().max(253).nullable().optional(),
   dkimOk: z.boolean(),
   dmarcPresent: z.boolean(),
   dmarcPolicy: z.enum(EMAIL_DMARC_POLICIES).nullable().optional(),
@@ -2985,6 +3027,16 @@ export const zEmailDeliverabilityDomainItem = z.strictObject({
 });
 export type EmailDeliverabilityDomainItem = z.infer<typeof zEmailDeliverabilityDomainItem>;
 
+export const zEmailProviderByoSummary = z.strictObject({
+  provider: z.enum(EMAIL_BYO_PROVIDERS),
+  status: z.enum(EMAIL_PROVIDER_ACCOUNT_STATUSES),
+  webhookConfigured: z.boolean(),
+  lastHealthCheckStatus: z.enum(EMAIL_PROVIDER_HEALTH_CHECK_STATUSES),
+  lastHealthCheckAt: z.iso.datetime({ offset: true }).nullable(),
+  lastErrorCode: z.string().nullable(),
+});
+export type EmailProviderByoSummary = z.infer<typeof zEmailProviderByoSummary>;
+
 export const zEmailDeliverabilityHealth = z.strictObject({
   marketing: zEmailDeliverabilityStreamHealth,
   apiV1: zEmailDeliverabilityStreamHealth,
@@ -3002,6 +3054,7 @@ export const zEmailDeliverabilityHealth = z.strictObject({
     complaintsSupported: z.boolean(),
     requireVerifiedDomain: z.boolean(),
     spfInclude: z.string().nullable(),
+    byoProvider: zEmailProviderByoSummary.nullable().optional(),
   }),
   domains: z.array(zEmailDeliverabilityDomainItem),
 });
@@ -3083,6 +3136,212 @@ export const zEmailSuppressionRemoveResult = z.strictObject({
   liftedAt: z.iso.datetime({ offset: true }),
 });
 export type EmailSuppressionRemoveResult = z.infer<typeof zEmailSuppressionRemoveResult>;
+
+// Wave C5b (#11940): Per-org opt-in BYO email provider accounts (Resend, Amazon SES, Postmark).
+// Secrets are sealed with CredentialBroker in definer-only ludy_email.provider_account_secret and NEVER returned by read APIs.
+export const zEmailProviderAccountView = z.strictObject({
+  id: zId,
+  provider: z.enum(EMAIL_BYO_PROVIDERS),
+  status: z.enum(EMAIL_PROVIDER_ACCOUNT_STATUSES),
+  webhookPath: z.string().min(1).max(160),
+  webhookUrl: z.string().min(1).max(512).nullable(),
+  webhookConfigured: z.boolean(),
+  maskedKeyHint: z.string().min(1).max(32),
+  sesRegion: z.enum(EMAIL_PROVIDER_SES_REGIONS).nullable(),
+  sesConfigurationSet: z.string().min(1).max(64).nullable(),
+  sesSnsTopicArn: z.string().min(1).max(256).nullable(),
+  postmarkMessageStream: z.string().min(1).max(64).nullable(),
+  postmarkBroadcastStream: z.string().min(1).max(64).nullable(),
+  postmarkWebhookSecretHeader: z.string().min(1).max(64).nullable(),
+  lastHealthCheckAt: z.iso.datetime({ offset: true }).nullable(),
+  lastHealthCheckStatus: z.enum(EMAIL_PROVIDER_HEALTH_CHECK_STATUSES),
+  lastErrorCode: z.string().min(1).max(64).nullable(),
+  lastErrorAt: z.iso.datetime({ offset: true }).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type EmailProviderAccountView = z.infer<typeof zEmailProviderAccountView>;
+
+export const zEmailProviderGetResult = z.strictObject({
+  mode: z.enum(['platform', 'byo']),
+  platformProvider: z.enum(EMAIL_MAIL_PROVIDERS),
+  canManage: z.boolean(),
+  account: zEmailProviderAccountView.nullable(),
+});
+export type EmailProviderGetResult = z.infer<typeof zEmailProviderGetResult>;
+
+const zNonEmptySecret = z.string().trim().min(1).max(512);
+const zOptionalSecret = z.string().trim().max(512).optional();
+const zSesConfigSet = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_-]{1,64}$/)
+  .nullable()
+  .optional();
+const zSesSnsTopicArn = z
+  .string()
+  .trim()
+  .regex(/^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[^\s:]+$/)
+  .max(256)
+  .nullable()
+  .optional();
+const zPostmarkStream = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)
+  .nullable()
+  .optional();
+export const EMAIL_PROVIDER_RESERVED_POSTMARK_WEBHOOK_HEADERS: ReadonlySet<string> = new Set([
+  'authorization',
+  'connection',
+  'content-length',
+  'content-type',
+  'cookie',
+  'host',
+  'transfer-encoding',
+]);
+
+const zPostmarkWebhookHeader = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
+  .refine((v) => !EMAIL_PROVIDER_RESERVED_POSTMARK_WEBHOOK_HEADERS.has(v), 'reserved HTTP header name')
+  .nullable()
+  .optional();
+
+// Public oRPC input for email.providerConfigure: plaintext secrets arrive over TLS, are validated and sealed in rpc.ts,
+// and are NEVER passed to Runtime.execute or stored outside CredentialBroker envelopes.
+export const zEmailProviderConfigureCall = z.discriminatedUnion('provider', [
+  z.strictObject({
+    provider: z.literal('resend'),
+    apiKey: zOptionalSecret,
+    webhookSecret: zOptionalSecret,
+    clearWebhookSecret: z.boolean().optional(),
+    idempotencyKey: zId,
+  }),
+  z.strictObject({
+    provider: z.literal('ses'),
+    sesRegion: z.enum(EMAIL_PROVIDER_SES_REGIONS),
+    accessKeyId: zOptionalSecret,
+    secretAccessKey: zOptionalSecret,
+    sesConfigurationSet: zSesConfigSet,
+    sesSnsTopicArn: zSesSnsTopicArn,
+    idempotencyKey: zId,
+  }),
+  z.strictObject({
+    provider: z.literal('postmark'),
+    serverToken: zOptionalSecret,
+    postmarkMessageStream: zPostmarkStream,
+    postmarkBroadcastStream: zPostmarkStream,
+    postmarkWebhookSecretHeader: zPostmarkWebhookHeader,
+    webhookSecret: zOptionalSecret,
+    clearWebhookSecret: z.boolean().optional(),
+    webhookUsername: zOptionalSecret,
+    webhookPassword: zOptionalSecret,
+    clearWebhookBasicAuth: z.boolean().optional(),
+    idempotencyKey: zId,
+  }),
+]);
+export type EmailProviderConfigureCall = z.infer<typeof zEmailProviderConfigureCall>;
+
+export const zEmailProviderSealedEnvelope = z.strictObject({
+  keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
+  envelope: z.string().min(1).max(24_000),
+});
+export type EmailProviderSealedEnvelope = z.infer<typeof zEmailProviderSealedEnvelope>;
+
+// Internal Runtime.execute input for email.provider.configure (carries ONLY sealed envelopes, never plaintext secrets).
+// Outbound API credentials and inbound webhook verification secrets are sealed separately under distinct purposes and AAD bindings.
+export const zEmailProviderConfigureInput = z.strictObject({
+  accountId: zId,
+  provider: z.enum(EMAIL_BYO_PROVIDERS),
+  webhookKey: z.string().regex(/^[a-f0-9]{32}$/),
+  webhookConfigured: z.boolean(),
+  maskedKeyHint: z.string().trim().min(1).max(32),
+  sesRegion: z.enum(EMAIL_PROVIDER_SES_REGIONS).nullable().default(null),
+  sesConfigurationSet: zSesConfigSet.transform((v) => v ?? null),
+  sesSnsTopicArn: zSesSnsTopicArn.transform((v) => v ?? null),
+  postmarkMessageStream: zPostmarkStream.transform((v) => v ?? null),
+  postmarkBroadcastStream: zPostmarkStream.transform((v) => v ?? null),
+  postmarkWebhookSecretHeader: zPostmarkWebhookHeader.transform((v) => v ?? null),
+  credential: zEmailProviderSealedEnvelope.nullable().default(null),
+  webhookAction: z.enum(['keep', 'set', 'clear']).default('clear'),
+  webhookCredential: zEmailProviderSealedEnvelope.nullable().default(null),
+});
+export type EmailProviderConfigureInput = z.infer<typeof zEmailProviderConfigureInput>;
+
+export const zEmailProviderTestCall = z.strictObject({
+  idempotencyKey: zId,
+});
+export type EmailProviderTestCall = z.infer<typeof zEmailProviderTestCall>;
+
+export const zEmailProviderTestResult = z.strictObject({
+  ok: z.boolean(),
+  status: z.enum(['ok', 'auth_error', 'error']),
+  code: z.string().min(1).max(64),
+  checkedAt: z.iso.datetime({ offset: true }),
+  account: zEmailProviderAccountView,
+});
+export type EmailProviderTestResult = z.infer<typeof zEmailProviderTestResult>;
+
+export const zEmailProviderRecordHealthInput = z.strictObject({
+  accountId: zId,
+  ok: z.boolean(),
+  status: z.enum(['ok', 'auth_error', 'error']),
+  code: z.string().trim().min(1).max(64),
+  expectedAccountUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+export type EmailProviderRecordHealthInput = z.infer<typeof zEmailProviderRecordHealthInput>;
+
+export const zEmailProviderRecordAuthFailureInput = z.strictObject({
+  accountId: zId,
+  code: z.string().trim().min(1).max(64),
+  expectedCredentialGeneration: z.number().int().min(1).nullable().optional(),
+  expectedAccountUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+export type EmailProviderRecordAuthFailureInput = z.infer<typeof zEmailProviderRecordAuthFailureInput>;
+
+export const zEmailProviderDisconnectCall = z.strictObject({
+  idempotencyKey: zId,
+});
+export type EmailProviderDisconnectCall = z.infer<typeof zEmailProviderDisconnectCall>;
+
+export const zEmailProviderDisconnectResult = z.strictObject({
+  disconnected: z.literal(true),
+});
+export type EmailProviderDisconnectResult = z.infer<typeof zEmailProviderDisconnectResult>;
+
+export const zEmailProviderOutboundSecretPayload = z.discriminatedUnion('provider', [
+  z.strictObject({
+    provider: z.literal('resend'),
+    apiKey: zNonEmptySecret,
+  }),
+  z.strictObject({
+    provider: z.literal('ses'),
+    accessKeyId: zNonEmptySecret,
+    secretAccessKey: zNonEmptySecret,
+  }),
+  z.strictObject({
+    provider: z.literal('postmark'),
+    serverToken: zNonEmptySecret,
+  }),
+]);
+export type EmailProviderOutboundSecretPayload = z.infer<typeof zEmailProviderOutboundSecretPayload>;
+
+export const zEmailProviderWebhookSecretPayload = z.discriminatedUnion('provider', [
+  z.strictObject({
+    provider: z.literal('resend'),
+    webhookSecret: zNonEmptySecret,
+  }),
+  z.strictObject({
+    provider: z.literal('postmark'),
+    webhookSecret: zNonEmptySecret.optional(),
+    webhookUsername: zNonEmptySecret.optional(),
+    webhookPassword: zNonEmptySecret.optional(),
+  }),
+]);
+export type EmailProviderWebhookSecretPayload = z.infer<typeof zEmailProviderWebhookSecretPayload>;
 
 
 
