@@ -50194,6 +50194,7 @@ export const vi = {
       sender: {
         from: 'Tra địa chỉ gửi mà một thư được phép dùng',
         marketing_spf_pending: 'Kiểm tra thư tiếp thị đang chờ xác minh lại tên miền gửi sau khi đổi nhà cung cấp email',
+        transactional_from: 'Tra tên miền gửi đã xác minh của thư cảm ơn sau cuộc họp',
       },
       sender_domain: {
         add: 'Thêm tên miền mà tổ chức gửi thư từ đó',
