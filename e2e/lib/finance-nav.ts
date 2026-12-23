@@ -36,14 +36,34 @@ const SIDEBAR_TAB_TESTID: Record<string, string> = {
 
 
 // A menu item of the first group, by the name the menu gives it.
+// On the 3-column Customer Inbox (>= 1280px, #12162), the CRM secondary sidebar is replaced by `inbox-facets`,
+// which holds the compact CRM quick links (Liên hệ, Deals, Lịch hẹn).
 export async function openMenu(page: Page, name: string): Promise<void> {
-  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true }).click();
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
+  const navLink = nav.getByRole('link', { name, exact: true });
+  if ((await navLink.count()) > 0) {
+    await navLink.click();
+    return;
+  }
+  const facetLink = page.getByTestId('inbox-facets').getByRole('link', { name, exact: true });
+  if ((await facetLink.count()) > 0) {
+    await facetLink.click();
+    return;
+  }
+  await navLink.click();
 }
 
 // A menu item of the "Thêm" group: unfolds the group when it is folded (it is open on one of its own screens), then opens the item.
 // If the current app has no "Thêm" fold (e.g. Engage grouped sections), opens the link directly.
 export async function openMoreItem(page: Page, name: string): Promise<void> {
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
+  if ((await nav.count()) === 0) {
+    const facetLink = page.getByTestId('inbox-facets').getByRole('link', { name, exact: true });
+    if ((await facetLink.count()) > 0) {
+      await facetLink.click();
+      return;
+    }
+  }
   const toggle = nav.getByRole('button', { name: 'Thêm', exact: true });
   if ((await toggle.count()) > 0) {
     if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
