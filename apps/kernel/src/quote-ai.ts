@@ -81,6 +81,8 @@ export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: stri
       ...(source.currency ? { currency: source.currency } : {}),
       ...(source.localizationPack ? { localizationPack: source.localizationPack } : {}),
       ...(source.presets && source.presets.length > 0 ? { presets: source.presets } : {}),
+      ...(source.stockItems && source.stockItems.length > 0 ? { stockItems: source.stockItems } : {}),
+      ...(source.stockCatalogTruncated ? { stockCatalogTruncated: true } : {}),
       ...(minutes.length > 0 ? { minutes } : {}),
     };
     asked = true;
