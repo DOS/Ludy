@@ -47,6 +47,8 @@ export interface LudyCrmSchema {
   'ludy_crm.booking_zns_config': CrmBookingZnsConfigTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
+  'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
+  'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -1208,6 +1210,44 @@ export interface CrmCompanyDossierTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_crm.custom_field_definition */
+export interface CrmCustomFieldDefinitionTable {
+  org_id: string;
+  id: Generated<string>;
+  entity_type: string;
+  key: string;
+  name: string;
+  field_type: string;
+  data_class: Generated<string>;
+  options: ColumnType<unknown, string | null | undefined, string | null>;
+  position: Generated<number>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.custom_field_value */
+export interface CrmCustomFieldValueTable {
+  org_id: string;
+  id: Generated<string>;
+  field_id: string;
+  entity_type: string;
+  entity_id: string;
+  party_id: string | null;
+  deal_id: string | null;
+  text_value: string | null;
+  numeric_value: string | null;
+  date_value: string | null;
+  bool_value: boolean | null;
+  option_key: string | null;
+  source: Generated<string>;
+  human_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.deal_next_step */
 export interface CrmDealNextStepTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1448,6 +1488,7 @@ export interface CrmImportRowTable {
   company_name: ColumnType<string | null, string | null, NotGranted>;
   company_state: ColumnType<string, string | undefined, NotGranted>;
   company_party_id: ColumnType<string | null, string | null, NotGranted>;
+  custom_fields: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
 /** ludy_crm.order_zns_template */

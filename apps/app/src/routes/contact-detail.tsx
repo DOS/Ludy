@@ -18,6 +18,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { AiWrittenBadge } from '../components/ai-written-badge.tsx';
 import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { CompanyDossierPanel } from '../components/company-dossier-panel.tsx';
+import { CrmCustomFieldsSection } from '../components/crm-custom-fields-section.tsx';
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
 import { ContactLifecycleBadges, ContactLifecycleEditor } from '../components/contact-lifecycle.tsx';
@@ -528,6 +529,13 @@ export function ContactDetailPage() {
               canEdit={canEdit}
             />
           )}
+
+          <CrmCustomFieldsSection
+            key={`cf-${contact.id}`}
+            entityType={contact.kind === 'organization' ? 'company' : 'contact'}
+            entityId={contact.id}
+            canEdit={canEdit}
+          />
 
           <Card className="p-4">
             {contact.kind === 'person' ? (

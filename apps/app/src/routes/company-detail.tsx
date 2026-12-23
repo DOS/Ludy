@@ -20,6 +20,7 @@ import { AddContactPanel } from '../components/add-contact-panel.tsx';
 import { AiWrittenBadge } from '../components/ai-written-badge.tsx';
 import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { CompanyDossierPanel } from '../components/company-dossier-panel.tsx';
+import { CrmCustomFieldsSection } from '../components/crm-custom-fields-section.tsx';
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
 import { ContactLifecycleBadges, ContactLifecycleEditor } from '../components/contact-lifecycle.tsx';
@@ -482,6 +483,13 @@ export function CompanyDetailPage() {
               canEdit={canEdit}
             />
           )}
+
+          <CrmCustomFieldsSection
+            key={`cf-${company.id}`}
+            entityType={company.kind === 'organization' ? 'company' : 'contact'}
+            entityId={company.id}
+            canEdit={canEdit}
+          />
 
           <Card className="p-4">
             {company.kind === 'organization' ? (
