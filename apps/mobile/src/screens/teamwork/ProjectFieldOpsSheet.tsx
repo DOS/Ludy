@@ -68,6 +68,7 @@ import {
   cashAdvanceStatusLabelKey,
   cashAdvanceStatusTone,
   checkWorkOrderAmountMismatch,
+  compareDecimalStrings,
   computeWorkOrderVatAndGross,
   createCashAdvanceOnServer,
   createFieldOpsActionLock,
@@ -89,10 +90,12 @@ import {
   purgeFieldOpsCacheOnError,
   recordCashAdvanceReturnOnServer,
   requestWorkOrderRevisionOnServer,
+  resolveEffectiveWorkOrderClaimedAmount,
   returnProjectMaterialOnServer,
   settleCashAdvanceExpenseOnServer,
   sharedFieldOpsIdempotencyStore,
   shouldRetainIdempotencyKeyAfterError,
+  syncWorkOrderDetailIntoSnapshot,
   validateMaterialUnitCostInput,
   validatePositiveMoneyInput,
   validatePositiveQuantityInput,
@@ -649,6 +652,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     if (effectiveReadOnly) return;
     const targetProjectId = projectId;
     const seq = (woDetailSeqRef.current += 1);
+    const prevEffectiveClaimed = resolveEffectiveWorkOrderClaimedAmount(
+      wo,
+      woDetailById[wo.id] ?? null,
+    );
     setLoadingWoDetailId(wo.id);
     const res = await loadWorkOrderDetailFromServer({
       client,
@@ -660,7 +667,19 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
     if (!canStillApply(targetProjectId) || woDetailSeqRef.current !== seq) return;
     setLoadingWoDetailId((cur) => (cur === wo.id ? null : cur));
     if (res.ok) {
-      setWoDetailById((prev) => ({ ...prev, [wo.id]: res.value.workOrder }));
+      const freshDetail = res.value.workOrder;
+      const nextEffectiveClaimed = resolveEffectiveWorkOrderClaimedAmount(wo, freshDetail);
+      setWoDetailById((prev) => ({ ...prev, [wo.id]: freshDetail }));
+      setSnapshot((prev) => syncWorkOrderDetailIntoSnapshot(prev, freshDetail));
+      if (
+        expandedWoIdRef.current === wo.id &&
+        prevEffectiveClaimed !== nextEffectiveClaimed &&
+        (prevEffectiveClaimed === null ||
+          nextEffectiveClaimed === null ||
+          compareDecimalStrings(prevEffectiveClaimed, nextEffectiveClaimed, 4) !== 0)
+      ) {
+        setWoConfirmAmountDiff(false);
+      }
     } else if (res.kind !== 'offline') {
       handleActionFailure(res);
     }
@@ -717,9 +736,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       return;
     }
     const canonicalNet = amountCheck.value;
+    const effectiveClaimedAmount = resolveEffectiveWorkOrderClaimedAmount(
+      wo,
+      woDetailById[wo.id] ?? null,
+    );
     const mismatch = checkWorkOrderAmountMismatch({
       agreedAmount: wo.agreedAmount,
-      claimedAmount: wo.latestClaimedAmount,
+      claimedAmount: effectiveClaimedAmount,
       acceptedAmount: canonicalNet,
     });
     if (mismatch.hasMismatch && !woConfirmAmountDiff) {
@@ -737,8 +760,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
       ? t('teamwork.fieldOps.wo.acceptConfirmBodyMismatch', {
           title: wo.title,
           agreed: formatMoney(wo.agreedAmount, wo.currency, locale),
-          claimed: wo.latestClaimedAmount
-            ? formatMoney(wo.latestClaimedAmount, wo.currency, locale)
+          claimed: effectiveClaimedAmount
+            ? formatMoney(effectiveClaimedAmount, wo.currency, locale)
             : '-',
           accepted: formatMoney(canonicalNet, wo.currency, locale),
           gross: displayAmount,
@@ -824,6 +847,14 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
               if (expandedWoIdRef.current === wo.id) {
                 setExpandedWoId(null);
               }
+              woDetailSeqRef.current += 1;
+              setLoadingWoDetailId((cur) => (cur === wo.id ? null : cur));
+              setWoDetailById((prev) => {
+                if (!(wo.id in prev)) return prev;
+                const next = { ...prev };
+                delete next[wo.id];
+                return next;
+              });
               await loadData({ isRefresh: true, preserveFeedback: true });
             });
           },
@@ -875,6 +906,14 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
         setWoDecisionNote('');
         setExpandedWoId(null);
       }
+      woDetailSeqRef.current += 1;
+      setLoadingWoDetailId((cur) => (cur === wo.id ? null : cur));
+      setWoDetailById((prev) => {
+        if (!(wo.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[wo.id];
+        return next;
+      });
       await loadData({ isRefresh: true, preserveFeedback: true });
     });
   }
@@ -1436,8 +1475,13 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
           workOrders.map((wo) => {
             const isExpanded = expandedWoId === wo.id;
             const detail = woDetailById[wo.id] ?? null;
+            const effectiveClaimedAmount = resolveEffectiveWorkOrderClaimedAmount(wo, detail);
+            const effectiveRoundNo =
+              detail && detail.latestRoundNo > wo.latestRoundNo
+                ? detail.latestRoundNo
+                : wo.latestRoundNo;
             const rawAudit = woAuditById[wo.id] ?? null;
-            const audit = rawAudit && rawAudit.roundNo === wo.latestRoundNo ? rawAudit : null;
+            const audit = rawAudit && rawAudit.roundNo === effectiveRoundNo ? rawAudit : null;
             const auditBusy = busyKeys.has(`wo:audit:${wo.id}`);
             const acceptBusy = busyKeys.has(`wo:accept:${wo.id}`);
             const reviseBusy = busyKeys.has(`wo:revise:${wo.id}`);
@@ -1452,7 +1496,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
               isExpanded && acceptAmountCheck?.ok
                 ? checkWorkOrderAmountMismatch({
                     agreedAmount: wo.agreedAmount,
-                    claimedAmount: wo.latestClaimedAmount,
+                    claimedAmount: effectiveClaimedAmount,
                     acceptedAmount: acceptAmountCheck.value,
                   })
                 : null;
@@ -1502,10 +1546,10 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                     amount: formatMoney(wo.agreedAmount, wo.currency, locale),
                   })}
                 </Text>
-                {wo.latestClaimedAmount ? (
+                {effectiveClaimedAmount ? (
                   <Text style={[styles.meta, { color: palette.warning }]}>
                     {t('teamwork.fieldOps.wo.claimedAmount', {
-                      amount: formatMoney(wo.latestClaimedAmount, wo.currency, locale),
+                      amount: formatMoney(effectiveClaimedAmount, wo.currency, locale),
                     })}
                   </Text>
                 ) : null}
@@ -1603,7 +1647,7 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                     ) : null}
 
                     {/* Optional on-demand @Vy audit (explicit tap only, zero auto-spend, works with AI off) */}
-                    {wo.latestRoundNo > 0 ? (
+                    {effectiveRoundNo > 0 ? (
                       <View style={{ gap: 8 }}>
                         <SecondaryButton
                           label={
@@ -1710,8 +1754,8 @@ export function ProjectFieldOpsSheet(props: ProjectFieldOpsSheetProps) {
                               <Body tone="warning">
                                 {t('teamwork.fieldOps.wo.amountMismatchBanner', {
                                   agreed: formatMoney(wo.agreedAmount, wo.currency, locale),
-                                  claimed: wo.latestClaimedAmount
-                                    ? formatMoney(wo.latestClaimedAmount, wo.currency, locale)
+                                  claimed: effectiveClaimedAmount
+                                    ? formatMoney(effectiveClaimedAmount, wo.currency, locale)
                                     : '-',
                                   accepted: formatMoney(
                                     amountMismatch.acceptedAmount,

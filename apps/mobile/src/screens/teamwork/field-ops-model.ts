@@ -282,6 +282,134 @@ export interface WorkOrderAmountMismatchCheck {
   acceptedAmount: string;
 }
 
+export type WorkOrderClaimedAmountSource = Pick<
+  CachedFieldOpsWorkOrder,
+  'latestClaimedAmount'
+> & {
+  latestRoundNo?: number;
+};
+
+export interface WorkOrderDetailClaimedAmountSource {
+  latestClaimedAmount?: string | null;
+  latestRoundNo?: number;
+  submissions?: ReadonlyArray<{
+    roundNo: number;
+    claimedAmount: string;
+  }>;
+}
+
+function findLatestWorkOrderSubmission(
+  submissions: ReadonlyArray<{ roundNo: number; claimedAmount: string }> | undefined,
+): { roundNo: number; claimedAmount: string } | null {
+  if (!Array.isArray(submissions) || submissions.length === 0) return null;
+  let latest: { roundNo: number; claimedAmount: string } | null = null;
+  for (const sub of submissions) {
+    const claimed = sub.claimedAmount?.trim() || '';
+    if (!claimed) continue;
+    if (!latest || sub.roundNo > latest.roundNo) {
+      latest = { roundNo: sub.roundNo, claimedAmount: claimed };
+    }
+  }
+  return latest;
+}
+
+/**
+ * Resolves the effective claimed amount for work-order mismatch checks and display, preferring
+ * the latest submission (highest roundNo, matching server ORDER BY round_no DESC) from freshly
+ * fetched work-order detail when it is at least as recent as the list snapshot, and falling back
+ * to `wo.latestClaimedAmount` when detail is unloaded or has no submissions.
+ */
+export function resolveEffectiveWorkOrderClaimedAmount(
+  wo: WorkOrderClaimedAmountSource,
+  detail: WorkOrderDetailClaimedAmountSource | null | undefined,
+): string | null {
+  const listClaimed = wo.latestClaimedAmount?.trim() || null;
+  const listRoundNo = wo.latestRoundNo ?? 0;
+  if (!detail) return listClaimed;
+
+  const latestSub = findLatestWorkOrderSubmission(detail.submissions);
+  if (latestSub) {
+    if (latestSub.roundNo >= listRoundNo || listClaimed === null) {
+      return latestSub.claimedAmount;
+    }
+    return listClaimed;
+  }
+
+  const detailClaimed = detail.latestClaimedAmount?.trim() || null;
+  if (
+    detailClaimed !== null &&
+    (detail.latestRoundNo === undefined ||
+      detail.latestRoundNo >= listRoundNo ||
+      listClaimed === null)
+  ) {
+    return detailClaimed;
+  }
+
+  return listClaimed;
+}
+
+/**
+ * Syncs freshly fetched work-order detail metadata into the in-memory list snapshot without
+ * copying sensitive detail-only fields (bankInfo, vendorContact, vendorTaxCode, submissions).
+ */
+export function syncWorkOrderDetailIntoSnapshot(
+  snapshot: CachedProjectFieldOpsSnapshot | null,
+  detail: WorkOrderGetApiResult['workOrder'],
+): CachedProjectFieldOpsSnapshot | null {
+  if (!snapshot || snapshot.projectId !== detail.projectId) return snapshot;
+  const idx = snapshot.workOrders.findIndex((item) => item.id === detail.id);
+  if (idx < 0) return snapshot;
+  const existing = snapshot.workOrders[idx]!;
+
+  const latestSub = findLatestWorkOrderSubmission(detail.submissions);
+  const detailRoundNo = latestSub
+    ? Math.max(detail.latestRoundNo, latestSub.roundNo)
+    : detail.latestRoundNo;
+  if (detailRoundNo < existing.latestRoundNo) {
+    return snapshot;
+  }
+
+  const detailUpdatedMs = Date.parse(detail.updatedAt);
+  const existingUpdatedMs = Date.parse(existing.updatedAt);
+  if (
+    detailRoundNo === existing.latestRoundNo &&
+    !Number.isNaN(detailUpdatedMs) &&
+    !Number.isNaN(existingUpdatedMs) &&
+    detailUpdatedMs < existingUpdatedMs
+  ) {
+    return snapshot;
+  }
+
+  const nextClaimedAmount = resolveEffectiveWorkOrderClaimedAmount(existing, detail);
+  const updatedItem: CachedFieldOpsWorkOrder = {
+    ...existing,
+    vendorName: detail.vendorName,
+    vendorKind: detail.vendorKind,
+    title: detail.title,
+    agreedAmount: detail.agreedAmount,
+    currency: detail.currency,
+    vatRate: detail.vatRate,
+    dueOn: detail.dueOn,
+    status: detail.status,
+    acceptedAmount: detail.acceptedAmount,
+    acceptedVatAmount: detail.acceptedVatAmount,
+    payableStatus: detail.payableStatus,
+    financeProposalId: detail.financeProposalId,
+    latestRoundNo: detailRoundNo,
+    latestClaimedAmount: nextClaimedAmount,
+    pitReminderRequired: detail.pitReminderRequired,
+    hasVendorParty: detail.vendorPartyId !== null,
+    updatedAt: detail.updatedAt,
+  };
+
+  const nextWorkOrders = snapshot.workOrders.slice();
+  nextWorkOrders[idx] = updatedItem;
+  return {
+    ...snapshot,
+    workOrders: nextWorkOrders,
+  };
+}
+
 /**
  * Pure BigInt comparison between agreed, vendor-claimed, and manager-accepted amounts.
  * Flags any discrepancy so an inflated subcontractor claim can never be silently accepted

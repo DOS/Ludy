@@ -45,11 +45,13 @@ import {
   purgeFieldOpsCacheOnError,
   recordCashAdvanceReturnOnServer,
   requestWorkOrderRevisionOnServer,
+  resolveEffectiveWorkOrderClaimedAmount,
   returnProjectMaterialOnServer,
   settleCashAdvanceExpenseOnServer,
   shouldRetainIdempotencyKeyAfterError,
   subtractDecimalStrings,
   sumDecimalMoneyStrings,
+  syncWorkOrderDetailIntoSnapshot,
   validateAccountCodeInput,
   validateFieldOpsExchangeRate,
   validateLocalDateYmd,
@@ -642,6 +644,203 @@ describe('Pure BigInt decimal-string money & quantity arithmetic (#11749)', () =
         acceptedAmount: '16000000',
       }).hasMismatch,
     ).toBe(true);
+  });
+
+  it('supersedes stale list latestClaimedAmount with freshly fetched detail submissions (#11782)', () => {
+    const staleWo = {
+      agreedAmount: '15000000.0000',
+      latestRoundNo: 1,
+      latestClaimedAmount: '15000000.0000',
+    };
+
+    // Unloaded detail or empty submissions fall back cleanly to the list snapshot.
+    expect(resolveEffectiveWorkOrderClaimedAmount(staleWo, null)).toBe('15000000.0000');
+    expect(resolveEffectiveWorkOrderClaimedAmount(staleWo, undefined)).toBe('15000000.0000');
+    expect(
+      resolveEffectiveWorkOrderClaimedAmount(staleWo, {
+        latestRoundNo: 0,
+        latestClaimedAmount: null,
+        submissions: [],
+      }),
+    ).toBe('15000000.0000');
+    expect(
+      resolveEffectiveWorkOrderClaimedAmount(
+        { latestRoundNo: 0, latestClaimedAmount: null },
+        null,
+      ),
+    ).toBeNull();
+
+    // Fresh detail with a newer vendor submission (round 2) supersedes stale round 1 list amount
+    // regardless of submission array ordering, and surfaces mismatch when accepting agreed amount.
+    const freshDetailDesc = {
+      latestRoundNo: 2,
+      latestClaimedAmount: '18500000.2500',
+      submissions: [
+        { roundNo: 2, claimedAmount: '18500000.2500' },
+        { roundNo: 1, claimedAmount: '15000000.0000' },
+      ],
+    };
+    const freshDetailAsc = {
+      latestRoundNo: 2,
+      latestClaimedAmount: '18500000.2500',
+      submissions: [
+        { roundNo: 1, claimedAmount: '15000000.0000' },
+        { roundNo: 2, claimedAmount: '18500000.2500' },
+      ],
+    };
+    const effectiveDesc = resolveEffectiveWorkOrderClaimedAmount(staleWo, freshDetailDesc);
+    const effectiveAsc = resolveEffectiveWorkOrderClaimedAmount(staleWo, freshDetailAsc);
+    expect(effectiveDesc).toBe('18500000.2500');
+    expect(effectiveAsc).toBe('18500000.2500');
+    expect(
+      checkWorkOrderAmountMismatch({
+        agreedAmount: staleWo.agreedAmount,
+        claimedAmount: effectiveDesc,
+        acceptedAmount: '15000000',
+      }),
+    ).toEqual({
+      hasMismatch: true,
+      agreedAmount: '15000000.0000',
+      claimedAmount: '18500000.2500',
+      acceptedAmount: '15000000',
+    });
+
+    // Reverse case: vendor revised an inflated round 1 claim down to match agreed amount in round 2.
+    const resolvedRevised = resolveEffectiveWorkOrderClaimedAmount(
+      { latestRoundNo: 1, latestClaimedAmount: '18000000.0000' },
+      {
+        latestRoundNo: 2,
+        latestClaimedAmount: '15000000.0000',
+        submissions: [
+          { roundNo: 2, claimedAmount: '15000000.0000' },
+          { roundNo: 1, claimedAmount: '18000000.0000' },
+        ],
+      },
+    );
+    expect(resolvedRevised).toBe('15000000.0000');
+    expect(
+      checkWorkOrderAmountMismatch({
+        agreedAmount: '15000000.0000',
+        claimedAmount: resolvedRevised,
+        acceptedAmount: '15000000',
+      }).hasMismatch,
+    ).toBe(false);
+
+    // First submission arriving after an initial null list snapshot is picked up immediately.
+    expect(
+      resolveEffectiveWorkOrderClaimedAmount(
+        { latestRoundNo: 0, latestClaimedAmount: null },
+        {
+          latestRoundNo: 1,
+          latestClaimedAmount: '16250000.0000',
+          submissions: [{ roundNo: 1, claimedAmount: '16250000.0000' }],
+        },
+      ),
+    ).toBe('16250000.0000');
+
+    // Guard against regressing to an older cached detail after pull-to-refresh updates the list.
+    expect(
+      resolveEffectiveWorkOrderClaimedAmount(
+        { latestRoundNo: 2, latestClaimedAmount: '20000000.0000' },
+        {
+          latestRoundNo: 1,
+          latestClaimedAmount: '15000000.0000',
+          submissions: [{ roundNo: 1, claimedAmount: '15000000.0000' }],
+        },
+      ),
+    ).toBe('20000000.0000');
+
+    // Syncing fresh detail into the in-memory snapshot updates safe fields only and ignores older details.
+    const baseSnapshot = makeProjectSnapshot();
+    const freshDetailPayload = {
+      id: WO_1_ID,
+      projectId: PROJECT_1_ID,
+      taskId: null,
+      milestoneId: null,
+      budgetLineId: null,
+      vendorPartyId: '01950000-0000-7000-8000-000000000999',
+      vendorName: 'Tran Electrical Co',
+      vendorKind: 'company' as const,
+      vendorContact: 'private-detail@vendor.test',
+      vendorTaxCode: '0109998888',
+      title: 'Main electrical panel wiring',
+      scopeMd: 'Private scope detail',
+      agreedAmount: '15000000.0000',
+      currency: 'VND' as const,
+      vatRate: '10%' as const,
+      dueOn: '2026-12-30',
+      status: 'submitted' as const,
+      acceptedAmount: null,
+      acceptedVatAmount: null,
+      acceptedAt: null,
+      acceptedBy: null,
+      expenseId: null,
+      financeProposalId: null,
+      payableStatus: 'none' as const,
+      hasActiveLink: true,
+      linkExpiresAt: null,
+      linkRevokedAt: null,
+      latestRoundNo: 2,
+      latestClaimedAmount: '18500000.0000',
+      pitReminderRequired: true,
+      createdBy: USER_1_ID,
+      createdAt: '2026-12-20T09:00:00Z',
+      updatedAt: '2026-12-21T10:00:00Z',
+      submissions: [
+        {
+          id: '01950000-0000-7000-8000-000000000622',
+          workOrderId: WO_1_ID,
+          roundNo: 2,
+          claimedAmount: '18500000.0000',
+          deliveryNote: 'Updated round 2 claim',
+          deliverableLinks: [],
+          bankInfo: { bankName: 'VCB', accountNumber: '9988776655', accountHolder: 'Vendor' },
+          invoiceRef: null,
+          submitterName: null,
+          tainted: true as const,
+          decision: 'pending' as const,
+          decisionNote: null,
+          decidedBy: null,
+          decidedAt: null,
+          createdAt: '2026-12-21T10:00:00Z',
+          attachments: [],
+        },
+      ],
+      unattachedAttachments: [],
+      financeProposalLive: null,
+      financeEnabled: true,
+    };
+
+    const synced = syncWorkOrderDetailIntoSnapshot(baseSnapshot, freshDetailPayload);
+    expect(synced?.workOrders[0]?.latestRoundNo).toBe(2);
+    expect(synced?.workOrders[0]?.latestClaimedAmount).toBe('18500000.0000');
+    expect(synced?.workOrders[0]?.pitReminderRequired).toBe(true);
+    expect(synced?.workOrders[0]?.hasVendorParty).toBe(true);
+    const serializedSynced = JSON.stringify(synced);
+    expect(serializedSynced).not.toContain('9988776655');
+    expect(serializedSynced).not.toContain('private-detail@vendor.test');
+
+    // Older detail (round 1) must never overwrite a newer round 2 snapshot entry.
+    const olderIgnored = syncWorkOrderDetailIntoSnapshot(synced, {
+      ...freshDetailPayload,
+      latestRoundNo: 1,
+      latestClaimedAmount: '15000000.0000',
+      updatedAt: '2026-12-20T09:00:00Z',
+      submissions: [{ ...freshDetailPayload.submissions[0]!, roundNo: 1, claimedAmount: '15000000.0000' }],
+    });
+    expect(olderIgnored).toBe(synced);
+
+    // Same-round older updatedAt and cross-project details must also be ignored.
+    const olderSameRoundIgnored = syncWorkOrderDetailIntoSnapshot(synced, {
+      ...freshDetailPayload,
+      updatedAt: '2026-12-21T09:00:00Z',
+    });
+    expect(olderSameRoundIgnored).toBe(synced);
+    const crossProjectIgnored = syncWorkOrderDetailIntoSnapshot(synced, {
+      ...freshDetailPayload,
+      projectId: '01950000-0000-7000-8000-000000000599',
+    });
+    expect(crossProjectIgnored).toBe(synced);
   });
 
   it('validates Vietnamese VND thousands separators, currency-aware amounts, quantities, exchange rates, dates, and accounting codes strictly', () => {
@@ -1433,6 +1632,9 @@ describe('Wipe wiring, hygiene, touch targets, and VI/EN i18n parity (#11749)', 
     expect(pulseSrc).toContain('onOpenFieldOps');
     expect(workspaceSrc).toContain('<ProjectFieldOpsSheet');
     expect(sheetSrc).toContain('minHeight: 48');
+    expect(sheetSrc).toContain('resolveEffectiveWorkOrderClaimedAmount');
+    expect(sheetSrc).toContain('syncWorkOrderDetailIntoSnapshot');
+    expect(sheetSrc).not.toContain('wo.latestClaimedAmount');
 
     for (const src of [cacheSrc, modelSrc, sheetSrc]) {
       expect(src).not.toMatch(/\bconsole\.(log|info|debug|warn|error|trace)\b/);
