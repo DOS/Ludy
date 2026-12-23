@@ -436,7 +436,6 @@ function TemplateForm({
                 maxLength={SECTION_HINT_MAX}
                 aria-invalid={hintLength > SECTION_HINT_MAX || undefined}
                 aria-describedby={`${idPrefix}-hint-count-${i}`}
-                className="max-md:min-h-11"
                 rows={2}
                 onChange={(e) => change(i, { hint: e.target.value })}
               />
@@ -465,7 +464,7 @@ function TemplateForm({
           {submitLabel}
         </Button>
         {onCancel && (
-          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11 max-md:min-w-11" onClick={onCancel}>
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11 max-md:min-w-11" disabled={blocked} onClick={onCancel}>
             {t('cancel')}
           </Button>
         )}
@@ -685,7 +684,7 @@ function TemplateRow({
                 variant="outline"
                 className="max-md:min-h-11 max-md:min-w-11"
                 loading={duplicate.isPending}
-                disabled={duplicate.isPending || sections.length === 0}
+                disabled={rowBusy || sections.length === 0}
                 aria-describedby={nameTextId}
                 data-testid="minutes-templates-duplicate"
                 onClick={handleDuplicate}
@@ -706,7 +705,7 @@ function TemplateRow({
               aria-expanded={isEditing}
               aria-controls={isEditing ? `${formIdPrefix}-form` : undefined}
               aria-describedby={nameTextId}
-              disabled={rowBusy}
+              disabled={archive.isPending || duplicate.isPending}
               onClick={() => {
                 if (!editing) {
                   setUpdateError(null);
