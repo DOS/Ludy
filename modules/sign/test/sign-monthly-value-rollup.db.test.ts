@@ -160,8 +160,8 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
     });
 
     orgA = (await createOrg(runtime, asUser(ownerA), 'Org A 12136')).orgId;
-    await adminReplica(
-      `INSERT INTO ludy_kernel.membership (org_id, user_id, role)
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1::uuid, $2::uuid, 'member')`,
       [orgA, memberA],
     );
@@ -277,9 +277,9 @@ suite('eSign #12136 monthly contract value and deposit rollup on PostgreSQL 17',
     const signerPricingId = randomUUID();
     const signerSentId = randomUUID();
     await adminReplica(
-      `INSERT INTO ludy_sign.signer (id, org_id, envelope_id, name, email, routing_order, signer_role, delivery_mode, status)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'Signer Pricing', 'sp@example.com', 1, 'signer', 'email', 'pending'),
-              ($4::uuid, $2::uuid, $5::uuid, 'Signer Sent', 'ss@example.com', 1, 'signer', 'email', 'pending')`,
+      `INSERT INTO ludy_sign.signer (id, org_id, envelope_id, name, email, routing_order, signer_role, role_label, delivery_mode, status)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'Signer Pricing', 'sp@example.com', 1, 'signer', 'Signer', 'email', 'pending'),
+              ($4::uuid, $2::uuid, $5::uuid, 'Signer Sent', 'ss@example.com', 1, 'signer', 'Signer', 'email', 'pending')`,
       [signerPricingId, orgA, envSentPricing, signerSentId, envSent],
     );
     await adminReplica(

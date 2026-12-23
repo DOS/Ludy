@@ -1769,9 +1769,9 @@ async function loadMonthlyValueRollup(
   }
   const pricingMaxByEnvelope = new Map<string, InstanceType<typeof Decimal>>();
   for (const row of awaitingPricingRows) {
-    const val = extractPricingTableDealValue(row.value_text, row.options_json);
-    if (!val) continue;
     try {
+      const val = extractPricingTableDealValue(row.value_text, row.options_json);
+      if (!val) continue;
       const dec = new Decimal(val);
       if (!dec.isFinite() || dec.lte(0)) continue;
       const prev = pricingMaxByEnvelope.get(row.envelope_id);
@@ -1779,7 +1779,7 @@ async function loadMonthlyValueRollup(
         pricingMaxByEnvelope.set(row.envelope_id, dec);
       }
     } catch {
-      // Ignore malformed pricing tables defensively.
+      // Ignore malformed or overflowing pricing tables defensively.
     }
   }
   for (const dec of pricingMaxByEnvelope.values()) {
