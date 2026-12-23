@@ -458,6 +458,28 @@ function normalizeBoqDecimalInput(
   return /^\d{1,14}$/.test(compact) ? compact : null;
 }
 
+function validateCanonicalBoqMoneyString(
+  raw: string,
+  currency: CachedBoqCurrency,
+): { ok: true; value: string } | { ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed || !NON_NEGATIVE_MONEY_4_RE.test(trimmed)) return { ok: false };
+  const scaleDigits = currency === 'VND' ? 0 : 4;
+  if (currency === 'VND') {
+    const zeroFrac = VND_INT_ZERO_FRAC_RE.exec(trimmed);
+    if (!zeroFrac) return { ok: false };
+    const intOnly = zeroFrac[1] ?? '';
+    const scaled = parseDecimalToScaledBigInt(intOnly, 0);
+    if (scaled === null || scaled < 0n) return { ok: false };
+    const canonical = formatScaledBigInt(scaled, 0);
+    return NON_NEGATIVE_MONEY_4_RE.test(canonical) ? { ok: true, value: canonical } : { ok: false };
+  }
+  const scaled = parseDecimalToScaledBigInt(trimmed, scaleDigits);
+  if (scaled === null || scaled < 0n) return { ok: false };
+  const canonical = formatScaledBigInt(scaled, scaleDigits);
+  return NON_NEGATIVE_MONEY_4_RE.test(canonical) ? { ok: true, value: canonical } : { ok: false };
+}
+
 /**
  * Validates a non-negative BOQ budget amount string (allows `'0'`, enforces VND whole numbers
  * and up to 4 decimal places for USD/EUR, matching `zProjectBudgetLineMoneyInput`).
@@ -1108,6 +1130,8 @@ export async function requestVyBoqAdviceOnServer(input: {
 
 /**
  * Applies human-confirmed @Vy starter BOQ rows via `bulkUpsert` with `onConflict: 'skip'`.
+ * Set `canonicalAmounts: true` when rows already carry canonical dot-decimal strings so
+ * locale grouping rules are never applied twice.
  */
 export async function applyBoqStarterRowsOnServer(input: {
   client: Pick<BoqClient, 'projects'>;
@@ -1122,6 +1146,7 @@ export async function applyBoqStarterRowsOnServer(input: {
     plannedAmount: string;
     alertThresholdPct: number;
   }>;
+  canonicalAmounts?: boolean;
   locale?: Locale;
   isOffline?: boolean;
   idempotencyKey?: string;
@@ -1144,11 +1169,9 @@ export async function applyBoqStarterRowsOnServer(input: {
     if (!nameCheck.ok) {
       return { ok: false, kind: 'validation', code: 'INVALID_NAME', message: null };
     }
-    const amountCheck = validateBoqMoneyInput(
-      row.plannedAmount,
-      input.expectedCurrency,
-      input.locale ?? 'vi',
-    );
+    const amountCheck = input.canonicalAmounts
+      ? validateCanonicalBoqMoneyString(row.plannedAmount, input.expectedCurrency)
+      : validateBoqMoneyInput(row.plannedAmount, input.expectedCurrency, input.locale ?? 'vi');
     if (!amountCheck.ok) {
       return { ok: false, kind: 'validation', code: 'INVALID_AMOUNT', message: null };
     }

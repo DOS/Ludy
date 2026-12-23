@@ -298,6 +298,10 @@ describe('BOQ pure BigInt decimal math & validators', () => {
       ok: true,
       value: '1250.75',
     });
+    expect(validateBoqMoneyInput('12,345', 'USD', 'vi')).toEqual({
+      ok: true,
+      value: '12.345',
+    });
     expect(validateBoqMoneyInput('-500', 'VND', 'vi')).toEqual({ ok: false });
   });
 
@@ -764,6 +768,38 @@ describe('BOQ RPC helpers, offline write block, and click-only @Vy advisor stale
         ],
       }),
     );
+
+    // USD under Vietnamese locale: "12,345" validates once to canonical "12.345" and MUST NOT be
+    // re-parsed as dot-grouped "12345" when canonicalAmounts is true.
+    const parsedUsdVi = validateBoqMoneyInput('12,345', 'USD', 'vi');
+    expect(parsedUsdVi).toEqual({ ok: true, value: '12.345' });
+    if (parsedUsdVi.ok) {
+      const usdBulkRes = await applyBoqStarterRowsOnServer({
+        client,
+        crypto,
+        projectId: 'proj-1',
+        expectedCurrency: 'USD',
+        rows: [
+          {
+            code: 'USD-01',
+            name: 'Imported sensor',
+            category: 'equipment',
+            unit: 'unit',
+            plannedAmount: parsedUsdVi.value,
+            alertThresholdPct: 80,
+          },
+        ],
+        canonicalAmounts: true,
+        locale: 'vi',
+      });
+      expect(usdBulkRes.ok).toBe(true);
+      expect(budgetLines.bulkUpsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          expectedCurrency: 'USD',
+          items: [expect.objectContaining({ code: 'USD-01', plannedAmount: '12.345' })],
+        }),
+      );
+    }
 
     const suggestions: BoqVyRetagSuggestion[] = [
       {

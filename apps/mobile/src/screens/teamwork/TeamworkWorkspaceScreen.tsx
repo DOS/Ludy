@@ -6954,22 +6954,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setProjectsFeedback(null);
               setSelectedTaskTarget(null);
               setFieldOpsTarget(null);
-<<<<<<< HEAD
               setSnagsWarrantyTarget(null);
-=======
               setBoqTarget(null);
->>>>>>> 22a87a0c3f (feat(mobile): Wave 38B Slice 2 project BOQ budget lines, variance tracking, cost-line pickers, and metered @Vy BOQ advisor)
               setSelectedProjectId(projectId);
             }}
             onBackToProjectsList={() => {
               setProjectsFeedback(null);
               setSelectedTaskTarget(null);
               setFieldOpsTarget(null);
-<<<<<<< HEAD
               setSnagsWarrantyTarget(null);
-=======
               setBoqTarget(null);
->>>>>>> 22a87a0c3f (feat(mobile): Wave 38B Slice 2 project BOQ budget lines, variance tracking, cost-line pickers, and metered @Vy BOQ advisor)
               setSelectedProjectId(null);
             }}
             onOpenApprovals={onOpenApprovals}

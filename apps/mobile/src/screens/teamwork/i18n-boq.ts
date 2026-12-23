@@ -17,6 +17,8 @@ const vi = {
     'Đang ngoại tuyến và chưa có bản lưu dự toán BOQ cho dự án này trên thiết bị.',
   'teamwork.boq.offlineWriteBlocked':
     'Cần kết nối mạng trực tiếp tới máy chủ để cập nhật dự toán BOQ hoặc gọi {gm}.',
+  'teamwork.boq.unknownResultWarning':
+    'Kết nối bị gián đoạn sau khi gửi yêu cầu. Hệ thống đang tải lại dữ liệu mới nhất để kiểm tra kết quả.',
   'teamwork.boq.cachedHint': 'Bản lưu ngoại tuyến lúc {time}.',
   'teamwork.boq.errorGeneric': 'Chưa tải được dữ liệu dự toán BOQ. Hãy thử lại.',
   'teamwork.boq.actionFailed': 'Không hoàn tất được thao tác dự toán BOQ. Hãy thử lại.',
@@ -201,6 +203,8 @@ const en: Record<keyof typeof vi, string> = {
     'Offline and no cached BOQ snapshot is saved for this project on this device.',
   'teamwork.boq.offlineWriteBlocked':
     'A live network connection is required to edit BOQ lines or invoke {gm}.',
+  'teamwork.boq.unknownResultWarning':
+    'Connection dropped after sending the request. Reloading the latest server state to verify the outcome.',
   'teamwork.boq.cachedHint': 'Offline snapshot saved at {time}.',
   'teamwork.boq.errorGeneric': 'Could not load BOQ budget data. Try again.',
   'teamwork.boq.actionFailed': 'Could not complete BOQ action. Try again.',

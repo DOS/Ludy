@@ -162,6 +162,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
 
   const palette = usePalette();
   const [snapshot, setSnapshot] = useState<CachedProjectBoqSnapshot | null>(null);
+  const [isLiveSnapshot, setIsLiveSnapshot] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadFailedOffline, setLoadFailedOffline] = useState(false);
@@ -174,6 +175,16 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
   // Create / Edit BOQ line form state
   const [formOpen, setFormOpen] = useState(false);
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
+  const [editingBaseline, setEditingBaseline] = useState<{
+    code: string;
+    name: string;
+    category: CachedBoqCategory;
+    unit: string;
+    plannedAmount: string;
+    revisedAmount: string;
+    thresholdPct: string;
+    note: string;
+  } | null>(null);
   const [formCode, setFormCode] = useState('');
   const [formName, setFormName] = useState('');
   const [formCategory, setFormCategory] = useState<CachedBoqCategory>('materials');
@@ -236,7 +247,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
   }, []);
 
   const effectiveReadOnly = isOfflineOrReadOnly || loadFailedOffline;
-  const canEditBoq = snapshot !== null && snapshot.canManage && snapshot.canWrite;
+  const canEditBoq = isLiveSnapshot && snapshot !== null && snapshot.canManage && snapshot.canWrite;
   const projectCurrency: CachedBoqCurrency = snapshot?.projectCurrency ?? 'VND';
   const lines = snapshot?.lines ?? [];
 
@@ -305,11 +316,13 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
             res.kind === 'module-disabled'
           ) {
             setSnapshot(null);
+            setIsLiveSnapshot(false);
             setVyAdvice(null);
             setVyStarterAmounts({});
             setVySelectedRetagKeys(new Set());
             setFormOpen(false);
             setEditingLineId(null);
+            setEditingBaseline(null);
             await purgeBoqCacheOnError({
               kind: res.kind,
               cache,
@@ -339,6 +352,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
 
         setLoadFailedOffline(false);
         setSnapshot(res.value);
+        setIsLiveSnapshot(true);
 
         if (orgId && userId) {
           try {
@@ -379,9 +393,11 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
     vyFenceRef.current.invalidate();
     setLoadFailedOffline(false);
     setSnapshot(null);
+    setIsLiveSnapshot(false);
     setFilterMode('active');
     setFormOpen(false);
     setEditingLineId(null);
+    setEditingBaseline(null);
     setFormCode('');
     setFormName('');
     setFormCategory('materials');
@@ -410,10 +426,18 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
 
   function handleActionFailure<T>(outcome: Extract<BoqActionOutcome<T>, { ok: false }>): void {
     if (outcome.kind === 'offline') {
-      setFeedback({
-        tone: 'warn',
-        text: t('teamwork.boq.offlineWriteBlocked', { gm: gmName }),
-      });
+      if (outcome.code === 'OFFLINE') {
+        setFeedback({
+          tone: 'warn',
+          text: t('teamwork.boq.offlineWriteBlocked', { gm: gmName }),
+        });
+      } else {
+        setFeedback({
+          tone: 'warn',
+          text: t('teamwork.boq.unknownResultWarning'),
+        });
+        void loadData({ isRefresh: true, preserveFeedback: true });
+      }
       return;
     }
     if (outcome.kind === 'mfa') {
@@ -466,6 +490,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
 
   function resetForm(): void {
     setEditingLineId(null);
+    setEditingBaseline(null);
     setFormCode('');
     setFormName('');
     setFormCategory('materials');
@@ -477,20 +502,35 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
   }
 
   function openEditForm(line: CachedBoqLine): void {
+    const prefillPlanned = formatMoneyInputPrefill(line.plannedAmount, line.currency, locale);
+    const prefillRevised = formatMoneyInputPrefill(line.revisedAmount, line.currency, locale);
+    const prefillThreshold = String(line.alertThresholdPct);
+    const prefillUnit = line.unit ?? '';
+    const prefillNote = line.note ?? '';
     setEditingLineId(line.id);
+    setEditingBaseline({
+      code: line.code,
+      name: line.name,
+      category: line.category,
+      unit: prefillUnit,
+      plannedAmount: prefillPlanned,
+      revisedAmount: prefillRevised,
+      thresholdPct: prefillThreshold,
+      note: prefillNote,
+    });
     setFormCode(line.code);
     setFormName(line.name);
     setFormCategory(line.category);
-    setFormUnit(line.unit ?? '');
-    setFormPlannedAmount(formatMoneyInputPrefill(line.plannedAmount, line.currency, locale));
-    setFormRevisedAmount(formatMoneyInputPrefill(line.revisedAmount, line.currency, locale));
-    setFormThresholdPct(String(line.alertThresholdPct));
-    setFormNote(line.note ?? '');
+    setFormUnit(prefillUnit);
+    setFormPlannedAmount(prefillPlanned);
+    setFormRevisedAmount(prefillRevised);
+    setFormThresholdPct(prefillThreshold);
+    setFormNote(prefillNote);
     setFormOpen(true);
   }
 
   async function handleSaveForm(): Promise<void> {
-    if (effectiveReadOnly) {
+    if (effectiveReadOnly || !isLiveSnapshot) {
       setFeedback({
         tone: 'warn',
         text: t('teamwork.boq.offlineWriteBlocked', { gm: gmName }),
@@ -499,18 +539,43 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
     }
     const targetProjectId = projectId;
     if (editingLineId) {
+      const base = editingBaseline;
+      const patch: {
+        code?: string;
+        name?: string;
+        category?: CachedBoqCategory;
+        unit?: string;
+        plannedAmount?: string;
+        revisedAmount?: string;
+        alertThresholdPct?: string;
+        note?: string;
+      } = {};
+      if (!base || formCode.trim() !== base.code.trim()) patch.code = formCode;
+      if (!base || formName.trim() !== base.name.trim()) patch.name = formName;
+      if (!base || formCategory !== base.category) patch.category = formCategory;
+      if (!base || formUnit.trim() !== base.unit.trim()) patch.unit = formUnit;
+      if (!base || formPlannedAmount.trim() !== base.plannedAmount.trim()) {
+        patch.plannedAmount = formPlannedAmount;
+      }
+      if (!base || formRevisedAmount.trim() !== base.revisedAmount.trim()) {
+        patch.revisedAmount = formRevisedAmount;
+      }
+      if (!base || formThresholdPct.trim() !== base.thresholdPct.trim()) {
+        patch.alertThresholdPct = formThresholdPct;
+      }
+      if (!base || formNote.trim() !== base.note.trim()) patch.note = formNote;
+
+      if (Object.keys(patch).length === 0) {
+        resetForm();
+        setFormOpen(false);
+        return;
+      }
+
       const slotKey = `boq:update:${editingLineId}`;
       const fingerprint = JSON.stringify({
         projectId: targetProjectId,
         budgetLineId: editingLineId,
-        code: formCode.trim(),
-        name: formName.trim(),
-        category: formCategory,
-        unit: formUnit.trim(),
-        planned: formPlannedAmount.trim(),
-        revised: formRevisedAmount.trim(),
-        threshold: formThresholdPct.trim(),
-        note: formNote.trim(),
+        ...patch,
       });
       const idempotencyKey = idempotencyStore.getOrCreate(
         idempotencyScopeKey,
@@ -525,14 +590,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
           projectId: targetProjectId,
           budgetLineId: editingLineId,
           currency: projectCurrency,
-          code: formCode,
-          name: formName,
-          category: formCategory,
-          unit: formUnit,
-          plannedAmount: formPlannedAmount,
-          revisedAmount: formRevisedAmount,
-          alertThresholdPct: formThresholdPct,
-          note: formNote,
+          ...patch,
           locale,
           isOffline: effectiveReadOnly,
           idempotencyKey,
@@ -616,7 +674,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
     line: CachedBoqLine,
     nextStatus: 'active' | 'locked' | 'archived',
   ): Promise<void> {
-    if (effectiveReadOnly) {
+    if (effectiveReadOnly || !isLiveSnapshot) {
       setFeedback({
         tone: 'warn',
         text: t('teamwork.boq.offlineWriteBlocked', { gm: gmName }),
@@ -650,6 +708,11 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
         onKernelError: dispatchKernelError,
       });
       finalizeIdempotency(slotKey, res);
+      if (res.ok) {
+        idempotencyStore.clear(idempotencyScopeKey, `boq:status:${line.id}:active`);
+        idempotencyStore.clear(idempotencyScopeKey, `boq:status:${line.id}:locked`);
+        idempotencyStore.clear(idempotencyScopeKey, `boq:status:${line.id}:archived`);
+      }
       if (!canStillApply(targetProjectId)) return;
       if (!res.ok) {
         handleActionFailure(res);
@@ -710,7 +773,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
 
   // Click-only metered @Vy BOQ advisor invocation with staleness fencing.
   async function handleRunVyAdvisor(mode: BoqVyAdvisorMode): Promise<void> {
-    if (effectiveReadOnly) {
+    if (effectiveReadOnly || !isLiveSnapshot) {
       setFeedback({
         tone: 'warn',
         text: t('teamwork.boq.offlineWriteBlocked', { gm: gmName }),
@@ -718,9 +781,9 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
       return;
     }
     const targetProjectId = projectId;
-    const token = vyFenceRef.current.next(scopeKey, targetProjectId);
     const slotKey = `boq:vy:${mode}`;
     await withSingleFlight(slotKey, async () => {
+      const token = vyFenceRef.current.next(scopeKey, targetProjectId);
       const res = await requestVyBoqAdviceOnServer({
         client,
         projectId: targetProjectId,
@@ -835,6 +898,7 @@ export function ProjectBoqSheet(props: ProjectBoqSheetProps) {
                 projectId: targetProjectId,
                 expectedCurrency: currency,
                 rows: preparedRows,
+                canonicalAmounts: true,
                 locale,
                 isOffline: isOfflineRef.current || loadFailedOfflineRef.current,
                 idempotencyKey,
