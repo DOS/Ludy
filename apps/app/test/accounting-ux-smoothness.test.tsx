@@ -54,15 +54,22 @@ describe('Accounting UI/UX smoothness and motion stylesheet (#11957)', () => {
 });
 
 describe('Skeleton components match rendered row geometry and expose busy accessibility (#11957)', () => {
-  it('renders TableSkeleton with aria-busy, shimmer, and >= 44px row height', () => {
-    const html = renderToStaticMarkup(
+  it('renders TableSkeleton with default h-9 density and supports comfortable multi-line rowClassName', () => {
+    const defaultHtml = renderToStaticMarkup(
       <IntlProvider locale="vi" messages={catalog('vi')}>
-        <TableSkeleton columns={7} rows={6} />
+        <TableSkeleton columns={4} rows={3} />
       </IntlProvider>,
     );
-    expect(html).toContain('aria-busy="true"');
-    expect(html).toContain('accounting-shimmer');
-    expect(html).toContain('min-h-11');
+    expect(defaultHtml).toContain('aria-busy="true"');
+    expect(defaultHtml).toContain('accounting-shimmer');
+    expect(defaultHtml.match(/\bh-9\b/g)?.length).toBe(4);
+
+    const comfortableHtml = renderToStaticMarkup(
+      <IntlProvider locale="vi" messages={catalog('vi')}>
+        <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
+      </IntlProvider>,
+    );
+    expect(comfortableHtml).toContain('min-h-11');
   });
 
   it('renders RowsSkeleton with aria-busy, shimmer, and >= 44px row height', () => {
@@ -97,7 +104,7 @@ describe('Top 5 finance workbenches smoothness, containment, 44px mobile targets
         'accounting-table-region',
         'accounting-stacked-cv',
         'accounting-status-badge',
-        '<TableSkeleton columns={7} rows={6} />',
+        '<TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />',
         'min-h-11',
         'role="status"',
       ],
@@ -123,7 +130,7 @@ describe('Top 5 finance workbenches smoothness, containment, 44px mobile targets
         'accounting-table-region',
         'accounting-stacked-cv',
         'accounting-status-badge',
-        '<TableSkeleton columns={6} rows={5} />',
+        '<TableSkeleton columns={6} rows={5} rowClassName="min-h-11 py-2" />',
         'min-h-11',
       ],
     },

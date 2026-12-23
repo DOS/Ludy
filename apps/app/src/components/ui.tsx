@@ -339,19 +339,29 @@ export function Spinner({
 
 // While a table loads (DESIGN.md §4.3 and §5.3, #1379): the table's card, its header strip and rows of its own height,
 // so the page does not jump when the rows arrive. The region says it is busy; the bars say nothing to screen readers.
-export function TableSkeleton({ columns = 4, rows = 5, className }: { columns?: number; rows?: number; className?: string }) {
+export function TableSkeleton({
+  columns = 4,
+  rows = 5,
+  className,
+  rowClassName,
+}: {
+  columns?: number;
+  rows?: number;
+  className?: string;
+  rowClassName?: string;
+}) {
   const t = useTranslations('common');
   const cells = Array.from({ length: columns }, (_, i) => i);
   return (
     <div aria-busy="true" className={cn('overflow-hidden rounded-xl border bg-card accounting-shimmer', className)}>
       <span className="sr-only">{t('loading')}</span>
-      <div className="flex h-10 items-center gap-6 bg-muted px-3">
+      <div className="flex h-9 items-center gap-6 bg-muted px-3">
         {cells.map((i) => (
           <Skeleton key={i} className="h-3 flex-1 bg-background/70" />
         ))}
       </div>
       {Array.from({ length: rows }, (_, r) => (
-        <div key={r} className="flex min-h-11 items-center gap-6 border-t px-3 py-2">
+        <div key={r} className={cn('flex items-center gap-6 border-t px-3', rowClassName ?? 'h-9')}>
           {cells.map((i) => (
             // The first column holds a name, the others shorter values: the bars follow that shape.
             <Skeleton key={i} className={cn('h-3.5', i === 0 ? 'flex-[2]' : 'flex-1')} />

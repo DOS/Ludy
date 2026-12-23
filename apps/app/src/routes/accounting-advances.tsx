@@ -2073,7 +2073,7 @@ export function AccountingAdvancesPage() {
               isFetching={advancesQuery.isFetching}
             />
           ) : advancesQuery.isPending ? (
-            <TableSkeleton columns={6} rows={5} />
+            <TableSkeleton columns={6} rows={5} rowClassName="min-h-11 py-2" />
           ) : filteredAdvances.length === 0 ? (
             <Empty
               title={t('empty.advancesTitle')}
@@ -2285,7 +2285,7 @@ export function AccountingAdvancesPage() {
               isFetching={claimsQuery.isFetching}
             />
           ) : claimsQuery.isPending ? (
-            <TableSkeleton columns={6} rows={5} />
+            <TableSkeleton columns={6} rows={5} rowClassName="min-h-11 py-2" />
           ) : filteredClaims.length === 0 ? (
             <Empty
               title={t('empty.claimsTitle')}

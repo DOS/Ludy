@@ -1210,7 +1210,7 @@ export function BankPage() {
         }
       />
       {accounts.isLoading ? (
-        <TableSkeleton columns={7} rows={6} />
+        <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
       ) : accounts.error ? (
         <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : account === null ? (
@@ -1248,20 +1248,22 @@ export function BankPage() {
             <BankMatchGroups key={`${account}:${month}`} slug={slug} bankAccount={account} month={month} canApprove={canApproveProposals(org.data?.role, org.data?.permissions)} />
           )}
           {entering && (
-            <div className="accounting-panel-reveal">
-              <LineVoucher key={entering.id} slug={slug} line={entering} onClose={() => setEntering(null)} />
+            <div key={entering.id} className="accounting-panel-reveal">
+              <LineVoucher slug={slug} line={entering} onClose={() => setEntering(null)} />
             </div>
           )}
           {linking && <LinkVoucherPanel key={`link:${linking.id}`} line={linking} onClose={() => setLinking(null)} />}
           {enteringDeposit && (
-            <div className="accounting-panel-reveal">
-              <VoucherFormPanel key={`deposit:${enteringDeposit.line.id}`} slug={slug} onClose={() => setEnteringDeposit(null)} fromLine={enteringDeposit} />
+            <div key={`deposit:${enteringDeposit.line.id}`} className="accounting-panel-reveal">
+              <VoucherFormPanel slug={slug} onClose={() => setEnteringDeposit(null)} fromLine={enteringDeposit} />
             </div>
           )}
           {enteringTransfer && (
-            <div className="accounting-panel-reveal">
+            <div
+              key={`transfer:${enteringTransfer.fromLine.line.id}:${enteringTransfer.counterBankLine?.id ?? 'cash'}`}
+              className="accounting-panel-reveal"
+            >
               <VoucherFormPanel
-                key={`transfer:${enteringTransfer.fromLine.line.id}:${enteringTransfer.counterBankLine?.id ?? 'cash'}`}
                 slug={slug}
                 onClose={() => setEnteringTransfer(null)}
                 fromLine={enteringTransfer.fromLine}
@@ -1297,7 +1299,7 @@ export function BankPage() {
                   <div className="flex flex-wrap items-end gap-3">
                     <label className="text-xs">
                       <span className="text-subtle-foreground">{t('account')}</span>
-                      <NativeSelect aria-label={t('account')} className="mt-1 min-h-11 w-80 max-w-full md:min-h-9" value={account} onChange={(e) => setPicked(e.target.value)}>
+                      <NativeSelect aria-label={t('account')} className="mt-1 w-80 max-w-full" value={account} onChange={(e) => setPicked(e.target.value)}>
                         {bankAccounts.map((a) => (
                           <NativeSelectOption key={a.code} value={a.code}>
                             {`${a.code} ${a.name}${a.active ? '' : ` (${t('inactive')})`}`}
@@ -1307,13 +1309,13 @@ export function BankPage() {
                     </label>
                     <label className="text-xs">
                       <span className="text-subtle-foreground">{t('month')}</span>
-                      <DateInput kind="month" aria-label={t('month')} className="mt-1 min-h-11 w-44 md:min-h-9" value={month} onChange={setMonth} />
+                      <DateInput kind="month" aria-label={t('month')} className="mt-1 w-44" value={month} onChange={setMonth} />
                     </label>
                     <label className="text-xs">
                       <span className="text-subtle-foreground">{t('filterStatus')}</span>
                       <NativeSelect
                         aria-label={t('filterStatus')}
-                        className="mt-1 min-h-11 w-40 md:min-h-9"
+                        className="mt-1 w-40"
                         value={lineStatusFilter}
                         onChange={(e) => setLineStatusFilter(e.target.value as 'all' | 'open' | 'matched')}
                       >
@@ -1382,7 +1384,7 @@ export function BankPage() {
             />
             {lines.isLoading ? (
               <div className="p-4">
-                <TableSkeleton columns={canImport ? 8 : 7} rows={6} />
+                <TableSkeleton columns={canImport ? 8 : 7} rows={6} rowClassName="min-h-11 py-2" />
               </div>
             ) : lines.error ? (
               <div className="p-4">

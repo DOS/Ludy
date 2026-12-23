@@ -1181,8 +1181,8 @@ export function VouchersPage() {
         </div>
       )}
       {copying && (
-        <div className="accounting-panel-reveal">
-          <VoucherCopyPanel key={copying.id} slug={slug} voucher={copying} onClose={() => setCopying(null)} />
+        <div key={copying.id} className="accounting-panel-reveal">
+          <VoucherCopyPanel slug={slug} voucher={copying} onClose={() => setCopying(null)} />
         </div>
       )}
       <ExportTemplateDrawer
@@ -1204,7 +1204,7 @@ export function VouchersPage() {
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('filterType')}</span>
-          <NativeSelect className="mt-1 min-h-11 w-48 md:min-h-9" value={type} onChange={(e) => setType(e.target.value as VoucherType | '')}>
+          <NativeSelect className="mt-1 w-48" value={type} onChange={(e) => setType(e.target.value as VoucherType | '')}>
             <NativeSelectOption value="">{t('allTypes')}</NativeSelectOption>
             {VOUCHER_TYPES.map((v) => (
               <NativeSelectOption key={v} value={v}>
@@ -1215,22 +1215,22 @@ export function VouchersPage() {
         </label>
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('from')}</span>
-          <DateInput value={from} onChange={setFrom} className="mt-1 min-h-11 w-44 md:min-h-9" />
+          <DateInput value={from} onChange={setFrom} className="mt-1 w-44" />
         </label>
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('to')}</span>
-          <DateInput value={to} onChange={setTo} className="mt-1 min-h-11 w-44 md:min-h-9" />
+          <DateInput value={to} onChange={setTo} className="mt-1 w-44" />
         </label>
       </div>
       {vouchers.isPending ? (
-        <TableSkeleton columns={7} rows={6} />
+        <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
       ) : vouchers.error && rows.length === 0 ? (
         <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
       ) : rows.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <>
-          <div className="ludy-cv-section accounting-table-region accounting-stacked-cv">
+          <div className="accounting-table-region accounting-stacked-cv">
             <DataTable
             stacked
             numeric={[5]}

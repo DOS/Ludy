@@ -297,7 +297,7 @@ export function AccountingOverviewPage() {
         actions={
           <label className="flex items-center gap-2 text-xs text-subtle-foreground">
             <span className="whitespace-nowrap">{t('range.label')}</span>
-            <NativeSelect className="min-h-11 w-36 text-xs md:min-h-9" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
+            <NativeSelect className="w-36 text-xs" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
               {OVERVIEW_RANGES.map((r) => (
                 <NativeSelectOption key={r} value={r}>
                   {t(`range.${r}`)}

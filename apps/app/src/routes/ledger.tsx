@@ -1124,7 +1124,7 @@ export function LedgerPage() {
           <span className="text-subtle-foreground">{t('kind')}</span>
           <NativeSelect
             aria-label={t('kind')}
-            className="mt-1 min-h-11 w-32 md:min-h-9"
+            className="mt-1 w-32"
             value={choice.kind}
             onChange={(e) => setChoice(switchLedgerKind(choice, e.target.value as LedgerPeriodKind, fyEndMonth, new Date()))}>
             <NativeSelectOption value="month">{t('month')}</NativeSelectOption>
@@ -1137,7 +1137,7 @@ export function LedgerPage() {
             <span className="text-subtle-foreground">{choice.kind === 'month' ? t('month') : t('quarter')}</span>
             <NativeSelect
               aria-label={choice.kind === 'month' ? t('month') : t('quarter')}
-              className="mt-1 min-h-11 w-28 md:min-h-9"
+              className="mt-1 w-28"
               value={choice.index}
               onChange={(e) => setChoice({ ...choice, index: Number(e.target.value) })}>
               {indexes.map((n) => (
@@ -1150,7 +1150,7 @@ export function LedgerPage() {
         )}
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('year')}</span>
-          <NativeSelect aria-label={t('year')} className="mt-1 min-h-11 w-28 md:min-h-9" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
+          <NativeSelect aria-label={t('year')} className="mt-1 w-28" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
             {years.map((y) => (
               <NativeSelectOption key={y} value={y}>
                 {y}
@@ -1171,7 +1171,7 @@ export function LedgerPage() {
         <div className="-mb-1 overflow-x-auto pb-1">
           <TabsList variant="line" className="w-max min-w-full justify-start border-b">
             {visibleLedgerTabs.map((id) => (
-              <TabsTrigger key={id} value={id} className="flex-none min-h-11 px-3 md:min-h-9">
+              <TabsTrigger key={id} value={id} className="flex-none px-3">
                 {t(`tabs.${id}`)}
               </TabsTrigger>
             ))}
@@ -1253,7 +1253,7 @@ export function LedgerPage() {
                 <div className="space-y-4">
                   <label className="block text-xs">
                     <span className="text-subtle-foreground">{t('account')}</span>
-                    <NativeSelect aria-label={t('account')} className="mt-1 min-h-11 w-96 max-w-full md:min-h-9" value={account} onChange={(e) => setPicked(e.target.value)}>
+                    <NativeSelect aria-label={t('account')} className="mt-1 w-96 max-w-full" value={account} onChange={(e) => setPicked(e.target.value)}>
                       {rows.map((row) => (
                         <NativeSelectOption key={row.accountCode} value={row.accountCode}>
                           {`${' '.repeat(row.level * 4)}${row.accountCode} ${row.accountName}`}
