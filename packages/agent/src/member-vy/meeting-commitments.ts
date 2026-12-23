@@ -168,15 +168,23 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     keyVerdict.set(key, bySecond);
     const known = bySecond.get(second);
     if (known !== undefined) return known;
-    // The lines under a label that folds to nothing read as every speaker's line.
-    const verdict = anyLineReadsLikeInstruction([...(partsOfKey.get(key)?.get(second) ?? []), ...(partsOfKey.get('')?.get(second) ?? [])]);
+    const verdict = anyLineReadsLikeInstruction(partsOfKey.get(key)?.get(second) ?? []);
     bySecond.set(second, verdict);
+    return verdict;
+  };
+  // The lines under a label that folds to nothing read as every speaker's line: read once per second here, never inside the verdict of each (speaker, second) (a pile of them beside many cited labels would be read again for each label).
+  const emptyVerdict = new Map<number, boolean>();
+  const emptyLabelAt = (second: number): boolean => {
+    const known = emptyVerdict.get(second);
+    if (known !== undefined) return known;
+    const verdict = anyLineReadsLikeInstruction(partsOfKey.get('')?.get(second) ?? []);
+    emptyVerdict.set(second, verdict);
     return verdict;
   };
   const echoesAt = (label: string, second: number): boolean => {
     if (instructionAt(second)) return true;
     const key = foldedLabel(label);
-    return instructionOfKeyAt(key, second - 1) || instructionOfKeyAt(key, second + 1);
+    return instructionOfKeyAt(key, second - 1) || instructionOfKeyAt(key, second + 1) || emptyLabelAt(second - 1) || emptyLabelAt(second + 1);
   };
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
   // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".

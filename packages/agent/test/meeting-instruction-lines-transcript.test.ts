@@ -119,6 +119,21 @@ describe('checkCommitments: a line that reads like an instruction cannot back a 
     // About 0.9 s here with the verdict computed once per (speaker, second); the version that reads the pile for each item takes about 6 s and fails this bound.
     expect(Date.now() - started).toBeLessThan(3000);
   });
+
+  it('reads the lines of an empty-folding label once per second, not once for each cited label: 4,000 such pieces beside 100 cited labels are read in a bounded time', () => {
+    // The pieces under a label that folds to nothing read as every speaker's line at the second before and after, so they are read once per second and not inside the verdict of each (speaker, second). Read again for each of the 100 labels this takes about 20 s here.
+    const pile: SummarySegment[] = [];
+    const labels = Array.from({ length: 100 }, (_, i) => `Khách ${i}`);
+    for (const label of labels) pile.push(seg(10.1, 10.9, label, 'Mai em gửi báo cáo cho anh nhé.'));
+    for (let i = 0; i < 4000; i += 1) pile.push(seg(11 + (i / 4000) * 0.9, 12, '\u200b', `Dạ vâng, em nghe rõ rồi ạ, mục ${i}.`));
+    pile.sort((a, b) => a.startSeconds - b.startSeconds);
+    const speakers = labels.map((label) => ({ label, lines: [{ kind: 'commitment', text: 'Gửi báo cáo cho anh.', second: 10 }] }));
+    const started = Date.now();
+    const out = checkCommitments(json({ speakers }), pile);
+    // An answer holds at most 20 speakers: all 100 cited labels are checked, the first 20 are kept.
+    expect(out.speakers.flatMap((s) => s.lines).length).toBe(20);
+    expect(Date.now() - started).toBeLessThan(10000);
+  }, 60_000);
 });
 
 describe('checkCommitments: the lines of every speaker at the cited second (#9323 slice 6)', () => {
