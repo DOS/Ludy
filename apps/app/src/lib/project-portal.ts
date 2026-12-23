@@ -28,6 +28,13 @@ import {
   PROJECT_PORTAL_EMAILS_MAX,
   PROJECT_PORTAL_OTP_CODE_PATTERN,
   PROJECT_PORTAL_TOKEN_PATTERN,
+  PROJECT_SNAG_DESCRIPTION_MAX,
+  PROJECT_SNAG_LOCATION_MAX,
+  PROJECT_SNAG_PHOTO_ALLOWED_MIMES,
+  PROJECT_SNAG_PHOTO_MAX_BYTES,
+  PROJECT_SNAG_REPORTER_CONTACT_MAX,
+  PROJECT_SNAG_REPORTER_NAME_MAX,
+  PROJECT_SNAG_TITLE_MAX,
   SIGN_BRAND_DEFAULT_ACCENT,
   SIGN_BRAND_MIN_CONTRAST_ON_WHITE,
   normalizeSafeHttpUrl,
@@ -42,6 +49,8 @@ import {
   zProjectPortalChangeOrderDecideResult,
   zProjectPortalCsatSubmitInput,
   zProjectPortalCsatSubmitResult,
+  zProjectPortalDefectSubmitInput,
+  zProjectPortalDefectSubmitResult,
   zProjectPortalDocumentRequestUploadResult,
   zProjectPortalEmail,
   zProjectPortalFeedbackSubmitInput,
@@ -60,11 +69,13 @@ import {
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalPublicChangeOrder,
   type ProjectPortalPublicCsatRating,
+  type ProjectPortalPublicDefectTicket,
   type ProjectPortalPublicDocumentRequest,
   type ProjectPortalPublicFeedback,
   type ProjectPortalPublicTask,
   type ProjectPortalPublicUpdate,
   type ProjectPortalPublicView,
+  type ProjectSnagSeverity,
 } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
 import { apiErrorFromResponse } from './errors.ts';
@@ -1611,4 +1622,318 @@ export async function submitProjectPortalCsat(
     return { kind: 'validationError', message: 'Invalid CSAT response' };
   }
   return { kind: 'ok', rating: parsed.data.rating };
+}
+
+// --- Wave 37C Slice 2 (#11968): Public Client Portal Warranty Defect & Photo Intake ---
+
+export const PORTAL_DEFECT_PHOTO_ALLOWED_EXTENSIONS = [
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.pdf',
+] as const;
+
+export const PORTAL_DEFECT_PHOTO_ACCEPT_ATTR = PORTAL_DEFECT_PHOTO_ALLOWED_EXTENSIONS.join(',');
+
+const PORTAL_DEFECT_PHOTO_ALLOWED_EXT_SET = new Set<string>(PORTAL_DEFECT_PHOTO_ALLOWED_EXTENSIONS);
+const PORTAL_DEFECT_PHOTO_ALLOWED_MIME_SET = new Set<string>(PROJECT_SNAG_PHOTO_ALLOWED_MIMES);
+
+/**
+ * Client-side pre-validation matching Wave 37C S1 server enforcement:
+ * <= 10 MiB, PNG/JPEG/WebP/PDF only, explicitly rejecting SVG/HTML/XML.
+ */
+export function validatePortalDefectPhotoFile(file: {
+  name?: string | null;
+  type?: string | null;
+  size?: number | null;
+}): PortalDocRequestFileValidationResult {
+  if (typeof file.size === 'number' && file.size <= 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (typeof file.size === 'number' && file.size > PROJECT_SNAG_PHOTO_MAX_BYTES) {
+    return { ok: false, reason: 'tooLarge' };
+  }
+
+  const ext = extractLowerDotExtension(file.name);
+  const mime = normalizeFileMime(file.type);
+
+  if (PORTAL_DOC_REQUEST_BLOCKED_EXT_SET.has(ext) || PORTAL_DOC_REQUEST_BLOCKED_MIME_SET.has(mime)) {
+    return { ok: false, reason: 'blockedExtension' };
+  }
+
+  if (ext) {
+    if (!PORTAL_DEFECT_PHOTO_ALLOWED_EXT_SET.has(ext)) {
+      return { ok: false, reason: 'unsupportedType' };
+    }
+    if (
+      mime &&
+      mime !== 'application/octet-stream' &&
+      !PORTAL_DEFECT_PHOTO_ALLOWED_MIME_SET.has(mime) &&
+      !isBrowserAliasMimeForExtension(mime, ext)
+    ) {
+      return { ok: false, reason: 'unsupportedType' };
+    }
+    return { ok: true };
+  }
+
+  if (mime && PORTAL_DEFECT_PHOTO_ALLOWED_MIME_SET.has(mime)) {
+    return { ok: true };
+  }
+
+  return { ok: false, reason: 'unsupportedType' };
+}
+
+export type ProjectPortalDefectSubmitActionResult =
+  | { kind: 'ok'; defectTicket: ProjectPortalPublicDefectTicket }
+  | { kind: 'invalidLink' }
+  | { kind: 'otpRequired' }
+  | { kind: 'disabled' }
+  | { kind: 'warrantyNotFound'; code?: string; message: string }
+  | { kind: 'limitReached'; code?: string; message: string }
+  | { kind: 'rateLimited' }
+  | { kind: 'validationError'; code?: string; message: string };
+
+/**
+ * Submits a client warranty defect ticket on the public Client Portal.
+ * Security contract (Wave 37C S1/S2):
+ * - POST /api/projects/portal/defect
+ * - Portal token travels ONLY in x-portal-token header (never in URL query or JSON body).
+ * - Optional OTP session travels in x-ludy-portal-session header.
+ * - Referrer-Policy: no-referrer.
+ */
+export async function submitPortalDefect(
+  input: {
+    token: string;
+    title: string;
+    description?: string | null | undefined;
+    location?: string | null | undefined;
+    severity: ProjectSnagSeverity;
+    warrantyId?: string | null | undefined;
+    reporterName: string;
+    reporterContact?: string | null | undefined;
+    sessionToken?: string | null | undefined;
+  },
+  doFetch: typeof fetch = fetch,
+): Promise<ProjectPortalDefectSubmitActionResult> {
+  const token = input.token.trim();
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { kind: 'invalidLink' };
+  }
+
+  const trimmedTitle = input.title.trim();
+  if (!trimmedTitle || trimmedTitle.length > PROJECT_SNAG_TITLE_MAX) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Invalid defect title' };
+  }
+
+  const trimmedReporterName = input.reporterName.trim();
+  if (!trimmedReporterName || trimmedReporterName.length > PROJECT_SNAG_REPORTER_NAME_MAX) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Invalid reporter name' };
+  }
+
+  const trimmedDescription = (input.description ?? '').trim();
+  if (trimmedDescription.length > PROJECT_SNAG_DESCRIPTION_MAX) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Description is too long' };
+  }
+
+  const trimmedLocation = (input.location ?? '').trim();
+  if (trimmedLocation.length > PROJECT_SNAG_LOCATION_MAX) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Location is too long' };
+  }
+
+  const trimmedContact = (input.reporterContact ?? '').trim();
+  if (trimmedContact.length > PROJECT_SNAG_REPORTER_CONTACT_MAX) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Contact is too long' };
+  }
+
+  const trimmedWarrantyId = (input.warrantyId ?? '').trim();
+  if (trimmedWarrantyId && !PORTAL_DOC_REQUEST_UUID_RE.test(trimmedWarrantyId)) {
+    return { kind: 'validationError', code: 'VALIDATION', message: 'Invalid warranty selection' };
+  }
+
+  const parsedPayload = zProjectPortalDefectSubmitInput.safeParse({
+    title: trimmedTitle,
+    severity: input.severity,
+    reporterName: trimmedReporterName,
+    ...(trimmedDescription ? { description: trimmedDescription } : {}),
+    ...(trimmedLocation ? { location: trimmedLocation } : {}),
+    ...(trimmedContact ? { reporterContact: trimmedContact } : {}),
+    ...(trimmedWarrantyId ? { warrantyId: trimmedWarrantyId } : {}),
+  });
+  if (!parsedPayload.success) {
+    return {
+      kind: 'validationError',
+      code: 'VALIDATION',
+      message: parsedPayload.error.issues[0]?.message ?? 'Invalid defect input',
+    };
+  }
+
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    [PORTAL_TOKEN_HEADER]: token,
+  };
+  const resolvedSessionToken = (input.sessionToken ?? '').trim() || loadPortalSessionToken(token);
+  if (resolvedSessionToken) {
+    headers[PORTAL_SESSION_HEADER] = resolvedSessionToken;
+  }
+
+  const res = await doFetch(apiUrl('/api/projects/portal/defect'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(parsedPayload.data),
+    referrerPolicy: 'no-referrer',
+  });
+
+  if (res.status === 401) {
+    forgetPortalSessionToken(token);
+    return { kind: 'otpRequired' };
+  }
+  if (res.status === 403) {
+    return { kind: 'disabled' };
+  }
+  if (res.status === 404) {
+    const err = await readErrorField(res);
+    if (err.code === 'PROJECT_WARRANTY_NOT_FOUND') {
+      return {
+        kind: 'warrantyNotFound',
+        code: err.code,
+        message: err.message ?? 'Warranty not found',
+      };
+    }
+    return { kind: 'invalidLink' };
+  }
+  if (res.status === 429) {
+    return { kind: 'rateLimited' };
+  }
+  if (res.status === 400 || res.status === 422) {
+    const err = await readErrorField(res);
+    if (err.code === 'PORTAL_DEFECT_LIMIT_REACHED') {
+      return {
+        kind: 'limitReached',
+        code: err.code,
+        message: err.message ?? 'Defect ticket limit reached',
+      };
+    }
+    return {
+      kind: 'validationError',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Invalid defect input',
+    };
+  }
+  if (!res.ok) throw await apiErrorFromResponse(res);
+
+  const json: unknown = await res.json().catch(() => null);
+  const parsed = zProjectPortalDefectSubmitResult.safeParse(json);
+  if (!parsed.success) {
+    return { kind: 'validationError', message: 'Invalid defect response' };
+  }
+  return { kind: 'ok', defectTicket: parsed.data.defectTicket };
+}
+
+export type ProjectPortalDefectPhotoUploadActionResult =
+  | { kind: 'ok'; defectTicket: ProjectPortalPublicDefectTicket }
+  | { kind: 'invalidLink' }
+  | { kind: 'otpRequired' }
+  | { kind: 'disabled' }
+  | { kind: 'alreadyUploaded'; code?: string; message: string }
+  | { kind: 'tooLarge' }
+  | { kind: 'unsupportedType' }
+  | { kind: 'rateLimited' }
+  | { kind: 'validationError'; code?: string; message: string };
+
+/**
+ * Uploads a photo/PDF attachment for a portal warranty defect ticket.
+ * Security contract (Wave 37C S1/S2):
+ * - POST /api/projects/portal/defect/photo
+ * - Portal token travels ONLY in x-portal-token header (never in URL query or FormData).
+ * - Optional OTP session travels in x-ludy-portal-session header.
+ * - FormData contains snagId and file; no manual Content-Type header.
+ * - Referrer-Policy: no-referrer.
+ */
+export async function uploadPortalDefectPhoto(
+  input: {
+    token: string;
+    snagId: string;
+    file: File;
+    sessionToken?: string | null | undefined;
+  },
+  doFetch: typeof fetch = fetch,
+): Promise<ProjectPortalDefectPhotoUploadActionResult> {
+  const token = input.token.trim();
+  const snagId = input.snagId.trim();
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token) || !PORTAL_DOC_REQUEST_UUID_RE.test(snagId)) {
+    return { kind: 'invalidLink' };
+  }
+
+  const checked = validatePortalDefectPhotoFile(input.file);
+  if (!checked.ok) {
+    if (checked.reason === 'tooLarge') return { kind: 'tooLarge' };
+    if (checked.reason === 'blockedExtension' || checked.reason === 'unsupportedType') {
+      return { kind: 'unsupportedType' };
+    }
+    return { kind: 'validationError', code: 'NO_FILE', message: 'Empty file' };
+  }
+
+  const headers: Record<string, string> = {
+    [PORTAL_TOKEN_HEADER]: token,
+  };
+  const resolvedSessionToken = (input.sessionToken ?? '').trim() || loadPortalSessionToken(token);
+  if (resolvedSessionToken) {
+    headers[PORTAL_SESSION_HEADER] = resolvedSessionToken;
+  }
+
+  const formData = new FormData();
+  formData.append('snagId', snagId);
+  formData.append('file', input.file, input.file.name || 'defect-photo');
+
+  const res = await doFetch(apiUrl('/api/projects/portal/defect/photo'), {
+    method: 'POST',
+    headers,
+    body: formData,
+    referrerPolicy: 'no-referrer',
+  });
+
+  if (res.status === 401) {
+    forgetPortalSessionToken(token);
+    return { kind: 'otpRequired' };
+  }
+  if (res.status === 403) {
+    return { kind: 'disabled' };
+  }
+  if (res.status === 404) {
+    return { kind: 'invalidLink' };
+  }
+  if (res.status === 409) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'alreadyUploaded',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Photo already uploaded for this defect ticket',
+    };
+  }
+  if (res.status === 413) {
+    return { kind: 'tooLarge' };
+  }
+  if (res.status === 415) {
+    return { kind: 'unsupportedType' };
+  }
+  if (res.status === 429) {
+    return { kind: 'rateLimited' };
+  }
+  if (res.status === 400 || res.status === 422) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'validationError',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Invalid photo upload',
+    };
+  }
+  if (!res.ok) throw await apiErrorFromResponse(res);
+
+  const json: unknown = await res.json().catch(() => null);
+  const parsed = zProjectPortalDefectSubmitResult.safeParse(json);
+  if (!parsed.success) {
+    return { kind: 'validationError', message: 'Invalid defect photo response' };
+  }
+  return { kind: 'ok', defectTicket: parsed.data.defectTicket };
 }

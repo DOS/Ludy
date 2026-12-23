@@ -292,6 +292,8 @@ const KNOWN_FINDING_CODES = new Set([
   'cit_tt96_unpaid_charter_capital',
   'cit_tt96_welfare_cap',
   'cit_provisional_under_80pct',
+  'cit_decree441_cash_purchase_review',
+  'cit_decree441_cash_payroll_review',
 ]);
 
 export function TaxRiskExplanationBadge({ finding }: { finding: TaxRiskFindingContract }) {

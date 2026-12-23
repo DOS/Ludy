@@ -8,8 +8,10 @@ import {
   type MessengerMessageSendResult,
   type MessengerOutgoingWebhookRecord,
   type PartnerAuditListItem,
+  type PartnerDocumentRequestFulfillResult,
   type PartnerGrantListItem,
   type PartnerGrantRevokedOutput,
+  type PartnerInboxResponse,
   type TaxAuditDossierExportOut,
   type TaxAuditDossierPreviewOut,
   type TbSupportingRollForwardOut,
@@ -6259,6 +6261,7 @@ export function createRpcHandler(
         get: os.crm.quotes.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.get', input, { actor, orgId }))),
         byDeal: os.crm.quotes.byDeal.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.quotes', input, { actor, orgId }))),
         defaults: os.crm.quotes.defaults.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.defaults', input, { actor, orgId }))),
+        stockCatalog: os.crm.quotes.stockCatalog.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.stock_catalog', input, { actor, orgId }))),
         report: os.crm.quotes.report.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.report', input, { actor, orgId }))),
         presets: {
           list: os.crm.quotes.presets.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_preset.list', input, { actor, orgId }))),
@@ -9215,6 +9218,16 @@ export function createRpcHandler(
       partnerAuditList: os.financePartnerConnect.partnerAuditList.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
           runtime.query<PartnerAuditListItem[]>('finance.partner.audit.list', input ?? {}, { actor, orgId }),
+        ),
+      ),
+      partnerInbox: os.financePartnerConnect.partnerInbox.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<PartnerInboxResponse>('finance.partner.inbox', input ?? {}, { actor, orgId }),
+        ),
+      ),
+      partnerDocumentRequestFulfill: os.financePartnerConnect.partnerDocumentRequestFulfill.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<PartnerDocumentRequestFulfillResult>('finance.partner.document_request.fulfill', input, { actor, orgId }),
         ),
       ),
     },

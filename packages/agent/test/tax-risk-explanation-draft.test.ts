@@ -50,6 +50,8 @@ describe('finance.tax_risk_explanation_draft', () => {
       'cit_tt96_unpaid_charter_capital',
       'cit_tt96_welfare_cap',
       'cit_provisional_under_80pct',
+      'cit_decree441_cash_purchase_review',
+      'cit_decree441_cash_payroll_review',
       'unknown_custom_code',
     ];
     for (const findingCode of codes) {
@@ -63,6 +65,22 @@ describe('finance.tax_risk_explanation_draft', () => {
       expect(enRes.checklist.length).toBeGreaterThanOrEqual(2);
       expect(enRes.checklist.length).toBeLessThanOrEqual(4);
     }
+
+    const decree441PurchaseVi = deterministicTaxRiskExplanationFallback({
+      ...BASE_FACTS,
+      findingCode: 'cit_decree441_cash_purchase_review',
+      language: 'vi',
+    });
+    expect(decree441PurchaseVi.draft).toContain('Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP');
+    expect(decree441PurchaseVi.checklist.join(' ')).toContain('01/TNDN');
+
+    const decree441PayrollEn = deterministicTaxRiskExplanationFallback({
+      ...BASE_FACTS,
+      findingCode: 'cit_decree441_cash_payroll_review',
+      language: 'en',
+    });
+    expect(decree441PayrollEn.draft).toContain('Needs accountant verification under Decree 441/2026/ND-CP');
+    expect(decree441PayrollEn.draft).toContain('never auto-concluded');
 
     const reopenedVi = deterministicTaxRiskExplanationFallback({
       ...BASE_FACTS,
