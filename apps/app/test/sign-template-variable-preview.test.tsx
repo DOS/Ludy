@@ -34,9 +34,14 @@ function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
   return container.querySelector(`[data-testid="${testId}"]`);
 }
 
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
 function setControlValue(node: FakeDomNode, value: string): void {
-  (node as unknown as { value: string }).value = value;
-  const event = {
+  if (node.tagName === 'INPUT' && node.type === '') {
+    node.type = 'text';
+  }
+  valueSetter.call(node, value);
+  node.dispatchEvent({
     type: 'input',
     target: node,
     currentTarget: node,
@@ -47,9 +52,7 @@ function setControlValue(node: FakeDomNode, value: string): void {
       this.defaultPrevented = true;
     },
     stopPropagation() {},
-  };
-  node.dispatchEvent(event);
-  node.dispatchEvent({ ...event, type: 'change' });
+  });
 }
 
 function clickControl(node: FakeDomNode): void {
@@ -73,10 +76,10 @@ describe('template-variable-preview pure helper (#12292)', () => {
   it('extracts unique placeholders in first-seen order with Vietnamese labels and format hints', () => {
     const vars = extractTemplateVariables(
       [
-        'Hợp đồng dịch vụ - {{company_name}} (MST: {{ mst }})',
+        'Hợp đồng dịch vụ - {{company_name}} (MST: {{mst}})',
         'Đại diện {{customer_name}}, CCCD {{cccd}}, SĐT {{phone}}, giá trị {{contract_value}} ngày {{effective_date}}',
       ],
-      ['mst', 'custom_clause_ref'],
+      ['mst', '2nd_party', '_ref', 'custom_clause_ref'],
     );
 
     expect(vars.map((v) => v.name)).toEqual([
@@ -87,6 +90,8 @@ describe('template-variable-preview pure helper (#12292)', () => {
       'phone',
       'contract_value',
       'effective_date',
+      '2nd_party',
+      '_ref',
       'custom_clause_ref',
     ]);
 
@@ -111,16 +116,19 @@ describe('template-variable-preview pure helper (#12292)', () => {
     expect(byName.effective_date?.labelVi).toBe('Ngày hiệu lực');
     expect(byName.effective_date?.format).toBe('date');
 
+    expect(byName['2nd_party']?.source).toBe('merge_list');
+    expect(byName._ref?.source).toBe('merge_list');
     expect(byName.custom_clause_ref?.source).toBe('merge_list');
     expect(byName.custom_clause_ref?.occurrences).toBe(0);
     expect(byName.custom_clause_ref?.labelEn).toBe('Custom clause ref');
   });
 
-  it('detects unclosed {{ tags, unmatched }} tags, empty {{}}, invalid names, and extra braces', () => {
+  it('detects unclosed {{ tags, unmatched }} tags, empty {{}}, invalid names (spaces/uppercase/hyphens), and extra braces while allowing loop markers', () => {
     const findings = detectMalformedTemplateTags([
       'Kính gửi {{company_name chưa đóng',
-      'Dư đóng mst}} và rỗng {{}} và sai tên {{company name}} và dư ngoặc {{{mst}}}',
+      'Dư đóng mst}} và rỗng {{}} và sai tên {{ mst }} {{Company_Name}} {{company-name}} và dư ngoặc {{{mst}}}',
       'Lồng {{a {{valid_var}} xong',
+      'Bảng báo giá: {{#items}}{{items.name}}{{/items}}',
     ]);
 
     expect(findings.map((f) => f.kind)).toEqual([
@@ -128,12 +136,40 @@ describe('template-variable-preview pure helper (#12292)', () => {
       'unmatched_close',
       'empty_tag',
       'invalid_name',
+      'invalid_name',
+      'invalid_name',
       'extra_braces',
       'unclosed_open',
     ]);
 
-    const vars = extractTemplateVariables('Lồng {{a {{valid_var}} xong');
-    expect(vars.map((v) => v.name)).toEqual(['valid_var']);
+    const vars = extractTemplateVariables(
+      'Lồng {{a {{valid_var}} và {{#items}}{{items.name}}{{/items}}',
+    );
+    expect(vars.map((v) => v.name)).toEqual(['valid_var', 'items.name']);
+  });
+
+  it('handles Object.prototype keys like constructor and toString without throwing', () => {
+    const vars = extractTemplateVariables('{{constructor}} {{valueof}} {{__proto__}}');
+    expect(vars.map((v) => v.name)).toEqual(['constructor', 'valueof', '__proto__']);
+
+    const validation = validateTemplateVariableValues(vars, {});
+    expect(validation.valid).toBe(false);
+    expect(validation.missingRequired).toEqual(['constructor', 'valueof', '__proto__']);
+
+    const rendered = renderTemplatePreviewText('{{constructor}} / {{valueof}}', {});
+    expect(rendered.renderedText).toBe('{{constructor}} / {{valueof}}');
+    expect(rendered.unresolvedVariables).toEqual(['constructor', 'valueof']);
+  });
+
+  it('does not misclassify amount-in-words or day-count variables as numeric amount or calendar date', () => {
+    const vars = extractTemplateVariables('{{so_tien_bang_chu}} {{so_ngay}}');
+    expect(vars.map((v) => v.format)).toEqual(['text', 'text']);
+
+    const res = validateTemplateVariableValues(vars, {
+      so_tien_bang_chu: 'Năm mươi triệu đồng chẵn',
+      so_ngay: '30',
+    });
+    expect(res.valid).toBe(true);
   });
 
   it('validates Vietnam MST (10/13 digits), CCCD (12 digits), VN phone, email, date, and amount formats', () => {
@@ -224,7 +260,7 @@ describe('SignTemplateVariablePreviewCard SSR & mounted DOM (#12292)', () => {
     }
   });
 
-  it('renders bilingual VI and EN card markup with >= 44px tap targets and malformed-tag alerts', () => {
+  it('renders bilingual VI and EN card markup with valid ICU escaping, >= 44px tap targets, and malformed-tag alerts', () => {
     const viHtml = renderLocale(
       <SignTemplateVariablePreviewCard
         templateId="tpl-1"
@@ -238,6 +274,7 @@ describe('SignTemplateVariablePreviewCard SSR & mounted DOM (#12292)', () => {
     expect(viHtml).toContain('Thẻ {{ chưa đóng');
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('không dùng AI');
+    expect(viHtml).not.toContain('sign.templates.variablePreview');
 
     const enHtml = renderLocale(
       <SignTemplateVariablePreviewCard
@@ -252,55 +289,59 @@ describe('SignTemplateVariablePreviewCard SSR & mounted DOM (#12292)', () => {
     expect(enHtml).toContain('Unclosed {{ tag');
     expect(enHtml).toContain('min-h-11');
     expect(enHtml).toContain('AI off');
+    expect(enHtml).not.toContain('sign.templates.variablePreview');
   });
 
-  it('auto-detects variables, fills sample values, validates MST/CCCD/phone live, and updates rendered preview', async () => {
+  it('auto-detects variables, renders Word merge-only variables on titled templates, validates MST/CCCD/phone live, and updates output badge', async () => {
     activeDom = createScopedDomHarness();
     activeDom.installScopedDom();
     const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
     globalThis.document.body.appendChild(container as unknown as Node);
 
     const root = createRoot(container as unknown as Element);
+    activeDom.setMountedRoot(root);
     await act(async () => {
       root.render(
         <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
           <SignTemplateVariablePreviewCard
             templateId="tpl-vn-1"
             templateTitle="Hợp đồng {{company_name}}"
-            templateMessage="MST: {{mst}} | CCCD: {{cccd}} | SĐT: {{phone}}"
+            templateMessage="CCCD: {{cccd}} | SĐT: {{phone}}"
+            mergeVariables={['mst']}
             defaultExpanded
           />
         </IntlProvider>,
       );
     });
 
+    // Word merge-only variable {{mst}} appears in preview output even when templateTitle is non-empty.
+    expect(byTestId(container, 'sign-tpl-var-preview-rendered-text')?.textContent).toContain('{{mst}}');
+
     const mstInput = byTestId(container, 'sign-tpl-var-input-mst');
     expect(mstInput).not.toBeNull();
 
-    // Enter invalid MST and confirm inline alert appears.
-    await act(async () => {
-      setControlValue(mstInput!, '12345');
-    });
-    const mstError = byTestId(container, 'sign-tpl-var-error-mst');
-    expect(mstError?.textContent).toContain('10 chữ số');
-
-    // Click 1-click sample fill and confirm all fields become valid and preview renders substituted text.
+    // Fill all fields via sample button first, then set MST to an invalid value to verify invalid-format badge.
     const fillSampleBtn = byTestId(container, 'sign-tpl-var-preview-fill-sample-btn');
-    expect(fillSampleBtn).not.toBeNull();
     await act(async () => {
       clickControl(fillSampleBtn!);
     });
-
     expect(byTestId(container, 'sign-tpl-var-error-mst')).toBeNull();
+    expect(byTestId(container, 'sign-tpl-var-preview-status-badge')?.textContent).toContain(
+      'Sẵn sàng xuất bản',
+    );
     const renderedText = byTestId(container, 'sign-tpl-var-preview-rendered-text')?.textContent ?? '';
     expect(renderedText).toContain('Công ty TNHH Minh Anh');
     expect(renderedText).toContain('0101234567');
     expect(renderedText).toContain('079095001234');
     expect(renderedText).toContain('0901234567');
-    expect(renderedText).not.toContain('{{company_name}}');
 
-    const statusBadge = byTestId(container, 'sign-tpl-var-preview-status-badge')?.textContent ?? '';
-    expect(statusBadge).toContain('Sẵn sàng xuất bản');
+    await act(async () => {
+      setControlValue(mstInput!, '12345');
+    });
+    expect(byTestId(container, 'sign-tpl-var-error-mst')?.textContent).toContain('10 chữ số');
+    expect(byTestId(container, 'sign-tpl-var-preview-output-badge')?.textContent).toContain(
+      '1 giá trị sai định dạng',
+    );
 
     // Paste malformed snippet in the optional tester and verify destructive alert triggers immediately.
     const snippetInput = byTestId(container, 'sign-tpl-var-preview-snippet-input');
@@ -333,6 +374,7 @@ describe('SignTemplateVariablePreviewCard SSR & mounted DOM (#12292)', () => {
     globalThis.document.body.appendChild(container as unknown as Node);
 
     const root = createRoot(container as unknown as Element);
+    activeDom.setMountedRoot(root);
     await act(async () => {
       root.render(
         <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">

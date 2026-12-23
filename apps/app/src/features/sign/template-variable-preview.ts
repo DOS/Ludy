@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure deterministic template placeholder detector, malformed-tag scanner, Vietnam format validator,
 // and live preview renderer for eSign Template Detail (#12292). Client-side only, zero persistence, 100% AI-off.
+import { SIGN_DOCX_VAR_KEY_PATTERN } from '@ludy/kernel-contract';
 
 export type TemplatePreviewLocale = 'vi' | 'en';
 
@@ -73,7 +74,7 @@ export interface TemplatePreviewRenderResult {
   readonly unresolvedVariables: readonly string[];
 }
 
-const VALID_VARIABLE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_.-]*$/;
+const TABLE_LOOP_MARKER_INNER_RE = /^[#/][a-z0-9_]{1,64}$/;
 const VN_MST_10_RE = /^\d{10}$/;
 const VN_MST_13_HYPHEN_RE = /^\d{10}-\d{3}$/;
 const VN_MST_13_COMPACT_RE = /^\d{13}$/;
@@ -142,6 +143,12 @@ const FORMAT_HINTS: Record<
   },
 };
 
+function readOwnValue(values: Readonly<Record<string, string>>, key: string): string {
+  if (!Object.hasOwn(values, key)) return '';
+  const value = values[key];
+  return typeof value === 'string' ? value : '';
+}
+
 function normalizeTokens(name: string): string[] {
   return name
     .trim()
@@ -198,6 +205,17 @@ function inferFormatKind(name: string): TemplateVariableFormatKind {
   }
   if (hasAnyToken(tokens, ['email', 'mail'])) {
     return 'email';
+  }
+  // Exclude prose / duration fields before date and numeric-amount inference.
+  if (
+    lower.includes('bang_chu') ||
+    lower.includes('in_words') ||
+    lower.includes('as_words') ||
+    lower.includes('so_ngay') ||
+    lower.includes('day_count') ||
+    lower.includes('duration_days')
+  ) {
+    return 'text';
   }
   if (
     hasAnyToken(tokens, ['date', 'ngay', 'dob', 'birthday', 'deadline']) ||
@@ -401,7 +419,7 @@ function clipSnippet(raw: string, maxLen = 40): string {
 }
 
 interface ScannedToken {
-  readonly kind: 'valid' | 'malformed';
+  readonly kind: 'valid' | 'loop_marker' | 'malformed';
   readonly start: number;
   readonly end: number;
   readonly name?: string | undefined;
@@ -411,16 +429,25 @@ interface ScannedToken {
 
 /**
  * Single linear-time scanner over a template text string.
- * Finds both valid {{var_name}} placeholders and malformed/unclosed tags without regex backtracking.
+ * Matches SIGN_DOCX_VAR_KEY_PATTERN for valid placeholders, recognizes {{#items}}/{{/items}} loop markers,
+ * and flags malformed/unclosed tags without regex backtracking.
  */
 function scanTemplateText(text: string): ScannedToken[] {
   const tokens: ScannedToken[] = [];
   let i = 0;
+  let cachedNextClose = -2;
+
+  const findNextClose = (fromIndex: number): number => {
+    if (cachedNextClose === -1) return -1;
+    if (cachedNextClose >= fromIndex) return cachedNextClose;
+    cachedNextClose = text.indexOf('}}', fromIndex);
+    return cachedNextClose;
+  };
 
   while (i < text.length) {
     if (text[i] === '{' && text[i + 1] === '{') {
       if (text[i + 2] === '{') {
-        const closeAfterTriple = text.indexOf('}}', i + 3);
+        const closeAfterTriple = findNextClose(i + 3);
         const nextOpenAfterTriple = text.indexOf('{{', i + 3);
         let end = i + 3;
         if (
@@ -441,7 +468,7 @@ function scanTemplateText(text: string): ScannedToken[] {
         continue;
       }
 
-      const nextClose = text.indexOf('}}', i + 2);
+      const nextClose = findNextClose(i + 2);
       const nextOpen = text.indexOf('{{', i + 2);
 
       if (nextClose === -1) {
@@ -497,8 +524,7 @@ function scanTemplateText(text: string): ScannedToken[] {
         continue;
       }
 
-      const trimmed = inner.trim();
-      if (trimmed.length === 0) {
+      if (inner.trim().length === 0) {
         tokens.push({
           kind: 'malformed',
           start: i,
@@ -510,7 +536,18 @@ function scanTemplateText(text: string): ScannedToken[] {
         continue;
       }
 
-      if (!VALID_VARIABLE_NAME_RE.test(trimmed)) {
+      if (TABLE_LOOP_MARKER_INNER_RE.test(inner)) {
+        tokens.push({
+          kind: 'loop_marker',
+          start: i,
+          end,
+          name: inner,
+        });
+        i = end;
+        continue;
+      }
+
+      if (!SIGN_DOCX_VAR_KEY_PATTERN.test(inner)) {
         tokens.push({
           kind: 'malformed',
           start: i,
@@ -526,7 +563,7 @@ function scanTemplateText(text: string): ScannedToken[] {
         kind: 'valid',
         start: i,
         end,
-        name: trimmed,
+        name: inner,
       });
       i = end;
       continue;
@@ -579,12 +616,11 @@ export function extractTemplateVariables(
   const mergeSet = new Set<string>();
   if (declaredMergeVariables) {
     for (const rawName of declaredMergeVariables) {
-      const trimmed = rawName.trim();
-      if (!trimmed || !VALID_VARIABLE_NAME_RE.test(trimmed)) continue;
-      mergeSet.add(trimmed);
-      if (!seen.has(trimmed)) {
-        seen.add(trimmed);
-        orderedNames.push(trimmed);
+      if (!SIGN_DOCX_VAR_KEY_PATTERN.test(rawName)) continue;
+      mergeSet.add(rawName);
+      if (!seen.has(rawName)) {
+        seen.add(rawName);
+        orderedNames.push(rawName);
       }
     }
   }
@@ -688,7 +724,7 @@ function isValidFormatValue(format: TemplateVariableFormatKind, rawValue: string
     case 'amount': {
       if (trimmed.startsWith('-')) return false;
       const stripped = trimmed.replace(/(?:vnd|vnđ|đ|usd|\$)/gi, '').trim();
-      if (!stripped || !/\d/.test(stripped)) return false;
+      if (!stripped || !/[1-9]/.test(stripped)) return false;
       return /^[0-9.,\s]+$/.test(stripped);
     }
     case 'text':
@@ -724,12 +760,11 @@ export function validateTemplateVariableValues(
 ): TemplateVariableValidationResult {
   const missingRequired: string[] = [];
   const issues: TemplateVariableIssue[] = [];
-  const issuesByVariable: Record<string, TemplateVariableIssue> = {};
+  const issuesByVariable = Object.create(null) as Record<string, TemplateVariableIssue>;
   let filledCount = 0;
 
   for (const variable of variables) {
-    const raw = values[variable.name] ?? '';
-    const trimmed = raw.trim();
+    const trimmed = readOwnValue(values, variable.name).trim();
     if (trimmed.length > 0) {
       filledCount += 1;
     }
@@ -793,7 +828,7 @@ export function renderTemplatePreviewText(
   for (const token of tokens) {
     if (token.kind !== 'valid' || !token.name) continue;
     chunks.push(templateText.slice(cursor, token.start));
-    const replacement = values[token.name]?.trim() ?? '';
+    const replacement = readOwnValue(values, token.name).trim();
     if (replacement.length > 0) {
       chunks.push(replacement);
       replacedCount += 1;
@@ -823,7 +858,7 @@ export function buildSampleVariableValues(
   variables: readonly TemplateVariableDescriptor[],
   locale: TemplatePreviewLocale,
 ): Record<string, string> {
-  const sampleValues: Record<string, string> = {};
+  const sampleValues = Object.create(null) as Record<string, string>;
   for (const variable of variables) {
     sampleValues[variable.name] = locale === 'en' ? variable.sampleValueEn : variable.sampleValueVi;
   }

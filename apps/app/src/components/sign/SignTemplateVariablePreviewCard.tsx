@@ -35,6 +35,10 @@ export interface SignTemplateVariablePreviewCardProps {
 
 const EMPTY_MERGE_VARS: readonly string[] = [];
 
+function createEmptyValues(): Record<string, string> {
+  return Object.create(null) as Record<string, string>;
+}
+
 export function SignTemplateVariablePreviewCard({
   templateId,
   templateTitle,
@@ -50,14 +54,15 @@ export function SignTemplateVariablePreviewCard({
   const locale: TemplatePreviewLocale = rawLocale === 'en' ? 'en' : 'vi';
   const panelId = useId();
   const snippetInputId = useId();
+  const snippetHintId = useId();
 
   const [sampleSnippet, setSampleSnippet] = useState('');
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [values, setValues] = useState<Record<string, string>>(createEmptyValues);
 
   // Reset ephemeral preview state whenever the selected template changes.
   useEffect(() => {
     setSampleSnippet('');
-    setValues({});
+    setValues(createEmptyValues());
   }, [templateId]);
 
   const textSources = useMemo(() => {
@@ -96,11 +101,17 @@ export function SignTemplateVariablePreviewCard({
     if (templateSubject?.trim()) blocks.push(templateSubject.trim());
     if (templateMessage?.trim()) blocks.push(templateMessage.trim());
     if (sampleSnippet.trim()) blocks.push(sampleSnippet.trim());
-    if (blocks.length === 0 && variables.length > 0) {
-      return variables.map((item) => `{{${item.name}}}`).join(' | ');
+
+    // Ensure Word/DOCX mergeVariables that do not appear in metadata text still render live in the preview output.
+    const mergeOnlyLines = variables
+      .filter((item) => item.occurrences === 0)
+      .map((item) => `${locale === 'en' ? item.labelEn : item.labelVi}: {{${item.name}}}`);
+    if (mergeOnlyLines.length > 0) {
+      blocks.push(...mergeOnlyLines);
     }
+
     return blocks.join('\n');
-  }, [templateTitle, templateDescription, templateSubject, templateMessage, sampleSnippet, variables]);
+  }, [templateTitle, templateDescription, templateSubject, templateMessage, sampleSnippet, variables, locale]);
 
   const renderedPreview = useMemo(
     () => renderTemplatePreviewText(compositePreviewSource, values),
@@ -131,6 +142,25 @@ export function SignTemplateVariablePreviewCard({
       label: t('badgeCount', { count: String(variables.length) }),
     };
   }, [malformedTags.length, variables.length, validation.valid, t]);
+
+  const outputBadge = useMemo(() => {
+    if (renderedPreview.unresolvedVariables.length === 0 && validation.valid) {
+      return {
+        variant: 'success' as const,
+        label: t('previewComplete'),
+      };
+    }
+    if (renderedPreview.unresolvedVariables.length > 0) {
+      return {
+        variant: 'secondary' as const,
+        label: t('previewUnresolved', { count: String(renderedPreview.unresolvedVariables.length) }),
+      };
+    }
+    return {
+      variant: 'destructive' as const,
+      label: t('previewInvalid', { count: String(validation.issues.length) }),
+    };
+  }, [renderedPreview.unresolvedVariables.length, validation.valid, validation.issues.length, t]);
 
   const malformedKindLabel = (kind: MalformedTemplateTagKind): string => {
     switch (kind) {
@@ -171,14 +201,15 @@ export function SignTemplateVariablePreviewCard({
   };
 
   const handleClearValues = () => {
-    setValues({});
+    setValues(createEmptyValues());
   };
 
   const handleValueChange = (variableName: string, nextValue: string) => {
-    setValues((prev) => ({
-      ...prev,
-      [variableName]: nextValue,
-    }));
+    setValues((prev) => {
+      const next = Object.assign(createEmptyValues(), prev);
+      next[variableName] = nextValue;
+      return next;
+    });
   };
 
   return (
@@ -199,7 +230,7 @@ export function SignTemplateVariablePreviewCard({
             variant="outline"
             className="min-h-11"
             aria-expanded={expanded}
-            aria-controls={panelId}
+            aria-controls={expanded ? panelId : undefined}
             onClick={() => setExpanded((prev) => !prev)}
             data-testid="sign-tpl-var-preview-toggle-btn"
           >
@@ -239,11 +270,12 @@ export function SignTemplateVariablePreviewCard({
               id={snippetInputId}
               rows={3}
               value={sampleSnippet}
+              aria-describedby={snippetHintId}
               onChange={(e) => setSampleSnippet(e.target.value)}
               placeholder={t('snippetPlaceholder')}
               data-testid="sign-tpl-var-preview-snippet-input"
             />
-            <p className="text-xs text-muted-foreground">{t('snippetHint')}</p>
+            <p id={snippetHintId} className="text-xs text-muted-foreground">{t('snippetHint')}</p>
           </div>
 
           {variables.length === 0 ? (
@@ -292,7 +324,12 @@ export function SignTemplateVariablePreviewCard({
                   const inputId = `${panelId}-var-${variable.name}`;
                   const hintId = `${inputId}-hint`;
                   const errorId = `${inputId}-error`;
-                  const issue = validation.issuesByVariable[variable.name];
+                  const issue = Object.hasOwn(validation.issuesByVariable, variable.name)
+                    ? validation.issuesByVariable[variable.name]
+                    : undefined;
+                  const currentValue = Object.hasOwn(values, variable.name)
+                    ? (values[variable.name] ?? '')
+                    : '';
                   const labelText = locale === 'en' ? variable.labelEn : variable.labelVi;
                   const hintText = locale === 'en' ? variable.hintEn : variable.hintVi;
                   const placeholderText =
@@ -310,8 +347,9 @@ export function SignTemplateVariablePreviewCard({
                       </div>
                       <Input
                         id={inputId}
+                        type="text"
                         className="min-h-11"
-                        value={values[variable.name] ?? ''}
+                        value={currentValue}
                         placeholder={placeholderText}
                         aria-invalid={issue ? true : undefined}
                         aria-describedby={issue ? `${hintId} ${errorId}` : hintId}
@@ -343,18 +381,10 @@ export function SignTemplateVariablePreviewCard({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-foreground">{t('previewHeading')}</p>
                   <Badge
-                    variant={
-                      renderedPreview.unresolvedVariables.length === 0 && validation.valid
-                        ? 'success'
-                        : 'secondary'
-                    }
+                    variant={outputBadge.variant}
                     data-testid="sign-tpl-var-preview-output-badge"
                   >
-                    {renderedPreview.unresolvedVariables.length === 0 && validation.valid
-                      ? t('previewComplete')
-                      : t('previewUnresolved', {
-                          count: String(renderedPreview.unresolvedVariables.length),
-                        })}
+                    {outputBadge.label}
                   </Badge>
                 </div>
                 <pre
