@@ -21095,6 +21095,8 @@ export const vi = {
         confirmSubmit: 'Xác nhận đã giao',
         confirmCancel: 'Hủy',
         stockWaitFull: 'Xuất kho sẽ được ghi khi giao đủ số lượng của dòng hàng.',
+        stockPartialUndoManual: 'Đã hoàn một lần giao nhưng vẫn còn hàng đã giao. Kiểm tra Kho để điều chỉnh một phần, hoặc hoàn hết các lần giao.',
+        stockAlreadyMovedCheck: 'Xuất kho cả dòng đã được ghi trước đó. Hãy kiểm tra Kho nếu bạn đã điều chỉnh thủ công.',
         stockPending: 'Chưa ghi kho',
         stockWriting: 'Đang ghi kho...',
         stockDone: 'Đã ghi xuất kho',
@@ -21105,6 +21107,7 @@ export const vi = {
         stockRecordReturn: 'Ghi hoàn kho',
         stockRetry: 'Thử lại',
         stockTeach: 'Mở Kho để gán tên hàng',
+        openStock: 'Mở Kho',
       },
       sign: {
         send: 'Gửi ký đơn bán',

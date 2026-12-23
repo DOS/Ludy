@@ -21074,6 +21074,8 @@ export const en = {
         confirmSubmit: 'Confirm delivery',
         confirmCancel: 'Cancel',
         stockWaitFull: 'Stock-out will be recorded once the full line quantity is delivered.',
+        stockPartialUndoManual: 'A batch was taken back while other deliveries remain active. Check Inventory for partial stock return, or reverse all batches.',
+        stockAlreadyMovedCheck: 'Full-line stock-out was recorded earlier. Check Inventory if you made a manual adjustment.',
         stockPending: 'Stock not recorded',
         stockWriting: 'Recording stock...',
         stockDone: 'Stock-out recorded',
@@ -21084,6 +21086,7 @@ export const en = {
         stockRecordReturn: 'Record return to stock',
         stockRetry: 'Try again',
         stockTeach: 'Open Stock to assign the item name',
+        openStock: 'Open Inventory',
       },
       sign: {
         send: 'Send order for signature',

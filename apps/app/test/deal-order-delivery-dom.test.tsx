@@ -28,6 +28,7 @@ const testState = vi.hoisted(() => ({
   stockCalls: [] as Array<Record<string, unknown>>,
   deliverError: null as unknown,
   stockError: null as unknown,
+  stockStatus: 'moved' as 'moved' | 'already_moved' | 'returned' | 'already_returned' | 'service',
   stockGate: null as Promise<void> | null,
 }));
 
@@ -177,7 +178,7 @@ vi.mock('../src/lib/api.ts', async () => {
           testState.stockCalls.push(input);
           if (testState.stockGate) await testState.stockGate;
           if (testState.stockError) throw testState.stockError;
-          return { status: 'moved', moveId: '00000000-0000-4000-8000-000000000099' };
+          return { status: testState.stockStatus, moveId: '00000000-0000-4000-8000-000000000099' };
         }
         return {};
       },
@@ -244,6 +245,7 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     testState.stockCalls = [];
     testState.deliverError = null;
     testState.stockError = null;
+    testState.stockStatus = 'moved';
     testState.stockGate = null;
   });
 
@@ -512,7 +514,8 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
     expect(testState.stockCalls).toHaveLength(1);
     expect(testState.stockCalls[0]).toMatchObject({ lineNo: 1, action: 'deliver' });
 
-    // Undoing the 0.75 batch off a fully delivered line IMMEDIATELY returns whole-line stock (not waiting for 0) and hides stockWaitFull.
+    // Undoing the 0.75 batch while 1.25 remains active MUST NOT call whole-line stock return (avoiding over-returning 1.25 still with customer).
+    // Instead it shows persistent reload-safe partial-undo Inventory guidance and focuses deliver-more cleanly.
     const undoButtons = container.querySelectorAll('[data-testid="order-delivery-undo"]');
     expect(undoButtons).toHaveLength(2);
     await act(async () => {
@@ -520,14 +523,14 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
       await flushAsync();
     });
     await waitUntil(() => container.querySelector('[data-testid="order-delivery-mark"]') !== null, 'deliver more re-enabled after undo');
-    expect(testState.stockCalls).toHaveLength(2);
-    expect(testState.stockCalls[1]).toMatchObject({ lineNo: 1, action: 'return' });
-    expect(container.querySelector('[data-testid="order-delivery-stock"]')?.textContent).toContain(en.quotes.orders.delivery.stockReturned);
+    expect(testState.stockCalls).toHaveLength(1);
+    expect(container.querySelector('[data-testid="order-delivery-stock-partial-undo"]')?.textContent).toContain(en.quotes.orders.delivery.stockPartialUndoManual);
+    expect(container.querySelector('[data-testid="order-delivery-stock-open"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="order-delivery-stock-partial"]')).toBeNull();
     expect(activeElement()).toBe(container.querySelector('[data-testid="order-delivery-mark"]'));
 
-    // Re-delivering to full after Finance already returned stock hits ORDER_LINE_RETURNED: show manual Inventory guidance and suppress futile retry button.
-    testState.stockError = Object.assign(new Error('Already returned'), { code: 'ORDER_LINE_RETURNED', status: 409 });
+    // Re-delivering 0.75 after partial undo gets already_moved from Finance: remind user to verify manual Inventory adjustments.
+    testState.stockStatus = 'already_moved';
     await act(async () => {
       clickNode(container.querySelector('[data-testid="order-delivery-mark"]')!);
     });
@@ -535,9 +538,51 @@ describe('DeliveryPanel confirmation step and focus management (#2848)', () => {
       clickNode(container.querySelector('[data-testid="order-delivery-confirm-submit"]')!);
       await flushAsync();
     });
-    await waitUntil(() => container.querySelector('[data-testid="order-delivery-stock-returned-manual"]') !== null, 'manual stock guidance shown');
-    expect(container.querySelector('[data-testid="order-delivery-stock-returned-manual"]')?.textContent).toContain(en.quotes.orders.delivery.stockReturnedManual);
-    expect(container.querySelector('[data-testid="order-delivery-stock-retry"]')).toBeNull();
+    await waitUntil(() => container.querySelector('[data-testid="order-delivery-stock-already-moved"]') !== null, 'already_moved check shown');
+    expect(container.querySelector('[data-testid="order-delivery-stock-already-moved"]')?.textContent).toContain(en.quotes.orders.delivery.stockAlreadyMovedCheck);
+
+    // Undoing all remaining active batches back to 0 when Finance previously returned stock -> re-delivery hits ORDER_LINE_RETURNED:
+    // show manual stock-out guidance and suppress futile retry button.
+    testState.stockStatus = 'moved';
+    testState.deliveries = [];
+    testState.stockCalls = [];
+    testState.deliverCalls = [];
+    testState.queryClient.clear();
+    await domHarness.teardownScopedDom();
+    const returnedContainer = await mountPanel('en');
+    await waitUntil(() => returnedContainer.querySelector('[data-testid="order-delivery-mark"]') !== null, 'full single-batch deliver ready');
+    await act(async () => {
+      clickNode(returnedContainer.querySelector('[data-testid="order-delivery-mark"]')!);
+    });
+    await act(async () => {
+      clickNode(returnedContainer.querySelector('[data-testid="order-delivery-confirm-submit"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => returnedContainer.querySelector('[data-testid="order-delivery-undo"]') !== null, 'single full batch delivered');
+    expect(testState.stockCalls).toHaveLength(1);
+    expect(testState.stockCalls[0]).toMatchObject({ lineNo: 1, action: 'deliver' });
+
+    // Undoing the sole full batch drops active qty to 0 -> triggers automatic whole-line stock return.
+    await act(async () => {
+      clickNode(returnedContainer.querySelector('[data-testid="order-delivery-undo"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => returnedContainer.querySelector('[data-testid="order-delivery-mark"]') !== null, 'single full batch undone');
+    expect(testState.stockCalls).toHaveLength(2);
+    expect(testState.stockCalls[1]).toMatchObject({ lineNo: 1, action: 'return' });
+
+    // Re-delivering full 2 after stock was returned hits ORDER_LINE_RETURNED -> shows manual guidance and hides retry.
+    testState.stockError = Object.assign(new Error('Already returned'), { code: 'ORDER_LINE_RETURNED', status: 409 });
+    await act(async () => {
+      clickNode(returnedContainer.querySelector('[data-testid="order-delivery-mark"]')!);
+    });
+    await act(async () => {
+      clickNode(returnedContainer.querySelector('[data-testid="order-delivery-confirm-submit"]')!);
+      await flushAsync();
+    });
+    await waitUntil(() => returnedContainer.querySelector('[data-testid="order-delivery-stock-returned-manual"]') !== null, 'manual stock guidance shown');
+    expect(returnedContainer.querySelector('[data-testid="order-delivery-stock-returned-manual"]')?.textContent).toContain(en.quotes.orders.delivery.stockReturnedManual);
+    expect(returnedContainer.querySelector('[data-testid="order-delivery-stock-retry"]')).toBeNull();
   });
 
   async function startPendingStockDelivery(includeExternalSibling = false) {

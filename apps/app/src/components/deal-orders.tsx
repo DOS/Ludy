@@ -251,7 +251,10 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
     orpc.crm.salesOrders.undeliver.mutationOptions({
       onSuccess: (done) => {
         pendingFocusUndeliverId.current = done.delivery.id;
-        const shouldReturnStock = wasFullyDeliveredOnUndo.current;
+        // Finance move_from_order_line is whole-line only (ADR-0050 A5): auto-return stock only when no active delivered quantity remains,
+        // so reversing one batch of a multi-batch line never returns stock for units still with the customer.
+        const activeAfter = done.deliveredQuantity !== undefined ? money(done.deliveredQuantity) : zero;
+        const shouldReturnStock = wasFullyDeliveredOnUndo.current && activeAfter.lessThanOrEqualTo(0);
         wasFullyDeliveredOnUndo.current = false;
         refresh();
         if (withStock && shouldReturnStock) stock.mutate({ action: 'return', date: vietnamToday() });
@@ -330,19 +333,19 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
     deliver.mutate({ orderId: order.id, lineNo: line.lineNo, quantity: qtyText, idempotencyKey: deliverAttempt.current.key });
   };
   // What the stock command last said, or what to ask when nothing was asked in this session (the order does not remember: asking again is safe, the answer is the same).
-  // Partial deliveries wait until the full line quantity is delivered before recording a whole-line stock-out; reversing any batch off a fully delivered line returns stock immediately.
+  // Partial deliveries wait until the full line quantity is delivered before recording a whole-line stock-out; whole-line stock return runs only when all deliveries are reversed.
   const reversedQty = lineDeliveries.filter((d) => d.reversed).reduce((acc, d) => acc.plus(money(d.quantity)), zero);
   const hasReversed = lineDeliveries.some((d) => d.reversed);
-  const stockReturnActive = stock.variables?.action === 'return' && (stock.isPending || stock.isSuccess || stock.isError);
   const step: StockStep | null = fullyDelivered && latestActiveDelivery !== undefined
     ? { action: 'deliver', date: latestActiveDelivery.deliveredOn }
-    : stockReturnActive || (allReversed && orderedQty.greaterThan(0) && reversedQty.greaterThanOrEqualTo(orderedQty))
+    : allReversed && orderedQty.greaterThan(0) && reversedQty.greaterThanOrEqualTo(orderedQty)
       ? { action: 'return', date: vietnamToday() }
       : null;
   // A stock answer counts only for the step the row is at now (another person may have reversed the delivery since), else the row offers the current step.
   const stockCurrent = stock.variables?.action === step?.action;
   const stockOk = stock.isSuccess && stockCurrent;
   const stockReturnedAlready = stock.isError && stockCurrent && errorCode(stock.error) === 'ORDER_LINE_RETURNED';
+  const stockAlreadyMovedWithReversal = stockOk && step?.action === 'deliver' && stock.data.status === 'already_moved' && hasReversed;
   const stockShown = withStock && canEdit && step !== null && !(stockOk && stock.data.status === 'service');
   const confirmOpen = canDeliverMore && confirming;
   const rowError = (!confirmOpen ? deliver.error : null) ?? undeliver.error;
@@ -557,10 +560,20 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
           {t('stockWaitFull')}
         </p>
       )}
+      {withStock && canEdit && partiallyDelivered && !stockShown && hasReversed && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="order-delivery-stock-partial-undo">
+          <span>{t('stockPartialUndoManual')}</span>
+          <Link to="/$slug/stock" params={{ slug }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="order-delivery-stock-open">
+            {t('openStock')}
+          </Link>
+        </div>
+      )}
       {stockShown && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="order-delivery-stock">
           {stock.isPending ? (
             <span>{t('stockWriting')}</span>
+          ) : stockAlreadyMovedWithReversal ? (
+            <span data-testid="order-delivery-stock-already-moved">{t('stockAlreadyMovedCheck')}</span>
           ) : stockOk ? (
             <span>{stock.variables.action === 'return' ? t('stockReturned') : t('stockDone')}</span>
           ) : stockReturnedAlready ? (
@@ -572,6 +585,11 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
             <Button type="button" size="sm" variant="outline" className="min-h-11 min-w-11" onClick={() => stock.mutate(stockCurrent && stock.variables ? stock.variables : step)} data-testid="order-delivery-stock-retry">
               {stock.isError && stockCurrent ? t('stockRetry') : step.action === 'return' ? t('stockRecordReturn') : t('stockRecord')}
             </Button>
+          )}
+          {(stockReturnedAlready || stockAlreadyMovedWithReversal) && (
+            <Link to="/$slug/stock" params={{ slug }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="order-delivery-stock-open">
+              {t('openStock')}
+            </Link>
           )}
           {stock.isError && errorCode(stock.error) === 'STOCK_ORDER_LINE_NO_ITEM' && (
             <Link to="/$slug/stock" params={{ slug }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="order-delivery-stock-teach">
