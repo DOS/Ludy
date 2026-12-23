@@ -302,6 +302,16 @@ const PUBLIC: Record<string, string> = {
 const PENDING: Record<string, string> = {
   '/api/projects/portal/site-log/photo':
     'public Projects client portal daily site log photo binary fetch (#12301, Wave 39B Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP and per-token-hash rate limits plus bounded concurrency before bodyLimit, verifies portal_visible = true site log photo ownership via ludy_projects.portal_site_log_photo_meta, and streams isolated BlobStore bytes with attachment CSP, nosniff, no-store, no-referrer, and noindex headers',
+  '/api/web-chat/widget.js':
+    'public embeddable website live chat widget script (#12307, Wave E5 Step 0): GET-only static zero-tenant-data JavaScript bundle with Cross-Origin-Resource-Policy: cross-origin, nosniff, and plain-text XSS-safe rendering (zero raw HTML in messages)',
+  '/api/web-chat/config':
+    'public website live chat widget configuration read (#12307, Wave E5 Step 0): GET/OPTIONS validating widgetKey and explicit per-widget allowed_origins CORS (never wildcard with credentials), per-IP rate limit, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, no-store/no-referrer headers, and allowlisted public widget copy only',
+  '/api/web-chat/sessions':
+    'public website live chat visitor session bootstrap (#12307, Wave E5 Step 0): POST/OPTIONS validating widgetKey and explicit per-widget allowed_origins CORS, per-IP and DB hourly rate limits, 4 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, minting opaque 256-bit visitor session token stored only as SHA-256 in MACHINERY web_chat_session',
+  '/api/web-chat/messages':
+    'public website live chat visitor message poll and send (#12307, Wave E5 Step 0): GET/POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 8 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, parking inbound visitor text into conversation_inbound_pending for worker Runtime.execute() ingestion with sender_unverified = true and returning bounded plain-text conversation messages only',
+  '/api/web-chat/read':
+    'public website live chat visitor read receipt (#12307, Wave E5 Step 0): POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 2 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, and advancing visitor_read_seq and outbound delivery_state = read for that single session conversation only',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -470,6 +480,21 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
         expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
       } else if (route.path === '/p/:slug/submit') {
         expect(route.method, `/p/:slug/submit must be POST-only, found ${route.method}`).toBe('POST');
+      }
+    }
+  });
+
+  it('pins HTTP methods on /api/web-chat/* routes once registered (#12307)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
+    for (const route of registered) {
+      if (route.path === '/api/web-chat/widget.js') {
+        expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
+      } else if (route.path === '/api/web-chat/config') {
+        expect(['GET', 'HEAD', 'OPTIONS'], `${route.path} must be GET/OPTIONS only, found ${route.method}`).toContain(route.method);
+      } else if (route.path === '/api/web-chat/sessions' || route.path === '/api/web-chat/read') {
+        expect(['POST', 'OPTIONS'], `${route.path} must be POST/OPTIONS only, found ${route.method}`).toContain(route.method);
+      } else if (route.path === '/api/web-chat/messages') {
+        expect(['GET', 'HEAD', 'POST', 'OPTIONS'], `${route.path} must be GET/POST/OPTIONS only, found ${route.method}`).toContain(route.method);
       }
     }
   });
