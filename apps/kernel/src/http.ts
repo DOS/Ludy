@@ -409,16 +409,21 @@ import {
   runSignPublicHubList,
 } from './sign-public-hub.ts';
 import {
+  EMAIL_API_V1_BATCH_MAX_BODY_BYTES,
+  EMAIL_API_V1_CANCEL_MAX_BODY_BYTES,
   EMAIL_API_V1_IP_PER_MINUTE,
   EMAIL_API_V1_KEY_PER_MINUTE,
   EMAIL_API_V1_MAX_BODY_BYTES,
   runEmailApiV1AudienceMembersMutate,
   runEmailApiV1ContactUpsert,
   runEmailApiV1DomainsList,
+  runEmailApiV1MessageCancel,
   runEmailApiV1MessageGet,
   runEmailApiV1Send,
+  runEmailApiV1SendBatch,
   runEmailApiV1SequenceEnroll,
   runEmailApiV1SubscriptionRecord,
+  runEmailApiV1SuppressionsList,
   runEmailApiV1TemplateGet,
   runEmailApiV1TemplatesList,
   type EmailApiV1Outcome,
@@ -4842,6 +4847,36 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
+    app.post(
+      '/api/v1/email/send-batch',
+      emailApiV1Guard,
+      emailApiV1BodyLimit(EMAIL_API_V1_BATCH_MAX_BODY_BYTES),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await runEmailApiV1SendBatch(
+            runtime,
+            emailApiV1Billing,
+            c.req.header('authorization'),
+            c.req.header('idempotency-key'),
+            rawBody,
+            {
+              publicUrl: config.PUBLIC_URL,
+              mailProvider: config.MAIL_PROVIDER,
+              smtpFrom: config.SMTP_FROM,
+            },
+            takeEmailApiV1KeyLimit(c),
+            peekEmailApiV1KeyLimit(c),
+          );
+          if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+          if (res.replayed) c.header('idempotency-replayed', 'true');
+          return c.json(res.data, 202);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
     app.get('/api/v1/email/messages/:id', emailApiV1Guard, async (c) => {
       try {
         const res = await runEmailApiV1MessageGet(
@@ -4849,6 +4884,50 @@ export function createHttpApp(deps: HttpDeps) {
           emailApiV1Billing,
           c.req.header('authorization'),
           c.req.param('id'),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post(
+      '/api/v1/email/messages/:id/cancel',
+      emailApiV1Guard,
+      emailApiV1BodyLimit(EMAIL_API_V1_CANCEL_MAX_BODY_BYTES),
+      async (c) => {
+        try {
+          const res = await runEmailApiV1MessageCancel(
+            runtime,
+            emailApiV1Billing,
+            c.req.header('authorization'),
+            c.req.param('id'),
+            takeEmailApiV1KeyLimit(c),
+            peekEmailApiV1KeyLimit(c),
+          );
+          if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+          return c.json(res.data, 200);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.get('/api/v1/email/suppressions', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1SuppressionsList(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          {
+            scope: c.req.query('scope'),
+            reason: c.req.query('reason'),
+            limit: c.req.query('limit'),
+            offset: c.req.query('offset'),
+          },
           takeEmailApiV1KeyLimit(c),
           peekEmailApiV1KeyLimit(c),
         );

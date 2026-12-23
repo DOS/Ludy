@@ -1,9 +1,9 @@
 // The active locale and its messages, kept outside React so non-component code (API errors, the startup screen)
 // translates too, and React follows it through useSyncExternalStore (provider.tsx). The preference is stored in this
 // browser only; it is a display setting, not account data.
-import { createTranslator } from 'use-intl/core';
+import { createTranslator } from 'use-intl';
 import { readMigratedItem, writeMigratedItem } from '../lib/storage-migrate.ts';
-import { brandCatalog, brandName, subscribeBrand, type Branded } from './brand.ts';
+import { brandCatalog, brandName, subscribeBrand } from './brand.ts';
 import {
   SOURCE_CATALOGS,
   getLoadedSourceCatalog,
@@ -15,8 +15,9 @@ import { LEGACY_LOCALE_STORAGE_KEY, LOCALE_STORAGE_KEY, isLocale, resolveLocale,
 
 export { SOURCE_CATALOGS, type SourceMessages };
 
-// The messages use-intl is given: the source catalog with the product name filled in (brand.ts).
-export type Messages = Branded<SourceMessages>;
+// The messages use-intl is given: the source catalog with the product name filled in at runtime (brand.ts).
+// At the type level, branded placeholders are stripped lazily per leaf in use-intl-types.d.ts (#11923).
+export type Messages = SourceMessages;
 
 export function sourceCatalog(locale: Locale): SourceMessages {
   return getLoadedSourceCatalog(locale);
@@ -37,7 +38,7 @@ export function catalog(locale: Locale): Messages {
   const brand = brandName();
   let entry = filled.get(locale);
   if (entry?.brand !== brand) {
-    entry = { brand, messages: brandCatalog(getLoadedSourceCatalog(locale), brand) };
+    entry = { brand, messages: brandCatalog(getLoadedSourceCatalog(locale) as Record<string, unknown>, brand) as unknown as Messages };
     filled.set(locale, entry);
   }
   return entry.messages;
