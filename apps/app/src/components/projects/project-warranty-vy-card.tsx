@@ -52,6 +52,7 @@ export interface ProjectWarrantyVyCardProps {
   canManage?: boolean | undefined;
   initialResult?: ProjectWarrantyAdvisorResult | null | undefined;
   memberDisplayNames?: Record<string, string> | undefined;
+  workOrderDispatchBlocked?: boolean | undefined;
   disabled?: boolean | undefined;
   onApplyCoverageVerdict?:
     | ((payload: {
@@ -179,6 +180,7 @@ export function ProjectWarrantyVyCard({
   canManage = true,
   initialResult = null,
   memberDisplayNames,
+  workOrderDispatchBlocked = false,
   disabled = false,
   onApplyCoverageVerdict,
   onPrefillWorkOrder,
@@ -447,6 +449,7 @@ export function ProjectWarrantyVyCard({
     setActionNotice(null);
     setActionError(null);
     if (resolvedRec.kind === 'subcontractor') {
+      if (workOrderDispatchBlocked) return;
       if (onPrefillWorkOrder) {
         onPrefillWorkOrder({ snagId: result.snagId, recommendation: resolvedRec, result });
         setActionNotice(t('workOrderPrefilledToast'));
@@ -807,6 +810,8 @@ export function ProjectWarrantyVyCard({
                   {result.dispatchRecommendations.map((rec) => {
                     const displayLabel = resolveDispatchLabel(rec, memberDisplayNames);
                     const unresolvedMember = isUnresolvedMemberLabel(rec, displayLabel);
+                    const subcontractorBlocked =
+                      rec.kind === 'subcontractor' && workOrderDispatchBlocked;
                     return (
                       <div
                         key={`${rec.kind}:${rec.targetId}`}
@@ -827,6 +832,14 @@ export function ProjectWarrantyVyCard({
                             </span>
                           </div>
                           <p className="text-xs text-muted-foreground">{rec.rationale}</p>
+                          {subcontractorBlocked ? (
+                            <p
+                              className="text-xs text-muted-foreground"
+                              data-testid="warranty-vy-wo-already-linked-hint"
+                            >
+                              {t('workOrderAlreadyLinkedHint')}
+                            </p>
+                          ) : null}
                         </div>
 
                         <Button
@@ -838,7 +851,8 @@ export function ProjectWarrantyVyCard({
                             disabled ||
                             adviseMutation.isPending ||
                             assignMemberMutation.isPending ||
-                            unresolvedMember
+                            unresolvedMember ||
+                            subcontractorBlocked
                           }
                           onClick={() => handleDispatchActionClick(rec)}
                           data-testid={`warranty-vy-dispatch-btn-${rec.kind}`}

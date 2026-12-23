@@ -152,7 +152,13 @@ export async function prepareProjectWarrantyAdvisor(
     matchedWarrantyCode: payload.matchedWarrantyCode,
     dispatchRecommendations: payload.dispatchRecommendations.map((rec) => {
       const displayLabel = source.displayLabelsByTargetId[rec.targetId];
-      return displayLabel ? { ...rec, label: displayLabel } : rec;
+      const vendorName =
+        rec.kind === 'subcontractor' ? source.vendorNamesByTargetId[rec.targetId] : undefined;
+      return {
+        ...rec,
+        ...(displayLabel ? { label: displayLabel } : {}),
+        ...(vendorName ? { vendorName } : {}),
+      };
     }),
     clientReplyDraft: payload.clientReplyDraft,
     outOfWarrantyQuoteLines: payload.outOfWarrantyQuoteLines,

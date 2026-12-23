@@ -100,15 +100,6 @@ import { Empty, ErrorText, ListSkeleton } from '../ui.tsx';
 import { ProjectWarrantyQrStickerDialog } from './project-warranty-qr-sticker-dialog.tsx';
 import { ProjectWarrantyVyCard } from './project-warranty-vy-card.tsx';
 
-const ANONYMIZED_SUBCONTRACTOR_LABEL_RE = /^(?:Nhà thầu phụ|Subcontractor)\s+#\d+/i;
-
-function extractPrefillVendorName(label: string): string {
-  const trimmed = label.trim();
-  if (!trimmed || ANONYMIZED_SUBCONTRACTOR_LABEL_RE.test(trimmed)) return '';
-  const parenIdx = trimmed.indexOf(' (');
-  return (parenIdx > 0 ? trimmed.slice(0, parenIdx) : trimmed).trim();
-}
-
 const ZERO = money('0');
 const VAT_RATES = ['KCT', '0%', '5%', '8%', '10%'] as const;
 type WorkOrderVatRate = (typeof VAT_RATES)[number];
@@ -1697,6 +1688,7 @@ export function ProjectSnagsWarrantyPanel({
     initialVendorName?: string;
   } | null>(null);
   const [internalSelectedSnagId, setInternalSelectedSnagId] = useState<string | null>(null);
+  const [selectedSnagSnapshot, setSelectedSnagSnapshot] = useState<ProjectSnagItem | null>(null);
 
   const [warrantyDialog, setWarrantyDialog] = useState<
     { mode: 'create'; warranty: null } | { mode: 'edit'; warranty: ProjectWarrantyItem } | null
@@ -1744,6 +1736,7 @@ export function ProjectSnagsWarrantyPanel({
     setLinkTaskTarget(null);
     setDispatchWoTarget(null);
     setInternalSelectedSnagId(null);
+    setSelectedSnagSnapshot(null);
     setWarrantyDialog(null);
     setDeleteWarrantyTarget(null);
     setRetentionReleaseTarget(null);
@@ -1941,21 +1934,27 @@ export function ProjectSnagsWarrantyPanel({
 
   const effectiveSelectedSnagId =
     selectedSnagId !== undefined ? selectedSnagId : internalSelectedSnagId;
-  const activeAdvisorSnag = useMemo(
-    () =>
-      (effectiveSelectedSnagId
-        ? visibleSnags.find((item) => item.id === effectiveSelectedSnagId)
-        : null) ??
-      visibleSnags[0] ??
-      null,
-    [effectiveSelectedSnagId, visibleSnags],
+  const activeAdvisorSnag = useMemo(() => {
+    if (effectiveSelectedSnagId) {
+      const live =
+        allSnags.find((item) => item.id === effectiveSelectedSnagId) ??
+        visibleSnags.find((item) => item.id === effectiveSelectedSnagId);
+      if (live) return live;
+      if (selectedSnagSnapshot?.id === effectiveSelectedSnagId) return selectedSnagSnapshot;
+    }
+    return visibleSnags[0] ?? null;
+  }, [effectiveSelectedSnagId, allSnags, visibleSnags, selectedSnagSnapshot]);
+  const activeAdvisorSnagWorkOrderBlocked = Boolean(
+    activeAdvisorSnag?.linkedWorkOrderId &&
+      !cancelledWorkOrderIds.has(activeAdvisorSnag.linkedWorkOrderId),
   );
   const canSelectSnag = Boolean(onSelectSnag) || (advisorSlot === undefined && effectiveCanManage);
-  const handleSelectSnag = (snagId: string) => {
+  const handleSelectSnag = (snag: ProjectSnagItem) => {
     if (selectedSnagId === undefined) {
-      setInternalSelectedSnagId(snagId);
+      setInternalSelectedSnagId(snag.id);
+      setSelectedSnagSnapshot(snag);
     }
-    onSelectSnag?.(snagId);
+    onSelectSnag?.(snag.id);
   };
 
   const isSameGuard = (ctx: SnagsWarrantyMutationContext | undefined) =>
@@ -2043,9 +2042,11 @@ export function ProjectSnagsWarrantyPanel({
         originProjectId: projectIdRef.current,
         originEpoch: getCacheEpoch(qc),
       }),
-      onSuccess: (_res, _vars, ctx) => {
+      onSuccess: (_res, vars, ctx) => {
         if (!isSameGuard(ctx)) return;
         setDeleteSnagTarget(null);
+        setInternalSelectedSnagId((prev) => (prev === vars.snagId ? null : prev));
+        setSelectedSnagSnapshot((prev) => (prev?.id === vars.snagId ? null : prev));
         invalidateSnags();
         toast(t('snags.deletedToast'), 'success');
       },
@@ -2187,17 +2188,26 @@ export function ProjectSnagsWarrantyPanel({
               snagTitle={activeAdvisorSnag.title}
               canManage={effectiveCanManage}
               memberDisplayNames={memberDisplayNames}
+              workOrderDispatchBlocked={activeAdvisorSnagWorkOrderBlocked}
               onPrefillWorkOrder={({ snagId: targetSnagId, recommendation }) => {
-                const target = allSnags.find((item) => item.id === targetSnagId);
-                if (!target) return;
+                const target =
+                  allSnags.find((item) => item.id === targetSnagId) ??
+                  (selectedSnagSnapshot?.id === targetSnagId ? selectedSnagSnapshot : null);
+                if (
+                  !target ||
+                  (target.linkedWorkOrderId &&
+                    !cancelledWorkOrderIds.has(target.linkedWorkOrderId))
+                ) {
+                  return;
+                }
                 setDispatchWoTarget({
                   snag: target,
-                  initialVendorName: extractPrefillVendorName(recommendation.label),
+                  initialVendorName: recommendation.vendorName ?? '',
                 });
               }}
               onApplied={() => {
                 invalidateSnags();
-                void qc.invalidateQueries({ queryKey: orpc.projects.changeRequests.key() });
+                void qc.invalidateQueries({ queryKey: orpc.projects.changeOrders.key() });
               }}
             />
           ) : null}
@@ -2333,12 +2343,12 @@ export function ProjectSnagsWarrantyPanel({
                       isSelected ? 'border-primary bg-accent/30' : 'border-border bg-card',
                       canSelectSnag && 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
                     )}
-                    onClick={canSelectSnag ? () => handleSelectSnag(snag.id) : undefined}
+                    onClick={canSelectSnag ? () => handleSelectSnag(snag) : undefined}
                     onKeyDown={(e) => {
                       if (!canSelectSnag || e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        handleSelectSnag(snag.id);
+                        handleSelectSnag(snag);
                       }
                     }}
                   >

@@ -40240,6 +40240,7 @@ export const vi = {
         low: 'Thấp',
       },
       prefillWorkOrderBtn: 'Điền sẵn lệnh thầu phụ',
+      workOrderAlreadyLinkedHint: 'Mục lỗi này đã có lệnh thầu phụ đang hoạt động; hãy hủy lệnh hiện tại trước khi điều phối lệnh mới.',
       assignMemberBtn: 'Giao người xử lý',
       workOrderPrefilledToast: 'Đã điền sẵn thông tin gợi ý vào biểu mẫu lệnh thầu phụ để quản lý rà soát.',
       workOrderManualHint: 'Gợi ý điều phối {label}. Mở hộp thoại lệnh thầu phụ để rà soát và xác nhận giao việc.',

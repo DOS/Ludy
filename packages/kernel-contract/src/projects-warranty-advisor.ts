@@ -98,6 +98,7 @@ export const zProjectWarrantyAdvisorDispatchRecommendation = z.strictObject({
   kind: zProjectWarrantyAdvisorDispatchKind,
   targetId: zId,
   label: z.string().min(1).max(160),
+  vendorName: z.string().min(1).max(160).optional(),
   rationale: z.string().min(1).max(260),
   priority: zProjectWarrantyAdvisorPriority,
 });

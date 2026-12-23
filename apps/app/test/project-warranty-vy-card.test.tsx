@@ -672,4 +672,36 @@ describe('ProjectWarrantyVyCard (#11969, Wave 37C Slice 3)', () => {
       root.unmount();
     });
   });
+
+  it('disables subcontractor Work Order prefill with guidance when snag already has an active Work Order', async () => {
+    const onPrefillWorkOrder = vi.fn();
+    const { container, root } = renderInDom(
+      <ProjectWarrantyVyCard
+        projectId={PROJ_1}
+        snagId={SNAG_1}
+        snagCode="SNAG-001"
+        canManage={true}
+        workOrderDispatchBlocked={true}
+        initialResult={makeOutOfWarrantyResult()}
+        onPrefillWorkOrder={onPrefillWorkOrder}
+      />,
+    );
+
+    const subBtn = findByTestId(
+      container,
+      'warranty-vy-dispatch-btn-subcontractor',
+    ) as HTMLButtonElement | null;
+    expect(subBtn).not.toBeNull();
+    expect(subBtn!.disabled).toBe(true);
+    expect(findByTestId(container, 'warranty-vy-wo-already-linked-hint')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(subBtn!);
+    });
+    expect(onPrefillWorkOrder).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });

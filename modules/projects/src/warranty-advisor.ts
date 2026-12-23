@@ -647,10 +647,11 @@ export interface ProjectWarrantyAdvisorSource {
   snag: ProjectWarrantyAdvisorSnagSnapshot;
   warranties: ProjectWarrantyAdvisorWarrantySnapshot[];
   candidates: ProjectWarrantyAdvisorCandidate[];
-  // Server-only human display labels keyed by candidate targetId (member display_name/email or
-  // subcontractor vendor_name). Never forwarded into LLM prompts; applied after verification so
-  // managers see the real person or vendor name before approving assignment or dispatch.
+  // Server-only human display labels and raw vendor names keyed by candidate targetId (member
+  // display_name/email or subcontractor vendor_name). Never forwarded into LLM prompts; applied
+  // after verification so managers see real names and prefill exact vendor names safely.
   displayLabelsByTargetId: Record<string, string>;
+  vendorNamesByTargetId: Record<string, string>;
   verifiedFlagCodes: ProjectWarrantyAdvisorFlagCode[];
   deterministicCoverageVerdict: ProjectWarrantyAdvisorVerdict;
   deterministicMatchedWarrantyId: string | null;
@@ -1517,6 +1518,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
 
     const candidates: ProjectWarrantyAdvisorCandidate[] = [];
     const displayLabelsByTargetId: Record<string, string> = {};
+    const vendorNamesByTargetId: Record<string, string> = {};
     const seenMembers = new Set<string>();
     const memberRoleHintById = new Map<string, string>();
     const addMemberCandidate = (memberUserId: string | null | undefined, roleKey: 'assignee' | 'owner' | 'member') => {
@@ -1602,6 +1604,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
         .trim();
       if (cleanVendorName) {
         displayLabelsByTargetId[wo.id] = `${cleanVendorName} (${cleanTitle})`.slice(0, 160);
+        vendorNamesByTargetId[wo.id] = cleanVendorName.slice(0, 160);
       }
       candidates.push({
         kind: 'subcontractor',
@@ -1706,6 +1709,7 @@ export const projectWarrantyAdvisorSource = defineQuery({
       warranties,
       candidates: rankedCandidates,
       displayLabelsByTargetId,
+      vendorNamesByTargetId,
       verifiedFlagCodes: flags,
       deterministicCoverageVerdict,
       deterministicMatchedWarrantyId: matchedWarranty?.id ?? null,

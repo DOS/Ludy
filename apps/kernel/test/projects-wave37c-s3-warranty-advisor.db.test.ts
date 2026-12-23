@@ -350,7 +350,7 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
       'projects.warranty.advisor_source',
       { projectId: proj.projectId, snagId: snagInWarranty.snag.id, locale: 'vi' },
     );
-    const { displayLabelsByTargetId, ...promptSafe } = adminSource;
+    const { displayLabelsByTargetId, vendorNamesByTargetId, ...promptSafe } = adminSource;
     const serialized = JSON.stringify(promptSafe);
     expect(serialized).not.toContain('khach@example.com');
     expect(serialized).not.toContain('0987654321');
@@ -364,8 +364,11 @@ suite('Projects Wave 37C Slice 3: Metered @Vy Warranty Coverage, Dispatch & Quot
     expect(serialized).not.toContain('Minh Phuc Secret');
     expect(serialized).not.toContain('thau@example.com');
     expect(serialized).not.toContain('0311223344');
-    // Server-only display map resolves vendor name outside LLM prompt payloads
+    // Server-only display & vendor maps resolve real vendor names outside LLM prompt payloads
     expect(displayLabelsByTargetId[workOrder.workOrder.id]).toContain('Minh Phuc Secret');
+    expect(vendorNamesByTargetId[workOrder.workOrder.id]).toBe(
+      'Cong ty Chong Tham Minh Phuc Secret',
+    );
 
     expect(adminSource.deterministicCoverageVerdict).toBe('in_warranty');
     expect(adminSource.deterministicMatchedWarrantyId).toBe(activeWarranty.warranty.id);

@@ -40216,6 +40216,7 @@ export const en = {
         low: 'Low',
       },
       prefillWorkOrderBtn: 'Prefill Work Order',
+      workOrderAlreadyLinkedHint: 'This defect already has an active Work Order; cancel the current order before dispatching a new one.',
       assignMemberBtn: 'Assign member',
       workOrderPrefilledToast: 'Prefilled subcontractor Work Order form for manager review.',
       workOrderManualHint: 'Suggested {label}. Open the Work Order dialog to review and confirm dispatch.',
