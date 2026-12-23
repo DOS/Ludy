@@ -14,6 +14,7 @@ import {
   HR_PREBOARDING_PAGE_PATH,
   HR_PREBOARDING_REQUESTABLE_FIELDS,
   HR_RELATIONS,
+  isCalendarDate,
   tableWrite,
   vietnamDayOf,
   zHrPreboardingInviteApprove,
@@ -137,16 +138,6 @@ function toIsoTimestamp(value: Date | string | null | undefined): string | null 
   return value.toISOString();
 }
 
-function isValidIsoDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [yStr, mStr, dStr] = value.split('-');
-  const y = Number(yStr);
-  const m = Number(mStr);
-  const d = Number(dStr);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-
 function parseDependentsJson(raw: unknown): HrPreboardingDependentView[] {
   if (!Array.isArray(raw)) return [];
   const items: HrPreboardingDependentView[] = [];
@@ -159,7 +150,7 @@ function parseDependentsJson(raw: unknown): HrPreboardingDependentView[] {
       (HR_RELATIONS as readonly string[]).includes(rec.relationship)
         ? (rec.relationship as HrPreboardingDependentView['relationship'])
         : null;
-    const birthDate = typeof rec.birthDate === 'string' && isValidIsoDate(rec.birthDate)
+    const birthDate = typeof rec.birthDate === 'string' && isCalendarDate(rec.birthDate)
       ? rec.birthDate
       : null;
     if (fullName && relationship) {
@@ -853,16 +844,19 @@ export async function syncVnPreboardingDependents(
   }
   const baseRegisteredOn = fallbackStartDate ?? vietnamDayOf(ctx.now);
 
-  // Check active or future-ended dependents overlapping each dependent's effective registered_on
-  // so re-submission never double-counts PIT deductions. Because each dependent's effective
-  // registered_on is >= baseRegisteredOn, querying ended_on IS NULL OR ended_on >= baseRegisteredOn
-  // covers every possible overlapping row, and exact overlap is checked per dependent below.
+  // Check active or ended dependents overlapping each dependent's effective registered_on at
+  // tax-month granularity (YYYY-MM) to match payroll-run.ts dependent PIT counting, so re-submission
+  // never double-counts PIT deductions in the same month. Because each dependent's effective
+  // registered_on is >= baseRegisteredOn, querying ended_on IS NULL OR ended_on >= baseMonthStart
+  // covers every possible month-overlapping row, and exact month overlap is checked per dependent below.
+  const baseMonthStart = `${baseRegisteredOn.slice(0, 7)}-01`;
   const existingDeps = await ctx.trx
     .selectFrom('ludy_hr.payroll_dependent')
     .select(['display_name', 'relation', 'birth_date', 'ended_on'])
     .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', params.legalEntityId)
     .where('employee_id', '=', params.employeeId)
-    .where((eb) => eb.or([eb('ended_on', 'is', null), eb('ended_on', '>=', baseRegisteredOn)]))
+    .where((eb) => eb.or([eb('ended_on', 'is', null), eb('ended_on', '>=', baseMonthStart)]))
     .execute();
   const baseKey = (name: string, relation: string) => `${name.trim().toLowerCase()}|${relation}`;
   const seenByBase = new Map<string, Array<{ birthIso: string | null; endedOn: string | null }>>();
@@ -877,11 +871,13 @@ export async function syncVnPreboardingDependents(
   const isDuplicateDependent = (key: string, birthIso: string | null, effectiveRegisteredOn: string): boolean => {
     const entries = seenByBase.get(key);
     if (!entries || entries.length === 0) return false;
-    // Treat same normalized name + relation as duplicate whenever an overlapping row has matching birth date
-    // or either birth date is unknown, inserting a second row only when both birth dates are known and differ.
+    const effectiveMonth = effectiveRegisteredOn.slice(0, 7);
+    // Treat same normalized name + relation as duplicate whenever a month-overlapping row has matching
+    // birth date or either birth date is unknown, inserting a second row only when both birth dates
+    // are known and differ.
     return entries.some(
       (entry) =>
-        (entry.endedOn === null || entry.endedOn >= effectiveRegisteredOn) &&
+        (entry.endedOn === null || entry.endedOn.slice(0, 7) >= effectiveMonth) &&
         (birthIso === null || entry.birthIso === null || entry.birthIso === birthIso),
     );
   };

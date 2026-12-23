@@ -628,21 +628,19 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     });
 
     const depRows = await withAdmin((c) =>
-      c.query<{ display_name: string; birth_date: Date | string | null; registered_on: Date | string }>(
-        `SELECT display_name, birth_date, registered_on
+      c.query<{ display_name: string; birth_date: string | null; registered_on: string }>(
+        `SELECT display_name, birth_date::text AS birth_date, registered_on::text AS registered_on
            FROM ludy_hr.payroll_dependent
           WHERE org_id = $1 AND employee_id = $2
           ORDER BY display_name`,
         [vn.orgId, emp.employeeId],
       ),
     );
-    const toIso = (val: Date | string | null) =>
-      val === null ? null : typeof val === 'string' ? val.slice(0, 10) : val.toISOString().slice(0, 10);
     expect(
       depRows.rows.map((r) => ({
         name: r.display_name,
-        birthDate: toIso(r.birth_date),
-        registeredOn: toIso(r.registered_on),
+        birthDate: r.birth_date,
+        registeredOn: r.registered_on,
       })),
     ).toEqual([
       { name: 'Vo Be Sinh Thang Ba', birthDate: '2026-03-15', registeredOn: '2026-03-15' },
@@ -654,13 +652,53 @@ suite('HR Stage 41 S41-2 approval polish, shredding, Global-aware Ly checks & Vy
     const febRun = await vn.exec<HrRunWritten>(vn.owner, 'hr.payroll.run.open', { month: '2026-02' });
     const febSheet = await vn.query<HrRunSheet>(vn.owner, 'hr.payroll.run.sheet', { runId: febRun.runId });
     const febLine = febSheet.lines.find((l) => l.employeeId === emp.employeeId);
-    expect((febLine?.breakdown?.pit as { dependentsCounted?: number } | undefined)?.dependentsCounted).toBe(2);
+    expect((febLine?.breakdown?.tax as { dependentsCounted?: number } | undefined)?.dependentsCounted).toBe(2);
 
     // Payroll for March 2026 (the newborn's birth month) counts all 3 dependents.
     const marRun = await vn.exec<HrRunWritten>(vn.owner, 'hr.payroll.run.open', { month: '2026-03' });
     const marSheet = await vn.query<HrRunSheet>(vn.owner, 'hr.payroll.run.sheet', { runId: marRun.runId });
     const marLine = marSheet.lines.find((l) => l.employeeId === emp.employeeId);
-    expect((marLine?.breakdown?.pit as { dependentsCounted?: number } | undefined)?.dependentsCounted).toBe(3);
+    expect((marLine?.breakdown?.tax as { dependentsCounted?: number } | undefined)?.dependentsCounted).toBe(3);
+
+    // Same-month overlap dedupe: an existing dependent ended on 2026-03-10 still counts for 2026-03
+    // in payroll-run.ts, so submitting a matching dependent clamped to 2026-03-15 must NOT insert a duplicate.
+    const monthOverlapDep = await vn.exec<{ dependentId: string }>(vn.owner, 'hr.payroll.dependent.add', {
+      employeeId: emp.employeeId,
+      displayName: 'Vo Be Trung Thang',
+      relation: 'child',
+      registeredOn: '2026-01-01',
+    });
+    await vn.exec(vn.owner, 'hr.payroll.dependent.end', {
+      dependentId: monthOverlapDep.dependentId,
+      endedOn: '2026-03-10',
+    });
+    const invSameMonth = await vn.exec<HrPreboardingInviteCreated>(vn.owner, 'hr.preboarding.invite.create', {
+      employeeId: emp.employeeId,
+      inviteKind: 'employee_self_onboarding',
+      requestedFields: ['dependents'],
+    });
+    const subSameMonth = await vnHttp.request('/api/hr/preboarding/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: invSameMonth.token,
+        displayName: 'Vo Van Sinh Con Giua Nam',
+        pdplConsentAccepted: true,
+        dependents: [{ fullName: 'Vo Be Trung Thang', relationship: 'child', birthDate: '2026-03-15' }],
+      }),
+    });
+    expect(subSameMonth.status).toBe(200);
+    await vn.exec<HrPreboardingInviteApproveResult>(vn.admin, 'hr.preboarding.invite.approve', {
+      inviteId: invSameMonth.inviteId,
+    });
+    const sameMonthRows = await withAdmin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_dependent
+          WHERE org_id = $1 AND employee_id = $2 AND display_name = 'Vo Be Trung Thang'`,
+        [vn.orgId, emp.employeeId],
+      ),
+    );
+    expect(sameMonthRows.rows).toHaveLength(1);
   });
 
   it('shreds staging subject keys and clears PII/bank/emergency fields across revoke, reject, and employeeErase', async () => {

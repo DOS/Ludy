@@ -183,21 +183,10 @@ export async function runPublicPreboardingView(
   };
 }
 
+type ParsedPublicPreboardingSubmit = ReturnType<typeof zHrPublicPreboardingSubmitAsk.parse>;
+
 function findUnrequestedPreboardingFields(
-  input: {
-    birthDate?: string;
-    phone?: string;
-    address?: string;
-    emergencyContact?: string;
-    nationalId?: string;
-    taxCode?: string;
-    insuranceNumber?: string;
-    bankCode?: string;
-    bankName?: string;
-    bankRoutingCode?: string;
-    bankAccount?: string;
-    dependents?: readonly unknown[];
-  },
+  input: ParsedPublicPreboardingSubmit,
   requestedSet: ReadonlySet<HrPreboardingRequestableField>,
 ): HrPreboardingRequestableField[] {
   const unrequested: HrPreboardingRequestableField[] = [];

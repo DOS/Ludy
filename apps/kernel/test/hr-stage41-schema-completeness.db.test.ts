@@ -767,11 +767,37 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
     });
 
     // 1) Legacy/candidate invite (employeeId omitted, staging_subject_ref null) via hr.preboarding.invite.approve.
-    const candInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+    const candRestrictedInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
       inviteKind: 'candidate',
       requestedFields: ['taxCode', 'emergencyContact'],
     });
     // Public submit rejects unrequested CCCD/bank/insurance/profile fields before sealing or persisting.
+    expect(
+      (
+        await postSubmit({
+          token: candRestrictedInvite.token,
+          pdplConsentAccepted: true,
+          pdplNoticeVersion: '2026-pdpl-v1',
+          displayName: 'Tran Van Candidate Filter',
+          birthDate: '1995-03-14',
+          phone: '0900000333',
+          address: 'District 1, Ho Chi Minh City',
+          emergencyContact: 'Tran Emergency - 0900000777',
+          nationalId: '079095000888',
+          taxCode: '8111222333',
+          insuranceNumber: '7909500888',
+          bankCode: 'VCB',
+          bankAccount: '0071009998887',
+        })
+      ).status,
+    ).toBe(422);
+
+    // Defense-in-depth check: submit an unrestricted invite so all sealed PII columns (national_id_sealed,
+    // insurance_number_sealed, bank_account_sealed) are genuinely populated in SubjectVault, then narrow
+    // requested_fields to simulate a legacy pre-fix submitted row before hr.preboarding.invite.approve.
+    const candInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+      inviteKind: 'candidate',
+    });
     expect(
       (
         await postSubmit({
@@ -790,30 +816,12 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
           bankAccount: '0071009998887',
         })
       ).status,
-    ).toBe(422);
-
-    expect(
-      (
-        await postSubmit({
-          token: candInvite.token,
-          pdplConsentAccepted: true,
-          pdplNoticeVersion: '2026-pdpl-v1',
-          displayName: 'Tran Van Candidate Filter',
-          emergencyContact: 'Tran Emergency - 0900000777',
-          taxCode: '8111222333',
-        })
-      ).status,
     ).toBe(200);
 
-    // Simulate a legacy pre-fix submitted row that still carried unrequested plaintext columns to confirm
-    // approve keeps defense-in-depth requestedFields filtering as well.
     await withAdmin((c) =>
       c.query(
         `UPDATE ludy_hr.preboarding_invite
-            SET birth_date = '1995-03-14',
-                phone = '0900000333',
-                address = 'District 1, Ho Chi Minh City',
-                bank_code = 'VCB'
+            SET requested_fields = '["taxCode","emergencyContact"]'::jsonb
           WHERE org_id = $1 AND id = $2`,
         [o.orgId, candInvite.inviteId],
       ),
@@ -857,10 +865,37 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
       email: 'handover.filter@hr.test',
       phone: '0900000444',
     });
-    const hireInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+    const hireRestrictedInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
       candidateId: cand.candidateId,
       inviteKind: 'candidate',
       requestedFields: ['taxCode', 'emergencyContact'],
+    });
+    expect(
+      (
+        await postSubmit({
+          token: hireRestrictedInvite.token,
+          pdplConsentAccepted: true,
+          pdplNoticeVersion: '2026-pdpl-v1',
+          displayName: 'Pham Thi Handover Filter',
+          birthDate: '1994-11-02',
+          phone: '0900000555',
+          address: 'District 7, Ho Chi Minh City',
+          emergencyContact: 'Pham Emergency - 0900000666',
+          nationalId: '079094000999',
+          taxCode: '8444555666',
+          insuranceNumber: '7909400999',
+          bankCode: 'VCB',
+          bankAccount: '0071007776665',
+        })
+      ).status,
+    ).toBe(422);
+    await o.exec(o.admin, 'hr.preboarding.invite.revoke', { inviteId: hireRestrictedInvite.inviteId });
+
+    // Submit an unrestricted invite with all sealed + plaintext fields populated, then narrow
+    // requested_fields to verify candidate.hire also filters sealed and plaintext columns as defense-in-depth.
+    const hireInvite = await o.exec<HrPreboardingInviteCreated>(o.admin, 'hr.preboarding.invite.create', {
+      candidateId: cand.candidateId,
+      inviteKind: 'candidate',
     });
     expect(
       (
@@ -880,29 +915,12 @@ suite('HR Stage 41 S41-1 schema, completeness engine, and Global/VN preboarding 
           bankAccount: '0071007776665',
         })
       ).status,
-    ).toBe(422);
-
-    expect(
-      (
-        await postSubmit({
-          token: hireInvite.token,
-          pdplConsentAccepted: true,
-          pdplNoticeVersion: '2026-pdpl-v1',
-          displayName: 'Pham Thi Handover Filter',
-          emergencyContact: 'Pham Emergency - 0900000666',
-          taxCode: '8444555666',
-        })
-      ).status,
     ).toBe(200);
 
-    // Simulate legacy pre-fix unrequested columns on the invite row to verify candidate.hire also ignores them.
     await withAdmin((c) =>
       c.query(
         `UPDATE ludy_hr.preboarding_invite
-            SET birth_date = '1994-11-02',
-                phone = '0900000555',
-                address = 'District 7, Ho Chi Minh City',
-                bank_code = 'VCB'
+            SET requested_fields = '["taxCode","emergencyContact"]'::jsonb
           WHERE org_id = $1 AND id = $2`,
         [o.orgId, hireInvite.inviteId],
       ),
