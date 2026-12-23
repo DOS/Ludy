@@ -32,6 +32,7 @@ import {
   shouldSubmitAskShortcut,
 } from '../lib/meeting-ask-workbench.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { VyRecipeBar, VyRecipePalette, useVyRecipeScopeKey, useVyRecipes } from './meeting-vy-recipe-palette.tsx';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'ASK_TIMEOUT', 'ASK_FAILED', 'ASK_UNPARSABLE', 'ASK_TOO_LONG', 'ASK_NOTHING', 'ASK_BUSY'] as const;
@@ -343,6 +344,7 @@ export function MeetingAsk({ slug }: { slug: string }) {
   const [isPendingReq, setIsPendingReq] = useState(false);
   const [prevSlug, setPrevSlug] = useState(slug);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const paletteContainerRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
@@ -483,10 +485,32 @@ export function MeetingAsk({ slug }: { slug: string }) {
     }
   };
 
+  const recipeScopeKey = useVyRecipeScopeKey({
+    queryClient,
+    readOrgQueryKey: () => orpc.org.get.queryOptions().queryKey,
+    readMeQueryKey: () => orpc.me.get.queryOptions().queryKey,
+    fallbackOrgSlug: slug,
+  });
+
+  const recipes = useVyRecipes({
+    scopeKey: recipeScopeKey,
+    resetKey: slug,
+    text,
+    disabled: isPendingReq,
+    containerRef: paletteContainerRef,
+    onExecuteRecipe: (resolvedPrompt) => {
+      if (inFlightRef.current || isPendingReq) return;
+      setText(resolvedPrompt);
+      runQuestion(resolvedPrompt);
+    },
+  });
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (inFlightRef.current || isPendingReq) return;
-    runQuestion(text);
+    const resolved = recipes.resolveSubmitText(text);
+    if (resolved !== text) setText(resolved);
+    runQuestion(resolved);
   };
 
   const clear = () => {
@@ -500,6 +524,7 @@ export function MeetingAsk({ slug }: { slug: string }) {
     setPlain(null);
     setText('');
     setTooShort(false);
+    recipes.resetPalette();
     textareaRef.current?.focus();
   };
 
@@ -507,9 +532,14 @@ export function MeetingAsk({ slug }: { slug: string }) {
     text.length > 0 || asked !== null || plain !== null || tooShort || visibleAnswer !== null || visibleError !== null || isPendingReq;
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (recipes.handleTextareaKeyDown(e)) return;
     if (shouldSubmitAskShortcut(e)) {
       e.preventDefault();
-      if (!inFlightRef.current && !isPendingReq) runQuestion(text);
+      if (!inFlightRef.current && !isPendingReq) {
+        const resolved = recipes.resolveSubmitText(text);
+        if (resolved !== text) setText(resolved);
+        runQuestion(resolved);
+      }
       return;
     }
     if (shouldClearAskOnEscape(e, hasContentOrResult)) {
@@ -547,22 +577,34 @@ export function MeetingAsk({ slug }: { slug: string }) {
               </span>
             )}
           </div>
-          <Textarea
-            ref={textareaRef}
-            id={inputId}
-            data-testid="meeting-ask-input"
-            aria-invalid={tooShort || undefined}
-            aria-describedby={describedBy}
-            rows={2}
-            maxLength={ASK_QUESTION_MAX}
-            placeholder={t('placeholder')}
-            value={text}
-            onChange={(e) => {
-              setText(e.target.value);
-              if (tooShort) setTooShort(false);
-            }}
-            onKeyDown={handleKeyDown}
-          />
+          <div ref={paletteContainerRef} className="relative">
+            <Textarea
+              ref={textareaRef}
+              id={inputId}
+              data-testid="meeting-ask-input"
+              aria-invalid={tooShort || undefined}
+              aria-describedby={describedBy}
+              {...recipes.comboboxProps}
+              rows={2}
+              maxLength={ASK_QUESTION_MAX}
+              placeholder={t('placeholder')}
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (tooShort) setTooShort(false);
+              }}
+              onKeyDown={handleKeyDown}
+            />
+            <VyRecipePalette
+              open={recipes.paletteOpen}
+              matches={recipes.matches}
+              activeIndex={recipes.activeIndex}
+              listboxId={recipes.listboxId}
+              testIdPrefix="meeting-ask"
+              onHighlight={recipes.setActiveIndex}
+              onSelect={recipes.selectPaletteRecipe}
+            />
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('workbench.startersLabel')} data-testid="meeting-ask-starters">
           <span className="text-xs text-muted-foreground">{t('workbench.startersLabel')}</span>
@@ -586,6 +628,18 @@ export function MeetingAsk({ slug }: { slug: string }) {
             </Button>
           ))}
         </div>
+        <VyRecipeBar
+          allRecipes={recipes.allRecipes}
+          customRecipes={recipes.customRecipes}
+          disabled={isPendingReq}
+          managerOpen={recipes.managerOpen}
+          storageUnavailable={recipes.storageUnavailable}
+          testIdPrefix="meeting-ask"
+          onSelect={recipes.selectRecipe}
+          onToggleManager={recipes.toggleManager}
+          onAddCustom={recipes.addCustomRecipe}
+          onRemoveCustom={recipes.removeCustomRecipe}
+        />
         {blocked === null && (
           <div className="flex flex-wrap items-center gap-2">
             <Label htmlFor={windowId} className="text-xs">

@@ -26,6 +26,8 @@ import {
   shouldClearAskOnEscape,
   shouldSubmitAskShortcut,
 } from '../lib/meeting-ask-workbench.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { VyRecipeBar, VyRecipePalette, useVyRecipeScopeKey, useVyRecipes } from './meeting-vy-recipe-palette.tsx';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const ASK_THIS_STARTERS = getAskStarters('meeting');
@@ -221,7 +223,17 @@ export function AskThisResult({ answer, onJump, question }: { answer: AskAnswer;
   );
 }
 
-export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId: string; hasTranscript: boolean; onJump: (seconds: number) => void }) {
+export function MeetingAskThis({
+  meetingId,
+  hasTranscript,
+  onJump,
+  recipeScopeKey,
+}: {
+  meetingId: string;
+  hasTranscript: boolean;
+  onJump: (seconds: number) => void;
+  recipeScopeKey?: string | undefined;
+}) {
   const queryClient = useQueryClient();
   const baseId = useId();
   const labelId = `${baseId}-label`;
@@ -248,6 +260,7 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
   const [prevHasTranscript, setPrevHasTranscript] = useState(hasTranscript);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const paletteContainerRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
@@ -394,10 +407,33 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     }
   };
 
+  const derivedScopeKey = useVyRecipeScopeKey({
+    queryClient,
+    readOrgQueryKey: () => orpc.org.get.queryOptions().queryKey,
+    readMeQueryKey: () => orpc.me.get.queryOptions().queryKey,
+    fallbackOrgSlug: getCurrentOrg(),
+    explicitScopeKey: recipeScopeKey,
+  });
+
+  const recipes = useVyRecipes({
+    scopeKey: derivedScopeKey,
+    resetKey: `${meetingId}:${hasTranscript ? '1' : '0'}`,
+    text,
+    disabled: isAskPending,
+    containerRef: paletteContainerRef,
+    onExecuteRecipe: (resolvedPrompt) => {
+      if (inFlightRef.current || isAskPending) return;
+      setText(resolvedPrompt);
+      runQuestion(resolvedPrompt);
+    },
+  });
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (inFlightRef.current || isAskPending) return;
-    runQuestion(text);
+    const resolved = recipes.resolveSubmitText(text);
+    if (resolved !== text) setText(resolved);
+    runQuestion(resolved);
   };
 
   const clear = () => {
@@ -411,6 +447,7 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     setPlain(null);
     setText('');
     setTooShort(false);
+    recipes.resetPalette();
     textareaRef.current?.focus();
   };
 
@@ -418,9 +455,14 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     text.length > 0 || asked !== null || plain !== null || tooShort || visibleAnswer !== null || visibleError !== null;
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (recipes.handleTextareaKeyDown(e)) return;
     if (shouldSubmitAskShortcut(e)) {
       e.preventDefault();
-      if (!inFlightRef.current && !isAskPending) runQuestion(text);
+      if (!inFlightRef.current && !isAskPending) {
+        const resolved = recipes.resolveSubmitText(text);
+        if (resolved !== text) setText(resolved);
+        runQuestion(resolved);
+      }
       return;
     }
     if (shouldClearAskOnEscape(e, hasContentOrResult)) {
@@ -455,22 +497,34 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
               </span>
             )}
           </div>
-          <Textarea
-            ref={textareaRef}
-            id={inputId}
-            data-testid="ask-this-input"
-            aria-invalid={tooShort || undefined}
-            aria-describedby={describedBy}
-            rows={2}
-            maxLength={ASK_QUESTION_MAX}
-            placeholder={t('placeholder')}
-            value={text}
-            onChange={(e) => {
-              setText(e.target.value);
-              if (tooShort) setTooShort(false);
-            }}
-            onKeyDown={handleKeyDown}
-          />
+          <div ref={paletteContainerRef} className="relative">
+            <Textarea
+              ref={textareaRef}
+              id={inputId}
+              data-testid="ask-this-input"
+              aria-invalid={tooShort || undefined}
+              aria-describedby={describedBy}
+              {...recipes.comboboxProps}
+              rows={2}
+              maxLength={ASK_QUESTION_MAX}
+              placeholder={t('placeholder')}
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (tooShort) setTooShort(false);
+              }}
+              onKeyDown={handleKeyDown}
+            />
+            <VyRecipePalette
+              open={recipes.paletteOpen}
+              matches={recipes.matches}
+              activeIndex={recipes.activeIndex}
+              listboxId={recipes.listboxId}
+              testIdPrefix="ask-this"
+              onHighlight={recipes.setActiveIndex}
+              onSelect={recipes.selectPaletteRecipe}
+            />
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('workbench.startersLabel')} data-testid="ask-this-starters">
           <span className="text-xs text-muted-foreground">{t('workbench.startersLabel')}</span>
@@ -494,6 +548,18 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
             </Button>
           ))}
         </div>
+        <VyRecipeBar
+          allRecipes={recipes.allRecipes}
+          customRecipes={recipes.customRecipes}
+          disabled={isAskPending}
+          managerOpen={recipes.managerOpen}
+          storageUnavailable={recipes.storageUnavailable}
+          testIdPrefix="ask-this"
+          onSelect={recipes.selectRecipe}
+          onToggleManager={recipes.toggleManager}
+          onAddCustom={recipes.addCustomRecipe}
+          onRemoveCustom={recipes.removeCustomRecipe}
+        />
         <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" className="max-md:min-h-11" loading={isAskPending || (plain !== null && lines.isFetching)} disabled={isAskPending}>
             {blocked === null ? ta('submit') : t('submitSearch')}
