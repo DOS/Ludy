@@ -13,6 +13,7 @@ import {
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalPublicChangeOrder,
   type ProjectPortalPublicCsatRating,
+  type ProjectPortalPublicDefectTicket,
   type ProjectPortalPublicDeliverable,
   type ProjectPortalPublicDocumentRequest,
   type ProjectPortalPublicFeedback,
@@ -34,6 +35,7 @@ import { PortalHandoverCsatCard } from '../components/projects/portal-handover-c
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
 import { PortalPaymentStripCard } from '../components/projects/portal-payment-strip-card.tsx';
 import { PortalRetainerStatementCard } from '../components/projects/portal-retainer-statement-card.tsx';
+import { PortalWarrantyCard } from '../components/projects/portal-warranty-card.tsx';
 import { PortalWikiGuideCard } from '../components/projects/portal-wiki-guide-card.tsx';
 import { SafeRoadmapMarkdown } from '../components/roadmap-markdown.tsx';
 import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
@@ -91,6 +93,8 @@ export function PublicPortalView({
   onDocumentRequestUploaded,
   onChangeOrderDecided,
   onCsatSubmitted,
+  onDefectSubmitted,
+  onDefectUpdated,
   initialApprovalFilter = 'all',
   initialTab = 'overview',
 }: {
@@ -102,6 +106,8 @@ export function PublicPortalView({
   onDocumentRequestUploaded?: ((docRequest: ProjectPortalPublicDocumentRequest) => void) | undefined;
   onChangeOrderDecided?: ((changeOrder: ProjectPortalPublicChangeOrder) => void) | undefined;
   onCsatSubmitted?: ((rating: ProjectPortalPublicCsatRating) => void) | undefined;
+  onDefectSubmitted?: ((ticket: ProjectPortalPublicDefectTicket) => void) | undefined;
+  onDefectUpdated?: ((ticket: ProjectPortalPublicDefectTicket) => void) | undefined;
   initialApprovalFilter?: PortalDeliverableApprovalFilter | undefined;
   initialTab?: 'overview' | 'request' | undefined;
 }) {
@@ -893,6 +899,24 @@ export function PublicPortalView({
             />
           )}
 
+          {(Boolean(openView.warrantyCard) ||
+            Boolean(openView.allowDefectIntake) ||
+            (openView.defectTickets?.length ?? 0) > 0) && (
+            <PortalWarrantyCard
+              warrantyCard={openView.warrantyCard ?? null}
+              allowDefectIntake={openView.allowDefectIntake ?? openView.warrantyCard?.allowDefectIntake ?? false}
+              defectTickets={openView.defectTickets ?? []}
+              token={token}
+              defaultReporterName={feedbackAuthor}
+              onReporterNameChange={setFeedbackAuthor}
+              onDefectSubmitted={onDefectSubmitted}
+              onDefectUpdated={onDefectUpdated}
+              onOtpRequired={onRetry}
+              onInvalidLink={onRetry}
+              onRefresh={onRetry}
+            />
+          )}
+
           {(openView.allowClientFeedback || generalFeedback.length > 0) && (
             <section className="space-y-4" aria-label={t('feedbackSection')} data-testid="client-portal-feedback-section">
               <div className="flex items-center justify-between gap-2">
@@ -1180,6 +1204,44 @@ export function PublicPortalPage({ token }: { token: string }) {
                   ...prev.view.csat,
                   ratings: [rating, ...current],
                 },
+              },
+            };
+          },
+        );
+        void query.refetch();
+      }}
+      onDefectSubmitted={(ticket) => {
+        queryClient.setQueryData(
+          ['projects.portal.public.view', token],
+          (prev: Awaited<ReturnType<typeof loadProjectPortalView>> | undefined) => {
+            if (!prev || prev.kind !== 'ok' || prev.view.requiresEmailOtp) return prev;
+            const current = prev.view.defectTickets ?? [];
+            if (current.some((item) => item.id === ticket.id)) return prev;
+            return {
+              kind: 'ok' as const,
+              view: {
+                ...prev.view,
+                defectTickets: [ticket, ...current],
+              },
+            };
+          },
+        );
+        void query.refetch();
+      }}
+      onDefectUpdated={(ticket) => {
+        queryClient.setQueryData(
+          ['projects.portal.public.view', token],
+          (prev: Awaited<ReturnType<typeof loadProjectPortalView>> | undefined) => {
+            if (!prev || prev.kind !== 'ok' || prev.view.requiresEmailOtp) return prev;
+            const current = prev.view.defectTickets ?? [];
+            const exists = current.some((item) => item.id === ticket.id);
+            return {
+              kind: 'ok' as const,
+              view: {
+                ...prev.view,
+                defectTickets: exists
+                  ? current.map((item) => (item.id === ticket.id ? ticket : item))
+                  : [ticket, ...current],
               },
             };
           },
