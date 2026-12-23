@@ -984,15 +984,11 @@ const accountingOverviewRoute = createRoute({
   },
   component: AccountingOverviewPage,
 });
-// Unified Month-End Close Hub (Wave 64c, Refs #7891).
+// Unified Month-End Close Hub (Wave 64c, Refs #7891; International period-close parity Refs #12017).
 const monthEndHubRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/month-end',
-  component: () => (
-    <VnOnlyRouteGuard section="finance">
-      <MonthEndHubPage />
-    </VnOnlyRouteGuard>
-  ),
+  component: MonthEndHubPage,
 });
 // Unified SME Accounting Reports Hub (Wave 69c, Refs #8104).
 const financeReportsRoute = createRoute({

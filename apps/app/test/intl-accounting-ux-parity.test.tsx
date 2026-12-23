@@ -132,12 +132,14 @@ describe('International accounting UX parity (#11956)', () => {
       );
       expect(html).toContain('data-testid="workbench-utility-intl-statements"');
       expect(html).toContain('data-testid="workbench-utility-tax-calendar"');
+      expect(html).toContain('data-testid="workbench-utility-month-end"');
       expect(html).toContain('/acme-global/accounting/tax-calendar');
+      expect(html).toContain('/acme-global/accounting/month-end');
       expect(html).not.toContain('data-testid="workbench-utility-portal-sync"');
-      expect(html).not.toContain('data-testid="workbench-utility-month-end"');
       expect(html).not.toContain('Bù trừ công nợ');
       expect(html).not.toMatch(VN_JARGON);
       expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/tax-calendar')).toBe(false);
+      expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/month-end')).toBe(false);
     });
 
     it('preserves Vietnam TT133 OverviewCards and FrequentReportsCard untouched', async () => {
