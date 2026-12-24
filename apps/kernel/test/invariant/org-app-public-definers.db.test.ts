@@ -71,6 +71,18 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): ludy_email.provider_account_webhook_lookup and provider_event_enqueue graduated to CHECKED below.
   // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.portal_proof_{file,pin_create,decide} graduated to CHECKED below.
   // #12123 (Wave D3 campaign landing pages, graduated from Step 0 #12131): ludy_social.landing_page_{view,file,submit} graduated to CHECKED below.
+  // #12301 (Projects Wave 39B Step 0): Client Portal daily site log photo metadata public definer enforcing org_app_on(org_id, 'projects') + publicPageAllowed in projects-portal.ts.
+  {
+    fn: 'ludy_projects.portal_site_log_photo_meta(text,uuid,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12301 (Wave 39B Step 0: Client Portal daily site log photo metadata definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, and publicPageAllowed in projects-portal.ts)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
