@@ -255,7 +255,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "d880bfbad9740d4e05d16be44926f264125eb359d01353f9efcfd4aa459403ed",
-      "outputSchemaSha256": "7897028ebd4dec3073ee70e301a8b31b6d226a357a7ec50a792d2a1900e2d864"
+      "outputSchemaSha256": "d1cf6f7a0d5f4f01a9d8f3c13b3333b8d33228880f1105fa9b90b1e3f4ab3bb7"
     },
     {
       "name": "ludy_deal",
@@ -2127,7 +2127,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "d880bfbad9740d4e05d16be44926f264125eb359d01353f9efcfd4aa459403ed",
-      "outputSchemaSha256": "7897028ebd4dec3073ee70e301a8b31b6d226a357a7ec50a792d2a1900e2d864"
+      "outputSchemaSha256": "d1cf6f7a0d5f4f01a9d8f3c13b3333b8d33228880f1105fa9b90b1e3f4ab3bb7"
     },
     {
       "name": "ludy_deal",
@@ -4396,7 +4396,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "d880bfbad9740d4e05d16be44926f264125eb359d01353f9efcfd4aa459403ed",
-      "outputSchemaSha256": "7897028ebd4dec3073ee70e301a8b31b6d226a357a7ec50a792d2a1900e2d864"
+      "outputSchemaSha256": "d1cf6f7a0d5f4f01a9d8f3c13b3333b8d33228880f1105fa9b90b1e3f4ab3bb7"
     },
     {
       "name": "ludy_deal",
@@ -4759,7 +4759,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "d880bfbad9740d4e05d16be44926f264125eb359d01353f9efcfd4aa459403ed",
-      "outputSchemaSha256": "7897028ebd4dec3073ee70e301a8b31b6d226a357a7ec50a792d2a1900e2d864"
+      "outputSchemaSha256": "d1cf6f7a0d5f4f01a9d8f3c13b3333b8d33228880f1105fa9b90b1e3f4ab3bb7"
     },
     {
       "name": "ludy_deal",

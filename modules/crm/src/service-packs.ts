@@ -270,8 +270,8 @@ async function loadPackView(ctx: DbReader, packId: string, nowMs: number): Promi
     SELECT
       sp.id,
       sp.party_id,
-      CASE WHEN p.erased_at IS NULL THEN p.name ELSE NULL END AS party_name,
-      CASE WHEN p.erased_at IS NULL THEN p.email ELSE NULL END AS party_email,
+      CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.name ELSE NULL END AS party_name,
+      CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.email ELSE NULL END AS party_email,
       sp.template_id,
       sp.sales_order_id,
       sp.quote_id,
@@ -306,6 +306,9 @@ async function loadPackView(ctx: DbReader, packId: string, nowMs: number): Promi
     LEFT JOIN ludy_kernel.party p
       ON p.org_id = sp.org_id
      AND p.id = sp.party_id
+    LEFT JOIN ludy_kernel.party pk
+      ON pk.org_id = sp.org_id
+     AND pk.id = COALESCE(p.duplicate_of, p.id)
     WHERE sp.org_id = ${ctx.orgId}::uuid
       AND sp.id = ${packId}::uuid
     LIMIT 1
@@ -421,6 +424,7 @@ export const servicePackTemplateCreate = defineCommand({
         active: true,
         created_by: userId,
         created_at: ctx.now,
+        updated_by: userId,
         updated_at: ctx.now,
       })
       .returningAll()
@@ -438,7 +442,7 @@ export const servicePackTemplateUpdate = defineCommand({
   access: STAFF,
   target: (input) => ({ type: 'crm.service_pack_template', id: input.templateId }),
   handler: async (ctx, input): Promise<ServicePackTemplateView> => {
-    requireUserActor(ctx.actor);
+    const userId = requireUserActor(ctx.actor);
     const existing = await ctx.trx
       .selectFrom('ludy_crm.service_pack_template')
       .selectAll()
@@ -464,6 +468,7 @@ export const servicePackTemplateUpdate = defineCommand({
         validity_days: input.validityDays !== undefined ? input.validityDays : existing.validity_days,
         eligible_event_type_ids: eligibleIds,
         active: input.active ?? existing.active,
+        updated_by: userId,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -483,10 +488,10 @@ export const servicePackTemplateToggle = defineCommand({
   access: STAFF,
   target: (input) => ({ type: 'crm.service_pack_template', id: input.templateId }),
   handler: async (ctx, input): Promise<ServicePackTemplateView> => {
-    requireUserActor(ctx.actor);
+    const userId = requireUserActor(ctx.actor);
     const updated = await ctx.trx
       .updateTable('ludy_crm.service_pack_template')
-      .set({ active: input.active, updated_at: ctx.now })
+      .set({ active: input.active, updated_by: userId, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.templateId)
       .returningAll()
@@ -508,6 +513,7 @@ export interface RedeemPackInTrxParams {
   count: number;
   bookingId?: string | null;
   bookingEventTypeId?: string | null;
+  bookingCallerChecked?: boolean;
   reasonCode: 'staff_checkin' | 'booking_attended';
   actorUserId: string;
 }
@@ -516,6 +522,66 @@ export async function redeemPackInTrx(
   ctx: CommandContext,
   params: RedeemPackInTrxParams,
 ): Promise<ServicePackRedeemResult> {
+  // Strict lock order: lock ludy_crm.booking FOR UPDATE first (matching bookings.ts mark_attended)
+  // so concurrent redeems on two different packs for the same booking serialize cleanly with zero deadlocks.
+  let lockedBooking: {
+    id: string;
+    event_type_id: string;
+    calendar_event_id: string | null;
+    hold_event_ids: string[];
+    party_id: string | null;
+    party_unverified: boolean;
+    status: string;
+  } | null = null;
+  if (params.bookingId) {
+    const booking = await ctx.trx
+      .selectFrom('ludy_crm.booking')
+      .select(['id', 'event_type_id', 'calendar_event_id', 'hold_event_ids', 'party_id', 'party_unverified', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', params.bookingId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!booking) {
+      throw new DomainError('BOOKING_NOT_FOUND', 404, 'Không tìm thấy lịch hẹn để trừ buổi');
+    }
+    if (booking.status !== 'confirmed') {
+      throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Chỉ được trừ buổi cho lịch hẹn đã xác nhận');
+    }
+    if (!params.bookingCallerChecked && ctx.role !== 'owner' && ctx.role !== 'admin') {
+      const eventType = await ctx.trx
+        .selectFrom('ludy_crm.event_type')
+        .select('host_user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', booking.event_type_id)
+        .executeTakeFirst();
+      const eventIds = [
+        ...(booking.calendar_event_id ? [booking.calendar_event_id] : []),
+        ...(booking.hold_event_ids ?? []),
+      ];
+      let isHost = eventType?.host_user_id === params.actorUserId;
+      if (!isHost && eventIds.length > 0) {
+        const calEvents = await ctx.trx
+          .selectFrom('ludy_kernel.calendar_event')
+          .select('user_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', eventIds)
+          .execute();
+        isHost = calEvents.some((e) => e.user_id === params.actorUserId);
+      }
+      if (!isHost) {
+        throw new DomainError('BOOKING_HOST_FORBIDDEN', 403, 'Bạn chỉ thao tác được lịch hẹn do chính mình chủ trì');
+      }
+    }
+    if (!booking.party_id || booking.party_unverified) {
+      throw new DomainError(
+        'SERVICE_PACK_PARTY_MISMATCH',
+        422,
+        'Không thể trừ buổi cho lịch hẹn chưa xác minh khách hàng',
+      );
+    }
+    lockedBooking = booking;
+  }
+
   const locked = await ctx.trx
     .selectFrom('ludy_crm.customer_service_pack')
     .selectAll()
@@ -542,20 +608,28 @@ export async function redeemPackInTrx(
     throw new DomainError('SERVICE_PACK_INSUFFICIENT_CREDITS', 409, 'Số buổi còn lại của gói không đủ để trừ');
   }
 
-  let resolvedEventTypeId = params.bookingEventTypeId ?? null;
-  if (params.bookingId) {
-    if (!resolvedEventTypeId) {
-      const booking = await ctx.trx
-        .selectFrom('ludy_crm.booking')
-        .select(['id', 'event_type_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', params.bookingId)
-        .executeTakeFirst();
-      if (!booking) {
-        throw new DomainError('BOOKING_NOT_FOUND', 404, 'Không tìm thấy lịch hẹn để trừ buổi');
-      }
-      resolvedEventTypeId = booking.event_type_id;
+  if (lockedBooking && params.bookingId) {
+    const matchRes = await sql<{ same_party: boolean }>`
+      SELECT (
+        COALESCE(bp.duplicate_of, bp.id) = COALESCE(pp.duplicate_of, pp.id)
+      ) AS same_party
+      FROM ludy_kernel.party pp
+      JOIN ludy_kernel.party bp
+        ON bp.org_id = pp.org_id
+       AND bp.id = ${lockedBooking.party_id}::uuid
+      WHERE pp.org_id = ${ctx.orgId}::uuid
+        AND pp.id = ${locked.party_id}::uuid
+      LIMIT 1
+    `.execute(ctx.trx);
+    if (matchRes.rows.length === 0 || matchRes.rows[0]?.same_party !== true) {
+      throw new DomainError(
+        'SERVICE_PACK_PARTY_MISMATCH',
+        422,
+        'Gói buổi đã chọn không thuộc về khách hàng của lịch hẹn này',
+      );
     }
+
+    const resolvedEventTypeId = params.bookingEventTypeId ?? lockedBooking.event_type_id;
     if (
       locked.eligible_event_type_ids.length > 0 &&
       resolvedEventTypeId &&
@@ -596,6 +670,7 @@ export async function redeemPackInTrx(
     .set({
       remaining_sessions: nextRemaining,
       status: nextStatus,
+      updated_by: params.actorUserId,
       updated_at: ctx.now,
     })
     .where('org_id', '=', ctx.orgId)
@@ -700,6 +775,13 @@ export async function undoPackInTrx(
   const restoreCount = Math.abs(targetEntry.delta);
   const nextRemaining = locked.remaining_sessions + restoreCount;
   const nextTotal = Math.max(locked.total_sessions, nextRemaining);
+  if (nextTotal > SERVICE_PACK_MAX_SESSIONS) {
+    throw new DomainError(
+      'SERVICE_PACK_SESSIONS_EXCEED_MAX',
+      422,
+      `Số buổi sau khi hoàn tác không được vượt quá ${SERVICE_PACK_MAX_SESSIONS}`,
+    );
+  }
   const isExpiredByTime = locked.expires_at !== null && new Date(locked.expires_at).getTime() <= ctx.now.getTime();
   const nextStatus: ServicePackStatus = isExpiredByTime ? 'expired' : 'active';
 
@@ -709,6 +791,7 @@ export async function undoPackInTrx(
       total_sessions: nextTotal,
       remaining_sessions: nextRemaining,
       status: nextStatus,
+      updated_by: params.actorUserId,
       updated_at: ctx.now,
     })
     .where('org_id', '=', ctx.orgId)
@@ -868,9 +951,13 @@ export const servicePackGrant = defineCommand({
         .select(['id', 'party_id', 'status'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.salesOrderId)
+        .forShare()
         .executeTakeFirst();
       if (!order) {
         throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng liên kết');
+      }
+      if (order.status !== 'confirmed') {
+        throw new DomainError('SERVICE_PACK_ORDER_NOT_CONFIRMED', 409, 'Chỉ được cấp gói dịch vụ cho đơn hàng đã xác nhận');
       }
       const orderCanonical = await resolveCanonicalPartyForRead(ctx, order.party_id);
       if (orderCanonical !== canonicalId) {
@@ -938,6 +1025,7 @@ export const servicePackGrant = defineCommand({
         renewal_reminded_by: null,
         created_by: userId,
         created_at: ctx.now,
+        updated_by: userId,
         updated_at: ctx.now,
       })
       .execute();
@@ -1086,6 +1174,7 @@ export const servicePackAdjust = defineCommand({
         total_sessions: nextTotal,
         remaining_sessions: nextRemaining,
         status: nextStatus,
+        updated_by: userId,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1155,7 +1244,7 @@ export const servicePackCancel = defineCommand({
   access: MANAGERS,
   target: (input) => ({ type: 'crm.customer_service_pack', id: input.packId }),
   handler: async (ctx, input): Promise<CustomerServicePackView> => {
-    requireUserActor(ctx.actor);
+    const userId = requireUserActor(ctx.actor);
     const locked = await ctx.trx
       .selectFrom('ludy_crm.customer_service_pack')
       .select(['id', 'party_id', 'name', 'status'])
@@ -1169,7 +1258,7 @@ export const servicePackCancel = defineCommand({
     if (locked.status !== 'cancelled') {
       await ctx.trx
         .updateTable('ludy_crm.customer_service_pack')
-        .set({ status: 'cancelled', updated_at: ctx.now })
+        .set({ status: 'cancelled', updated_by: userId, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', locked.id)
         .execute();
@@ -1198,69 +1287,91 @@ export const servicePackList = defineQuery({
       }
     }
 
-    const res = await sql<RawPackRow>`
-      SELECT
-        sp.id,
-        sp.party_id,
-        CASE WHEN p.erased_at IS NULL THEN p.name ELSE NULL END AS party_name,
-        CASE WHEN p.erased_at IS NULL THEN p.email ELSE NULL END AS party_email,
-        sp.template_id,
-        sp.sales_order_id,
-        sp.quote_id,
-        sp.name,
-        sp.total_sessions,
-        sp.remaining_sessions,
-        sp.price::text AS price,
-        sp.currency,
-        sp.eligible_event_type_ids,
-        sp.granted_at,
-        sp.expires_at,
-        sp.status,
-        sp.notes,
-        sp.renewal_reminded_at,
-        (
-          SELECT l.id
-          FROM ludy_crm.session_credit_ledger l
-          WHERE l.org_id = sp.org_id
-            AND l.pack_id = sp.id
-            AND l.entry_kind = 'redeem'
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_crm.session_credit_ledger u
-              WHERE u.org_id = l.org_id
-                AND u.reversed_entry_id = l.id
-            )
-          ORDER BY l.occurred_at DESC, l.id DESC
-          LIMIT 1
-        ) AS latest_reversible_redeem_id,
-        sp.created_at,
-        sp.updated_at
-      FROM ludy_crm.customer_service_pack sp
-      LEFT JOIN ludy_kernel.party p
-        ON p.org_id = sp.org_id
-       AND p.id = sp.party_id
-      WHERE sp.org_id = ${ctx.orgId}::uuid
-        ${canonicalPartyId !== null ? sql`AND COALESCE(p.duplicate_of, sp.party_id) = ${canonicalPartyId}::uuid` : sql``}
-      ORDER BY
-        CASE WHEN sp.status = 'active' THEN 0 ELSE 1 END,
-        sp.expires_at ASC NULLS LAST,
-        sp.remaining_sessions ASC,
-        sp.created_at DESC
-      LIMIT ${Math.max(limit * 2, SERVICE_PACK_LIST_MAX)}
-    `.execute(ctx.trx);
+    const now = new Date();
+    const nowMs = now.getTime();
+    const expiringCutoff = new Date(nowMs + SERVICE_PACK_EXPIRING_SOON_DAYS * DAY_MS);
+    const partyClause =
+      canonicalPartyId !== null ? sql`AND COALESCE(p.duplicate_of, sp.party_id) = ${canonicalPartyId}::uuid` : sql``;
+    const activeClause = sql`AND sp.status = 'active' AND sp.remaining_sessions > 0 AND (sp.expires_at IS NULL OR sp.expires_at > ${now}::timestamptz)`;
+    const attentionClause = sql`AND sp.status = 'active' AND sp.remaining_sessions > 0 AND (sp.expires_at IS NULL OR sp.expires_at > ${now}::timestamptz) AND (sp.remaining_sessions <= GREATEST(2, pg_catalog.ceil(sp.total_sessions * 0.2))::int OR (sp.expires_at IS NOT NULL AND sp.expires_at <= ${expiringCutoff}::timestamptz))`;
+    const filterClause =
+      input.filter === 'active'
+        ? activeClause
+        : input.filter === 'attention'
+          ? attentionClause
+          : sql``;
 
-    const nowMs = Date.now();
-    const mapped = res.rows.map((r) => mapPackRow(r, nowMs));
-    const attentionCount = mapped.filter((p) => p.attentionReason !== null).length;
+    const [res, countRes] = await Promise.all([
+      sql<RawPackRow>`
+        SELECT
+          sp.id,
+          sp.party_id,
+          CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.name ELSE NULL END AS party_name,
+          CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.email ELSE NULL END AS party_email,
+          sp.template_id,
+          sp.sales_order_id,
+          sp.quote_id,
+          sp.name,
+          sp.total_sessions,
+          sp.remaining_sessions,
+          sp.price::text AS price,
+          sp.currency,
+          sp.eligible_event_type_ids,
+          sp.granted_at,
+          sp.expires_at,
+          sp.status,
+          sp.notes,
+          sp.renewal_reminded_at,
+          (
+            SELECT l.id
+            FROM ludy_crm.session_credit_ledger l
+            WHERE l.org_id = sp.org_id
+              AND l.pack_id = sp.id
+              AND l.entry_kind = 'redeem'
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_crm.session_credit_ledger u
+                WHERE u.org_id = l.org_id
+                  AND u.reversed_entry_id = l.id
+              )
+            ORDER BY l.occurred_at DESC, l.id DESC
+            LIMIT 1
+          ) AS latest_reversible_redeem_id,
+          sp.created_at,
+          sp.updated_at
+        FROM ludy_crm.customer_service_pack sp
+        LEFT JOIN ludy_kernel.party p
+          ON p.org_id = sp.org_id
+         AND p.id = sp.party_id
+        LEFT JOIN ludy_kernel.party pk
+          ON pk.org_id = sp.org_id
+         AND pk.id = COALESCE(p.duplicate_of, p.id)
+        WHERE sp.org_id = ${ctx.orgId}::uuid
+          ${partyClause}
+          ${filterClause}
+        ORDER BY
+          CASE WHEN sp.status = 'active' THEN 0 ELSE 1 END,
+          sp.expires_at ASC NULLS LAST,
+          sp.remaining_sessions ASC,
+          sp.created_at DESC
+        LIMIT ${limit}
+      `.execute(ctx.trx),
+      sql<{ count: string }>`
+        SELECT pg_catalog.count(*)::text AS count
+        FROM ludy_crm.customer_service_pack sp
+        LEFT JOIN ludy_kernel.party p
+          ON p.org_id = sp.org_id
+         AND p.id = sp.party_id
+        WHERE sp.org_id = ${ctx.orgId}::uuid
+          ${partyClause}
+          ${attentionClause}
+      `.execute(ctx.trx),
+    ]);
 
-    let filtered = mapped;
-    if (input.filter === 'active') {
-      filtered = mapped.filter((p) => p.effectiveStatus === 'active');
-    } else if (input.filter === 'attention') {
-      filtered = mapped.filter((p) => p.attentionReason !== null);
-    }
+    const packs = res.rows.map((r) => mapPackRow(r, nowMs));
+    const attentionCount = Number.parseInt(countRes.rows[0]?.count ?? '0', 10);
 
     return zServicePackListResult.parse({
-      packs: filtered.slice(0, limit),
+      packs,
       attentionCount,
     });
   },
@@ -1502,18 +1613,26 @@ export const servicePackSendRenewal = defineCommand({
         const stages = await ensureStages(ctx);
         const firstOpen = stages.find((s) => s.kind === 'open');
         if (firstOpen) {
+          const dealAmount = money(pack.price).toFixed(2).replace(/\.?0+$/, '') || '0';
           const createdDeal = await ctx.run<{ id: string }>('crm.deal.create', {
             partyId: party.canonicalId,
             title: `Gia hạn ${pack.name}`.slice(0, 120),
             stageId: firstOpen.id,
-            amount: priceTrimmed,
+            amount: dealAmount,
             currency: pack.currency,
+            expectedClose: null,
           });
           targetDealId = createdDeal.id;
         }
       }
 
       if (targetDealId) {
+        const quoteSetting = await ctx.trx
+          .selectFrom('ludy_crm.quote_setting')
+          .select('default_vat')
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst();
+        const defaultVat = quoteSetting?.default_vat ?? (tenant.localization_pack === 'global' ? '0%' : '8%');
         const quote = await ctx.run<{ id: string }>('crm.quote.save', {
           dealId: targetDealId,
           currency: pack.currency,
@@ -1525,7 +1644,7 @@ export const servicePackSendRenewal = defineCommand({
               quantity: '1',
               unitPrice: priceTrimmed,
               discountPercent: '0',
-              vatRate: tenant.localization_pack === 'global' ? '0%' : '8%',
+              vatRate: defaultVat,
             },
           ],
         });
@@ -1538,6 +1657,7 @@ export const servicePackSendRenewal = defineCommand({
       .set({
         renewal_reminded_at: ctx.now,
         renewal_reminded_by: userId,
+        updated_by: userId,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1585,56 +1705,91 @@ export const crmMcpServicePacks = defineQuery({
     if (input.partyId) {
       canonicalPartyId = await resolveCanonicalPartyForRead(ctx, input.partyId);
       if (!canonicalPartyId) {
-        return zMcpServicePacksResult.parse({ packs: [], attentionCount: 0 });
+        return zMcpServicePacksResult.parse({ packs: [], attentionCount: 0, tainted: true });
       }
     }
 
-    const res = await sql<{
-      id: string;
-      party_id: string;
-      template_id: string | null;
-      name: string;
-      total_sessions: number;
-      remaining_sessions: number;
-      price: string;
-      currency: string;
-      eligible_event_type_ids: string[];
-      granted_at: Date | string;
-      expires_at: Date | string | null;
-      status: string;
-      renewal_reminded_at: Date | string | null;
-    }>`
-      SELECT
-        sp.id,
-        COALESCE(p.duplicate_of, sp.party_id) AS party_id,
-        sp.template_id,
-        sp.name,
-        sp.total_sessions,
-        sp.remaining_sessions,
-        sp.price::text AS price,
-        sp.currency,
-        sp.eligible_event_type_ids,
-        sp.granted_at,
-        sp.expires_at,
-        sp.status,
-        sp.renewal_reminded_at
-      FROM ludy_crm.customer_service_pack sp
-      JOIN ludy_kernel.party p
-        ON p.org_id = sp.org_id
-       AND p.id = sp.party_id
-       AND p.erased_at IS NULL
-      WHERE sp.org_id = ${ctx.orgId}::uuid
-        ${canonicalPartyId !== null ? sql`AND COALESCE(p.duplicate_of, sp.party_id) = ${canonicalPartyId}::uuid` : sql``}
-      ORDER BY
-        CASE WHEN sp.status = 'active' THEN 0 ELSE 1 END,
-        sp.expires_at ASC NULLS LAST,
-        sp.remaining_sessions ASC,
-        sp.created_at DESC
-      LIMIT ${Math.max(limit * 2, 100)}
-    `.execute(ctx.trx);
+    const now = new Date();
+    const nowMs = now.getTime();
+    const expiringCutoff = new Date(nowMs + SERVICE_PACK_EXPIRING_SOON_DAYS * DAY_MS);
+    const partyClause =
+      canonicalPartyId !== null ? sql`AND pk.id = ${canonicalPartyId}::uuid` : sql``;
+    const activeClause = sql`AND sp.status = 'active' AND sp.remaining_sessions > 0 AND (sp.expires_at IS NULL OR sp.expires_at > ${now}::timestamptz)`;
+    const attentionClause = sql`AND sp.status = 'active' AND sp.remaining_sessions > 0 AND (sp.expires_at IS NULL OR sp.expires_at > ${now}::timestamptz) AND (sp.remaining_sessions <= GREATEST(2, pg_catalog.ceil(sp.total_sessions * 0.2))::int OR (sp.expires_at IS NOT NULL AND sp.expires_at <= ${expiringCutoff}::timestamptz))`;
+    const filterClause =
+      input.filter === 'active'
+        ? activeClause
+        : input.filter === 'attention'
+          ? attentionClause
+          : sql``;
 
-    const nowMs = Date.now();
-    const mapped = res.rows.map((r) => {
+    const [res, countRes] = await Promise.all([
+      sql<{
+        id: string;
+        party_id: string;
+        template_id: string | null;
+        name: string;
+        total_sessions: number;
+        remaining_sessions: number;
+        price: string;
+        currency: string;
+        eligible_event_type_ids: string[];
+        granted_at: Date | string;
+        expires_at: Date | string | null;
+        status: string;
+        renewal_reminded_at: Date | string | null;
+      }>`
+        SELECT
+          sp.id,
+          pk.id AS party_id,
+          sp.template_id,
+          sp.name,
+          sp.total_sessions,
+          sp.remaining_sessions,
+          sp.price::text AS price,
+          sp.currency,
+          sp.eligible_event_type_ids,
+          sp.granted_at,
+          sp.expires_at,
+          sp.status,
+          sp.renewal_reminded_at
+        FROM ludy_crm.customer_service_pack sp
+        JOIN ludy_kernel.party p
+          ON p.org_id = sp.org_id
+         AND p.id = sp.party_id
+         AND p.erased_at IS NULL
+        JOIN ludy_kernel.party pk
+          ON pk.org_id = sp.org_id
+         AND pk.id = COALESCE(p.duplicate_of, p.id)
+         AND pk.erased_at IS NULL
+        WHERE sp.org_id = ${ctx.orgId}::uuid
+          ${partyClause}
+          ${filterClause}
+        ORDER BY
+          CASE WHEN sp.status = 'active' THEN 0 ELSE 1 END,
+          sp.expires_at ASC NULLS LAST,
+          sp.remaining_sessions ASC,
+          sp.created_at DESC
+        LIMIT ${limit}
+      `.execute(ctx.trx),
+      sql<{ count: string }>`
+        SELECT pg_catalog.count(*)::text AS count
+        FROM ludy_crm.customer_service_pack sp
+        JOIN ludy_kernel.party p
+          ON p.org_id = sp.org_id
+         AND p.id = sp.party_id
+         AND p.erased_at IS NULL
+        JOIN ludy_kernel.party pk
+          ON pk.org_id = sp.org_id
+         AND pk.id = COALESCE(p.duplicate_of, p.id)
+         AND pk.erased_at IS NULL
+        WHERE sp.org_id = ${ctx.orgId}::uuid
+          ${partyClause}
+          ${attentionClause}
+      `.execute(ctx.trx),
+    ]);
+
+    const packs = res.rows.map((r) => {
       const status = r.status as ServicePackStatus;
       const expiresAtIso = r.expires_at ? iso(r.expires_at) : null;
       const effectiveStatus = effectiveServicePackStatus(status, r.remaining_sessions, expiresAtIso, nowMs);
@@ -1657,17 +1812,12 @@ export const crmMcpServicePacks = defineQuery({
       };
     });
 
-    const attentionCount = mapped.filter((p) => p.attentionReason !== null).length;
-    let filtered = mapped;
-    if (input.filter === 'active') {
-      filtered = mapped.filter((p) => p.status === 'active');
-    } else if (input.filter === 'attention') {
-      filtered = mapped.filter((p) => p.attentionReason !== null);
-    }
+    const attentionCount = Number.parseInt(countRes.rows[0]?.count ?? '0', 10);
 
     return zMcpServicePacksResult.parse({
-      packs: filtered.slice(0, limit),
+      packs,
       attentionCount,
+      tainted: true,
     });
   },
 });
@@ -1698,7 +1848,7 @@ export const crmWakeServicePacks = defineQuery({
     }>`
       SELECT
         sp.id,
-        COALESCE(p.duplicate_of, sp.party_id) AS party_id,
+        pk.id AS party_id,
         sp.status,
         sp.remaining_sessions,
         sp.total_sessions,
@@ -1708,6 +1858,10 @@ export const crmWakeServicePacks = defineQuery({
         ON p.org_id = sp.org_id
        AND p.id = sp.party_id
        AND p.erased_at IS NULL
+      JOIN ludy_kernel.party pk
+        ON pk.org_id = sp.org_id
+       AND pk.id = COALESCE(p.duplicate_of, p.id)
+       AND pk.erased_at IS NULL
       WHERE sp.org_id = ${ctx.orgId}::uuid
         AND sp.status = 'active'
         AND sp.remaining_sessions > 0

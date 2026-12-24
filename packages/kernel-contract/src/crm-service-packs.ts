@@ -355,6 +355,7 @@ export type McpServicePackItem = z.infer<typeof zMcpServicePackItem>;
 export const zMcpServicePacksResult = z.strictObject({
   packs: z.array(zMcpServicePackItem),
   attentionCount: z.number().int().min(0),
+  tainted: z.literal(true),
 });
 export type McpServicePacksResult = z.infer<typeof zMcpServicePacksResult>;
 

@@ -626,7 +626,7 @@ export function DealsPage() {
       ) : view === 'promos' ? (
         <PromoCodesTab canEdit={canEdit} baseCurrency={baseCurrency} />
       ) : view === 'packs' ? (
-        <ServicePacksTab slug={slug} canEdit={canEdit} baseCurrency={baseCurrency} />
+        <ServicePacksTab slug={slug} canEdit={canEdit} canManage={canManage} baseCurrency={baseCurrency} />
       ) : view === 'analytics' ? (
         <DealsAnalyticsTab
           key={slug}

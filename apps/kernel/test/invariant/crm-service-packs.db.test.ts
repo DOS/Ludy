@@ -14,6 +14,8 @@ import type {
   CustomerServicePackDetail,
   CustomerServicePackView,
   EngageWakeServicePacks,
+  EventType,
+  McpServicePacksResult,
   PersonalDataErasure,
   PersonalDataResult,
   ServicePackListResult,
@@ -153,7 +155,7 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
     const orgB = await seedOrg('rls-b');
 
     const tpl = await rt.execute<ServicePackTemplateView>(
-      'crm.service_pack_template.create',
+      'crm.service_pack.template.create',
       { name: 'Gói 10 buổi', totalSessions: 10, price: '4000000', currency: 'VND', validityDays: 90 },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
@@ -178,8 +180,8 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
     expect(viewerList.packs.map((p) => p.id)).toEqual([granted.id]);
 
     for (const [cmd, input] of [
-      ['crm.service_pack_template.create', { name: 'Bad', totalSessions: 5, price: '1000', currency: 'VND' }],
-      ['crm.service_pack_template.toggle', { templateId: tpl.id, active: false }],
+      ['crm.service_pack.template.create', { name: 'Bad', totalSessions: 5, price: '1000', currency: 'VND' }],
+      ['crm.service_pack.template.toggle', { templateId: tpl.id, active: false }],
       ['crm.service_pack.grant', { partyId: orgA.partyId, name: 'Bad', totalSessions: 3 }],
       ['crm.service_pack.redeem', { packId: granted.id, count: 1 }],
       ['crm.service_pack.adjust', { packId: granted.id, delta: 1 }],
@@ -231,6 +233,18 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
           [orgA.orgId, detail.ledger[0]!.id],
         ),
       ).rejects.toMatchObject({ code: '42501' });
+      await appClient.query('ROLLBACK');
+
+      // Deleting a granted pack is blocked by ON DELETE RESTRICT from session_credit_ledger (23503),
+      // preventing any cascade-delete bypass of the append-only credit ledger.
+      await appClient.query('BEGIN');
+      await enterUser(appClient, orgA.orgId, orgA.owner, dbIds);
+      await expect(
+        appClient.query(
+          `DELETE FROM ludy_crm.customer_service_pack WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgA.orgId, granted.id],
+        ),
+      ).rejects.toMatchObject({ code: '23503' });
       await appClient.query('ROLLBACK');
     } finally {
       appClient.release();
@@ -304,6 +318,99 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
     expect(after.pack.remainingSessions).toBe(1);
     expect(after.pack.status).toBe('active');
     expect(after.ledger.map((e) => e.entryKind)).toEqual(['undo', 'redeem', 'grant']);
+
+    // Cross-pack booking contention & party-ownership invariants:
+    // Two active packs for the same customer racing on the SAME bookingId must only allow 1 redeem.
+    const secondPack = await rt.execute<CustomerServicePackView>(
+      'crm.service_pack.grant',
+      { partyId: org.partyId, name: 'Gói thứ 2 kiểm tra booking', totalSessions: 2, price: '900000', currency: 'VND' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const eventType = await rt.execute<EventType>(
+      'crm.event_type.create',
+      {
+        title: 'Buổi tập invariant',
+        slug: 'buoi-tap-invariant',
+        description: null,
+        durationMin: 60,
+        bufferBeforeMin: 0,
+        bufferAfterMin: 0,
+        minNoticeMin: 30,
+        horizonDays: 30,
+        dailyLimit: null,
+        locationKind: 'in_person',
+        locationValue: 'Phòng 1',
+        hostUserId: org.owner,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const { ownBookingId, otherBookingId, unverifiedBookingId } = await admin(async (c) => {
+      const other = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1::uuid, 'Other Guest', 'person') RETURNING id`,
+        [org.orgId],
+      );
+      const makeBooking = async (partyId: string | null, unverified: boolean, startIso: string, endIso: string) => {
+        const ce = await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, created_by)
+           VALUES ($1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz, 'Asia/Ho_Chi_Minh', 'Booking', 'booking', $2::uuid)
+           RETURNING id`,
+          [org.orgId, org.owner, startIso, endIso],
+        );
+        const b = await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.booking
+             (org_id, event_type_id, calendar_event_id, party_id, party_unverified,
+              visitor_name, email, starts_at, ends_at, time_zone, status)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5,
+                   'Guest', 'guest@example.test', $6::timestamptz, $7::timestamptz, 'Asia/Ho_Chi_Minh', 'confirmed')
+           RETURNING id`,
+          [org.orgId, eventType.id, ce.rows[0]!.id, partyId, unverified, startIso, endIso],
+        );
+        return b.rows[0]!.id;
+      };
+      return {
+        ownBookingId: await makeBooking(org.partyId, false, '2026-12-25T02:00:00Z', '2026-12-25T03:00:00Z'),
+        otherBookingId: await makeBooking(other.rows[0]!.id, false, '2026-12-25T04:00:00Z', '2026-12-25T05:00:00Z'),
+        unverifiedBookingId: await makeBooking(org.partyId, true, '2026-12-25T06:00:00Z', '2026-12-25T07:00:00Z'),
+      };
+    });
+
+    // Cross-customer booking redemption is refused with SERVICE_PACK_PARTY_MISMATCH (422).
+    await expect(
+      rt.execute(
+        'crm.service_pack.redeem',
+        { packId: granted.id, bookingId: otherBookingId, count: 1, reasonCode: 'booking_attended' },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SERVICE_PACK_PARTY_MISMATCH', status: 422 });
+
+    // Unverified public booking with explicit packId is refused with SERVICE_PACK_PARTY_MISMATCH (422).
+    await expect(
+      rt.execute(
+        'crm.booking.mark_attended',
+        { bookingId: unverifiedBookingId, attended: true, packId: granted.id },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SERVICE_PACK_PARTY_MISMATCH', status: 422 });
+
+    // Two different packs racing on the exact same bookingId: booking row FOR UPDATE serializes both,
+    // so exactly 1 succeeds and the other fails with SERVICE_PACK_BOOKING_ALREADY_REDEEMED (409).
+    const crossPackRace = await Promise.allSettled([
+      rt.execute<ServicePackRedeemResult>(
+        'crm.service_pack.redeem',
+        { packId: granted.id, bookingId: ownBookingId, count: 1, reasonCode: 'booking_attended' },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+      rt.execute<ServicePackRedeemResult>(
+        'crm.service_pack.redeem',
+        { packId: secondPack.id, bookingId: ownBookingId, count: 1, reasonCode: 'booking_attended' },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ]);
+    const crossOk = crossPackRace.filter((r) => r.status === 'fulfilled');
+    const crossErr = crossPackRace.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(crossOk).toHaveLength(1);
+    expect(crossErr).toHaveLength(1);
+    expect(crossErr[0]!.reason).toMatchObject({ code: 'SERVICE_PACK_BOOKING_ALREADY_REDEEMED', status: 409 });
   });
 
   it('projects live packs on Customer Hub across merged party cluster with zero internal notes, zero PII, and zero UUIDs', async () => {
@@ -395,7 +502,7 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
     const orgSurvivor = await seedOrg('pdpl-purge-survivor');
 
     const tplV = await rt.execute<ServicePackTemplateView>(
-      'crm.service_pack_template.create',
+      'crm.service_pack.template.create',
       { name: 'Template Victim', totalSessions: 8, price: '2000000', currency: 'VND' },
       { actor: asUser(orgVictim.owner), orgId: orgVictim.orgId },
     );
@@ -405,7 +512,7 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
       { actor: asUser(orgVictim.owner), orgId: orgVictim.orgId },
     );
     await rt.execute<ServicePackTemplateView>(
-      'crm.service_pack_template.create',
+      'crm.service_pack.template.create',
       { name: 'Template Survivor', totalSessions: 8, price: '2000000', currency: 'VND' },
       { actor: asUser(orgSurvivor.owner), orgId: orgSurvivor.orgId },
     );
@@ -548,6 +655,20 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
         kind: 'company',
       },
     };
+
+    // Zero-PII MCP read (`crm.mcp.service_packs`) marks output tainted: true and strips PII/notes.
+    const mcpRead = await rt.query<McpServicePacksResult>(
+      'crm.mcp.service_packs',
+      { filter: 'attention' },
+      { actor: mcpActor, orgId: org.orgId },
+    );
+    expect(mcpRead.tainted).toBe(true);
+    expect(mcpRead.attentionCount).toBe(1);
+    expect(mcpRead.packs.map((p) => p.packId)).toEqual([granted.id]);
+    const mcpText = JSON.stringify(mcpRead);
+    expect(mcpText).not.toContain(INTERNAL_NOTE_CANARY);
+    expect(mcpText).not.toContain(BUYER_EMAIL_CANARY);
+    expect(mcpText).not.toContain(BUYER_NAME_CANARY);
 
     // Zero-PII wake read (`crm.wake.service_packs`).
     const wakeRead = await rt.query<EngageWakeServicePacks>(

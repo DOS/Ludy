@@ -402,6 +402,23 @@ BEGIN
                   WHERE sp.org_id = v_org
                     AND sp.id = (pg_catalog.lower(p.payload ->> 'packId'))::uuid
                     AND pt.erased_at IS NULL
+                    AND NOT (
+                      pt.kind = 'person'
+                      AND pt.email IS NULL
+                      AND pt.phone IS NULL
+                      AND pt.address IS NULL
+                      AND pt.tax_code IS NULL
+                      AND pt.job_title IS NULL
+                      AND pt.website IS NULL
+                      AND EXISTS (
+                        SELECT 1 FROM ludy_kernel.contact_point cp
+                        WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NOT NULL
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM ludy_kernel.contact_point cp
+                        WHERE cp.org_id = pt.org_id AND cp.party_id = pt.id AND cp.erased_at IS NULL
+                      )
+                    )
                 )
                 ELSE false END
         OR CASE WHEN p.command = 'crm.whatsapp.template_send_approved'

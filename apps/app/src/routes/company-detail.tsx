@@ -494,6 +494,7 @@ export function CompanyDetailPage() {
             partyId={company.id}
             partyName={company.name}
             canEdit={canEdit}
+            canManage={canManage}
           />
 
           {!editing && (

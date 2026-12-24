@@ -794,9 +794,9 @@ type HeldBooking = NonNullable<Awaited<ReturnType<typeof lockBooking>>> & { cale
 type ChangedBy = 'visitor' | 'host';
 const BY_TEXT: Record<ChangedBy, string> = { visitor: 'Khách', host: 'Người chủ trì' };
 
-// Whether a booking may still be cancelled or moved: confirmed, holding its event, and not started.
+// Whether a booking may still be cancelled or moved: confirmed, holding its event, not attended, and not started.
 const changeable = (ctx: CommandContext, b: NonNullable<Awaited<ReturnType<typeof lockBooking>>>): b is HeldBooking =>
-  b.status === 'confirmed' && b.calendar_event_id !== null && new Date(b.starts_at).getTime() > ctx.now.getTime();
+  b.status === 'confirmed' && b.attended_at === null && b.calendar_event_id !== null && new Date(b.starts_at).getTime() > ctx.now.getTime();
 
 // The calendar events a booking holds and whose calendars they are on: its own event first, then a collective
 // booking's holds. None before the worker confirmed it.
@@ -1103,6 +1103,13 @@ async function hostBooking(
     }
     return { booking: booking as HeldBooking, type, held: await holdHosts(ctx, events) };
   }
+  if (booking.attended_at !== null) {
+    throw new DomainError(
+      'BOOKING_ALREADY_ATTENDED',
+      409,
+      'Lịch hẹn đã đánh dấu đến buổi; hãy hoàn tác điểm danh trước khi hủy hoặc đổi giờ',
+    );
+  }
   if (!changeable(ctx, booking) || events.length === 0) throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Lịch hẹn này đã hủy hoặc đã bắt đầu');
   return { booking, type, held: await holdHosts(ctx, events) };
 }
@@ -1389,6 +1396,13 @@ export const bookingMarkNoShow = defineCommand({
       if (booking.status !== 'confirmed') {
         throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Lịch hẹn này đã hủy nên không thể đánh dấu khách không đến');
       }
+      if (booking.attended_at !== null) {
+        throw new DomainError(
+          'BOOKING_ALREADY_ATTENDED',
+          409,
+          'Lịch hẹn đã đánh dấu đến buổi; hãy hoàn tác điểm danh trước khi đánh dấu khách không đến',
+        );
+      }
       if (new Date(booking.ends_at).getTime() > ctx.now.getTime()) {
         throw new DomainError('BOOKING_NOT_ENDED', 409, 'Chỉ đánh dấu khách không đến sau khi lịch hẹn đã kết thúc');
       }
@@ -1462,9 +1476,11 @@ export const bookingMarkAttended = defineCommand({
         }
         return {
           bookingId: booking.id,
+          attended: true,
           attendedAt: new Date(booking.attended_at).toISOString(),
           redeemedPackId: existingRedeem?.packId ?? null,
           redeemedLedgerEntryId: existingRedeem?.ledgerEntryId ?? null,
+          undoneLedgerEntryId: null,
           remainingSessions: remaining,
         };
       }
@@ -1486,26 +1502,31 @@ export const bookingMarkAttended = defineCommand({
       if (!existingRedeem) {
         let targetPackId: string | null = input.packId ?? null;
         if (targetPackId) {
-          // Verify explicit pack belongs to the same canonical party cluster when booking has a verified party.
-          if (booking.party_id && !booking.party_unverified) {
-            const matchRes = await sql<{ same_party: boolean }>`
-              SELECT (
-                COALESCE(bp.duplicate_of, bp.id) = COALESCE(pp.duplicate_of, pp.id)
-              ) AS same_party
-              FROM ludy_crm.customer_service_pack sp
-              JOIN ludy_kernel.party pp ON pp.org_id = sp.org_id AND pp.id = sp.party_id
-              JOIN ludy_kernel.party bp ON bp.org_id = sp.org_id AND bp.id = ${booking.party_id}::uuid
-              WHERE sp.org_id = ${ctx.orgId}::uuid
-                AND sp.id = ${targetPackId}::uuid
-              LIMIT 1
-            `.execute(ctx.trx);
-            if (matchRes.rows.length > 0 && matchRes.rows[0]?.same_party === false) {
-              throw new DomainError(
-                'SERVICE_PACK_PARTY_MISMATCH',
-                422,
-                'Gói buổi đã chọn không thuộc về khách hàng của lịch hẹn này',
-              );
-            }
+          if (!booking.party_id || booking.party_unverified) {
+            throw new DomainError(
+              'SERVICE_PACK_PARTY_MISMATCH',
+              422,
+              'Không thể trừ buổi cho lịch hẹn chưa xác minh khách hàng',
+            );
+          }
+          // Verify explicit pack belongs to the same canonical party cluster.
+          const matchRes = await sql<{ same_party: boolean }>`
+            SELECT (
+              COALESCE(bp.duplicate_of, bp.id) = COALESCE(pp.duplicate_of, pp.id)
+            ) AS same_party
+            FROM ludy_crm.customer_service_pack sp
+            JOIN ludy_kernel.party pp ON pp.org_id = sp.org_id AND pp.id = sp.party_id
+            JOIN ludy_kernel.party bp ON bp.org_id = sp.org_id AND bp.id = ${booking.party_id}::uuid
+            WHERE sp.org_id = ${ctx.orgId}::uuid
+              AND sp.id = ${targetPackId}::uuid
+            LIMIT 1
+          `.execute(ctx.trx);
+          if (matchRes.rows.length > 0 && matchRes.rows[0]?.same_party === false) {
+            throw new DomainError(
+              'SERVICE_PACK_PARTY_MISMATCH',
+              422,
+              'Gói buổi đã chọn không thuộc về khách hàng của lịch hẹn này',
+            );
           }
         } else if (booking.party_id && !booking.party_unverified) {
           targetPackId = await findEligiblePackForBookingInTrx(ctx, booking.party_id, booking.event_type_id);
@@ -1517,6 +1538,7 @@ export const bookingMarkAttended = defineCommand({
             count: 1,
             bookingId: booking.id,
             bookingEventTypeId: booking.event_type_id,
+            bookingCallerChecked: true,
             reasonCode: 'booking_attended',
             actorUserId: userId,
           });
@@ -1547,14 +1569,16 @@ export const bookingMarkAttended = defineCommand({
       });
       return {
         bookingId: booking.id,
+        attended: true,
         attendedAt: attendedAt.toISOString(),
         redeemedPackId,
         redeemedLedgerEntryId,
+        undoneLedgerEntryId: null,
         remainingSessions,
       };
     }
 
-    // Undo attendance and cleanly reverse any unreversed booking credit redemption.
+    // Undo attendance and cleanly reverse any unreversed booking credit redemption (skipping restore if the pack was cancelled).
     if (booking.attended_at !== null) {
       await ctx.trx
         .updateTable('ludy_crm.booking')
@@ -1565,13 +1589,27 @@ export const bookingMarkAttended = defineCommand({
     }
     const existingRedeem = await findUnreversedBookingRedeemInTrx(ctx, booking.id);
     let remainingSessions: number | null = null;
+    let undoneLedgerEntryId: string | null = null;
+    let creditRestoreSkipped = false;
     if (existingRedeem) {
-      const undone = await undoPackInTrx(ctx, {
-        packId: existingRedeem.packId,
-        ledgerEntryId: existingRedeem.ledgerEntryId,
-        actorUserId: userId,
-      });
-      remainingSessions = undone.pack.remainingSessions;
+      const packRow = await ctx.trx
+        .selectFrom('ludy_crm.customer_service_pack')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existingRedeem.packId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (packRow && packRow.status !== 'cancelled') {
+        const undone = await undoPackInTrx(ctx, {
+          packId: existingRedeem.packId,
+          ledgerEntryId: existingRedeem.ledgerEntryId,
+          actorUserId: userId,
+        });
+        remainingSessions = undone.pack.remainingSessions;
+        undoneLedgerEntryId = undone.entry.id;
+      } else {
+        creditRestoreSkipped = true;
+      }
     }
     if (booking.party_id && !booking.party_unverified && booking.attended_at !== null) {
       const type = await eventTypeOf(ctx, booking.event_type_id);
@@ -1581,15 +1619,19 @@ export const bookingMarkAttended = defineCommand({
       bookingId: booking.id,
       eventTypeId: booking.event_type_id,
       attended: false,
-      undonePackId: existingRedeem?.packId ?? null,
-      undoneLedgerEntryId: existingRedeem?.ledgerEntryId ?? null,
+      undonePackId: undoneLedgerEntryId ? (existingRedeem?.packId ?? null) : null,
+      undoneLedgerEntryId,
+      ...(creditRestoreSkipped ? { creditRestoreSkipped: true } : {}),
     });
     return {
       bookingId: booking.id,
+      attended: false,
       attendedAt: null,
       redeemedPackId: null,
       redeemedLedgerEntryId: null,
+      undoneLedgerEntryId,
       remainingSessions,
+      ...(creditRestoreSkipped ? { creditRestoreSkipped: true } : {}),
     };
   },
 });

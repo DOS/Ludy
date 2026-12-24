@@ -10,7 +10,7 @@
 --      `20270607110000_ludy_crm_customer_portal.sql`, adding bounded zero-PII `servicePacks`
 --      (`LIMIT 20`, each with `recentHistory` `LIMIT 10`, zero internal notes or UUIDs).
 --   4. Restates `ludy_kernel.org_purge(integer)` verbatim from
---      `20270607140000_ludy_crm_loyalty_tiers.sql`, deleting `ludy_crm.session_credit_ledger`,
+--      `20270607160000_ludy_sign_member_ca_connection.sql`, deleting `ludy_crm.session_credit_ledger`,
 --      `ludy_crm.customer_service_pack`, and `ludy_crm.service_pack_template` ahead of
 --      `ludy_crm.booking`, `ludy_crm.sales_order`, `ludy_crm.quote`, and `ludy_kernel.party`.
 -- Idempotent; applied files stay untouched.
@@ -137,7 +137,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.customer_service_pack (
   CONSTRAINT customer_service_pack_active_check
     CHECK (status <> 'active' OR remaining_sessions > 0),
   CONSTRAINT customer_service_pack_reminded_meta
-    CHECK ((renewal_reminded_at IS NOT NULL) = (renewal_reminded_by IS NOT NULL))
+    CHECK (renewal_reminded_by IS NULL OR renewal_reminded_at IS NOT NULL)
 );
 
 CREATE INDEX IF NOT EXISTS idx_crm_customer_service_pack_org_party
@@ -237,13 +237,13 @@ CREATE TABLE IF NOT EXISTS ludy_crm.session_credit_ledger (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
   CONSTRAINT session_credit_ledger_pack_fk
-    FOREIGN KEY (org_id, pack_id) REFERENCES ludy_crm.customer_service_pack (org_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (org_id, pack_id) REFERENCES ludy_crm.customer_service_pack (org_id, id) ON DELETE RESTRICT,
   CONSTRAINT session_credit_ledger_party_fk
     FOREIGN KEY (org_id, party_id) REFERENCES ludy_kernel.party (org_id, id) ON DELETE CASCADE,
   CONSTRAINT session_credit_ledger_booking_fk
     FOREIGN KEY (org_id, booking_id) REFERENCES ludy_crm.booking (org_id, id) ON DELETE SET NULL (booking_id),
   CONSTRAINT session_credit_ledger_reversed_fk
-    FOREIGN KEY (org_id, reversed_entry_id) REFERENCES ludy_crm.session_credit_ledger (org_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (org_id, reversed_entry_id) REFERENCES ludy_crm.session_credit_ledger (org_id, id) ON DELETE RESTRICT,
   CONSTRAINT session_credit_ledger_delta_sign
     CHECK (
       (entry_kind = 'grant' AND delta > 0)
@@ -302,7 +302,7 @@ ALTER TABLE ludy_crm.booking
 ALTER TABLE ludy_crm.booking DROP CONSTRAINT IF EXISTS booking_attended_meta;
 ALTER TABLE ludy_crm.booking
   ADD CONSTRAINT booking_attended_meta
-  CHECK ((attended_at IS NOT NULL) = (attended_by IS NOT NULL));
+  CHECK (attended_by IS NULL OR attended_at IS NOT NULL);
 
 GRANT UPDATE (attended_at, attended_by) ON ludy_crm.booking TO ludy_tenant;
 

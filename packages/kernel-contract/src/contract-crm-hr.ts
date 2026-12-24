@@ -1885,7 +1885,7 @@ export const crmContract = {
     toggleTemplate: oc.input(zServicePackTemplateToggleInput).output(zServicePackTemplateView),
     list: oc.input(zServicePackListInput).output(zServicePackListResult),
     get: oc.input(zServicePackGetInput).output(zCustomerServicePackDetail),
-    grant: oc.input(zServicePackGrantInput).output(zCustomerServicePackDetail),
+    grant: oc.input(zServicePackGrantInput).output(zCustomerServicePackView),
     redeem: oc.input(zServicePackRedeemInput).output(zServicePackRedeemResult),
     undo: oc.input(zServicePackUndoInput).output(zServicePackRedeemResult),
     adjust: oc.input(zServicePackAdjustInput).output(zServicePackRedeemResult),

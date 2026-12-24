@@ -525,10 +525,13 @@ export const zBookingMarkAttended = z.strictObject({
 export type BookingMarkAttendedInput = z.infer<typeof zBookingMarkAttended>;
 export const zBookingMarkAttendedResult = z.strictObject({
   bookingId: z.string(),
+  attended: z.boolean(),
   attendedAt: z.string().nullable(),
   redeemedPackId: z.string().nullable(),
   redeemedLedgerEntryId: z.string().nullable(),
+  undoneLedgerEntryId: z.string().nullable(),
   remainingSessions: z.number().int().min(0).nullable(),
+  creditRestoreSkipped: z.boolean().optional(),
 });
 export type BookingMarkAttendedResult = z.infer<typeof zBookingMarkAttendedResult>;
 // Queue ONE rebook invite email for a no-show or cancelled booking (#8185).

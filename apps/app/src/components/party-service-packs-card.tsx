@@ -32,11 +32,13 @@ export function PartyServicePacksCard({
   partyId,
   partyName,
   canEdit,
+  canManage = false,
   baseCurrency = 'VND',
 }: {
   partyId: string;
   partyName?: string | null | undefined;
   canEdit: boolean;
+  canManage?: boolean | undefined;
   baseCurrency?: string | undefined;
 }) {
   const t = useTranslations('servicePacks');
@@ -234,6 +236,7 @@ export function PartyServicePacksCard({
       <ServicePackLedgerDialog
         packId={ledgerPackId}
         canEdit={canEdit}
+        canManage={canManage}
         onClose={() => setLedgerPackId(null)}
       />
 

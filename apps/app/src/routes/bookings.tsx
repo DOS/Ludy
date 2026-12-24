@@ -421,7 +421,7 @@ function BookingRow({
                 {t('rebookInvited')}
               </Badge>
             )}
-            {b.attendedAt !== null && (
+            {Boolean(b.attendedAt) && (
               <Badge variant="success" data-testid="booking-attended-badge">
                 {b.redeemedPackId ? t('attendedPackDeducted') : t('attendedBadge')}
               </Badge>
@@ -446,10 +446,10 @@ function BookingRow({
               >
                 {t('detail.open')}
               </Button>
-              {(b.status === 'confirmed' || b.status === 'awaiting_deposit') && Date.parse(b.startsAt) > now && (
+              {(b.status === 'confirmed' || b.status === 'awaiting_deposit') && !b.attendedAt && Date.parse(b.startsAt) > now && (
                 <Actions booking={b} slug={slug} zone={zone} when={when} />
               )}
-              {editor && b.status === 'confirmed' && b.attendedAt === null && (
+              {editor && b.status === 'confirmed' && !b.attendedAt && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -462,7 +462,7 @@ function BookingRow({
                   {t('markAttended')}
                 </Button>
               )}
-              {editor && b.status === 'confirmed' && b.attendedAt !== null && (
+              {editor && b.status === 'confirmed' && Boolean(b.attendedAt) && (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -475,7 +475,7 @@ function BookingRow({
                   {t('undoAttended')}
                 </Button>
               )}
-              {editor && b.status === 'confirmed' && ended && (
+              {editor && b.status === 'confirmed' && !b.attendedAt && ended && (
                 <Button
                   size="sm"
                   variant="outline"

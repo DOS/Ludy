@@ -128,7 +128,7 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
     const actor = asUser(owner);
 
     const tpl = await rt.execute<ServicePackTemplateView>(
-      'crm.service_pack_template.create',
+      'crm.service_pack.template.create',
       { name: 'Gói 10 buổi Pilates', totalSessions: 10, price: '4500000', currency: 'VND', validityDays: 90 },
       { actor, orgId },
     );
@@ -137,7 +137,7 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
     expect(tpl.active).toBe(true);
 
     const updated = await rt.execute<ServicePackTemplateView>(
-      'crm.service_pack_template.update',
+      'crm.service_pack.template.update',
       { templateId: tpl.id, price: '4800000', validityDays: 120 },
       { actor, orgId },
     );
@@ -198,10 +198,24 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
       ),
     ).rejects.toMatchObject({ code: 'ORDER_PARTY_MISMATCH', status: 422 });
 
+    // Refuses linking a cancelled sales order.
+    await rt.execute(
+      'crm.sales_order.cancel',
+      { orderId: accepted.orderId!, version: 1, reason: 'Khách hủy đơn test' },
+      { actor, orgId },
+    );
+    await expect(
+      rt.execute(
+        'crm.service_pack.grant',
+        { partyId, templateId: tpl.id, salesOrderId: accepted.orderId! },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SERVICE_PACK_ORDER_NOT_CONFIRMED', status: 409 });
+
     // Inactive template cannot be granted.
-    await rt.execute('crm.service_pack_template.toggle', { templateId: tpl.id, active: false }, { actor, orgId });
+    await rt.execute('crm.service_pack.template.toggle', { templateId: tpl.id, active: false }, { actor, orgId });
     const activeOnly = await rt.query<ServicePackTemplateListResult>(
-      'crm.service_pack_template.list',
+      'crm.service_pack.template.list',
       { activeOnly: true },
       { actor, orgId },
     );
@@ -326,6 +340,14 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
     expect(afterDeduct.pack.remainingSessions).toBe(0);
     expect(afterDeduct.pack.status).toBe('exhausted');
 
+    // Attended booking refuses both no-show and host cancel until attendance is undone.
+    await expect(
+      rt.execute('crm.booking.mark_no_show', { bookingId: eligibleBookingId, noShow: true }, { actor, orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_ALREADY_ATTENDED', status: 409 });
+    await expect(
+      rt.execute('crm.booking.cancel', { bookingId: eligibleBookingId }, { actor, orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_ALREADY_ATTENDED', status: 409 });
+
     // Undo attendance restores the credit and flips pack status back to active.
     const undone = await rt.execute<BookingMarkAttendedResult>(
       'crm.booking.mark_attended',
@@ -343,6 +365,22 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
     expect(afterUndo.pack.remainingSessions).toBe(1);
     expect(afterUndo.pack.status).toBe('active');
     expect(afterUndo.ledger.map((e) => e.entryKind)).toEqual(['undo', 'redeem', 'grant']);
+
+    // Re-attend, cancel the pack, then undo attendance: booking un-attends cleanly with creditRestoreSkipped: true.
+    await rt.execute<BookingMarkAttendedResult>(
+      'crm.booking.mark_attended',
+      { bookingId: eligibleBookingId, attended: true },
+      { actor, orgId },
+    );
+    await rt.execute('crm.service_pack.cancel', { packId: pack.id }, { actor, orgId });
+    const undoneCancelled = await rt.execute<BookingMarkAttendedResult>(
+      'crm.booking.mark_attended',
+      { bookingId: eligibleBookingId, attended: false },
+      { actor, orgId },
+    );
+    expect(undoneCancelled.attended).toBe(false);
+    expect(undoneCancelled.undoneLedgerEntryId).toBeNull();
+    expect(undoneCancelled.creditRestoreSkipped).toBe(true);
   });
 
   it('supports manual check-in, adjust, expired refusal, AI-off attention list, and grounded renewal with draft quote', async () => {

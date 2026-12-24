@@ -39,6 +39,7 @@ import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, TableSkeleton
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import { parseMoneyInput } from '../lib/money-input.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -74,9 +75,7 @@ function formFromTemplate(tpl: ServicePackTemplateView): TemplateFormState {
 }
 
 function cleanDecimal(raw: string): string | null {
-  const compact = raw.trim().replace(/\s+/g, '').replace(',', '.');
-  if (!compact) return null;
-  return /^\d{1,16}(?:\.\d{1,4})?$/.test(compact) ? compact : null;
+  return parseMoneyInput(raw);
 }
 
 function cleanPositiveInt(raw: string, max: number): number | null {
@@ -90,10 +89,12 @@ function cleanPositiveInt(raw: string, max: number): number | null {
 export function ServicePacksTab({
   slug,
   canEdit,
+  canManage = false,
   baseCurrency,
 }: {
   slug: string;
   canEdit: boolean;
+  canManage?: boolean | undefined;
   baseCurrency: string;
 }) {
   const t = useTranslations('servicePacks');
@@ -613,6 +614,7 @@ export function ServicePacksTab({
       <ServicePackLedgerDialog
         packId={ledgerPackId}
         canEdit={canEdit}
+        canManage={canManage}
         onClose={() => setLedgerPackId(null)}
       />
 

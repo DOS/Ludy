@@ -36,6 +36,7 @@ import { DataTable, Empty, ErrorText, Field, LoadError, TableSkeleton } from './
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatDate, formatDateTime, formatMoney } from '../lib/format.ts';
+import { parseMoneyInput } from '../lib/money-input.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -50,9 +51,7 @@ export function invalidateServicePacks(partyId?: string | null): void {
 }
 
 function cleanDecimalInput(raw: string): string | null {
-  const compact = raw.trim().replace(/\s+/g, '').replace(',', '.');
-  if (!compact) return null;
-  return /^\d{1,16}(?:\.\d{1,4})?$/.test(compact) ? compact : null;
+  return parseMoneyInput(raw);
 }
 
 function cleanPositiveInt(raw: string, max: number): number | null {
@@ -323,10 +322,12 @@ export function GrantServicePackDialog({
 export function ServicePackLedgerDialog({
   packId,
   canEdit,
+  canManage = false,
   onClose,
 }: {
   packId: string | null;
   canEdit: boolean;
+  canManage?: boolean | undefined;
   onClose: () => void;
 }) {
   const t = useTranslations('servicePacks');
@@ -442,7 +443,7 @@ export function ServicePackLedgerDialog({
                 </p>
               )}
 
-              {canEdit && pack.effectiveStatus !== 'cancelled' && (
+              {canManage && pack.effectiveStatus !== 'cancelled' && (
                 <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-border p-3">
                   <form
                     onSubmit={(e) => {

@@ -541,6 +541,7 @@ export function ContactDetailPage() {
             partyId={contact.id}
             partyName={contact.name}
             canEdit={canEdit}
+            canManage={canManage}
           />
 
           {!editing && (
