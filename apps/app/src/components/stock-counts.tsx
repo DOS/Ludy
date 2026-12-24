@@ -269,7 +269,8 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
                 {t('surplusItems', { items: note.data.items.map((i) => `${i.name} ${i.quantity} ${i.unit}`).join(', ') })}
                 {note.data.moreItems > 0 ? `, ${t('surplusMoreItems', { count: String(note.data.moreItems) })}` : ''}
               </p>
-              {note.data.explanation && (
+              {/* The coworker's words are still written for the Vietnam chart and dong (stock-surplus-note.ts): not shown beside Global labels. */}
+              {chart === '' && note.data.explanation && (
                 <p className="text-subtle-foreground" data-testid="stock-surplus-explanation">
                   <span className="font-medium">{t('surplusAiLabel')}: </span>
                   {note.data.explanation} <span className="text-xs">({t('surplusAiNote')})</span>
