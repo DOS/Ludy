@@ -825,6 +825,7 @@ describe('RecurringSalesInvoicesPage cadence filter, filtered MRR strip, CSV exp
     expect(viHtml).toContain('aria-live="polite"');
     expect(viHtml).toContain('data-testid="recurring-sales-export-csv"');
     expect(viHtml).toContain('Xuất CSV');
+    expect(viHtml).toContain('aria-label="Xuất CSV (1 lịch hóa đơn định kỳ đang lọc)"');
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('data-ai-mode="fallback"');
     expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly|An Nhan|An Nhân|\bDOS\b/i);
@@ -832,6 +833,7 @@ describe('RecurringSalesInvoicesPage cadence filter, filtered MRR strip, CSV exp
     testState.qc.setQueryData(['org', 'get'], { slug: 'acme', role: 'owner', localizationPack: 'global' });
     const globalEnHtml = renderScreen(<RecurringSalesInvoicesPage />, 'en', 'USD');
     expect(globalEnHtml).toContain('Export CSV');
+    expect(globalEnHtml).toContain('aria-label="Export CSV (1 filtered recurring schedule)"');
     expect(globalEnHtml).toContain('All cadences (1)');
     expect(globalEnHtml).toContain('Estimated MRR');
     expect(globalEnHtml).not.toMatch(/TT133|TT99|1121|\b112\b|\bVCB\b|Vietcombank|e-invoice|GTGT|\bMST\b/);

@@ -65722,7 +65722,7 @@ export const en = {
     },
     csv: {
       export: 'Export CSV',
-      exportAria: 'Export {count, plural, one {# filtered recurring schedule} other {# filtered recurring schedules}} to CSV',
+      exportAria: 'Export CSV ({count, plural, one {# filtered recurring schedule} other {# filtered recurring schedules}})',
       headers: {
         name: 'Schedule name',
         status: 'Status',

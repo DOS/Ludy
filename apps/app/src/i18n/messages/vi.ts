@@ -65728,7 +65728,7 @@ export const vi = {
     },
     csv: {
       export: 'Xuất CSV',
-      exportAria: 'Xuất {count, number} lịch hóa đơn định kỳ đang lọc ra CSV',
+      exportAria: 'Xuất CSV ({count, number} lịch hóa đơn định kỳ đang lọc)',
       headers: {
         name: 'Tên lịch định kỳ',
         status: 'Trạng thái',
