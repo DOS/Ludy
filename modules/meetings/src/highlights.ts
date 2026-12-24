@@ -453,6 +453,7 @@ export const highlightListReel = defineQuery({
     const rawRows = await query
       .orderBy(sql`m.started_at DESC NULLS LAST`)
       .orderBy('m.created_at', 'desc')
+      .orderBy('m.id', 'desc')
       .orderBy('h.start_seconds', 'asc')
       .orderBy('h.end_seconds', 'asc')
       .orderBy('h.id', 'asc')
@@ -478,6 +479,7 @@ export const highlightListReel = defineQuery({
       speaker_label: string;
       text: string;
       max_end_seconds: number;
+      max_start_seconds: number;
     }>`
       WITH ranges(highlight_id, meeting_id, start_s, end_s) AS (
         SELECT * FROM pg_catalog.unnest(
@@ -498,7 +500,8 @@ export const highlightListReel = defineQuery({
             PARTITION BY r.highlight_id
             ORDER BY s.start_seconds ASC, s.end_seconds ASC, s.id ASC
           ) AS rn,
-          max(s.end_seconds::double precision) OVER (PARTITION BY r.highlight_id) AS max_end_seconds
+          max(s.end_seconds::double precision) OVER (PARTITION BY r.highlight_id) AS max_end_seconds,
+          max(s.start_seconds::double precision) OVER (PARTITION BY r.highlight_id) AS max_start_seconds
         FROM ranges r
         JOIN ludy_meetings.transcript_segment s
           ON s.org_id = ${ctx.orgId}::uuid
@@ -507,21 +510,26 @@ export const highlightListReel = defineQuery({
          AND pg_catalog.floor(s.start_seconds)::int >= r.start_s
          AND pg_catalog.floor(s.start_seconds)::int <= r.end_s
       )
-      SELECT highlight_id, start_seconds, end_seconds, speaker_label, text, max_end_seconds
+      SELECT highlight_id, start_seconds, end_seconds, speaker_label, text, max_end_seconds, max_start_seconds
       FROM covered
       WHERE rn <= ${HIGHLIGHT_REEL_CAPTIONS_MAX}
       ORDER BY highlight_id ASC, rn ASC
     `.execute(ctx.trx);
 
-    const segmentsByHighlight = new Map<string, { captions: HighlightReelCaptionSegment[]; maxEndSeconds: number | null }>();
+    const segmentsByHighlight = new Map<
+      string,
+      { captions: HighlightReelCaptionSegment[]; maxEndSeconds: number | null; maxStartSeconds: number | null }
+    >();
     for (const seg of segRows) {
       const hKey = seg.highlight_id.trim().toLowerCase();
       let bucket = segmentsByHighlight.get(hKey);
       if (!bucket) {
         const rawMaxEnd = Number(seg.max_end_seconds);
+        const rawMaxStart = Number(seg.max_start_seconds);
         bucket = {
           captions: [],
           maxEndSeconds: Number.isFinite(rawMaxEnd) ? clampReelSecond(rawMaxEnd) : null,
+          maxStartSeconds: Number.isFinite(rawMaxStart) ? clampReelSecond(rawMaxStart) : null,
         };
         segmentsByHighlight.set(hKey, bucket);
       }
@@ -603,9 +611,23 @@ export const highlightListReel = defineQuery({
           : null;
 
       const coveredMaxEnd = bucket?.maxEndSeconds ?? null;
+      const coveredMaxStart = bucket?.maxStartSeconds ?? null;
       let rawClipEnd: number;
-      if (coveredMaxEnd !== null && coveredMaxEnd > r.start_seconds) {
-        rawClipEnd = coveredMaxEnd;
+      if (coveredMaxEnd !== null && coveredMaxStart !== null) {
+        if (coveredMaxEnd > coveredMaxStart && coveredMaxEnd > r.start_seconds) {
+          rawClipEnd = coveredMaxEnd;
+        } else {
+          // Zero-duration last covered line (e.g. Google/Teams import with end_seconds == start_seconds): pad from last line start.
+          const padBase = Math.max(r.start_seconds, coveredMaxStart);
+          const padded = padBase + HIGHLIGHT_REEL_DEFAULT_CLIP_SECONDS;
+          rawClipEnd =
+            durationSeconds !== null && durationSeconds >= padBase ? Math.min(padded, durationSeconds) : padded;
+        }
+      } else if (r.end_seconds > r.start_seconds) {
+        rawClipEnd =
+          durationSeconds !== null && durationSeconds >= r.start_seconds
+            ? Math.min(r.end_seconds, durationSeconds)
+            : r.end_seconds;
       } else {
         const defaultEnd = r.start_seconds + HIGHLIGHT_REEL_DEFAULT_CLIP_SECONDS;
         rawClipEnd =

@@ -114,6 +114,8 @@ export function MeetingReelPage() {
 
       {orgQuery.isLoading ? (
         <ListSkeleton rows={3} />
+      ) : orgQuery.error && !orgQuery.data ? (
+        <LoadError error={orgQuery.error} refetch={() => void orgQuery.refetch()} isFetching={orgQuery.isFetching} />
       ) : isViewer ? (
         <Empty title={copy.viewerDeniedTitle} hint={copy.viewerDeniedDesc} />
       ) : (
@@ -180,6 +182,7 @@ export function MeetingReelPage() {
             />
           ) : (
             <MeetingHighlightReelPlayer
+              key={slug}
               slug={slug}
               items={items}
               truncated={reelQuery.data?.truncated}

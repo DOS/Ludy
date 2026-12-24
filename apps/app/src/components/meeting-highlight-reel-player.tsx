@@ -87,6 +87,8 @@ export function MeetingHighlightReelPlayer({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoPlayerRef = useRef<VideoTicketPlayer | null>(null);
   const pendingAutoPlayRef = useRef<boolean>(false);
+  const seekedHighlightIdRef = useRef<string | null>(null);
+  const prevInitialClipIdRef = useRef<string | null | undefined>(initialClipId);
   const mountedRef = useRef<boolean>(true);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copySeqRef = useRef<number>(0);
@@ -127,9 +129,12 @@ export function MeetingHighlightReelPlayer({
   useEffect(() => {
     if (items.length === 0) {
       setActiveIndex(-1);
+      prevInitialClipIdRef.current = initialClipId;
       return;
     }
-    if (initialClipId) {
+    const clipIdChanged = prevInitialClipIdRef.current !== initialClipId;
+    prevInitialClipIdRef.current = initialClipId;
+    if (clipIdChanged && initialClipId) {
       const idx = resolveInitialReelIndex(items, initialClipId);
       if (idx >= 0) {
         setActiveIndex(idx);
@@ -143,16 +148,18 @@ export function MeetingHighlightReelPlayer({
   const activeHighlightId = activeItem?.highlightId ?? null;
   const activeStartSeconds = activeItem?.startSeconds ?? 0;
 
-  // Reset clip playback position and notify parent on clip switch.
+  // Reset clip playback position and seek gate on clip switch, then notify parent.
   useEffect(() => {
+    seekedHighlightIdRef.current = null;
     if (!activeItem) return;
     setCurrentTime(activeItem.startSeconds);
     onActiveClipChangeRef.current?.(activeItem.highlightId);
   }, [activeItem]);
 
-  // Acquire per-meeting video ticket OR audio blob URL, strictly disposing previous ticket/blob on meeting switch or unmount.
+  // Acquire per-meeting video ticket OR audio blob URL, strictly disposing previous ticket/blob/playback on meeting switch or unmount.
   useEffect(() => {
     let active = true;
+    seekedHighlightIdRef.current = null;
     setMediaUrl(null);
     setLoadedMeetingId(null);
     setMediaError(null);
@@ -218,6 +225,8 @@ export function MeetingHighlightReelPlayer({
         });
     }
 
+    const activeEl = activeMediaKind === 'video' ? videoRef.current : audioRef.current;
+
     return () => {
       active = false;
       audioController.abort();
@@ -228,20 +237,42 @@ export function MeetingHighlightReelPlayer({
       if (createdAudioUrl) {
         URL.revokeObjectURL(createdAudioUrl);
       }
+      const outgoing =
+        activeEl ?? (activeMediaKind === 'video' ? videoRef.current : audioRef.current);
+      if (outgoing) {
+        try {
+          if (typeof outgoing.pause === 'function') outgoing.pause();
+        } catch {
+          // Ignore teardown errors on unmounted media elements.
+        }
+        try {
+          if (typeof outgoing.removeAttribute === 'function') outgoing.removeAttribute('src');
+        } catch {
+          // Ignore teardown errors on unmounted media elements.
+        }
+        try {
+          if (typeof outgoing.load === 'function') outgoing.load();
+        } catch {
+          // Ignore teardown errors on unmounted media elements.
+        }
+      }
     };
   }, [activeMeetingId, activeMediaKind]);
 
-  // When switching between two highlights in the SAME meeting (media already loaded), seek immediately.
+  // When switching between two highlights in the SAME meeting (media metadata already ready), seek immediately.
+  // For a brand-new meeting source (readyState === 0), defer seek + auto-play to onLoadedMetadata.
   useEffect(() => {
     if (!activeHighlightId || !activeMeetingId || !mediaUrl || loadedMeetingId !== activeMeetingId) return;
     const el: HTMLMediaElement | null =
       activeMediaKind === 'video' ? videoRef.current : activeMediaKind === 'audio' ? audioRef.current : null;
     if (!el) return;
+    if (typeof el.readyState === 'number' && el.readyState < 1) return;
     try {
       el.currentTime = activeStartSeconds;
     } catch {
-      // Ignore InvalidStateError if media metadata is not yet loaded; loadedmetadata handler will seek.
+      return;
     }
+    seekedHighlightIdRef.current = activeHighlightId;
     applyRate(rateRef.current, [el]);
     if (pendingAutoPlayRef.current) {
       pendingAutoPlayRef.current = false;
@@ -288,6 +319,7 @@ export function MeetingHighlightReelPlayer({
         } catch {
           // Ignore unready media elements.
         }
+        seekedHighlightIdRef.current = clip.highlightId;
         setCurrentTime(clip.startSeconds);
       }
       applyRate(rateRef.current, [el]);
@@ -305,14 +337,15 @@ export function MeetingHighlightReelPlayer({
 
     const onTimeUpdate = () => {
       const clip = activeItemRef.current;
+      if (!clip || seekedHighlightIdRef.current !== clip.highlightId) return;
       const nowSeconds = Number.isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime : 0;
-      if (!clip) return;
       const bound = evaluateClipPlaybackBound(nowSeconds, {
         startSeconds: clip.startSeconds,
         endSeconds: clip.clipEndSeconds,
         loop: false,
       });
       if (bound.action === 'stop') {
+        seekedHighlightIdRef.current = null;
         el.pause();
         try {
           el.currentTime = bound.targetSeconds;
@@ -393,6 +426,7 @@ export function MeetingHighlightReelPlayer({
       }
       setCurrentTime(clip.startSeconds);
     }
+    seekedHighlightIdRef.current = clip.highlightId;
     applyRate(rateRef.current, [el]);
     try {
       void Promise.resolve(el.play()).catch(() => {
@@ -408,6 +442,7 @@ export function MeetingHighlightReelPlayer({
     storeRate(nextRate);
   }, []);
 
+  // Omit caller-specific `mine` filter from shared internal reel links so teammates see the linked clip.
   const internalReelUrl = useMemo(() => {
     if (!activeItem) return '';
     return buildInternalReelUrl({
@@ -415,6 +450,7 @@ export function MeetingHighlightReelPlayer({
       orgSlug: slug,
       search: {
         ...search,
+        mine: undefined,
         clip: activeItem.highlightId,
       },
     });
@@ -566,8 +602,10 @@ export function MeetingHighlightReelPlayer({
           {activeMediaKind === 'video' ? (
             <div className="relative overflow-hidden rounded-lg border border-border bg-black/90" data-testid="reel-video-stage">
               <video
+                key={activeItem.meetingId}
                 ref={videoRef}
                 src={mediaUrl ?? undefined}
+                aria-label={activeItem.meetingTitle}
                 playsInline
                 preload="metadata"
                 className="aspect-video w-full object-contain"
@@ -596,6 +634,7 @@ export function MeetingHighlightReelPlayer({
           ) : activeMediaKind === 'audio' ? (
             <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4" data-testid="reel-audio-stage">
               <audio
+                key={activeItem.meetingId}
                 ref={audioRef}
                 src={mediaUrl ?? undefined}
                 preload="metadata"
@@ -790,7 +829,7 @@ export function MeetingHighlightReelPlayer({
                       handleSelectIndex(idx);
                       setPlaylistOpen(false);
                     }}
-                    className={`w-full rounded-md border p-2.5 text-left transition-colors ${PHONE_TARGET} ${
+                    className={`block w-full rounded-md border p-2.5 text-left transition-colors max-md:min-h-11 ${
                       isCurrent
                         ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
                         : 'border-border/70 hover:bg-muted/50'

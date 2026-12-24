@@ -322,9 +322,12 @@ suite('Highlight Reels on PostgreSQL (#12393)', () => {
     // Viewer role is denied.
     await expect(query('viewer', 'meetings.highlight.list_reel', {})).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // Non-user actor (system/agent) is denied.
+    // Non-user actors (agent and system) are denied.
     await expect(
-      rt.query('meetings.highlight.list_reel', {}, { actor: { type: 'agent', agentId: 'vy' }, orgId }),
+      rt.query('meetings.highlight.list_reel', {}, { actor: { type: 'agent', agentId: randomUUID(), runId: randomUUID() }, orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      rt.query('meetings.highlight.list_reel', {}, { actor: { type: 'system', component: 'reel-test' }, orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     // Live redaction on published segment is immediately reflected in the reel.
@@ -346,7 +349,7 @@ suite('Highlight Reels on PostgreSQL (#12393)', () => {
         WHERE org_id = $1
           AND command = 'meetings.highlight.list_reel'
           AND actor_id = $2
-        ORDER BY occurred_at DESC`,
+        ORDER BY occurred_at DESC, id DESC`,
       [orgId, users.lan],
     );
     expect(auditRows.rows.length).toBeGreaterThanOrEqual(2);
@@ -476,7 +479,7 @@ suite('Highlight Reels on PostgreSQL (#12393)', () => {
     const textExpired = await seedMeeting({
       title: 'Hop het han van ban',
       visibility: 'org',
-      textDaysOffset: 0,
+      textDaysOffset: -1,
       audioDaysOffset: 30,
       withAudio: true,
     });
@@ -492,11 +495,11 @@ suite('Highlight Reels on PostgreSQL (#12393)', () => {
       title: 'Hop het han am thanh va video',
       visibility: 'org',
       lengthSeconds: 18,
-      audioDaysOffset: 0,
+      audioDaysOffset: -1,
       textDaysOffset: 30,
       withAudio: true,
       withVideo: true,
-      videoDaysOffset: 0,
+      videoDaysOffset: -1,
     });
     // Zero published segments at highlight anchor (e.g. re-transcribed/removed): clipEndSeconds falls back to min(start + 15, duration).
     await sqlAdmin(

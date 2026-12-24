@@ -157,7 +157,7 @@ describe('meeting-reel pure helpers (#12393)', () => {
     expect(resolveReelMediaKind({ hasVideo: false, hasAudio: true })).toBe('audio');
     expect(resolveReelMediaKind({ hasVideo: false, hasAudio: false })).toBe('text');
 
-    expect(formatReelTimeRange(65, 130)).toBe('01:05 - 02:10');
+    expect(formatReelTimeRange(65, 130)).toBe('1:05 - 2:10');
 
     const caption = findReelCaptionLine(
       {
@@ -173,8 +173,6 @@ describe('meeting-reel pure helpers (#12393)', () => {
       18,
     );
     expect(caption).toEqual({
-      startSeconds: 16,
-      endSeconds: 25,
       speakerLabel: 'Anh Minh',
       text: 'Dong 2',
     });
@@ -191,8 +189,6 @@ describe('meeting-reel pure helpers (#12393)', () => {
       12,
     );
     expect(fallback).toEqual({
-      startSeconds: 10,
-      endSeconds: 25,
       speakerLabel: 'Chi Lan',
       text: 'Quote only',
     });

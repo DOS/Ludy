@@ -337,6 +337,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.tracker.week',
       'meetings.tracker.alert_get',
       'meetings.highlight.list',
+      'meetings.highlight.list_reel',
       'meetings.label.list',
       'meetings.label.in_use',
       'meetings.minutes_docx.download',

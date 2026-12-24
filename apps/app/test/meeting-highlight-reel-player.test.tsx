@@ -9,7 +9,6 @@ import { act, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HighlightReel, HighlightReelItem, MeetingOfTarget, ProjectMeeting } from '@ludy/kernel-contract';
-import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { setCurrentOrg } from '../src/lib/http-fetch.ts';
 import { setOrgModules } from '../src/lib/org-modules.ts';
@@ -260,12 +259,13 @@ async function flushMicrotasks(turns = 6): Promise<void> {
 
 describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
   const harness = createScopedDomHarness();
+  let body: FakeDomNode;
   let origCreateObjectURL: typeof URL.createObjectURL | undefined;
   let origRevokeObjectURL: typeof URL.revokeObjectURL | undefined;
-  let origClipboard: unknown;
+  let origNavigatorDescriptor: PropertyDescriptor | undefined;
 
   beforeEach(() => {
-    harness.installScopedDom();
+    body = harness.installScopedDom();
     state.queryClient.clear();
     state.params = { slug: 'acme' };
     state.search = {};
@@ -296,7 +296,7 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
       state.revokedObjectUrls.push(url);
     });
 
-    origClipboard = (globalThis.navigator as unknown as Record<string, unknown> | undefined)?.clipboard;
+    origNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
       value: {
@@ -312,23 +312,21 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
   afterEach(async () => {
     if (origCreateObjectURL) URL.createObjectURL = origCreateObjectURL;
     if (origRevokeObjectURL) URL.revokeObjectURL = origRevokeObjectURL;
-    if (origClipboard !== undefined) {
-      Object.defineProperty(globalThis, 'navigator', {
-        configurable: true,
-        value: { clipboard: origClipboard },
-      });
+    if (origNavigatorDescriptor) {
+      Object.defineProperty(globalThis, 'navigator', origNavigatorDescriptor);
     }
     await harness.teardownScopedDom();
   });
 
   function mount(element: ReactNode) {
-    const container = harness.document.createElement('div');
-    harness.document.body.appendChild(container);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
     act(() => {
       root.render(
         <QueryClientProvider client={state.queryClient}>
-          <IntlProvider locale="vi" messages={catalog(viMessages)}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
             {element}
           </IntlProvider>
         </QueryClientProvider>,
@@ -340,6 +338,7 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
         act(() => {
           root.unmount();
         });
+        harness.setMountedRoot(null);
       },
     };
   }
@@ -390,7 +389,7 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
         items={items}
         truncated
         origin="https://app.ludy.vn"
-        search={{ targetKind: 'deal', targetId: DEAL_1 }}
+        search={{ targetKind: 'deal', targetId: DEAL_1, mine: true }}
       />,
     );
     await flushMicrotasks();
@@ -453,7 +452,7 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     expect(state.revokedObjectUrls).toEqual(['blob:reel-audio-1']);
     expect(findByTestId(mounted.container, 'reel-text-fallback')?.textContent).toContain('Chi con van ban trich dan.');
 
-    // Copy internal reel link emits internal /acme/meetings/reel URL with ZERO forbidden params.
+    // Copy internal reel link emits internal /acme/meetings/reel URL, omits caller-specific mine=1, and has ZERO forbidden params.
     const copyBtn = findByTestId(mounted.container, 'reel-copy-link')!;
     act(() => {
       clickNode(copyBtn);
@@ -465,6 +464,7 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     expect(copiedUrl.searchParams.get('targetKind')).toBe('deal');
     expect(copiedUrl.searchParams.get('targetId')).toBe(DEAL_1);
     expect(copiedUrl.searchParams.get('clip')).toBe(HL_3);
+    expect(copiedUrl.searchParams.has('mine')).toBe(false);
     for (const forbidden of REEL_FORBIDDEN_PARAMS) {
       expect(copiedUrl.searchParams.has(forbidden)).toBe(false);
     }
@@ -476,6 +476,55 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     });
     await flushMicrotasks();
     expect(findByTestId(mounted.container, 'reel-clip-counter')?.textContent).toBe('1 / 3');
+
+    mounted.unmount();
+  });
+
+  it('pauses and unloads outgoing video element when switching between two video meetings while playing', async () => {
+    const items: HighlightReelItem[] = [
+      makeReelItem({
+        highlightId: HL_1,
+        meetingId: MEETING_1,
+        meetingTitle: 'Video Meeting A',
+        startSeconds: 10,
+        endSeconds: 20,
+        clipEndSeconds: 25,
+        hasVideo: true,
+        hasAudio: true,
+      }),
+      makeReelItem({
+        highlightId: HL_2,
+        meetingId: MEETING_2,
+        meetingTitle: 'Video Meeting B',
+        startSeconds: 5,
+        endSeconds: 12,
+        clipEndSeconds: 15,
+        hasVideo: true,
+        hasAudio: true,
+      }),
+    ];
+
+    const mounted = mount(<MeetingHighlightReelPlayer slug="acme" items={items} />);
+    await flushMicrotasks();
+
+    const firstVideoEl = findByTestId(mounted.container, 'reel-video-el')!;
+    const firstFake = attachFakeMedia(firstVideoEl);
+    act(() => {
+      clickNode(findByTestId(mounted.container, 'reel-play-pause')!);
+    });
+    await flushMicrotasks();
+    expect(firstFake.playCalls.length).toBe(1);
+
+    // Switch directly to second video meeting while first is playing -> first video is paused & a distinct keyed element mounts.
+    act(() => {
+      clickNode(findByTestId(mounted.container, 'reel-next')!);
+    });
+    await flushMicrotasks();
+    expect(firstFake.pauseCalls.length).toBeGreaterThanOrEqual(1);
+    expect(state.videoTickets).toHaveLength(2);
+    expect(findByTestId(mounted.container, 'reel-clip-counter')?.textContent).toBe('2 / 2');
+    const secondVideoEl = findByTestId(mounted.container, 'reel-video-el')!;
+    expect(secondVideoEl).not.toBe(firstVideoEl);
 
     mounted.unmount();
   });
@@ -495,7 +544,7 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
   it('renders reel entry link in LinkedMeetings and preserves project-meetings-empty-card when ProjectMeetingsCard has zero rows', async () => {
     // 1. ProjectMeetingsCard empty state MUST preserve data-testid="project-meetings-empty-card" and omit reel button.
     state.projectRows = [];
-    const emptyProj = mount(<ProjectMeetingsCard projectId={PROJECT_1} />);
+    const emptyProj = mount(<ProjectMeetingsCard projectId={PROJECT_1} showEmptyActions />);
     await flushMicrotasks();
     expect(findByTestId(emptyProj.container, 'project-meetings-empty-card')).not.toBeNull();
     expect(findByTestId(emptyProj.container, 'project-meetings-open-reel')).toBeNull();
