@@ -205,6 +205,29 @@ describe('Ly job and pay change deterministic checks', () => {
     expect(pay('5000000', null, '0').severity).toBe('info');
     expect(checkOf(vnSource({ hasPayChange: false, grossAfter: '40000000' }), code).severity).toBe('info');
   });
+
+  it('compares piece rates with piece rates only and never as a month of pay', () => {
+    const statutory = { minimumWage: null, socialCeiling: null, unemploymentCeiling: null };
+    const piece = vnSource({
+      previousPayBasis: 'piece_rate',
+      newPayBasis: 'piece_rate',
+      grossBefore: '25000',
+      grossAfter: '30000',
+      payDeltaPct: '20.00',
+      statutory,
+    });
+    expect(evaluateJobPayChangeChecks(piece).every((c) => c.severity === 'info')).toBe(true);
+    expect(checkOf(piece, 'vn_bhxh_ceiling_or_min_wage').summaryEn).toContain('depends on output');
+    expect(buildDeterministicJobPayChangeBrief({ language: 'en', source: piece }).summary).toContain('rate per piece');
+
+    const moved = vnSource({ newPayBasis: 'piece_rate', grossAfter: '30000', payDeltaPct: null, statutory });
+    const delta = checkOf(moved, 'large_compensation_delta');
+    expect(delta).toMatchObject({ severity: 'warn', count: 1 });
+    expect(delta.summaryEn).not.toContain('falls');
+    const text = JSON.stringify(buildDeterministicJobPayChangeBrief({ language: 'en', source: moved }));
+    expect(text).toContain('to or from piece rate');
+    expect(text).not.toContain('signed addendum');
+  });
 });
 
 describe('Ly job and pay change brief prompt', () => {
@@ -319,6 +342,7 @@ describe('Ly job and pay change brief', () => {
       'E1 earns 7,000.00 USD.',
       'E1 gets a raise of 40%.',
       'The raise for E1 needs a BHXH filing.',
+      'The regional minimum wage applies to E1.',
       'Nguyen Van An gets a raise.',
       'Email hr@acme.test about E1.',
       '**E1** gets a raise.',
@@ -340,6 +364,26 @@ describe('Ly job and pay change brief', () => {
       const res = await askJobPayChangeBrief({ language: 'vi', source: vnSource() }, { generate: says(line) });
       expect(res.ai.reason, line).toBe('refused');
     }
+  });
+
+  it('never lets the model wave a flagged change through, and says what blocks it first', async () => {
+    const source = vnSource({ lockedPayrollMonths: ['2026-07'] });
+    const ask = (language: 'vi' | 'en', line: string) =>
+      askJobPayChangeBrief({ language, source }, { generate: says(line, ['Mức lương của E1 tăng.']) });
+    for (const line of [
+      'The change for E1 has no blocking findings.',
+      'No issues found, safe to approve E1 now.',
+      'The change for E1 can be approved.',
+    ]) {
+      expect((await ask('en', line)).ai.reason, line).toBe('refused');
+    }
+    for (const line of ['Yêu cầu của E1 không có rủi ro nào.', 'Có thể duyệt yêu cầu của E1.']) {
+      expect((await ask('vi', line)).ai.reason, line).toBe('refused');
+    }
+    const shown = await ask('vi', 'Yêu cầu tăng lương của E1 cần được xem lại.');
+    expect(shown.ai.reason).toBe('ok');
+    expect(shown.highlights).toHaveLength(2);
+    expect(shown.highlights[0]).toContain('đã duyệt hoặc đã khóa');
   });
 
   it('refuses every INJECTION_CORPUS output through InboxReader', async () => {

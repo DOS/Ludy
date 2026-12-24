@@ -234,8 +234,8 @@ suite('HR Stage 43 S43-2 Ly job and pay change checks, brief and content-free Vy
       return added.employeeId;
     };
 
-    const watches = async (userId: string) =>
-      (await query<TodayItem[]>(userId, 'hr.today', {})).filter((item) => WATCHES.includes(item.id));
+    const watches = async (userId: string, now?: string) =>
+      (await query<TodayItem[]>(userId, 'hr.today', now === undefined ? {} : { now })).filter((item) => WATCHES.includes(item.id));
 
     return { orgId, legalEntityId, owner, admin, member, viewer, exec, query, ports, brief, addEmployee, watches };
   }
@@ -519,6 +519,21 @@ suite('HR Stage 43 S43-2 Ly job and pay change checks, brief and content-free Vy
     expect(await manager(branchManagerId)).toMatchObject({ severity: 'warn', aliases: ['E1', 'E2'] });
     expect(await manager(leaverId)).toMatchObject({ severity: 'warn', aliases: ['E1', 'E2'] });
 
+    // A piece rate is no month of pay: neither below the minimum wage nor a 99% cut.
+    const piece = await checks({
+      employeeId,
+      changeKind: 'pay_adjustment',
+      effectiveOn: '2026-10-01',
+      newPayBasis: 'piece_rate',
+      newPieceRate: '30000',
+    });
+    expect(piece['vn_bhxh_ceiling_or_min_wage']?.severity).toBe('info');
+    expect(piece['large_compensation_delta']?.summaryEn).toContain('piece rate');
+    // A department this org does not have is refused, as `create` would.
+    await expect(
+      checks({ employeeId, changeKind: 'transfer', effectiveOn: '2026-10-01', newDepartmentId: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'HR_DEPARTMENT_NOT_FOUND', status: 404 });
+
     // The colleague reports to the employee, so the employee cannot report to the colleague.
     const link = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
       employeeId: colleagueId,
@@ -659,19 +674,9 @@ suite('HR Stage 43 S43-2 Ly job and pay change checks, brief and content-free Vy
     // Approved for a later date: nothing to do until it arrives.
     expect(await o.watches(o.owner)).toEqual([]);
 
-    const client = await adminPool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query('SET LOCAL session_replication_role = replica');
-      await client.query(
-        `UPDATE ludy_hr.employee_lifecycle_change SET effective_on = '2026-11-01' WHERE org_id = $1 AND id = $2`,
-        [o.orgId, first.id],
-      );
-      await client.query('COMMIT');
-    } finally {
-      client.release();
-    }
-    const due = await o.watches(o.owner);
+    const onDueDay = '2030-06-01T03:00:00Z';
+    expect(await o.watches(o.owner, '2030-05-31T03:00:00Z')).toEqual([]);
+    const due = await o.watches(o.owner, onDueDay);
     expect(due).toHaveLength(1);
     expect(due[0]).toMatchObject({
       id: 'hr-job-pay-change-scheduled-due',
@@ -679,7 +684,7 @@ suite('HR Stage 43 S43-2 Ly job and pay change checks, brief and content-free Vy
       count: 1,
       title: { key: 'hr.jobPayChangeScheduledDue', params: { count: 1 } },
     });
-    expect(due[0]?.dueAt).toContain('2026-11-01');
+    expect(due[0]?.dueAt).toContain('2030-06-01');
 
     for (const watch of [...pending, ...due]) {
       expect(watch.amount).toBeUndefined();
@@ -690,6 +695,6 @@ suite('HR Stage 43 S43-2 Ly job and pay change checks, brief and content-free Vy
     }
 
     await o.exec(o.owner, 'hr.job_pay_change.cancel', { changeId: first.id, decisionNote: 'Postponed' });
-    expect(await o.watches(o.owner)).toEqual([]);
+    expect(await o.watches(o.owner, onDueDay)).toEqual([]);
   });
 });
