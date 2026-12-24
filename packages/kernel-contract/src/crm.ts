@@ -528,6 +528,7 @@ export const zGhnConfigSet = z.strictObject({
   fromDistrictId: z.number().int().positive().nullable().optional(),
   fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
   defaultServiceTypeId: z.number().int().positive().optional(),
+  credentialRotated: z.boolean().optional(),
 });
 export type GhnConfigSetInput = z.infer<typeof zGhnConfigSet>;
 
@@ -575,6 +576,7 @@ export const zShippingCarrierConfigSet = z
     fromDistrictId: z.number().int().positive().nullable().optional(),
     fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
     defaultServiceTypeId: z.number().int().positive().optional(),
+    credentialRotated: z.boolean().optional(),
   })
   .superRefine((val, ctx) => {
     if (val.carrier === 'ghn' && !/^[0-9]{1,32}$/.test(val.shopId)) {

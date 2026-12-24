@@ -121,9 +121,15 @@ export function resolveViettelPostProvinceId(provinceId?: number | null, provinc
 }
 
 // Viettel Post numeric & string status mapping to Ludy's closed tracking enum (#12305).
+// Per Viettel Post API docs: -100 = new/unapproved order, -108/-109/-110 = drop-off/handover to post office,
+// 101 = cancelled by VTP, 107 = cancelled via API, 201 = waybill entry cancelled, 503 = cancelled by customer request.
 const VTP_STATUS_MAP: Readonly<Record<string, ShippingTrackingStatus>> = Object.freeze({
-  '-100': 'cancelled',
+  '-100': 'picking',
+  '-108': 'picking',
+  '-109': 'picking',
+  '-110': 'picking',
   '100': 'picking',
+  '101': 'cancelled',
   '102': 'picking',
   '103': 'picking',
   '104': 'picking',

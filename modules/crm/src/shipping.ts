@@ -359,7 +359,7 @@ async function upsertCarrierConfig(
     .executeTakeFirst();
   let id: string;
   if (existing) {
-    const connChanged = existing.channel_connection_id !== connId;
+    const connChanged = existing.channel_connection_id !== connId || input.credentialRotated === true;
     await ctx.trx
       .updateTable('ludy_crm.shipping_carrier_config')
       .set({

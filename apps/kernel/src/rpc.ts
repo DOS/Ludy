@@ -6506,6 +6506,7 @@ export function createRpcHandler(
                 ...(input.fromDistrictId !== undefined ? { fromDistrictId: input.fromDistrictId } : {}),
                 ...(input.fromWardCode !== undefined ? { fromWardCode: input.fromWardCode } : {}),
                 ...(input.defaultServiceTypeId !== undefined ? { defaultServiceTypeId: input.defaultServiceTypeId } : {}),
+                ...(input.apiToken ? { credentialRotated: true } : {}),
               },
               { actor, orgId },
             );
@@ -6569,6 +6570,7 @@ export function createRpcHandler(
                 ...(input.fromDistrictId !== undefined ? { fromDistrictId: input.fromDistrictId } : {}),
                 ...(input.fromWardCode !== undefined ? { fromWardCode: input.fromWardCode } : {}),
                 ...(input.defaultServiceTypeId !== undefined ? { defaultServiceTypeId: input.defaultServiceTypeId } : {}),
+                ...(input.apiToken ? { credentialRotated: true } : {}),
               },
               { actor, orgId },
             );

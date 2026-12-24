@@ -249,6 +249,15 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     const afterTest = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId });
     expect(afterTest.find((c) => c.carrier === 'ghtk')?.lastTestStatus).toBe('ok');
 
+    // Rotating the token on the same channelConnectionId must clear stale lastTestStatus.
+    await app.execute(
+      'crm.shipping.carrier_config_set',
+      { carrier: 'ghtk', channelConnectionId: ghtkConnId, shopId: 'pick-1', enabled: true, credentialRotated: true },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
+    const afterRotate = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(afterRotate.find((c) => c.carrier === 'ghtk')?.lastTestStatus).toBeNull();
+
     // Parallel quote comparison across all 3 enabled carriers.
     const order1 = await a.makeOrder();
     const compared = await app.execute<OrderShipmentCompareResult>(
@@ -428,7 +437,7 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
 
     await admin(async (c) => {
       await c.query(
-        `UPDATE ludy_crm.sales_order_shipment SET cancel_requested_at = now() - interval '15 minutes' WHERE org_id = $1 AND id = $2`,
+        `UPDATE ludy_crm.sales_order_shipment SET cancel_requested_at = now() - interval '45 minutes' WHERE org_id = $1 AND id = $2`,
         [a.orgId, ghnQuote2.shipmentId],
       );
     });
@@ -453,7 +462,7 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     // Non-GHN (GHTK) delivery_failed status must raise the Today shipment alert flag.
     await worker.execute(
       'crm.order.shipment_track_record',
-      { shipmentId: ghtkQuoteId, status: 'delivery_failed', statusAt: new Date().toISOString() },
+      { shipmentId: ghtkQuoteId, outcome: 'ok', status: 'delivery_failed', statusAt: new Date().toISOString() },
       { actor: SYSTEM, orgId: a.orgId },
     );
     const todayFlags = await app.query<Array<{ id: string; count?: number }>>(

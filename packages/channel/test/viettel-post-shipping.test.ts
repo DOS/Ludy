@@ -224,8 +224,13 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
       retryAfterSeconds: 90,
     });
 
-    expect(mapViettelPostTrackingStatus(-100)).toBe('cancelled');
+    expect(mapViettelPostTrackingStatus(-100)).toBe('picking');
+    expect(mapViettelPostTrackingStatus(-108)).toBe('picking');
+    expect(mapViettelPostTrackingStatus(-109)).toBe('picking');
+    expect(mapViettelPostTrackingStatus(-110)).toBe('picking');
     expect(mapViettelPostTrackingStatus(100)).toBe('picking');
+    expect(mapViettelPostTrackingStatus(101)).toBe('cancelled');
+    expect(mapViettelPostTrackingStatus(107)).toBe('cancelled');
     expect(mapViettelPostTrackingStatus(200)).toBe('in_transit');
     expect(mapViettelPostTrackingStatus(500)).toBe('delivering');
     expect(mapViettelPostTrackingStatus(501)).toBe('delivered');

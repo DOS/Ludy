@@ -243,12 +243,12 @@ describe('GhtkShippingAdapter (#12305)', () => {
     expect(mapGhtkTrackingStatus(3)).toBe('in_transit');
     expect(mapGhtkTrackingStatus(4)).toBe('delivering');
     expect(mapGhtkTrackingStatus(5)).toBe('delivered');
-    expect(mapGhtkTrackingStatus(7)).toBe('delivery_failed');
+    expect(mapGhtkTrackingStatus(7)).toBe('cancelled');
     expect(mapGhtkTrackingStatus(9)).toBe('delivery_failed');
     expect(mapGhtkTrackingStatus(13)).toBe('lost');
     expect(mapGhtkTrackingStatus(20)).toBe('returning');
     expect(mapGhtkTrackingStatus(21)).toBe('returned');
-    expect(mapGhtkTrackingStatus(127)).toBe('delivery_failed');
+    expect(mapGhtkTrackingStatus(127)).toBe('picking');
     expect(mapGhtkTrackingStatus(410)).toBe('delivery_failed');
     expect(mapGhtkTrackingStatus('lost')).toBe('lost');
     expect(mapGhtkTrackingStatus(99999)).toBeNull();

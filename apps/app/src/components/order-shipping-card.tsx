@@ -1146,7 +1146,7 @@ export function LiveShipmentFeeQuote({ engage }: { engage: EngageProposalView })
       ? Number.isInteger(toDistrictId) && toDistrictId > 0 && Boolean(toWardCode)
       : carrier === 'ghtk'
         ? Boolean(toProvince) && Boolean(toDistrict)
-        : Boolean(toProvince) || (Number.isInteger(toProvinceId) && toProvinceId > 0);
+        : Boolean(toDistrict) && (Boolean(toProvince) || (Number.isInteger(toProvinceId) && toProvinceId > 0));
 
   const canQuote =
     canManage &&
