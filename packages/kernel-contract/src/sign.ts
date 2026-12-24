@@ -3918,6 +3918,11 @@ export const SIGN_STARTER_TEMPLATE_KINDS = [
   'goods_purchase',
   'business_cooperation',
   'combined_acceptance_liquidation',
+  'internal_advance_request',
+  'employee_asset_handover',
+  'internal_employee_nda',
+  'company_handbook_ack',
+  'internal_signing_auth',
 ] as const;
 export type SignStarterTemplateKind = (typeof SIGN_STARTER_TEMPLATE_KINDS)[number];
 export const zSignStarterTemplateKind = z.enum(SIGN_STARTER_TEMPLATE_KINDS);
@@ -4027,6 +4032,7 @@ export const SIGN_STARTER_TEMPLATE_CATEGORIES = [
   'confidentiality',
   'handover',
   'freelance',
+  'internal_team',
 ] as const;
 export type SignStarterTemplateCategory = (typeof SIGN_STARTER_TEMPLATE_CATEGORIES)[number];
 export const zSignStarterTemplateCategory = z.enum(SIGN_STARTER_TEMPLATE_CATEGORIES);
@@ -9267,6 +9273,11 @@ export const SIGN_VN_SME_STARTER_KEYS = [
   'liquidation_minutes',
   'goods_purchase',
   'corporate_poa',
+  'internal_advance_request',
+  'employee_asset_handover',
+  'internal_employee_nda',
+  'company_handbook_ack',
+  'internal_signing_auth',
 ] as const;
 export type SignVnSmeStarterKey = (typeof SIGN_VN_SME_STARTER_KEYS)[number];
 export const zSignVnSmeStarterKey = z.enum(SIGN_VN_SME_STARTER_KEYS);
@@ -9280,6 +9291,7 @@ export const SIGN_VN_SME_STARTER_CATEGORIES = [
   'freelance',
   'amendment',
   'corporate',
+  'internal_team',
 ] as const;
 export type SignVnSmeStarterCategory = (typeof SIGN_VN_SME_STARTER_CATEGORIES)[number];
 export const zSignVnSmeStarterCategory = z.enum(SIGN_VN_SME_STARTER_CATEGORIES);
