@@ -340,18 +340,16 @@ GRANT EXECUTE ON FUNCTION ludy_crm.sales_order_link_view(text) TO ludy_app;
 
 -- SECURITY INVOKER on purpose: the order, its quote and the collection rows are read under the caller's own row security
 -- (org and legal entity), so it shows nothing the caller could not read. It answers one boolean, never an amount.
+-- NULL means "cannot tell", never "nothing collected": the order is not visible, or its legal entity is outside the
+-- caller's scope, where the collection rows are hidden too. Callers must treat NULL as a refusal.
 -- migration-lint: cross-module #12423 read whether a payment collection of the order or its quote already received money, whatever the Finance app switch says
 CREATE OR REPLACE FUNCTION ludy_crm.sales_order_has_collection(p_org_id uuid, p_order_id uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT EXISTS (
+  SELECT CASE WHEN ludy_kernel.ctx_le_allowed(o.issuer_entity_id) THEN EXISTS (
     SELECT 1
-    FROM ludy_crm.sales_order o
-    LEFT JOIN ludy_crm.quote q ON q.org_id = o.org_id AND q.id = o.quote_id
-    JOIN ludy_finance.payment_collection_intent i
-      ON i.org_id = o.org_id
-     AND i.reference_id = ANY (ARRAY[o.id::text, o.payment_code, o.quote_id::text, q.payment_code])
-    WHERE o.org_id = p_org_id
-      AND o.id = p_order_id
+    FROM ludy_finance.payment_collection_intent i
+    WHERE i.org_id = o.org_id
+      AND i.reference_id = ANY (ARRAY[o.id::text, o.payment_code, o.quote_id::text, q.payment_code])
       AND (o.issuer_entity_id IS NULL OR i.legal_entity_id = o.issuer_entity_id)
       AND i.provider = 'tingee'
       AND (
@@ -359,7 +357,10 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalo
         OR (i.reference_kind = 'quote' AND i.reference_id IN (o.quote_id::text, q.payment_code))
       )
       AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
-  )
+  ) END
+  FROM ludy_crm.sales_order o
+  LEFT JOIN ludy_crm.quote q ON q.org_id = o.org_id AND q.id = o.quote_id
+  WHERE o.org_id = p_org_id AND o.id = p_order_id
 $$;
 
 REVOKE ALL ON FUNCTION ludy_crm.sales_order_has_collection(uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;

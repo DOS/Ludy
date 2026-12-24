@@ -3,15 +3,11 @@
 // - a paid sandbox intent never proposes a payment for a real order, while a paid Tingee intent does;
 // - an older partial collection still blocks a new QR after more than 20 newer unpaid intents;
 // - with Finance off, a collected payment still hides the bank note on the public page and the seller's screen, and refuses the reminder
-//   and the approved payment link; it reads nothing across orgs;
+//   and the approved payment link (org and legal-entity isolation: invariant/crm-order-payment-link.db.test.ts);
 // - quotes that failed or were cancelled before a carrier took the parcel do not push a real shipment off the public page.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sql } from 'kysely';
-import { z } from 'zod';
-import { createOrg } from '@ludy/kernel';
-import { defineQuery } from '@ludy/kernel-runtime';
 import type { OrderLinkCreated, OrderPaymentInfo, OrderPublicDocument, OrderSyncPaymentMatchesResult, SalesOrder } from '@ludy/kernel-contract';
 import { financeQueries } from '@ludy/mod-finance';
 import { orderView } from '../src/order-link.ts';
@@ -21,25 +17,13 @@ const suite = ADMIN ? describe : describe.skip;
 const BANK_NOTE = 'VCB 0071009998888 - ghi chu chuyen khoan';
 const TOTAL = '2200000';
 
-// The guard function as a caller of `orgId` runs it, for an order of any org.
-const collectionProbe = defineQuery({
-  name: 'kernel.partial_guard_test.has_collection',
-  input: z.strictObject({ orgId: z.uuid(), orderId: z.uuid() }),
-  access: ['owner'],
-  handler: async (ctx, input) => {
-    const { rows } = await sql<{ collected: boolean }>`
-      SELECT ludy_crm.sales_order_has_collection(${input.orgId}::uuid, ${input.orderId}::uuid) AS collected`.execute(ctx.trx);
-    return rows[0]?.collected ?? null;
-  },
-});
-
 suite('sales order duplicate-payment guard (#12423)', () => {
   let h: Harness;
   let partyId = '';
   let entityId = '';
 
   beforeAll(async () => {
-    h = await startHarness('crm_order_partial_guard', { queries: [...financeQueries, collectionProbe] });
+    h = await startHarness('crm_order_partial_guard', { queries: financeQueries });
     entityId = (await h.q<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [h.orgId])).rows[0]?.id as string;
     partyId = (
       await h.q<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách kiểm thử', 'person') RETURNING id`, [h.orgId])
@@ -159,12 +143,6 @@ suite('sales order duplicate-payment guard (#12423)', () => {
     } finally {
       await appsOff([]);
     }
-
-    // The guard function runs under the caller's row security: another org learns nothing.
-    const probe = { orgId: h.orgId, orderId: collected.id };
-    expect(await query('kernel.partial_guard_test.has_collection', probe)).toBe(true);
-    const other = await createOrg(h.runtime, h.person(h.owner), 'Other org 12423');
-    expect(await h.runtime.query('kernel.partial_guard_test.has_collection', probe, { actor: h.person(h.owner), orgId: other.orgId })).toBe(false);
   });
 
   it('shows a real shipment behind five newer quotes that never reached a carrier', async () => {

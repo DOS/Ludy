@@ -26,7 +26,7 @@ import { whatsappTemplateSend } from './whatsapp-templates.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
-import { createSalesOrderLinkInTx, orderHasCollection } from './order-payments.ts';
+import { assertNothingCollected, createSalesOrderLinkInTx } from './order-payments.ts';
 import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
 
 export const quoteSendApproved = defineCommand({
@@ -684,13 +684,7 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
       }
     }
     // Every paid or partly paid collection counts here, with Finance on or off (#12423).
-    if (await orderHasCollection(ctx, order.id)) {
-      throw new DomainError(
-        'ORDER_PAYMENT_PROPOSED',
-        409,
-        'Đơn hàng này đã ghi nhận khoản thu từ ngân hàng hoặc cổng thanh toán, hãy kiểm tra trước khi gửi nhắc thanh toán',
-      );
-    }
+    await assertNothingCollected(ctx, order.id);
 
     const { rows: convRows } = await sql<{
       id: string;
