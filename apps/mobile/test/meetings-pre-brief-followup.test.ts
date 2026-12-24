@@ -89,6 +89,7 @@ const runtimeHarness = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   briefFactsMock: vi.fn(),
   cacheLoadMock: vi.fn(),
+  cacheClearScopeMock: vi.fn(async () => undefined),
   reportKernelError: vi.fn(),
 }));
 
@@ -199,6 +200,7 @@ vi.mock('../src/runtime.ts', async () => {
     meetingsCache: {
       epoch: () => runtimeHarness.epoch,
       load: (...args: unknown[]) => runtimeHarness.cacheLoadMock(...args),
+      clearScope: (...args: unknown[]) => runtimeHarness.cacheClearScopeMock(...args),
     },
     session: {
       state: () => runtimeHarness.sessionState,
@@ -782,6 +784,54 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
     expect(namLong.decisions).toHaveLength(0);
     expect(namLong.openActions).toHaveLength(0);
     expect(namLong.hasCachedMatch).toBe(false);
+
+    // Must never strip lone "Phan" / "Co" or drop 1-char tokens ("A Phát", "Minh Long 1" vs "2")
+    const phanLong = buildOfflinePreMeetingBriefFromCache({
+      snapshot: multiCustomerSnap,
+      customerName: 'Phan Long',
+      locale: 'vi',
+    });
+    expect(phanLong.decisions).toHaveLength(0);
+    expect(phanLong.hasCachedMatch).toBe(false);
+
+    const phanMinh = buildOfflinePreMeetingBriefFromCache({
+      snapshot,
+      customerName: 'Phan Minh',
+      locale: 'vi',
+    });
+    expect(phanMinh.decisions).toHaveLength(0);
+    expect(phanMinh.hasCachedMatch).toBe(false);
+
+    const aPhat = buildOfflinePreMeetingBriefFromCache({
+      snapshot: multiCustomerSnap,
+      customerName: 'A Phát',
+      locale: 'vi',
+    });
+    expect(aPhat.decisions).toHaveLength(0);
+    expect(aPhat.hasCachedMatch).toBe(false);
+
+    const minhLong2Snap: CachedMeetingsSnapshot = {
+      ...snapshot,
+      details: {
+        'm-minh-long-2': {
+          meetingId: '00000000-0000-4000-8000-000000000903',
+          cachedAt: Date.now(),
+          meeting: {
+            ...snapshot.details[MEETING_1]!.meeting,
+            id: '00000000-0000-4000-8000-000000000903',
+            title: 'Họp Minh Long 2 quý 4',
+          },
+          results: snapshot.details[MEETING_1]!.results,
+        },
+      },
+    };
+    const minhLong1 = buildOfflinePreMeetingBriefFromCache({
+      snapshot: minhLong2Snap,
+      customerName: 'Minh Long 1',
+      locale: 'vi',
+    });
+    expect(minhLong1.decisions).toHaveLength(0);
+    expect(minhLong1.hasCachedMatch).toBe(false);
   });
 
   it('enforces viewer, active-recording, offline, ended, pending-upload, and already-recorded CTA guards', () => {
@@ -965,6 +1015,111 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
       }),
     ).toEqual({ status: 'unpublished-draft' });
   });
+
+  it('withholds contact_in_title items and phone numbers from decisions, actions, owner, due text, and summary while keeping currency & dates', () => {
+    const contactResults = makePublishedResults({
+      published: {
+        id: MEETING_1,
+        feature: 'manual',
+        stage: 'published',
+        summary: 'Liên hệ anh Hùng 0912 345 678 để xác nhận',
+        decisions: [
+          'Chốt giá 150.000.000 VND trước 24/12/2026',
+          'Gọi hotline 0912 345 678 ngay hôm nay',
+        ],
+        tainted: false,
+      },
+      items: [
+        {
+          id: ITEM_1,
+          stage: 'published',
+          status: 'suggested',
+          title: 'Gọi anh Hùng về hợp đồng',
+          who: 'Lan',
+          whoUserId: null,
+          when: '',
+          whenDate: '2026-12-29',
+          tainted: false,
+          clean: true,
+          flags: ['contact_in_title'],
+          positions: [],
+          suggestion: null,
+          transcriptSeconds: null,
+          updatedAt: '2026-12-24T08:00:00.000Z',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000602',
+          stage: 'published',
+          status: 'suggested',
+          title: 'Gọi số +84 912 345 678 xác nhận giao hàng',
+          who: 'Minh',
+          whoUserId: null,
+          when: '',
+          whenDate: null,
+          tainted: false,
+          clean: true,
+          flags: [],
+          positions: [],
+          suggestion: null,
+          transcriptSeconds: null,
+          updatedAt: '2026-12-24T08:00:00.000Z',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000603',
+          stage: 'published',
+          status: 'suggested',
+          title: 'Gửi hợp đồng bản mềm',
+          who: '0987 654 321',
+          whoUserId: null,
+          when: 'gọi 0912/345/678',
+          whenDate: null,
+          tainted: false,
+          clean: true,
+          flags: [],
+          positions: [],
+          suggestion: null,
+          transcriptSeconds: null,
+          updatedAt: '2026-12-24T08:00:00.000Z',
+        },
+      ] as unknown as MeetingResults['items'],
+    });
+
+    const out = buildPostMeetingQuickFollowup({
+      title: 'Họp triển khai',
+      heldAtLabel: '24/12/2026',
+      results: contactResults,
+      locale: 'vi',
+    });
+    expect(out.status).toBe('ready');
+    if (out.status !== 'ready') return;
+    expect(out.decisionsCount).toBe(1);
+    expect(out.openActionsCount).toBe(1);
+    expect(out.text).toContain('Chốt giá 150.000.000 VND trước 24/12/2026');
+    expect(out.text).toContain('- [ ] Gửi hợp đồng bản mềm');
+    expect(out.text).not.toContain('0912 345 678');
+    expect(out.text).not.toContain('0987 654 321');
+    expect(out.text).not.toContain('0912/345/678');
+    expect(out.text).not.toContain('Gọi anh Hùng về hợp đồng');
+
+    // Summary-only published minutes containing a phone number must be withheld cleanly
+    const phoneSummaryOnly = buildPostMeetingQuickFollowup({
+      title: 'Họp nhanh',
+      heldAtLabel: '24/12/2026',
+      results: makePublishedResults({
+        published: {
+          id: MEETING_1,
+          feature: 'manual',
+          stage: 'published',
+          summary: 'SĐT liên hệ 0912 345 678',
+          decisions: [],
+          tainted: false,
+        },
+        items: [],
+      }),
+      locale: 'vi',
+    });
+    expect(phoneSummaryOnly).toEqual({ status: 'empty' });
+  });
 });
 
 describe('loadAgendaBriefFacts action (#12446)', () => {
@@ -1007,6 +1162,7 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     runtimeHarness.listeners.clear();
     runtimeHarness.briefFactsMock.mockReset();
     runtimeHarness.cacheLoadMock.mockReset();
+    runtimeHarness.cacheClearScopeMock.mockReset();
     runtimeHarness.reportKernelError.mockReset();
   });
 
@@ -1261,6 +1417,35 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     await sheetDriver.settle();
     expect(runtimeHarness.briefFactsMock).toHaveBeenCalledTimes(1);
     sheetDriver.unmount();
+
+    // Auth / module-disabled revocation in PreMeetingBriefSheet purges persisted meetingsCache
+    runtimeHarness.briefFactsMock.mockRejectedValueOnce(
+      Object.assign(new Error('Unauthorized'), { status: 401 }),
+    );
+    const onScopeRevoked = vi.fn();
+    const revokeDriver = createDriver(PreMeetingBriefSheet);
+    revokeDriver.render({
+      visible: true,
+      event,
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      isRecordingActive: false,
+      onClose: vi.fn(),
+      onRecordNow: vi.fn(),
+      onScopeRevoked,
+    });
+    await revokeDriver.settle();
+    expect(runtimeHarness.cacheClearScopeMock).toHaveBeenCalledWith({
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+    });
+    expect(onScopeRevoked).toHaveBeenCalledWith('auth');
+    revokeDriver.unmount();
   });
 
   it('PostMeetingQuickFollowupBar gates drafts, shares/copies published recaps, hides approvals for viewer, and fences stale async callbacks', async () => {
@@ -1444,6 +1629,7 @@ describe('Static Hermes-safety, SPDX, zero em-dash, and wiring invariants (#1244
     expect(listSrc).toContain('PreMeetingBriefSheet');
     expect(listSrc).toContain('onOpenBrief=');
     expect(listSrc).toContain('onOpenApprovals={onOpenApprovals}');
+    expect(listSrc).toMatch(/onScopeRevoked=\{[\s\S]*meetingsCache\.clearScope[\s\S]*clearRevokedMeetingsQueries/);
     expect(recordSrc).toContain('PreRecordBriefCard');
     expect(detailSrc).toContain('PostMeetingQuickFollowupBar');
     expect(detailSrc).toContain('onOpenApprovals={onOpenApprovals}');

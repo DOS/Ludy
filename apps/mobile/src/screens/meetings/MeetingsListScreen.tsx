@@ -2156,6 +2156,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           handleRecordUpcomingEvent(event);
         }}
         onScopeRevoked={(reason) => {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
           setBriefSheetEvent(null);
           setChildRevocationReason(reason);
           setCachedSnapshot(null);

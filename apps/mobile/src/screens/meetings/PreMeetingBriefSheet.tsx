@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile Pre-Meeting Brief modal sheet (launched from UpcomingMeetingsCard) and compact collapsible
 // pre-record card (mounted above the consent form on RecordMeetingScreen) (issue #12446).
-// Deterministic context via meetings.brief.facts ({ meetingId: null, agendaId }) with offline/party
-// fallback from meetingsCache. Works 100% offline and with AI OFF; zero coworker chat buttons.
+// Deterministic context via meetings.brief.facts ({ meetingId: null, agendaId }) with cached
+// published-minutes fallback from meetingsCache when offline or in party-only mode. Zero AI needed.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
@@ -428,6 +428,9 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
           return;
         }
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          if (typeof meetingsCache?.clearScope === 'function') {
+            void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          }
           setLoading(false);
           setModel(null);
           onScopeRevokedRef.current?.(outcome.reason);
@@ -743,11 +746,22 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
       .then((outcome) => {
         if (!isStillCurrent()) return;
         if (outcome.ok) {
+          const factsCustomerPartyId =
+            typeof outcome.value.customer?.partyId === 'string'
+              ? outcome.value.customer.partyId.trim().toLowerCase()
+              : null;
+          const selectedPartyId = validPartyId ? validPartyId.trim().toLowerCase() : null;
+          // If the user explicitly picked a different customer than the agenda event's customer
+          // (or picked a customer when the agenda event had none), do not mislabel the agenda's
+          // facts under the newly picked customer; load that customer's cached context instead.
+          if (selectedPartyId && selectedPartyId !== factsCustomerPartyId) {
+            void loadCacheFallback(false);
+            return;
+          }
           setModel(
             buildPreMeetingBriefFromFacts({
               facts: outcome.value,
               locale,
-              fallbackCustomerName: partyNameRef.current,
             }),
           );
           setOfflineFallback(false);
@@ -760,6 +774,9 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
           return;
         }
         if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
+          if (typeof meetingsCache?.clearScope === 'function') {
+            void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          }
           setModel(null);
           setLoading(false);
           return;

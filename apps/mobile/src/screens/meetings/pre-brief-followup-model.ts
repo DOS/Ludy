@@ -34,18 +34,28 @@ const URL_RES: readonly RegExp[] = [
   /\b(?:[a-z0-9-]+\.)+(?:com|net|org|vn|io|me|us|app|dev|ai|co|so|ly|gl|link|info|test)(?::\d+)?[/?#][^\s<>]*/gi,
   /\/api\/[^\s<>]*/gi,
 ];
-const PHONE_LIKE_RE = /\+?\d[\d\s().-]{7,}\d/;
 
-// Legal-entity tokens stripped ONLY from the outer edges (or entity prefixes) of customer names.
-// Never includes personal/company name syllables such as "an", "nam", "ban", "quy", "long", "phat".
-const LEGAL_ENTITY_WORDS = new Set<string>([
-  'cong', 'ty', 'tnhh', 'mtv', 'cp', 'co', 'phan', 'cty', 'tm', 'dv', 'tmdv', 'xnk',
+// Unambiguous legal-entity multi-word prefixes/suffixes (stripped ONLY as whole contiguous sequences).
+const LEGAL_ENTITY_SEQUENCES: readonly (readonly string[])[] = [
+  ['cong', 'ty', 'tnhh', 'mtv'],
+  ['cong', 'ty', 'tnhh'],
+  ['cong', 'ty', 'co', 'phan'],
+  ['cong', 'ty', 'cp'],
+  ['cong', 'ty'],
+  ['co', 'phan'],
+  ['tm', 'dv'],
+];
+
+// Unambiguous single-word legal entity abbreviations (never personal/company name syllables such as
+// "phan", "co", "cong", "ty", "an", "nam", "ban", "long", "phat").
+const LEGAL_ENTITY_SINGLE_WORDS = new Set<string>([
+  'tnhh', 'mtv', 'cp', 'cty', 'tmdv', 'xnk',
   'company', 'corp', 'corporation', 'ltd', 'limited', 'inc', 'llc', 'jsc',
 ]);
 
 // Generic meeting-title stop words used ONLY when no customerName is supplied.
 const EVENT_TITLE_STOP_WORDS = new Set<string>([
-  ...LEGAL_ENTITY_WORDS,
+  ...LEGAL_ENTITY_SINGLE_WORDS,
   'hop', 'cuoc', 'buoi', 'voi', 'cua', 'cho', 've', 'va', 'cac', 'tai', 'tu', 'den',
   'khach', 'hang', 'doi', 'tac', 'kh', 'tuan', 'thang', 'ngay', 'dinh', 'ky', 'danh', 'gia',
   'meeting', 'call', 'sync', 'weekly', 'monthly', 'daily', 'quarterly', 'review',
@@ -154,25 +164,130 @@ export function sanitizeBriefOrFollowupLine(raw: unknown): string {
   return stripRawUuids(cleaned.replace(/[\u2013\u2014]/g, '-'));
 }
 
+function isDateOrYearRangeRun(run: string): boolean {
+  const ymd = /^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/.exec(run);
+  if (ymd) {
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+  }
+  const dmy = /^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$/.exec(run);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+  }
+  const years = /^((?:19|20)\d{2}) ?- ?((?:19|20)\d{2})$/.exec(run);
+  if (years) {
+    const first = Number(years[1]);
+    const second = Number(years[2]);
+    return second > first && second - first <= 10;
+  }
+  return false;
+}
+
+function isCurrencyAmountRun(text: string, start: number, last: number): boolean {
+  const run = text.slice(start, last + 1);
+  if (run.startsWith('0') || (run.includes('.') && run.includes(' '))) return false;
+  if (!/^(?:[1-9]\d*|[1-9]\d{0,2}(?:\.\d{3})+)$/.test(run)) return false;
+  const before = text.slice(Math.max(0, start - 12), start).toLowerCase();
+  if (before.includes('+') || /\b(?:tel|sđt|sdt|hotline|zalo|phone)\b/.test(before)) return false;
+  const digits = run.replace(/\D/g, '');
+  if (
+    digits.startsWith('0') ||
+    digits.startsWith('84') ||
+    digits.startsWith('1900') ||
+    digits.startsWith('1800')
+  ) {
+    return false;
+  }
+  const after = text.slice(last + 1, last + 12);
+  const currencyMatch = /^ {0,2}(?:đồng|dong|vnđ|vnd|usd|eur|đ|₫|\$|€)/i.exec(after);
+  let hasCurrency = false;
+  if (currencyMatch) {
+    const nextIndex = currencyMatch[0].length;
+    if (nextIndex >= after.length) {
+      hasCurrency = true;
+    } else {
+      hasCurrency = !/[a-zA-Z0-9\u00c0-\u024f\u1e00-\u1eff]/.test(after.charAt(nextIndex));
+    }
+  }
+  if (digits.length > 12) return false;
+  if (digits.length >= 9) return run.includes('.') && (digits.endsWith('000000') || hasCurrency);
+  if (digits.length >= 7) return run.includes('.') && (hasCurrency || digits.endsWith('000'));
+  return run.includes('.') || hasCurrency;
+}
+
+function hasExternalPhoneNumber(text: string): boolean {
+  const normalized = sanitizeHermesDisplayLine(text)
+    .normalize('NFKC')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/[()[\]]/g, ' ');
+  let start = -1;
+  let last = -1;
+  let digits = 0;
+  for (let i = 0; i <= normalized.length; i += 1) {
+    const c = i < normalized.length ? (normalized[i] ?? '') : '';
+    const isDigit = c >= '0' && c <= '9';
+    if (isDigit) {
+      if (start < 0) start = i;
+      last = i;
+      digits += 1;
+    } else if (!(c === ' ' || c === '\t' || c === '\n' || c === '.' || c === '-')) {
+      if (
+        start >= 0 &&
+        last - start + 1 >= 9 &&
+        digits >= 7 &&
+        !isDateOrYearRangeRun(normalized.slice(start, last + 1)) &&
+        !isCurrencyAmountRun(normalized, start, last)
+      ) {
+        return true;
+      }
+      start = -1;
+      last = -1;
+      digits = 0;
+    }
+  }
+  for (const match of normalized.matchAll(/\b(?:0\d{1,3}|84)(?:[ /,_.-]+\d{2,4}){2,4}\b/g)) {
+    const run = match[0];
+    if (isDateOrYearRangeRun(run)) continue;
+    const digitCount = run.replace(/\D/g, '').length;
+    if (digitCount >= 9 && digitCount <= 12) return true;
+  }
+  return false;
+}
+
+/**
+ * Hermes-safe contact detector matching `looksLikeChatRecapContact` in `model.ts`:
+ * returns true if text contains an email, URL/media path, or phone number (while preserving
+ * dates such as `24/12/2026` and currency amounts such as `150.000.000 VND`).
+ */
+export function containsExternalContactDetail(raw: string): boolean {
+  const cleaned = sanitizeHermesDisplayLine(raw);
+  if (cleaned.length === 0) return false;
+  EMAIL_RE.lastIndex = 0;
+  if (EMAIL_RE.test(cleaned)) {
+    EMAIL_RE.lastIndex = 0;
+    return true;
+  }
+  EMAIL_RE.lastIndex = 0;
+  for (const pattern of URL_RES) {
+    pattern.lastIndex = 0;
+    if (pattern.test(cleaned)) {
+      pattern.lastIndex = 0;
+      return true;
+    }
+    pattern.lastIndex = 0;
+  }
+  return hasExternalPhoneNumber(cleaned);
+}
+
 /** Cleans an owner label for external sharing: drops emails, URLs, phone numbers, and raw UUIDs. */
 function cleanOwnerForShare(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = sanitizeHermesDisplayLine(raw);
   if (trimmed.length === 0) return null;
-  if (EMAIL_RE.test(trimmed)) {
-    EMAIL_RE.lastIndex = 0;
-    return null;
-  }
-  EMAIL_RE.lastIndex = 0;
-  if (PHONE_LIKE_RE.test(trimmed)) return null;
-  for (const pattern of URL_RES) {
-    pattern.lastIndex = 0;
-    if (pattern.test(trimmed)) {
-      pattern.lastIndex = 0;
-      return null;
-    }
-    pattern.lastIndex = 0;
-  }
+  if (containsExternalContactDetail(trimmed)) return null;
   const scrubbed = scrubExternalShareLine(trimmed);
   return scrubbed.length > 0 ? scrubbed : null;
 }
@@ -221,31 +336,92 @@ function extractOrderedWordTokens(raw: string | null | undefined): string[] {
   const out: string[] = [];
   for (const part of folded.split(/[^a-z0-9]+/)) {
     const token = part.trim();
-    if (token.length >= 2) out.push(token);
+    if (token.length >= 1) out.push(token);
   }
   return out;
 }
 
+function matchesSequenceAt(
+  words: readonly string[],
+  offset: number,
+  seq: readonly string[],
+): boolean {
+  if (offset < 0 || offset + seq.length > words.length) return false;
+  for (let i = 0; i < seq.length; i += 1) {
+    if (words[offset + i] !== seq[i]) return false;
+  }
+  return true;
+}
+
 /**
- * Extracts the core folded customer-name phrase after trimming legal-entity words only.
- * Preserves Vietnamese name syllables ("an", "nam", "minh", "anh", "phat", "long", etc.) in order
- * so "Công ty An Phát" stays `['an', 'phat']` and never collapses to `['phat']`.
+ * Extracts the core folded customer-name phrase after trimming ONLY unambiguous legal-entity
+ * multi-word prefixes/suffixes ("cong ty", "co phan", "tm dv") and legal-only abbreviations
+ * ("tnhh", "cp", "mtv", "ltd", "inc", ...).
+ * Never strips lone "phan" or "co", and preserves 1-char tokens ("A Phát", "Minh Long 1").
  */
 function extractCustomerPhraseTokens(raw: string | null | undefined): string[] {
   const words = extractOrderedWordTokens(raw);
   if (words.length === 0) return [];
   let start = 0;
   let end = words.length;
-  while (start < end && LEGAL_ENTITY_WORDS.has(words[start]!)) start += 1;
-  while (end > start && LEGAL_ENTITY_WORDS.has(words[end - 1]!)) end -= 1;
+
+  let trimmed = true;
+  while (trimmed && start < end) {
+    trimmed = false;
+    for (const seq of LEGAL_ENTITY_SEQUENCES) {
+      if (end - start >= seq.length && matchesSequenceAt(words, start, seq)) {
+        start += seq.length;
+        trimmed = true;
+        break;
+      }
+    }
+    if (!trimmed && start < end && LEGAL_ENTITY_SINGLE_WORDS.has(words[start]!)) {
+      start += 1;
+      trimmed = true;
+    }
+  }
+
+  trimmed = true;
+  while (trimmed && end > start) {
+    trimmed = false;
+    for (const seq of LEGAL_ENTITY_SEQUENCES) {
+      if (end - start >= seq.length && matchesSequenceAt(words, end - seq.length, seq)) {
+        end -= seq.length;
+        trimmed = true;
+        break;
+      }
+    }
+    if (!trimmed && end > start && LEGAL_ENTITY_SINGLE_WORDS.has(words[end - 1]!)) {
+      end -= 1;
+      trimmed = true;
+    }
+  }
+
   return words.slice(start, end);
 }
 
 function extractEventTitleDistinctiveTokens(raw: string | null | undefined): string[] {
   const words = extractOrderedWordTokens(raw);
+  const filtered: string[] = [];
+  for (let i = 0; i < words.length; ) {
+    let matchedSeqLen = 0;
+    for (const seq of LEGAL_ENTITY_SEQUENCES) {
+      if (matchesSequenceAt(words, i, seq)) {
+        matchedSeqLen = seq.length;
+        break;
+      }
+    }
+    if (matchedSeqLen > 0) {
+      i += matchedSeqLen;
+      continue;
+    }
+    filtered.push(words[i]!);
+    i += 1;
+  }
+
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const token of words) {
+  for (const token of filtered) {
     if (EVENT_TITLE_STOP_WORDS.has(token) || seen.has(token)) continue;
     seen.add(token);
     out.push(token);
@@ -704,16 +880,22 @@ export function buildPostMeetingQuickFollowup(input: {
 
   const published = results.published;
   const publishedDecisionsAll = (published?.decisions ?? [])
+    .filter((d) => typeof d === 'string' && !containsExternalContactDetail(d))
     .map((d) => scrubExternalShareLine(d))
-    .filter((d) => d.length > 0);
-  const publishedOpenItemsAll = results.items.filter(
-    (item) =>
-      item.stage === 'published' &&
-      item.status !== 'accepted' &&
-      item.status !== 'dismissed' &&
-      scrubExternalShareLine(item.title).length > 0,
-  );
-  const publishedSummary = published ? scrubExternalShareLine(published.summary) : '';
+    .filter((d) => d.length > 0 && !containsExternalContactDetail(d));
+  const publishedOpenItemsAll = results.items.filter((item) => {
+    if (item.stage !== 'published') return false;
+    if (item.status === 'accepted' || item.status === 'dismissed') return false;
+    if (Array.isArray(item.flags) && item.flags.includes('contact_in_title')) return false;
+    if (containsExternalContactDetail(item.title)) return false;
+    const cleaned = scrubExternalShareLine(item.title);
+    return cleaned.length > 0 && !containsExternalContactDetail(cleaned);
+  });
+  const rawSummary = published?.summary ?? '';
+  const publishedSummary =
+    published && !containsExternalContactDetail(rawSummary)
+      ? scrubExternalShareLine(rawSummary)
+      : '';
 
   const hasAnyPublishedContent =
     publishedDecisionsAll.length > 0 ||
@@ -733,9 +915,14 @@ export function buildPostMeetingQuickFollowup(input: {
     return { status: 'empty' };
   }
 
-  const cleanTitle =
-    scrubExternalShareLine(input.title) || preBriefText(locale, 'preBriefUntitled');
-  const cleanDate = scrubExternalShareLine(input.heldAtLabel ?? '');
+  const rawTitleClean = containsExternalContactDetail(input.title)
+    ? ''
+    : scrubExternalShareLine(input.title);
+  const cleanTitle = rawTitleClean || preBriefText(locale, 'preBriefUntitled');
+  const cleanDate =
+    input.heldAtLabel && !containsExternalContactDetail(input.heldAtLabel)
+      ? scrubExternalShareLine(input.heldAtLabel)
+      : '';
 
   const decisions = publishedDecisionsAll.slice(0, FOLLOWUP_MAX_DECISIONS);
   const omittedDecisions = publishedDecisionsAll.length - decisions.length;
@@ -772,7 +959,10 @@ export function buildPostMeetingQuickFollowup(input: {
         const owner = cleanOwnerForShare(item.who);
         if (owner) meta.push(owner);
         const dueRaw = formatActionItemDue(item, locale);
-        const due = dueRaw ? scrubExternalShareLine(dueRaw) : '';
+        const due =
+          dueRaw && !containsExternalContactDetail(dueRaw)
+            ? scrubExternalShareLine(dueRaw)
+            : '';
         if (due.length > 0) meta.push(due);
         return meta.length > 0 ? `- [ ] ${title} (${meta.join(', ')})` : `- [ ] ${title}`;
       }),
