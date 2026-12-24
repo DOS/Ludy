@@ -809,6 +809,7 @@ export const projectSiteLogDelete = defineCommand({
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_site_log', ['org_id', 'project_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'project_site_log_photo', ['org_id', 'project_id', 'site_log_id', 'id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['site_log_id']),
     // AFTER DELETE trigger project_site_log_photo_enqueue_blob_cleanup enqueues doomed storage keys.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', [
       'org_id',
@@ -1220,6 +1221,23 @@ export const projectSiteLogPhotoDelete = defineCommand({
       existing.uploaded_by !== userId
     ) {
       assertCanManage(ctx, project, userId);
+    }
+
+    const approvedLinkedCert = await ctx.trx
+      .selectFrom('ludy_projects.project_subcontract_cert')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('site_log_id', '=', siteLog.id)
+      .where('status', '=', 'approved')
+      .limit(1)
+      .executeTakeFirst();
+    if (approvedLinkedCert) {
+      throw new DomainError(
+        'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
+        409,
+        'Không thể xóa ảnh nhật ký công trường đã được gắn làm hồ sơ nghiệm thu cho biên bản thầu phụ đã phê duyệt',
+      );
     }
 
     await ctx.trx

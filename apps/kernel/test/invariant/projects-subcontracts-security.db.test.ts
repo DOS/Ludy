@@ -651,7 +651,26 @@ suite('invariant (#12415): Wave 40B project_subcontract and cert RLS, RBAC, mone
     expect(approved1.expenseId).toBeTruthy();
     expect(approved1.cert.netPayable).toBe('27000000.00');
 
-    // Site log attached to an approved cert cannot be deleted
+    // Site log and its photos attached to an approved cert cannot be deleted
+    const photoId = randomUUID();
+    const photoAdded = await exec<{ photo: { id: string } }>(orgId, owner, 'projects.site_log.photo_attach', {
+      photoId,
+      projectId: proj.projectId,
+      siteLogId: evidenceLog.siteLog.id,
+      filename: 'evidence-40b.jpg',
+      contentType: 'image/jpeg',
+      sizeBytes: 1024,
+      sha256: 'a'.repeat(64),
+      storageKey: `projects/${orgId}/${photoId}`,
+    });
+    await expectErrorCode(
+      exec(orgId, owner, 'projects.site_log.photo_delete', {
+        projectId: proj.projectId,
+        siteLogId: evidenceLog.siteLog.id,
+        photoId: photoAdded.photo.id,
+      }),
+      'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
+    );
     await expectErrorCode(
       exec(orgId, owner, 'projects.site_log.delete', {
         projectId: proj.projectId,

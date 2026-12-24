@@ -99,7 +99,7 @@ function parseMoney2(
   raw: string,
   options: {
     allowZero: boolean;
-    currency?: ProjectSubcontractCurrencyContract;
+    currency?: ProjectSubcontractCurrencyContract | undefined;
     label?: string;
   },
 ): InstanceType<typeof Decimal> {
@@ -224,7 +224,7 @@ function assertExpectedUpdatedAt(
 export function computeSubcontractCertAmounts(params: {
   certifiedAmount: string;
   retentionPercent: string;
-  currency?: ProjectSubcontractCurrencyContract;
+  currency?: ProjectSubcontractCurrencyContract | undefined;
   explicitRetentionHeld?: string | undefined;
 }): {
   certifiedDec: InstanceType<typeof Decimal>;
@@ -1245,7 +1245,7 @@ export const projectSubcontractUpdate = defineCommand({
       await ctx.trx
         .updateTable('ludy_projects.project_subcontract_cert')
         .set({
-          updated_at: sql<Date>`pg_catalog.greatest(updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)`,
+          updated_at: sql<Date>`GREATEST(updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)`,
         })
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
@@ -1291,6 +1291,12 @@ export const projectSubcontractDelete = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_subcontract', ['org_id', 'project_id', 'id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', [
+      'org_id',
+      'project_id',
+      'subcontract_id',
+      'id',
+    ]),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSubcontractDeleteResult> => {
@@ -1582,13 +1588,6 @@ export const projectSubcontractUpdateCert = defineCommand({
         'PROJECT_SUBCONTRACT_CERT_NOT_FOUND',
         404,
         'Không tìm thấy biên bản nghiệm thu này',
-      );
-    }
-    if (input.expectedSubcontractUpdatedAt !== undefined) {
-      assertExpectedUpdatedAt(
-        subcontractRow.updated_at,
-        input.expectedSubcontractUpdatedAt,
-        'PROJECT_SUBCONTRACT_STALE',
       );
     }
     assertExpectedUpdatedAt(

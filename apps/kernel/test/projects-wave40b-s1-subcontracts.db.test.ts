@@ -739,6 +739,58 @@ suite('Wave 40B Slice 1 (#12415): subcontractor work packages, acceptance certif
     expect(terminatedA.summary.totalRemaining).toBe('2000000.00');
     expect(vndSubB.subcontract.status).toBe('active');
 
+    // Verify FK cascade/SET NULL runtime write declarations:
+    // (a) deleting a BOQ line linked to a subcontract sets budget_line_id = NULL cleanly
+    const tempBoq = await exec<ProjectBudgetLineMutateResult>(owner, 'projects.budget_line.create', {
+      projectId: vndEdgeProj.projectId,
+      code: 'BOQ-TMP',
+      name: 'Hang muc tam',
+      category: 'subcontractor',
+      plannedAmount: '5000000.00',
+    });
+    const tempSiteLog = await exec<ProjectSiteLogMutateResult>(owner, 'projects.site_log.create', {
+      projectId: vndEdgeProj.projectId,
+      logDate: '2026-12-21',
+      title: 'Nhat ky tam cho cert nhap',
+    });
+    const vndSubBLinked = await exec<ProjectSubcontractMutateResult>(owner, 'projects.subcontract.update', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubB.subcontract.id,
+      expectedUpdatedAt: vndSubB.subcontract.updatedAt,
+      budgetLineId: tempBoq.line.id,
+    });
+    expect(vndSubBLinked.subcontract.budgetLineId).toBe(tempBoq.line.id);
+    await exec(owner, 'projects.budget_line.delete', {
+      projectId: vndEdgeProj.projectId,
+      budgetLineId: tempBoq.line.id,
+    });
+    const afterBoqDel = await query<ProjectSubcontractDetail>(owner, 'projects.subcontract.get', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubB.subcontract.id,
+    });
+    expect(afterBoqDel.subcontract.budgetLineId).toBeNull();
+
+    // (b) deleting a site log linked to a draft cert sets site_log_id = NULL cleanly
+    const draftCertForCascade = await exec<ProjectSubcontractCertMutateResult>(owner, 'projects.subcontract.create_cert', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubB.subcontract.id,
+      siteLogId: tempSiteLog.siteLog.id,
+      claimedAmount: '100000.00',
+      status: 'draft',
+    });
+    expect(draftCertForCascade.cert.siteLogId).toBe(tempSiteLog.siteLog.id);
+    await exec(owner, 'projects.site_log.delete', {
+      projectId: vndEdgeProj.projectId,
+      siteLogId: tempSiteLog.siteLog.id,
+    });
+
+    // (c) deleting a subcontract with a draft cert cascades cleanly via declared writes
+    const delSubB = await exec<ProjectSubcontractDeleteResult>(owner, 'projects.subcontract.delete', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubB.subcontract.id,
+    });
+    expect(delSubB.deleted).toBe(true);
+
     // Audit events contain zero raw PII strings
     const auditDetails = await admin(async (c) => {
       const r = await c.query<{ command: string; detail: Record<string, unknown> }>(
