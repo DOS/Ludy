@@ -36,6 +36,7 @@ import type {
   HrPayrollGuidedBriefAuditInput,
   HrPayrollGuidedBriefAsk,
   HrPayrollGuidedPublishPayslipsResult,
+  HrPayrollGuidedStateResult,
   HrPayrollGuidedSyncAllResult,
   HrRunSheet,
   HrRunWritten,
@@ -44,6 +45,7 @@ import type {
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
+  DomainError,
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
@@ -52,9 +54,11 @@ import {
 } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import {
+  evaluateGuidedPayrollChecks,
   hrCommands,
   hrQueries,
   hrToday,
+  loadGuidedPayrollTodayWatchSignals,
   payrollGuidedBriefAudit,
   payrollGuidedBriefRead,
   type HrGuidedPayrollBriefSourceData,
@@ -753,5 +757,428 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     ).rejects.toMatchObject({ status: 404 });
 
     expect(empGlobal.employeeId).toBeTruthy();
+  });
+
+  it('re-throws auth/not-found errors from audit write, logs only orgId/runId on non-auth audit errors, uses lightweight hr.today watch loader, and counts refused lines once (#12461)', async () => {
+    const o = await setupOrg('s42-12461');
+
+    // Complete employee with normal wage
+    const empNormal = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Le Thi Normal 12461',
+      birthDate: '1993-04-12',
+      phone: '0909123456',
+      address: '10 Le Loi, Q1, HCMC',
+      emergencyContact: 'Le Van Cha - 0900000222',
+      identityNumber: RAW_CCCD_VN,
+      taxCode: RAW_TAX_VN,
+      insuranceNumber: RAW_BHXH_VN,
+      bankCode: 'VCB',
+      accountNumber: RAW_BANK_VN,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '18000000',
+        region: 'I',
+      },
+    });
+
+    // Complete employee with zero-PIT wage (< 15.5M VN personal deduction) for 0->1->0 dependent & isForeign parity.
+    const empLowWage = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nguyen Thi LowWage 12461',
+      birthDate: '1996-03-10',
+      phone: '0909123456',
+      address: '15 Le Loi, Q1, HCMC',
+      emergencyContact: 'Nguyen Van Me - 0900000222',
+      identityNumber: '079095000003',
+      taxCode: RAW_TAX_VN,
+      insuranceNumber: '7920100003',
+      bankCode: 'VCB',
+      accountNumber: '19038888000003',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '10000000',
+        region: 'I',
+      },
+    });
+
+    // Fixed-term employee without `termMonths` -> produces a genuine refused line with `refused` + `fixed_term_months_missing`.
+    const empRefused = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Tran Van Refused 12461',
+      birthDate: '1995-07-20',
+      phone: '0909123456',
+      address: '20 Le Loi, Q1, HCMC',
+      emergencyContact: 'Tran Van Bo - 0900000333',
+      identityNumber: '079095000002',
+      taxCode: RAW_TAX_VN,
+      insuranceNumber: '7920100002',
+      bankCode: 'VCB',
+      accountNumber: '19038888000002',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'fixed_term',
+        baseWage: '12000000',
+        region: 'I',
+      },
+    });
+
+    if (!empNormal.employeeId || !empLowWage.employeeId || !empRefused.employeeId) {
+      throw new Error('Expected employeeId for all test employees');
+    }
+    const normalEmployeeId = empNormal.employeeId;
+    const lowWageEmployeeId = empLowWage.employeeId;
+    const refusedEmployeeId = empRefused.employeeId;
+
+    const syncRes = await o.exec<HrPayrollGuidedSyncAllResult>(
+      o.owner,
+      'hr.payroll.guided.sync_all',
+      { month: '2026-10', legalEntityId: o.legalEntityId, openIfMissing: true },
+    );
+
+    // 1. Mid-call authorization/authentication/not-found errors from `ports.record` MUST be re-thrown (never return `finalResult`).
+    const basePorts = o.briefPorts(o.owner);
+    for (const authErr of [
+      new DomainError('FORBIDDEN', 403, 'Pháp nhân nằm ngoài phạm vi quản lý của bạn'),
+      new DomainError('UNAUTHORIZED', 401, 'Phiên đăng nhập đã hết hạn'),
+      new DomainError('HR_RUN_NOT_FOUND', 404, 'Không tìm thấy bảng lương'),
+    ]) {
+      await expect(
+        generateHrGuidedPayrollBrief(
+          hrGuidedPayrollAi(null, new DraftBudget()),
+          {
+            ...basePorts,
+            record: async () => {
+              throw authErr;
+            },
+          },
+          rt,
+          o.orgId,
+          asMfa(o.owner),
+          { runId: syncRes.runId, lang: 'vi' },
+        ),
+      ).rejects.toMatchObject({ code: authErr.code, status: authErr.status });
+    }
+
+    // Real PG17 mid-call `le_scope` revocation: `ports.read` runs with full access, then `ports.record` executes under
+    // narrowed `le_scope` (second branch only) -> rejects with 404 HR_RUN_NOT_FOUND instead of returning payroll totals.
+    const secondBranch = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
+      name: 'Branch Two 12461',
+      kind: 'branch',
+      taxCode: null,
+      parentId: o.legalEntityId,
+    });
+    const adminDb = createDb(adminPool);
+    await expect(
+      generateHrGuidedPayrollBrief(
+        hrGuidedPayrollAi(null, new DraftBudget()),
+        {
+          ...basePorts,
+          record: async (auditInput) =>
+            adminDb.transaction().execute(async (trx) => {
+              await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+                'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
+                'role', 'admin', 'le_scope', jsonb_build_array(${secondBranch.id}::text), 'flags', '[]'::jsonb
+              ))`.execute(trx);
+              await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+              const revokedCtx = {
+                trx,
+                orgId: o.orgId,
+                actor: asMfa(o.admin),
+                role: 'admin' as const,
+                audit: () => undefined,
+              };
+              return payrollGuidedBriefAudit.handler(
+                revokedCtx as unknown as Parameters<typeof payrollGuidedBriefAudit.handler>[0],
+                auditInput,
+              );
+            }),
+        },
+        rt,
+        o.orgId,
+        asMfa(o.admin),
+        { runId: syncRes.runId, lang: 'vi' },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_FOUND', status: 404 });
+
+    // 2. Non-auth unexpected audit error degrades gracefully and logs ONLY `orgId` and `runId` (zero payroll amounts or PII).
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let degradedBrief: Awaited<ReturnType<typeof generateHrGuidedPayrollBrief>>;
+    try {
+      degradedBrief = await generateHrGuidedPayrollBrief(
+        hrGuidedPayrollAi(null, new DraftBudget()),
+        {
+          ...basePorts,
+          record: async () => {
+            throw new Error('transient db write error: 18000000 Le Thi Normal 12461');
+          },
+        },
+        rt,
+        o.orgId,
+        asMfa(o.owner),
+        { runId: syncRes.runId, lang: 'en' },
+      );
+      expect(degradedBrief.runId).toBe(syncRes.runId);
+      expect(degradedBrief.ai).toEqual({ ok: false, reason: 'off' });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const [logPrefix, logPayload] = errorSpy.mock.calls[0]!;
+      expect(logPrefix).toBe('[hr-guided-payroll-ai] audit write failed');
+      expect(logPayload).toEqual({ orgId: o.orgId, runId: syncRes.runId });
+      expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('18000000');
+      expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('Le Thi Normal');
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    // 3. Refused employee is counted ONCE (not twice) across backend `hr.payroll.guided.state`,
+    //    coworker `generateHrGuidedPayrollBrief`, and direct `evaluateGuidedPayrollChecks`.
+    const guidedState = await o.query<HrPayrollGuidedStateResult>(
+      o.owner,
+      'hr.payroll.guided.state',
+      { runId: syncRes.runId },
+    );
+    expect(guidedState.finalize.refusedCount).toBe(1);
+    const stateCompliance = guidedState.variance.checks.find(
+      (c) => c.code === 'guided_compliance_blockers',
+    )!;
+    const briefCompliance = degradedBrief.checks.find(
+      (c) => c.code === 'guided_compliance_blockers',
+    )!;
+    expect(stateCompliance.severity).toBe('block');
+    expect(stateCompliance.count).toBe(1);
+    expect(stateCompliance.aliases).toHaveLength(1);
+    expect(briefCompliance.severity).toBe('block');
+    expect(briefCompliance.count).toBe(1);
+    expect(briefCompliance.aliases).toEqual(stateCompliance.aliases);
+
+    // Direct backend evaluator check: even if a refused employee ID is also passed in `complianceFlaggedEmployeeIds`,
+    // it is counted once, not twice.
+    const directChecks = evaluateGuidedPayrollChecks({
+      localizationPack: 'vn',
+      currency: 'VND',
+      runStatus: 'draft',
+      timesheetStatus: 'locked',
+      leavePending: 0,
+      overtimePending: 0,
+      stage6bPendingSync: 0,
+      unsyncedCommissions: 0,
+      staleCount: 0,
+      onboardingBlockersTotal: 0,
+      onboardingBlockerEmployeeIds: [],
+      varianceOutlierEmployeeIds: [refusedEmployeeId],
+      refusedCount: 1,
+      refusedEmployeeIds: [refusedEmployeeId],
+      blockingRulesCount: 0,
+      complianceFlaggedEmployeeIds: [refusedEmployeeId],
+      vnStatutoryLeakEmployeeIds: [],
+      aliasByEmployeeId: new Map([[refusedEmployeeId, 'E1']]),
+    });
+    expect(directChecks.find((c) => c.code === 'guided_compliance_blockers')).toMatchObject({
+      severity: 'block',
+      count: 1,
+      aliases: ['E1'],
+    });
+
+    // 4. Lightweight `loadGuidedPayrollTodayWatchSignals` / `hr.today`:
+    //    matches exact 4-check count & blocking severity WITHOUT touching payslip delivery, finance settlement,
+    //    dependents, global deduction rules, or department tables.
+    const expectedTotalCount = guidedState.variance.checks.reduce((sum, c) => sum + c.count, 0);
+    const expectedHasBlocking = guidedState.variance.checks.some((c) => c.severity === 'block');
+    const queriedTables: string[] = [];
+    const crossModuleQueries: string[] = [];
+
+    const watchSignals = await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+        'role', 'owner', 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      const trackedTrx = new Proxy(trx, {
+        get(target, prop) {
+          if (prop === 'selectFrom') {
+            return (table: unknown) => {
+              if (typeof table === 'string') {
+                queriedTables.push(table.split(/\s+/)[0]!);
+              }
+              return target.selectFrom(table as Parameters<typeof target.selectFrom>[0]);
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const watchCtx = {
+        trx: trackedTrx,
+        orgId: o.orgId,
+        actor: asMfa(o.owner),
+        role: 'owner' as const,
+        installed: () => true,
+        query: async (name: string) => {
+          crossModuleQueries.push(name);
+          return { status: 'not_installed' as const, module: 'finance' };
+        },
+      };
+      return loadGuidedPayrollTodayWatchSignals(
+        watchCtx as unknown as Parameters<typeof loadGuidedPayrollTodayWatchSignals>[0],
+      );
+    });
+
+    expect(watchSignals.readyToReview).toEqual({
+      runId: syncRes.runId,
+      month: '2026-10',
+      count: expectedTotalCount,
+      hasBlocking: expectedHasBlocking,
+    });
+    expect(crossModuleQueries).toEqual([]);
+    expect(queriedTables).not.toContain('ludy_hr.payslip_email_delivery');
+    expect(queriedTables).not.toContain('ludy_hr.chat_delivery');
+    expect(queriedTables).not.toContain('ludy_hr.payslip_receipt');
+    expect(queriedTables).not.toContain('ludy_hr.global_deduction_rule');
+    expect(queriedTables).not.toContain('ludy_hr.department');
+    expect(queriedTables).not.toContain('ludy_hr.recurring_allowance');
+
+    // Confirm `hr.today` watch reflects the exact same count & blocking severity.
+    const todayItems = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const readyWatch = todayItems.find((i) => i.id === 'hr-guided-payroll-ready-to-review');
+    expect(readyWatch).toBeDefined();
+    expect(readyWatch!.count).toBe(expectedTotalCount);
+    expect(readyWatch!.severity).toBe('block');
+
+    // 5. Non-structural staleness parity:
+    //    (a) adding a dependent after `sync_all` on both a PIT-taxable employee (18M) and a zero-PIT employee (10M, 0->1),
+    //    (b) ending that dependent after recalculation (1->0 on zero-PIT employee), and
+    //    (c) flipping `isForeign` in place via `hr.payroll.employee.edit`
+    //    all mark lines stale in `hr.today` with exact parity to `hr.payroll.guided.state`.
+    await o.exec(o.owner, 'hr.payroll.dependent.add', {
+      employeeId: normalEmployeeId,
+      displayName: 'Le Be Phu Thuoc 12461',
+      relation: 'child',
+      registeredOn: '2026-01-01',
+    });
+    const lowWageDep = await o.exec<HrWritten>(o.owner, 'hr.payroll.dependent.add', {
+      employeeId: lowWageEmployeeId,
+      displayName: 'Nguyen Be ZeroPit 12461',
+      relation: 'child',
+      registeredOn: '2026-01-01',
+    });
+    if (!lowWageDep.dependentId) throw new Error('Expected dependentId for lowWageDep');
+
+    const stateAfterDep = await o.query<HrPayrollGuidedStateResult>(
+      o.owner,
+      'hr.payroll.guided.state',
+      { runId: syncRes.runId },
+    );
+    expect(stateAfterDep.finalize.staleCount).toBe(2);
+    const expectedCountAfterDep = stateAfterDep.variance.checks.reduce(
+      (sum, c) => sum + c.count,
+      0,
+    );
+    const todayAfterDep = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const watchAfterDep = todayAfterDep.find((i) => i.id === 'hr-guided-payroll-ready-to-review');
+    expect(watchAfterDep?.count).toBe(expectedCountAfterDep);
+    expect(watchAfterDep?.severity).toBe('block');
+
+    // Recalculate so both lines store the added dependents, then end the zero-PIT dependent (1->0)
+    // and flip `isForeign` on `normalEmployeeId` -> both must become stale again in `hr.today`.
+    await o.exec(o.owner, 'hr.payroll.run.recalculate', { runId: syncRes.runId });
+    await o.exec(o.owner, 'hr.payroll.dependent.end', {
+      dependentId: lowWageDep.dependentId,
+      endedOn: '2026-09-30',
+    });
+    await o.exec(o.owner, 'hr.payroll.employee.edit', {
+      employeeId: normalEmployeeId,
+      isForeign: true,
+    });
+    const stateAfterEndAndForeign = await o.query<HrPayrollGuidedStateResult>(
+      o.owner,
+      'hr.payroll.guided.state',
+      { runId: syncRes.runId },
+    );
+    expect(stateAfterEndAndForeign.finalize.staleCount).toBe(2);
+    const expectedCountAfterEndAndForeign = stateAfterEndAndForeign.variance.checks.reduce(
+      (sum, c) => sum + c.count,
+      0,
+    );
+    const todayAfterEndAndForeign = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const watchAfterEndAndForeign = todayAfterEndAndForeign.find(
+      (i) => i.id === 'hr-guided-payroll-ready-to-review',
+    );
+    expect(watchAfterEndAndForeign?.count).toBe(expectedCountAfterEndAndForeign);
+    expect(watchAfterEndAndForeign?.severity).toBe('block');
+
+    // 6. VN attendance-pay parity: creating an active attendance bonus policy + log surfaces exact
+    //    `unsyncedAttendancePayCount`, and archiving the policy after syncing (even with logs cleared)
+    //    still triggers the bonus reset watch via `attendanceBonusFromPolicy === true`.
+    const bonusPolicy = await o.exec<{ policyId: string; active: boolean }>(
+      o.owner,
+      'hr.payroll.attendance_bonus_policy.create',
+      {
+        legalEntityId: o.legalEntityId,
+        name: 'Chuyen can 12461',
+        bonusAmount: '500000',
+        maxLateCount: 5,
+        maxEarlyLeaveCount: 5,
+        maxUnpaidLeaveDays: '31',
+        minWorkedDays: '1',
+        allowMissingCheckout: false,
+        effectiveFrom: '2026-01-01',
+      },
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.attendance_log
+         (org_id, legal_entity_id, employee_id, work_date, checked_in_at, checked_out_at, check_in_method, worked_minutes, status)
+       VALUES ($1, $2, $3, '2026-10-05', '2026-10-05T01:00:00Z', '2026-10-05T10:00:00Z', 'web', 480, 'present')`,
+      [o.orgId, o.legalEntityId, normalEmployeeId],
+    );
+    const [stateAfterAtt, briefAfterAtt] = await Promise.all([
+      o.query<HrPayrollGuidedStateResult>(o.owner, 'hr.payroll.guided.state', {
+        runId: syncRes.runId,
+      }),
+      o.query<HrGuidedPayrollBriefSourceData>(o.owner, 'hr.payroll.guided.brief_read', {
+        runId: syncRes.runId,
+      }),
+    ]);
+    expect(briefAfterAtt.source.unsyncedAttendancePayCount).toBeGreaterThan(0);
+    const expectedCountAfterAtt = stateAfterAtt.variance.checks.reduce(
+      (sum, c) => sum + c.count,
+      0,
+    );
+    const todayAfterAtt = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const watchAfterAtt = todayAfterAtt.find((i) => i.id === 'hr-guided-payroll-ready-to-review');
+    expect(watchAfterAtt?.count).toBe(expectedCountAfterAtt);
+    expect(watchAfterAtt?.severity).toBe('block');
+
+    // Sync attendance pay, archive policy, and delete attendance logs -> `attendanceBonusFromPolicy === true`
+    // must still trigger `countUnsyncedAttendancePayLinesCore` in `hr.today`.
+    await o.exec(o.owner, 'hr.payroll.run.sync_attendance_pay', { runId: syncRes.runId });
+    await o.exec(o.owner, 'hr.payroll.attendance_bonus_policy.archive', {
+      policyId: bonusPolicy.policyId,
+    });
+    await adminPool.query(
+      `DELETE FROM ludy_hr.attendance_log WHERE org_id = $1 AND legal_entity_id = $2`,
+      [o.orgId, o.legalEntityId],
+    );
+    const [stateAfterArchive, briefAfterArchive] = await Promise.all([
+      o.query<HrPayrollGuidedStateResult>(o.owner, 'hr.payroll.guided.state', {
+        runId: syncRes.runId,
+      }),
+      o.query<HrGuidedPayrollBriefSourceData>(o.owner, 'hr.payroll.guided.brief_read', {
+        runId: syncRes.runId,
+      }),
+    ]);
+    expect(briefAfterArchive.source.unsyncedAttendancePayCount).toBeGreaterThan(0);
+    const expectedCountAfterArchive = stateAfterArchive.variance.checks.reduce(
+      (sum, c) => sum + c.count,
+      0,
+    );
+    const todayAfterArchive = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const watchAfterArchive = todayAfterArchive.find(
+      (i) => i.id === 'hr-guided-payroll-ready-to-review',
+    );
+    expect(watchAfterArchive?.count).toBe(expectedCountAfterArchive);
+    expect(watchAfterArchive?.severity).toBe('block');
   });
 });

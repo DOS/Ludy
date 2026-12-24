@@ -21,6 +21,7 @@ import { CompanyDossierPanel } from '../components/company-dossier-panel.tsx';
 import { CrmCustomFieldsSection } from '../components/crm-custom-fields-section.tsx';
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
+import { ContactPortalCard } from '../components/contact-portal-card.tsx';
 import { ContactLifecycleBadges, ContactLifecycleEditor } from '../components/contact-lifecycle.tsx';
 import { ContactProfileSuggestions } from '../components/contact-profile-suggestions.tsx';
 import {
@@ -577,6 +578,13 @@ export function ContactDetailPage() {
               canEdit={canEdit}
             />
           )}
+
+          <ContactPortalCard
+            key={`portal-${contact.id}`}
+            slug={slug}
+            partyId={contact.id}
+            canEdit={canEdit}
+          />
 
           <Card className="p-4">
             <ContactAttention partyId={contact.id} canEdit={canEdit} />

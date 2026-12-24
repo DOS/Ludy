@@ -165,6 +165,9 @@ const MACHINERY = new Set([
   // #3510 (eSign Slice 2): org-level encrypted CA provider credentials (secret_envelope):
   // reached only by definers with RLS enabled and zero login role grants. Land before its table (PENDING_TABLES).
   'ludy_sign.ca_connection',
+  // #12482 / #12483 (eSign Wave 43-CA Step 0): per-member personal Remote Signing CA credentials (secret_envelope,
+  // owner_user_id author-only): reached only by definers with RLS enabled and zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_sign.member_ca_connection',
   // #3330 / #3323 (eSign): single-use hashed access tokens (token_sha256) and short-lived email OTP hashes (otp_sha256):
   // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_sign.signing_otp',
@@ -206,8 +209,7 @@ const PENDING_TABLES = new Set<string>([
   // #12304 (Wave E2, graduated from Step 0 #12317): ludy_crm.retainer and ludy_crm.retainer_cycle graduated to active RLS checks.
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link graduated to active RLS checks.
   // #12390 (Wave F4, graduated from Step 0 #12398): ludy_crm.attribution_touch graduated to active RLS checks.
-  // #12389 (Wave F3 Step 0): unified customer self-service hub capability-token link table (SHA-256 hash only, apply_tenant_rls, column-level GRANT UPDATE (revoked_at, revoked_by)).
-  'ludy_crm.customer_portal_link',
+  // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link graduated to active RLS checks.
   // #12391 (Wave F5, graduated from Step 0 #12405): ludy_crm.loyalty_tier and ludy_crm.party_loyalty graduated to active RLS checks.
   // #12387 (Wave F1, graduated from Step 0 #12397): ludy_crm.promo_code and ludy_crm.promo_redemption graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
@@ -310,6 +312,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #12482 / #12483 (eSign Wave 43-CA Step 0): per-member personal Remote Signing CA credentials (MACHINERY, author-only definers, zero login role grants). Lands before its table.
+  'ludy_sign.member_ca_connection',
   // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.envelope_change_request graduated to active RLS checks.
   // #11262 (eSign Wave 37 Step 0 -> 37A-2): opt-in external template catalog sources. Lands before its table.
   // #11262 Step 0 -> #11285 (eSign Wave 37C Slice 105): ludy_sign.signer_page_view graduated to active RLS checks.
@@ -11848,6 +11852,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // Definer-only machinery (eSign Wave 43-CA Step 0, #12482, #12483): per-member personal Remote Signing CA credentials with encrypted secret_envelope (owner_user_id author-only). Lands in PENDING_TABLES before its migration.
+  'ludy_sign.member_ca_connection': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        owner_user_id: o.owner,
+        provider: 'sandbox',
+        label: 'RLS matrix member sandbox CA',
+        status: 'active',
+        key_id: 'rls-matrix',
+        secret_envelope: '\\x00',
+      },
+    }),
   },
   // eSign Slice 4a (#3817): a member's own saved handwritten or typed signature and initials (one row per member and kind), read and written by that member alone in a user context.
   'ludy_sign.member_signature': {

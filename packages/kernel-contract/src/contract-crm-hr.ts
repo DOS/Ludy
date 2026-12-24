@@ -503,6 +503,16 @@ import {
   zRetainerView,
 } from './crm-retainers.ts';
 import {
+  zCustomerPortalInboxSuggestInput,
+  zCustomerPortalInboxSuggestion,
+  zCustomerPortalLinkCreate,
+  zCustomerPortalLinkCreated,
+  zCustomerPortalLinkListInput,
+  zCustomerPortalLinkListResult,
+  zCustomerPortalLinkRevoke,
+  zCustomerPortalLinkRevoked,
+} from './crm-customer-portal.ts';
+import {
   zPromoCodeCreate,
   zPromoCodeDetail,
   zPromoCodeListQuery,
@@ -1819,6 +1829,13 @@ export const crmContract = {
     recompute: oc.input(zLoyaltyRecomputeInput).output(zLoyaltyRecomputeResult),
     suggestMessage: oc.input(zLoyaltyMessageSuggestInput).output(zLoyaltyMessageSuggestOutput),
     suggestCampaign: oc.input(zLoyaltyCampaignSuggestInput).output(zLoyaltyCampaignSuggestOutput),
+  },
+  // Unified Customer Self-Service Hub links (/-/customer#<token>) and Dy inbox suggestion (#12389, Wave F3).
+  customerPortal: {
+    listLinks: oc.input(zCustomerPortalLinkListInput).output(zCustomerPortalLinkListResult),
+    createLink: oc.input(zCustomerPortalLinkCreate).output(zCustomerPortalLinkCreated),
+    revokeLink: oc.input(zCustomerPortalLinkRevoke).output(zCustomerPortalLinkRevoked),
+    suggestForConversation: oc.input(zCustomerPortalInboxSuggestInput).output(zCustomerPortalInboxSuggestion),
   },
   // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
   promoCodes: {

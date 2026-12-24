@@ -4237,6 +4237,7 @@ async function loadSavedReplyContext(
   ctx: Pick<QueryContext, 'trx' | 'orgId' | 'role' | 'installed' | 'appEnabled'>,
   partyId: string | null,
   me: string | null,
+  portalGate?: { kind: ConversationKind; partyLinkedBy: string | null; senderUnverified: boolean },
 ): Promise<ConversationSavedReplyContext> {
   if (!partyId) return { ...EMPTY_SAVED_REPLY_CONTEXT };
   const partyRes = await sql<{
@@ -4272,7 +4273,13 @@ async function loadSavedReplyContext(
   if (!partyRow || partyRow.erased_at !== null) return { ...EMPTY_SAVED_REPLY_CONTEXT };
   const companyName = partyRow.company_erased_at === null ? (partyRow.company_name ?? null) : null;
   const crmOn = ctx.installed('crm') && (ctx.appEnabled ? await ctx.appEnabled('crm') : true);
-  if (!crmOn) return { companyName, nextBookingAt: null, openDealTitle: null };
+  if (!crmOn) {
+    return {
+      companyName,
+      nextBookingAt: null,
+      openDealTitle: null,
+    };
+  }
 
   const canonicalId = partyRow.canonical_id;
   const dealPromise = sql<{ title: string }>`
@@ -4316,11 +4323,51 @@ async function loadSavedReplyContext(
         LIMIT 1`.execute(ctx.trx)
     : Promise.resolve({ rows: [] as Array<{ starts_at: Date | string }> });
 
-  const [dealRes, bookingRes] = await Promise.all([dealPromise, bookingPromise]);
+  const allowPortalLink =
+    portalGate !== undefined &&
+    (portalGate.kind === 'direct' || portalGate.kind === 'email') &&
+    portalGate.partyLinkedBy === 'person' &&
+    !portalGate.senderUnverified;
+  const portalLinkPromise = allowPortalLink
+    ? sql<{ id: string }>`
+        WITH RECURSIVE cluster(id, depth) AS (
+          SELECT p.id, 1
+          FROM ludy_kernel.party p
+          WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${canonicalId}::uuid AND p.erased_at IS NULL
+          UNION
+          SELECT p.id, c.depth + 1
+          FROM cluster c
+          JOIN ludy_kernel.party p ON p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of = c.id
+          WHERE c.depth < 10 AND p.erased_at IS NULL
+        )
+        SELECT cpl.id
+        FROM ludy_crm.customer_portal_link cpl
+        WHERE cpl.org_id = ${ctx.orgId}::uuid
+          AND cpl.party_id IN (SELECT id FROM cluster)
+          AND cpl.revoked_at IS NULL
+          AND (cpl.expires_at IS NULL OR cpl.expires_at > now())
+        ORDER BY cpl.created_at DESC, cpl.id DESC
+        LIMIT 1`.execute(ctx.trx)
+    : Promise.resolve({ rows: [] as Array<{ id: string }> });
+
+  const [dealRes, bookingRes, portalLinkRes] = await Promise.all([dealPromise, bookingPromise, portalLinkPromise]);
   const openDealTitle = dealRes.rows[0]?.title ?? null;
   const bookingStart = bookingRes.rows[0]?.starts_at;
   const nextBookingAt = bookingStart !== undefined && bookingStart !== null ? new Date(bookingStart).toISOString() : null;
-  return { companyName, nextBookingAt, openDealTitle };
+  const activePortalLinkId = portalLinkRes.rows[0]?.id ?? null;
+  return activePortalLinkId !== null
+    ? {
+        companyName,
+        nextBookingAt,
+        openDealTitle,
+        hasActivePortalLink: true,
+        activePortalLinkId,
+      }
+    : {
+        companyName,
+        nextBookingAt,
+        openDealTitle,
+      };
 }
 
 export const conversationGet = defineQuery({
@@ -4607,7 +4654,11 @@ export const conversationGet = defineQuery({
           pendingPhoneStatus: consentRow.pending_phone_status as 'none' | 'pending' | 'accepted' | 'dismissed',
         }
       : null;
-    const savedReplyContext = await loadSavedReplyContext(ctx, row.party_id, me);
+    const savedReplyContext = await loadSavedReplyContext(ctx, row.party_id, me, {
+      kind: row.kind as ConversationKind,
+      partyLinkedBy: row.party_linked_by,
+      senderUnverified: row.sender_unverified === true,
+    });
     let suppressionProposal: ConversationDetail['suppressionProposal'] = null;
     if (row.kind === 'email' && row.campaign_id !== null) {
       const prop = await sql<{ id: string; status: string; detector: string | null }>`
@@ -4943,6 +4994,9 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
         }
       }
       const rules = conversationRules(connection.provider);
+      if (conversation.kind === 'comment_thread' && /\/-\/customer#[A-Za-z0-9_-]{16,}/i.test(input.body)) {
+        throw new DomainError('VALIDATION', 422, 'Không thể gửi liên kết cổng khách hàng riêng tư vào bình luận công khai');
+      }
       if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
         throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
       }

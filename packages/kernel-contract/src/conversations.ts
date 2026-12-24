@@ -767,18 +767,22 @@ export const SAVED_REPLY_NAME_PLACEHOLDER = '{tên}';
 export const SAVED_REPLY_COMPANY_PLACEHOLDER = '{công_ty}';
 export const SAVED_REPLY_BOOKING_PLACEHOLDER = '{lịch_hẹn}';
 export const SAVED_REPLY_DEAL_PLACEHOLDER = '{cơ_hội}';
+export const SAVED_REPLY_PORTAL_URL_PLACEHOLDER = '{{party.portal_url}}';
 export const SAVED_REPLY_PLACEHOLDERS = [
   SAVED_REPLY_NAME_PLACEHOLDER,
   SAVED_REPLY_COMPANY_PLACEHOLDER,
   SAVED_REPLY_BOOKING_PLACEHOLDER,
   SAVED_REPLY_DEAL_PLACEHOLDER,
+  SAVED_REPLY_PORTAL_URL_PLACEHOLDER,
 ] as const;
-// One or two braces each side ("{tên}", "{{tên}}"): bounded, so a text of many braces cannot make the match slow.
+// One or two braces each side ("{tên}", "{{tên}}", "{{party.portal_url}}"): bounded, so a text of many braces cannot make the match slow.
 const NAME_PLACEHOLDER = /\{{1,2}[^\S\n]*t[eê]n[^\S\n]*\}{1,2}/giu;
-const MERGE_PLACEHOLDERS = /\{{1,2}[^\S\n]*(?:(t[eê]n)|(c[oô]ng[ \t_]+ty|company(?:[ \t_]+name)?)|(l[iị]ch[ \t_]+h[eẹ]n|(?:next[ \t_]+)?booking)|(c[oơ][ \t_]+h[oộ]i|(?:open[ \t_]+)?deal))[^\S\n]*\}{1,2}/giu;
+const MERGE_PLACEHOLDERS = /\{{1,2}[^\S\n]*(?:(t[eê]n)|(c[oô]ng[ \t_]+ty|company(?:[ \t_]+name)?)|(l[iị]ch[ \t_]+h[eẹ]n|(?:next[ \t_]+)?booking)|(c[oơ][ \t_]+h[oộ]i|(?:open[ \t_]+)?deal)|(party\.portal_url|c[oổ]ng[ \t_]+kh[aá]ch[ \t_]+h[aà]ng))[^\S\n]*\}{1,2}/giu;
 // The longest merge value put into a reply: untrusted CRM/platform text of any length is sanitized to one line of plain text.
 const FILLED_NAME_MAX = 100;
 const FILLED_DEAL_MAX = 120;
+const FILLED_PORTAL_URL_MAX = 240;
+const PORTAL_URL_HASH_RE = /^(?:https?:\/\/[^\s/?#]+\/-\/customer#[A-Za-z0-9_-]{43}|\/-\/customer#[A-Za-z0-9_-]{43})$/;
 const MISSING_MARK = '\uE000';
 
 /** Picks the contact name used to fill `{tên}`: the linked contact's name first, else the name the platform gave, or null when neither is usable. */
@@ -838,22 +842,31 @@ export interface SavedReplyMergeValues {
   companyName?: string | null | undefined;
   nextBookingTime?: string | null | undefined;
   openDealTitle?: string | null | undefined;
+  portalUrl?: string | null | undefined;
 }
 
-/** Fills all saved reply merge fields (`{tên}`, `{công_ty}`, `{lịch_hẹn}`, `{cơ_hội}`) as plain text with safe fallbacks for missing values. */
+function usablePortalUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > FILLED_PORTAL_URL_MAX) return null;
+  return PORTAL_URL_HASH_RE.test(trimmed) ? trimmed : null;
+}
+
+/** Fills all saved reply merge fields (`{tên}`, `{công_ty}`, `{lịch_hẹn}`, `{cơ_hội}`, `{{party.portal_url}}`) as plain text with safe fallbacks for missing values. */
 export function fillSavedReplyPlaceholders(text: string, values: SavedReplyMergeValues): string {
   const body = text.normalize('NFC');
   const contact = usableMergeValue(values.contactName, FILLED_NAME_MAX);
   const company = usableMergeValue(values.companyName, FILLED_NAME_MAX);
   const booking = usableMergeValue(values.nextBookingTime, FILLED_NAME_MAX);
   const deal = usableMergeValue(values.openDealTitle, FILLED_DEAL_MAX);
+  const portalUrl = usablePortalUrl(values.portalUrl);
   let matched = false;
   let hasMissing = false;
   const replaced = body
     .replaceAll(MISSING_MARK, '')
     .replace(
       MERGE_PLACEHOLDERS,
-      (_m: string, gName?: string, gCompany?: string, gBooking?: string, gDeal?: string) => {
+      (_m: string, gName?: string, gCompany?: string, gBooking?: string, gDeal?: string, gPortal?: string) => {
         matched = true;
         const val =
           gName !== undefined
@@ -864,7 +877,9 @@ export function fillSavedReplyPlaceholders(text: string, values: SavedReplyMerge
                 ? booking
                 : gDeal !== undefined
                   ? deal
-                  : null;
+                  : gPortal !== undefined
+                    ? portalUrl
+                    : null;
         if (val !== null) return val;
         hasMissing = true;
         return MISSING_MARK;
@@ -962,6 +977,8 @@ export const zConversationSavedReplyContext = z.strictObject({
   companyName: z.string().nullable(),
   nextBookingAt: z.iso.datetime({ offset: true }).nullable(),
   openDealTitle: z.string().nullable(),
+  hasActivePortalLink: z.boolean().optional(),
+  activePortalLinkId: zId.nullable().optional(),
 });
 export type ConversationSavedReplyContext = z.infer<typeof zConversationSavedReplyContext>;
 

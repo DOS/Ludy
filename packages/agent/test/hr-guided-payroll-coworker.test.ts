@@ -20,6 +20,7 @@ import {
   askGuidedPayrollBrief,
   buildDeterministicGuidedPayrollBrief,
   buildGuidedPayrollBriefPrompt,
+  evaluateGuidedPayrollChecksFromSource,
   evaluateGuidedPayrollDeterministicChecks,
   type HrGuidedPayrollBriefInput,
   type HrGuidedPayrollBriefSource,
@@ -317,6 +318,116 @@ describe('HR Stage 42 S42-2 Ly guided payroll pre-approval coworker (hr.guided_p
       severity: 'block',
       count: 2,
       aliases: ['E1', 'E2'],
+      llmCost: 0,
+    });
+  });
+
+  it('counts a single refused employee once (not twice) in guided_compliance_blockers across direct and source evaluators (#12461)', () => {
+    // 1. Direct row evaluation: refused row carrying `refused` & `fixed_term_months_missing` flags must count as 1, not 2.
+    const singleRefused = evaluateGuidedPayrollDeterministicChecks({
+      localizationPack: 'vn',
+      currency: 'VND',
+      runStatus: 'draft',
+      timesheetStatus: 'locked',
+      leavePending: 0,
+      overtimePending: 0,
+      stage6bPendingSync: 0,
+      unsyncedCommissions: 0,
+      staleCount: 0,
+      onboardingBlockersTotal: 0,
+      refusedCount: 1,
+      blockingRulesCount: 0,
+      rows: [
+        {
+          alias: 'E1',
+          currentNet: '0',
+          refused: true,
+          complianceFlags: ['refused', 'fixed_term_months_missing'],
+        },
+      ],
+    });
+    expect(singleRefused.find((c) => c.code === 'guided_compliance_blockers')).toMatchObject({
+      severity: 'block',
+      count: 1,
+      aliases: ['E1'],
+      llmCost: 0,
+    });
+
+    // 2. Even if caller redundantly passes the refused alias in `complianceFlaggedAliases` & `complianceFlaggedTotal`,
+    //    the refused employee is still deduplicated and counted once.
+    const overlappingRefused = evaluateGuidedPayrollDeterministicChecks({
+      localizationPack: 'vn',
+      currency: 'VND',
+      runStatus: 'draft',
+      timesheetStatus: 'locked',
+      leavePending: 0,
+      overtimePending: 0,
+      stage6bPendingSync: 0,
+      unsyncedCommissions: 0,
+      staleCount: 0,
+      onboardingBlockersTotal: 0,
+      refusedCount: 1,
+      blockingRulesCount: 1,
+      complianceFlaggedTotal: 2,
+      complianceFlaggedAliases: ['E1', 'E1', 'E2'],
+      rows: [
+        {
+          alias: 'E1',
+          currentNet: '0',
+          refused: true,
+          complianceFlags: ['refused'],
+        },
+        {
+          alias: 'E2',
+          currentNet: '3000000',
+          refused: false,
+          complianceFlags: ['check_minimum_wage'],
+        },
+      ],
+    });
+    expect(overlappingRefused.find((c) => c.code === 'guided_compliance_blockers')).toMatchObject({
+      severity: 'block',
+      count: 3, // refused(E1: 1) + blockingRule(1) + non-refused compliance(E2: 1)
+      aliases: ['E1', 'E2'],
+      llmCost: 0,
+    });
+
+    // 3. Full `evaluateGuidedPayrollChecksFromSource` parity for a refused employee.
+    const refusedSource = sampleVnSource({
+      timesheetStatus: 'locked',
+      leavePending: 0,
+      stage6bPendingSync: 0,
+      onboardingBlockersTotal: 0,
+      onboardingBlockerAliases: [],
+      varianceOutlierTotal: 1,
+      varianceOutlierAliases: ['E1'],
+      refusedCount: 1,
+      blockingRulesCount: 0,
+      complianceFlaggedTotal: 0,
+      complianceFlaggedAliases: [],
+      employees: [
+        {
+          alias: 'E1',
+          departmentAlias: 'D1',
+          currentGross: '0',
+          currentNet: '0',
+          priorNet: null,
+          netVariancePct: null,
+          isVarianceOutlier: true,
+          hasOnboardingBlocker: false,
+          missingOnboardingFields: [],
+          complianceFlags: ['refused', 'fixed_term_months_missing'],
+          vnStatutoryLeak: false,
+          refused: true,
+          reasons: ['refused_line'],
+        },
+      ],
+    });
+    const sourceChecks = evaluateGuidedPayrollChecksFromSource(refusedSource);
+    expect(sourceChecks.find((c) => c.code === 'guided_compliance_blockers')).toMatchObject({
+      severity: 'block',
+      count: 1,
+      aliases: ['E1'],
       llmCost: 0,
     });
   });

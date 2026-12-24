@@ -332,6 +332,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.attribution_touch.party_id',
       // Promo code redemptions (#12387, Wave F1) record party_id for per-customer usage caps and audit without reading party.kind.
       'ludy_crm.promo_redemption.party_id',
+      // Unified Customer Self-Service Hub links (#12389, Wave F3) attach a capability token to a canonical customer party (person or organization; ON DELETE CASCADE) without reading party.kind in SQL.
+      'ludy_crm.customer_portal_link.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

@@ -243,9 +243,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #12303 (Wave E1, graduated from Step 0 #12323): public Sales Order tracking and payment routes gated via publicPageAllowed + SQL definers.
   '/api/order/view': { app: 'crm', gate: 'sql', why: '#12303 (Wave E1: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
   '/api/order/logo': { app: 'crm', gate: 'sql', why: '#12303 (Wave E1: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_logo gate org_app_on(crm) + entitlement -> opaque 404)' },
-  // #12389 (Wave F3 Step 0): public Unified Customer Self-Service Hub routes gated via publicPageAllowed + SQL definers in Step 1.
-  '/api/customer-portal/view': { app: 'crm', gate: 'pending', why: '#12389 (Wave F3 Step 0: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_link_view gate org_app_on(crm) + entitlement -> opaque 404 in Step 1)' },
-  '/api/customer-portal/logo': { app: 'crm', gate: 'pending', why: '#12389 (Wave F3 Step 0: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_link_logo gate org_app_on(crm) + entitlement -> opaque 404 in Step 1)' },
+  // #12389 (Wave F3, graduated from Step 0 #12399): public Unified Customer Self-Service Hub routes gated via publicPageAllowedOrg / publicPageAllowed + SQL definers.
+  '/api/customer-portal/view': { app: 'crm', gate: 'sql', why: '#12389 (Wave F3: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/customer-portal/logo': { app: 'crm', gate: 'sql', why: '#12389 (Wave F3: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_link_logo gate org_app_on(crm) + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

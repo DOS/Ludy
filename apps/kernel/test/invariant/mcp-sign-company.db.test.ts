@@ -2,7 +2,7 @@
 // Database and projection privacy invariants for the four eSign MCP company reads (#4441, Slice 5c, ADR-0051):
 //   - Database RLS & MACHINERY isolation: sealed `mcp_company` and `mcp_member` contexts read zero rows of
 //     `ludy_sign.api_key`, `signing_token`, `signing_otp`, `template_direct_link`, `ca_connection`,
-//     `member_signature`, and `org_stamp`, zero `hr_contract` or `meeting_minutes` envelopes (and zero child rows),
+//     `member_ca_connection`, `member_signature`, and `org_stamp`, zero `hr_contract` or `meeting_minutes` envelopes (and zero child rows),
 //     and zero rows of another org; no `ludy_sign` function or policy names `'mcp_company'` or `'mcp_member'`.
 //   - Projection isolation: `sign.mcp.envelopes`, `sign.mcp.envelope_get`, `sign.mcp.renewals`, and
 //     `sign.mcp.templates` return only the exact allowlisted keys, strip newlines/control/bidi characters via
@@ -780,6 +780,19 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     ]) {
       expect(await visibleIds(companyCtx, closedTable), `company ${closedTable}`).toEqual([]);
       expect(await visibleIds(memberCtx, closedTable), `member ${closedTable}`).toEqual([]);
+    }
+
+    // Wave 43-CA Step 0 (#12482, #12483): pre-register upcoming MACHINERY table so dev's base suite
+    // enforces MCP isolation as soon as Step 1 creates it; Step 1 graduates it into the list above.
+    for (const pendingTable of ['member_ca_connection'] as const) {
+      const exists = await sqlAdmin<{ present: boolean }>(
+        `SELECT pg_catalog.to_regclass($1) IS NOT NULL AS present`,
+        [`ludy_sign.${pendingTable}`],
+      );
+      if (exists.rows[0]?.present) {
+        expect(await visibleIds(companyCtx, pendingTable), `company ${pendingTable}`).toEqual([]);
+        expect(await visibleIds(memberCtx, pendingTable), `member ${pendingTable}`).toEqual([]);
+      }
     }
 
     const companyEnvelopes = await visibleIds(companyCtx, 'envelope');
