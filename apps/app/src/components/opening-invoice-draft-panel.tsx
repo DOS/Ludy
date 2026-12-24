@@ -11,6 +11,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  CURRENCY_MINOR_UNITS,
   OPENING_INVOICES_MAX_PER_LINE,
   OPENING_INVOICE_STATEMENT_TEXT_MAX,
   type OpeningInvoiceDraftFromStatementResult,
@@ -33,7 +34,7 @@ import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { DataTable, ErrorText, LoadError, Notice, RowsSkeleton } from './ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { MAX_XLSX_BYTES, readFirstSheet, XlsxError, type SheetRows } from '../lib/xlsx.ts';
 
@@ -45,7 +46,43 @@ export interface EditableOpeningInvoiceRow {
   amount: string;
 }
 
-const WHOLE_AMOUNT_RE = /^\d{1,16}$/;
+const DECIMAL_AMOUNT_RE = /^\d{1,16}(?:\.\d+)?$/;
+
+export function openingInvoiceMinorUnits(bookCurrency: string): number {
+  const code = bookCurrency.trim().toUpperCase();
+  return CURRENCY_MINOR_UNITS[code] ?? 0;
+}
+
+export function isValidOpeningInvoiceAmount(raw: string, bookCurrency: string): boolean {
+  const trimmed = raw.trim();
+  if (!DECIMAL_AMOUNT_RE.test(trimmed)) return false;
+  const units = openingInvoiceMinorUnits(bookCurrency);
+  const dot = trimmed.indexOf('.');
+  if (dot !== -1) {
+    if (units === 0) return false;
+    const frac = trimmed.slice(dot + 1);
+    if (frac.length > units) return false;
+  }
+  const value = new Decimal(trimmed);
+  return value.isFinite() && value.greaterThan(0);
+}
+
+export function sanitizeOpeningInvoiceAmountInput(raw: string, bookCurrency: string): string {
+  const units = openingInvoiceMinorUnits(bookCurrency);
+  if (units === 0) return raw.replace(/[^\d]/g, '').slice(0, 16);
+  const cleaned = raw.replace(/[^\d.]/g, '');
+  const dot = cleaned.indexOf('.');
+  if (dot === -1) return cleaned.slice(0, 16);
+  const intPart = cleaned.slice(0, dot).slice(0, 16);
+  const fracPart = cleaned.slice(dot + 1).replace(/\./g, '').slice(0, units);
+  return `${intPart}.${fracPart}`;
+}
+
+function canonicalDecimal(value: InstanceType<typeof Decimal>): string {
+  const fixed = value.toFixed();
+  const normalized = fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
+  return normalized === '-0' ? '0' : normalized;
+}
 
 /** Convert a readFirstSheet() map into tab-separated text lines, bounded to OPENING_INVOICE_STATEMENT_TEXT_MAX chars. */
 export function sheetRowsToTsv(sheet: SheetRows): string {
@@ -90,7 +127,7 @@ function toEditableRows(rows: readonly OpeningInvoiceRow[], nextKey: () => strin
   }));
 }
 
-function hasInvalidManualRow(rows: readonly EditableOpeningInvoiceRow[], openingDate: string): boolean {
+function hasInvalidManualRow(rows: readonly EditableOpeningInvoiceRow[], openingDate: string, bookCurrency: string): boolean {
   const seen = new Set<string>();
   for (const r of rows) {
     const inv = r.invoiceNumber.trim();
@@ -105,29 +142,25 @@ function hasInvalidManualRow(rows: readonly EditableOpeningInvoiceRow[], opening
     const due = r.dueDate.trim();
     if (due !== '' && due < issue) return true;
 
-    const amt = r.amount.trim();
-    if (!WHOLE_AMOUNT_RE.test(amt)) return true;
-    if (new Decimal(amt).lte(0)) return true;
+    if (!isValidOpeningInvoiceAmount(r.amount, bookCurrency)) return true;
   }
   return false;
 }
 
-function computeDraftSum(rows: readonly EditableOpeningInvoiceRow[]): { sum: InstanceType<typeof Decimal>; invalidAmountCount: number } {
+function computeDraftSum(
+  rows: readonly EditableOpeningInvoiceRow[],
+  bookCurrency: string,
+): { sum: InstanceType<typeof Decimal>; invalidAmountCount: number } {
   let sum = new Decimal(0);
   let invalidAmountCount = 0;
   for (const row of rows) {
     const cleaned = row.amount.trim();
     if (cleaned === '') continue;
-    if (!WHOLE_AMOUNT_RE.test(cleaned)) {
+    if (!isValidOpeningInvoiceAmount(cleaned, bookCurrency)) {
       invalidAmountCount++;
       continue;
     }
-    const d = new Decimal(cleaned);
-    if (!d.greaterThan(0)) {
-      invalidAmountCount++;
-      continue;
-    }
-    sum = sum.plus(d);
+    sum = sum.plus(new Decimal(cleaned));
   }
   return { sum, invalidAmountCount };
 }
@@ -144,6 +177,8 @@ export interface OpeningInvoiceDraftPanelViewProps {
   saveSuccessCount: number | null;
   saveError: unknown;
   onResetFeedback: () => void;
+  bookCurrency?: string | undefined;
+  isGlobal?: boolean | undefined;
 }
 
 export function OpeningInvoiceDraftPanelView({
@@ -158,9 +193,16 @@ export function OpeningInvoiceDraftPanelView({
   saveSuccessCount,
   saveError,
   onResetFeedback,
+  bookCurrency,
+  isGlobal = false,
 }: OpeningInvoiceDraftPanelViewProps) {
   const t = useTranslations('openingInvoiceDraft');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
+  const effectiveCurrency = (bookCurrency ?? orgCurrency).trim().toUpperCase() || 'VND';
+  const minorUnits = openingInvoiceMinorUnits(effectiveCurrency);
+  const arAccount = isGlobal ? '1100' : '131';
+  const apAccount = isGlobal ? '2000' : '331';
   const baseId = useId();
   const lines = list.lines;
   const firstLine = lines[0];
@@ -257,11 +299,11 @@ export function OpeningInvoiceDraftPanelView({
     setRows((prev) => prev.filter((r) => r.key !== key));
   };
 
-  const { sum, invalidAmountCount } = computeDraftSum(rows);
+  const { sum, invalidAmountCount } = computeDraftSum(rows, effectiveCurrency);
   const lineCap = selectedLine ? new Decimal(selectedLine.amount) : new Decimal(0);
   const remaining = lineCap.minus(sum);
   const exceedsLine = sum.greaterThan(lineCap);
-  const hasIncompleteRow = hasInvalidManualRow(rows, list.openingEntry.entryDate);
+  const hasIncompleteRow = hasInvalidManualRow(rows, list.openingEntry.entryDate, effectiveCurrency);
 
   const handleSave = () => {
     if (!selectedLine || exceedsLine || hasIncompleteRow || invalidAmountCount > 0) return;
@@ -269,7 +311,7 @@ export function OpeningInvoiceDraftPanelView({
       invoiceNumber: r.invoiceNumber.trim(),
       issueDate: r.issueDate.trim(),
       dueDate: r.dueDate.trim() === '' ? null : r.dueDate.trim(),
-      amount: r.amount.trim(),
+      amount: canonicalDecimal(new Decimal(r.amount.trim())),
     }));
     onSave({
       partyId: selectedLine.partyId,
@@ -319,22 +361,22 @@ export function OpeningInvoiceDraftPanelView({
       </div>
 
       {lines.length === 0 ? (
-        <p className="mt-3 text-sm text-muted-foreground">{t('noLines')}</p>
+        <p className="mt-3 text-sm text-muted-foreground">{t('noLines', { ar: arAccount, ap: apAccount })}</p>
       ) : (
         <div className="mt-4 space-y-4">
           <div className="space-y-1.5">
             <label htmlFor={selectId} className="block text-xs text-subtle-foreground">
-              {t('selectLine')}
+              {t('selectLine', { ar: arAccount, ap: apAccount })}
             </label>
             <NativeSelect
               id={selectId}
               value={selectedLine ? lineKey(selectedLine) : ''}
               onChange={(e) => handleSelectLine(e.target.value)}
-              className="w-full max-w-xl"
+              className="w-full max-w-xl max-md:min-h-11 pointer-coarse:min-h-11"
             >
               {lines.map((line) => (
                 <option key={lineKey(line)} value={lineKey(line)}>
-                  {`${line.accountCode} · ${line.partyName} (${f.money(line.amount)})`}
+                  {`${line.accountCode} · ${line.partyName} (${f.money(line.amount, effectiveCurrency)})`}
                 </option>
               ))}
             </NativeSelect>
@@ -360,7 +402,7 @@ export function OpeningInvoiceDraftPanelView({
                   type="file"
                   accept=".csv,.tsv,.txt,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   onChange={(e) => void handleFilePick(e.target.files?.[0])}
-                  className="mt-1 w-64"
+                  className="mt-1 w-64 max-md:min-h-11 pointer-coarse:min-h-11"
                 />
               </label>
             </div>
@@ -369,7 +411,7 @@ export function OpeningInvoiceDraftPanelView({
               rows={5}
               value={statementText}
               onChange={(e) => setStatementText(e.target.value)}
-              placeholder={t('statementPlaceholder')}
+              placeholder={isGlobal || minorUnits > 0 ? t('statementPlaceholderGlobal') : t('statementPlaceholder')}
               maxLength={OPENING_INVOICE_STATEMENT_TEXT_MAX}
             />
             {fileError && <ErrorText>{fileError}</ErrorText>}
@@ -426,15 +468,15 @@ export function OpeningInvoiceDraftPanelView({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-4 text-sm">
                 <span className="text-foreground">
-                  {t('openingLineTotal', { amount: f.money(selectedLine.amount) })}
+                  {t('openingLineTotal', { amount: f.money(selectedLine.amount, effectiveCurrency) })}
                 </span>
                 <span className={exceedsLine ? 'font-medium text-destructive' : 'text-foreground'}>
-                  {t('draftRowsTotal', { amount: f.money(sum.toFixed(0)) })}
+                  {t('draftRowsTotal', { amount: f.money(canonicalDecimal(sum), effectiveCurrency) })}
                 </span>
                 <span className={exceedsLine ? 'text-destructive' : 'text-muted-foreground'}>
                   {exceedsLine
-                    ? t('exceedsLineBy', { amount: f.money(sum.minus(lineCap).toFixed(0)) })
-                    : t('remainingUnallocated', { amount: f.money(remaining.toFixed(0)) })}
+                    ? t('exceedsLineBy', { amount: f.money(canonicalDecimal(sum.minus(lineCap)), effectiveCurrency) })
+                    : t('remainingUnallocated', { amount: f.money(canonicalDecimal(remaining), effectiveCurrency) })}
                 </span>
               </div>
 
@@ -444,7 +486,7 @@ export function OpeningInvoiceDraftPanelView({
                     t('columns.invoiceNumber'),
                     t('columns.issueDate'),
                     t('columns.dueDate'),
-                    t('columns.amount'),
+                    t('columns.amount', { currency: effectiveCurrency }),
                     t('columns.actions'),
                   ]}
                 >
@@ -456,7 +498,7 @@ export function OpeningInvoiceDraftPanelView({
                           value={row.invoiceNumber}
                           maxLength={50}
                           onChange={(e) => handleUpdateRow(row.key, 'invoiceNumber', e.target.value)}
-                          className="min-w-36"
+                          className="min-w-36 max-md:min-h-11 pointer-coarse:min-h-11"
                         />
                       </TableCell>
                       <TableCell>
@@ -465,6 +507,7 @@ export function OpeningInvoiceDraftPanelView({
                           value={row.issueDate}
                           onChange={(next) => handleUpdateRow(row.key, 'issueDate', next)}
                           className="w-40"
+                          inputClassName="max-md:min-h-11 pointer-coarse:min-h-11"
                         />
                       </TableCell>
                       <TableCell>
@@ -473,15 +516,16 @@ export function OpeningInvoiceDraftPanelView({
                           value={row.dueDate}
                           onChange={(next) => handleUpdateRow(row.key, 'dueDate', next)}
                           className="w-40"
+                          inputClassName="max-md:min-h-11 pointer-coarse:min-h-11"
                         />
                       </TableCell>
                       <TableCell>
                         <Input
                           aria-label={t('rowInputAria.amount', { row: idx + 1 })}
-                          inputMode="numeric"
+                          inputMode={minorUnits > 0 ? 'decimal' : 'numeric'}
                           value={row.amount}
-                          onChange={(e) => handleUpdateRow(row.key, 'amount', e.target.value.replace(/[^\d]/g, ''))}
-                          className="w-36 text-right tabular-nums"
+                          onChange={(e) => handleUpdateRow(row.key, 'amount', sanitizeOpeningInvoiceAmountInput(e.target.value, effectiveCurrency))}
+                          className="w-36 text-right tabular-nums max-md:min-h-11 pointer-coarse:min-h-11"
                         />
                       </TableCell>
                       <TableCell>
@@ -512,7 +556,7 @@ export function OpeningInvoiceDraftPanelView({
                         })
                       : t('saveConfirmDescription', {
                           count: rows.length,
-                          total: f.money(sum.toFixed(0)),
+                          total: f.money(canonicalDecimal(sum), effectiveCurrency),
                           account: selectedLine.accountCode,
                           party: selectedLine.partyName,
                         })
@@ -545,12 +589,22 @@ export function OpeningInvoiceDraftPanelView({
   );
 }
 
-export function OpeningInvoiceDraftPanel() {
+export interface OpeningInvoiceDraftPanelProps {
+  enabled?: boolean | undefined;
+  isGlobal?: boolean | undefined;
+  bookCurrency?: string | undefined;
+}
+
+export function OpeningInvoiceDraftPanel({
+  enabled = true,
+  isGlobal = false,
+  bookCurrency,
+}: OpeningInvoiceDraftPanelProps = {}) {
   const entity = useChosenEntity();
   const aiBlock = useAiBlock('finance');
   const list = useQuery({
     ...orpc.openingInvoice.list.queryOptions({ input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {} }),
-    enabled: entity.ready,
+    enabled: enabled && entity.ready,
   });
   const draft = useMutation(orpc.openingInvoice.draftFromStatement.mutationOptions());
   const save = useMutation(
@@ -558,7 +612,16 @@ export function OpeningInvoiceDraftPanel() {
       onSuccess: () => void queryClient.invalidateQueries(),
     }),
   );
+  const prevEntityRef = useRef(entity.legalEntityId);
+  useEffect(() => {
+    if (prevEntityRef.current !== entity.legalEntityId) {
+      prevEntityRef.current = entity.legalEntityId;
+      draft.reset();
+      save.reset();
+    }
+  }, [entity.legalEntityId, draft, save]);
 
+  if (!enabled) return null;
   if (!entity.ready || list.isLoading) {
     return (
       <Card className="block p-4">
@@ -577,8 +640,11 @@ export function OpeningInvoiceDraftPanel() {
 
   return (
     <OpeningInvoiceDraftPanelView
+      key={entity.legalEntityId ?? ''}
       list={list.data}
       aiBlock={aiBlock}
+      bookCurrency={bookCurrency}
+      isGlobal={isGlobal}
       onDraft={(args) =>
         draft.mutate({
           ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),

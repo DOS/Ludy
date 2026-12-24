@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { OPENING_BALANCE_MAX_ROWS, type OpeningBalanceRow } from '@ludy/kernel-contract';
+import { isCalendarDate, isGlobalPack, OPENING_BALANCE_MAX_ROWS, vietnamToday, type OpeningBalanceRow } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -17,7 +17,7 @@ import { OpeningInvoiceCarryOverBanner } from '../components/opening-invoice-car
 import { OpeningInvoiceDraftPanel } from '../components/opening-invoice-draft-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { CardSkeleton, DataTable, ErrorText, fieldErrorId, fieldHintId, Notice, PageHeader, TableSkeleton } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { buildTemplate, canImportOpeningBalance, sheetToRows, type SheetProblem } from '../lib/opening-balance.ts';
 import { readFirstSheet, XlsxError } from '../lib/xlsx.ts';
@@ -38,25 +38,35 @@ function saveBytes(bytes: Uint8Array, filename: string) {
   URL.revokeObjectURL(url);
 }
 
-// Opening balances from Excel (#320): download the template, fill it, pick it with the date, read the kernel's check
-// row by row, then post it as the org's one opening entry (R3: a fresh second factor).
-export function OpeningBalancePage() {
-  // A file picked for one legal entity is not carried over to another: switching entities starts the form afresh.
-  const entity = useChosenEntity();
-  return <OpeningBalanceForm key={entity.legalEntityId ?? ''} />;
+function dayAfterIso(date: string): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
 }
 
-function OpeningBalanceForm() {
+// Opening balances from Excel (#320, Refs #12512): download the active chart template, fill it, pick it with the date,
+// read the kernel's check row by row, then post it as the entity's one opening entry (R3: a fresh second factor).
+export function OpeningBalancePage() {
+  // A file picked for one org or legal entity is never carried over to another: switching [slug, entity.legalEntityId] starts afresh.
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const entity = useChosenEntity();
+  return <OpeningBalanceForm key={`${slug}:${entity.legalEntityId ?? ''}`} slug={slug} />;
+}
+
+function OpeningBalanceForm({ slug }: { slug: string }) {
   const t = useTranslations('openingBalance');
   const f = useFormat();
-  const { slug } = useParams({ strict: false }) as { slug: string };
+  const orgCurrency = useOrgCurrency();
   const org = useQuery(orpc.org.get.queryOptions());
-  const accounts = useQuery(orpc.accounts.list.queryOptions());
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const bookCurrency = orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency.trim().toUpperCase() : orgCurrency;
+  const arAccount = isGlobalOrg ? '1100' : '131';
+  const apAccount = isGlobalOrg ? '2000' : '331';
   const [asOf, setAsOf] = useState('');
   const [file, setFile] = useState<FileState>({ status: 'none' });
   // One key per checked sheet: a retry after the step-up is the same posting.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
-  const allowed = canImportOpeningBalance(org.data?.role);
+  const allowed = orgMatchesSlug && canImportOpeningBalance(org.data?.role);
   // The file's problem and the missing date are linked to their fields (#1515).
   const fieldIds = useId();
   const asOfId = `${fieldIds}-as-of`;
@@ -65,12 +75,22 @@ function OpeningBalanceForm() {
 
   // Each entity has its own opening entry (#1280): checked and posted for the one chosen in the shell.
   const entity = useChosenEntity();
+  const accountsDate = isCalendarDate(asOf) ? dayAfterIso(asOf) : vietnamToday();
+  const accounts = useQuery({
+    ...orpc.accounts.list.queryOptions({
+      input: {
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        date: accountsDate,
+      },
+    }),
+    enabled: orgMatchesSlug && allowed && entity.ready,
+  });
   const input = file.status === 'read' && asOf && entity.ready ? { asOf, rows: file.rows, legalEntityId: entity.legalEntityId } : null;
   const post = useMutation(orpc.openingBalance.post.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries() }));
   // Once posted, the check is not run again (the invalidation after posting may still refresh it once).
   const preview = useQuery({
     ...orpc.openingBalance.preview.queryOptions({ input: input ?? { asOf: '2000-01-01', rows: [] } }),
-    enabled: input !== null && allowed && !post.data,
+    enabled: input !== null && orgMatchesSlug && allowed && !post.data,
   });
   const stepUp = isStepUpRequired(post.error);
 
@@ -95,11 +115,27 @@ function OpeningBalanceForm() {
     }
   };
 
-  // The accounts in use (#319): the TT133 chart and the org's active sub-accounts.
-  const download = () =>
-    saveBytes(buildTemplate((accounts.data ?? []).filter((a) => a.active)), t('templateFile', { org: getCurrentOrg() ?? 'org' }));
+  // Active accounts for the chosen entity and effective date (TT133, TT99, US GAAP, UK GAAP, or IFRS for SMEs).
+  const download = () => {
+    if (!orgMatchesSlug || !accounts.data) return;
+    saveBytes(
+      buildTemplate(
+        accounts.data.filter((a) => a.active),
+        { isGlobal: isGlobalOrg, bookCurrency },
+      ),
+      t('templateFile', { org: org.data?.slug ?? getCurrentOrg() ?? 'org' }),
+    );
+  };
 
-  if (org.isPending) {
+  if (org.error) {
+    return (
+      <>
+        <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
+        <ErrorText>{errorMessage(org.error)}</ErrorText>
+      </>
+    );
+  }
+  if (org.isPending || !orgMatchesSlug) {
     return (
       <div className="accounting-shimmer space-y-4" data-testid="opening-balance-skeleton">
         <div className="mb-6 space-y-2">
@@ -126,18 +162,26 @@ function OpeningBalanceForm() {
   const skipped = (data?.rows.length ?? 0) - shown.length;
   const rowsWithErrors = shown.filter((r) => r.errors.length > 0).length;
   const sendPost = () => {
-    if (input) post.mutate({ ...input, idempotencyKey });
+    if (input && orgMatchesSlug) post.mutate({ ...input, idempotencyKey });
   };
 
   return (
     <>
       <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       <div className="accounting-entry-reveal space-y-4">
-        <OpeningInvoiceCarryOverBanner />
+        <OpeningInvoiceCarryOverBanner enabled={orgMatchesSlug} />
         <Card className="block p-4">
           <h2 className="text-sm font-medium text-foreground">{t('stepTemplate')}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">{t('templateHint')}</p>
-          <Button className="mt-3 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" variant="outline" onClick={download} disabled={!accounts.data}>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {isGlobalOrg ? t('templateHintGlobal', { currency: bookCurrency }) : t('templateHint')}
+          </p>
+          <Button
+            className="mt-3 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            variant="outline"
+            onClick={download}
+            disabled={!orgMatchesSlug || !accounts.data}
+            data-testid="opening-balance-download-template-btn"
+          >
             {t('downloadTemplate')}
           </Button>
         </Card>
@@ -230,7 +274,11 @@ function OpeningBalanceForm() {
                   {t('totals', { debit: f.money(data.totals.debit), credit: f.money(data.totals.credit) })}{' '}
                   {data.totals.difference !== '0' && <span className="text-destructive">{t('difference', { difference: f.money(data.totals.difference) })}</span>}
                 </p>
-                {data.invoices > 0 && <p className="text-xs text-subtle-foreground">{t('invoicesSummary', { count: data.invoices })}</p>}
+                {data.invoices > 0 && (
+                  <p className="text-xs text-subtle-foreground">
+                    {isGlobalOrg ? t('invoicesSummaryGlobal', { count: data.invoices }) : t('invoicesSummary', { count: data.invoices })}
+                  </p>
+                )}
                 {skipped > 0 && <p className="text-xs text-subtle-foreground">{t('skipped', { count: skipped })}</p>}
                 {rowsWithErrors > 0 && <p className="text-sm text-destructive">{t('rowsWithErrors', { count: rowsWithErrors })}</p>}
                 {shown.length > 0 && (
@@ -270,7 +318,11 @@ function OpeningBalanceForm() {
                             ) : (
                               <ul className="space-y-0.5 text-xs text-destructive">
                                 {r.errors.map((code) => (
-                                  <li key={code}>{t(`rowErrors.${code}`)}</li>
+                                  <li key={code}>
+                                    {code === 'AMOUNT_FRACTION' && bookCurrency !== 'VND'
+                                      ? t('rowErrors.AMOUNT_FRACTION_GLOBAL', { currency: bookCurrency })
+                                      : t(`rowErrors.${code}`, { ar: arAccount, ap: apAccount, currency: bookCurrency })}
+                                  </li>
                                 ))}
                               </ul>
                             )}
@@ -339,7 +391,7 @@ function OpeningBalanceForm() {
             ) : null}
           </Card>
         )}
-        <OpeningInvoiceDraftPanel />
+        <OpeningInvoiceDraftPanel enabled={orgMatchesSlug} isGlobal={isGlobalOrg} bookCurrency={bookCurrency} />
       </div>
     </>
   );
