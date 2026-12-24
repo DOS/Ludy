@@ -320,7 +320,7 @@ export function RecurringTemplateSheet({
     }
   }, [open, template, regime]);
 
-  const errors = tried ? validateRecurringTemplateDraft(draft) : {};
+  const errors = tried ? validateRecurringTemplateDraft(draft, regime) : {};
 
   const save = useMutation({
     mutationFn: () =>
@@ -355,14 +355,14 @@ export function RecurringTemplateSheet({
   };
 
   const onVoucherTypeChange = (voucherType: RecurringExpenseVoucherType) => {
-    const nextCash = defaultCashAccountForVoucherType(voucherType);
+    const nextCash = defaultCashAccountForVoucherType(voucherType, regime);
     patch({ voucherType, cashAccount: nextCash });
   };
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setTried(true);
-    const bad = validateRecurringTemplateDraft(draft);
+    const bad = validateRecurringTemplateDraft(draft, regime);
     if (Object.keys(bad).length > 0) {
       focusFirstInvalid(event.currentTarget);
       return;

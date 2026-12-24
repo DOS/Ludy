@@ -37,7 +37,9 @@ export const EXPENSE_VARIANCE_MIN_AMOUNT_BY_CURRENCY: Readonly<Record<string, st
 export function expenseVarianceMinAmount(bookCurrency?: string): string {
   const code = (bookCurrency ?? 'VND').trim().toUpperCase();
   if (code === '' || code === 'VND') return EXPENSE_VARIANCE_MIN_AMOUNT;
-  return EXPENSE_VARIANCE_MIN_AMOUNT_BY_CURRENCY[code] ?? EXPENSE_VARIANCE_MIN_AMOUNT_DEFAULT_GLOBAL;
+  return Object.hasOwn(EXPENSE_VARIANCE_MIN_AMOUNT_BY_CURRENCY, code)
+    ? EXPENSE_VARIANCE_MIN_AMOUNT_BY_CURRENCY[code]!
+    : EXPENSE_VARIANCE_MIN_AMOUNT_DEFAULT_GLOBAL;
 }
 
 export const EXPENSE_VARIANCE_MIN_PERCENT = '30';
