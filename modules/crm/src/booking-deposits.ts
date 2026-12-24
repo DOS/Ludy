@@ -1,0 +1,914 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Booking Deposit Holds, VietQR info, deterministic bank-feed/Tingee matching, expiry sweep,
+// strictly human-only paid confirmation, and single deposit reminder email (#12388, Wave F2).
+// - AI/MCP/system actors NEVER confirm a booking deposit paid (enforced here AND by `ludy_crm.booking_deposit_guard()`).
+// - Deterministic matching runs via Finance port `finance.bank.booking_deposit_matches` (strictly live `provider = 'tingee'`,
+//   never `sandbox`, zero cross-module SQL) and works 100% with AI off.
+// - Confirming a deposit transitions `awaiting_deposit -> confirmed`, increments `revision` (closing pre-confirm manage links),
+//   queues confirmation mail + optional Google Meet + booking reminders, and NEVER auto-posts to the Finance ledger (#61).
+// - Expired unpaid holds (`awaiting_deposit` + `deposit_status = 'pending'` + `deposit_expires_at <= now`) are released
+//   by `crm.booking.expire_deposits` (system-only); staged `'proposed'` matches are NEVER auto-expired.
+import { z } from 'zod';
+import { sql } from 'kysely';
+import {
+  BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN,
+  vietnamDayOf,
+  zBookingDepositConfirm,
+  zBookingDepositDismiss,
+  zBookingDepositInfoQuery,
+  zBookingDepositRemind,
+  zBookingDepositSyncMatches,
+  zPublicBookingDepositVietQr,
+  type BookingDepositInfo,
+  type BookingDepositMatchSource,
+  type BookingDepositPaidSource,
+  type BookingDepositRemindResult,
+  type BookingDepositStatus,
+  type BookingDepositSyncMatchesResult,
+  type FinanceBookingDepositMatchCandidate,
+  type FinanceBookingDepositMatchResult,
+  type FinanceBookingDepositVietQrInfoResult,
+  type LocalizationPack,
+  type PublicBookingDepositVietQr,
+  type PublicPaymentCollectionView,
+} from '@ludy/kernel-contract';
+import type { MemberRole } from '@ludy/db';
+import { createMailMessage, isEmailUnsubscribed, isSuppressed, mailAddressHash } from '@ludy/kernel';
+import { money, vietQrForBank } from '@ludy/l10n-vn';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  BOOKING_MAIL_TEMPLATE,
+  SUBJECTS,
+  bookingOfCaller,
+  eventTypeOf,
+  eventsOf,
+  holdHosts,
+  meetReady,
+  queueBookingMails,
+  readableBooking,
+  scheduled,
+  wallTime,
+} from './bookings.ts';
+import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
+
+const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const EXPIRE_BATCH_MAX = 200;
+const SYNC_BOOKINGS_MAX = 200;
+const SYNC_PAGES_MAX = 5;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const iso = (value: Date | string): string => new Date(value).toISOString();
+
+function assertDirectHuman(actor: CommandContext['actor']): string {
+  if (actor.type !== 'user' || actor.mcp !== undefined) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng trực tiếp mới được xác nhận hoặc thay đổi trạng thái đặt cọc lịch hẹn');
+  }
+  return actor.userId;
+}
+
+export function buildLocalBookingDepositVietQr(params: {
+  bookingStatus: string;
+  depositStatus: BookingDepositStatus;
+  amount: string | null;
+  currency: string | null;
+  paymentCode: string | null;
+  expiresAt: Date | string | null;
+  paidAt: Date | string | null;
+  nowMs: number;
+  financeInfo: FinanceBookingDepositVietQrInfoResult | null;
+}): PublicBookingDepositVietQr | null {
+  if (
+    params.currency !== 'VND' ||
+    !params.amount ||
+    !params.paymentCode ||
+    !BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN.test(params.paymentCode)
+  ) {
+    return null;
+  }
+  const normalizedAmount = money(params.amount).toFixed(0);
+  if (money(normalizedAmount).lessThanOrEqualTo(0)) return null;
+
+  if (params.depositStatus === 'paid') {
+    const parsed = zPublicBookingDepositVietQr.safeParse({
+      status: 'paid',
+      transferCode: params.paymentCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode: null,
+      accountNumber: null,
+      qrData: null,
+      paidAt: params.paidAt ? iso(params.paidAt) : null,
+    });
+    return parsed.success ? parsed.data : null;
+  }
+
+  // Strictly withhold VietQR whenever the hold is not actively awaiting an unproposed, non-partial, unexpired deposit.
+  if (params.bookingStatus !== 'awaiting_deposit' || params.depositStatus !== 'pending') return null;
+  if (!params.expiresAt || new Date(params.expiresAt).getTime() <= params.nowMs) return null;
+  if (!params.financeInfo || params.financeInfo.hasPartialCollection) return null;
+
+  for (const candidate of params.financeInfo.bankCandidates) {
+    const bankCode = candidate.bankCode.trim().toUpperCase();
+    const accountNumber = candidate.accountNumber.replace(/\s+/g, '');
+    if (!bankCode || !accountNumber) continue;
+    const qrData = vietQrForBank(bankCode, {
+      accountNumber,
+      amount: normalizedAmount,
+      memo: params.paymentCode,
+    });
+    if (!qrData) continue;
+    const parsed = zPublicBookingDepositVietQr.safeParse({
+      status: 'pending',
+      transferCode: params.paymentCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode,
+      accountNumber,
+      qrData,
+      paidAt: null,
+    });
+    if (parsed.success) return parsed.data;
+  }
+  return null;
+}
+
+async function loadBookingDepositInfo(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed' | 'appEnabled' | 'query'>,
+  bookingId: string,
+  nowMs: number,
+): Promise<BookingDepositInfo> {
+  const row = await ctx.trx
+    .selectFrom('ludy_crm.booking')
+    .select([
+      'id',
+      'status',
+      'deposit_status',
+      'deposit_amount',
+      'deposit_currency',
+      'deposit_payment_code',
+      'deposit_expires_at',
+      'deposit_expired_at',
+      'deposit_proposed_at',
+      'deposit_proposed_source',
+      'deposit_proposed_ref_id',
+      'deposit_proposed_amount',
+      'deposit_paid_at',
+      'deposit_paid_source',
+      'deposit_paid_amount',
+      'deposit_reminded_at',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', bookingId)
+    .executeTakeFirst();
+  if (!row) throw new DomainError('BOOKING_NOT_FOUND', 404, 'Không tìm thấy lịch hẹn này');
+
+  const depositStatus = row.deposit_status as BookingDepositStatus;
+  const canShowPay =
+    row.status === 'awaiting_deposit' &&
+    depositStatus === 'pending' &&
+    row.deposit_expires_at !== null &&
+    new Date(row.deposit_expires_at).getTime() > nowMs;
+
+  const [setting, legalEntityId] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_crm.quote_setting')
+      .select(['bank_note'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst(),
+    resolveQuoteIssuerEntityId(ctx),
+  ]);
+
+  let financeInfo: FinanceBookingDepositVietQrInfoResult | null = null;
+  if (
+    (await isFinanceActive(ctx)) &&
+    legalEntityId &&
+    row.deposit_currency === 'VND' &&
+    row.deposit_amount !== null &&
+    depositStatus !== 'none'
+  ) {
+    const lookup = await ctx.query<FinanceBookingDepositVietQrInfoResult>('finance.bank.booking_deposit_vietqr_info', {
+      bookingId: row.id,
+      legalEntityId,
+      paymentCode: row.deposit_payment_code,
+      amount: money(row.deposit_amount).toFixed(0),
+      currency: 'VND',
+      depositStatus,
+      canShowPay,
+    });
+    if (lookup.status === 'ok') {
+      financeInfo = lookup.value;
+    }
+  }
+
+  const hasPartialCollection = financeInfo?.hasPartialCollection ?? false;
+  const rawPc = financeInfo?.paymentCollection ?? null;
+  const paymentCollection: PublicPaymentCollectionView | null =
+    (!canShowPay || hasPartialCollection) && rawPc?.status === 'pending' ? null : rawPc;
+
+  const vietQr = buildLocalBookingDepositVietQr({
+    bookingStatus: row.status,
+    depositStatus,
+    amount: row.deposit_amount,
+    currency: row.deposit_currency,
+    paymentCode: row.deposit_payment_code,
+    expiresAt: row.deposit_expires_at,
+    paidAt: row.deposit_paid_at,
+    nowMs,
+    financeInfo,
+  });
+
+  return {
+    bookingId: row.id,
+    bookingStatus: row.status,
+    depositStatus,
+    amount: row.deposit_amount !== null ? money(row.deposit_amount).toFixed(0) : null,
+    currency: row.deposit_currency,
+    paymentCode: row.deposit_payment_code,
+    expiresAt: row.deposit_expires_at ? iso(row.deposit_expires_at) : null,
+    expiredAt: row.deposit_expired_at ? iso(row.deposit_expired_at) : null,
+    proposedAt: row.deposit_proposed_at ? iso(row.deposit_proposed_at) : null,
+    proposedSource: (row.deposit_proposed_source as BookingDepositMatchSource | null) ?? null,
+    proposedRefId: row.deposit_proposed_ref_id,
+    proposedAmount: row.deposit_proposed_amount !== null ? money(row.deposit_proposed_amount).toFixed(0) : null,
+    paidAt: row.deposit_paid_at ? iso(row.deposit_paid_at) : null,
+    paidSource: (row.deposit_paid_source as BookingDepositPaidSource | null) ?? null,
+    paidAmount: row.deposit_paid_amount !== null ? money(row.deposit_paid_amount).toFixed(0) : null,
+    remindedAt: row.deposit_reminded_at ? iso(row.deposit_reminded_at) : null,
+    // Withhold bankNote whenever the hold is not actively payable or already has a partial/paid collection (#12388).
+    bankNote: canShowPay && !hasPartialCollection ? (setting?.bank_note ?? null) : null,
+    vietQr,
+    paymentCollection,
+    hasPartialCollection,
+  };
+}
+
+// Read deposit state, VietQR / Tingee collection info, and bank fallback note for a booking (#12388).
+export const bookingDepositInfo = defineQuery({
+  name: 'crm.booking.deposit_info',
+  input: zBookingDepositInfoQuery,
+  access: STAFF,
+  handler: async (ctx, input): Promise<BookingDepositInfo> => {
+    await readableBooking(ctx, input.bookingId);
+    return loadBookingDepositInfo(ctx, input.bookingId, Date.now());
+  },
+});
+
+// System-only hold expiry sweep (`crm.booking.expire_deposits`, #12388):
+// Releases up to 200 expired unpaid holds (`status = 'awaiting_deposit'`, `deposit_status = 'pending'`,
+// `deposit_expires_at <= now`) by cancelling their held calendar events and moving the booking to `deposit_expired`.
+// NEVER expires a booking whose deposit match is already staged (`deposit_status = 'proposed'`).
+export const bookingExpireDeposits = defineCommand({
+  name: 'crm.booking.expire_deposits',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx): Promise<{ expired: number; bookingIds: string[] }> => {
+    const due = await ctx.trx
+      .selectFrom('ludy_crm.booking')
+      .select(['id', 'calendar_event_id', 'hold_event_ids', 'revision', 'party_id', 'party_unverified', 'event_type_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'awaiting_deposit')
+      .where('deposit_status', '=', 'pending')
+      .where('deposit_expires_at', '<=', ctx.now)
+      .orderBy('deposit_expires_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(EXPIRE_BATCH_MAX)
+      .forUpdate()
+      .execute();
+
+    if (due.length === 0) return { expired: 0, bookingIds: [] };
+
+    const bookingIds: string[] = [];
+    const eventIds: string[] = [];
+    for (const row of due) {
+      bookingIds.push(row.id);
+      if (row.calendar_event_id) eventIds.push(row.calendar_event_id);
+      for (const h of row.hold_event_ids) eventIds.push(h);
+    }
+
+    if (eventIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_kernel.calendar_event')
+        .set({ status: 'cancelled', cancelled_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', [...new Set(eventIds)])
+        .where('status', '=', 'active')
+        .execute();
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({
+        status: 'deposit_expired',
+        deposit_status: 'expired',
+        deposit_expired_at: ctx.now,
+        revision: sql`revision + 1`,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', bookingIds)
+      .where('status', '=', 'awaiting_deposit')
+      .where('deposit_status', '=', 'pending')
+      .execute();
+
+    ctx.audit({ expired: bookingIds.length, bookingIds });
+    return { expired: bookingIds.length, bookingIds };
+  },
+});
+
+// Deterministic bank-feed / live-Tingee matcher for awaiting-deposit bookings (#12388).
+// Callable by human editors or system worker after bank-feed sync / payment-collection webhook; refuses AI agents & MCP grants.
+// Always stages `deposit_status = 'proposed'` ONLY, never `'paid'`.
+export const bookingSyncDepositMatches = defineCommand({
+  name: 'crm.booking.sync_deposit_matches',
+  input: zBookingDepositSyncMatches,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF,
+  handler: async (ctx, input): Promise<BookingDepositSyncMatchesResult> => {
+    if (ctx.actor.type === 'agent' || (ctx.actor.type === 'user' && ctx.actor.mcp !== undefined)) {
+      throw new DomainError('FORBIDDEN', 403, 'Tác tử AI không được chạy khớp đặt cọc lịch hẹn');
+    }
+    if (!(await isFinanceActive(ctx))) return { checked: 0, proposed: 0, proposedBookingIds: [] };
+    const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+    if (!legalEntityId) return { checked: 0, proposed: 0, proposedBookingIds: [] };
+
+    let checked = 0;
+    const proposedBookingIds: string[] = [];
+    const maxPages = input.bookingId || input.referenceId ? 1 : SYNC_PAGES_MAX;
+    let cursor: { createdAt: Date; id: string } | null = null;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      let query = ctx.trx
+        .selectFrom('ludy_crm.booking')
+        .select(['id', 'deposit_payment_code', 'deposit_amount', 'deposit_currency', 'created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'awaiting_deposit')
+        .where('deposit_status', '=', 'pending')
+        .where('deposit_currency', '=', 'VND')
+        .where('deposit_payment_code', 'is not', null)
+        .where('deposit_amount', 'is not', null);
+      if (input.bookingId) query = query.where('id', '=', input.bookingId);
+      if (input.referenceId) {
+        const ref = input.referenceId.trim();
+        const upperRef = ref.toUpperCase();
+        if (UUID_RE.test(ref)) {
+          query = query.where('id', '=', ref);
+        } else if (BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN.test(upperRef)) {
+          query = query.where('deposit_payment_code', '=', upperRef);
+        } else {
+          break;
+        }
+      }
+      if (cursor) {
+        query = query.where(sql<boolean>`(created_at, id) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`);
+      }
+
+      const rows = await query.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(SYNC_BOOKINGS_MAX).execute();
+      if (rows.length === 0) break;
+
+      const candidates: FinanceBookingDepositMatchCandidate[] = rows.flatMap((row) => {
+        if (!row.deposit_payment_code || row.deposit_amount === null) return [];
+        const amount = money(row.deposit_amount).toFixed(0);
+        if (money(amount).lessThanOrEqualTo(0)) return [];
+        return [
+          {
+            bookingId: row.id,
+            legalEntityId,
+            paymentCode: row.deposit_payment_code,
+            amount,
+            currency: 'VND' as const,
+            createdOn: vietnamDayOf(row.created_at),
+          },
+        ];
+      });
+      checked += candidates.length;
+
+      if (candidates.length > 0) {
+        const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
+          bookings: candidates,
+        });
+        if (lookup.status !== 'ok') break;
+
+        for (const match of lookup.value.matches) {
+          const locked = await ctx.trx
+            .selectFrom('ludy_crm.booking')
+            .select([
+              'id',
+              'party_id',
+              'party_unverified',
+              'status',
+              'deposit_status',
+              'deposit_currency',
+              'deposit_payment_code',
+              'deposit_amount',
+              'deposit_dismissed_source',
+              'deposit_dismissed_ref_id',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', match.bookingId)
+            .forUpdate()
+            .executeTakeFirst();
+          if (!locked) continue;
+          if (locked.status !== 'awaiting_deposit' || locked.deposit_status !== 'pending') continue;
+          if (locked.deposit_currency !== 'VND' || locked.deposit_payment_code === null || locked.deposit_amount === null) continue;
+          if (!money(match.amount).equals(money(locked.deposit_amount))) continue;
+          if (
+            ctx.actor.type === 'system' &&
+            locked.deposit_dismissed_source === match.source &&
+            locked.deposit_dismissed_ref_id === match.refId
+          ) {
+            continue;
+          }
+
+          const claimedByOther = await ctx.trx
+            .selectFrom('ludy_crm.booking')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '<>', locked.id)
+            .where((eb) =>
+              eb.or([
+                eb.and([
+                  eb('deposit_status', '=', 'proposed'),
+                  eb('deposit_proposed_source', '=', match.source),
+                  eb('deposit_proposed_ref_id', '=', match.refId),
+                ]),
+                eb.and([
+                  eb('deposit_status', '=', 'paid'),
+                  eb('deposit_paid_source', '=', match.source),
+                  eb('deposit_paid_ref_id', '=', match.refId),
+                ]),
+              ]),
+            )
+            .limit(1)
+            .executeTakeFirst();
+          if (claimedByOther) continue;
+
+          await ctx.trx
+            .updateTable('ludy_crm.booking')
+            .set({
+              deposit_status: 'proposed',
+              deposit_proposed_at: ctx.now,
+              deposit_proposed_source: match.source,
+              deposit_proposed_ref_id: match.refId,
+              deposit_proposed_amount: money(match.amount).toFixed(),
+              deposit_dismissed_source: null,
+              deposit_dismissed_ref_id: null,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', locked.id)
+            .execute();
+
+          if (locked.party_id && !locked.party_unverified) {
+            await ctx.activity('kernel.party', locked.party_id, 'crm.booking.deposit_proposed', 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã');
+          }
+          proposedBookingIds.push(locked.id);
+        }
+      }
+
+      if (rows.length < SYNC_BOOKINGS_MAX) break;
+      const last = rows[rows.length - 1];
+      if (!last?.created_at) break;
+      cursor = { createdAt: last.created_at, id: last.id };
+    }
+
+    ctx.audit({ checked, proposed: proposedBookingIds.length, bookingIds: proposedBookingIds });
+    return { checked, proposed: proposedBookingIds.length, proposedBookingIds };
+  },
+});
+
+// Strictly human-only R2 confirmation of a booking deposit (#12388).
+// Transitions `awaiting_deposit -> confirmed`, increments `revision` (invalidating pre-confirm reminder manage links),
+// queues confirmation mail + optional Google Meet + booking reminders, and NEVER auto-posts to the Finance ledger (#61).
+export const bookingConfirmDeposit = defineCommand({
+  name: 'crm.booking.confirm_deposit',
+  input: zBookingDepositConfirm,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: STAFF,
+  target: (input) => ({ type: 'crm.booking', id: input.bookingId }),
+  handler: async (ctx, input): Promise<BookingDepositInfo> => {
+    const userId = assertDirectHuman(ctx.actor);
+    const booking = await bookingOfCaller(ctx, input.bookingId);
+    if (booking.deposit_status === 'paid') {
+      throw new DomainError('BOOKING_DEPOSIT_ALREADY_PAID', 409, 'Khoản đặt cọc của lịch hẹn này đã được xác nhận');
+    }
+    if (booking.status !== 'awaiting_deposit' || booking.deposit_amount === null || booking.deposit_currency !== 'VND') {
+      throw new DomainError('BOOKING_DEPOSIT_NOT_AWAITING', 409, 'Lịch hẹn này không ở trạng thái chờ đặt cọc');
+    }
+
+    let paidSource: BookingDepositPaidSource;
+    let paidRefId: string | null;
+    if (input.mode === 'confirm_proposal') {
+      if (
+        booking.deposit_status !== 'proposed' ||
+        booking.deposit_proposed_source === null ||
+        booking.deposit_proposed_amount === null ||
+        !money(booking.deposit_proposed_amount).equals(money(booking.deposit_amount))
+      ) {
+        throw new DomainError('BOOKING_DEPOSIT_PROPOSAL_MISSING', 409, 'Lịch hẹn này chưa có đề xuất khớp đặt cọc hợp lệ');
+      }
+      paidSource = booking.deposit_proposed_source as BookingDepositPaidSource;
+      paidRefId = booking.deposit_proposed_ref_id;
+    } else {
+      if (booking.deposit_status !== 'pending' && booking.deposit_status !== 'proposed') {
+        throw new DomainError('BOOKING_DEPOSIT_NOT_AWAITING', 409, 'Lịch hẹn này không thể xác nhận đặt cọc thủ công ở trạng thái hiện tại');
+      }
+      paidSource = 'manual';
+      paidRefId = null;
+    }
+
+    const type = await eventTypeOf(ctx, booking.event_type_id);
+    const held = await holdHosts(ctx, await eventsOf(ctx, booking));
+    const wantsMeet = type.location_kind === 'google_meet';
+    const meet =
+      wantsMeet &&
+      type.assignment === 'single' &&
+      held.length === 1 &&
+      booking.calendar_event_id !== null &&
+      (await meetReady(ctx, held[0]!.userId));
+
+    if (meet && booking.calendar_event_id) {
+      await ctx.trx
+        .updateTable('ludy_kernel.calendar_event')
+        .set({ conference: true })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', booking.calendar_event_id)
+        .execute();
+    }
+
+    const nextRevision = booking.revision + 1;
+    const paidAmount = money(booking.deposit_amount).toFixed();
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({
+        status: 'confirmed',
+        revision: nextRevision,
+        meeting_state: meet ? 'pending' : wantsMeet ? 'failed' : 'none',
+        deposit_status: 'paid',
+        deposit_paid_at: ctx.now,
+        deposit_paid_by: userId,
+        deposit_paid_source: paidSource,
+        deposit_paid_ref_id: paidRefId,
+        deposit_paid_amount: paidAmount,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.id)
+      .execute();
+
+    if (booking.party_id && !booking.party_unverified) {
+      const tz = held[0]?.hours.timeZone ?? booking.time_zone;
+      await ctx.activity(
+        'kernel.party',
+        booking.party_id,
+        'crm.booking.deposit_confirmed',
+        `Xác nhận đặt cọc lịch hẹn ${type.title} lúc ${wallTime(tz, new Date(booking.starts_at).getTime())}`,
+      );
+    }
+
+    ctx.audit({
+      bookingId: booking.id,
+      eventTypeId: type.id,
+      mode: input.mode,
+      source: paidSource,
+      refId: paidRefId,
+      ...(wantsMeet ? { meet: meet ? 'pending' : 'failed' } : {}),
+    });
+
+    if (meet) {
+      await ctx.emit('crm.booking.meeting_pending', { booking_id: booking.id });
+    } else if (held.length > 0) {
+      // User-actor confirmation mails the visitor alone (ludy_kernel.member_emails is worker-only).
+      await queueBookingMails(ctx, 'confirmed', { ...booking, revision: nextRevision }, type, held, false);
+    }
+    await scheduled(ctx, booking.id, booking.starts_at);
+    return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
+  },
+});
+
+// Strictly human-only dismissal of a staged booking deposit proposal (`proposed -> pending`, #12388).
+export const bookingDismissDepositProposal = defineCommand({
+  name: 'crm.booking.dismiss_deposit_proposal',
+  input: zBookingDepositDismiss,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF,
+  target: (input) => ({ type: 'crm.booking', id: input.bookingId }),
+  handler: async (ctx, input): Promise<BookingDepositInfo> => {
+    assertDirectHuman(ctx.actor);
+    const booking = await bookingOfCaller(ctx, input.bookingId);
+    if (booking.status !== 'awaiting_deposit' || booking.deposit_status !== 'proposed') {
+      throw new DomainError('BOOKING_DEPOSIT_PROPOSAL_MISSING', 409, 'Lịch hẹn này không có đề xuất khớp đặt cọc đang chờ xác nhận');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({
+        deposit_status: 'pending',
+        deposit_proposed_at: null,
+        deposit_proposed_source: null,
+        deposit_proposed_ref_id: null,
+        deposit_proposed_amount: null,
+        deposit_dismissed_source: booking.deposit_proposed_source,
+        deposit_dismissed_ref_id: booking.deposit_proposed_ref_id,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.id)
+      .execute();
+
+    ctx.audit({
+      bookingId: booking.id,
+      dismissedRefId: booking.deposit_proposed_ref_id,
+    });
+    return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
+  },
+});
+
+// Queue ONE transactional deposit reminder email for an awaiting-deposit booking (#12388).
+// Sends through Ludy's fixed `crm.booking` template (`kind: 'deposit_remind'`) with the manage link `#m=<token>`
+// so the visitor can open the VietQR payment panel again; refuses expired, already-reminded, proposed, paid,
+// partially-collected, suppressed, or unsubscribed recipients fail-closed.
+export const bookingSendDepositReminder = defineCommand({
+  name: 'crm.booking.send_deposit_reminder',
+  input: zBookingDepositRemind,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: STAFF,
+  target: (input) => ({ type: 'crm.booking', id: input.bookingId }),
+  handler: async (ctx, input): Promise<BookingDepositRemindResult> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    const userId = ctx.actor.userId;
+    const booking = await bookingOfCaller(ctx, input.bookingId);
+    if (
+      booking.status !== 'awaiting_deposit' ||
+      booking.deposit_status !== 'pending' ||
+      booking.deposit_amount === null ||
+      booking.deposit_currency !== 'VND' ||
+      booking.deposit_payment_code === null ||
+      booking.deposit_expires_at === null
+    ) {
+      throw new DomainError('BOOKING_DEPOSIT_NOT_PENDING', 409, 'Chỉ gửi nhắc đặt cọc cho lịch hẹn đang chờ đặt cọc chưa có khoản khớp');
+    }
+    if (new Date(booking.deposit_expires_at).getTime() <= ctx.now.getTime()) {
+      throw new DomainError('BOOKING_DEPOSIT_EXPIRED', 409, 'Thời hạn giữ chỗ đặt cọc của lịch hẹn này đã hết');
+    }
+    if (booking.deposit_reminded_at !== null) {
+      throw new DomainError('BOOKING_DEPOSIT_REMINDER_ALREADY_SENT', 409, 'Lịch hẹn này đã được gửi email nhắc đặt cọc rồi');
+    }
+
+    // Double-payment safety: refuse sending a payment reminder if Tingee already recorded a partial or paid collection.
+    const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+    if ((await isFinanceActive(ctx)) && legalEntityId) {
+      const lookup = await ctx.query<FinanceBookingDepositVietQrInfoResult>('finance.bank.booking_deposit_vietqr_info', {
+        bookingId: booking.id,
+        legalEntityId,
+        paymentCode: booking.deposit_payment_code,
+        amount: money(booking.deposit_amount).toFixed(0),
+        currency: 'VND',
+        depositStatus: 'pending',
+        canShowPay: true,
+      });
+      if (lookup.status === 'ok' && (lookup.value.hasPartialCollection || lookup.value.paymentCollection?.status === 'paid')) {
+        throw new DomainError(
+          'BOOKING_DEPOSIT_NOT_PENDING',
+          409,
+          'Lịch hẹn này đã ghi nhận khoản thu từ cổng thanh toán, hãy kiểm tra trước khi gửi nhắc đặt cọc',
+        );
+      }
+    }
+
+    const email = booking.email?.trim() ?? null;
+    if (!email || email.length < 3 || email.length > 254 || !z.email().safeParse(email).success) {
+      throw new DomainError('BOOKING_EMAIL_REQUIRED', 422, 'Lịch hẹn này chưa có email hợp lệ của khách để gửi nhắc đặt cọc');
+    }
+    const emailHash = await mailAddressHash(ctx, email);
+    if (
+      (await isSuppressed(ctx, emailHash, 'transactional', ctx.now)) ||
+      (await isSuppressed(ctx, emailHash, 'marketing', ctx.now)) ||
+      (await isEmailUnsubscribed(ctx, email, booking.party_id))
+    ) {
+      throw new DomainError(
+        'BOOKING_EMAIL_SUPPRESSED',
+        422,
+        'Địa chỉ email này đã từ chối nhận thư hoặc đang bị chặn nên không thể gửi nhắc đặt cọc',
+      );
+    }
+
+    const type = await eventTypeOf(ctx, booking.event_type_id);
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['slug', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+    const note = input.note?.trim() ? input.note.trim() : null;
+    const depositAmount = money(booking.deposit_amount).toFixed(0);
+    const mail = await createMailMessage(ctx, {
+      stream: 'transactional',
+      source: 'crm.booking.deposit_remind',
+      sourceId: booking.id,
+      templateKey: BOOKING_MAIL_TEMPLATE,
+      to: email,
+      subject: SUBJECTS.deposit_remind.visitor(type.title).slice(0, 300),
+      payload: {
+        kind: 'deposit_remind',
+        recipient: 'visitor',
+        bookingId: booking.id,
+        revision: booking.revision,
+        org: tenant.slug,
+        orgName: tenant.name,
+        type: type.slug,
+        title: type.title,
+        startsAt: iso(booking.starts_at),
+        endsAt: iso(booking.ends_at),
+        timeZone: booking.time_zone,
+        locationKind: type.location_kind,
+        location: type.location_value,
+        depositAmount,
+        depositCurrency: 'VND',
+        depositPaymentCode: booking.deposit_payment_code,
+        depositExpiresAt: iso(booking.deposit_expires_at),
+        ...(note ? { note } : {}),
+      },
+      status: 'queued',
+    });
+    if (mail.status === 'suppressed') {
+      throw new DomainError('BOOKING_EMAIL_SUPPRESSED', 422, 'Địa chỉ email này đang bị chặn nên không thể gửi nhắc đặt cọc');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({ deposit_reminded_at: ctx.now, deposit_reminded_by: userId })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.id)
+      .execute();
+
+    if (booking.party_id && !booking.party_unverified) {
+      await ctx.activity('kernel.party', booking.party_id, 'crm.booking.deposit_reminded', `Đã gửi email nhắc đặt cọc lịch hẹn ${type.title}`);
+    }
+    ctx.audit({ bookingId: booking.id, eventTypeId: type.id, mailId: mail.id, hasNote: note !== null });
+    return { bookingId: booking.id, mailId: mail.id, remindedAt: ctx.now.toISOString() };
+  },
+});
+
+export interface BookingDepositReminderSource {
+  bookingId: string;
+  eventTypeId: string;
+  bookingTitle: string;
+  typeSlug: string;
+  startsAt: string;
+  endsAt: string;
+  timeZone: string;
+  depositAmount: string;
+  depositCurrency: 'VND';
+  paymentCode: string;
+  expiresAt: string;
+  orgSlug: string;
+  orgName: string;
+  hasVietQr: boolean;
+  bankNote: string | null;
+  localizationPack: LocalizationPack;
+  aiBlocked: boolean;
+}
+
+// Read-only minimal non-PII facts for Dy's booking deposit reminder drafting (zero visitor name/email/phone/note).
+// Enforces ALL AI kill switches: global `ai`, org/module `kill_switch`, and `conversation_setting.auto_draft`.
+export const bookingDepositReminderSource = defineQuery({
+  name: 'crm.booking.deposit_reminder_source',
+  input: zBookingDepositInfoQuery,
+  access: STAFF,
+  handler: async (ctx, input): Promise<BookingDepositReminderSource> => {
+    await readableBooking(ctx, input.bookingId);
+    const row = await ctx.trx
+      .selectFrom('ludy_crm.booking as b')
+      .innerJoin('ludy_crm.event_type as e', (j) => j.onRef('e.org_id', '=', 'b.org_id').onRef('e.id', '=', 'b.event_type_id'))
+      .select([
+        'b.id',
+        'b.event_type_id',
+        'b.status',
+        'b.starts_at',
+        'b.ends_at',
+        'b.time_zone',
+        'b.deposit_status',
+        'b.deposit_amount',
+        'b.deposit_currency',
+        'b.deposit_payment_code',
+        'b.deposit_expires_at',
+        'e.title',
+        'e.slug',
+      ])
+      .where('b.org_id', '=', ctx.orgId)
+      .where('b.id', '=', input.bookingId)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('BOOKING_NOT_FOUND', 404, 'Không tìm thấy lịch hẹn này');
+    if (
+      row.status !== 'awaiting_deposit' ||
+      row.deposit_status !== 'pending' ||
+      row.deposit_amount === null ||
+      row.deposit_currency !== 'VND' ||
+      row.deposit_payment_code === null ||
+      row.deposit_expires_at === null
+    ) {
+      throw new DomainError('BOOKING_DEPOSIT_NOT_PENDING', 409, 'Chỉ soạn lời nhắc đặt cọc cho lịch hẹn đang chờ đặt cọc chưa có khoản khớp');
+    }
+    if (new Date(row.deposit_expires_at).getTime() <= Date.now()) {
+      throw new DomainError('BOOKING_DEPOSIT_EXPIRED', 409, 'Thời hạn giữ chỗ đặt cọc của lịch hẹn này đã hết');
+    }
+
+    const [tenant, setting, legalEntityId, gateResult] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['slug', 'name', 'localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirstOrThrow(),
+      ctx.trx
+        .selectFrom('ludy_crm.quote_setting')
+        .select(['bank_note'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      resolveQuoteIssuerEntityId(ctx),
+      sql<{ blocked: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+          )
+          OR NOT coalesce((SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid), true)
+        ) AS blocked`.execute(ctx.trx),
+    ]);
+
+    const aiBlocked = gateResult.rows[0]?.blocked === true;
+    const depositAmount = money(row.deposit_amount).toFixed(0);
+    let hasVietQr = false;
+    if ((await isFinanceActive(ctx)) && legalEntityId) {
+      const lookup = await ctx.query<FinanceBookingDepositVietQrInfoResult>('finance.bank.booking_deposit_vietqr_info', {
+        bookingId: row.id,
+        legalEntityId,
+        paymentCode: row.deposit_payment_code,
+        amount: depositAmount,
+        currency: 'VND',
+        depositStatus: 'pending',
+        canShowPay: true,
+      });
+      if (lookup.status === 'ok') {
+        const info = lookup.value;
+        if (info.hasPartialCollection || info.paymentCollection?.status === 'paid') {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_NOT_PENDING',
+            409,
+            'Lịch hẹn này đã ghi nhận khoản thu từ cổng thanh toán, hãy kiểm tra trước khi nhắc đặt cọc',
+          );
+        }
+        const pcPending = info.paymentCollection?.status === 'pending' && Boolean(info.paymentCollection.qrData);
+        const localQr =
+          buildLocalBookingDepositVietQr({
+            bookingStatus: row.status,
+            depositStatus: 'pending',
+            amount: depositAmount,
+            currency: 'VND',
+            paymentCode: row.deposit_payment_code,
+            expiresAt: row.deposit_expires_at,
+            paidAt: null,
+            nowMs: Date.now(),
+            financeInfo: info,
+          }) !== null;
+        hasVietQr = pcPending || localQr;
+      }
+    }
+
+    return {
+      bookingId: row.id,
+      eventTypeId: row.event_type_id,
+      bookingTitle: row.title,
+      typeSlug: row.slug,
+      startsAt: iso(row.starts_at),
+      endsAt: iso(row.ends_at),
+      timeZone: row.time_zone,
+      depositAmount,
+      depositCurrency: 'VND',
+      paymentCode: row.deposit_payment_code,
+      expiresAt: iso(row.deposit_expires_at),
+      orgSlug: tenant.slug,
+      orgName: tenant.name.trim() || 'Shop',
+      hasVietQr,
+      bankNote: setting?.bank_note ?? null,
+      localizationPack: tenant.localization_pack === 'global' ? 'global' : 'vn',
+      aiBlocked,
+    };
+  },
+});
+
+export const bookingDepositCommands = [
+  bookingExpireDeposits,
+  bookingSyncDepositMatches,
+  bookingConfirmDeposit,
+  bookingDismissDepositProposal,
+  bookingSendDepositReminder,
+];
+
+export const bookingDepositQueries = [
+  bookingDepositInfo,
+  bookingDepositReminderSource,
+];

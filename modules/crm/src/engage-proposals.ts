@@ -22,6 +22,7 @@ import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-ru
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
 import { bookingCancel, bookingCreate, bookingMove, bookingRebookInvite } from './bookings.ts';
+import { bookingSendDepositReminder } from './booking-deposits.ts';
 import { bookingZnsRemind } from './booking-zns.ts';
 import { orderZnsNotify } from './order-zns.ts';
 import { whatsappTemplateSend } from './whatsapp-templates.ts';
@@ -390,6 +391,27 @@ export const bookingRebookInviteApproved = defineCommand({
     const invited = await ctx.run<Record<string, unknown>>('crm.booking.rebook_invite', input.payload);
     ctx.audit({ approved_command: 'crm.booking.rebook_invite' });
     return invited;
+  },
+});
+
+// Proposal-only twin for Dy sending ONE transactional booking deposit reminder email (#12388, Wave F2):
+// Dy proposes via `ludy_booking_send_deposit_reminder`; a human approves in the Inbox before
+// `crm.booking.send_deposit_reminder` runs as the approving human (enforcing pending hold, non-expired,
+// non-suppressed, and once-only checks).
+export const bookingSendDepositReminderApproved = defineCommand({
+  name: 'crm.booking.send_deposit_reminder_approved',
+  input: zApprovedCall(bookingSendDepositReminder.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.booking_deposit_reminder_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.booking', id: input.payload.bookingId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const reminded = await ctx.run<Record<string, unknown>>('crm.booking.send_deposit_reminder', input.payload);
+    ctx.audit({ approved_command: 'crm.booking.send_deposit_reminder' });
+    return reminded;
   },
 });
 
@@ -775,6 +797,7 @@ export const crmEngageProposalCommands = [
   bookingMoveApproved,
   bookingCancelApproved,
   bookingRebookInviteApproved,
+  bookingSendDepositReminderApproved,
   bookingZnsRemindApproved,
   orderZnsNotifyApproved,
   whatsappTemplateSendApproved,

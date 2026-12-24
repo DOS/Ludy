@@ -7,7 +7,7 @@ import { foldWord } from './search-fold.ts';
 
 export type BookingsWorkspaceTab = 'bookings' | 'event-types';
 export type BookingPeriodFilter = 'upcoming' | 'past';
-export type BookingStatusFilter = '' | 'confirmed' | 'cancelled' | 'no_show';
+export type BookingStatusFilter = '' | 'awaiting_deposit' | 'confirmed' | 'cancelled' | 'no_show' | 'deposit_expired';
 export type BookingDealFilter = '' | 'linked' | 'suggested' | 'unlinked';
 export type BookingReviewFilter = '' | 'needs_review';
 export type EventTypeActiveFilter = 'all' | 'active' | 'archived';
@@ -58,14 +58,15 @@ function matchesTokens(haystackParts: ReadonlyArray<string | null | undefined>, 
   return tokens.every((token) => words.some((word) => word.startsWith(token)));
 }
 
-/** True when a booking still needs staff confirmation for an unverified contact or (when enabled) unproven Zalo ZNS consent. */
+/** True when a booking still needs staff confirmation for an unverified contact, staged deposit match, or (when enabled) unproven Zalo ZNS consent. */
 export function bookingNeedsReview(booking: BookingItem, options?: { znsVisible?: boolean }): boolean {
   const znsVisible = options?.znsVisible ?? true;
   const unverifiedContact = Boolean(booking.partyId && booking.partyUnverified);
+  const depositProposed = booking.deposit?.status === 'proposed';
   const unprovenZns = Boolean(
     znsVisible && booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded && !booking.znsConsent.proven,
   );
-  return unverifiedContact || unprovenZns;
+  return unverifiedContact || depositProposed || unprovenZns;
 }
 
 /** Number of active popover filters (excluding the inline search box). */
@@ -113,6 +114,7 @@ export function filterBookings(
           booking.eventType.title,
           booking.eventType.slug,
           booking.deal?.title,
+          booking.deposit?.paymentCode,
           hosts,
         ],
         filter.search,

@@ -536,6 +536,16 @@ import {
   zBookingDealChanged,
   zBookingDealLink,
   zBookingDealUnlink,
+  zBookingDepositConfirm,
+  zBookingDepositDismiss,
+  zBookingDepositInfo,
+  zBookingDepositInfoQuery,
+  zBookingDepositRemind,
+  zBookingDepositRemindResult,
+  zBookingDepositReminderDraft,
+  zBookingDepositReminderDraftInput,
+  zBookingDepositSyncMatches,
+  zBookingDepositSyncMatchesResult,
   zBookingItem,
   zBookingListQuery,
   zBookingMarkNoShow,
@@ -1458,6 +1468,13 @@ export const crmContract = {
     // Booking no-show mark/undo (within 24h) and single rebook invite email (#8185).
     markNoShow: oc.input(zBookingMarkNoShow).output(z.strictObject({ bookingId: z.string(), status: z.enum(['confirmed', 'no_show']), noShowAt: z.string().nullable() })),
     rebookInvite: oc.input(zBookingRebookInvite).output(z.strictObject({ bookingId: z.string(), mailId: z.string(), rebookInvitedAt: z.string() })),
+    // Booking deposits & VietQR pre-payment holds (#12388, Wave F2).
+    depositInfo: oc.input(zBookingDepositInfoQuery).output(zBookingDepositInfo),
+    confirmDeposit: oc.input(zBookingDepositConfirm).output(zBookingDepositInfo),
+    dismissDepositProposal: oc.input(zBookingDepositDismiss).output(zBookingDepositInfo),
+    syncDepositMatches: oc.input(zBookingDepositSyncMatches).output(zBookingDepositSyncMatchesResult),
+    sendDepositReminder: oc.input(zBookingDepositRemind).output(zBookingDepositRemindResult),
+    draftDepositReminder: oc.input(zBookingDepositReminderDraftInput).output(zBookingDepositReminderDraft),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.

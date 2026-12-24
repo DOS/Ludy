@@ -229,6 +229,32 @@ export const zEngageWakeCrm = z.strictObject({
     )
     .max(ENGAGE_WAKE_ROWS_MAX)
     .optional(),
+  // Active awaiting_deposit bookings with pending deposit approaching expiry or waiting > 15m (#12388): ids, Vietnam day, decimal amount, currency (zero PII).
+  bookingsDepositPending: z
+    .array(
+      z.strictObject({
+        bookingId: zId,
+        eventTypeId: zId,
+        expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
+  // Bookings whose deposit was confirmed paid by a person in the last 7 days (#12388): ids, Vietnam day, decimal amount, currency (zero PII).
+  bookingsDepositConfirmed: z
+    .array(
+      z.strictObject({
+        bookingId: zId,
+        eventTypeId: zId,
+        paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
 });
 export type EngageWakeCrm = z.infer<typeof zEngageWakeCrm>;
 export const zEngageWakeCrmInput = z.strictObject({
@@ -472,6 +498,8 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.quote_overdue', scope: 'ludy.engage.write' },
   { type: 'engage.booking_tomorrow', scope: 'ludy.engage.write' },
   { type: 'engage.booking_no_show', scope: 'ludy.engage.write' },
+  { type: 'engage.booking_deposit_pending', scope: 'ludy.engage.write' },
+  { type: 'engage.booking_deposit_confirmed', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
   { type: 'engage.email_welcome_missing', scope: 'ludy.engage.write' },

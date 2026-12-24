@@ -97,6 +97,7 @@ export async function engageAboutOf(
     case 'crm.booking.move_approved':
     case 'crm.booking.cancel_approved':
     case 'crm.booking.rebook_invite_approved':
+    case 'crm.booking.send_deposit_reminder_approved':
     case 'crm.booking.zns_remind_approved':
       return bookingAbout(trx, orgId, p, command);
     case 'crm.quote.send_approved':

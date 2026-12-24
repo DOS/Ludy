@@ -17,6 +17,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { BookingDeal } from './booking-deal.tsx';
+import { BookingDepositPanel } from './booking-deposit-panel.tsx';
 import { BookingPrepCard } from './booking-prep.tsx';
 import { ContactMeetingFacts } from './contact-meeting-facts.tsx';
 import { isCrmAiEnabled } from './crm-hygiene-badge.tsx';
@@ -106,10 +107,36 @@ export function BookingDetailSheet({
             <SheetTitle>{booking ? (booking.visitor.name ?? t('erased')) : t('detail.summaryHeading')}</SheetTitle>
             {booking && (
               <Badge
-                variant={booking.status === 'confirmed' ? 'success' : booking.status === 'no_show' ? 'warning' : 'outline'}
+                variant={
+                  booking.status === 'confirmed'
+                    ? 'success'
+                    : booking.status === 'no_show' || booking.status === 'awaiting_deposit'
+                      ? 'warning'
+                      : 'outline'
+                }
                 data-testid="booking-detail-status"
               >
-                {t(`status.${booking.status === 'confirmed' ? 'confirmed' : booking.status === 'no_show' ? 'no_show' : 'cancelled'}`)}
+                {t(
+                  `status.${
+                    booking.status === 'confirmed'
+                      ? 'confirmed'
+                      : booking.status === 'no_show'
+                        ? 'no_show'
+                        : booking.status === 'awaiting_deposit'
+                          ? 'awaiting_deposit'
+                          : booking.status === 'deposit_expired'
+                            ? 'deposit_expired'
+                            : 'cancelled'
+                  }`,
+                )}
+              </Badge>
+            )}
+            {booking?.deposit && booking.deposit.status !== 'none' && (
+              <Badge
+                variant={booking.deposit.status === 'paid' ? 'success' : booking.deposit.status === 'proposed' ? 'warning' : 'outline'}
+                data-testid="booking-detail-deposit-badge"
+              >
+                {t(`deposit.status.${booking.deposit.status}`)}
               </Badge>
             )}
             {booking?.rebookInvitedAt !== null && booking && (
@@ -249,6 +276,10 @@ export function BookingDetailSheet({
                     )}
                   </dl>
                 </section>
+
+                {booking.deposit && booking.deposit.status !== 'none' && (
+                  <BookingDepositPanel booking={booking} canEdit={editor} />
+                )}
 
                 {showSecurity && (
                   <section className="space-y-3 rounded-lg border border-border p-3.5" aria-label={t('detail.securityHeading')} data-testid="booking-detail-security">

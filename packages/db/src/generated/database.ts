@@ -1163,6 +1163,25 @@ export interface CrmBookingTable {
   rebook_invited_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   rebook_invited_by: string | null;
   deal_vouched_party_id: string | null;
+  deposit_amount: string | null;
+  deposit_currency: string | null;
+  deposit_status: Generated<string>;
+  deposit_payment_code: string | null;
+  deposit_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_expired_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_proposed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_proposed_source: string | null;
+  deposit_proposed_ref_id: string | null;
+  deposit_proposed_amount: string | null;
+  deposit_dismissed_source: string | null;
+  deposit_dismissed_ref_id: string | null;
+  deposit_paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_paid_by: string | null;
+  deposit_paid_source: string | null;
+  deposit_paid_ref_id: string | null;
+  deposit_paid_amount: string | null;
+  deposit_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_reminded_by: string | null;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -1459,6 +1478,10 @@ export interface CrmEventTypeTable {
   assignment: Generated<string>;
   co_host_user_ids: Generated<string[]>;
   due_back_days: number | null;
+  deposit_required: Generated<boolean>;
+  deposit_amount: string | null;
+  deposit_currency: Generated<string>;
+  deposit_hold_minutes: Generated<number>;
 }
 
 /** ludy_crm.import_batch */

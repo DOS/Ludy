@@ -105,6 +105,20 @@ import {
   type OrderMatchPaidIntent,
 } from './order-payment-match.ts';
 export { matchOrderBankCredits, type OrderMatchBankLine, type OrderMatchPaidIntent };
+import {
+  extractBookingDepositTransferCodes,
+  financeBookingDepositMatches,
+  financeBookingDepositVietQrInfo,
+  matchBookingDepositCredits,
+  type BookingDepositMatchBankLine,
+  type BookingDepositMatchPaidIntent,
+} from './booking-deposit-match.ts';
+export {
+  extractBookingDepositTransferCodes,
+  matchBookingDepositCredits,
+  type BookingDepositMatchBankLine,
+  type BookingDepositMatchPaidIntent,
+};
 import { paymentReminderCommands, paymentReminderQueries } from './payment-reminders.ts';
 import { financeAgingQuery } from './aging.ts';
 import { financeCashForecastQuery } from './cash-forecast.ts';
@@ -927,6 +941,8 @@ export const financeQueries: FinanceQueryList = [
   financeQuotePaymentMatches,
   financeOrderPaymentMatches,
   financeOrderVietQrInfo,
+  financeBookingDepositMatches,
+  financeBookingDepositVietQrInfo,
   ...paymentReminderQueries,
   ...einvoiceQueries,
   ...einvoiceCorrectionQueries,

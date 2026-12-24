@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Deterministic bank-feed, Tingee payment-collection matching, and VND bank account lookup for CRM Booking Deposits (#12388, Wave F2).
+// - Matches ONLY when BOTH exact decimal amount (decimal.js) AND exact unique booking deposit transfer code
+//   (whole alphanumeric token LDYDL[A-Z0-9]{8}) or exact deposit Tingee payment_collection_intent (`provider = 'tingee'`,
+//   strictly excluding `sandbox`) match with zero ambiguity.
+// - Partial amounts, non-VND rows, ambiguous bank lines, multi-code bank lines, and multi-credit bookings propose nothing.
+// - Read-only Finance ports called by CRM via ctx.query(...) so CRM never queries ludy_finance.* directly.
+import { sql } from 'kysely';
+import {
+  BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN,
+  vietnamDayOf,
+  zFinanceBookingDepositMatchQuery,
+  zFinanceBookingDepositVietQrInfoQuery,
+  type FinanceBookingDepositMatchCandidate,
+  type FinanceBookingDepositMatchItem,
+  type FinanceBookingDepositMatchResult,
+  type FinanceBookingDepositVietQrInfoResult,
+  type PublicPaymentCollectionView,
+} from '@ludy/kernel-contract';
+import type { MemberRole } from '@ludy/db';
+import { defineQuery } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
+import { orgBookCurrency } from './book-currency.ts';
+import { daysBetweenIsoDates } from './domain/bank-match.ts';
+import { foldVietnamese } from './domain/portal-status.ts';
+
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const DEPOSIT_CODE_TOKEN_RE = /(?<![A-Z0-9])LDYDL[A-Z0-9]{8}(?![A-Z0-9])/g;
+const BANK_LINE_MATCH_LIMIT = 1000;
+const PAID_INTENT_MATCH_LIMIT = 500;
+const MAX_LOOKBACK_DAYS = 90;
+
+export interface BookingDepositMatchBankLine {
+  id: string;
+  legalEntityId: string;
+  valueDate: string;
+  amount: string;
+  description: string;
+  reference: string | null;
+  ambiguous: boolean;
+}
+
+export interface BookingDepositMatchPaidIntent {
+  id: string;
+  legalEntityId: string;
+  referenceKind: 'deposit';
+  referenceId: string;
+  amount: string;
+  paidAmount: string;
+  currency: string;
+  paidOn: string;
+}
+
+export function extractBookingDepositTransferCodes(description: string, reference: string | null): Set<string> {
+  const combined = `${foldVietnamese(description)} ${foldVietnamese(reference ?? '')}`.toUpperCase();
+  const out = new Set<string>();
+  DEPOSIT_CODE_TOKEN_RE.lastIndex = 0;
+  for (const hit of combined.matchAll(DEPOSIT_CODE_TOKEN_RE)) {
+    out.add(hit[0]);
+  }
+  return out;
+}
+
+// Pure deterministic matcher for unit tests and finance.bank.booking_deposit_matches (#12388).
+// Returns at most one match per booking and per credit; ambiguous or partial matches return nothing.
+export function matchBookingDepositCredits(
+  bookings: readonly FinanceBookingDepositMatchCandidate[],
+  bankLines: readonly BookingDepositMatchBankLine[],
+  paidIntents: readonly BookingDepositMatchPaidIntent[],
+): FinanceBookingDepositMatchItem[] {
+  const codeCounts = new Map<string, number>();
+  const validBookings: FinanceBookingDepositMatchCandidate[] = [];
+  for (const b of bookings) {
+    if (b.currency !== 'VND') continue;
+    const code = b.paymentCode.toUpperCase();
+    if (!BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN.test(code)) continue;
+    try {
+      if (money(b.amount).lessThanOrEqualTo(0)) continue;
+    } catch {
+      continue;
+    }
+    codeCounts.set(code, (codeCounts.get(code) ?? 0) + 1);
+    validBookings.push({ ...b, paymentCode: code });
+  }
+
+  const byCode = new Map<string, FinanceBookingDepositMatchCandidate>();
+  const byId = new Map<string, FinanceBookingDepositMatchCandidate>();
+  for (const b of validBookings) {
+    if (codeCounts.get(b.paymentCode) !== 1) continue;
+    byCode.set(b.paymentCode, b);
+    byId.set(b.bookingId, b);
+  }
+  if (byCode.size === 0) return [];
+
+  const candidatesByBooking = new Map<string, FinanceBookingDepositMatchItem[]>();
+  const addCandidate = (bookingId: string, item: FinanceBookingDepositMatchItem) => {
+    const list = candidatesByBooking.get(bookingId);
+    if (list) list.push(item);
+    else candidatesByBooking.set(bookingId, [item]);
+  };
+
+  for (const line of bankLines) {
+    if (line.ambiguous) continue;
+    let lineAmount: ReturnType<typeof money>;
+    try {
+      lineAmount = money(line.amount);
+    } catch {
+      continue;
+    }
+    if (lineAmount.lessThanOrEqualTo(0)) continue;
+    const codes = extractBookingDepositTransferCodes(line.description, line.reference);
+    if (codes.size !== 1) continue;
+    const [code] = codes;
+    if (!code) continue;
+    const booking = byCode.get(code);
+    if (!booking) continue;
+    if (line.legalEntityId !== booking.legalEntityId) continue;
+    if (line.valueDate < booking.createdOn) continue;
+    if (!lineAmount.equals(money(booking.amount))) continue;
+    addCandidate(booking.bookingId, {
+      bookingId: booking.bookingId,
+      source: 'bank_feed',
+      refId: line.id,
+      amount: lineAmount.toFixed(),
+      matchedOn: line.valueDate,
+    });
+  }
+
+  for (const intent of paidIntents) {
+    if (intent.currency !== 'VND' || intent.referenceKind !== 'deposit') continue;
+    let intentAmount: ReturnType<typeof money>;
+    let paidAmount: ReturnType<typeof money>;
+    try {
+      intentAmount = money(intent.amount);
+      paidAmount = money(intent.paidAmount);
+    } catch {
+      continue;
+    }
+    if (intentAmount.lessThanOrEqualTo(0) || !paidAmount.equals(intentAmount)) continue;
+    const matched = new Set<FinanceBookingDepositMatchCandidate>();
+    const directById = byId.get(intent.referenceId);
+    const directByCode = byCode.get(intent.referenceId.toUpperCase());
+    if (directById && directById.legalEntityId === intent.legalEntityId) matched.add(directById);
+    if (directByCode && directByCode.legalEntityId === intent.legalEntityId) matched.add(directByCode);
+    if (matched.size !== 1) continue;
+    const [booking] = matched;
+    if (!booking) continue;
+    if (!intentAmount.equals(money(booking.amount))) continue;
+    addCandidate(booking.bookingId, {
+      bookingId: booking.bookingId,
+      source: 'payment_collection',
+      refId: intent.id,
+      amount: intentAmount.toFixed(),
+      matchedOn: intent.paidOn,
+    });
+  }
+
+  const chosen: FinanceBookingDepositMatchItem[] = [];
+  const refUsage = new Map<string, number>();
+  for (const list of candidatesByBooking.values()) {
+    const bankMatches = list.filter((m) => m.source === 'bank_feed');
+    const intentMatches = list.filter((m) => m.source === 'payment_collection');
+    if (bankMatches.length > 1 || intentMatches.length > 1) continue;
+    let picked: FinanceBookingDepositMatchItem | null = null;
+    if (intentMatches.length === 1 && bankMatches.length === 0) {
+      picked = intentMatches[0] ?? null;
+    } else if (bankMatches.length === 1 && intentMatches.length === 0) {
+      picked = bankMatches[0] ?? null;
+    } else if (intentMatches.length === 1 && bankMatches.length === 1) {
+      const intentMatch = intentMatches[0]!;
+      const bankMatch = bankMatches[0]!;
+      if (Math.abs(daysBetweenIsoDates(intentMatch.matchedOn, bankMatch.matchedOn)) <= 1) {
+        picked = intentMatch;
+      }
+    }
+    if (!picked) continue;
+    const refKey = `${picked.source}:${picked.refId.toLowerCase()}`;
+    refUsage.set(refKey, (refUsage.get(refKey) ?? 0) + 1);
+    chosen.push(picked);
+  }
+
+  return chosen.filter((m) => refUsage.get(`${m.source}:${m.refId.toLowerCase()}`) === 1);
+}
+
+function isoDateDaysAgo(now: Date, days: number): string {
+  return vietnamDayOf(new Date(now.getTime() - days * 86_400_000));
+}
+
+export const financeBookingDepositMatches = defineQuery({
+  name: 'finance.bank.booking_deposit_matches',
+  input: zFinanceBookingDepositMatchQuery,
+  access: REQUESTERS,
+  handler: async (ctx, input): Promise<FinanceBookingDepositMatchResult> => {
+    if (input.bookings.length === 0) return { matches: [] };
+    const entityIds = [...new Set(input.bookings.map((b) => b.legalEntityId))];
+    const exactAmounts = [...new Set(input.bookings.map((b) => money(b.amount).toFixed()))];
+    const earliestCreatedOn = input.bookings.reduce(
+      (min, b) => (b.createdOn < min ? b.createdOn : min),
+      input.bookings[0]!.createdOn,
+    );
+    const minWindowDate = isoDateDaysAgo(new Date(), MAX_LOOKBACK_DAYS);
+    const sinceDate = earliestCreatedOn > minWindowDate ? earliestCreatedOn : minWindowDate;
+
+    const bookCurrency = await orgBookCurrency(ctx);
+    let bankLines: BookingDepositMatchBankLine[] = [];
+    if (bookCurrency === 'VND') {
+      const lineRows = await ctx.trx
+        .selectFrom('ludy_finance.bank_line')
+        .select(['id', 'legal_entity_id', 'value_date', 'amount', 'description', 'bank_ref', 'ambiguous'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', 'in', entityIds)
+        .where('value_date', '>=', sinceDate)
+        .where('ambiguous', '=', false)
+        .where(sql<boolean>`pg_catalog.left(bank_account, 4) <> '1122'`)
+        .where(sql<boolean>`amount > 0`)
+        .where(sql<boolean>`amount = ANY(${exactAmounts}::numeric[])`)
+        .where(sql<boolean>`pg_catalog.upper(COALESCE(description, '') || ' ' || COALESCE(bank_ref, '')) LIKE '%LDYDL%'`)
+        .orderBy('value_date', 'desc')
+        .orderBy('id', 'desc')
+        .limit(BANK_LINE_MATCH_LIMIT + 1)
+        .execute();
+
+      if (lineRows.length > BANK_LINE_MATCH_LIMIT) return { matches: [] };
+      bankLines = lineRows.map((row) => ({
+        id: row.id,
+        legalEntityId: row.legal_entity_id,
+        valueDate:
+          typeof row.value_date === 'string'
+            ? row.value_date.slice(0, 10)
+            : new Date(row.value_date).toISOString().slice(0, 10),
+        amount: money(row.amount).toFixed(),
+        description: row.description,
+        reference: row.bank_ref,
+        ambiguous: row.ambiguous,
+      }));
+    }
+
+    const refIds = [
+      ...new Set(
+        input.bookings.flatMap((b) => [b.bookingId, b.paymentCode]),
+      ),
+    ];
+    // Strictly live provider = 'tingee' (never 'sandbox') to preserve sandbox isolation (#12388).
+    const intentRows = await ctx.trx
+      .selectFrom('ludy_finance.payment_collection_intent')
+      .select(['id', 'legal_entity_id', 'reference_kind', 'reference_id', 'amount', 'paid_amount', 'currency', 'paid_at', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', 'in', entityIds)
+      .where('provider', '=', 'tingee')
+      .where('reference_kind', '=', 'deposit')
+      .where('status', '=', 'paid')
+      .where('currency', '=', 'VND')
+      .where('reference_id', 'in', refIds)
+      .orderBy('created_at', 'desc')
+      .limit(PAID_INTENT_MATCH_LIMIT + 1)
+      .execute();
+
+    if (intentRows.length > PAID_INTENT_MATCH_LIMIT) return { matches: [] };
+    const paidIntents: BookingDepositMatchPaidIntent[] = intentRows.map((row) => ({
+      id: row.id,
+      legalEntityId: row.legal_entity_id,
+      referenceKind: 'deposit',
+      referenceId: row.reference_id,
+      amount: money(row.amount).toFixed(),
+      paidAmount: money(row.paid_amount).toFixed(),
+      currency: row.currency,
+      paidOn: vietnamDayOf(row.paid_at ?? row.created_at),
+    }));
+
+    return { matches: matchBookingDepositCredits(input.bookings, bankLines, paidIntents) };
+  },
+});
+
+// Read-only Finance port for booking deposit VietQR bank account + Tingee payment collection lookup (#12388).
+// Mirrors the exact Finance lookup logic used by the public booking deposit status/manage views.
+export const financeBookingDepositVietQrInfo = defineQuery({
+  name: 'finance.bank.booking_deposit_vietqr_info',
+  input: zFinanceBookingDepositVietQrInfoQuery,
+  access: ALL,
+  handler: async (ctx, input): Promise<FinanceBookingDepositVietQrInfoResult> => {
+    const depositAmount = money(input.amount).toFixed();
+    const refs = [input.bookingId, ...(input.paymentCode ? [input.paymentCode] : [])];
+
+    const intentRows = await ctx.trx
+      .selectFrom('ludy_finance.payment_collection_intent')
+      .select([
+        'provider',
+        'status',
+        'amount',
+        'paid_amount',
+        'currency',
+        'payment_url',
+        'qr_data',
+        'virtual_account_number',
+        'bank_code',
+        'expires_at',
+        'paid_at',
+        'created_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', input.legalEntityId)
+      .where('provider', '=', 'tingee')
+      .where('reference_kind', '=', 'deposit')
+      .where('reference_id', 'in', refs)
+      .orderBy('created_at', 'desc')
+      .limit(20)
+      .execute();
+
+    const nowMs = Date.now();
+    const hasPartialCollection = intentRows.some(
+      (i) => i.status === 'partial' || i.status === 'paid' || money(i.paid_amount).greaterThan(0),
+    );
+
+    const canOfferPendingPay =
+      input.canShowPay && input.depositStatus === 'pending' && !hasPartialCollection;
+
+    const eligibleIntents = intentRows
+      .filter((i): i is (typeof intentRows)[number] & { status: 'pending' | 'paid' } => {
+        if (i.currency !== input.currency) return false;
+        if (!money(i.amount).equals(money(depositAmount))) return false;
+        if (i.status === 'paid') return true;
+        if (i.status === 'pending' && canOfferPendingPay) {
+          return i.expires_at === null || new Date(i.expires_at).getTime() > nowMs;
+        }
+        return false;
+      })
+      .sort((a, b) => {
+        const paidDiff = Number(b.status === 'paid') - Number(a.status === 'paid');
+        if (paidDiff !== 0) return paidDiff;
+        return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+      });
+
+    const top = eligibleIntents[0];
+    const paymentCollection: PublicPaymentCollectionView | null = top
+      ? {
+          provider: top.provider,
+          status: top.status,
+          amount: money(top.amount).toFixed(),
+          currency: top.currency,
+          // Never expose reusable payment URL/QR/VA once Tingee already collected payment (#12388).
+          paymentUrl:
+            top.status === 'paid'
+              ? null
+              : top.payment_url && top.payment_url.startsWith('https://')
+                ? top.payment_url
+                : null,
+          qrData: top.status === 'paid' ? null : top.qr_data,
+          virtualAccountNumber: top.status === 'paid' ? null : top.virtual_account_number,
+          bankCode: top.bank_code,
+          expiresAt: top.expires_at ? new Date(top.expires_at).toISOString() : null,
+          paidAt: top.paid_at ? new Date(top.paid_at).toISOString() : null,
+        }
+      : null;
+
+    if (!canOfferPendingPay || input.currency !== 'VND' || !input.paymentCode) {
+      return { bankCandidates: [], paymentCollection, hasPartialCollection };
+    }
+
+    const bankRows = await ctx.trx
+      .selectFrom('ludy_finance.bank_account_number')
+      .select(['bank_code', 'account_number'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', input.legalEntityId)
+      .where('bank_code', 'is not', null)
+      .where(sql<boolean>`pg_catalog.left(bank_account, 4) <> '1122'`)
+      .orderBy(sql`(pg_catalog.left(bank_account, 4) = '1121') DESC`)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(10)
+      .execute();
+
+    return {
+      bankCandidates: bankRows
+        .filter((b): b is { bank_code: string; account_number: string } => typeof b.bank_code === 'string' && b.bank_code.trim() !== '')
+        .map((b) => ({ bankCode: b.bank_code.trim(), accountNumber: b.account_number.trim() })),
+      paymentCollection,
+      hasPartialCollection,
+    };
+  },
+});

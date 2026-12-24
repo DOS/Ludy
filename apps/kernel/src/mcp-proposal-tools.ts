@@ -158,6 +158,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.booking.send_deposit_reminder_approved',
+    tool: 'ludy_booking_send_deposit_reminder',
+    title: 'Propose sending a deposit reminder email for a pending booking hold',
+    description:
+      'Proposes sending ONE transactional deposit reminder email to the guest of an awaiting_deposit booking whose deposit is still pending and unexpired (bookingId from ludy_bookings_list; optional short note up to 500 characters) using Ludy\'s fixed template with exact VND deposit amount, LDYDL transfer memo, hold expiry time, and public manage/VietQR link (#m=<token>). Use after `engage.booking_deposit_pending` when `depositRemindedAt` is null. When a person approves, Ludy refuses if the booking is no longer awaiting a pending unexpired deposit, already received a deposit reminder, has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',

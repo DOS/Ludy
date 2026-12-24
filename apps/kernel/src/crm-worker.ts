@@ -986,3 +986,47 @@ export async function sweepCrmRetainerRenewals(
   }
   return { orgs, cyclesOpened, proposalsFiled };
 }
+
+// Booking deposit hold expiry sweep (#12388, Wave F2): every 5 minutes, lists active CRM-enabled orgs with
+// expired pending deposit holds via worker-only ludy_crm.booking_deposit_hold_orgs and runs crm.booking.expire_deposits
+// in each org's system context to release held slots. Never expires staged 'proposed' matches; zero network/AI egress.
+export const CRM_BOOKING_DEPOSIT_EXPIRE_CRON = '*/5 * * * *';
+const DEPOSIT_EXPIRE_ORGS_BATCH = 200;
+const DEPOSIT_EXPIRE_MAX_BATCHES = 20;
+const DEPOSIT_EXPIRE_ACTOR = { type: 'system' as const, component: 'crm.booking_deposit_expire' };
+
+export async function sweepBookingDepositExpiry(
+  deps: { runtime: Runtime; workerDb: Db },
+  now = new Date(),
+): Promise<{ orgs: number; expired: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let expired = 0;
+  for (let batch = 0; batch < DEPOSIT_EXPIRE_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id FROM ludy_crm.booking_deposit_hold_orgs(${now}::timestamptz, ${after}::uuid, ${DEPOSIT_EXPIRE_ORGS_BATCH}::int) ORDER BY org_id
+    `.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ expired: number }>(
+          'crm.booking.expire_deposits',
+          {},
+          { actor: DEPOSIT_EXPIRE_ACTOR, orgId: row.org_id },
+        );
+        expired += done.expired;
+        orgs += 1;
+      } catch (error) {
+        if (moduleOffOf(error)) continue;
+        console.warn(
+          `[crm-booking-deposit-expire] org ${row.org_id.slice(0, 8)}`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < DEPOSIT_EXPIRE_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, expired };
+}

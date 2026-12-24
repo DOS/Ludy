@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { isTimeZone } from './calendar.ts';
 import { DEAL_STAGE_KINDS } from './crm-deals.ts';
+import { zPublicPaymentCollectionView } from './payment-collection.ts';
 import { zId } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\u0000');
@@ -18,6 +19,25 @@ export const EVENT_TYPE_ASSIGNMENTS = ['single', 'round_robin', 'collective'] as
 export type EventTypeAssignment = (typeof EVENT_TYPE_ASSIGNMENTS)[number];
 export const EVENT_TYPE_CO_HOSTS_MAX = 9;
 export const EVENT_TYPE_DUE_BACK_DAYS_MAX = 365;
+
+// Opt-in VND booking deposit constants (#12388, Wave F2).
+export const BOOKING_DEPOSIT_PAYMENT_CODE_PREFIX = 'LDYDL' as const;
+export const BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN = /^LDYDL[A-Z0-9]{8}$/;
+export const BOOKING_DEPOSIT_STATUSES = ['none', 'pending', 'proposed', 'paid', 'expired'] as const;
+export type BookingDepositStatus = (typeof BOOKING_DEPOSIT_STATUSES)[number];
+export const BOOKING_DEPOSIT_MATCH_SOURCES = ['bank_feed', 'payment_collection'] as const;
+export type BookingDepositMatchSource = (typeof BOOKING_DEPOSIT_MATCH_SOURCES)[number];
+export const BOOKING_DEPOSIT_PAID_SOURCES = ['bank_feed', 'payment_collection', 'manual'] as const;
+export type BookingDepositPaidSource = (typeof BOOKING_DEPOSIT_PAID_SOURCES)[number];
+export const BOOKING_DEPOSIT_HOLD_MIN = 10;
+export const BOOKING_DEPOSIT_HOLD_MAX = 1440;
+export const BOOKING_DEPOSIT_HOLD_DEFAULT = 30;
+export const BOOKING_DEPOSIT_REMINDER_AI_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused'] as const;
+export type BookingDepositReminderAiState = (typeof BOOKING_DEPOSIT_REMINDER_AI_STATES)[number];
+const zBookingDepositVndInt = z
+  .string()
+  .trim()
+  .regex(/^[1-9]\d{0,15}$/, 'positive integer VND amount');
 
 export const EVENT_TYPE_SLUG_MAX = 60;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -36,7 +56,7 @@ export function slugOf(title: string): string {
     .replace(/-+$/g, '');
 }
 
-export const zEventTypeInput = z.strictObject({
+const zEventTypeBase = z.strictObject({
   slug: z.string().trim().max(EVENT_TYPE_SLUG_MAX).regex(SLUG, 'lower-case letters, digits and single hyphens'),
   title: z.string().trim().min(1).max(120),
   description: z.string().trim().max(1000).nullable(),
@@ -53,10 +73,34 @@ export const zEventTypeInput = z.strictObject({
   coHostUserIds: z.array(zId).max(EVENT_TYPE_CO_HOSTS_MAX).default([]),
   // Optional positive return cadence in days (#8179): overrides the customer's personal previous gap (and works after a single attended booking).
   dueBackDays: z.number().int().min(1).max(EVENT_TYPE_DUE_BACK_DAYS_MAX).nullable().default(null),
+  // Opt-in VND deposit hold settings (#12388, Wave F2): defaults off so one-click zero-setup event types stay unchanged.
+  depositRequired: z.boolean().optional(),
+  depositAmount: zBookingDepositVndInt.nullable().optional(),
+  depositCurrency: z.literal('VND').optional(),
+  depositHoldMinutes: z.number().int().min(BOOKING_DEPOSIT_HOLD_MIN).max(BOOKING_DEPOSIT_HOLD_MAX).optional(),
 });
+
+function validateEventTypeDeposit(
+  val: z.infer<typeof zEventTypeBase>,
+  ctx: z.RefinementCtx,
+): void {
+  const required = val.depositRequired === true;
+  if (required) {
+    if (!val.depositAmount) {
+      ctx.addIssue({ code: 'custom', path: ['depositAmount'], message: 'Cần nhập số tiền đặt cọc VND lớn hơn 0' });
+    }
+    if (val.depositCurrency !== undefined && val.depositCurrency !== 'VND') {
+      ctx.addIssue({ code: 'custom', path: ['depositCurrency'], message: 'Đặt cọc lịch hẹn hiện chỉ hỗ trợ VND' });
+    }
+  } else if (val.depositAmount !== undefined && val.depositAmount !== null) {
+    ctx.addIssue({ code: 'custom', path: ['depositAmount'], message: 'Tắt đặt cọc thì không nhập số tiền đặt cọc' });
+  }
+}
+
+export const zEventTypeInput = zEventTypeBase.superRefine(validateEventTypeDeposit);
 export type EventTypeInput = z.infer<typeof zEventTypeInput>;
 
-export const zEventType = zEventTypeInput.extend({
+export const zEventType = zEventTypeBase.extend({
   id: zId,
   active: z.boolean(),
   createdAt: z.string(),
@@ -64,7 +108,7 @@ export const zEventType = zEventTypeInput.extend({
 });
 export type EventType = z.infer<typeof zEventType>;
 
-export const zEventTypeUpdate = zEventTypeInput.extend({ eventTypeId: zId });
+export const zEventTypeUpdate = zEventTypeBase.extend({ eventTypeId: zId }).superRefine(validateEventTypeDeposit);
 export const zEventTypeSetActive = z.strictObject({ eventTypeId: zId, active: z.boolean() });
 
 // One-click booking defaults for a one-person shop (#8207): 30 minutes, 2 hours notice, 30-day horizon,
@@ -190,6 +234,10 @@ export const zBookingPage = z.strictObject({
     description: z.string().nullable(),
     durationMin: z.number().int(),
     locationKind: z.enum(EVENT_TYPE_LOCATION_KINDS),
+    depositRequired: z.boolean().optional(),
+    depositAmount: z.string().nullable().optional(),
+    depositCurrency: z.string().nullable().optional(),
+    depositHoldMinutes: z.number().int().optional(),
   }),
   slots: z.array(z.strictObject({ start: z.string(), end: z.string() })),
 });
@@ -296,19 +344,47 @@ export const zBookingZnsConfigView = z.strictObject({
 });
 export type BookingZnsConfigView = z.infer<typeof zBookingZnsConfigView>;
 
-export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;
+export const BOOKING_STATUSES = ['pending', 'awaiting_deposit', 'confirmed', 'refused', 'cancelled', 'no_show', 'deposit_expired'] as const;
 // The Google Meet of a booking (C7, #1375): none (the type makes none, or the host cannot), pending (being made: the booking's mails wait for it), ready (the
 // join link is known) or failed (Google gave none: the booking stands and the type's fixed link, if any, is used).
 export const BOOKING_MEETING_STATES = ['none', 'pending', 'ready', 'failed'] as const;
 export type BookingMeetingState = (typeof BOOKING_MEETING_STATES)[number];
 // The only kind of address a Meet link is (the database checks the same).
 export const MEET_URL = /^https:\/\/meet\.google\.com\/(lookup\/)?[a-z0-9-]{3,64}$/;
+
+export const zPublicBookingDepositVietQr = z.strictObject({
+  status: z.enum(['pending', 'paid']),
+  transferCode: z.string().regex(BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  bankCode: z.string().min(1).max(32).nullable(),
+  accountNumber: z.string().min(1).max(40).nullable(),
+  qrData: z.string().min(1).max(1024).nullable(),
+  paidAt: z.string().nullable(),
+});
+export type PublicBookingDepositVietQr = z.infer<typeof zPublicBookingDepositVietQr>;
+
+export const zPublicBookingDeposit = z.strictObject({
+  status: z.enum(BOOKING_DEPOSIT_STATUSES),
+  amount: z.string().nullable(),
+  currency: z.string().nullable(),
+  paymentCode: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  paidAt: z.string().nullable(),
+  hasPartialCollection: z.boolean().optional(),
+  bankNote: z.string().nullable(),
+  paymentCollection: zPublicPaymentCollectionView.nullable(),
+  vietQr: zPublicBookingDepositVietQr.nullable(),
+});
+export type PublicBookingDeposit = z.infer<typeof zPublicBookingDeposit>;
+
 export const zBookingStatus = z.strictObject({
   status: z.enum(BOOKING_STATUSES),
   refusal: z.enum(['taken', 'unavailable']).nullable(),
   startsAt: z.string(),
   endsAt: z.string(),
   timeZone: z.string(),
+  deposit: zPublicBookingDeposit.nullable().optional(),
 });
 export type BookingStatus = z.infer<typeof zBookingStatus>;
 
@@ -331,6 +407,7 @@ export const zBookingManage = z.strictObject({
   usable: z.boolean(),
   requestId: z.string().nullable(),
   outcome: z.enum(BOOKING_MANAGE_OUTCOMES).nullable(),
+  deposit: zPublicBookingDeposit.nullable().optional(),
 });
 export type BookingManage = z.infer<typeof zBookingManage>;
 
@@ -394,6 +471,25 @@ export const zBookingItem = z.strictObject({
   noShowAt: z.string().nullable(),
   // Timestamp of the single rebook invite email queued for a no-show or cancelled booking (#8185), or null.
   rebookInvitedAt: z.string().nullable(),
+  // Booking deposit hold summary (#12388, Wave F2): null/omitted for bookings without a deposit.
+  deposit: z
+    .strictObject({
+      status: z.enum(BOOKING_DEPOSIT_STATUSES),
+      amount: z.string().nullable(),
+      currency: z.string().nullable(),
+      paymentCode: z.string().nullable(),
+      expiresAt: z.string().nullable(),
+      expiredAt: z.string().nullable(),
+      proposedAt: z.string().nullable(),
+      proposedSource: z.enum(BOOKING_DEPOSIT_MATCH_SOURCES).nullable(),
+      proposedAmount: z.string().nullable(),
+      paidAt: z.string().nullable(),
+      paidSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
+      paidAmount: z.string().nullable(),
+      remindedAt: z.string().nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type BookingItem = z.infer<typeof zBookingItem>;
 export const zBookingCreate = z.strictObject({
@@ -418,6 +514,137 @@ export const zBookingRebookInvite = z.strictObject({
   note: z.string().trim().max(500).refine(noNul, 'no NUL character').nullable().optional(),
 });
 export type BookingRebookInviteInput = z.infer<typeof zBookingRebookInvite>;
+
+// Booking deposit management, VietQR info, deterministic match sync, and Dy reminder schemas (#12388, Wave F2).
+export const zBookingDepositInfoQuery = z.strictObject({
+  bookingId: zId,
+});
+export const zBookingDepositInfo = z.strictObject({
+  bookingId: z.string(),
+  bookingStatus: z.enum(BOOKING_STATUSES),
+  depositStatus: z.enum(BOOKING_DEPOSIT_STATUSES),
+  amount: z.string().nullable(),
+  currency: z.string().nullable(),
+  paymentCode: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  expiredAt: z.string().nullable(),
+  proposedAt: z.string().nullable(),
+  proposedSource: z.enum(BOOKING_DEPOSIT_MATCH_SOURCES).nullable(),
+  proposedRefId: z.string().nullable(),
+  proposedAmount: z.string().nullable(),
+  paidAt: z.string().nullable(),
+  paidSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
+  paidAmount: z.string().nullable(),
+  remindedAt: z.string().nullable(),
+  bankNote: z.string().nullable(),
+  vietQr: zPublicBookingDepositVietQr.nullable(),
+  paymentCollection: zPublicPaymentCollectionView.nullable(),
+  hasPartialCollection: z.boolean().optional(),
+});
+export type BookingDepositInfo = z.infer<typeof zBookingDepositInfo>;
+
+export const zBookingDepositConfirm = z.strictObject({
+  bookingId: zId,
+  mode: z.enum(['confirm_proposal', 'manual']).default('confirm_proposal'),
+});
+export type BookingDepositConfirmInput = z.infer<typeof zBookingDepositConfirm>;
+
+export const zBookingDepositDismiss = z.strictObject({
+  bookingId: zId,
+});
+export type BookingDepositDismissInput = z.infer<typeof zBookingDepositDismiss>;
+
+export const zBookingDepositSyncMatches = z.strictObject({
+  bookingId: zId.optional(),
+  referenceId: z.string().trim().min(1).max(128).optional(),
+});
+export type BookingDepositSyncMatchesInput = z.infer<typeof zBookingDepositSyncMatches>;
+
+export const zBookingDepositSyncMatchesResult = z.strictObject({
+  checked: z.number().int().min(0),
+  proposed: z.number().int().min(0),
+  proposedBookingIds: z.array(zId),
+});
+export type BookingDepositSyncMatchesResult = z.infer<typeof zBookingDepositSyncMatchesResult>;
+
+export const zBookingDepositRemind = z.strictObject({
+  bookingId: zId,
+  note: z.string().trim().max(500).refine(noNul, 'no NUL character').nullable().optional(),
+});
+export type BookingDepositRemindInput = z.infer<typeof zBookingDepositRemind>;
+
+export const zBookingDepositRemindResult = z.strictObject({
+  bookingId: z.string(),
+  mailId: z.string(),
+  remindedAt: z.string(),
+});
+export type BookingDepositRemindResult = z.infer<typeof zBookingDepositRemindResult>;
+
+export const zBookingDepositReminderDraftInput = z.strictObject({
+  bookingId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type BookingDepositReminderDraftInput = z.infer<typeof zBookingDepositReminderDraftInput>;
+
+export const zBookingDepositReminderDraft = z.strictObject({
+  ai: z.enum(BOOKING_DEPOSIT_REMINDER_AI_STATES),
+  tainted: z.boolean(),
+  message: z.string(),
+  bookingTitle: z.string(),
+  depositAmount: z.string(),
+  depositCurrency: z.literal('VND'),
+  paymentCode: z.string(),
+  expiresAt: z.string(),
+});
+export type BookingDepositReminderDraft = z.infer<typeof zBookingDepositReminderDraft>;
+
+// Cross-module deterministic Finance query contracts for Booking Deposit VietQR & bank-feed matching (#12388).
+export const zFinanceBookingDepositMatchCandidate = z.strictObject({
+  bookingId: zId,
+  legalEntityId: zId,
+  paymentCode: z.string().regex(BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  createdOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD'),
+});
+export type FinanceBookingDepositMatchCandidate = z.infer<typeof zFinanceBookingDepositMatchCandidate>;
+
+export const zFinanceBookingDepositMatchQuery = z.strictObject({
+  bookings: z.array(zFinanceBookingDepositMatchCandidate).max(200),
+});
+export type FinanceBookingDepositMatchQuery = z.infer<typeof zFinanceBookingDepositMatchQuery>;
+
+export const zFinanceBookingDepositMatchItem = z.strictObject({
+  bookingId: zId,
+  source: z.enum(BOOKING_DEPOSIT_MATCH_SOURCES),
+  refId: zId,
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  matchedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD'),
+});
+export type FinanceBookingDepositMatchItem = z.infer<typeof zFinanceBookingDepositMatchItem>;
+
+export const zFinanceBookingDepositMatchResult = z.strictObject({
+  matches: z.array(zFinanceBookingDepositMatchItem),
+});
+export type FinanceBookingDepositMatchResult = z.infer<typeof zFinanceBookingDepositMatchResult>;
+
+export const zFinanceBookingDepositVietQrInfoQuery = z.strictObject({
+  bookingId: zId,
+  legalEntityId: zId,
+  paymentCode: z.string().regex(BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN).nullable(),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  depositStatus: z.enum(BOOKING_DEPOSIT_STATUSES),
+  canShowPay: z.boolean(),
+});
+export type FinanceBookingDepositVietQrInfoQuery = z.infer<typeof zFinanceBookingDepositVietQrInfoQuery>;
+
+export const zFinanceBookingDepositVietQrInfoResult = z.strictObject({
+  bankCandidates: z.array(z.strictObject({ bankCode: z.string(), accountNumber: z.string() })).max(10),
+  paymentCollection: zPublicPaymentCollectionView.nullable(),
+  hasPartialCollection: z.boolean(),
+});
+export type FinanceBookingDepositVietQrInfoResult = z.infer<typeof zFinanceBookingDepositVietQrInfoResult>;
 // Link a booking to a deal, or take the link off (#3103). A booking has at most one deal; linking it to another deal moves the link. Both answer the booking and its deal now.
 export const zBookingDealLink = z.strictObject({ bookingId: zId, dealId: zId });
 export const zBookingDealUnlink = z.strictObject({ bookingId: zId });

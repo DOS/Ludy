@@ -1,0 +1,656 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Self-contained security and domain invariants for Booking Deposits & VietQR Pre-Payment Hold (#12388, Wave F2):
+//   - Zero-setup default (`deposit_required = false`) and opt-in VND deposit configuration on `ludy_crm.event_type`.
+//   - Atomic timed slot hold (`awaiting_deposit` + active `calendar_event` + unique `LDYDL[A-Z0-9]{8}` code):
+//     blocks concurrent double-booking and counts toward `dailyLimit`.
+//   - Public VietQR & Tingee double-payment withholding (`bookingStatus` & `bookingManageView`):
+//     strictly live `provider = 'tingee'` (never `'sandbox'`), and withholds BOTH `vietQr`, pending `paymentCollection`,
+//     AND `bankNote` whenever deposit is `proposed`, `paid`, `expired`, `hasPartialCollection`, or `expiresAt <= now()`.
+//   - Deterministic bank-feed & Tingee match stages `deposit_status = 'proposed'` ONLY; never auto-confirms or posts
+//     to Finance ledger. Human-only confirmation enforced in TS (`crm.booking.confirm_deposit`) AND SQL trigger
+//     (`ludy_crm.booking_deposit_guard`: `BOOKING_DEPOSIT_HUMAN_ONLY`).
+//   - Worker-only expiry sweep (`ludy_crm.booking_deposit_hold_orgs()` + `crm.booking.expire_deposits`) releases expired
+//     `pending` holds back to available slots while NEVER expiring `proposed` holds.
+//   - Dy zero-PII wake facts (`bookingsDepositPending` / `bookingsDepositConfirmed`), proposal-only reminder
+//     (`crm.booking.send_deposit_reminder_approved`), and ALL AI kill switches (`global_kill_switch_on('ai')`,
+//     org/module `kill_switch`, `conversation_setting.auto_draft`) with 100% deterministic AI-off fallback parity.
+//   - Cross-org tenant isolation across deposit RPCs.
+// Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, type Db } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN,
+  type BookingDepositInfo,
+  type BookingDepositSyncMatchesResult,
+  type EngageWakeCrm,
+  type EventType,
+} from '@ludy/kernel-contract';
+import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { DraftBudget } from '../../src/ai-draft-limit.ts';
+import { bookingDepositAi, draftBookingDepositReminderForBooking } from '../../src/booking-deposit-ai.ts';
+import { renderBookingMail } from '../../src/booking-mail.ts';
+import { bookingRequest, bookingStatus, bookingView } from '../../src/booking-page.ts';
+import { toolsFor } from '../../src/mcp-endpoint.ts';
+import { McpWriteBudget } from '../../src/mcp-write-limit.ts';
+import { enterUser } from './fixtures/context-token.ts';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+const SYSTEM = { type: 'system' as const, component: 'invariant.crm.booking_deposits' };
+const VISITOR_CANARY = 'VisitorSecretDeposit12388';
+const VISITOR_EMAIL_CANARY = 'visitor-deposit-12388@example.com';
+const VISITOR_PHONE_CANARY = '0901234567';
+const ORG_CANARY = 'ShopDeposit12388';
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
+  const dbName = `ludy_test_inv_booking_dep_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  let pool: pg.Pool | undefined;
+  let workerPool: pg.Pool | undefined;
+  let db!: Db;
+  let rt!: Runtime;
+  let worker!: Runtime;
+
+  const asUser = (userId: string, mfa = false): UserActor => ({
+    type: 'user',
+    userId,
+    aal: mfa ? 'aal2' : 'aal1',
+    ...(mfa ? { sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) } : {}),
+  });
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  beforeAll(async () => {
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
+    db = createDb(pool);
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 }, dbIds);
+
+    const commands = [...kernelCommands, ...crmCommands, ...financeCommands];
+    const queries = [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries];
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands, queries });
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register({ commands, queries });
+  }, 240_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    await workerPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  async function seedOrg(label: string) {
+    const owner = await upsertIdentity(db, {
+      issuer: 'inv-booking-dep-12388',
+      subject: `owner-${label}-${randomUUID()}`,
+      email: `owner-${label}-${randomUUID().slice(0, 8)}@inv-dep.test`,
+      name: 'Chủ Shop',
+    });
+    const adminUser = await upsertIdentity(db, {
+      issuer: 'inv-booking-dep-12388',
+      subject: `admin-${label}-${randomUUID()}`,
+      email: `admin-${label}-${randomUUID().slice(0, 8)}@inv-dep.test`,
+      name: 'Quản trị',
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), `${ORG_CANARY} ${label}`);
+    await admin((c) =>
+      c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgId, adminUser]),
+    );
+    const orgSlug = await admin((c) =>
+      c.query<{ slug: string }>('SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1', [orgId]).then((r) => r.rows[0]!.slug),
+    );
+    const legalEntityId = await admin((c) =>
+      c
+        .query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1', [orgId])
+        .then((r) => r.rows[0]!.id),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number, bank_code)
+         VALUES ($1, $2, '1121', '0071009998888', 'VCB')`,
+        [orgId, legalEntityId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.quote_setting (org_id, bank_note)
+         VALUES ($1, 'VCB 0071009998888 - Manual booking deposit note')
+         ON CONFLICT (org_id) DO UPDATE SET bank_note = EXCLUDED.bank_note`,
+        [orgId],
+      ),
+    );
+    await rt.execute(
+      'kernel.calendar.hours.save',
+      { timeZone: 'Asia/Ho_Chi_Minh', windows: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, start: 0, end: 1440 })) },
+      { actor: asUser(owner), orgId },
+    );
+    // Default event type (zero-setup): depositRequired must default to false.
+    const defaultType = await rt.execute<EventType>(
+      'crm.event_type.create',
+      {
+        slug: `free-${label}`,
+        title: `Tư vấn miễn phí ${label}`,
+        description: null,
+        durationMin: 30,
+        bufferBeforeMin: 0,
+        bufferAfterMin: 0,
+        minNoticeMin: 0,
+        horizonDays: 60,
+        dailyLimit: null,
+        dueBackDays: null,
+        locationKind: 'video',
+        locationValue: null,
+        hostUserId: owner,
+        assignment: 'single',
+        coHostUserIds: [],
+      },
+      { actor: asUser(owner), orgId },
+    );
+    // Opt-in deposit event type: 250,000 VND, 30-minute hold.
+    const depositType = await rt.execute<EventType>(
+      'crm.event_type.create',
+      {
+        slug: `deposit-${label}`,
+        title: `Khám dịch vụ có cọc ${label}`,
+        description: null,
+        durationMin: 30,
+        bufferBeforeMin: 0,
+        bufferAfterMin: 0,
+        minNoticeMin: 0,
+        horizonDays: 60,
+        dailyLimit: 2,
+        dueBackDays: null,
+        locationKind: 'in_person',
+        locationValue: '123 Lê Lợi',
+        hostUserId: owner,
+        assignment: 'single',
+        coHostUserIds: [],
+        depositRequired: true,
+        depositAmount: '250000',
+        depositCurrency: 'VND',
+        depositHoldMinutes: 30,
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const grantId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $5, 'Dy', 'client.example.com', ARRAY['ludy.read', 'ludy.engage.write']::text[], $4, now(), now() + interval '30 days', $3, 'company', NULL)`,
+        [orgId, grantId, owner, `oauth-${grantId}`, `client-${grantId}`],
+      ),
+    );
+    return { orgId, orgSlug, owner, adminUser, legalEntityId, defaultType, depositType, grantId };
+  }
+
+  async function nextAvailableSlot(orgSlug: string, typeSlug: string): Promise<{ start: string; end: string }> {
+    const from = new Date(Date.now() + 2 * 86_400_000);
+    const to = new Date(from.getTime() + 14 * 86_400_000);
+    const page = await bookingView(rt, orgSlug, typeSlug, { from: from.toISOString(), to: to.toISOString() });
+    expect(page).not.toBeNull();
+    expect(page!.slots.length).toBeGreaterThan(0);
+    return page!.slots[0]!;
+  }
+
+  it('holds slots atomically on awaiting_deposit, blocks double booking, enforces sandbox isolation & double-payment withholding, and requires human-only confirmation', async () => {
+    const o = await seedOrg('flow');
+    expect(o.defaultType.depositRequired).toBe(false);
+    expect(o.depositType.depositRequired).toBe(true);
+    expect(o.depositType.depositAmount).toBe('250000');
+    expect(o.depositType.depositHoldMinutes).toBe(30);
+
+    const slot = await nextAvailableSlot(o.orgSlug, o.depositType.slug);
+
+    // 1. Visitor 1 requests the slot; worker confirms into awaiting_deposit with active hold.
+    const req1 = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+      startsAt: slot.start,
+      name: VISITOR_CANARY,
+      email: VISITOR_EMAIL_CANARY,
+      phone: VISITOR_PHONE_CANARY,
+      note: 'Dat coc giu lich',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(req1).not.toBeNull();
+    const booking1Id = await admin((c) =>
+      c.query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1', [o.orgId]).then((r) => r.rows[0]!.id),
+    );
+    await worker.execute('crm.booking.confirm', { bookingId: booking1Id }, { actor: SYSTEM, orgId: o.orgId });
+
+    const st1 = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req1!.token });
+    expect(st1?.status).toBe('awaiting_deposit');
+    expect(st1?.deposit?.status).toBe('pending');
+    expect(st1?.deposit?.paymentCode).toMatch(BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN);
+    expect(st1?.deposit?.vietQr?.status).toBe('pending');
+    expect(st1?.deposit?.vietQr?.qrData).toBeTruthy();
+    expect(st1?.deposit?.bankNote).toContain('0071009998888');
+    // Zero visitor PII or internal UUIDs in public status payload.
+    const rawStatusJson = JSON.stringify(st1);
+    expect(rawStatusJson).not.toContain(VISITOR_CANARY);
+    expect(rawStatusJson).not.toContain(VISITOR_EMAIL_CANARY);
+    expect(rawStatusJson).not.toContain(VISITOR_PHONE_CANARY);
+    expect(rawStatusJson).not.toMatch(UUID_RE);
+
+    const paymentCode = st1!.deposit!.paymentCode!;
+
+    // 2. Concurrent Visitor 2 trying the exact same slot is refused as 'taken'.
+    const req2 = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+      startsAt: slot.start,
+      name: 'Second Visitor',
+      email: 'second@example.com',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(req2).not.toBeNull();
+    const booking2Id = await admin((c) =>
+      c
+        .query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND id <> $2 ORDER BY created_at DESC LIMIT 1', [o.orgId, booking1Id])
+        .then((r) => r.rows[0]!.id),
+    );
+    await worker.execute('crm.booking.confirm', { bookingId: booking2Id }, { actor: SYSTEM, orgId: o.orgId });
+    const st2 = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req2!.token });
+    expect(st2?.status).toBe('refused');
+    expect(st2?.refusal).toBe('taken');
+
+    // 3. Sandbox payment_collection_intent is strictly ignored on public view and deterministic match sync.
+    const sandboxIntentId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'sandbox', 'deposit', $4, 250000, 250000, 'VND', 'paid', 'Sandbox deposit', 'SANDBOX_QR_LEAK', 'https://sandbox.example/pay', now())`,
+        [o.orgId, sandboxIntentId, o.legalEntityId, booking1Id],
+      ),
+    );
+    const stAfterSandbox = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req1!.token });
+    expect(stAfterSandbox?.deposit?.paymentCollection).toBeNull();
+    expect(JSON.stringify(stAfterSandbox)).not.toContain('SANDBOX_QR_LEAK');
+    const syncSandbox = await rt.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      { bookingId: booking1Id },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(syncSandbox.proposed).toBe(0);
+
+    // 4. Live Tingee partial intent strictly withholds BOTH vietQr AND bankNote AND pending paymentCollection.
+    const partialIntentId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 100000, 'VND', 'partial', 'Partial deposit', 'SHOULD_NOT_SHOW', 'https://pay.tingee.vn/partial')`,
+        [o.orgId, partialIntentId, o.legalEntityId, booking1Id],
+      ),
+    );
+    const stPartial = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req1!.token });
+    expect(stPartial?.deposit?.hasPartialCollection).toBe(true);
+    expect(stPartial?.deposit?.vietQr).toBeNull();
+    expect(stPartial?.deposit?.bankNote).toBeNull();
+    expect(stPartial?.deposit?.paymentCollection).toBeNull();
+    await admin((c) => c.query('DELETE FROM ludy_finance.payment_collection_intent WHERE org_id = $1 AND id = $2', [o.orgId, partialIntentId]));
+
+    // 5. Exact bank-feed credit stages deposit_status = 'proposed' ONLY (never auto-confirms, withholds QR + bankNote).
+    const bankLineId = randomUUID();
+    const bankImportId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, bankLineId, o.legalEntityId, bankImportId, `DAT COC ${paymentCode}`, `dedupe-${bankLineId}`],
+      ),
+    );
+    const synced = await rt.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      { bookingId: booking1Id },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(synced.proposed).toBe(1);
+    expect(synced.proposedBookingIds).toEqual([booking1Id]);
+
+    const stProposed = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req1!.token });
+    expect(stProposed?.status).toBe('awaiting_deposit');
+    expect(stProposed?.deposit?.status).toBe('proposed');
+    expect(stProposed?.deposit?.vietQr).toBeNull();
+    expect(stProposed?.deposit?.bankNote).toBeNull();
+    expect(stProposed?.deposit?.paymentCollection).toBeNull();
+
+    // 6. Human-only confirmation enforced in TS AND SQL trigger (`BOOKING_DEPOSIT_HUMAN_ONLY`).
+    await expect(
+      worker.execute('crm.booking.confirm_deposit', { bookingId: booking1Id, mode: 'confirm_proposal' }, { actor: SYSTEM, orgId: o.orgId }),
+    ).rejects.toThrow();
+
+    await expect(
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query("SELECT set_config('app.org_id', $1, true)", [o.orgId]);
+          await c.query("SELECT set_config('app.actor_type', 'system', true)");
+          await c.query(
+            `UPDATE ludy_crm.booking
+                SET status = 'confirmed', deposit_status = 'paid', deposit_paid_at = now(), deposit_paid_source = 'bank_feed', deposit_paid_amount = 250000
+              WHERE org_id = $1 AND id = $2`,
+            [o.orgId, booking1Id],
+          );
+          await c.query('COMMIT');
+        } catch (err) {
+          await c.query('ROLLBACK');
+          throw err;
+        }
+      }),
+    ).rejects.toThrow(/BOOKING_DEPOSIT_HUMAN_ONLY/);
+
+    // 7. Proposed booking cannot be cancelled while proposal is pending review.
+    await expect(
+      rt.execute('crm.booking.cancel', { bookingId: booking1Id }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toThrow();
+
+    // 8. Direct human confirmation finalizes booking and never auto-posts to Finance ledger.
+    const vouchersBefore = await admin((c) =>
+      c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.voucher WHERE org_id = $1', [o.orgId]).then((r) => Number(r.rows[0]!.n)),
+    );
+    await rt.execute(
+      'crm.booking.confirm_deposit',
+      { bookingId: booking1Id, mode: 'confirm_proposal' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const vouchersAfter = await admin((c) =>
+      c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.voucher WHERE org_id = $1', [o.orgId]).then((r) => Number(r.rows[0]!.n)),
+    );
+    expect(vouchersAfter).toBe(vouchersBefore);
+
+    const stPaid = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req1!.token });
+    expect(stPaid?.status).toBe('confirmed');
+    expect(stPaid?.deposit?.status).toBe('paid');
+    expect(stPaid?.deposit?.bankNote).toBeNull();
+    expect(stPaid?.deposit?.vietQr?.status).toBe('paid');
+    expect(stPaid?.deposit?.vietQr?.qrData).toBeNull();
+    expect(stPaid?.deposit?.vietQr?.accountNumber).toBeNull();
+
+    // 9. Cross-org isolation: Org B cannot read or mutate Org A's booking deposit.
+    const orgB = await seedOrg('other');
+    await expect(
+      rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: booking1Id }, { actor: asUser(orgB.owner), orgId: orgB.orgId }),
+    ).rejects.toThrow();
+  });
+
+  it('expires unpaid pending holds cleanly via worker sweep while never auto-expiring proposed holds, and blocks non-worker definer access', async () => {
+    const o = await seedOrg('expire');
+    const slot = await nextAvailableSlot(o.orgSlug, o.depositType.slug);
+
+    const req = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+      startsAt: slot.start,
+      name: 'Expiring Guest',
+      email: 'expire@example.com',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    const bookingId = await admin((c) =>
+      c.query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1', [o.orgId]).then((r) => r.rows[0]!.id),
+    );
+    await worker.execute('crm.booking.confirm', { bookingId }, { actor: SYSTEM, orgId: o.orgId });
+
+    // Non-worker role (`ludy_app`) must be denied executing `ludy_crm.booking_deposit_hold_orgs()`.
+    await expect(
+      db.transaction().execute(async (trx) => {
+        await enterUser(trx, o.orgId, o.owner);
+        await sql`SELECT * FROM ludy_crm.booking_deposit_hold_orgs()`.execute(trx);
+      }),
+    ).rejects.toThrow();
+
+    // Push deposit_expires_at into the past: public view immediately withholds VietQR + bankNote even before sweep.
+    await admin((c) =>
+      c.query("UPDATE ludy_crm.booking SET deposit_expires_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = $2", [o.orgId, bookingId]),
+    );
+    const stPreSweep = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req!.token });
+    expect(stPreSweep?.deposit?.vietQr).toBeNull();
+    expect(stPreSweep?.deposit?.bankNote).toBeNull();
+
+    // If deposit_status = 'proposed', sweep MUST NOT expire it.
+    await admin((c) =>
+      c.query(
+        "UPDATE ludy_crm.booking SET deposit_status = 'proposed', deposit_proposed_at = now(), deposit_proposed_source = 'bank_feed', deposit_proposed_amount = 250000 WHERE org_id = $1 AND id = $2",
+        [o.orgId, bookingId],
+      ),
+    );
+    const sweepProposed = await worker.execute<{ expired: number }>(
+      'crm.booking.expire_deposits',
+      {},
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(sweepProposed.expired).toBe(0);
+
+    // Reset to 'pending' and run sweep -> booking transitions to deposit_expired and slot becomes free again!
+    await admin((c) =>
+      c.query(
+        "UPDATE ludy_crm.booking SET deposit_status = 'pending', deposit_proposed_at = NULL, deposit_proposed_source = NULL, deposit_proposed_amount = NULL WHERE org_id = $1 AND id = $2",
+        [o.orgId, bookingId],
+      ),
+    );
+    const sweepPending = await worker.execute<{ expired: number }>(
+      'crm.booking.expire_deposits',
+      {},
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(sweepPending.expired).toBe(1);
+
+    const stExpired = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req!.token });
+    expect(stExpired?.status).toBe('deposit_expired');
+    expect(stExpired?.deposit?.status).toBe('expired');
+    expect(stExpired?.deposit?.vietQr).toBeNull();
+    expect(stExpired?.deposit?.bankNote).toBeNull();
+
+    // Slot is now free for a new visitor!
+    const reqAfter = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+      startsAt: slot.start,
+      name: 'Fresh Guest',
+      email: 'fresh@example.com',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    const bookingAfterId = await admin((c) =>
+      c
+        .query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND id <> $2 ORDER BY created_at DESC LIMIT 1', [o.orgId, bookingId])
+        .then((r) => r.rows[0]!.id),
+    );
+    await worker.execute('crm.booking.confirm', { bookingId: bookingAfterId }, { actor: SYSTEM, orgId: o.orgId });
+    const stAfter = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: reqAfter!.token });
+    expect(stAfter?.status).toBe('awaiting_deposit');
+  });
+
+  it('enforces all AI kill switches + deterministic fallback on Dy reminder drafts, emits zero-PII wake facts, and gates Dy reminder proposals on MFA approval', async () => {
+    const o = await seedOrg('ai');
+    const slot = await nextAvailableSlot(o.orgSlug, o.depositType.slug);
+
+    await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+      startsAt: slot.start,
+      name: VISITOR_CANARY,
+      email: VISITOR_EMAIL_CANARY,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    const bookingId = await admin((c) =>
+      c.query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1', [o.orgId]).then((r) => r.rows[0]!.id),
+    );
+    await worker.execute('crm.booking.confirm', { bookingId }, { actor: SYSTEM, orgId: o.orgId });
+
+    // Backdate created_at by 20 minutes so crm.wake.facts emits bookingsDepositPending (zero PII).
+    await admin((c) =>
+      c.query("UPDATE ludy_crm.booking SET created_at = now() - interval '20 minutes' WHERE org_id = $1 AND id = $2", [o.orgId, bookingId]),
+    );
+    const wakeFacts = await worker.query<EngageWakeCrm>(
+      'crm.wake.facts',
+      { offset: 0 },
+      {
+        actor: {
+          type: 'user',
+          userId: o.owner,
+          aal: 'aal1',
+          mcp: { grantId: o.grantId, clientId: `client-${o.grantId}`, clientName: 'Dy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+        },
+        orgId: o.orgId,
+      },
+    );
+    expect(wakeFacts.bookingsDepositPending?.some((b) => b.bookingId === bookingId)).toBe(true);
+    expect(JSON.stringify(wakeFacts.bookingsDepositPending)).not.toContain(VISITOR_CANARY);
+    expect(JSON.stringify(wakeFacts.bookingsDepositPending)).not.toContain(VISITOR_EMAIL_CANARY);
+
+    let readerCalls = 0;
+    const mockAi = bookingDepositAi(
+      {
+        bookingDepositReminderWords: async () => {
+          readerCalls += 1;
+          return {
+            kind: 'words',
+            words: {
+              lead: 'Dạ em gửi anh/chị thông tin đặt cọc giữ lịch hẹn sắp tới ạ.',
+              closing: 'Anh/chị hoàn tất chuyển khoản trước giờ giữ chỗ nhé. Cảm ơn anh/chị ạ.',
+            },
+          };
+        },
+      },
+      new DraftBudget(),
+    );
+
+    // Baseline: AI on -> reader called, tainted = true.
+    const used = await draftBookingDepositReminderForBooking(rt, mockAi, o.orgId, asUser(o.owner), { bookingId, locale: 'vi' });
+    expect(used.ai).toBe('used');
+    expect(used.tainted).toBe(true);
+    expect(used.message).toContain(used.paymentCode);
+    expect(readerCalls).toBe(1);
+
+    // Kill switch 1: conversation_setting.auto_draft = false -> reader NOT called, deterministic fallback.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.conversation_setting (org_id, auto_draft) VALUES ($1, false)
+         ON CONFLICT (org_id) DO UPDATE SET auto_draft = false`,
+        [o.orgId],
+      ),
+    );
+    const blockedAutoDraft = await draftBookingDepositReminderForBooking(rt, mockAi, o.orgId, asUser(o.owner), { bookingId, locale: 'vi' });
+    expect(blockedAutoDraft.ai).toBe('off');
+    expect(blockedAutoDraft.tainted).toBe(false);
+    expect(blockedAutoDraft.message).toContain(used.paymentCode);
+    expect(readerCalls).toBe(1);
+    await admin((c) => c.query('UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1', [o.orgId]));
+
+    // Kill switch 2: org-level kill_switch -> reader NOT called, deterministic fallback.
+    const ksOrgId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, id, scope, target, reason, engaged_by) VALUES ($1, $2, 'org', '*', 'test org ks', $3)`,
+        [o.orgId, ksOrgId, o.owner],
+      ),
+    );
+    const blockedOrgKs = await draftBookingDepositReminderForBooking(rt, mockAi, o.orgId, asUser(o.owner), { bookingId, locale: 'vi' });
+    expect(blockedOrgKs.ai).toBe('off');
+    expect(readerCalls).toBe(1);
+    await admin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $3 WHERE org_id = $1 AND id = $2', [o.orgId, ksOrgId, o.owner]));
+
+    // Kill switch 3: module-level ('crm') kill_switch -> reader NOT called, deterministic fallback.
+    const ksModId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, id, scope, target, reason, engaged_by) VALUES ($1, $2, 'module', 'crm', 'test crm ks', $3)`,
+        [o.orgId, ksModId, o.owner],
+      ),
+    );
+    const blockedModKs = await draftBookingDepositReminderForBooking(rt, mockAi, o.orgId, asUser(o.owner), { bookingId, locale: 'vi' });
+    expect(blockedModKs.ai).toBe('off');
+    expect(readerCalls).toBe(1);
+    await admin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $3 WHERE org_id = $1 AND id = $2', [o.orgId, ksModId, o.owner]));
+
+    // Kill switch 4: global 'ai' kill_switch (append-only) -> reader NOT called, deterministic fallback.
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.global_kill_switch (key, engaged, reason, changed_by) VALUES ('ai', true, 'test global ai ks', 'test')`),
+    );
+    const blockedGlobalKs = await draftBookingDepositReminderForBooking(rt, mockAi, o.orgId, asUser(o.owner), { bookingId, locale: 'vi' });
+    expect(blockedGlobalKs.ai).toBe('off');
+    expect(readerCalls).toBe(1);
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.global_kill_switch (key, engaged, reason, changed_by) VALUES ('ai', false, 'release global ai ks', 'test')`),
+    );
+
+    // Dy proposal-only twin `crm.booking.send_deposit_reminder_approved`: stages pending proposal, MFA approval queues ONE deposit_remind mail.
+    const mcpActor: UserActor = {
+      type: 'user',
+      userId: o.owner,
+      aal: 'aal1',
+      mcp: { grantId: o.grantId, clientId: `client-${o.grantId}`, clientName: 'Dy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+    };
+    const reminderTool = toolsFor(rt, mcpActor, o.orgId, new DraftBudget(), new McpWriteBudget()).find((t) => t.name === 'ludy_booking_send_deposit_reminder');
+    expect(reminderTool).toBeDefined();
+    const proposed = (await reminderTool!.read({ bookingId, note: 'Moi anh hoan tat dat coc som' })) as { proposalId: string; status: string };
+    expect(proposed.status).toBe('pending');
+
+    // Four-eyes MFA approval by adminUser executes reminder once and queues a deposit_remind mail.
+    const proposalRev = await admin((c) =>
+      c
+        .query<{ revision: number }>('SELECT revision FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, proposed.proposalId])
+        .then((r) => r.rows[0]?.revision ?? 1),
+    );
+    await rt.execute('kernel.proposal.approve', { id: proposed.proposalId, revision: proposalRev }, { actor: asUser(o.adminUser, true), orgId: o.orgId });
+    const mailRow = await admin((c) =>
+      c
+        .query<{ subject: string; payload: Record<string, unknown> }>(
+          "SELECT subject, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'crm.booking.deposit_remind' ORDER BY created_at DESC LIMIT 1",
+          [o.orgId],
+        )
+        .then((r) => r.rows[0]),
+    );
+    expect(mailRow?.payload.bookingId).toBe(bookingId);
+    expect(mailRow?.payload.kind).toBe('deposit_remind');
+
+    // Verify rendered deposit_remind mail contains VietQR manage link, amount, code, and NO .ics attachment.
+    const rendered = await renderBookingMail({
+      payload: mailRow!.payload,
+      subject: mailRow!.subject,
+      publicUrl: 'https://app.ludy.vn',
+      brand: 'Ludy',
+      execute: (cmd, input) => worker.query(cmd, input, { actor: SYSTEM, orgId: o.orgId }),
+    });
+    expect(rendered).not.toBeNull();
+    expect(rendered!.attachments).toBeUndefined();
+    expect(rendered!.text).toContain(used.paymentCode);
+    expect(rendered!.text).toContain('#m=');
+    expect(rendered!.text).toContain('Moi anh hoan tat dat coc som');
+  });
+});
