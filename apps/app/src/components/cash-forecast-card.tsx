@@ -150,8 +150,9 @@ function CashDipBanner({
   const f = useFormat();
   const org = useQuery(orpc.org.get.queryOptions());
   // SupplierPayablePanel (#supplier-payable on /$slug/vendors) is only shown to owners and admins (vendors.tsx).
-  // Fail closed while org role is loading or on error so non-managers never see the manager-only AP link.
-  const canManagePayables = org.data?.role === 'owner' || org.data?.role === 'admin';
+  // Fail closed while org role is loading, on error, or on stale slug mismatch so non-managers never see the manager-only AP link.
+  const orgMatchesForActions = !slug || !org.data?.slug || org.data.slug === slug;
+  const canManagePayables = orgMatchesForActions && (org.data?.role === 'owner' || org.data?.role === 'admin');
   const hasObligations = !isZero(alert.obligations.total);
   const hasPayroll = !isZero(alert.obligations.payroll);
   const hasTax = !isZero(alert.obligations.tax);

@@ -78,7 +78,7 @@ const DEDUP_ROWS_MAX = 500;
 const PAYROLL_ROWS_MAX = 500;
 
 export interface CashForecastAccountPrefixes {
-  readonly cash: readonly [string, string];
+  readonly cash: readonly string[];
   readonly receivable: string;
   readonly payable: string;
   readonly payrollWages: string;
@@ -88,7 +88,11 @@ export interface CashForecastAccountPrefixes {
 export function cashForecastPrefixesForRegime(regime: AccountingRegime): CashForecastAccountPrefixes {
   if (isInternationalRegime(regime)) {
     return {
-      cash: [accountFor(regime, 'cash_on_hand'), accountFor(regime, 'bank_account')],
+      cash: [
+        accountFor(regime, 'cash_on_hand'),
+        accountFor(regime, 'bank_account'),
+        accountFor(regime, 'cash_in_transit'),
+      ],
       receivable: accountFor(regime, 'accounts_receivable'),
       payable: accountFor(regime, 'accounts_payable'),
       payrollWages: accountFor(regime, 'payroll_payable'),
@@ -173,9 +177,24 @@ export function mapPayrollLedgerRow(row: RawPayrollLedgerRow, regime: Accounting
   };
 }
 
-// The booked cash of the entity up to and including `today`, by the rule of B01 line 110 (the overview's cash card): the summed balance of EACH cash/bank account (111+112 for VN, 1000+1010 for international;
-// an account is read as a whole, whatever the party or the reversal), counted only when it is a debit balance. So an account overdrawn on its own adds nothing here, as it adds nothing to the card, and
-// the opening cash equals `finance.overview`'s cash figure for the same day (a DB test pins that).
+// Computes opening cash matching finance.overview's cash card for the active regime:
+// - Vietnam TT133/TT99 (B01 line 110): sums only debit-balance (> 0) cash/bank accounts (111, 112) so an overdrawn bank account does not reduce line 110.
+// - International regimes (US GAAP, UK GAAP, IFRS for SMEs): matches buildInternationalBalanceSheet cash_and_equivalents (1000, 1010, 1020 netDebit),
+//   summing net debit minus credit across cash accounts including bank overdrafts so shortfall alerts reflect true liquidity.
+export function computeOpeningCash(
+  rows: ReadonlyArray<{ account_code: string; debit: string | null; credit: string | null }>,
+  regime: AccountingRegime,
+): string {
+  const net = new Map<string, DecimalValue>();
+  for (const r of rows) {
+    net.set(r.account_code, (net.get(r.account_code) ?? new Decimal(0)).plus(r.debit ?? '0').minus(r.credit ?? '0'));
+  }
+  if (isInternationalRegime(regime)) {
+    return canonical([...net.values()].reduce((total, v) => total.plus(v), new Decimal(0)));
+  }
+  return canonical([...net.values()].reduce((total, v) => (v.greaterThan(0) ? total.plus(v) : total), new Decimal(0)));
+}
+
 async function openingCash(
   ctx: QueryContext,
   entity: string,
@@ -184,9 +203,7 @@ async function openingCash(
   regime: AccountingRegime,
 ): Promise<string> {
   const rows = await balances(ctx, entity, null, today, false, cashPrefixes, undefined, regime).execute();
-  const net = new Map<string, DecimalValue>();
-  for (const r of rows) net.set(r.account_code, (net.get(r.account_code) ?? new Decimal(0)).plus(r.debit ?? '0').minus(r.credit ?? '0'));
-  return canonical([...net.values()].reduce((total, v) => (v.greaterThan(0) ? total.plus(v) : total), new Decimal(0)));
+  return computeOpeningCash(rows, regime);
 }
 
 // The approved supplier payments of the entity (#3113), in the book currency (a payment in another currency cannot be added to the books' cash, and its invoice stays in the 331 pool), by the

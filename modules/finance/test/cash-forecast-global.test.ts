@@ -7,6 +7,7 @@ import type { AccountingRegime } from '@ludy/kernel-contract';
 import {
   activeRegimesInWindow,
   cashForecastPrefixesForRegime,
+  computeOpeningCash,
   mapPayrollLedgerRow,
   payrollPrefixesForRegimes,
   type RawPayrollLedgerRow,
@@ -48,16 +49,34 @@ function rawPayrollRow(overrides: Partial<RawPayrollLedgerRow> = {}): RawPayroll
 }
 
 describe('Cash Forecast Global COA prefix resolution (#12342)', () => {
-  it('resolves international regimes (US GAAP, UK GAAP, IFRS for SMEs) to 1000/1010/1100/2000/2110/2120', () => {
+  it('resolves international regimes (US GAAP, UK GAAP, IFRS for SMEs) to 1000/1010/1020/1100/2000/2110/2120', () => {
     for (const regime of INTERNATIONAL_REGIMES) {
       expect(cashForecastPrefixesForRegime(regime)).toEqual({
-        cash: ['1000', '1010'],
+        cash: ['1000', '1010', '1020'],
         receivable: '1100',
         payable: '2000',
         payrollWages: '2110',
         payrollInsurance: ['2120'],
       });
     }
+  });
+
+  it('matches finance.overview opening cash rules: nets bank overdrafts on international regimes while preserving VN B01 line 110', () => {
+    const intlRows = [
+      { account_code: '1000', debit: '1000.50', credit: '0' },
+      { account_code: '1010', debit: '200.00', credit: '500.25' },
+      { account_code: '1020', debit: '100.00', credit: '0' },
+    ];
+    expect(computeOpeningCash(intlRows, 'us_gaap')).toBe('800.25');
+    expect(computeOpeningCash(intlRows, 'uk_gaap')).toBe('800.25');
+    expect(computeOpeningCash(intlRows, 'ifrs_sme')).toBe('800.25');
+
+    const vnRows = [
+      { account_code: '1111', debit: '1000000', credit: '0' },
+      { account_code: '1121', debit: '200000', credit: '500000' },
+    ];
+    expect(computeOpeningCash(vnRows, 'tt133')).toBe('1000000');
+    expect(computeOpeningCash(vnRows, 'tt99')).toBe('1000000');
   });
 
   it('preserves exact Vietnam TT133 and TT99 COA prefixes without regression', () => {
@@ -190,6 +209,7 @@ describe('Cash Forecast Global COA prefix resolution (#12342)', () => {
       taxMarkers: [],
       taxEstimates: [],
       includeTaxEstimates: true,
+      entered: [],
       payrollRows: [
         mapPayrollLedgerRow(
           rawPayrollRow({
@@ -216,7 +236,7 @@ describe('Cash Forecast Global COA prefix resolution (#12342)', () => {
     expect(forecast.openingCash).toBe('25000.5');
     expect(forecast.taxEstimates).toEqual([]);
     expect(forecast.taxMarkers).toEqual([]);
-    expect(forecast.payrollEstimate?.baselinePeriod).toBe('2026-11');
+    expect(forecast.payrollEstimate?.baselinePeriod).toBe('2026-10');
     expect(forecast.payrollEstimate?.monthlyTotal).toBe('7200.75');
     expect(forecast.payrollEstimate?.occurrences.length).toBeGreaterThan(0);
     // 30-day checkpoint: 25000.50 + 4250.25 (AR) - 1750.75 (AP) - 7200.75 (Dec 5 payroll) = 20299.25

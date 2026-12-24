@@ -190,7 +190,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
   const counted = rows.length > 0 ? fromRows : typedValid ? typed : null;
   const countedBad = rows.length > 0 ? rowProblems.length > 0 : typed !== '' && !typedValid;
   const gap = bookBalance !== null && counted !== null ? cashGap(bookBalance, counted) : null;
-  const canPropose = canEnterVoucher(org.data?.role);
+  const canPropose = orgMatchesSlug && canEnterVoucher(org.data?.role);
   const household = data?.books === 'household';
 
   const record: CashCountRecord | null =

@@ -78,20 +78,22 @@ const plain = (value: { toFixed(): string }): string => {
   return text === '-0' ? '0' : text;
 };
 
+function allowedCashCountDecimals(currency?: string | null): number {
+  if (currency === undefined || currency === null || currency.trim() === '') return 2;
+  return cashCountMinorUnits(currency);
+}
+
 export function isValidCashCountAmount(value: string, currency?: string | null): boolean {
   const match = AMOUNT_DECIMAL.exec(value.trim());
   if (!match) return false;
   const frac = match[1];
   if (!frac) return true;
-  const scale = cashCountMinorUnits(currency);
-  const maxDecimals = scale === 0 ? 2 : scale;
-  return frac.length <= maxDecimals;
+  return frac.length <= allowedCashCountDecimals(currency);
 }
 
 // The rows that can be added up: a denomination above zero and a whole count. Anything else is named by its index so the screen can point at the row.
 export function denominationProblems(rows: readonly DenominationRow[], currency?: string | null): number[] {
-  const scale = cashCountMinorUnits(currency);
-  const maxDecimals = scale === 0 ? 2 : scale;
+  const maxDecimals = allowedCashCountDecimals(currency);
   const bad: number[] = [];
   rows.forEach((row, index) => {
     const denomination = row.denomination.trim();

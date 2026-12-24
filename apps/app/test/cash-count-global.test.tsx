@@ -25,6 +25,12 @@ import {
   isValidCashCountAmount,
   resolveCashGapAccounts,
 } from '../src/lib/cash-count.ts';
+import {
+  journalAmount,
+  journalFormProblem,
+  journalLineProblem,
+  journalTotals,
+} from '../src/lib/journal-voucher.ts';
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
@@ -127,11 +133,20 @@ const GLOBAL_FORECAST: CashForecast = {
     actionLinks: ['overdue_ar', 'ap_batch'],
   },
   recurringExpenses: [
-    { templateId: 't1', category: 'payroll_bhxh', period: '2026-12', dueDate: '2026-12-15', amount: '4000.00' },
+    {
+      templateId: '0192f0aa-1111-7222-8333-944445555111',
+      category: 'payroll_bhxh',
+      period: '2026-12',
+      dueDate: '2026-12-15',
+      amount: '4000.00',
+      source: 'recurring_template',
+    },
   ],
   payrollEstimate: {
     baselinePeriod: '2026-11',
     payDayOfMonth: 5,
+    monthlyNetPay: '3200.25',
+    monthlyStatutoryInsurance: '800.25',
     monthlyTotal: '4000.50',
     occurrences: [
       {
@@ -140,6 +155,7 @@ const GLOBAL_FORECAST: CashForecast = {
         netPayAmount: '3200.25',
         statutoryInsuranceAmount: '800.25',
         totalAmount: '4000.50',
+        source: 'payroll_estimate',
       },
     ],
   },
@@ -153,7 +169,17 @@ const GLOBAL_FORECAST: CashForecast = {
     byConfidence: { high: '1500.00', medium: '0', projected: '0' },
     excludedAlreadyInvoicedCount: 2,
     otherCurrenciesCount: 0,
+    orgScopedNote: true,
     truncated: false,
+    items: [
+      {
+        expectedDate: '2026-12-10',
+        amount: '1500.00',
+        confidence: 'high',
+        sourceKind: 'accepted_unbilled',
+        periodKey: null,
+      },
+    ],
   },
   includeProjectInflows: true,
   truncated: false,
@@ -226,12 +252,52 @@ describe('Global Cash Count decimal currency & suspense logic (#12342)', () => {
         { account: '1000', debit: '', credit: '12.50' },
       ],
     });
+    // Verify JournalVoucherFormPanel validation & totals accept decimal USD and 3-decimal KWD gap proposals across locales.
+    expect(journalAmount('12.50', 'USD', 'en')).toBe('12.5');
+    expect(journalAmount('12,50', 'USD', 'vi')).toBe('12.5');
+    expect(journalAmount('1.255', 'KWD', 'en')).toBe('1.255');
+    expect(journalAmount('1,255', 'KWD', 'vi')).toBe('1.255');
+    const formLines = [
+      { account: '1120', partyId: '', debit: '12.50', credit: '' },
+      { account: '1000', partyId: '', debit: '', credit: '12.50' },
+    ];
+    expect(journalTotals(formLines, 'USD', 'en')).toEqual({ debit: '12.5', credit: '12.5' });
+    expect(journalLineProblem(formLines[0]!, 'USD', 'en', 'us_gaap')).toBeNull();
+    expect(
+      journalFormProblem(
+        { date: '2026-12-01', description: 'Cash count difference', lines: formLines },
+        'USD',
+        'en',
+        'us_gaap',
+      ),
+    ).toBeNull();
+    expect(
+      journalFormProblem(
+        {
+          date: '2026-12-01',
+          description: 'Cash count difference',
+          lines: [
+            { account: '1120', partyId: '', debit: '12,50', credit: '' },
+            { account: '1000', partyId: '', debit: '', credit: '12,50' },
+          ],
+        },
+        'USD',
+        'vi',
+        'us_gaap',
+      ),
+    ).toBeNull();
   });
 
-  it('validates decimal amounts and coin denominations per currency and formats Global CSV filename', () => {
+  it('validates decimal amounts and coin denominations per currency, rejects fractional JPY/KRW/VND, and formats Global CSV filename', () => {
     expect(isValidCashCountAmount('12.50', 'USD')).toBe(true);
     expect(isValidCashCountAmount('12.505', 'USD')).toBe(false);
     expect(isValidCashCountAmount('12.505', 'KWD')).toBe(true);
+    expect(isValidCashCountAmount('100.25', 'JPY')).toBe(false);
+    expect(isValidCashCountAmount('100.25', 'KRW')).toBe(false);
+    expect(isValidCashCountAmount('100.25', 'VND')).toBe(false);
+    expect(isValidCashCountAmount('100000', 'VND')).toBe(true);
+    expect(denominationProblems([{ denomination: '100.25', count: '1' }], 'JPY')).toEqual([0]);
+    expect(denominationProblems([{ denomination: '0.5', count: '2' }])).toEqual([]);
     expect(
       denominationTotal(
         [
