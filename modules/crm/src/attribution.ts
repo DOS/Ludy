@@ -540,6 +540,7 @@ interface RevenueAggRow {
   utm_source: string | null;
   utm_medium: string | null;
   utm_campaign: string | null;
+  meta_ref_id: string | null;
   currency: string;
   revenue: string;
   won_deals: number;
@@ -616,7 +617,7 @@ export async function loadAttributionReport(
         t.utm_source,
         t.utm_medium,
         t.utm_campaign,
-        pg_catalog.max(t.source_ref_id) FILTER (WHERE t.source_kind = 'meta_ads') AS meta_ref_id,
+        CASE WHEN t.source_kind = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id,
         pg_catalog.count(DISTINCT t.party_id)::int AS leads
       FROM ludy_crm.attribution_touch t
       WHERE t.org_id = ${ctx.orgId}::uuid
@@ -625,7 +626,12 @@ export async function loadAttributionReport(
         AND t.touched_at >= ${fromDate}
         AND t.touched_at <= ${toDate}
         AND (${sourceKindFilter}::text IS NULL OR t.source_kind = ${sourceKindFilter}::text)
-      GROUP BY t.source_kind, t.utm_source, t.utm_medium, t.utm_campaign
+      GROUP BY
+        t.source_kind,
+        t.utm_source,
+        t.utm_medium,
+        t.utm_campaign,
+        CASE WHEN t.source_kind = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END
       ORDER BY leads DESC, t.source_kind ASC
       LIMIT ${sqlGroupLimit}
     `.execute(ctx.trx),
@@ -635,7 +641,7 @@ export async function loadAttributionReport(
         t.utm_source,
         t.utm_medium,
         t.utm_campaign,
-        pg_catalog.max(t.source_ref_id) FILTER (WHERE t.source_kind = 'meta_ads') AS meta_ref_id,
+        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id,
         pg_catalog.count(DISTINCT d.id)::int AS deals,
         pg_catalog.count(DISTINCT CASE WHEN s.kind = 'won' THEN d.id END)::int AS won_deals
       FROM ludy_crm.deal d
@@ -650,7 +656,12 @@ export async function loadAttributionReport(
         AND d.created_at >= ${fromDate}
         AND d.created_at <= ${toDate}
         AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
-      GROUP BY coalesce(t.source_kind, 'direct'), t.utm_source, t.utm_medium, t.utm_campaign
+      GROUP BY
+        coalesce(t.source_kind, 'direct'),
+        t.utm_source,
+        t.utm_medium,
+        t.utm_campaign,
+        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END
       ORDER BY won_deals DESC, deals DESC, source_kind ASC
       LIMIT ${sqlGroupLimit}
     `.execute(ctx.trx),
@@ -660,6 +671,7 @@ export async function loadAttributionReport(
         t.utm_source,
         t.utm_medium,
         t.utm_campaign,
+        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id,
         so.currency,
         coalesce(pg_catalog.sum(so.total), 0)::text AS revenue,
         pg_catalog.count(DISTINCT so.deal_id)::int AS won_deals
@@ -674,7 +686,13 @@ export async function loadAttributionReport(
         AND coalesce(so.confirmed_at, so.created_at) >= ${fromDate}
         AND coalesce(so.confirmed_at, so.created_at) <= ${toDate}
         AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
-      GROUP BY coalesce(t.source_kind, 'direct'), t.utm_source, t.utm_medium, t.utm_campaign, so.currency
+      GROUP BY
+        coalesce(t.source_kind, 'direct'),
+        t.utm_source,
+        t.utm_medium,
+        t.utm_campaign,
+        CASE WHEN coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END,
+        so.currency
       ORDER BY coalesce(pg_catalog.sum(so.total), 0) DESC, source_kind ASC
       LIMIT ${sqlGroupLimit}
     `.execute(ctx.trx),
@@ -733,7 +751,7 @@ export async function loadAttributionReport(
   }
   const campaignSpendByCanonical = new Map<string, CampaignSpendEntry>();
   const campaignSpendByLookupKey = new Map<string, CampaignSpendEntry>();
-  const adIdToCampaignLookupKey = new Map<string, string>();
+  const adIdToCampaign = new Map<string, { lookupKey: string; displayCampaign: string }>();
 
   // Optional cross-module spend & ROAS read strictly via ctx.query (ADR-0031, zero cross-schema SQL).
   if (ctx.installed('ads')) {
@@ -763,8 +781,9 @@ export async function loadAttributionReport(
         for (const link of adsRes.value.adToCampaign ?? []) {
           const adKey = link.externalAdId.trim().toLowerCase();
           const campKey = link.campaignExternalId.trim().toLowerCase() || link.campaignName.trim().toLowerCase();
-          if (adKey && campKey && !adIdToCampaignLookupKey.has(adKey)) {
-            adIdToCampaignLookupKey.set(adKey, campKey);
+          const displayCampaign = link.campaignName.trim() || link.campaignExternalId.trim();
+          if (adKey && campKey && displayCampaign && !adIdToCampaign.has(adKey)) {
+            adIdToCampaign.set(adKey, { lookupKey: campKey, displayCampaign });
           }
         }
       }
@@ -780,7 +799,7 @@ export async function loadAttributionReport(
     utmSource: string | null;
     utmMedium: string | null;
     utmCampaign: string | null;
-    metaRefId: string | null;
+    campaignLookupKey: string | null;
     leads: number;
     deals: number;
     wonDeals: number;
@@ -798,26 +817,37 @@ export async function loadAttributionReport(
     const sourceKind: AttributionSourceKind = isAttributionSourceKind(raw.source_kind)
       ? raw.source_kind
       : 'direct';
+    // Resolve Meta ad source_ref_id -> campaign per ad before grouping so multi-campaign Meta Ads
+    // get exact per-campaign leads, deals, revenue, spend, and ROAS (and unmapped lead forms never borrow another campaign's spend).
+    let resolvedCampaign = raw.utm_campaign;
+    let campaignLookupKey: string | null = raw.utm_campaign ? raw.utm_campaign.trim().toLowerCase() : null;
+    if (sourceKind === 'meta_ads' && !resolvedCampaign && raw.meta_ref_id) {
+      const mapped = adIdToCampaign.get(raw.meta_ref_id.trim().toLowerCase());
+      if (mapped) {
+        resolvedCampaign = mapped.displayCampaign;
+        campaignLookupKey = mapped.lookupKey;
+      }
+    }
     const fields: GroupKeyFields = {
       sourceKind,
       utmSource: raw.utm_source,
       utmMedium: raw.utm_medium,
-      utmCampaign: raw.utm_campaign,
+      utmCampaign: resolvedCampaign,
     };
     const key = makeGroupKey(fields);
     let bucket = buckets.get(key);
     if (!bucket) {
       bucket = {
         ...fields,
-        metaRefId: raw.meta_ref_id ?? null,
+        campaignLookupKey,
         leads: 0,
         deals: 0,
         wonDeals: 0,
         revenueMap: new Map(),
       };
       buckets.set(key, bucket);
-    } else if (!bucket.metaRefId && raw.meta_ref_id) {
-      bucket.metaRefId = raw.meta_ref_id;
+    } else if (!bucket.campaignLookupKey && campaignLookupKey) {
+      bucket.campaignLookupKey = campaignLookupKey;
     }
     return bucket;
   };
@@ -863,17 +893,8 @@ export async function loadAttributionReport(
   for (const bucket of sortedBuckets) {
     const revenueByCurrency = sortRevenueByCurrency(bucket.revenueMap);
     const matchedSpendMap = new Map<string, DecimalValue>();
-    if (hasConnectedAds) {
-      let campaignEntry: CampaignSpendEntry | undefined;
-      if (bucket.utmCampaign) {
-        campaignEntry = campaignSpendByLookupKey.get(bucket.utmCampaign.trim().toLowerCase());
-      }
-      if (!campaignEntry && bucket.sourceKind === 'meta_ads' && bucket.metaRefId) {
-        const mappedKey = adIdToCampaignLookupKey.get(bucket.metaRefId.trim().toLowerCase());
-        if (mappedKey) {
-          campaignEntry = campaignSpendByLookupKey.get(mappedKey);
-        }
-      }
+    if (hasConnectedAds && bucket.campaignLookupKey) {
+      const campaignEntry = campaignSpendByLookupKey.get(bucket.campaignLookupKey);
       if (campaignEntry && !allocatedCampaigns.has(campaignEntry.canonicalKey)) {
         allocatedCampaigns.add(campaignEntry.canonicalKey);
         for (const [curr, amt] of campaignEntry.byCurrency.entries()) {

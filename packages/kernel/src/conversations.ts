@@ -1533,7 +1533,7 @@ export const conversationWebChatIngest = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null; partyId: string | null }> => {
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null; partyId: string | null; createdConversation: boolean }> => {
     requireSystem(ctx);
     const widget = await ctx.trx
       .selectFrom('ludy_kernel.web_chat_widget')
@@ -1546,6 +1546,14 @@ export const conversationWebChatIngest = defineCommand({
     }
     const connectionId = await webChatConnectionId(ctx);
     const threadId = `web_chat:${input.sessionId}`;
+    const existingConv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    const createdConversation = !existingConv;
     const messageId = `wc-msg:${input.clientMessageId}`;
     const contactLines: string[] = [];
     if (input.visitorName) contactLines.push(`Họ tên: ${input.visitorName}`);
@@ -1588,7 +1596,7 @@ export const conversationWebChatIngest = defineCommand({
       message_length: input.message.length,
       stored: result.stored,
     });
-    return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null };
+    return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null, createdConversation };
   },
 });
 

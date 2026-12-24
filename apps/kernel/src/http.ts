@@ -8288,6 +8288,8 @@ export function createHttpApp(deps: HttpDeps) {
           },
           onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
         });
+        const bioFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'), new URL(c.req.url).hostname);
+        const safeBioUtm = mergePublicUtm(sanitizePublicUtmPayload(rawPayload), bioFallbackUtm);
         if (!rl.allowed) {
           const message = rl.challenge
             ? 'Bạn gửi nhiều yêu cầu liên tiếp. Vui lòng hoàn thành bước xác minh bên dưới để tiếp tục.'
@@ -8298,7 +8300,7 @@ export function createHttpApp(deps: HttpDeps) {
           return formError(
             c,
             canRenderPage
-              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge })
+              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge, utm: safeBioUtm })
               : null,
             message,
             {
@@ -8312,7 +8314,6 @@ export function createHttpApp(deps: HttpDeps) {
           );
         }
         try {
-          const bioFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
           const result = await bioInquirySubmit(runtime, slug, inquiryPayload, bioFallbackUtm);
           if (!result) {
             rl.refundNotStored();
@@ -8334,7 +8335,7 @@ export function createHttpApp(deps: HttpDeps) {
           const canRenderPage = !isJson && (status === 422 || status === 429) && bioInquiryErrorRenders.take(ipKey).allowed;
           return formError(
             c,
-            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues }) : null,
+            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, utm: safeBioUtm }) : null,
             message,
             {
               status,

@@ -42,7 +42,8 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     hasConnectedAds: boolean;
     accountSpend: Array<{ currency: string; spend: string }>;
     campaignSpend: Array<{ externalObjectId: string; objectName: string; currency: string; spend: string }>;
-  } = { hasConnectedAds: false, accountSpend: [], campaignSpend: [] };
+    adToCampaign?: Array<{ externalAdId: string; campaignExternalId: string; campaignName: string }>;
+  } = { hasConnectedAds: false, accountSpend: [], campaignSpend: [], adToCampaign: [] };
 
   const asUser = (userId: string): UserActor => ({
     type: 'user',
@@ -354,5 +355,79 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     expect(briefSourceVi.deterministicSummary).toContain('3');
     expect(briefSourceVi.deterministicSummary).not.toContain('minh@attr.test');
     expect(briefSourceVi.allowedFigures).toContain('4');
+  });
+
+  it('computes exact per-campaign Meta Ads ROAS across two campaigns and leaves unmapped lead forms without spend/ROAS', async () => {
+    const { orgId, owner, openStage, wonStage } = await seedOrg();
+
+    const makeMetaWonDeal = async (label: string, sourceRefId: string, amount: string) => {
+      const party = await rt.execute<{ partyId: string }>(
+        'kernel.party.create',
+        { kind: 'person', name: `Meta ${label}`, email: `meta-${label.toLowerCase()}@attr.test` },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      );
+      await workerRt.execute(
+        'crm.attribution.record',
+        {
+          partyId: party.partyId,
+          sourceKind: 'meta_ads',
+          sourceRefId,
+        },
+        { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+      );
+      const deal = await rt.execute<Deal>(
+        'crm.deal.create',
+        { partyId: party.partyId, title: `Meta Deal ${label}`, amount, currency: 'VND', expectedClose: null, stageId: openStage.id },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      );
+      await rt.execute(
+        'crm.deal.move',
+        { dealId: deal.id, version: deal.version, stageId: wonStage.id },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      );
+      await createConfirmedOrder({ orgId, owner, dealId: deal.id, currency: 'VND', unitPrice: amount });
+    };
+
+    await makeMetaWonDeal('A', 'meta-ad-a', '20000000');
+    await makeMetaWonDeal('B', 'meta-ad-b', '10000000');
+    await makeMetaWonDeal('Unmapped', 'lead-form-999', '5000000');
+
+    stubbedAdsSpend = {
+      hasConnectedAds: true,
+      accountSpend: [{ currency: 'VND', spend: '20000000' }],
+      campaignSpend: [
+        { externalObjectId: 'camp-a', objectName: 'Meta Campaign A', currency: 'VND', spend: '10000000' },
+        { externalObjectId: 'camp-b', objectName: 'Meta Campaign B', currency: 'VND', spend: '10000000' },
+      ],
+      adToCampaign: [
+        { externalAdId: 'meta-ad-a', campaignExternalId: 'camp-a', campaignName: 'Meta Campaign A' },
+        { externalAdId: 'meta-ad-b', campaignExternalId: 'camp-b', campaignName: 'Meta Campaign B' },
+      ],
+    };
+
+    const report = await rt.query<AttributionReport>(
+      'crm.attribution.report',
+      { days: 30, model: 'first' },
+      { actor: asUser(owner), orgId },
+    );
+
+    const rowA = report.rows.find((r) => r.sourceKind === 'meta_ads' && r.utmCampaign === 'Meta Campaign A')!;
+    const rowB = report.rows.find((r) => r.sourceKind === 'meta_ads' && r.utmCampaign === 'Meta Campaign B')!;
+    const rowUnmapped = report.rows.find((r) => r.sourceKind === 'meta_ads' && r.utmCampaign === null)!;
+
+    expect(rowA).toBeDefined();
+    expect(rowA.revenueByCurrency).toEqual([{ currency: 'VND', revenue: '20000000', wonDeals: 1 }]);
+    expect(rowA.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '10000000' }]);
+    expect(rowA.roasByCurrency).toEqual([{ currency: 'VND', roas: '2.00' }]);
+
+    expect(rowB).toBeDefined();
+    expect(rowB.revenueByCurrency).toEqual([{ currency: 'VND', revenue: '10000000', wonDeals: 1 }]);
+    expect(rowB.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '10000000' }]);
+    expect(rowB.roasByCurrency).toEqual([{ currency: 'VND', roas: '1.00' }]);
+
+    expect(rowUnmapped).toBeDefined();
+    expect(rowUnmapped.revenueByCurrency).toEqual([{ currency: 'VND', revenue: '5000000', wonDeals: 1 }]);
+    expect(rowUnmapped.adSpendByCurrency).toEqual([]);
+    expect(rowUnmapped.roasByCurrency).toEqual([]);
   });
 });

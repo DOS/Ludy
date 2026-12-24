@@ -38,6 +38,8 @@ import {
   LANDING_PAGE_PROVIDER,
   WEB_CHAT_PROVIDER,
   conversationAttachmentMaxBytes,
+  hasAnyPublicUtm,
+  sanitizePublicUtmPayload,
   zConversationBioInquiryIngest,
   zConversationLandingPageLeadIngest,
   zConversationWebChatIngest,
@@ -367,12 +369,19 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
       }
       const { orgId, ...webChatMsg } = parsedWebChat.data;
       try {
-        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null; partyId?: string | null }>(
+        const done = await deps.runtime.execute<{
+          stored: number;
+          conversationId?: string | null;
+          partyId?: string | null;
+          createdConversation?: boolean;
+        }>(
           'kernel.conversation.web_chat_ingest',
           webChatMsg,
           { actor: SYSTEM, orgId },
         );
-        if (done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+        const msgUtm = sanitizePublicUtmPayload(webChatMsg);
+        const shouldRecordWebChatTouch = Boolean(done.createdConversation) || hasAnyPublicUtm(msgUtm);
+        if (done.partyId && shouldRecordWebChatTouch && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
           try {
             await deps.runtime.execute(
               'crm.attribution.record',
@@ -380,11 +389,11 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 partyId: done.partyId,
                 sourceKind: 'web_chat',
                 sourceRefId: webChatMsg.widgetId,
-                utmSource: webChatMsg.utmSource ?? null,
-                utmMedium: webChatMsg.utmMedium ?? null,
-                utmCampaign: webChatMsg.utmCampaign ?? null,
-                utmContent: webChatMsg.utmContent ?? null,
-                referrerHost: webChatMsg.referrerHost ?? null,
+                utmSource: msgUtm.utmSource,
+                utmMedium: msgUtm.utmMedium,
+                utmCampaign: msgUtm.utmCampaign,
+                utmContent: msgUtm.utmContent,
+                referrerHost: msgUtm.referrerHost,
                 touchedAt: webChatMsg.sentAt,
               },
               { actor: SYSTEM, orgId },

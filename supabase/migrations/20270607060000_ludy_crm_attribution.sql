@@ -65,6 +65,10 @@ CREATE INDEX IF NOT EXISTS attribution_touch_org_party_touched_idx
 CREATE INDEX IF NOT EXISTS attribution_touch_org_source_touched_idx
   ON ludy_crm.attribution_touch (org_id, source_kind, touched_at DESC);
 
+CREATE INDEX IF NOT EXISTS attribution_touch_org_role_touched_idx
+  ON ludy_crm.attribution_touch (org_id, touch_role, touched_at DESC)
+  WHERE deal_id IS NULL;
+
 CREATE INDEX IF NOT EXISTS attribution_touch_org_deal_idx
   ON ludy_crm.attribution_touch (org_id, deal_id)
   WHERE deal_id IS NOT NULL;
@@ -412,21 +416,26 @@ BEGIN
   RETURNING id, consented_at INTO v_id, v_consented_at;
 
   v_body := pg_catalog.convert_to(
-    pg_catalog.jsonb_build_object(
-      'inquiryId', v_id,
-      'orgId', v_page.org_id,
-      'pageId', v_page.id,
-      'slug', v_page.slug,
-      'name', v_name,
-      'phone', v_phone,
-      'message', v_message,
-      'consentVersion', v_consent,
-      'consentedAt', pg_catalog.to_char(v_consented_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-      'utmSource', v_utm_source,
-      'utmMedium', v_utm_medium,
-      'utmCampaign', v_utm_campaign,
-      'utmContent', v_utm_content,
-      'referrerHost', v_referrer_host
+    (
+      pg_catalog.jsonb_build_object(
+        'inquiryId', v_id,
+        'orgId', v_page.org_id,
+        'pageId', v_page.id,
+        'slug', v_page.slug,
+        'name', v_name,
+        'phone', v_phone,
+        'message', v_message,
+        'consentVersion', v_consent,
+        'consentedAt', pg_catalog.to_char(v_consented_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+      ) || pg_catalog.jsonb_strip_nulls(
+        pg_catalog.jsonb_build_object(
+          'utmSource', v_utm_source,
+          'utmMedium', v_utm_medium,
+          'utmCampaign', v_utm_campaign,
+          'utmContent', v_utm_content,
+          'referrerHost', v_referrer_host
+        )
+      )
     )::text,
     'UTF8'
   );
@@ -580,25 +589,30 @@ BEGIN
     AND id = v_session.id;
 
   v_body := pg_catalog.convert_to(
-    pg_catalog.jsonb_build_object(
-      'orgId', v_widget.org_id,
-      'widgetId', v_widget.id,
-      'sessionId', v_session.id,
-      'clientMessageId', v_client_msg_id,
-      'sourceKind', v_session.source_kind,
-      'sourceSlug', v_session.source_slug,
-      'originHost', v_session.origin_host,
-      'message', v_message,
-      'visitorName', v_name,
-      'visitorEmail', v_email,
-      'visitorPhone', v_phone,
-      'consentVersion', v_consent,
-      'sentAt', pg_catalog.to_char(v_now AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-      'utmSource', v_utm_source,
-      'utmMedium', v_utm_medium,
-      'utmCampaign', v_utm_campaign,
-      'utmContent', v_utm_content,
-      'referrerHost', v_referrer_host
+    (
+      pg_catalog.jsonb_build_object(
+        'orgId', v_widget.org_id,
+        'widgetId', v_widget.id,
+        'sessionId', v_session.id,
+        'clientMessageId', v_client_msg_id,
+        'sourceKind', v_session.source_kind,
+        'sourceSlug', v_session.source_slug,
+        'originHost', v_session.origin_host,
+        'message', v_message,
+        'visitorName', v_name,
+        'visitorEmail', v_email,
+        'visitorPhone', v_phone,
+        'consentVersion', v_consent,
+        'sentAt', pg_catalog.to_char(v_now AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+      ) || pg_catalog.jsonb_strip_nulls(
+        pg_catalog.jsonb_build_object(
+          'utmSource', v_utm_source,
+          'utmMedium', v_utm_medium,
+          'utmCampaign', v_utm_campaign,
+          'utmContent', v_utm_content,
+          'referrerHost', v_referrer_host
+        )
+      )
     )::text,
     'UTF8'
   );
