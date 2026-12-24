@@ -303,6 +303,7 @@ export const EXPORT_TABLES = {
   'crm.retainer_cycle': { from: 'ludy_crm.retainer_cycle', omit: [] },
   'crm.sales_order': { from: 'ludy_crm.sales_order', omit: [] },
   'crm.sales_order_line': { from: 'ludy_crm.sales_order_line', omit: [] },
+  'crm.sales_order_link': { from: 'ludy_crm.sales_order_link', omit: ['token_sha256'] },
   'crm.sales_order_delivery': { from: 'ludy_crm.sales_order_delivery', omit: [] },
   'crm.shipping_carrier_config': { from: 'ludy_crm.shipping_carrier_config', omit: [] },
   'crm.sales_order_shipment': { from: 'ludy_crm.sales_order_shipment', omit: [] },

@@ -404,6 +404,10 @@ function createStubRuntime() {
       output: { lead: 'Ben minh gui thong bao gia han dinh ky sap toi.', closing: 'Cam on anh/chi.' },
       usage: zeroUsage,
     }),
+    orderPaymentReminder: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin don hang a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
     meetingBrief: async () => ({
       output: {
         summary: 'Cuoc hop ngay 2026-10-05 trao doi hop dong 20.000.000 dong.',

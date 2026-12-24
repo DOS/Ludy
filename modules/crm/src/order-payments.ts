@@ -1,0 +1,942 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Sales Order VietQR transfer codes, public payment/tracking links (/-/order#<token>),
+// deterministic bank-feed match proposals, and strictly human-only paid confirmation (Issue #12303, Wave E1).
+// - Opaque 43-char 256-bit base64url tokens are stored SHA-256 hashed only (`ludy_crm.sales_order_link`);
+//   raw tokens are returned once on create/rotate and never persisted or logged.
+// - AI/MCP/system actors NEVER mark a sales order paid (enforced here AND by `ludy_crm.sales_order_guard()` trigger).
+// - Deterministic matching runs via Finance port `finance.bank.order_payment_matches` (zero cross-schema SQL)
+//   and works 100% with AI off.
+// - Confirming paid updates sales order payment state and timeline only; it never posts to Finance ledger (#61).
+import { createHash, randomBytes } from 'node:crypto';
+import { sql } from 'kysely';
+import {
+  ORDER_LINK_DEFAULT_DAYS,
+  ORDER_LINK_MAX_DAYS,
+  ORDER_LINKS_MAX,
+  ORDER_PAGE_PATH,
+  ORDER_PAYMENT_CODE_PATTERN,
+  ORDER_PAYMENT_CODE_PREFIX,
+  QUOTE_PAYMENT_CODE_PATTERN,
+  vietnamDayOf,
+  zOrderConfirmPayment,
+  zOrderDismissPaymentProposal,
+  zOrderLinkCreate,
+  zOrderLinkRevoke,
+  zOrderSyncPaymentMatches,
+  zPublicOrderVietQr,
+  zSalesOrderRef,
+  type FinanceOrderPaymentMatchCandidate,
+  type FinanceOrderPaymentMatchResult,
+  type FinanceOrderVietQrInfoResult,
+  type LocalizationPack,
+  type OrderLinkCreated,
+  type OrderLinkRevoked,
+  type OrderLinkSummary,
+  type OrderPaymentInfo,
+  type OrderSyncPaymentMatchesResult,
+  type PublicOrderVietQr,
+  type PublicPaymentCollectionView,
+  type SalesOrder,
+  type SalesOrderPaymentPaidSource,
+  type SalesOrderPaymentProposedSource,
+  type SalesOrderPaymentStatus,
+  type SalesOrderStatus,
+} from '@ludy/kernel-contract';
+import type { MemberRole } from '@ludy/db';
+import { money, vietQrForBank } from '@ludy/l10n-vn';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { loadOrder, orderNotFound } from './sales-orders.ts';
+
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const DAY_MS = 86_400_000;
+// 32 unambiguous uppercase alphanumeric characters (excludes I, O, 0, 1).
+const PAYMENT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const PAYMENT_CODE_BODY_LENGTH = 8;
+const PAYMENT_CODE_MAX_ATTEMPTS = 8;
+const SYNC_ORDERS_MAX = 200;
+const SYNC_PAGES_MAX = 5;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const iso = (value: Date | string): string => new Date(value).toISOString();
+const day = (value: Date | string): string => (typeof value === 'string' ? value.slice(0, 10) : value.toISOString().slice(0, 10));
+
+export const newOrderToken = (): string => randomBytes(32).toString('base64url');
+export const orderTokenHash = (token: string): string => createHash('sha256').update(token, 'utf8').digest('hex');
+
+export function randomOrderPaymentCode(): string {
+  const bytes = randomBytes(PAYMENT_CODE_BODY_LENGTH);
+  let body = '';
+  for (let i = 0; i < PAYMENT_CODE_BODY_LENGTH; i += 1) {
+    body += PAYMENT_CODE_ALPHABET[bytes[i]! & 31]!;
+  }
+  return `${ORDER_PAYMENT_CODE_PREFIX}${body}`;
+}
+
+// Allocates a unique `LDYDH[A-Z0-9]{8}` transfer code within the org for a VND sales order (#12303).
+export async function allocateOrderPaymentCode(ctx: Pick<CommandContext, 'trx' | 'orgId'>): Promise<string> {
+  for (let attempt = 0; attempt < PAYMENT_CODE_MAX_ATTEMPTS; attempt += 1) {
+    const candidate = randomOrderPaymentCode();
+    const taken = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('payment_code', '=', candidate)
+      .executeTakeFirst();
+    if (!taken) return candidate;
+  }
+  throw new DomainError('ORDER_PAYMENT_CODE_EXHAUSTED', 503, 'Không thể cấp mã chuyển khoản duy nhất cho đơn hàng; hãy thử lại');
+}
+
+function assertDirectHuman(actor: CommandContext['actor']): string {
+  if (actor.type !== 'user' || actor.mcp !== undefined) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng trực tiếp mới được xác nhận hoặc thay đổi trạng thái thanh toán đơn hàng');
+  }
+  return actor.userId;
+}
+
+function assertUserEditor(actor: CommandContext['actor']): string {
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được thao tác liên kết đơn hàng');
+  }
+  return actor.userId;
+}
+
+function buildLocalOrderVietQr(params: {
+  currency: string;
+  total: string;
+  paymentCode: string | null;
+  paymentStatus: SalesOrderPaymentStatus;
+  paymentPaidAt: Date | string | null;
+  status: SalesOrderStatus;
+  financeInfo: FinanceOrderVietQrInfoResult | null;
+}): PublicOrderVietQr | null {
+  if (params.currency !== 'VND' || !params.paymentCode || !ORDER_PAYMENT_CODE_PATTERN.test(params.paymentCode)) {
+    return null;
+  }
+  const normalizedAmount = money(params.total).toFixed();
+  if (money(normalizedAmount).lessThanOrEqualTo(0)) return null;
+  if (params.paymentStatus === 'paid') {
+    const parsed = zPublicOrderVietQr.safeParse({
+      status: 'paid',
+      transferCode: params.paymentCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode: null,
+      accountNumber: null,
+      qrData: null,
+      paidAt: params.paymentPaidAt ? iso(params.paymentPaidAt) : null,
+    });
+    return parsed.success ? parsed.data : null;
+  }
+  if (params.status !== 'confirmed') return null;
+  if (!params.financeInfo || params.financeInfo.hasPartialCollection) return null;
+  for (const candidate of params.financeInfo.bankCandidates) {
+    const bankCode = candidate.bankCode.trim().toUpperCase();
+    const accountNumber = candidate.accountNumber.replace(/\s+/g, '');
+    if (!bankCode || !accountNumber) continue;
+    const qrData = vietQrForBank(bankCode, {
+      accountNumber,
+      amount: normalizedAmount,
+      memo: params.paymentCode,
+    });
+    if (!qrData) continue;
+    const parsed = zPublicOrderVietQr.safeParse({
+      status: 'pending',
+      transferCode: params.paymentCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode,
+      accountNumber,
+      qrData,
+      paidAt: null,
+    });
+    if (parsed.success) return parsed.data;
+  }
+  return null;
+}
+
+// Create (or rotate) a public tracking & payment link (`/-/order#<token>`) for a confirmed sales order (#12303).
+// `noIdempotency: true` because raw tokens are never stored and must never be replayed out of idempotency_key.response.
+export async function createSalesOrderLinkInTx(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor' | 'now' | 'audit'>,
+  input: { orderId: string; expiresInDays?: number | undefined; rotate?: boolean | undefined },
+): Promise<OrderLinkCreated> {
+  const userId = assertUserEditor(ctx.actor);
+  const order = await ctx.trx
+    .selectFrom('ludy_crm.sales_order')
+    .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'payment_code', 'version'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.orderId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!order) throw orderNotFound();
+  if (order.status !== 'confirmed') {
+    throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ tạo được liên kết thanh toán và theo dõi cho đơn hàng đang xác nhận');
+  }
+
+  // Lazily allocate a unique LDYDH transfer code for legacy VND confirmed orders created before #12303.
+  let paymentCode = order.payment_code;
+  if (order.currency === 'VND' && paymentCode === null) {
+    paymentCode = await allocateOrderPaymentCode(ctx);
+    await ctx.trx
+      .updateTable('ludy_crm.sales_order')
+      .set({
+        payment_code: paymentCode,
+        version: order.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', order.id)
+      .execute();
+  }
+
+  let rotatedCount = 0;
+  if (input.rotate) {
+    const revoked = await ctx.trx
+      .updateTable('ludy_crm.sales_order_link')
+      .set({ revoked_at: ctx.now, revoked_by: userId })
+      .where('org_id', '=', ctx.orgId)
+      .where('order_id', '=', order.id)
+      .where('revoked_at', 'is', null)
+      .where('expires_at', '>', ctx.now)
+      .returning('id')
+      .execute();
+    rotatedCount = revoked.length;
+  }
+
+  const liveLinks = await ctx.trx
+    .selectFrom('ludy_crm.sales_order_link')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('order_id', '=', order.id)
+    .where('revoked_at', 'is', null)
+    .where('expires_at', '>', ctx.now)
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  if (liveLinks.length >= ORDER_LINKS_MAX) {
+    // At the active cap, revoke only the oldest live link(s) so existing newer customer links stay valid.
+    const toEvict = liveLinks.slice(0, liveLinks.length - ORDER_LINKS_MAX + 1).map((l) => l.id);
+    await ctx.trx
+      .updateTable('ludy_crm.sales_order_link')
+      .set({ revoked_at: ctx.now, revoked_by: userId })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', toEvict)
+      .where('revoked_at', 'is', null)
+      .execute();
+  }
+
+  const days = input.expiresInDays ?? ORDER_LINK_DEFAULT_DAYS;
+  // Stay safely inside the DB CHECK `expires_at <= created_at + interval '180 days'`.
+  const durationMs = days >= ORDER_LINK_MAX_DAYS ? days * DAY_MS - 60_000 : days * DAY_MS;
+  const expiresAt = new Date(ctx.now.getTime() + durationMs);
+  const token = newOrderToken();
+  const row = await ctx.trx
+    .insertInto('ludy_crm.sales_order_link')
+    .values({
+      org_id: ctx.orgId,
+      order_id: order.id,
+      token_sha256: orderTokenHash(token),
+      expires_at: expiresAt,
+      created_by: userId,
+      created_at: ctx.now,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  ctx.audit({
+    orderId: order.id,
+    dealId: order.deal_id,
+    partyId: order.party_id,
+    linkId: row.id,
+    rotated: Boolean(input.rotate),
+    rotatedCount,
+  });
+  return {
+    linkId: row.id,
+    orderId: order.id,
+    token,
+    expiresAt: expiresAt.toISOString(),
+    path: `${ORDER_PAGE_PATH}#${token}`,
+    paymentCode,
+  };
+}
+
+export const salesOrderLinkCreate = defineCommand({
+  name: 'crm.sales_order.link_create',
+  input: zOrderLinkCreate,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: EDITORS,
+  noIdempotency: true,
+  target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
+  handler: async (ctx, input): Promise<OrderLinkCreated> => createSalesOrderLinkInTx(ctx, input),
+});
+
+export const salesOrderLinkRevoke = defineCommand({
+  name: 'crm.sales_order.link_revoke',
+  input: zOrderLinkRevoke,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<OrderLinkRevoked> => {
+    const userId = assertUserEditor(ctx.actor);
+    const link = await ctx.trx
+      .selectFrom('ludy_crm.sales_order_link')
+      .select(['id', 'order_id', 'revoked_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.linkId)
+      .executeTakeFirst();
+    if (!link) throw new DomainError('ORDER_LINK_NOT_FOUND', 404, 'Không tìm thấy liên kết đơn hàng này');
+    if (link.revoked_at === null) {
+      await ctx.trx
+        .updateTable('ludy_crm.sales_order_link')
+        .set({ revoked_at: ctx.now, revoked_by: userId })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', link.id)
+        .where('revoked_at', 'is', null)
+        .execute();
+      ctx.audit({ orderId: link.order_id, linkId: link.id });
+    }
+    return { linkId: link.id, revoked: true };
+  },
+});
+
+// Read payment status, deterministic VietQR / Tingee collection info, bank fallback note, and active/recent links for a sales order.
+export const salesOrderPaymentInfo = defineQuery({
+  name: 'crm.sales_order.payment_info',
+  input: zSalesOrderRef,
+  access: ALL,
+  handler: async (ctx, input): Promise<OrderPaymentInfo> => {
+    const order = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select([
+        'id',
+        'number',
+        'status',
+        'version',
+        'currency',
+        'total',
+        'issuer_entity_id',
+        'quote_id',
+        'payment_code',
+        'payment_status',
+        'payment_proposed_at',
+        'payment_proposed_source',
+        'payment_proposed_ref_id',
+        'payment_proposed_amount',
+        'payment_paid_at',
+        'payment_paid_source',
+        'payment_paid_amount',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.orderId)
+      .executeTakeFirst();
+    if (!order) throw orderNotFound();
+
+    const [setting, linkRows, linkedQuote] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_crm.quote_setting')
+        .select(['bank_note'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_crm.sales_order_link')
+        .select(['id', 'expires_at', 'created_at', 'revoked_at', 'first_viewed_at', 'views'])
+        .where('org_id', '=', ctx.orgId)
+        .where('order_id', '=', order.id)
+        .orderBy(sql`(revoked_at IS NULL AND expires_at > pg_catalog.now()) DESC`)
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(ORDER_LINKS_MAX)
+        .execute(),
+      order.quote_id
+        ? ctx.trx
+            .selectFrom('ludy_crm.quote')
+            .select(['payment_status', 'payment_code'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', order.quote_id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+    ]);
+
+    const paymentStatus = order.payment_status as SalesOrderPaymentStatus;
+    const linkedQuotePaymentStatus = (linkedQuote?.payment_status as SalesOrderPaymentStatus | undefined) ?? null;
+    const quoteAlreadySettled = linkedQuotePaymentStatus === 'proposed' || linkedQuotePaymentStatus === 'paid';
+    const effectiveStatusForQr: SalesOrderPaymentStatus =
+      paymentStatus === 'unpaid' && quoteAlreadySettled ? 'proposed' : paymentStatus;
+
+    let financeInfo: FinanceOrderVietQrInfoResult | null = null;
+    const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
+    if (financeEnabled && order.currency === 'VND') {
+      const lookup = await ctx.query<FinanceOrderVietQrInfoResult>('finance.bank.order_vietqr_info', {
+        orderId: order.id,
+        issuerEntityId: order.issuer_entity_id,
+        quoteId: order.quote_id,
+        quotePaymentCode: linkedQuote?.payment_code ?? null,
+        paymentCode: order.payment_code,
+        total: money(order.total).toFixed(),
+        currency: order.currency,
+        paymentStatus: effectiveStatusForQr,
+      });
+      if (lookup.status === 'ok') {
+        financeInfo = lookup.value;
+      }
+    }
+
+    const rawPc = financeInfo?.paymentCollection ?? null;
+    const paymentCollection: PublicPaymentCollectionView | null =
+      effectiveStatusForQr !== 'unpaid' && rawPc?.status === 'pending' ? null : rawPc;
+    const vietQr = buildLocalOrderVietQr({
+      currency: order.currency,
+      total: order.total,
+      paymentCode: order.payment_code,
+      paymentStatus: effectiveStatusForQr,
+      paymentPaidAt: order.payment_paid_at,
+      status: order.status as SalesOrderStatus,
+      financeInfo,
+    });
+
+    const nowMs = Date.now();
+    const links: OrderLinkSummary[] = linkRows.map((row) => ({
+      id: row.id,
+      expiresAt: iso(row.expires_at),
+      createdAt: iso(row.created_at),
+      revokedAt: row.revoked_at ? iso(row.revoked_at) : null,
+      firstViewedAt: row.first_viewed_at ? iso(row.first_viewed_at) : null,
+      views: row.views,
+      active: row.revoked_at === null && new Date(row.expires_at).getTime() > nowMs,
+    }));
+
+    return {
+      orderId: order.id,
+      orderNumber: order.number,
+      status: order.status as SalesOrderStatus,
+      version: order.version,
+      currency: order.currency,
+      total: money(order.total).toFixed(),
+      paymentCode: order.payment_code,
+      paymentStatus,
+      linkedQuotePaymentStatus,
+      paymentProposedAt: order.payment_proposed_at ? iso(order.payment_proposed_at) : null,
+      paymentProposedSource: (order.payment_proposed_source as SalesOrderPaymentProposedSource | null) ?? null,
+      paymentProposedRefId: order.payment_proposed_ref_id,
+      paymentProposedAmount: order.payment_proposed_amount !== null ? money(order.payment_proposed_amount).toFixed() : null,
+      paymentPaidAt: order.payment_paid_at ? iso(order.payment_paid_at) : null,
+      paymentPaidSource: (order.payment_paid_source as SalesOrderPaymentPaidSource | null) ?? null,
+      paymentPaidAmount: order.payment_paid_amount !== null ? money(order.payment_paid_amount).toFixed() : null,
+      bankNote:
+        order.status === 'confirmed' && effectiveStatusForQr === 'unpaid' && !(financeInfo?.hasPartialCollection ?? false)
+          ? (setting?.bank_note ?? null)
+          : null,
+      vietQr,
+      paymentCollection,
+      hasPartialCollection: financeInfo?.hasPartialCollection ?? false,
+      links,
+    };
+  },
+});
+
+// Deterministic bank-feed / payment-collection matcher for unpaid confirmed VND sales orders (#12303).
+// Callable by human editors or system worker after bank-feed sync / payment-collection webhook; refuses AI agents and MCP grants.
+// Always stages `proposed` ONLY, never `paid`.
+export const salesOrderSyncPaymentMatches = defineCommand({
+  name: 'crm.sales_order.sync_payment_matches',
+  input: zOrderSyncPaymentMatches,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<OrderSyncPaymentMatchesResult> => {
+    if (ctx.actor.type === 'agent' || (ctx.actor.type === 'user' && ctx.actor.mcp !== undefined)) {
+      throw new DomainError('FORBIDDEN', 403, 'Tác tử AI không được chạy khớp thanh toán đơn hàng');
+    }
+    if (!ctx.installed('finance')) return { checked: 0, proposed: 0, proposedOrderIds: [] };
+    if (ctx.appEnabled && !(await ctx.appEnabled('finance'))) return { checked: 0, proposed: 0, proposedOrderIds: [] };
+
+    let checked = 0;
+    const proposedOrderIds: string[] = [];
+    const maxPages = input.orderId || input.referenceId ? 1 : SYNC_PAGES_MAX;
+    let cursor: { confirmedAt: Date; id: string } | null = null;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      let query = ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select(['id', 'issuer_entity_id', 'quote_id', 'payment_code', 'total', 'currency', 'confirmed_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'confirmed')
+        .where('currency', '=', 'VND')
+        .where('payment_code', 'is not', null)
+        .where('payment_status', '=', 'unpaid');
+      if (input.orderId) query = query.where('id', '=', input.orderId);
+      if (input.referenceId) {
+        const ref = input.referenceId.trim();
+        const upperRef = ref.toUpperCase();
+        if (UUID_RE.test(ref)) {
+          query = query.where((eb) => eb.or([eb('id', '=', ref), eb('quote_id', '=', ref)]));
+        } else if (ORDER_PAYMENT_CODE_PATTERN.test(upperRef)) {
+          query = query.where('payment_code', '=', upperRef);
+        } else if (QUOTE_PAYMENT_CODE_PATTERN.test(upperRef)) {
+          query = query.where(
+            sql<boolean>`quote_id IN (SELECT id FROM ludy_crm.quote WHERE org_id = ${ctx.orgId}::uuid AND payment_code = ${upperRef})`,
+          );
+        } else {
+          break;
+        }
+      }
+      if (cursor) {
+        query = query.where(sql<boolean>`(confirmed_at, id) < (${cursor.confirmedAt}::timestamptz, ${cursor.id}::uuid)`);
+      }
+
+      const rows = await query.orderBy('confirmed_at', 'desc').orderBy('id', 'desc').limit(SYNC_ORDERS_MAX).execute();
+      if (rows.length === 0) break;
+
+      const quoteIds = [...new Set(rows.map((r) => r.quote_id).filter((id): id is string => id !== null))];
+      const quoteCodeById = new Map<string, string>();
+      if (quoteIds.length > 0) {
+        const quoteRows = await ctx.trx
+          .selectFrom('ludy_crm.quote')
+          .select(['id', 'payment_code'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', quoteIds)
+          .where('payment_code', 'is not', null)
+          .execute();
+        for (const qr of quoteRows) {
+          if (qr.payment_code) quoteCodeById.set(qr.id, qr.payment_code);
+        }
+      }
+
+      const candidates: FinanceOrderPaymentMatchCandidate[] = rows.flatMap((row) => {
+        if (!row.payment_code) return [];
+        const total = money(row.total).toFixed();
+        if (money(total).lessThanOrEqualTo(0)) return [];
+        const quotePaymentCode = row.quote_id ? (quoteCodeById.get(row.quote_id) ?? null) : null;
+        return [
+          {
+            orderId: row.id,
+            issuerEntityId: row.issuer_entity_id,
+            paymentCode: row.payment_code,
+            quoteId: row.quote_id,
+            ...(quotePaymentCode ? { quotePaymentCode } : {}),
+            total,
+            currency: 'VND' as const,
+            confirmedOn: vietnamDayOf(row.confirmed_at),
+          },
+        ];
+      });
+      checked += candidates.length;
+
+      if (candidates.length > 0) {
+        const lookup = await ctx.query<FinanceOrderPaymentMatchResult>('finance.bank.order_payment_matches', { orders: candidates });
+        if (lookup.status !== 'ok') break;
+
+        for (const match of lookup.value.matches) {
+          const locked = await ctx.trx
+            .selectFrom('ludy_crm.sales_order')
+            .select([
+              'id',
+              'deal_id',
+              'party_id',
+              'status',
+              'currency',
+              'payment_code',
+              'payment_status',
+              'payment_dismissed_source',
+              'payment_dismissed_ref_id',
+              'total',
+              'version',
+              'updated_by',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', match.orderId)
+            .forUpdate()
+            .executeTakeFirst();
+          if (!locked) continue;
+          if (locked.status !== 'confirmed' || locked.payment_status !== 'unpaid') continue;
+          if (locked.currency !== 'VND' || locked.payment_code === null) continue;
+          if (!money(match.amount).equals(money(locked.total))) continue;
+          if (
+            ctx.actor.type === 'system' &&
+            locked.payment_dismissed_source === match.source &&
+            locked.payment_dismissed_ref_id === match.refId
+          ) {
+            continue;
+          }
+
+          const claimedByOther = await ctx.trx
+            .selectFrom('ludy_crm.sales_order')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '<>', locked.id)
+            .where((eb) =>
+              eb.or([
+                eb.and([
+                  eb('payment_status', '=', 'proposed'),
+                  eb('payment_proposed_source', '=', match.source),
+                  eb('payment_proposed_ref_id', '=', match.refId),
+                ]),
+                eb.and([
+                  eb('payment_status', '=', 'paid'),
+                  eb('payment_paid_source', '=', match.source),
+                  eb('payment_paid_ref_id', '=', match.refId),
+                ]),
+              ]),
+            )
+            .limit(1)
+            .executeTakeFirst();
+          if (claimedByOther) continue;
+
+          await ctx.trx
+            .updateTable('ludy_crm.sales_order')
+            .set({
+              payment_status: 'proposed',
+              payment_proposed_at: ctx.now,
+              payment_proposed_source: match.source,
+              payment_proposed_ref_id: match.refId,
+              payment_proposed_amount: money(match.amount).toFixed(),
+              payment_dismissed_source: null,
+              payment_dismissed_ref_id: null,
+              version: locked.version + 1,
+              updated_by: ctx.actor.type === 'user' ? ctx.actor.userId : locked.updated_by,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', locked.id)
+            .execute();
+
+          await ctx.activity('kernel.party', locked.party_id, 'order.payment_proposed', 'Đề xuất đánh dấu đơn hàng đã thanh toán từ sao kê khớp mã');
+          proposedOrderIds.push(locked.id);
+        }
+      }
+
+      if (rows.length < SYNC_ORDERS_MAX) break;
+      const last = rows[rows.length - 1];
+      if (!last?.confirmed_at) break;
+      cursor = { confirmedAt: last.confirmed_at, id: last.id };
+    }
+
+    ctx.audit({ checked, proposed: proposedOrderIds.length, orderIds: proposedOrderIds });
+    return { checked, proposed: proposedOrderIds.length, proposedOrderIds };
+  },
+});
+
+// Strictly human-only R2 confirmation of sales order payment (#12303).
+// Accepts either a matched bank-feed/collection proposal (`mode: 'confirm_proposal'`) or an explicit
+// human manual mark (`mode: 'manual'`). Never posts to the Finance ledger (#61).
+export const salesOrderConfirmPayment = defineCommand({
+  name: 'crm.sales_order.confirm_payment',
+  input: zOrderConfirmPayment,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
+  handler: async (ctx, input): Promise<SalesOrder> => {
+    const userId = assertDirectHuman(ctx.actor);
+    const order = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select([
+        'id',
+        'deal_id',
+        'party_id',
+        'status',
+        'total',
+        'version',
+        'payment_status',
+        'payment_proposed_source',
+        'payment_proposed_ref_id',
+        'payment_proposed_amount',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.orderId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!order) throw orderNotFound();
+    if (order.status !== 'confirmed') {
+      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Chỉ xác nhận thanh toán cho đơn hàng đang xác nhận');
+    }
+    if (order.version !== input.version) {
+      throw new DomainError('STALE_VERSION', 409, 'Đơn hàng này vừa được người khác cập nhật; hãy tải lại để xem bản mới');
+    }
+    if (order.payment_status === 'paid') {
+      throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng này đã được xác nhận thanh toán');
+    }
+
+    let paidSource: SalesOrderPaymentPaidSource;
+    let paidRefId: string | null;
+    if (input.mode === 'confirm_proposal') {
+      if (
+        order.payment_status !== 'proposed' ||
+        order.payment_proposed_source === null ||
+        order.payment_proposed_amount === null ||
+        !money(order.payment_proposed_amount).equals(money(order.total))
+      ) {
+        throw new DomainError('ORDER_PAYMENT_PROPOSAL_MISSING', 409, 'Đơn hàng này chưa có đề xuất khớp thanh toán hợp lệ');
+      }
+      paidSource = order.payment_proposed_source as SalesOrderPaymentPaidSource;
+      paidRefId = order.payment_proposed_ref_id;
+    } else {
+      paidSource = 'manual';
+      paidRefId = null;
+    }
+
+    const paidAmount = money(order.total).toFixed();
+    await ctx.trx
+      .updateTable('ludy_crm.sales_order')
+      .set({
+        payment_status: 'paid',
+        payment_paid_at: ctx.now,
+        payment_paid_by: userId,
+        payment_paid_source: paidSource,
+        payment_paid_ref_id: paidRefId,
+        payment_paid_amount: paidAmount,
+        version: order.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', order.id)
+      .execute();
+
+    ctx.audit({
+      orderId: order.id,
+      dealId: order.deal_id,
+      partyId: order.party_id,
+      mode: input.mode,
+      source: paidSource,
+      refId: paidRefId,
+    });
+    await ctx.activity(
+      'kernel.party',
+      order.party_id,
+      'order.payment_confirmed',
+      paidSource === 'manual' ? 'Xác nhận thủ công đã thanh toán đơn hàng' : 'Xác nhận đề xuất đã thanh toán đơn hàng',
+    );
+    return loadOrder(ctx, order.id);
+  },
+});
+
+// Strictly human-only dismissal of a staged payment proposal (`proposed -> unpaid`, #12303).
+export const salesOrderDismissPaymentProposal = defineCommand({
+  name: 'crm.sales_order.dismiss_payment_proposal',
+  input: zOrderDismissPaymentProposal,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
+  handler: async (ctx, input): Promise<SalesOrder> => {
+    const userId = assertDirectHuman(ctx.actor);
+    const order = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'payment_status', 'payment_proposed_source', 'payment_proposed_ref_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.orderId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!order) throw orderNotFound();
+    if (order.status !== 'confirmed') {
+      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Chỉ xử lý đề xuất thanh toán trên đơn hàng đang xác nhận');
+    }
+    if (order.version !== input.version) {
+      throw new DomainError('STALE_VERSION', 409, 'Đơn hàng này vừa được người khác cập nhật; hãy tải lại để xem bản mới');
+    }
+    if (order.payment_status !== 'proposed') {
+      throw new DomainError('ORDER_PAYMENT_PROPOSAL_MISSING', 409, 'Đơn hàng này không có đề xuất thanh toán đang chờ xác nhận');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.sales_order')
+      .set({
+        payment_status: 'unpaid',
+        payment_proposed_at: null,
+        payment_proposed_source: null,
+        payment_proposed_ref_id: null,
+        payment_proposed_amount: null,
+        payment_dismissed_source: order.payment_proposed_source,
+        payment_dismissed_ref_id: order.payment_proposed_ref_id,
+        version: order.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', order.id)
+      .execute();
+
+    ctx.audit({
+      orderId: order.id,
+      dealId: order.deal_id,
+      partyId: order.party_id,
+      dismissedRefId: order.payment_proposed_ref_id,
+    });
+    return loadOrder(ctx, order.id);
+  },
+});
+
+export interface OrderPaymentReminderSource {
+  orderId: string;
+  orderNumber: string;
+  status: SalesOrderStatus;
+  orderDate: string;
+  currency: string;
+  total: string;
+  paymentCode: string | null;
+  paymentStatus: SalesOrderPaymentStatus;
+  hasVietQr: boolean;
+  sellerName: string;
+  bankNote: string | null;
+  itemCount: number;
+  localizationPack: LocalizationPack;
+  aiBlocked: boolean;
+}
+
+// Read-only minimal non-PII facts for Dy's payment reminder drafting (zero buyer phone/email/address/taxCode).
+export const salesOrderPaymentReminderSource = defineQuery({
+  name: 'crm.sales_order.payment_reminder_source',
+  input: zSalesOrderRef,
+  access: EDITORS,
+  handler: async (ctx, input): Promise<OrderPaymentReminderSource> => {
+    const order = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select([
+        'id',
+        'quote_id',
+        'number',
+        'status',
+        'order_date',
+        'currency',
+        'total',
+        'payment_code',
+        'payment_status',
+        'issuer_entity_id',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.orderId)
+      .executeTakeFirst();
+    if (!order) throw orderNotFound();
+    if (order.status !== 'confirmed') {
+      throw new DomainError('ORDER_CANCELLED', 409, 'Không soạn nhắc thanh toán cho đơn hàng đã hủy');
+    }
+    if (order.payment_status === 'paid') {
+      throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng này đã được xác nhận thanh toán');
+    }
+    if (order.payment_status === 'proposed') {
+      throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Đơn hàng này đã có khoản khớp thanh toán đang chờ xác nhận');
+    }
+
+    const [tenant, entity, setting, lineCountRow, linkedQuote, gateResult] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['name', 'localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', order.issuer_entity_id)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_crm.quote_setting')
+        .select(['bank_note'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_crm.sales_order_line')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .where('org_id', '=', ctx.orgId)
+        .where('order_id', '=', order.id)
+        .where('kind', '=', 'item')
+        .executeTakeFirst(),
+      order.quote_id
+        ? ctx.trx
+            .selectFrom('ludy_crm.quote')
+            .select(['payment_status', 'payment_code'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', order.quote_id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+      sql<{ blocked: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+          )
+          OR NOT coalesce((SELECT cs.auto_draft FROM ludy_kernel.conversation_setting cs WHERE cs.org_id = ${ctx.orgId}::uuid), true)
+        ) AS blocked`.execute(ctx.trx),
+    ]);
+    const aiBlocked = gateResult.rows[0]?.blocked === true;
+    if (linkedQuote && linkedQuote.payment_status !== 'unpaid') {
+      throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Báo giá gốc của đơn hàng này đã ghi nhận thanh toán');
+    }
+
+    let hasVietQr = false;
+    const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
+    if (financeEnabled && order.currency === 'VND' && order.payment_code !== null) {
+      const lookup = await ctx.query<FinanceOrderVietQrInfoResult>('finance.bank.order_vietqr_info', {
+        orderId: order.id,
+        issuerEntityId: order.issuer_entity_id,
+        quoteId: order.quote_id,
+        quotePaymentCode: linkedQuote?.payment_code ?? null,
+        paymentCode: order.payment_code,
+        total: money(order.total).toFixed(),
+        currency: order.currency,
+        paymentStatus: 'unpaid',
+      });
+      if (lookup.status === 'ok') {
+        const info = lookup.value;
+        if (info.hasPartialCollection) {
+          throw new DomainError(
+            'ORDER_PAYMENT_PROPOSED',
+            409,
+            'Đơn hàng này đã có khoản thu một phần, hãy kiểm tra trước khi gửi nhắc thanh toán',
+          );
+        }
+        const pcPending = info.paymentCollection?.status === 'pending' && Boolean(info.paymentCollection.qrData);
+        const localQr =
+          buildLocalOrderVietQr({
+            currency: order.currency,
+            total: order.total,
+            paymentCode: order.payment_code,
+            paymentStatus: 'unpaid',
+            paymentPaidAt: null,
+            status: 'confirmed',
+            financeInfo: info,
+          }) !== null;
+        hasVietQr = pcPending || localQr;
+      }
+    }
+
+    return {
+      orderId: order.id,
+      orderNumber: order.number,
+      status: order.status as SalesOrderStatus,
+      orderDate: day(order.order_date),
+      currency: order.currency,
+      total: money(order.total).toFixed(),
+      paymentCode: order.payment_code,
+      paymentStatus: order.payment_status as SalesOrderPaymentStatus,
+      hasVietQr,
+      sellerName: (entity?.name ?? tenant?.name ?? '').trim() || 'Shop',
+      bankNote: setting?.bank_note ?? null,
+      itemCount: Number(lineCountRow?.n ?? 0),
+      localizationPack: tenant?.localization_pack === 'global' ? 'global' : 'vn',
+      aiBlocked,
+    };
+  },
+});
+
+export const orderPaymentCommands = [
+  salesOrderLinkCreate,
+  salesOrderLinkRevoke,
+  salesOrderSyncPaymentMatches,
+  salesOrderConfirmPayment,
+  salesOrderDismissPaymentProposal,
+];
+
+export const orderPaymentQueries = [
+  salesOrderPaymentInfo,
+  salesOrderPaymentReminderSource,
+];

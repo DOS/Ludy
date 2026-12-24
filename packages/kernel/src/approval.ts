@@ -197,7 +197,8 @@ export function liveApprovalCommands(): string[] {
 // 41: the proposal-only twin that creates a direct sales order from an Inbox conversation after human confirmation (crm.sales_order.create_direct_approved, #12121, in ENGAGE_PROPOSALS) was given its approval policy.
 // 42: the proposal-only twin that fills CRM custom fields on a Contact, Company, or Deal after human confirmation (crm.custom_field.fill_approved, #12122, in ENGAGE_PROPOSALS) was given its approval policy.
 // 43: the worker-raised proposal-only twin that saves a drafted renewal quote and check-in note for a recurring CRM retainer after human confirmation (crm.retainer.renewal_approve, #12304, Wave E2) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 43;
+// 44: the proposal-only twin that sends a confirmed Sales Order public tracking/payment link and reminder copy in Inbox after human confirmation (crm.sales_order.send_payment_link_approved, #12303, Wave E1, in ENGAGE_PROPOSALS) was given its approval policy.
+export const APPROVAL_POLICY_VERSION = 44;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

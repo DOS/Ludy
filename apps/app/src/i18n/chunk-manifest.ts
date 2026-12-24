@@ -93,9 +93,9 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
     },
   },
 
-  // Public quote document page (/-/quote).
+  // Public quote and sales order tracking/payment pages (/-/quote, /-/order).
   'public-quote': {
-    namespaces: ['quoteDocument'],
+    namespaces: ['quoteDocument', 'orderDocument'],
   },
 
   // Small public token pages (/-/b, /-/invite, /-/minutes, /-/doc-upload, /-/balance-confirm, /-/note, /-/wiki, /careers, /-/interview, /-/preboard, /kiosk).
@@ -387,7 +387,7 @@ function isPathOrPrefix(pathname: string, prefix: string): boolean {
 export function initialChunksForPath(pathname: string): readonly LocaleChunkId[] {
   const p = pathname || '/';
   if (isPathOrPrefix(p, '/-/sign')) return ['public-core', 'public-sign'];
-  if (isPathOrPrefix(p, '/-/quote')) return ['public-core', 'public-quote'];
+  if (isPathOrPrefix(p, '/-/quote') || isPathOrPrefix(p, '/-/order')) return ['public-core', 'public-quote'];
   if (isPathOrPrefix(p, '/-/review') || isPathOrPrefix(p, '/-/report')) return ['public-core', 'social'];
   if (
     isPathOrPrefix(p, '/-/b') ||

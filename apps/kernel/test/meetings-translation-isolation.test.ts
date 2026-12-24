@@ -485,6 +485,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_recurring_retainers.sql',
       // #12306 (Wave E4 Inbox FAQ auto-replies): org_purge restates the full table list adding ludy_kernel.conversation_faq_hit and ludy_kernel.conversation_faq_suggestion ahead of conversation_message and ludy_kernel.conversation_faq_rule after conversation, preserving the meetings translation policy intact.
       'ludy_kernel_conversation_faq.sql',
+      // #12303 (Wave E1 Sales Order VietQR & public payment/tracking link): org_purge restates the full table list adding ludy_crm.sales_order_link ahead of ludy_crm.sales_order, preserving the meetings translation policy intact.
+      'ludy_crm_order_payment_link.sql',
     ]);
   });
 });

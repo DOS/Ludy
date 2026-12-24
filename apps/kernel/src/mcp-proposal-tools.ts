@@ -212,6 +212,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.sales_order.send_payment_link_approved',
+    tool: 'ludy_order_send_payment_link',
+    title: 'Propose sending a sales order payment and tracking link',
+    description:
+      'Proposes sending a polite payment reminder with the public order tracking and VietQR payment link (/-/order#<token>) to a customer in a person-linked Inbox conversation (orderId from ludy_sales_orders_list; conversationId from ludy_conversations_list; message: concise customer-facing reminder text — you may reference the exact order number e.g. DH-2027-0001, but NEVER include URLs, domains, bank account numbers, phone numbers, or invented amounts because Ludy appends the official server-built URL automatically; optional lastSeenSeq from ludy_conversation). When a person approves, Ludy creates a fresh active order link, appends the official server-built URL, and sends the reply via the conversation channel. Refused at approval if the order is cancelled or already paid/proposed, or if the conversation is not linked by a person to the order\'s customer.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.custom_field.fill_approved',
     tool: 'ludy_crm_custom_field_fill_propose',
     title: 'Propose filling CRM custom field values with citations',

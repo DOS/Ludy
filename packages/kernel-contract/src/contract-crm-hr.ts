@@ -380,6 +380,17 @@ import {
 import {
   zChatOrderSuggested,
   zChatOrderSuggestInput,
+  zOrderConfirmPayment,
+  zOrderDismissPaymentProposal,
+  zOrderLinkCreate,
+  zOrderLinkCreated,
+  zOrderLinkRevoke,
+  zOrderLinkRevoked,
+  zOrderPaymentInfo,
+  zOrderPaymentReminderDraft,
+  zOrderPaymentReminderDraftInput,
+  zOrderSyncPaymentMatches,
+  zOrderSyncPaymentMatchesResult,
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
@@ -1677,6 +1688,14 @@ export const crmContract = {
     byDeal: oc.input(z.strictObject({ dealId: z.uuid() })).output(z.array(zSalesOrderSummary)),
     createDirect: oc.input(zSalesOrderCreateDirectRpc).output(zSalesOrder),
     chatSuggest: oc.input(zChatOrderSuggestInput).output(zChatOrderSuggested),
+    // Sales Order VietQR, public tracking/payment link (/-/order#<token>), human-only paid confirmation, and Dy reminder draft (#12303, Wave E1).
+    createLink: oc.input(zOrderLinkCreate).output(zOrderLinkCreated),
+    revokeLink: oc.input(zOrderLinkRevoke).output(zOrderLinkRevoked),
+    paymentInfo: oc.input(zSalesOrderRef).output(zOrderPaymentInfo),
+    confirmPayment: oc.input(zOrderConfirmPayment).output(zSalesOrder),
+    dismissPaymentProposal: oc.input(zOrderDismissPaymentProposal).output(zSalesOrder),
+    syncPaymentMatches: oc.input(zOrderSyncPaymentMatches).output(zOrderSyncPaymentMatchesResult),
+    draftPaymentReminder: oc.input(zOrderPaymentReminderDraftInput).output(zOrderPaymentReminderDraft),
     handoff: oc.input(zSalesOrderRef).output(zSalesOrderHandoff),
     commissionFacts: oc
       .input(zSalesOrderCommissionFactsQuery)

@@ -80,6 +80,7 @@ export interface LudyCrmSchema {
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
+  'ludy_crm.sales_order_link': CrmSalesOrderLinkTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
@@ -1859,6 +1860,21 @@ export interface CrmSalesOrderLineTable {
   stock_item_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_crm.sales_order_link */
+export interface CrmSalesOrderLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  order_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+  first_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  views: ColumnType<number, number | undefined, NotGranted>;
+}
+
 /** ludy_crm.sales_order_shipment */
 export interface CrmSalesOrderShipmentTable {
   org_id: string;
@@ -1931,6 +1947,19 @@ export interface CrmSalesOrderTable {
   currency: ColumnType<string, string | undefined, NotGranted>;
   conversation_id: ColumnType<string | null, string | null, NotGranted>;
   source_channel: ColumnType<string | null, string | null, NotGranted>;
+  payment_code: string | null;
+  payment_status: Generated<string>;
+  payment_proposed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  payment_proposed_source: string | null;
+  payment_proposed_ref_id: string | null;
+  payment_proposed_amount: string | null;
+  payment_dismissed_source: string | null;
+  payment_dismissed_ref_id: string | null;
+  payment_paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  payment_paid_by: string | null;
+  payment_paid_source: string | null;
+  payment_paid_ref_id: string | null;
+  payment_paid_amount: string | null;
 }
 
 /** ludy_crm.sales_target */

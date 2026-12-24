@@ -1004,7 +1004,7 @@ export type PaymentReminderLogTable = Refine<
 
 export const PAYMENT_COLLECTION_PROVIDERS = ['tingee', 'sandbox'] as const;
 export type PaymentCollectionProviderDb = (typeof PAYMENT_COLLECTION_PROVIDERS)[number];
-export const PAYMENT_COLLECTION_REFERENCE_KINDS = ['invoice', 'quote', 'deposit', 'manual'] as const;
+export const PAYMENT_COLLECTION_REFERENCE_KINDS = ['invoice', 'quote', 'sales_order', 'deposit', 'manual'] as const;
 export type PaymentCollectionReferenceKind = (typeof PAYMENT_COLLECTION_REFERENCE_KINDS)[number];
 export const PAYMENT_COLLECTION_CURRENCIES = ['VND'] as const;
 export type PaymentCollectionCurrencyDb = (typeof PAYMENT_COLLECTION_CURRENCIES)[number];
@@ -1738,6 +1738,10 @@ export type CrmSalesOrderTable = Refine<
     status: Generated<(typeof SALES_ORDER_STATUSES)[number]>;
     accepted_via: (typeof QUOTE_ACCEPTED_VIA)[number] | null;
     source_channel: ColumnType<(typeof SALES_ORDER_SOURCE_CHANNELS)[number] | null, (typeof SALES_ORDER_SOURCE_CHANNELS)[number] | null | undefined, never>;
+    payment_status: Generated<(typeof QUOTE_PAYMENT_STATUSES)[number]>;
+    payment_proposed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    payment_dismissed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    payment_paid_source: (typeof QUOTE_PAYMENT_PAID_SOURCES)[number] | null;
   }
 >;
 // The delivery of a sales order line (Q4b, #2697): a delivery or the reversal of one (the same set as the CHECK constraint, compared by check-unions.db.test.ts).
