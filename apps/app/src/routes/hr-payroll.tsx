@@ -2368,6 +2368,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
       : { mode: null, step: null, runId: null },
   );
   const [explicitMode, setExplicitMode] = useState<HrGuidedPayrollMode | null>(initialGuided.mode);
+  const [pinnedDefaultMode, setPinnedDefaultMode] = useState<HrGuidedPayrollMode | null>(null);
   const [guidedStep, setGuidedStep] = useState<HrGuidedPayrollStep | null>(initialGuided.step);
   const [guidedRunId, setGuidedRunId] = useState<string | null>(initialGuided.runId);
   const [deductionRulesOpen, setDeductionRulesOpen] = useState(false);
@@ -2542,6 +2543,16 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     [explicitMode, syncPayrollGuidedUrl],
   );
 
+  const handleGuidedScopeChange = useCallback(
+    (runId: string | null) => {
+      setGuidedRunId(runId);
+      if (explicitMode === 'guided') {
+        syncPayrollGuidedUrl('guided', guidedStep, runId);
+      }
+    },
+    [explicitMode, guidedStep, syncPayrollGuidedUrl],
+  );
+
   const handleSwitchToAdvanced = useCallback(
     (opts?: { runId?: string | null; anchor?: string | null }) => {
       setExplicitMode('advanced');
@@ -2570,8 +2581,13 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     [handleJumpToLocalAnchor, open, scrollIntoViewDeferred, syncPayrollGuidedUrl],
   );
 
-  const defaultMode = resolveDefaultPayrollMode(rows, vietnamToday().slice(0, 7));
-  const activeMode: HrGuidedPayrollMode = explicitMode ?? defaultMode;
+  // Resolve and latch the default mode once after runs load so approving the last draft run
+  // inside Guided mode never unmounts the wizard mid-publish/retry.
+  const computedDefaultMode = resolveDefaultPayrollMode(rows, vietnamToday().slice(0, 7));
+  if (pinnedDefaultMode === null && list.isSuccess) {
+    setPinnedDefaultMode(computedDefaultMode);
+  }
+  const activeMode: HrGuidedPayrollMode = explicitMode ?? pinnedDefaultMode ?? computedDefaultMode;
 
   const normalizedRunSearch = deferredRunMonthSearch.trim().toLowerCase();
   const filteredRuns = rows.filter((r) => {
@@ -2790,6 +2806,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               onOpenDeductionRules={isGlobalOrg && isOwnerOrAdmin ? () => setDeductionRulesOpen(true) : undefined}
               onSwitchToAdvanced={handleSwitchToAdvanced}
               onStepChange={handleGuidedStepChange}
+              onScopeChange={handleGuidedScopeChange}
               onDataChanged={refresh}
             />
           )}

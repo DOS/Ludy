@@ -4591,9 +4591,9 @@ export const en = {
         sourceTimesheet: 'Timesheet period',
         timesheetStatus: {
           unopened: 'Not opened',
-          open: 'Open',
+          draft: 'Draft',
+          published: 'Published',
           locked: 'Locked',
-          closed: 'Closed',
         },
         sourceLeave: 'Leave requests',
         sourceLeaveSummary: '{approved} approved · {pending} pending',

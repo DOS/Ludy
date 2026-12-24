@@ -4620,9 +4620,9 @@ export const vi = {
         sourceTimesheet: 'Bảng chấm công',
         timesheetStatus: {
           unopened: 'Chưa mở',
-          open: 'Đang mở',
+          draft: 'Đang nháp',
+          published: 'Đã công bố',
           locked: 'Đã khóa',
-          closed: 'Đã chốt',
         },
         sourceLeave: 'Đơn nghỉ phép',
         sourceLeaveSummary: '{approved} đã duyệt · {pending} chờ duyệt',

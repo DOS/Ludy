@@ -10,12 +10,13 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  HrPayrollGuidedAiStatusResult,
-  HrPayrollGuidedBriefResult,
-  HrPayrollGuidedStateResult,
-  HrPayrollGuidedSyncAllResult,
-  HrRunSheet,
+import {
+  vietnamToday,
+  type HrPayrollGuidedAiStatusResult,
+  type HrPayrollGuidedBriefResult,
+  type HrPayrollGuidedStateResult,
+  type HrPayrollGuidedSyncAllResult,
+  type HrRunSheet,
 } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -193,7 +194,7 @@ function makeVnState(overrides: Partial<HrPayrollGuidedStateResult> = {}): HrPay
         headcount: 2,
       },
       sources: {
-        timesheetStatus: 'closed',
+        timesheetStatus: 'locked',
         leaveApproved: 3,
         leavePending: 1,
         overtimeApproved: 4,
@@ -255,7 +256,7 @@ function makeVnState(overrides: Partial<HrPayrollGuidedStateResult> = {}): HrPay
             deductionsAndAdvance: '0',
           },
           reasons: ['bonus_or_retro', 'net_jump_over_20pct'],
-          flags: ['overtime_cap'],
+          flags: ['check_overtime_cap'],
           editable: true,
         },
         {
@@ -585,7 +586,7 @@ function makeSheetOverride(): HrRunSheet {
         },
         breakdown: null,
         checks: [],
-        flags: ['overtime_cap'],
+        flags: ['check_overtime_cap'],
         refusal: null,
         exceededAnnualDays: null,
         stage6bManualOverrides: [],
@@ -726,6 +727,21 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
           'en',
         ),
       ).toBeNull();
+
+      // Untouched legacy fractional VND amounts must remain valid and preserve original string
+      const legacyExisting = { ...existing, advance: '333333.5' };
+      const legacyInitial = { ...initial, advance: '333333.5' };
+      const legacyPayload = buildQuickAdjustInputsPayload(
+        legacyExisting,
+        { ...legacyInitial, bonus: '9000000' },
+        legacyInitial,
+        'VND',
+        'en',
+      );
+      expect(legacyPayload).not.toBeNull();
+      expect(legacyPayload?.bonus).toBe('9000000');
+      expect(legacyPayload?.advance).toBe('333333.5');
+      expect(legacyPayload?.advanceFromRequests).toBe(true);
     });
 
     it('builds /hr/employees?missing=payroll_blocking deep-link cleanly', () => {
@@ -975,6 +991,51 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         await domHarness.teardownScopedDom();
       }
     });
+
+    it('strips trailing .00 on zero-decimal currencies (VND) when initializing inline quick-adjust', async () => {
+      const sheet = makeSheetOverride();
+      (sheet.lines[0]!.inputs as Record<string, unknown>).bonus = '7000000.00';
+      (sheet.lines[0]!.inputs as Record<string, unknown>).advance = '1000000.00';
+
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="VND">
+                  <HrGuidedPayrollWizard
+                    orgSlug="demo-org"
+                    initialStep={2}
+                    stateOverride={makeVnState()}
+                    aiStatusOverride={{ aiStopped: true, aiBudgetSpent: false }}
+                    sheetOverride={sheet}
+                  />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+
+        const adjustBtn = container.querySelector(`[data-testid="hr-guided-quick-adjust-btn-${EMP_1}"]`);
+        await act(async () => {
+          adjustBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        const bonusInput = container.querySelector('[data-testid="hr-guided-qa-bonus"]');
+        const advanceInput = container.querySelector('[data-testid="hr-guided-qa-advance"]');
+        expect(bonusInput?.value).toBe('7000000');
+        expect(advanceInput?.value).toBe('1000000');
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
+    });
   });
 
   describe('4. Step 3 (Approve, Publish & Pay): MFA step-up -> publish chain -> idempotent retry + VN/Global handoff', () => {
@@ -1077,6 +1138,53 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         expect(container.querySelector('[data-testid="hr-guided-publish-result"]')?.textContent).toContain(
           'Receipts published: 2',
         );
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
+    });
+
+    it('resets acceptFlags checkbox and surfaces conflict alert when approve fails with 409', async () => {
+      apiMocks.runsApprove.mockRejectedValueOnce({
+        status: 409,
+        code: 'HR_RUN_CHANGED',
+        message: 'Fingerprint mismatch',
+      });
+
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="VND">
+                  <HrGuidedPayrollWizard orgSlug="demo-org" initialStep={3} stateOverride={makeVnState()} />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+
+        const flagCheckbox = container.querySelector('[data-testid="hr-guided-accept-flags"]');
+        const approveBtn = container.querySelector('[data-testid="hr-guided-approve-btn"]');
+        await act(async () => {
+          flagCheckbox?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        expect(approveBtn?.getAttribute('disabled')).toBeNull();
+
+        await act(async () => {
+          approveBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+
+        expect(container.querySelector('[data-testid="hr-guided-approve-conflict-alert"]')).toBeTruthy();
+        // Checkbox must be reset so user explicitly re-acknowledges after refreshed fingerprint
+        expect(approveBtn?.getAttribute('disabled')).not.toBeNull();
       } finally {
         await domHarness.teardownScopedDom();
       }
@@ -1241,6 +1349,214 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         });
         expect(container.querySelector('[data-testid="hr-guided-payroll-wizard"]')).toBeNull();
         expect(container.querySelector('[data-testid="hr-payroll-runs-card"]')).toBeTruthy();
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
+    });
+
+    it('keeps Guided wizard mounted through default-mode approve -> publish failure -> retry when runs list flips to approved', async () => {
+      const currentMonth = vietnamToday().slice(0, 7);
+      apiMocks.runsApprove.mockImplementationOnce(async () => {
+        cache.current.setQueryData(['hr', 'payroll', 'runs', 'list', { limit: 24 }], [
+          {
+            id: RUN_VN,
+            month: currentMonth,
+            status: 'approved',
+            legalEntityId: LE_ID,
+            lines: 2,
+            currency: 'VND',
+            localizationPack: 'vn',
+            totals: { net: '46200000' },
+          },
+        ]);
+        return { runId: RUN_VN };
+      });
+      apiMocks.guidedPublishPayslips
+        .mockRejectedValueOnce(new Error('Temporary publish error'))
+        .mockResolvedValueOnce({
+          runId: RUN_VN,
+          month: currentMonth,
+          receiptsPublished: 2,
+          receiptsAlreadyPublished: 0,
+          emailsQueued: 0,
+          emailsAlreadySent: 0,
+          emailsSkippedNoEmail: 0,
+          emailsSkippedInFlight: 0,
+          emailsSkippedFailed: 0,
+          emailsSuppressed: 0,
+          chatQueued: 0,
+          chatAlreadyNotified: 0,
+          chatOptedIn: 0,
+        });
+
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const win = globalThis.window as unknown as {
+        location: { search: string; href: string; pathname: string; hash: string };
+      };
+      // Default landing with NO ?mode= URL param
+      win.location = {
+        search: '',
+        href: 'https://app.ludy.vn/demo-org/hr/payroll',
+        pathname: '/demo-org/hr/payroll',
+        hash: '',
+      };
+
+      const baseState = makeVnState({
+        month: currentMonth,
+        recommendedStep: 3,
+        inputs: {
+          ...makeVnState().inputs,
+          run: { ...makeVnState().inputs.run, month: currentMonth, status: 'draft' },
+        },
+        finalize: {
+          ...makeVnState().finalize,
+          requiresFlagAck: false,
+          flaggedCount: 0,
+        },
+      });
+
+      cache.current.setQueryData(['me', 'get', {}], {
+        orgs: [{ slug: 'demo-org', role: 'owner' }],
+      });
+      cache.current.setQueryData(['org', 'get', {}], {
+        slug: 'demo-org',
+        baseCurrency: 'VND',
+        localizationPack: 'vn',
+      });
+      cache.current.setQueryData(['legalEntities', 'list', {}], [{ id: LE_ID, name: 'Cong ty TNHH Minh Phat' }]);
+      cache.current.setQueryData(['hr', 'payroll', 'runs', 'list', { limit: 24 }], [
+        {
+          id: RUN_VN,
+          month: currentMonth,
+          status: 'draft',
+          legalEntityId: LE_ID,
+          lines: 2,
+          currency: 'VND',
+          localizationPack: 'vn',
+          totals: { net: '46200000' },
+        },
+      ]);
+      cache.current.setQueryData(
+        ['hr', 'payroll', 'guided', 'state', { month: currentMonth, legalEntityId: LE_ID }],
+        baseState,
+      );
+
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="VND">
+                  <HrPayrollContent orgSlug="demo-org" />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+
+        expect(container.querySelector('[data-testid="hr-guided-payroll-wizard"]')).toBeTruthy();
+        const approveBtn = container.querySelector('[data-testid="hr-guided-approve-btn"]');
+        expect(approveBtn).toBeTruthy();
+
+        await act(async () => {
+          approveBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+
+        // Wizard MUST remain mounted and show the inline retry banner (never unmounted!)
+        expect(container.querySelector('[data-testid="hr-guided-payroll-wizard"]')).toBeTruthy();
+        const retryBtn = container.querySelector('[data-testid="hr-guided-retry-publish-btn"]');
+        expect(retryBtn).toBeTruthy();
+
+        await act(async () => {
+          retryBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        expect(apiMocks.guidedPublishPayslips).toHaveBeenCalledTimes(2);
+        expect(container.querySelector('[data-testid="hr-guided-publish-result"]')).toBeTruthy();
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
+    });
+
+    it('preserves deep-linked ?runId= entity/month scope cleanly when switching month or legal entity', async () => {
+      const LE_B = '00000000-0000-7000-8000-000000004202';
+      const deepState = makeVnState({
+        legalEntityId: LE_B,
+        employerName: 'Branch B LLC',
+        month: '2026-10',
+        recommendedStep: 1,
+        inputs: {
+          ...makeVnState().inputs,
+          run: { ...makeVnState().inputs.run, month: '2026-10' },
+        },
+      });
+      const onScopeChange = vi.fn();
+
+      cache.current.setQueryData(['hr', 'payroll', 'guided', 'state', { runId: RUN_VN }], deepState);
+      cache.current.setQueryData(
+        ['hr', 'payroll', 'guided', 'state', { month: '2026-11', legalEntityId: LE_B }],
+        makeVnState({ legalEntityId: LE_B, employerName: 'Branch B LLC', month: '2026-11', recommendedStep: 1 }),
+      );
+      cache.current.setQueryData(
+        ['hr', 'payroll', 'guided', 'state', { month: '2026-11', legalEntityId: LE_ID }],
+        makeVnState({ legalEntityId: LE_ID, employerName: 'Cong ty TNHH Minh Phat', month: '2026-11', recommendedStep: 1 }),
+      );
+
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="VND">
+                  <HrGuidedPayrollWizard
+                    orgSlug="demo-org"
+                    legalEntities={[
+                      { id: LE_ID, name: 'Cong ty TNHH Minh Phat' },
+                      { id: LE_B, name: 'Branch B LLC' },
+                    ]}
+                    initialRunId={RUN_VN}
+                    onScopeChange={onScopeChange}
+                  />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+
+        const monthInput = container.querySelector('[data-testid="hr-guided-month-input"]');
+        const entitySelect = container.querySelector('[data-testid="hr-guided-entity-select"]');
+        expect(monthInput?.value).toBe('2026-10');
+        expect(entitySelect?.value).toBe(LE_B);
+
+        // Changing month keeps entity B (not entity A!) and notifies onScopeChange(null)
+        await act(async () => {
+          typeFakeInput(monthInput!, '2026-11');
+        });
+        expect(onScopeChange).toHaveBeenCalledWith(null);
+        expect(container.querySelector('[data-testid="hr-guided-entity-select"]')?.value).toBe(LE_B);
+
+        // Changing entity keeps month 2026-11
+        await act(async () => {
+          const selectNode = container.querySelector('[data-testid="hr-guided-entity-select"]')!;
+          fakeInputValueSetter.call(selectNode, LE_ID);
+          selectNode.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+        });
+        expect(container.querySelector('[data-testid="hr-guided-month-input"]')?.value).toBe('2026-11');
+        expect(container.querySelector('[data-testid="hr-guided-entity-select"]')?.value).toBe(LE_ID);
       } finally {
         await domHarness.teardownScopedDom();
       }

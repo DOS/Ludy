@@ -180,7 +180,9 @@ function isConflictStatusError(error: unknown): boolean {
     e.status === 409 ||
     e.code === 'CONFLICT' ||
     e.code === 'HR_RUN_CHANGED' ||
-    e.code === 'HR_RUN_FROZEN'
+    e.code === 'HR_RUN_FROZEN' ||
+    e.code === 'HR_RUN_NOT_DRAFT' ||
+    e.code === 'HR_RUN_NOT_APPROVED'
   );
 }
 
@@ -260,11 +262,21 @@ export function buildQuickAdjustInputsPayload(
   locale: Locale,
 ): HrPayrollInputsInput | null {
   if (!DAY_RE.test(values.unpaidLeaveDays.trim())) return null;
-  const bonus = normalizeHrCurrencyInput(values.bonus, currency, locale);
-  const advance = normalizeHrCurrencyInput(values.advance, currency, locale);
-  const retroPay = normalizeHrCurrencyInput(values.retroPay, currency, locale);
-  const offsetDeduction = normalizeHrCurrencyInput(values.offsetDeduction, currency, locale);
-  if (bonus === '' || advance === '' || retroPay === '' || offsetDeduction === '') {
+  const resolveMoneyField = (
+    key: 'bonus' | 'advance' | 'retroPay' | 'offsetDeduction',
+  ): string | null => {
+    if (values[key] === initial[key]) {
+      const existing = existingInputs[key];
+      return typeof existing === 'string' && existing !== '' ? existing : '0';
+    }
+    const parsed = normalizeHrCurrencyInput(values[key], currency, locale);
+    return parsed === '' ? null : parsed;
+  };
+  const bonus = resolveMoneyField('bonus');
+  const advance = resolveMoneyField('advance');
+  const retroPay = resolveMoneyField('retroPay');
+  const offsetDeduction = resolveMoneyField('offsetDeduction');
+  if (bonus === null || advance === null || retroPay === null || offsetDeduction === null) {
     return null;
   }
 
@@ -301,6 +313,7 @@ export interface HrGuidedPayrollWizardProps {
   onOpenDeductionRules?: (() => void) | undefined;
   onSwitchToAdvanced?: ((opts?: { runId?: string | null; anchor?: string | null }) => void) | undefined;
   onStepChange?: ((step: HrGuidedPayrollStep, runId: string | null) => void) | undefined;
+  onScopeChange?: ((runId: string | null) => void) | undefined;
   onDataChanged?: (() => Promise<void> | void) | undefined;
   /** Optional overrides for SSR and unit tests. */
   stateOverride?: HrPayrollGuidedStateResult | undefined;
@@ -321,6 +334,7 @@ export function HrGuidedPayrollWizard({
   onOpenDeductionRules,
   onSwitchToAdvanced,
   onStepChange,
+  onScopeChange,
   onDataChanged,
   stateOverride,
   aiStatusOverride,
@@ -357,6 +371,7 @@ export function HrGuidedPayrollWizard({
   const [quickForm, setQuickForm] = useState<QuickAdjustFormValues | null>(null);
   const [quickInitial, setQuickInitial] = useState<QuickAdjustFormValues | null>(null);
   const [quickInvalid, setQuickInvalid] = useState(false);
+  const quickInitKeyRef = useRef<string | null>(null);
 
   // Step 3 state
   const [acceptFlags, setAcceptFlags] = useState(false);
@@ -398,6 +413,8 @@ export function HrGuidedPayrollWizard({
   const activeStep: HrGuidedPayrollStep = userStep ?? data?.recommendedStep ?? 1;
   const runMeta = data?.inputs.run;
   const activeRunId = runMeta?.runId ?? selectedRunId;
+  const effectiveMonth = data?.month ?? selectedMonth;
+  const effectiveLegalEntityId = data?.legalEntityId ?? selectedLegalEntityId;
   const isGlobal = data ? data.inputs.run.localizationPack === 'global' : isGlobalOrg;
   const runCurrency = normalizeHrCurrency(runMeta?.currency ?? orgCurrency);
   const hrMoney = useHrMoney(runCurrency);
@@ -405,6 +422,8 @@ export function HrGuidedPayrollWizard({
   const isDraft = runMeta?.status === 'draft';
   const isFinalized =
     runMeta?.status === 'approved' || runMeta?.status === 'paid' || runMeta?.status === 'closed';
+  const effectiveNotifyChat =
+    notifyChat && (data?.finalize.payslips.chat.enabledChannelsCount ?? 0) > 0;
 
   const aiStatusQ = useQuery({
     ...orpc.hr.payroll.guided.aiStatus.queryOptions({ input: {} }),
@@ -424,9 +443,13 @@ export function HrGuidedPayrollWizard({
       editingLineId !== null &&
       Boolean(activeRunId) &&
       activeStep === 2,
-    ...ONCE,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
   const sheetData = sheetOverride ?? sheetQ.data;
+  const sheetLoading = sheetOverride === undefined && (sheetQ.isPending || sheetQ.isFetching);
+  const sheetLoadError = sheetOverride === undefined ? sheetQ.error : null;
 
   const invalidateAll = useCallback(async () => {
     const guidedKey = orpc.hr?.payroll?.guided?.key;
@@ -437,24 +460,26 @@ export function HrGuidedPayrollWizard({
     await onDataChanged?.();
   }, [onDataChanged]);
 
-  // Populate inline quick-adjust form once the run sheet line is available
+  // Populate inline quick-adjust form once per opened line from fresh sheet data (never overwrite user edits)
   useEffect(() => {
-    if (!editingLineId || !sheetData) return;
+    if (!editingLineId || !sheetData || sheetLoading || sheetLoadError) return;
+    if (quickInitKeyRef.current === editingLineId) return;
     const line = sheetData.lines.find((l) => l.id === editingLineId);
     if (!line) return;
     const raw = line.inputs as Record<string, unknown>;
     const strVal = (k: string) => (typeof raw[k] === 'string' ? (raw[k] as string) : '0');
     const init: QuickAdjustFormValues = {
-      bonus: formatHrCanonicalForLocale(strVal('bonus'), locale),
+      bonus: formatHrCanonicalForLocale(strVal('bonus'), locale, runCurrency),
       unpaidLeaveDays: strVal('unpaidLeaveDays'),
-      advance: formatHrCanonicalForLocale(strVal('advance'), locale),
-      retroPay: formatHrCanonicalForLocale(strVal('retroPay'), locale),
-      offsetDeduction: formatHrCanonicalForLocale(strVal('offsetDeduction'), locale),
+      advance: formatHrCanonicalForLocale(strVal('advance'), locale, runCurrency),
+      retroPay: formatHrCanonicalForLocale(strVal('retroPay'), locale, runCurrency),
+      offsetDeduction: formatHrCanonicalForLocale(strVal('offsetDeduction'), locale, runCurrency),
     };
+    quickInitKeyRef.current = editingLineId;
     setQuickInitial(init);
     setQuickForm(init);
     setQuickInvalid(false);
-  }, [editingLineId, locale, sheetData]);
+  }, [editingLineId, locale, runCurrency, sheetData, sheetLoadError, sheetLoading]);
 
   // Focus step heading only on user-initiated step transitions (never steal focus on first render)
   useEffect(() => {
@@ -504,14 +529,18 @@ export function HrGuidedPayrollWizard({
   const openDraftMut = useMutation({
     mutationFn: () =>
       client.hr.payroll.runs.open({
-        month: data?.month ?? selectedMonth,
-        ...(selectedLegalEntityId ? { legalEntityId: selectedLegalEntityId } : {}),
+        month: effectiveMonth,
+        ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
       }),
+    onMutate: () => {
+      if (userStep === null) setUserStep(activeStep);
+    },
     onSuccess: async (res) => {
       setSelectedRunId(res.runId);
       setSyncResult(null);
       setSyncConflictError(false);
-      toast.success(t('step1.openDraftToast', { month: data?.month ?? selectedMonth }));
+      onScopeChange?.(res.runId);
+      toast.success(t('step1.openDraftToast', { month: effectiveMonth }));
       await invalidateAll();
     },
   });
@@ -522,12 +551,13 @@ export function HrGuidedPayrollWizard({
         return client.hr.payroll.guided.syncAll({ runId: activeRunId });
       }
       return client.hr.payroll.guided.syncAll({
-        month: data?.month ?? selectedMonth,
-        ...(selectedLegalEntityId ? { legalEntityId: selectedLegalEntityId } : {}),
+        month: effectiveMonth,
+        ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
         openIfMissing: true,
       });
     },
     onMutate: () => {
+      if (userStep === null) setUserStep(activeStep);
       setSyncConflictError(false);
     },
     onSuccess: async (res) => {
@@ -535,6 +565,7 @@ export function HrGuidedPayrollWizard({
       setSyncResult(res);
       setAcceptFlags(false);
       setBrief(null);
+      onScopeChange?.(res.runId);
       setAnnouncement(t('step1.syncResultTitle', { updated: String(res.totalUpdatedLines) }));
       await invalidateAll();
     },
@@ -552,8 +583,8 @@ export function HrGuidedPayrollWizard({
         ...(activeRunId
           ? { runId: activeRunId }
           : {
-              month: data?.month ?? selectedMonth,
-              ...(selectedLegalEntityId ? { legalEntityId: selectedLegalEntityId } : {}),
+              month: effectiveMonth,
+              ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
             }),
         lang: locale,
       }),
@@ -567,7 +598,11 @@ export function HrGuidedPayrollWizard({
       await client.hr.payroll.lines.setInputs({ lineId: args.lineId, inputs: args.inputs });
       return args.employeeName;
     },
+    onMutate: () => {
+      if (userStep === null) setUserStep(activeStep);
+    },
     onSuccess: async (employeeName) => {
+      quickInitKeyRef.current = null;
       setEditingLineId(null);
       setQuickForm(null);
       setQuickInitial(null);
@@ -587,7 +622,7 @@ export function HrGuidedPayrollWizard({
         runId: targetRunId,
         publishReceipts,
         sendEmails,
-        notifyChat,
+        notifyChat: effectiveNotifyChat,
       }),
     onSuccess: async (res) => {
       setPublishResult(res);
@@ -609,13 +644,14 @@ export function HrGuidedPayrollWizard({
       return args.runId;
     },
     onMutate: () => {
+      if (userStep === null) setUserStep(activeStep);
       setApproveConflictError(false);
     },
     onSuccess: async (approvedRunId) => {
       setStepUpOpen(false);
-      toast.success(t('step3.approvedToast', { month: data?.month ?? selectedMonth }));
+      toast.success(t('step3.approvedToast', { month: effectiveMonth }));
       await invalidateAll();
-      if (autoPublish && (publishReceipts || sendEmails || notifyChat)) {
+      if (autoPublish && (publishReceipts || sendEmails || effectiveNotifyChat)) {
         try {
           await publishMut.mutateAsync(approvedRunId);
         } catch {
@@ -630,6 +666,7 @@ export function HrGuidedPayrollWizard({
         return;
       }
       if (isConflictStatusError(err)) {
+        setAcceptFlags(false);
         setApproveConflictError(true);
         await invalidateAll();
       }
@@ -668,28 +705,47 @@ export function HrGuidedPayrollWizard({
     [allVarianceRows, deferredVarianceSearch, varianceFilter],
   );
 
-  const handleMonthChange = (nextMonth: string) => {
-    setSelectedMonth(nextMonth);
-    setSelectedRunId(null);
+  const resetScopeTransientState = () => {
+    quickInitKeyRef.current = null;
+    setUserStep(null);
     setSyncResult(null);
     setSyncConflictError(false);
     setBrief(null);
     setEditingLineId(null);
+    setQuickForm(null);
+    setQuickInitial(null);
+    setQuickInvalid(false);
     setAcceptFlags(false);
+    setStepUpOpen(false);
+    setApproveConflictError(false);
     setApprovedAwaitingRetry(false);
     setPublishResult(null);
+    openDraftMut.reset();
+    syncAllMut.reset();
+    briefMut.reset();
+    quickAdjustMut.reset();
+    approveMut.reset();
+    publishMut.reset();
+  };
+
+  const handleMonthChange = (nextMonth: string) => {
+    if (data?.legalEntityId) {
+      setSelectedLegalEntityId(data.legalEntityId);
+    }
+    setSelectedMonth(nextMonth);
+    setSelectedRunId(null);
+    resetScopeTransientState();
+    onScopeChange?.(null);
   };
 
   const handleEntityChange = (nextEntityId: string) => {
+    if (data?.month) {
+      setSelectedMonth(data.month);
+    }
     setSelectedLegalEntityId(nextEntityId);
     setSelectedRunId(null);
-    setSyncResult(null);
-    setSyncConflictError(false);
-    setBrief(null);
-    setEditingLineId(null);
-    setAcceptFlags(false);
-    setApprovedAwaitingRetry(false);
-    setPublishResult(null);
+    resetScopeTransientState();
+    onScopeChange?.(null);
   };
 
   const handleApproveClick = () => {
@@ -748,7 +804,7 @@ export function HrGuidedPayrollWizard({
     ? null
     : money(combinedVnDeductionsDelta).div(combinedVnDeductionsBaseline).mul(100).toFixed(1);
 
-  const anyChannelSelected = publishReceipts || sendEmails || notifyChat;
+  const anyChannelSelected = publishReceipts || sendEmails || effectiveNotifyChat;
   const approveDisabled =
     !data.finalize.canApprove ||
     (data.finalize.requiresFlagAck && !acceptFlags) ||
@@ -931,29 +987,32 @@ export function HrGuidedPayrollWizard({
             {t('step1.heading')}
           </h3>
 
-          {/* Missing run callout */}
+          {/* Missing run callout (informational container without role="alert" so nested ErrorText is valid) */}
           {runMeta.status === 'missing' && (
-            <Alert data-testid="hr-guided-missing-run-callout">
-              <AlertTitle>{t('step1.missingRunTitle', { month: data.month })}</AlertTitle>
-              <AlertDescription className="space-y-3">
-                <p>{t('step1.missingRunHint')}</p>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className={PHONE_TARGET}
-                    loading={openDraftMut.isPending}
-                    disabled={openDraftMut.isPending || syncAllMut.isPending}
-                    onClick={() => openDraftMut.mutate()}
-                    data-testid="hr-guided-open-draft-btn"
-                  >
-                    {t('step1.openDraftBtn')}
-                  </Button>
-                </div>
-                {openDraftMut.error && <ErrorText>{errorMessage(openDraftMut.error)}</ErrorText>}
-              </AlertDescription>
-            </Alert>
+            <div
+              className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+              data-testid="hr-guided-missing-run-callout"
+            >
+              <h4 className="text-sm font-semibold text-foreground">
+                {t('step1.missingRunTitle', { month: data.month })}
+              </h4>
+              <p className="text-sm text-muted-foreground">{t('step1.missingRunHint')}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  loading={openDraftMut.isPending}
+                  disabled={openDraftMut.isPending || syncAllMut.isPending}
+                  onClick={() => openDraftMut.mutate()}
+                  data-testid="hr-guided-open-draft-btn"
+                >
+                  {t('step1.openDraftBtn')}
+                </Button>
+              </div>
+              {openDraftMut.error && <ErrorText>{errorMessage(openDraftMut.error)}</ErrorText>}
+            </div>
           )}
 
           {/* Stage 41 Onboarding Payroll Blockers Callout */}
@@ -983,6 +1042,7 @@ export function HrGuidedPayrollWizard({
                   const visibleMissing = isGlobal
                     ? blocker.payrollBlockingMissing.filter((k) => k !== 'insuranceNumber')
                     : blocker.payrollBlockingMissing;
+                  if (visibleMissing.length === 0) return null;
                   return (
                     <li
                       key={blocker.employeeId}
@@ -1024,7 +1084,7 @@ export function HrGuidedPayrollWizard({
                   <span className="text-xs font-medium text-muted-foreground">{t('step1.sourceTimesheet')}</span>
                   <Badge
                     variant={
-                      data.inputs.sources.timesheetStatus === 'closed' ||
+                      data.inputs.sources.timesheetStatus === 'published' ||
                       data.inputs.sources.timesheetStatus === 'locked'
                         ? 'success'
                         : 'secondary'
@@ -1270,7 +1330,7 @@ export function HrGuidedPayrollWizard({
                   value={<MoneyText>{hrMoney.format(data.variance.totals.gross.current)}</MoneyText>}
                   hint={
                     <span className={deltaToneClass(data.variance.totals.gross.deltaAmount)}>
-                      {formatGuidedSignedMoney(f.money, data.variance.totals.gross.deltaAmount, runCurrency)}
+                      {hrMoney.formatSigned(data.variance.totals.gross.deltaAmount)}
                       {data.variance.totals.gross.deltaPercent !== null
                         ? ` (${formatGuidedSignedPercent(data.variance.totals.gross.deltaPercent)})`
                         : ''}
@@ -1293,10 +1353,8 @@ export function HrGuidedPayrollWizard({
                         isGlobal ? data.variance.totals.pit.deltaAmount : combinedVnDeductionsDelta,
                       )}
                     >
-                      {formatGuidedSignedMoney(
-                        f.money,
+                      {hrMoney.formatSigned(
                         isGlobal ? data.variance.totals.pit.deltaAmount : combinedVnDeductionsDelta,
-                        runCurrency,
                       )}
                       {(isGlobal ? data.variance.totals.pit.deltaPercent : combinedVnDeductionsPct) !== null
                         ? ` (${formatGuidedSignedPercent(
@@ -1312,7 +1370,7 @@ export function HrGuidedPayrollWizard({
                   value={<MoneyText>{hrMoney.format(data.variance.totals.net.current)}</MoneyText>}
                   hint={
                     <span className={deltaToneClass(data.variance.totals.net.deltaAmount)}>
-                      {formatGuidedSignedMoney(f.money, data.variance.totals.net.deltaAmount, runCurrency)}
+                      {hrMoney.formatSigned(data.variance.totals.net.deltaAmount)}
                       {data.variance.totals.net.deltaPercent !== null
                         ? ` (${formatGuidedSignedPercent(data.variance.totals.net.deltaPercent)})`
                         : ''}
@@ -1325,11 +1383,7 @@ export function HrGuidedPayrollWizard({
                   value={<MoneyText>{hrMoney.format(data.variance.totals.employerCost.current)}</MoneyText>}
                   hint={
                     <span className={deltaToneClass(data.variance.totals.employerCost.deltaAmount)}>
-                      {formatGuidedSignedMoney(
-                        f.money,
-                        data.variance.totals.employerCost.deltaAmount,
-                        runCurrency,
-                      )}
+                      {hrMoney.formatSigned(data.variance.totals.employerCost.deltaAmount)}
                       {data.variance.totals.employerCost.deltaPercent !== null
                         ? ` (${formatGuidedSignedPercent(data.variance.totals.employerCost.deltaPercent)})`
                         : ''}
@@ -1570,11 +1624,7 @@ export function HrGuidedPayrollWizard({
                                           : t(`step2.componentLabelsVn.${k}`)}
                                         :{' '}
                                         <span className={deltaToneClass(row.componentDeltas[k])}>
-                                          {formatGuidedSignedMoney(
-                                            f.money,
-                                            row.componentDeltas[k],
-                                            runCurrency,
-                                          )}
+                                          {hrMoney.formatSigned(row.componentDeltas[k])}
                                         </span>
                                       </span>
                                     ))}
@@ -1589,9 +1639,7 @@ export function HrGuidedPayrollWizard({
                               </TableCell>
                               <TableCell className={cn(NUM, deltaToneClass(row.deltaNet))}>
                                 <div>
-                                  <MoneyText>
-                                    {formatGuidedSignedMoney(f.money, row.deltaNet, runCurrency)}
-                                  </MoneyText>
+                                  <MoneyText>{hrMoney.formatSigned(row.deltaNet)}</MoneyText>
                                 </div>
                                 {row.deltaPercent !== null && (
                                   <div className="text-xs">
@@ -1608,10 +1656,13 @@ export function HrGuidedPayrollWizard({
                                     className={PHONE_TARGET}
                                     aria-expanded={isEditingThis}
                                     onClick={() => {
+                                      quickInitKeyRef.current = null;
+                                      setQuickForm(null);
+                                      setQuickInitial(null);
+                                      setQuickInvalid(false);
+                                      quickAdjustMut.reset();
                                       if (isEditingThis) {
                                         setEditingLineId(null);
-                                        setQuickForm(null);
-                                        setQuickInitial(null);
                                       } else {
                                         setEditingLineId(row.lineId);
                                       }
@@ -1653,12 +1704,12 @@ export function HrGuidedPayrollWizard({
                                       </p>
                                     </div>
 
-                                    {sheetQ.isPending && !sheetLine ? (
-                                      <p className="text-xs text-muted-foreground">
+                                    {sheetLoading ? (
+                                      <p className="text-xs text-muted-foreground" data-testid="hr-guided-qa-loading">
                                         {t('step2.quickAdjustLoading')}
                                       </p>
-                                    ) : sheetQ.error && !sheetLine ? (
-                                      <ErrorText>{errorMessage(sheetQ.error)}</ErrorText>
+                                    ) : sheetLoadError ? (
+                                      <ErrorText>{errorMessage(sheetLoadError)}</ErrorText>
                                     ) : quickForm && sheetLine ? (
                                       <form
                                         className="space-y-3"
@@ -2057,7 +2108,7 @@ export function HrGuidedPayrollWizard({
                     >
                       <Checkbox
                         className="mt-0.5"
-                        checked={notifyChat && data.finalize.payslips.chat.enabledChannelsCount > 0}
+                        checked={effectiveNotifyChat}
                         disabled={data.finalize.payslips.chat.enabledChannelsCount === 0}
                         onCheckedChange={(checked) => setNotifyChat(Boolean(checked))}
                         data-testid="hr-guided-channel-chat"
