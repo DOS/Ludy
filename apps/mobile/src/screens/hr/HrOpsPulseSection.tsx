@@ -66,6 +66,7 @@ import { hrSelfOnboardingScopeKey } from './self-onboarding-model.ts';
 import {
   loadHrOpsActionFeed,
   loadHrOpsExecutiveDashboard,
+  loadHrTodayJobPayWatches,
   requestHrOpsExecutiveDigest,
 } from './ops-pulse-actions.ts';
 import { formatShiftBranchBadge } from './shifts-model.ts';
@@ -97,10 +98,13 @@ import {
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveQueryKey,
   hrOpsExecutiveScopeKey,
+  hrOpsTodayWatchesQueryKey,
+  hrOpsTodayWatchesScopeKey,
+  mergeActionFeedWithJobPayWatches,
   opsPulseFailureMessageKey,
   resolveActionFeedNavigation,
+  type HrActionFeedDisplayItem,
   type HrActionFeedFilterBucket,
-  type HrActionFeedItem,
   type HrActionFeedResult,
   type HrExecutiveDashboardResult,
   type HrExecutiveDepartmentSummary,
@@ -134,7 +138,7 @@ function RowSeparator() {
 }
 
 interface ActionFeedCardProps {
-  item: HrActionFeedItem;
+  item: HrActionFeedDisplayItem;
   locale: Locale;
   canOpenTeam: boolean;
   onNavigateHrTab?: (tab: 'team') => void;
@@ -368,7 +372,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   } | null>(null);
 
   const mountedRef = useRef(true);
-  const listRef = useRef<FlatList<HrActionFeedItem> | null>(null);
+  const listRef = useRef<FlatList<HrActionFeedDisplayItem> | null>(null);
   const digestReqRef = useRef(0);
   const revokedNotifiedRef = useRef<string | null>(null);
   const isActiveRef = useRef(isActive);
@@ -536,10 +540,12 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setDigestNeedsMfa(false);
     branchCostGate.lock('session-inactive');
     void qc.cancelQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+    void qc.cancelQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
@@ -599,6 +605,32 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       return outcome.value;
     },
     enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const todayJobPayWatchesQuery = useQuery<HrActionFeedDisplayItem[]>({
+    queryKey: hrOpsTodayWatchesQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrTodayJobPayWatches({
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        return [];
+      }
+      return outcome.value;
+    },
+    enabled:
+      !isReadOnly &&
+      isActive &&
+      canAccessOps &&
+      !opsForbidden &&
+      Boolean(onFocusJobPayChange),
     retry: false,
     staleTime: 30_000,
   });
@@ -827,10 +859,16 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       execErrorReason === 'kernel-step-up' ||
       branchCostErrorReason === 'kernel-step-up');
 
+  const mergedActionFeed = useMemo(() => {
+    if (!feedData) return null;
+    const watches = isAccessDenied ? [] : (todayJobPayWatchesQuery.data ?? []);
+    return mergeActionFeedWithJobPayWatches(feedData.items, feedData.bucketCounts, watches);
+  }, [feedData, isAccessDenied, todayJobPayWatchesQuery.data]);
+
   const filteredFeedItems = useMemo(() => {
-    if (!feedData) return [];
-    return filterActionFeedItems(feedData.items, bucketFilter);
-  }, [feedData, bucketFilter]);
+    if (!mergedActionFeed) return [];
+    return filterActionFeedItems(mergedActionFeed.items, bucketFilter);
+  }, [mergedActionFeed, bucketFilter]);
 
   const visibleDigest =
     !isAccessDenied &&
@@ -849,6 +887,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setKioskOfflineRefreshSignal((prev) => prev + 1);
     onRefresh?.();
     void actionFeedQuery.refetch();
+    if (onFocusJobPayChange) {
+      void todayJobPayWatchesQuery.refetch();
+    }
     void executiveQuery.refetch();
     void opsBranchSummaryQuery.refetch();
     void opsBranchGapsQuery.refetch();
@@ -860,7 +901,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     isReadOnly,
     canAccessOps,
     opsForbidden,
+    onFocusJobPayChange,
     actionFeedQuery.refetch,
+    todayJobPayWatchesQuery.refetch,
     executiveQuery.refetch,
     opsBranchSummaryQuery.refetch,
     opsBranchGapsQuery.refetch,
@@ -1047,7 +1090,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   }, [actionFeedQuery.refetch]);
 
   const renderFeedItem = useCallback(
-    ({ item }: { item: HrActionFeedItem }) => (
+    ({ item }: { item: HrActionFeedDisplayItem }) => (
       <ActionFeedCard
         item={item}
         locale={locale}
@@ -1072,7 +1115,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     ],
   );
 
-  const feedKeyExtractor = useCallback((item: HrActionFeedItem) => item.id, []);
+  const feedKeyExtractor = useCallback((item: HrActionFeedDisplayItem) => item.id, []);
 
   if (!canAccessOps) {
     return (
@@ -1208,7 +1251,12 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                     key={bucket}
                     accessibilityRole="tab"
                     label={t(actionFeedBucketFilterMessageKey(bucket), {
-                      count: String(countForActionFeedBucket(feedData.bucketCounts, bucket)),
+                      count: String(
+                        countForActionFeedBucket(
+                          mergedActionFeed?.bucketCounts ?? feedData.bucketCounts,
+                          bucket,
+                        ),
+                      ),
                     })}
                     selected={bucketFilter === bucket}
                     onPress={() => setBucketFilter(bucket)}
@@ -1238,7 +1286,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         {bucketFilter !== 'total' ? (
           <SecondaryButton
             label={t('hr.ops.feed.buckets.total', {
-              count: String(feedData.bucketCounts.total),
+              count: String(
+                (mergedActionFeed?.bucketCounts ?? feedData.bucketCounts).total,
+              ),
             })}
             onPress={() => setBucketFilter('total')}
           />

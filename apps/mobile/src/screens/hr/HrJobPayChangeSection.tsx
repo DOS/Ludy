@@ -61,6 +61,7 @@ import {
   buildJobPayChangePreviewInput,
   canManageJobPayChanges,
   canSubmitApproveForRole,
+  collectJobPayChangeRateLines,
   countJobPayChangesByStatus,
   createEmptyJobPayChangeDraft,
   filterJobPayChanges,
@@ -88,7 +89,7 @@ import {
   jobPayCheckSeverityTone,
   jobPayQueueFilterMessageKey,
   jobPayQueueFilterTabLabelKey,
-  resolvePayRateForBasis,
+  shouldBumpMutationEpochForPurgeTrigger,
   type HrJobPayChangeBriefResult,
   type HrJobPayChangeListResult,
   type HrJobPayChangePreviewResult,
@@ -180,7 +181,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
 
   const mountedRef = useRef(true);
   const requestEpochRef = useRef(0);
-  const mfaEpochRef = useRef(0);
+  const mutationEpochRef = useRef(0);
   const lastRefreshSignalRef = useRef(refreshSignal);
   const revokedNotifiedRef = useRef<string | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
@@ -208,10 +209,10 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     [isTenantScopeCurrent],
   );
 
-  const isMfaRequestFresh = useCallback(
-    (expectedMfaEpoch: number, expectedScope: string): boolean =>
+  const isMutationFresh = useCallback(
+    (expectedMutationEpoch: number, expectedScope: string): boolean =>
       mountedRef.current &&
-      mfaEpochRef.current === expectedMfaEpoch &&
+      mutationEpochRef.current === expectedMutationEpoch &&
       scopeRef.current === expectedScope &&
       isTenantScopeCurrent(),
     [isTenantScopeCurrent],
@@ -244,14 +245,14 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       setPreviewResult(null);
       setDraftBriefBusy(false);
       setDraftBrief(null);
-      setSubmittingCreate(false);
       setRejectingChangeId(null);
       setRejectNote('');
       setSavedBriefs({});
       setBriefLoadingChangeId(null);
       setTimelineOpen(false);
-      if (trigger !== 'app-background') {
-        mfaEpochRef.current += 1;
+      if (shouldBumpMutationEpochForPurgeTrigger(trigger)) {
+        mutationEpochRef.current += 1;
+        setSubmittingCreate(false);
         setBusyChangeId(null);
         setVerifyingMfa(false);
         setMfaFeedback(null);
@@ -274,7 +275,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     return () => {
       mountedRef.current = false;
       requestEpochRef.current += 1;
-      mfaEpochRef.current += 1;
+      mutationEpochRef.current += 1;
       purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
     };
   }, [qc]);
@@ -607,13 +608,13 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
 
   const handleVerifyMfa = useCallback(async () => {
     if (isReadOnly || verifyingMfa) return;
-    const mfaEpoch = mfaEpochRef.current;
+    const mutationEpoch = mutationEpochRef.current;
     const scope = scopeRef.current;
     setVerifyingMfa(true);
     setMfaFeedback(null);
     try {
       const mfa = await session.stepUpMfa();
-      if (!isMfaRequestFresh(mfaEpoch, scope)) return;
+      if (!isMutationFresh(mutationEpoch, scope)) return;
       if (!mfa.ok) {
         setMfaFeedback(
           mfa.reason === 'cancelled'
@@ -629,11 +630,11 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       void refetchChanges();
       void refetchEmployees();
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && mutationEpochRef.current === mutationEpoch) {
         setVerifyingMfa(false);
       }
     }
-  }, [isReadOnly, verifyingMfa, isMfaRequestFresh, refetchChanges, refetchEmployees]);
+  }, [isReadOnly, verifyingMfa, isMutationFresh, refetchChanges, refetchEmployees]);
 
   const handlePreviewDraft = useCallback(async () => {
     if (isReadOnly || previewBusy) return;
@@ -651,6 +652,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         },
         draft,
         role,
+        locale,
       );
       if (!isRequestFresh(epoch, scope)) return;
       if (!outcome.ok) {
@@ -668,12 +670,12 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         setPreviewBusy(false);
       }
     }
-  }, [isReadOnly, previewBusy, client, draft, role, isRequestFresh, notifyScopeRevokedOnce]);
+  }, [isReadOnly, previewBusy, client, draft, role, locale, isRequestFresh, notifyScopeRevokedOnce]);
 
   const handleRunDraftBrief = useCallback(
     async (checksOnly: boolean) => {
       if (isReadOnly || draftBriefBusy) return;
-      const built = buildJobPayChangePreviewInput(draft);
+      const built = buildJobPayChangePreviewInput(draft, locale);
       if (!built.ok) {
         setActionError(t(jobPayChangeFailureMessageKey(built.reason)));
         return;
@@ -702,7 +704,11 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
             notifyScopeRevokedOnce(outcome.reason);
           }
-          if (previewResult) {
+          const isTransientBriefFailure =
+            outcome.reason === 'rate-limited' ||
+            outcome.reason === 'network' ||
+            outcome.reason === 'refused';
+          if (previewResult && isTransientBriefFailure) {
             const fallbackReason =
               outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable';
             setDraftBrief(buildDeterministicJobPayChangeBrief(previewResult, locale, fallbackReason));
@@ -770,7 +776,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
 
   const handleSubmitCreate = useCallback(async () => {
     if (isReadOnly || submittingCreate) return;
-    const epoch = requestEpochRef.current;
+    const mutationEpoch = mutationEpochRef.current;
     const scope = scopeRef.current;
     setSubmittingCreate(true);
     setActionError(null);
@@ -784,8 +790,9 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         },
         draft,
         role,
+        locale,
       );
-      if (!isRequestFresh(epoch, scope)) return;
+      if (!isMutationFresh(mutationEpoch, scope)) return;
       if (!outcome.ok) {
         if (outcome.reason === 'kernel-step-up') {
           setNeedsMfa(true);
@@ -804,7 +811,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       invalidateStage43Queries();
       onDecided?.();
     } finally {
-      if (mountedRef.current && requestEpochRef.current === epoch) {
+      if (mountedRef.current && mutationEpochRef.current === mutationEpoch) {
         setSubmittingCreate(false);
       }
     }
@@ -814,7 +821,8 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     client,
     draft,
     role,
-    isRequestFresh,
+    locale,
+    isMutationFresh,
     notifyScopeRevokedOnce,
     selectedEmployeeId,
     todayIso,
@@ -825,7 +833,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   const handleApproveChange = useCallback(
     async (change: HrJobPayChangeView) => {
       if (isReadOnly || busyChangeId !== null) return;
-      const mfaEpoch = mfaEpochRef.current;
+      const mutationEpoch = mutationEpochRef.current;
       const scope = scopeRef.current;
       setBusyChangeId(change.id);
       setActionError(null);
@@ -841,11 +849,11 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           { changeId: change.id },
           role,
         );
-        if (!isMfaRequestFresh(mfaEpoch, scope)) return;
+        if (!isMutationFresh(mutationEpoch, scope)) return;
 
         if (!outcome.ok && outcome.reason === 'kernel-step-up') {
           const mfa = await session.stepUpMfa();
-          if (!isMfaRequestFresh(mfaEpoch, scope)) return;
+          if (!isMutationFresh(mutationEpoch, scope)) return;
           if (!mfa.ok) {
             setNeedsMfa(true);
             setMfaFeedback(
@@ -866,7 +874,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             { changeId: change.id },
             role,
           );
-          if (!isMfaRequestFresh(mfaEpoch, scope)) return;
+          if (!isMutationFresh(mutationEpoch, scope)) return;
         }
 
         if (!outcome.ok) {
@@ -883,7 +891,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         invalidateStage43Queries();
         onDecided?.();
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && mutationEpochRef.current === mutationEpoch) {
           setBusyChangeId(null);
         }
       }
@@ -893,7 +901,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       busyChangeId,
       client,
       role,
-      isMfaRequestFresh,
+      isMutationFresh,
       notifyScopeRevokedOnce,
       invalidateStage43Queries,
       onDecided,
@@ -903,7 +911,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   const handleConfirmReject = useCallback(
     async (change: HrJobPayChangeView) => {
       if (isReadOnly || busyChangeId !== null) return;
-      const epoch = requestEpochRef.current;
+      const mutationEpoch = mutationEpochRef.current;
       const scope = scopeRef.current;
       setBusyChangeId(change.id);
       setActionError(null);
@@ -918,7 +926,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           { changeId: change.id, decisionNote: rejectNote },
           role,
         );
-        if (!isRequestFresh(epoch, scope)) return;
+        if (!isMutationFresh(mutationEpoch, scope)) return;
         if (!outcome.ok) {
           if (outcome.reason === 'kernel-step-up') {
             setNeedsMfa(true);
@@ -934,7 +942,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         invalidateStage43Queries();
         onDecided?.();
       } finally {
-        if (mountedRef.current && requestEpochRef.current === epoch) {
+        if (mountedRef.current && mutationEpochRef.current === mutationEpoch) {
           setBusyChangeId(null);
         }
       }
@@ -945,7 +953,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       client,
       rejectNote,
       role,
-      isRequestFresh,
+      isMutationFresh,
       notifyScopeRevokedOnce,
       invalidateStage43Queries,
       onDecided,
@@ -955,7 +963,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   const handleCancelScheduled = useCallback(
     async (change: HrJobPayChangeView) => {
       if (isReadOnly || busyChangeId !== null) return;
-      const epoch = requestEpochRef.current;
+      const mutationEpoch = mutationEpochRef.current;
       const scope = scopeRef.current;
       setBusyChangeId(change.id);
       setActionError(null);
@@ -970,7 +978,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           { changeId: change.id },
           role,
         );
-        if (!isRequestFresh(epoch, scope)) return;
+        if (!isMutationFresh(mutationEpoch, scope)) return;
         if (!outcome.ok) {
           if (outcome.reason === 'kernel-step-up') {
             setNeedsMfa(true);
@@ -984,7 +992,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         invalidateStage43Queries();
         onDecided?.();
       } finally {
-        if (mountedRef.current && requestEpochRef.current === epoch) {
+        if (mountedRef.current && mutationEpochRef.current === mutationEpoch) {
           setBusyChangeId(null);
         }
       }
@@ -994,7 +1002,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       busyChangeId,
       client,
       role,
-      isRequestFresh,
+      isMutationFresh,
       notifyScopeRevokedOnce,
       invalidateStage43Queries,
       onDecided,
@@ -1004,7 +1012,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   const handleApplyDueScheduled = useCallback(
     async (change: HrJobPayChangeView) => {
       if (isReadOnly || busyChangeId !== null) return;
-      const epoch = requestEpochRef.current;
+      const mutationEpoch = mutationEpochRef.current;
       const scope = scopeRef.current;
       setBusyChangeId(change.id);
       setActionError(null);
@@ -1019,7 +1027,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           role,
           { changeId: change.id },
         );
-        if (!isRequestFresh(epoch, scope)) return;
+        if (!isMutationFresh(mutationEpoch, scope)) return;
         if (!outcome.ok) {
           if (outcome.reason === 'kernel-step-up') {
             setNeedsMfa(true);
@@ -1045,7 +1053,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         invalidateStage43Queries();
         onDecided?.();
       } finally {
-        if (mountedRef.current && requestEpochRef.current === epoch) {
+        if (mountedRef.current && mutationEpochRef.current === mutationEpoch) {
           setBusyChangeId(null);
         }
       }
@@ -1055,7 +1063,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       busyChangeId,
       client,
       role,
-      isRequestFresh,
+      isMutationFresh,
       notifyScopeRevokedOnce,
       invalidateStage43Queries,
       onDecided,
@@ -1490,7 +1498,12 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
               label={t('hr.jobPay.form.keepCurrent')}
               selected={draft.newPayBasis === ''}
               onPress={() =>
-                updateDraft({ newPayBasis: '', newHourlyRate: '', newPieceRate: '' })
+                updateDraft({
+                  newPayBasis: '',
+                  newBaseWage: '',
+                  newHourlyRate: '',
+                  newPieceRate: '',
+                })
               }
             />
             {HR_JOB_PAY_CHANGE_PAY_BASES.map((basis) => (
@@ -1510,7 +1523,13 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             ))}
           </View>
 
-          {draft.newPayBasis === '' || draft.newPayBasis === 'monthly' ? (
+          {draft.newPayBasis === '' ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('hr.jobPay.form.selectBasisForPayHint')}
+            </Text>
+          ) : null}
+
+          {draft.newPayBasis === 'monthly' ? (
             <View style={{ gap: 4 }}>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.jobPay.form.newBaseWageLabel', { currency })}
@@ -1845,7 +1864,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         })}
       </ScrollView>
 
-      {changesQuery.isPending ? (
+      {isReadOnly ? null : changesQuery.isPending && changesQuery.isFetching ? (
         <View style={{ paddingVertical: 16, alignItems: 'center', gap: 8 }}>
           <ActivityIndicator accessibilityLabel={t('hr.jobPay.loading')} />
           <Body tone="muted">{t('hr.jobPay.loading')}</Body>
@@ -1871,24 +1890,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                 item.previousPayBasis &&
                 item.newPayBasis !== item.previousPayBasis,
             );
-            const beforePay = formatJobPayOptionalMoney(
-              resolvePayRateForBasis(previousBasis, {
-                baseWage: item.previousBaseWage,
-                hourlyRate: item.previousHourlyRate,
-                pieceRate: item.previousPieceRate,
-              }),
-              itemCurrency,
-              locale,
-            );
-            const afterPay = formatJobPayOptionalMoney(
-              resolvePayRateForBasis(nextBasis, {
-                baseWage: item.newBaseWage,
-                hourlyRate: item.newHourlyRate,
-                pieceRate: item.newPieceRate,
-              }),
-              itemCurrency,
-              locale,
-            );
+            const rateLines = collectJobPayChangeRateLines(item);
             const approvePolicy = canSubmitApproveForRole(item, role, userId, selfEmployeeId);
             const isBusy = busyChangeId === item.id;
             const isBriefBusy = briefLoadingChangeId === item.id;
@@ -2001,15 +2003,31 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                   </Text>
                 ) : null}
 
-                {afterPay ? (
-                  <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
-                    {t('hr.jobPay.queue.payChangeLine', {
-                      basis: t(jobPayBasisMessageKey(nextBasis)),
-                      before: beforePay ?? t('hr.jobPay.queue.unassigned'),
-                      after: afterPay,
-                    })}
-                  </Text>
-                ) : null}
+                {rateLines.map((line) => {
+                  const formattedBefore = formatJobPayOptionalMoney(
+                    line.beforeRaw,
+                    itemCurrency,
+                    locale,
+                  );
+                  const formattedAfter = formatJobPayOptionalMoney(
+                    line.afterRaw,
+                    itemCurrency,
+                    locale,
+                  );
+                  if (!formattedAfter) return null;
+                  return (
+                    <Text
+                      key={`rate:${line.basis}`}
+                      style={[styles.body, { color: palette.text, fontWeight: '600' }]}
+                    >
+                      {t('hr.jobPay.queue.payChangeLine', {
+                        basis: t(jobPayBasisMessageKey(line.basis)),
+                        before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                        after: formattedAfter,
+                      })}
+                    </Text>
+                  );
+                })}
 
                 {item.decisionNote ? (
                   <Text style={[styles.meta, { color: palette.muted }]}>

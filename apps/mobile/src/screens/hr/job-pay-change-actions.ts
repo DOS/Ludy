@@ -152,6 +152,7 @@ export async function previewJobPayChange(
   deps: HrJobPayChangeActionDeps,
   draft: JobPayChangeDraftForm,
   role: OrgRole,
+  locale: Locale = 'vi',
 ): Promise<HrJobPayChangeOutcome<HrJobPayChangePreviewResult>> {
   if (!canManageJobPayChanges(role)) {
     return { ok: false, reason: 'forbidden' };
@@ -159,7 +160,7 @@ export async function previewJobPayChange(
   if (deps.isOffline) {
     return { ok: false, reason: 'offline' };
   }
-  const built = buildJobPayChangePreviewInput(draft);
+  const built = buildJobPayChangePreviewInput(draft, locale);
   if (!built.ok) {
     return { ok: false, reason: built.reason };
   }
@@ -175,6 +176,7 @@ export async function createJobPayChange(
   deps: HrJobPayChangeActionDeps,
   draft: JobPayChangeDraftForm,
   role: OrgRole,
+  locale: Locale = 'vi',
 ): Promise<HrJobPayChangeOutcome<HrJobPayChangeView>> {
   if (!canManageJobPayChanges(role)) {
     return { ok: false, reason: 'forbidden' };
@@ -182,7 +184,7 @@ export async function createJobPayChange(
   if (deps.isOffline) {
     return { ok: false, reason: 'offline' };
   }
-  const built = buildJobPayChangeCreateInput(draft);
+  const built = buildJobPayChangeCreateInput(draft, locale);
   if (!built.ok) {
     return { ok: false, reason: built.reason };
   }

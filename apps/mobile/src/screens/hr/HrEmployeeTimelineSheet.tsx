@@ -29,6 +29,7 @@ import {
 import { loadEmployeeLifecycleTimeline } from './job-pay-change-actions.ts';
 import {
   canManageJobPayChanges,
+  collectJobPayChangeRateLines,
   extractUpcomingScheduledChanges,
   filterTimelineEvents,
   formatJobPayOptionalMoney,
@@ -41,7 +42,6 @@ import {
   jobPayChangeStatusMessageKey,
   jobPayChangeStatusTone,
   projectSalaryFreeTimelineEvents,
-  resolvePayRateForBasis,
   resolveTimelineEventTitleKey,
   timelineFilterCategoryMessageKey,
   type HrJobPayChangeView,
@@ -267,30 +267,7 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                 item.previousPayBasis &&
                 item.newPayBasis !== item.previousPayBasis,
             );
-            const beforePay =
-              salaryShown
-                ? formatJobPayOptionalMoney(
-                    resolvePayRateForBasis(previousBasis, {
-                      baseWage: item.previousBaseWage,
-                      hourlyRate: item.previousHourlyRate,
-                      pieceRate: item.previousPieceRate,
-                    }),
-                    itemCurrency,
-                    locale,
-                  )
-                : null;
-            const afterPay =
-              salaryShown
-                ? formatJobPayOptionalMoney(
-                    resolvePayRateForBasis(nextBasis, {
-                      baseWage: item.newBaseWage,
-                      hourlyRate: item.newHourlyRate,
-                      pieceRate: item.newPieceRate,
-                    }),
-                    itemCurrency,
-                    locale,
-                  )
-                : null;
+            const rateLines = salaryShown ? collectJobPayChangeRateLines(item) : [];
             const isDue = item.effectiveOn <= todayIso;
             const isBusy = busyChangeId === item.id;
 
@@ -332,15 +309,33 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                   </Text>
                 ) : null}
 
-                {salaryShown && afterPay ? (
-                  <Text style={[styles.meta, { color: palette.text }]}>
-                    {t('hr.jobPay.queue.payChangeLine', {
-                      basis: t(jobPayBasisMessageKey(nextBasis)),
-                      before: beforePay ?? t('hr.jobPay.queue.unassigned'),
-                      after: afterPay,
-                    })}
-                  </Text>
-                ) : null}
+                {salaryShown
+                  ? rateLines.map((line) => {
+                      const formattedBefore = formatJobPayOptionalMoney(
+                        line.beforeRaw,
+                        itemCurrency,
+                        locale,
+                      );
+                      const formattedAfter = formatJobPayOptionalMoney(
+                        line.afterRaw,
+                        itemCurrency,
+                        locale,
+                      );
+                      if (!formattedAfter) return null;
+                      return (
+                        <Text
+                          key={`sched-rate:${line.basis}`}
+                          style={[styles.meta, { color: palette.text }]}
+                        >
+                          {t('hr.jobPay.queue.payChangeLine', {
+                            basis: t(jobPayBasisMessageKey(line.basis)),
+                            before: formattedBefore ?? t('hr.jobPay.queue.unassigned'),
+                            after: formattedAfter,
+                          })}
+                        </Text>
+                      );
+                    })
+                  : null}
 
                 <View style={styles.actionsRow}>
                   {isDue && onApplyDueScheduled ? (

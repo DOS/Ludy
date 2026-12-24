@@ -71,6 +71,18 @@ export function hrOpsActionFeedScopeKey(serverUrl: string, orgSlug: string) {
   return ['hr', 'ops-action-feed', serverUrl, orgSlug] as const;
 }
 
+export function hrOpsTodayWatchesScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-today-watches', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayWatchesQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+) {
+  return ['hr', 'ops-today-watches', serverUrl, orgSlug, userId ?? ''] as const;
+}
+
 export function hrOpsActionFeedQueryKey(
   serverUrl: string,
   orgSlug: string,
@@ -237,10 +249,10 @@ export function countForActionFeedBucket(
   return counts[filter];
 }
 
-export function filterActionFeedItems(
-  items: readonly HrActionFeedItem[],
+export function filterActionFeedItems<T extends { bucket: HrActionFeedBucket }>(
+  items: readonly T[],
   filter: HrActionFeedFilterBucket,
-): HrActionFeedItem[] {
+): T[] {
   return items.filter((item) => matchesActionFeedBucket(item.bucket, filter));
 }
 
@@ -309,6 +321,103 @@ export type HrActionFeedDisplayItemId =
   | HrActionFeedItemId
   | HrGuidedPayrollWatchId
   | HrJobPayChangeWatchId;
+
+export type HrActionFeedDisplayItem = Omit<HrActionFeedItem, 'id' | 'category'> & {
+  id: HrActionFeedDisplayItemId;
+  category?: HrActionFeedItem['category'];
+};
+
+export type HrTodayWatchSourceItem = {
+  id: string;
+  app?: string;
+  count?: number;
+  severity?: 'info' | 'warn' | 'critical';
+  dueAt?: string;
+  href?: string;
+};
+
+/**
+ * Projects Stage 43 Job & Pay Change watches emitted by `hr.today` (`today.list`) into
+ * Action Feed display rows so Ops Pulse exposes 1-tap shortcuts into the mobile Job & Pay
+ * Change queue without altering `HR_OPS_PILLS` or backend `hr.today.actionFeed` contracts.
+ */
+export function projectJobPayChangeTodayWatches(
+  todayItems: readonly HrTodayWatchSourceItem[] | null | undefined,
+): HrActionFeedDisplayItem[] {
+  if (!todayItems || todayItems.length === 0) return [];
+  const watches: HrActionFeedDisplayItem[] = [];
+  for (const raw of todayItems) {
+    if (
+      raw.id !== 'hr-job-pay-change-pending-approval' &&
+      raw.id !== 'hr-job-pay-change-scheduled-due'
+    ) {
+      continue;
+    }
+    const count =
+      typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0
+        ? Math.trunc(raw.count)
+        : 0;
+    if (count <= 0) continue;
+    const dueDate =
+      typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.dueAt)
+        ? raw.dueAt.slice(0, 10)
+        : null;
+    const severity: HrActionFeedSeverity =
+      raw.severity === 'critical' || raw.severity === 'warn' || raw.severity === 'info'
+        ? raw.severity
+        : 'warn';
+    watches.push({
+      id: raw.id,
+      bucket: raw.id === 'hr-job-pay-change-scheduled-due' && dueDate ? 'overdue' : 'attention',
+      severity,
+      count,
+      dueDate,
+      daysRemaining: null,
+      href:
+        raw.href ??
+        (raw.id === 'hr-job-pay-change-pending-approval'
+          ? '/hr/employees?tab=approvals&section=job_pay_changes'
+          : '/hr/employees?tab=directory&filter=scheduled_changes'),
+    });
+  }
+  return watches;
+}
+
+export function mergeActionFeedWithJobPayWatches(
+  feedItems: readonly HrActionFeedItem[],
+  bucketCounts: HrActionFeedResult['bucketCounts'] | null | undefined,
+  watchItems: readonly HrActionFeedDisplayItem[],
+): {
+  items: HrActionFeedDisplayItem[];
+  bucketCounts: HrActionFeedResult['bucketCounts'];
+} {
+  const baseCounts: HrActionFeedResult['bucketCounts'] = bucketCounts
+    ? { ...bucketCounts }
+    : {
+        total: 0,
+        overdue: 0,
+        within_7d: 0,
+        days_8_15: 0,
+        days_16_30: 0,
+        attention: 0,
+      };
+  if (watchItems.length === 0) {
+    return { items: [...feedItems], bucketCounts: baseCounts };
+  }
+  const existingIds = new Set<string>(feedItems.map((it) => it.id));
+  const extra: HrActionFeedDisplayItem[] = [];
+  for (const w of watchItems) {
+    if (existingIds.has(w.id)) continue;
+    existingIds.add(w.id);
+    extra.push(w);
+    baseCounts.total += 1;
+    baseCounts[w.bucket] += 1;
+  }
+  return {
+    items: [...extra, ...feedItems],
+    bucketCounts: baseCounts,
+  };
+}
 
 export function actionFeedItemTitleKey(id: HrActionFeedDisplayItemId): MessageKey {
   switch (id) {

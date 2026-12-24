@@ -80,6 +80,7 @@ import {
   canOpenHrOpsSubTab,
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveScopeKey,
+  hrOpsTodayWatchesScopeKey,
 } from './ops-pulse-model.ts';
 import {
   HR_ATTENDANCE_PAY_QUERY_PREFIX,
@@ -371,6 +372,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });

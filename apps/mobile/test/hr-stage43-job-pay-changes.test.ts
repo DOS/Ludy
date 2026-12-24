@@ -57,6 +57,7 @@ import {
   canManageJobPayChanges,
   canSubmitApproveForRole,
   classifyJobPayChangeError,
+  collectJobPayChangeRateLines,
   countJobPayChangesByStatus,
   createEmptyJobPayChangeDraft,
   filterJobPayChanges,
@@ -92,6 +93,7 @@ import {
   resolvePayRateForBasis,
   resolvePayrollEffectiveMonth,
   resolveTimelineEventTitleKey,
+  shouldBumpMutationEpochForPurgeTrigger,
   timelineFilterCategoryMessageKey,
   type HrJobPayChangeApplyDueResult,
   type HrJobPayChangeBriefResult,
@@ -100,10 +102,13 @@ import {
   type HrTimelineEvent,
   type HrTimelineResult,
 } from '../src/screens/hr/job-pay-change-model.ts';
+import { loadHrTodayJobPayWatches } from '../src/screens/hr/ops-pulse-actions.ts';
 import {
   actionFeedItemTitleKey,
   HR_JOB_PAY_CHANGE_WATCH_IDS,
   HR_OPS_PILLS,
+  mergeActionFeedWithJobPayWatches,
+  projectJobPayChangeTodayWatches,
   resolveActionFeedNavigation,
 } from '../src/screens/hr/ops-pulse-model.ts';
 
@@ -429,17 +434,17 @@ describe('Stage 43 S43-4: Contract Zod Schema Sync (@ludy/kernel-contract)', () 
       expect(contract.zHrJobPayChangeCreateInput.safeParse(createBuilt.payload).success).toBe(true);
     }
 
-    // Switching pay basis strips stale rates from inactive basis fields
+    // Switching pay basis strips stale rates from inactive basis fields and respects locale parsing
     const hourlyDraft = createEmptyJobPayChangeDraft(EMP_ID_1, '2027-02-01');
     hourlyDraft.newPayBasis = 'hourly';
     hourlyDraft.newBaseWage = '24000000';
-    hourlyDraft.newHourlyRate = '150000';
+    hourlyDraft.newHourlyRate = '35.000';
     hourlyDraft.newPieceRate = '99999';
-    const hourlyBuilt = buildJobPayChangePreviewInput(hourlyDraft);
+    const hourlyBuilt = buildJobPayChangePreviewInput(hourlyDraft, 'vi');
     expect(hourlyBuilt.ok).toBe(true);
     if (hourlyBuilt.ok) {
       expect(hourlyBuilt.payload.newPayBasis).toBe('hourly');
-      expect(hourlyBuilt.payload.newHourlyRate).toBe('150000');
+      expect(hourlyBuilt.payload.newHourlyRate).toBe('35000');
       expect(hourlyBuilt.payload.newBaseWage).toBeUndefined();
       expect(hourlyBuilt.payload.newPieceRate).toBeUndefined();
       expect(contract.zHrJobPayChangePreviewInput.safeParse(hourlyBuilt.payload).success).toBe(
@@ -614,6 +619,21 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
         pieceRate: '45000',
       }),
     ).toBe('20000000');
+
+    // collectJobPayChangeRateLines never hides a non-null rate when newPayBasis is null or differs
+    const mixedChange = makeChangeView({
+      previousPayBasis: 'hourly',
+      newPayBasis: null,
+      previousBaseWage: null,
+      previousHourlyRate: '80000',
+      newBaseWage: '22000000',
+      newHourlyRate: '95000',
+      newPieceRate: null,
+    });
+    expect(collectJobPayChangeRateLines(mixedChange)).toEqual([
+      { basis: 'monthly', beforeRaw: '80000', afterRaw: '22000000' },
+      { basis: 'hourly', beforeRaw: '80000', afterRaw: '95000' },
+    ]);
   });
 
   it('computes 1st of next month preset (including year rollover), validates ISO dates, payroll effective month, and money inputs', () => {
@@ -644,12 +664,30 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
       isMidMonth: false,
     });
 
-    expect(normalizeStage43MoneyInput(' 24000000 ')).toBe('24000000');
-    expect(normalizeStage43MoneyInput('1250.5000')).toBe('1250.5000');
-    expect(normalizeStage43MoneyInput('1250.50001')).toBeNull();
-    expect(normalizeStage43MoneyInput('-100')).toBeNull();
-    expect(normalizeStage43MoneyInput('abc')).toBeNull();
-    expect(normalizeStage43MoneyInput('  ')).toBeNull();
+    // Locale-aware money parsing: vi uses '.' thousands & ',' decimal; en uses ',' thousands & '.' decimal
+    expect(normalizeStage43MoneyInput(' 24000000 ', 'vi')).toBe('24000000');
+    expect(normalizeStage43MoneyInput('35.000', 'vi')).toBe('35000');
+    expect(normalizeStage43MoneyInput('25.000.000', 'vi')).toBe('25000000');
+    expect(normalizeStage43MoneyInput('150,5', 'vi')).toBe('150.5');
+    expect(normalizeStage43MoneyInput('1.250,5000', 'vi')).toBe('1250.5');
+    expect(normalizeStage43MoneyInput('0', 'vi')).toBe('0');
+    expect(normalizeStage43MoneyInput('35.00', 'vi')).toBeNull();
+    expect(normalizeStage43MoneyInput('1250,50001', 'vi')).toBeNull();
+
+    expect(normalizeStage43MoneyInput('1,250.500', 'en')).toBe('1250.5');
+    expect(normalizeStage43MoneyInput('1250.5000', 'en')).toBe('1250.5');
+    expect(normalizeStage43MoneyInput('35.000', 'en')).toBe('35');
+    expect(normalizeStage43MoneyInput('1250.50001', 'en')).toBeNull();
+    expect(normalizeStage43MoneyInput('-100', 'en')).toBeNull();
+    expect(normalizeStage43MoneyInput('abc', 'vi')).toBeNull();
+    expect(normalizeStage43MoneyInput('  ', 'vi')).toBeNull();
+
+    // Transient app-background keeps in-flight mutation epoch alive while destructive triggers invalidate it
+    expect(shouldBumpMutationEpochForPurgeTrigger('app-background')).toBe(false);
+    expect(shouldBumpMutationEpochForPurgeTrigger('lock')).toBe(true);
+    expect(shouldBumpMutationEpochForPurgeTrigger('tab-leave')).toBe(true);
+    expect(shouldBumpMutationEpochForPurgeTrigger('org-switch')).toBe(true);
+    expect(shouldBumpMutationEpochForPurgeTrigger('session-inactive')).toBe(true);
   });
 
   it('covers all 5 deterministic Ly checks (llmCost: 0) and AI-off / budget fallback brief with zero VN leakage on Global', () => {
@@ -675,13 +713,25 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
       expect(['info', 'warn']).toContain(jobPayBriefAiReasonTone(reason));
     }
 
+    const vnBrief = buildDeterministicJobPayChangeBrief(makeVnPreview(), 'vi', 'off');
+    expect(vnBrief.checks.map((c) => c.code)).toEqual([...HR_JOB_PAY_CHANGE_CHECK_CODES]);
+
     const globalBrief = buildDeterministicJobPayChangeBrief(makeGlobalPreview(), 'en', 'off');
     expect(globalBrief.ai).toEqual({ ok: false, reason: 'off' });
     expect(globalBrief.tainted).toBe(true);
     expect(globalBrief.humanApprovalRequired).toBe(true);
     expect(globalBrief.checks.every((c) => c.llmCost === 0)).toBe(true);
+    expect(globalBrief.checks.some((c) => c.code === 'vn_bhxh_ceiling_or_min_wage')).toBe(false);
+    expect(globalBrief.checks).toHaveLength(4);
     expect(globalBrief.summary).toContain('123,456,789,012,345.67');
     expect(globalBrief.summary).not.toMatch(/BHXH|BHYT|BHTN|VND|₫/i);
+    for (const check of globalBrief.checks) {
+      expect(check.summaryVi).not.toMatch(/BHXH|BHYT|BHTN|VND|₫/i);
+      expect(check.summaryEn).not.toMatch(/BHXH|BHYT|BHTN|VND|₫/i);
+    }
+    for (const line of [...globalBrief.highlights, ...globalBrief.nextActions]) {
+      expect(line).not.toMatch(/BHXH|BHYT|BHTN|VND|₫/i);
+    }
   });
 
   it('covers queue filtering, status counts, sole-owner OPC vs admin self-approval policy, and label helpers', () => {
@@ -1128,8 +1178,19 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     expect(sectionSrc).toContain("wipeVolatileStateAndPurge('lock')");
     expect(sectionSrc).toContain("wipeVolatileStateAndPurge('session-inactive')");
     expect(sectionSrc).toContain('lastRefreshSignalRef');
-    expect(sectionSrc).toContain('mfaEpochRef');
+    expect(sectionSrc).toContain('mutationEpochRef');
+    expect(sectionSrc).toContain('shouldBumpMutationEpochForPurgeTrigger');
+    expect(sectionSrc).toContain('isMutationFresh');
+    expect(sectionSrc).toContain('collectJobPayChangeRateLines');
+    expect(sectionSrc).toContain('isReadOnly ? null : changesQuery.isPending && changesQuery.isFetching');
     expect(sectionSrc).toContain('isAppActive');
+
+    const opsPulseSrc = readFileSync(
+      join(MOBILE_ROOT, 'src/screens/hr/HrOpsPulseSection.tsx'),
+      'utf8',
+    );
+    expect(opsPulseSrc).toContain('loadHrTodayJobPayWatches');
+    expect(opsPulseSrc).toContain('mergeActionFeedWithJobPayWatches');
 
     const timelineSrc = readFileSync(
       join(MOBILE_ROOT, 'src/screens/hr/HrEmployeeTimelineSheet.tsx'),
@@ -1180,6 +1241,95 @@ describe('Stage 43 S43-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
       changeFilter: 'scheduled',
       buttonLabelKey: 'hr.ops.feed.actions.openJobPayChangeScheduled',
     });
+
+    // Bridge Stage 43 watches emitted by hr.today (today.list) into Action Feed items + bucket counts
+    const projected = projectJobPayChangeTodayWatches([
+      {
+        id: 'unrelated-watch',
+        app: 'hr',
+        count: 5,
+        severity: 'info',
+        href: '/hr/employees',
+      },
+      {
+        id: 'hr-job-pay-change-pending-approval',
+        app: 'hr',
+        count: 2,
+        severity: 'warn',
+        dueAt: '2027-02-01T00:00:00Z',
+        href: '/hr/employees?tab=approvals&section=job_pay_changes',
+      },
+      {
+        id: 'hr-job-pay-change-scheduled-due',
+        app: 'hr',
+        count: 1,
+        severity: 'warn',
+        dueAt: '2027-01-31T00:00:00Z',
+        href: '/hr/employees?tab=directory&filter=scheduled_changes',
+      },
+    ]);
+    expect(projected).toHaveLength(2);
+    expect(projected[0]).toMatchObject({
+      id: 'hr-job-pay-change-pending-approval',
+      bucket: 'attention',
+      count: 2,
+      dueDate: '2027-02-01',
+    });
+    expect(projected[1]).toMatchObject({
+      id: 'hr-job-pay-change-scheduled-due',
+      bucket: 'overdue',
+      count: 1,
+      dueDate: '2027-01-31',
+    });
+
+    const merged = mergeActionFeedWithJobPayWatches(
+      [],
+      { total: 0, overdue: 0, within_7d: 0, days_8_15: 0, days_16_30: 0, attention: 0 },
+      projected,
+    );
+    expect(merged.items.map((it) => it.id)).toEqual([
+      'hr-job-pay-change-pending-approval',
+      'hr-job-pay-change-scheduled-due',
+    ]);
+    expect(merged.bucketCounts).toEqual({
+      total: 2,
+      overdue: 1,
+      within_7d: 0,
+      days_8_15: 0,
+      days_16_30: 0,
+      attention: 1,
+    });
+  });
+
+  it('loads Stage 43 watches via loadHrTodayJobPayWatches and blocks offline with 0 RPCs', async () => {
+    const todayList = vi.fn(async () => ({
+      items: [
+        {
+          id: 'hr-job-pay-change-pending-approval',
+          app: 'hr',
+          count: 3,
+          severity: 'warn' as const,
+          dueAt: '2027-02-01T00:00:00Z',
+          href: '/hr/employees?tab=approvals&section=job_pay_changes',
+        },
+      ],
+    }));
+    const client = { today: { list: todayList } } as unknown as LudyClient;
+
+    expect(await loadHrTodayJobPayWatches({ client, isOffline: true })).toEqual({
+      ok: false,
+      reason: 'offline',
+    });
+    expect(todayList).not.toHaveBeenCalled();
+
+    const online = await loadHrTodayJobPayWatches({ client, isOffline: false });
+    expect(online.ok).toBe(true);
+    if (online.ok) {
+      expect(online.value).toHaveLength(1);
+      expect(online.value[0]?.id).toBe('hr-job-pay-change-pending-approval');
+      expect(online.value[0]?.count).toBe(3);
+    }
+    expect(todayList).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1195,6 +1345,7 @@ describe('Stage 43 S43-4: Hygiene, Zero Workspace Imports, minHeight: 48 Primiti
     'src/screens/hr/HrOpsCommandView.tsx',
     'src/screens/hr/HrWorkspaceScreen.tsx',
     'src/screens/hr/HrPeopleDocsView.tsx',
+    'src/screens/hr/ops-pulse-actions.ts',
     'src/screens/hr/ops-pulse-model.ts',
     'src/screens/hr/i18n-ops-pulse.ts',
   ] as const;
