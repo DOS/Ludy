@@ -154,6 +154,8 @@ import {
   zHrJobPayChangeApplyDueInput,
   zHrJobPayChangeApplyDueResult,
   zHrJobPayChangeApproveInput,
+  zHrJobPayChangeBriefAsk,
+  zHrJobPayChangeBriefResult,
   zHrJobPayChangeCancelInput,
   zHrJobPayChangeCreateInput,
   zHrJobPayChangeListInput,
@@ -2504,6 +2506,7 @@ export const hrContract = {
     cancel: oc.input(zHrJobPayChangeCancelInput).output(zHrJobPayChangeView),
     applyDue: oc.input(zHrJobPayChangeApplyDueInput).output(zHrJobPayChangeApplyDueResult),
     list: oc.input(zHrJobPayChangeListInput).output(zHrJobPayChangeListResult),
+    brief: oc.input(zHrJobPayChangeBriefAsk).output(zHrJobPayChangeBriefResult),
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),

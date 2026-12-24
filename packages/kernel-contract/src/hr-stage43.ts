@@ -226,3 +226,85 @@ export const zHrJobPayChangeListResult = z.object({
   items: z.array(zHrJobPayChangeView),
 });
 export type HrJobPayChangeListResult = z.infer<typeof zHrJobPayChangeListResult>;
+
+// ---------------------------------------------------------------------------
+// Stage 43 S43-2 (#12519): Ly's deterministic risk checks and optional metered brief
+// ---------------------------------------------------------------------------
+
+export const HR_JOB_PAY_CHANGE_CHECK_CODES = [
+  'mid_month_effective_date',
+  'vn_bhxh_ceiling_or_min_wage',
+  'probation_or_contract_conflict',
+  'reporting_hierarchy_risk',
+  'large_compensation_delta',
+] as const;
+export type HrJobPayChangeCheckCode = (typeof HR_JOB_PAY_CHANGE_CHECK_CODES)[number];
+
+export const HR_JOB_PAY_CHANGE_BRIEF_AI_REASONS = [
+  'ok',
+  'off',
+  'budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+  // The caller asked for the checks only, so no model was called.
+  'not_requested',
+] as const;
+export type HrJobPayChangeBriefAiReason = (typeof HR_JOB_PAY_CHANGE_BRIEF_AI_REASONS)[number];
+
+// A saved change (`changeId`), or one still being filled in (`draft`, the preview's input); exactly one of the two.
+export const zHrJobPayChangeBriefAsk = z
+  .strictObject({
+    changeId: zId.optional(),
+    draft: zHrJobPayChangePreviewInput.optional(),
+    lang: z.enum(['vi', 'en']).optional(),
+    // The deterministic checks alone: no model call and no AI budget used.
+    checksOnly: z.boolean().optional(),
+  })
+  .refine((ask) => (ask.changeId === undefined) !== (ask.draft === undefined), {
+    message: 'exactly one of changeId and draft',
+    path: ['changeId'],
+  });
+export type HrJobPayChangeBriefAsk = z.infer<typeof zHrJobPayChangeBriefAsk>;
+
+export const zHrJobPayChangeCheck = z.strictObject({
+  code: z.enum(HR_JOB_PAY_CHANGE_CHECK_CODES),
+  severity: z.enum(['info', 'warn', 'block']),
+  count: z.number().int().nonnegative(),
+  llmCost: z.literal(0),
+  aliases: z.array(z.string()),
+  summaryVi: z.string(),
+  summaryEn: z.string(),
+});
+export type HrJobPayChangeCheck = z.infer<typeof zHrJobPayChangeCheck>;
+
+export const zHrJobPayChangeBriefResult = z.strictObject({
+  changeId: zId.nullable(),
+  localizationPack: z.enum(['vn', 'global']),
+  currency: z.string(),
+  effectiveOn: zLocalDate,
+  payrollEffectiveMonth: zHrStage43YearMonth,
+  checks: z.array(zHrJobPayChangeCheck),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  nextActions: z.array(z.string()),
+  ai: z.strictObject({
+    ok: z.boolean(),
+    reason: z.enum(HR_JOB_PAY_CHANGE_BRIEF_AI_REASONS),
+  }),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type HrJobPayChangeBriefResult = z.infer<typeof zHrJobPayChangeBriefResult>;
+
+// Counts and codes only: no amount, name, title or date reaches the audit event.
+export const zHrJobPayChangeBriefAuditInput = z.strictObject({
+  changeId: zId.nullable(),
+  lang: z.enum(['vi', 'en']),
+  aiOk: z.boolean(),
+  aiOutcome: z.enum(HR_JOB_PAY_CHANGE_BRIEF_AI_REASONS),
+  checkCount: z.number().int().nonnegative(),
+  flaggedCheckCount: z.number().int().nonnegative(),
+  blockingCheckCount: z.number().int().nonnegative(),
+});
+export type HrJobPayChangeBriefAuditInput = z.infer<typeof zHrJobPayChangeBriefAuditInput>;
