@@ -361,7 +361,7 @@ suite('CSAT Collector & Verified Testimonials product flows (#12508)', () => {
       },
       { actor: asUser(owner), orgId },
     );
-    await rt.execute('social.landing_page.publish', { id: lp.id }, { actor: asUser(owner), orgId });
+    await rt.execute('social.landing_page.publish', { id: lp.id, publish: true }, { actor: asUser(owner), orgId });
 
     const pinnedView = await landingPageView(rt, slug);
     expect(pinnedView?.testimonials?.map((t) => t.displayName)).toEqual(['Thu H.', 'Chi Thu Ha']);

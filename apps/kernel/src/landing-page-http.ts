@@ -174,19 +174,23 @@ export function extractReferrerHost(referer: string | undefined): string | null 
 
 export async function landingPageView(runtime: Runtime, slug: string): Promise<LandingPagePublicView | null> {
   if (!isValidLandingSlug(slug)) return null;
-  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'landing_page' }, slug);
-  if (!orgId) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
   const raw = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ page: (LandingPagePublicView & { testimonials?: unknown }) | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
     return rows[0]?.page ?? null;
   });
   if (!raw) return null;
-  const crmEntitled = runtime.installed('crm') && (await runtime.appEntitled(orgId, 'crm').catch(() => false));
-  const rawList = crmEntitled && Array.isArray(raw.testimonials) ? raw.testimonials : [];
-  const testimonials: PublicVerifiedTestimonial[] = [];
-  for (const entry of rawList) {
-    const parsed = zPublicVerifiedTestimonial.safeParse(entry);
-    if (parsed.success) testimonials.push(parsed.data);
+  const hasRawTestimonials = Array.isArray(raw.testimonials) && raw.testimonials.length > 0;
+  let testimonials: PublicVerifiedTestimonial[] = [];
+  if (hasRawTestimonials && runtime.installed('crm')) {
+    const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'landing_page' }, slug);
+    const crmEntitled = Boolean(orgId) && (await runtime.appEntitled(orgId!, 'crm').catch(() => false));
+    if (crmEntitled) {
+      for (const entry of raw.testimonials as unknown[]) {
+        const parsed = zPublicVerifiedTestimonial.safeParse(entry);
+        if (parsed.success) testimonials.push(parsed.data);
+      }
+    }
   }
   return { ...raw, testimonials };
 }

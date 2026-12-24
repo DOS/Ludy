@@ -349,12 +349,14 @@ suite('CSAT Collector & Verified Testimonials security invariants (#12508)', () 
           linkApproved.feedbackId,
         ]),
       ).resolves.toBeDefined();
+      await appClient.query('SAVEPOINT sp_guard');
       await expect(
         appClient.query("UPDATE ludy_crm.customer_feedback SET comment = 'tampered' WHERE org_id = $1 AND id = $2", [
           s.orgId,
           linkApproved.feedbackId,
         ]),
       ).rejects.toThrow(/CUSTOMER_FEEDBACK_IMMUTABLE/);
+      await appClient.query('ROLLBACK TO SAVEPOINT sp_guard');
       await expect(
         appClient.query('UPDATE ludy_crm.customer_feedback SET rating = 1 WHERE org_id = $1 AND id = $2', [
           s.orgId,
@@ -428,7 +430,7 @@ suite('CSAT Collector & Verified Testimonials security invariants (#12508)', () 
       },
       { actor: asUser(s.owner), orgId: s.orgId },
     );
-    await rt.execute('social.landing_page.publish', { id: lp.id }, { actor: asUser(s.owner), orgId: s.orgId });
+    await rt.execute('social.landing_page.publish', { id: lp.id, publish: true }, { actor: asUser(s.owner), orgId: s.orgId });
 
     const bioSlug = `bio-csat-${randomUUID().slice(0, 8)}`;
     await rt.execute(
@@ -592,19 +594,22 @@ suite('CSAT Collector & Verified Testimonials security invariants (#12508)', () 
     // Zero-PII crm.wake.csat_low & crm.mcp.feedback_list grant scoping.
     const makeGrant = async (orgId: string, ownerId: string, kind: 'company' | 'member') => {
       const grantId = randomUUID();
+      const scopes = kind === 'member' ? ['ludy.member.read'] : ['ludy.read', 'ludy.engage.write'];
       await admin((c) =>
         c.query(
           `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
-           VALUES ($1, $2, $3, $4, 'Dy', 'client.example.com', ARRAY['ludy.read', 'ludy.engage.write'], $5, now(), now() + interval '30 days', $3, $6, $7)`,
-          [orgId, grantId, ownerId, `client-${grantId}`, `oauth-${grantId}`, kind, kind === 'member' ? ownerId : null],
+           VALUES ($1, $2, $3, $4, 'Dy', 'client.example.com', $5::text[], $6, now(), now() + interval '30 days', $3, $7, $8)`,
+          [orgId, grantId, ownerId, `client-${grantId}`, scopes, `oauth-${grantId}`, kind, kind === 'member' ? ownerId : null],
         ),
       );
-      const made = makeWakeSecret(vault, orgId, grantId);
-      await rt.execute(
-        'kernel.mcp.wake.set',
-        { grantId, url: 'https://hooks.example.com/ludy', credential: made.credential, schedule: 'off', enabled: true },
-        { actor: asUser(ownerId), orgId },
-      );
+      if (kind === 'company') {
+        const made = makeWakeSecret(vault, orgId, grantId);
+        await rt.execute(
+          'kernel.mcp.wake.set',
+          { grantId, url: 'https://hooks.example.com/ludy', credential: made.credential, schedule: 'off', enabled: true },
+          { actor: asUser(ownerId), orgId },
+        );
+      }
       return {
         grantId,
         actor: {
@@ -615,7 +620,7 @@ suite('CSAT Collector & Verified Testimonials security invariants (#12508)', () 
             grantId,
             clientId: `client-${grantId}`,
             clientName: 'Dy',
-            scopes: ['ludy.read', 'ludy.engage.write'],
+            scopes,
             ...(kind === 'member' ? { kind: 'member' as const } : {}),
           },
         },
