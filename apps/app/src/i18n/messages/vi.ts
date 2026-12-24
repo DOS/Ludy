@@ -29884,7 +29884,8 @@ export const vi = {
     },
     statementFilters: {
       searchLabel: 'Tìm kiếm',
-      searchPlaceholder: 'Nội dung, tham chiếu, đối tượng, số tiền...',
+      searchPlaceholder: 'Nội dung, tham chiếu, đối tượng gợi ý, số tiền, chứng từ...',
+      searchPlaceholderReadOnly: 'Nội dung, tham chiếu, số tiền, chứng từ...',
       directionLabel: 'Lọc theo chiều dòng tiền',
       directionAll: 'Tất cả ({count, number})',
       directionInflow: 'Tiền vào ({count, number})',

@@ -29863,7 +29863,8 @@ export const en = {
     },
     statementFilters: {
       searchLabel: 'Search',
-      searchPlaceholder: 'Description, reference, counterparty, amount...',
+      searchPlaceholder: 'Description, reference, suggested party, amount, voucher...',
+      searchPlaceholderReadOnly: 'Description, reference, amount, voucher...',
       directionLabel: 'Filter by cash-flow direction',
       directionAll: 'All ({count, number})',
       directionInflow: 'Inflow ({count, number})',

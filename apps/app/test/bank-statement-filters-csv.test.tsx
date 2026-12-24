@@ -42,7 +42,11 @@ const testState = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
   slug: 'vn-demo',
   legalEntityId: '0190a000-0000-7000-8000-0000000000e1' as string | undefined,
-  search: { account: '1121', month: '2026-12' } as { account?: string; month?: string; docRequests?: 'open' },
+  search: { account: '1121', month: '2026-12' } as {
+    account?: string | undefined;
+    month?: string | undefined;
+    docRequests?: 'open' | undefined;
+  },
   org: null as Record<string, unknown> | null,
   booksEffective: null as Record<string, unknown> | null,
   accounts: [] as Array<Record<string, unknown>>,
@@ -55,7 +59,7 @@ const testState = vi.hoisted(() => ({
     moneyOut: string;
   } | null,
   matchGroups: null as BankMatchGroups | null,
-  toastCalls: [] as Array<{ message: string; kind?: string }>,
+  toastCalls: [] as Array<{ message: string; kind?: string | undefined }>,
 }));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {

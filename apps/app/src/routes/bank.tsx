@@ -1643,7 +1643,11 @@ export function BankPage() {
                         id={searchInputId}
                         type="search"
                         maxLength={BANK_STATEMENT_SEARCH_MAX_LENGTH}
-                        placeholder={t('statementFilters.searchPlaceholder')}
+                        placeholder={
+                          canImport
+                            ? t('statementFilters.searchPlaceholder')
+                            : t('statementFilters.searchPlaceholderReadOnly')
+                        }
                         className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
                         value={searchQuery}
                         onChange={(e) => {
