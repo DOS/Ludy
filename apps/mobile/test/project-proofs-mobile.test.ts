@@ -702,11 +702,15 @@ describe('Mobile Visual Proofing: authenticated multipart upload & header-only p
     expect(fetchMock).not.toHaveBeenCalled();
 
     // Neither transient outage triggers cache purge or access-loss clear-all
-    expect(classifyProofFatalAction(previewOutcome, 'preview')).toBe('none');
-    expect(classifyProofFatalAction(uploadOutcome, 'mutation')).toBe('none');
-    await purgeProofsCacheOnError(cache, scopeA, PROJECT_1_ID, previewOutcome.kind, {
-      code: previewOutcome.code,
-    });
+    expect(previewOutcome.ok).toBe(false);
+    expect(uploadOutcome.ok).toBe(false);
+    if (!previewOutcome.ok && !uploadOutcome.ok) {
+      expect(classifyProofFatalAction(previewOutcome, 'preview')).toBe('none');
+      expect(classifyProofFatalAction(uploadOutcome, 'mutation')).toBe('none');
+      await purgeProofsCacheOnError(cache, scopeA, PROJECT_1_ID, previewOutcome.kind, {
+        code: previewOutcome.code,
+      });
+    }
     expect(await cache.loadProject(scopeA, PROJECT_1_ID)).not.toBeNull();
   });
 
@@ -889,7 +893,6 @@ describe('Mobile Visual Proofing: scoped Keychain cache isolation & session wipe
       status: 'active',
       serverUrl: SERVER,
       orgSlug: 'org-a',
-      readOnly: false,
     };
     let currentUserId: string | null = USER_1_ID;
     const listeners = new Set<() => void>();
@@ -907,7 +910,7 @@ describe('Mobile Visual Proofing: scoped Keychain cache isolation & session wipe
       onClear,
     );
 
-    currentState = { status: 'active', serverUrl: SERVER, orgSlug: 'org-b', readOnly: false };
+    currentState = { status: 'active', serverUrl: SERVER, orgSlug: 'org-b' };
     for (const fn of listeners) fn();
     await Promise.resolve();
     expect(onClear).toHaveBeenCalledTimes(1);

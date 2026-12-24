@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure domain model, exact 4-decimal percentage coordinate math (zero @ludy/l10n-vn dependency),
+// Pure domain model, exact 4-decimal percentage coordinate math (pure TS integer/BigInt),
 // strict 4-MIME & <= 25 MiB revision file validation, Hermes-safe chunked RFC 4648 base64 encoder,
 // authenticated multipart upload & header-only revision preview fetch (zero query tokens),
 // single-flight action lock, scoped idempotency store, @Vy staleness fencing, and strongly-typed
@@ -128,7 +128,7 @@ export interface ProofsClient {
   };
 }
 
-export type ProofsErrorKind = TeamworkErrorKind | 'validation';
+export type ProofsErrorKind = TeamworkErrorKind | 'validation' | 'unknown';
 
 export type ProofsActionOutcome<T> =
   | { ok: true; value: T }
@@ -143,7 +143,7 @@ export type ProofsActionOutcome<T> =
 export type ProofBadgeTone = 'info' | 'warn' | 'danger' | 'success';
 
 // ============================================================================
-// Pure 4-decimal percentage coordinate math (0.0000..100.0000, zero @ludy/l10n-vn)
+// Pure 4-decimal percentage coordinate math (0.0000..100.0000, pure TS integer/BigInt)
 // ============================================================================
 
 const COORD_SCALE = 10_000;

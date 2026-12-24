@@ -20,9 +20,8 @@ import {
   TextInput,
   View,
   type GestureResponderEvent,
-  type ImageLoadEventData,
+  type ImageLoadEvent,
   type LayoutChangeEvent,
-  type NativeSyntheticEvent,
 } from 'react-native';
 import { externalBrowser } from '../../platform/browser.ts';
 import { deviceCrypto } from '../../platform/crypto.ts';
@@ -1183,7 +1182,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
     }
   }
 
-  function handleImageLoad(event: NativeSyntheticEvent<ImageLoadEventData>) {
+  function handleImageLoad(event: ImageLoadEvent) {
     const src = event.nativeEvent?.source;
     if (src && src.width > 0 && src.height > 0) {
       setImageNaturalSize({ width: src.width, height: src.height });
