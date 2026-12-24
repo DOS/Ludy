@@ -48876,6 +48876,7 @@ export const en = {
       STALE_REMINDER: 'The books changed since you opened the message (a payment came in, or the reminder moved to another level). Open it again to see the new figures.',
       CUSTOMER_EMAIL_REQUIRED: 'This customer has no email yet. Add one in the customer record, then send again.',
       ZALO_OA_NOT_CONNECTED: 'Zalo OA is not connected for this organization. Connect Zalo OA in Settings or send by email instead.',
+      ZALO_OA_VN_ONLY: 'Zalo OA payment reminders are only available for Vietnam organizations. Send by email instead.',
       CUSTOMER_ZALO_REQUIRED: 'This customer has no linked Zalo OA account. Send the payment reminder by email instead.',
       REMINDER_LOG_NOT_FOUND: 'This payment reminder log entry was not found.',
       ALREADY_REMINDED: 'This customer was reminded at this level in the last 3 days. You can still send again if you confirm.',

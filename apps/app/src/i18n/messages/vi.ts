@@ -48902,6 +48902,7 @@ export const vi = {
       STALE_REMINDER: 'Sổ sách đã thay đổi từ lúc bạn mở thư (có khoản vừa được thanh toán hoặc đã sang mức nhắc khác). Hãy mở lại thư để xem số liệu mới.',
       CUSTOMER_EMAIL_REQUIRED: 'Khách hàng này chưa có email. Hãy nhập email trong hồ sơ khách hàng rồi gửi lại.',
       ZALO_OA_NOT_CONNECTED: 'Tổ chức chưa kết nối Zalo OA. Hãy kết nối Zalo OA trong Cài đặt hoặc chuyển sang gửi qua email.',
+      ZALO_OA_VN_ONLY: 'Nhắc thanh toán qua Zalo OA chỉ áp dụng cho tổ chức Việt Nam. Hãy gửi qua email.',
       CUSTOMER_ZALO_REQUIRED: 'Khách hàng này chưa liên kết tài khoản Zalo OA. Hãy gửi nhắc thanh toán qua email.',
       REMINDER_LOG_NOT_FOUND: 'Không tìm thấy bản ghi nhắc thu nợ này.',
       ALREADY_REMINDED: 'Khách hàng này đã được nhắc ở mức này trong 3 ngày qua. Bạn vẫn có thể gửi lại nếu xác nhận.',
