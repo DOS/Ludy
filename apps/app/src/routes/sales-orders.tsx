@@ -39,6 +39,7 @@ import { LoyaltyTierBadge } from '../components/loyalty-badge.tsx';
 import { OrderPaymentPanel } from '../components/order-payment-panel.tsx';
 import { OrderShippingPanel } from '../components/order-shipping-card.tsx';
 import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
+import { useOrderInvoiceDraft } from '../components/quote-sign-handoff.tsx';
 import { OrderRetainerTrigger } from '../components/retainer-drawer.tsx';
 import { CodeText, DataTable, Empty, ErrorText, Field, LoadError, MoneyText, RowsSkeleton, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
@@ -49,6 +50,47 @@ import type { Locale } from '../i18n/locale.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 import { foldWord } from '../lib/search-fold.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+
+function OrderWorkspaceInvoiceAction({
+  orderId,
+  slug,
+  held,
+}: {
+  orderId: string;
+  slug: string;
+  held: ReadonlyMap<number, 'draft' | 'issued'> | undefined;
+}) {
+  const tOrders = useTranslations('quotes.orders');
+  // Keep handoff lazy (enabled = false); clicking fetches fresh order handoff + lines inside draft.invoice.mutate().
+  const draft = useOrderInvoiceDraft(orderId, false, held);
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={PHONE_TARGET}
+          loading={draft.invoice.isPending}
+          disabled={draft.allSkipped}
+          onClick={() => draft.invoice.mutate()}
+          data-testid="order-detail-invoice-btn"
+        >
+          {tOrders('invoice')}
+        </Button>
+      </div>
+      {draft.invoice.isSuccess && (
+        <p className="text-xs text-muted-foreground" data-testid="order-detail-invoice-done">
+          {tOrders('invoiceDone')}{' '}
+          <Link to="/$slug/sales-invoices" params={{ slug }} className="text-link hover:underline">
+            {tOrders('invoiceOpen')}
+          </Link>
+        </p>
+      )}
+      {draft.invoice.error && <ErrorText>{errorMessage(draft.invoice.error)}</ErrorText>}
+    </div>
+  );
+}
 
 type SalesOrderCursor = { createdAt: string; id: string };
 
@@ -949,10 +991,15 @@ export function SalesOrdersPage() {
             (() => {
               const detail = detailOrderQuery.data;
               const detailCurrency = detail.currency ?? orgBaseCurrency;
+              const detailInvoiceLines = invoiceStateByOrder.get(detail.id) ?? [];
+              const detailHeldMap = new Map(detailInvoiceLines.map((l) => [l.lineNo, l.state] as const));
               const detailInvoiceHeld =
                 withFinance &&
                 detail.status === 'confirmed' &&
-                (invoiceStateByOrder.get(detail.id)?.length ?? 0) > 0;
+                detailInvoiceLines.length > 0;
+              const detailItemLineNos = detail.lines.filter((l) => l.kind === 'item').map((l) => l.lineNo);
+              const detailAllInvoiced =
+                detailItemLineNos.length > 0 && detailItemLineNos.every((lineNo) => detailHeldMap.has(lineNo));
               const handleCancelSubmit = (e: FormEvent) => {
                 e.preventDefault();
                 if (!cancelReason.trim()) return;
@@ -1045,6 +1092,9 @@ export function SalesOrdersPage() {
 
                     {detail.status === 'confirmed' && (
                       <>
+                        {withFinance && canEdit && !detailAllInvoiced && (
+                          <OrderWorkspaceInvoiceAction orderId={detail.id} slug={slug} held={detailHeldMap} />
+                        )}
                         <DeliveryPanel orderId={detail.id} canEdit={canEdit} />
                         <OrderShippingPanel orderId={detail.id} orderNumber={detail.number} canEdit={canEdit} />
                       </>

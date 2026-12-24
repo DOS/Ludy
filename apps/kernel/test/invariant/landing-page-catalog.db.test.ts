@@ -771,7 +771,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
     });
     await withAdmin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.org_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
         [orgA.orgId, viewer],
       );
     });
