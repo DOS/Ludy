@@ -80,6 +80,8 @@ export const EXPORT_TABLES = {
   'kernel.channel_access': { from: 'ludy_kernel.channel_access', omit: [] },
   'kernel.conversation_setting': { from: 'ludy_kernel.conversation_setting', omit: [] },
   'kernel.conversation_routing_rule': { from: 'ludy_kernel.conversation_routing_rule', omit: [] },
+  'kernel.conversation_faq_rule': { from: 'ludy_kernel.conversation_faq_rule', omit: [] },
+  'kernel.conversation_faq_suggestion': { from: 'ludy_kernel.conversation_faq_suggestion', omit: [] },
   // Cached platform avatar thumbnails (avatar_data_url, #11991) are omitted from org offboarding exports.
   'kernel.conversation_identity': { from: 'ludy_kernel.conversation_identity', omit: ['avatar_data_url'] },
   'kernel.conversation': { from: 'ludy_kernel.conversation', omit: [] },

@@ -30,6 +30,7 @@ import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-web
 import { listeningHookKeyHash } from './social-listening-webhook.ts';
 import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { runInboxWorkloadDigestAi } from './inbox-routing-ai.ts';
+import { runConversationFaqMiningForOrg } from './inbox-faq-mining.ts';
 import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -146,6 +147,8 @@ import {
   type SocialListeningAiTriageInput,
   type InboxBottleneckDigestCheckResult,
   type InboxBottleneckDigestInput,
+  type InboxFaqMiningCheckResult,
+  type InboxFaqMiningInput,
   type SocialWriter,
   type WriterChannel,
 } from '@ludy/agent';
@@ -871,6 +874,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     triageListening?: (input: SocialListeningAiTriageInput) => Promise<SocialListeningAiTriageCheckResult>;
     // Uy's PII-free Inbox workload bottleneck digest & routing proposals (#12124, Wave D4).
     analyzeInboxBottlenecks?: (input: InboxBottleneckDigestInput) => Promise<InboxBottleneckDigestCheckResult>;
+    // Uy/Dy weekly repeated-question FAQ mining refiner (#12306, Wave E4).
+    mineFaqSuggestions?: (input: InboxFaqMiningInput) => Promise<InboxFaqMiningCheckResult>;
     // Uy's campaign landing page copy draft (#12123), through the same endpoint and budget meter.
     draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
   };
@@ -9213,6 +9218,29 @@ export function createRpcHandler(
           }),
         ),
       ),
+      faqSettings: os.conversations.faqSettings.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.faq_settings', {}, { actor, orgId }))),
+      setFaqSettings: os.conversations.setFaqSettings.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_settings_set', input, { actor, orgId }))),
+      faqRules: os.conversations.faqRules.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.faq_rules', {}, { actor, orgId }))),
+      createFaqRule: os.conversations.createFaqRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_rule_create', input, { actor, orgId }))),
+      updateFaqRule: os.conversations.updateFaqRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_rule_update', input, { actor, orgId }))),
+      approveFaqRule: os.conversations.approveFaqRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_rule_approve', input, { actor, orgId }))),
+      deleteFaqRule: os.conversations.deleteFaqRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_rule_delete', input, { actor, orgId }))),
+      testFaqMatch: os.conversations.testFaqMatch.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.faq_test_match', input, { actor, orgId }))),
+      faqSuggestions: os.conversations.faqSuggestions.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.faq_suggestions', {}, { actor, orgId }))),
+      mineFaqSuggestions: os.conversations.mineFaqSuggestions.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          runConversationFaqMiningForOrg({
+            runtime,
+            orgId,
+            actor,
+            days: input.days ?? 14,
+            miner: socialWriter?.mineFaqSuggestions ?? null,
+            budget: drafts,
+          }),
+        ),
+      ),
+      approveFaqSuggestion: os.conversations.approveFaqSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_suggestion_approve', input, { actor, orgId }))),
+      dismissFaqSuggestion: os.conversations.dismissFaqSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_suggestion_dismiss', input, { actor, orgId }))),
       sandboxComment: os.conversations.sandboxComment.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           if (!channels?.sandbox) throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh thử nghiệm (sandbox) chưa được bật');
