@@ -783,6 +783,27 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
       },
     });
 
+    // Complete employee with zero-PIT wage (< 15.5M VN personal deduction) for 0->1->0 dependent & isForeign parity.
+    const empLowWage = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Nguyen Thi LowWage 12461',
+      birthDate: '1996-03-10',
+      phone: '0909123456',
+      address: '15 Le Loi, Q1, HCMC',
+      emergencyContact: 'Nguyen Van Me - 0900000222',
+      identityNumber: '079095000003',
+      taxCode: RAW_TAX_VN,
+      insuranceNumber: '7920100003',
+      bankCode: 'VCB',
+      accountNumber: '19038888000003',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '10000000',
+        region: 'I',
+      },
+    });
+
     // Fixed-term employee without `termMonths` -> produces a genuine refused line with `refused` + `fixed_term_months_missing`.
     const empRefused = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
@@ -804,10 +825,11 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
       },
     });
 
-    if (!empNormal.employeeId || !empRefused.employeeId) {
-      throw new Error('Expected employeeId for both test employees');
+    if (!empNormal.employeeId || !empLowWage.employeeId || !empRefused.employeeId) {
+      throw new Error('Expected employeeId for all test employees');
     }
     const normalEmployeeId = empNormal.employeeId;
+    const lowWageEmployeeId = empLowWage.employeeId;
     const refusedEmployeeId = empRefused.employeeId;
 
     const syncRes = await o.exec<HrPayrollGuidedSyncAllResult>(
@@ -1025,20 +1047,31 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     expect(readyWatch!.count).toBe(expectedTotalCount);
     expect(readyWatch!.severity).toBe('block');
 
-    // 5. Non-structural staleness parity: adding a dependent after `sync_all` on a PIT-taxable VN employee
-    //    marks the line stale in `hr.today` (matching `hr.payroll.guided.state` without per-employee `figuresOf`).
+    // 5. Non-structural staleness parity:
+    //    (a) adding a dependent after `sync_all` on both a PIT-taxable employee (18M) and a zero-PIT employee (10M, 0->1),
+    //    (b) ending that dependent after recalculation (1->0 on zero-PIT employee), and
+    //    (c) flipping `isForeign` in place via `hr.payroll.employee.edit`
+    //    all mark lines stale in `hr.today` with exact parity to `hr.payroll.guided.state`.
     await o.exec(o.owner, 'hr.payroll.dependent.add', {
       employeeId: normalEmployeeId,
       displayName: 'Le Be Phu Thuoc 12461',
       relation: 'child',
       registeredOn: '2026-01-01',
     });
+    const lowWageDep = await o.exec<HrWritten>(o.owner, 'hr.payroll.dependent.add', {
+      employeeId: lowWageEmployeeId,
+      displayName: 'Nguyen Be ZeroPit 12461',
+      relation: 'child',
+      registeredOn: '2026-01-01',
+    });
+    if (!lowWageDep.dependentId) throw new Error('Expected dependentId for lowWageDep');
+
     const stateAfterDep = await o.query<HrPayrollGuidedStateResult>(
       o.owner,
       'hr.payroll.guided.state',
       { runId: syncRes.runId },
     );
-    expect(stateAfterDep.finalize.staleCount).toBe(1);
+    expect(stateAfterDep.finalize.staleCount).toBe(2);
     const expectedCountAfterDep = stateAfterDep.variance.checks.reduce(
       (sum, c) => sum + c.count,
       0,
@@ -1048,19 +1081,52 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     expect(watchAfterDep?.count).toBe(expectedCountAfterDep);
     expect(watchAfterDep?.severity).toBe('block');
 
-    // 6. VN attendance-pay parity: creating an active attendance bonus policy + attendance log
-    //    surfaces the exact `unsyncedAttendancePayCount` in `hr.today` (matching `hr.payroll.guided.state`).
-    await o.exec(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
-      legalEntityId: o.legalEntityId,
-      name: 'Chuyen can 12461',
-      bonusAmount: '500000',
-      maxLateCount: 5,
-      maxEarlyLeaveCount: 5,
-      maxUnpaidLeaveDays: '5',
-      minWorkedDays: '1',
-      allowMissingCheckout: false,
-      effectiveFrom: '2026-01-01',
+    // Recalculate so both lines store the added dependents, then end the zero-PIT dependent (1->0)
+    // and flip `isForeign` on `normalEmployeeId` -> both must become stale again in `hr.today`.
+    await o.exec(o.owner, 'hr.payroll.run.recalculate', { runId: syncRes.runId });
+    await o.exec(o.owner, 'hr.payroll.dependent.end', {
+      dependentId: lowWageDep.dependentId,
+      endedOn: '2026-09-30',
     });
+    await o.exec(o.owner, 'hr.payroll.employee.edit', {
+      employeeId: normalEmployeeId,
+      isForeign: true,
+    });
+    const stateAfterEndAndForeign = await o.query<HrPayrollGuidedStateResult>(
+      o.owner,
+      'hr.payroll.guided.state',
+      { runId: syncRes.runId },
+    );
+    expect(stateAfterEndAndForeign.finalize.staleCount).toBe(2);
+    const expectedCountAfterEndAndForeign = stateAfterEndAndForeign.variance.checks.reduce(
+      (sum, c) => sum + c.count,
+      0,
+    );
+    const todayAfterEndAndForeign = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const watchAfterEndAndForeign = todayAfterEndAndForeign.find(
+      (i) => i.id === 'hr-guided-payroll-ready-to-review',
+    );
+    expect(watchAfterEndAndForeign?.count).toBe(expectedCountAfterEndAndForeign);
+    expect(watchAfterEndAndForeign?.severity).toBe('block');
+
+    // 6. VN attendance-pay parity: creating an active attendance bonus policy + log surfaces exact
+    //    `unsyncedAttendancePayCount`, and archiving the policy after syncing (even with logs cleared)
+    //    still triggers the bonus reset watch via `attendanceBonusFromPolicy === true`.
+    const bonusPolicy = await o.exec<{ policyId: string; active: boolean }>(
+      o.owner,
+      'hr.payroll.attendance_bonus_policy.create',
+      {
+        legalEntityId: o.legalEntityId,
+        name: 'Chuyen can 12461',
+        bonusAmount: '500000',
+        maxLateCount: 5,
+        maxEarlyLeaveCount: 5,
+        maxUnpaidLeaveDays: '5',
+        minWorkedDays: '1',
+        allowMissingCheckout: false,
+        effectiveFrom: '2026-01-01',
+      },
+    );
     await adminPool.query(
       `INSERT INTO ludy_hr.attendance_log
          (org_id, legal_entity_id, employee_id, work_date, checked_in_at, checked_out_at, check_in_method, worked_minutes, status)
@@ -1081,5 +1147,32 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     const watchAfterAtt = todayAfterAtt.find((i) => i.id === 'hr-guided-payroll-ready-to-review');
     expect(watchAfterAtt?.count).toBe(expectedCountAfterAtt);
     expect(watchAfterAtt?.severity).toBe('block');
+
+    // Sync attendance pay, archive policy, and delete attendance logs -> `attendanceBonusFromPolicy === true`
+    // must still trigger `countUnsyncedAttendancePayLinesCore` in `hr.today`.
+    await o.exec(o.owner, 'hr.payroll.run.sync_attendance_pay', { runId: syncRes.runId });
+    await o.exec(o.owner, 'hr.payroll.attendance_bonus_policy.archive', {
+      policyId: bonusPolicy.policyId,
+    });
+    await adminPool.query(
+      `DELETE FROM ludy_hr.attendance_log WHERE org_id = $1 AND legal_entity_id = $2`,
+      [o.orgId, o.legalEntityId],
+    );
+    const stateAfterArchive = await o.query<HrPayrollGuidedStateResult>(
+      o.owner,
+      'hr.payroll.guided.state',
+      { runId: syncRes.runId },
+    );
+    expect(stateAfterArchive.inputs.unsyncedAttendancePayCount).toBeGreaterThan(0);
+    const expectedCountAfterArchive = stateAfterArchive.variance.checks.reduce(
+      (sum, c) => sum + c.count,
+      0,
+    );
+    const todayAfterArchive = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const watchAfterArchive = todayAfterArchive.find(
+      (i) => i.id === 'hr-guided-payroll-ready-to-review',
+    );
+    expect(watchAfterArchive?.count).toBe(expectedCountAfterArchive);
+    expect(watchAfterArchive?.severity).toBe('block');
   });
 });

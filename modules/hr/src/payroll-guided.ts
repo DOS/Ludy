@@ -3171,7 +3171,6 @@ async function computeDraftRunTodayWatchSignal(
         'employee_insurance',
         'employer_insurance',
         'union_fee',
-        'updated_at',
         sql<boolean>`CASE WHEN pg_catalog.jsonb_typeof(breakdown->'insurance'->'funds') = 'array' THEN pg_catalog.jsonb_array_length(breakdown->'insurance'->'funds') > 0 ELSE false END`.as(
           'has_insurance_funds',
         ),
@@ -3183,8 +3182,8 @@ async function computeDraftRunTodayWatchSignal(
         sql<string | null>`breakdown->'tax'->>'personalDeduction'`.as('tax_personal_ded'),
         sql<string | null>`breakdown->'tax'->>'dependentDeduction'`.as('tax_dependent_ded'),
         sql<string | null>`breakdown->'tax'->>'pensionDeduction'`.as('tax_pension_ded'),
-        sql<string[] | null>`CASE WHEN pg_catalog.jsonb_typeof(breakdown->'appliedDeductionRules') = 'array' THEN ARRAY(SELECT elem->>'ruleId' FROM pg_catalog.jsonb_array_elements(breakdown->'appliedDeductionRules') AS elem WHERE pg_catalog.jsonb_typeof(elem) = 'object' AND elem ? 'ruleId') ELSE NULL END`.as(
-          'applied_rule_ids',
+        sql<unknown>`CASE WHEN pg_catalog.jsonb_typeof(breakdown->'appliedDeductionRules') = 'array' THEN breakdown->'appliedDeductionRules' ELSE NULL END`.as(
+          'applied_deduction_rules',
         ),
       ])
       .where('org_id', '=', ctx.orgId)
@@ -3194,6 +3193,7 @@ async function computeDraftRunTodayWatchSignal(
       .selectFrom('ludy_hr.payroll_employee')
       .select([
         'id',
+        'is_foreign',
         'birth_date',
         'phone',
         'address',
@@ -3333,7 +3333,17 @@ async function computeDraftRunTodayWatchSignal(
     localizationPack === 'global' && payLineEmployeeIds.length > 0
       ? ctx.trx
           .selectFrom('ludy_hr.global_deduction_rule')
-          .select(['id', 'applies_to_all', 'employee_id', 'updated_at'])
+          .select([
+            'id',
+            'code',
+            'label',
+            'kind',
+            'calc_mode',
+            'flat_amount',
+            'rate_pct',
+            'applies_to_all',
+            'employee_id',
+          ])
           .where('org_id', '=', ctx.orgId)
           .where('legal_entity_id', '=', legalEntityId)
           .where('currency', '=', currency)
@@ -3364,14 +3374,16 @@ async function computeDraftRunTodayWatchSignal(
   }
 
   // Stage 41 onboarding payroll blockers + lightweight drift check (missing/changed/orphaned lines,
-  // VN progressive PIT dependent changes, and Global active deduction rule changes)
+  // VN foreign-insurance / progressive PIT dependent changes, and Global active deduction rule changes)
   // without running per-employee payroll recalculation (`computeDraftRunStalenessCore` / `figuresOf`).
   const eligibleTermIdByEmp = new Map<string, string>();
+  const isForeignByEmp = new Map<string, boolean>();
   const onboardingBlockerEmpIds: string[] = [];
   for (const emp of activeEmployees) {
     const termForMonth = termsInForceForMonth(termsAscByEmp.get(emp.id) ?? [], month);
     if (!termForMonth) continue;
     eligibleTermIdByEmp.set(emp.id, termForMonth.id);
+    isForeignByEmp.set(emp.id, Boolean(emp.is_foreign));
     const completeness = evaluateEmployeeCompleteness({
       localizationPack,
       erased: false,
@@ -3393,6 +3405,7 @@ async function computeDraftRunTodayWatchSignal(
     }
   }
 
+  const globalMinorUnits = localizationPack === 'global' ? payrollCurrencyMinorUnits(currency) : 0;
   let staleCount = 0;
   for (const [empId, termId] of eligibleTermIdByEmp) {
     const payLine = payLineByEmp.get(empId);
@@ -3402,40 +3415,83 @@ async function computeDraftRunTodayWatchSignal(
     }
     if (payLine.status !== 'calculated') continue;
 
-    if (localizationPack === 'vn' && payLine.tax_mode === 'progressive') {
-      const currentDeps = activeDepCountByEmp.get(empId) ?? 0;
-      const storedDeps = payLine.dependents_counted ?? 0;
-      if (currentDeps > storedDeps) {
-        if (safeMoney(payLine.pit).greaterThan(0)) {
+    if (localizationPack === 'vn') {
+      const lineRules = Array.isArray(payLine.rules_used) ? (payLine.rules_used as RuleRef[]) : [];
+      const hasInsuranceRate = lineRules.some((r) => r.kind === 'insurance_rate');
+      if (hasInsuranceRate) {
+        const hasForeignRule = lineRules.some((r) => r.kind === 'foreign_insurance');
+        if (hasForeignRule !== Boolean(isForeignByEmp.get(empId))) {
           staleCount += 1;
+          continue;
         }
-      } else if (currentDeps < storedDeps) {
-        if (safeMoney(payLine.pit).greaterThan(0)) {
+      }
+      if (payLine.tax_mode === 'progressive') {
+        const currentDeps = activeDepCountByEmp.get(empId) ?? 0;
+        const storedDeps = payLine.dependents_counted ?? 0;
+        // Crossing between 0 and 1+ dependents changes `rules_used` (`pit_deduction/dependent*`) even when PIT stays 0.
+        if ((currentDeps === 0) !== (storedDeps === 0)) {
           staleCount += 1;
-        } else {
-          const perDepDed =
-            storedDeps > 0 ? safeMoney(payLine.tax_dependent_ded).div(storedDeps) : money(0);
-          const newDepDed = perDepDed.mul(currentDeps);
-          const newAssessable = safeMoney(payLine.tax_income_after_ins)
-            .minus(safeMoney(payLine.tax_personal_ded))
-            .minus(newDepDed)
-            .minus(safeMoney(payLine.tax_pension_ded));
-          if (newAssessable.greaterThan(0)) {
+        } else if (currentDeps > storedDeps) {
+          if (safeMoney(payLine.pit).greaterThan(0)) {
             staleCount += 1;
+          }
+        } else if (currentDeps < storedDeps) {
+          if (safeMoney(payLine.pit).greaterThan(0)) {
+            staleCount += 1;
+          } else {
+            const perDepDed =
+              storedDeps > 0 ? safeMoney(payLine.tax_dependent_ded).div(storedDeps) : money(0);
+            const newDepDed = perDepDed.mul(currentDeps);
+            const newAssessable = safeMoney(payLine.tax_income_after_ins)
+              .minus(safeMoney(payLine.tax_personal_ded))
+              .minus(newDepDed)
+              .minus(safeMoney(payLine.tax_pension_ded));
+            if (newAssessable.greaterThan(0)) {
+              staleCount += 1;
+            }
           }
         }
       }
-    } else if (localizationPack === 'global') {
+    } else {
       const matchingRules = activeGlobalRuleRows.filter(
         (r) => r.applies_to_all || r.employee_id === empId,
       );
-      const storedRuleIdSet = new Set(payLine.applied_rule_ids ?? []);
-      const lineUpdatedMs = new Date(payLine.updated_at).getTime();
+      const rawStored = Array.isArray(payLine.applied_deduction_rules)
+        ? (payLine.applied_deduction_rules as Array<Record<string, unknown>>)
+        : [];
+      const storedByRuleId = new Map<string, Record<string, unknown>>();
+      let storedValid = true;
+      for (const item of rawStored) {
+        if (!item || typeof item !== 'object' || typeof item.ruleId !== 'string') {
+          storedValid = false;
+          break;
+        }
+        storedByRuleId.set(item.ruleId, item);
+      }
+      const lineGross = safeMoney(payLine.gross);
       const ruleSetChanged =
-        matchingRules.length !== storedRuleIdSet.size ||
-        matchingRules.some(
-          (r) => !storedRuleIdSet.has(r.id) || new Date(r.updated_at).getTime() > lineUpdatedMs,
-        );
+        !storedValid ||
+        matchingRules.length !== storedByRuleId.size ||
+        matchingRules.some((rule) => {
+          const stored = storedByRuleId.get(rule.id);
+          if (!stored) return true;
+          if (
+            stored.code !== rule.code ||
+            stored.label !== rule.label ||
+            stored.kind !== rule.kind ||
+            stored.calcMode !== rule.calc_mode
+          ) {
+            return true;
+          }
+          const expectedAmount =
+            rule.calc_mode === 'flat'
+              ? safeMoney(rule.flat_amount).toDecimalPlaces(globalMinorUnits)
+              : lineGross
+                  .times(safeMoney(rule.rate_pct))
+                  .div(100)
+                  .toDecimalPlaces(globalMinorUnits);
+          return !safeMoney(stored.amount).equals(expectedAmount);
+        });
       if (ruleSetChanged) {
         staleCount += 1;
       }
@@ -3454,7 +3510,7 @@ async function computeDraftRunTodayWatchSignal(
     const parsedLineInputs = parseInputs(line.inputs);
     if (
       parsedLineInputs.attendanceWorkedDays != null ||
-      parsedLineInputs.attendanceBonusAuto != null
+      parsedLineInputs.attendanceBonusFromPolicy === true
     ) {
       hasStoredAttendanceInputs = true;
     }
