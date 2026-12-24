@@ -10,7 +10,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { TaskItem, TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
 import { queueRows, todayPath } from './today.ts';
-import { HR_WATCH_ID_PREFIX, safeHrHref } from './vy-hr-watches.ts';
+import { HR_WATCH_ID_PREFIX, hrTodayWatchHref, safeHrHref } from './vy-hr-watches.ts';
 
 export type VyRailSection = 'important' | 'inProgress' | 'suggested' | 'tracking';
 export const VY_RAIL_SECTION_ORDER: readonly VyRailSection[] = ['important', 'inProgress', 'suggested', 'tracking'];
@@ -72,6 +72,8 @@ export function safeTodayHref(href: string): string | null {
 export function safeTodayItemPath(slug: string, item: Pick<TodayItem, 'app' | 'id' | 'href'>): string | null {
   const safe = safeTodayHref(item.href);
   if (safe === null) return null;
+  const watchHref = item.app === 'hr' ? hrTodayWatchHref(item.id) : null;
+  if (watchHref !== null) return todayPath(slug, watchHref);
   if (item.app === 'hr' && safe === '/hr/employees') {
     if (item.id === 'probation-ending') return todayPath(slug, '/hr/employees?focus=probation');
     if (item.id === 'contracts-expiring' || item.id === 'contracts-expired') {
