@@ -454,9 +454,10 @@ export function PortalListPage() {
             ))}
           </NativeSelect>
         </label>
-        {/* Always on the page, so a screen reader hears the period whose comparison is on screen when it arrives. */}
+        {/* Always on the page, so a screen reader hears the period and the counts of its comparison when they arrive, a changed filter included. */}
         <p className="pb-1.5 text-sm text-muted-foreground" role="status" aria-live="polite" data-testid="portal-live-status">
           {data ? t('range', { from: f.date(data.period.from), to: f.date(data.period.to) }) : null}
+          {data && doneLists.length > 0 && <span className="sr-only"> {t(`${sx}summaryLine`, { portal: data.summary.portalInvoices, matched: data.summary.matched, inbox: data.summary.inInbox })}</span>}
         </p>
       </div>
 
@@ -699,7 +700,7 @@ export function PortalListPage() {
                   ))}
                 </div>
               </section>
-              <div className="space-y-1 text-sm text-muted-foreground" role="status" aria-live="polite" data-testid="portal-summary-status">
+              <div className="space-y-1 text-sm text-muted-foreground">
                 <p>{t(`${sx}summaryLine`, { portal: data.summary.portalInvoices, matched: data.summary.matched, inbox: data.summary.inInbox })}</p>
                 {data.summary.unvaluedCount > 0 && (
                   <p className="text-warning" data-testid="portal-unvalued-summary">
