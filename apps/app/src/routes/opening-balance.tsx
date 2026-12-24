@@ -101,7 +101,7 @@ function OpeningBalanceForm() {
 
   if (org.isPending) {
     return (
-      <div className="space-y-4" data-testid="opening-balance-skeleton">
+      <div className="accounting-shimmer space-y-4" data-testid="opening-balance-skeleton">
         <div className="mb-6 space-y-2">
           <Skeleton className="h-6 w-56 max-w-full" />
           <Skeleton className="h-4 w-80 max-w-full" />
@@ -137,7 +137,7 @@ function OpeningBalanceForm() {
         <Card className="block p-4">
           <h2 className="text-sm font-medium text-foreground">{t('stepTemplate')}</h2>
           <p className="mt-1 text-sm text-muted-foreground">{t('templateHint')}</p>
-          <Button className="mt-3 max-md:min-h-11" variant="outline" onClick={download} disabled={!accounts.data}>
+          <Button className="mt-3 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" variant="outline" onClick={download} disabled={!accounts.data}>
             {t('downloadTemplate')}
           </Button>
         </Card>
@@ -156,7 +156,7 @@ function OpeningBalanceForm() {
                   setAsOf(next);
                 }}
                 className="mt-1 w-44"
-                inputClassName="max-md:min-h-11"
+                inputClassName="max-md:min-h-11 pointer-coarse:min-h-11"
               />
             </label>
             <label className="text-xs">
@@ -167,7 +167,7 @@ function OpeningBalanceForm() {
                 type="file"
                 accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 onChange={(e) => void choose(e.target.files?.[0])}
-                className="mt-1 w-72 max-md:min-h-11"
+                className="mt-1 w-72 max-md:min-h-11 pointer-coarse:min-h-11"
               />
             </label>
           </div>
@@ -197,7 +197,7 @@ function OpeningBalanceForm() {
           <Card className="accounting-panel-reveal accounting-below-fold block p-4">
             <h2 className="text-sm font-medium text-foreground">{t('stepPreview')}</h2>
             {preview.isLoading ? (
-              <div className="mt-3 space-y-3" data-testid="opening-balance-preview-skeleton">
+              <div className="accounting-shimmer mt-3 space-y-3" data-testid="opening-balance-preview-skeleton">
                 <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
                   {t('checking')}
                 </p>
@@ -219,7 +219,7 @@ function OpeningBalanceForm() {
                           to="/$slug/journal"
                           params={{ slug }}
                           hash={`entry-${data.openingEntry.id}`}
-                          className="inline-flex items-center rounded-sm text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                          className="inline-flex items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 pointer-coarse:min-h-11"
                         >
                           {t('viewEntry')}
                         </Link>
@@ -288,7 +288,7 @@ function OpeningBalanceForm() {
                         to="/$slug/journal"
                         params={{ slug }}
                         hash={`entry-${post.data.journalEntryId}`}
-                        className="inline-flex items-center rounded-sm underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                        className="inline-flex items-center rounded-sm underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 pointer-coarse:min-h-11"
                       >
                         {t('viewEntry')}
                       </Link>
@@ -319,7 +319,7 @@ function OpeningBalanceForm() {
                                 })
                           }
                           confirm={t('postConfirmAction')}
-                          render={<Button type="button" className="min-h-11" loading={post.isPending} disabled={post.isPending} data-testid="opening-balance-post-btn" />}
+                          render={<Button type="button" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" loading={post.isPending} disabled={post.isPending} data-testid="opening-balance-post-btn" />}
                           onConfirm={sendPost}
                         >
                           {t('post')}

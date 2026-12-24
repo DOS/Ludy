@@ -26,6 +26,8 @@ import {
   teamworkEodCache,
   teamworkFieldOpsCache,
   teamworkProofsCache,
+  teamworkSiteLogPhotoController,
+  teamworkSiteLogsCache,
   teamworkSnagsWarrantyCache,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
@@ -103,11 +105,13 @@ export default function App() {
         void teamworkBoqCache.clear();
         void teamworkFieldOpsCache.clear();
         void teamworkProofsCache.clear();
+        void teamworkSiteLogsCache.clear();
         void teamworkSnagsWarrantyCache.clear();
         void teamworkManagerApprovalsCache.clear();
         void teamworkSopCache.clear();
         void teamworkCaptureQueue.clear();
         void teamworkPhotoController.clearAll();
+        void teamworkSiteLogPhotoController.clearAll();
         void teamworkTimeQueue.clear();
       }
       previousScope.current = activeScope;
@@ -132,10 +136,12 @@ export default function App() {
         clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear(),
         clearTeamworkSnagsWarrantyCache: () => teamworkSnagsWarrantyCache.clear(),
         clearTeamworkProofsCache: () => teamworkProofsCache.clear(),
+        clearTeamworkSiteLogsCache: () => teamworkSiteLogsCache.clear(),
         clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
         clearTeamworkSopCache: () => teamworkSopCache.clear(),
         clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
         clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
+        clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),
         clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });
