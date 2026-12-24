@@ -458,14 +458,24 @@ function hasUnnegatedPatternInClause(normClause: string, patterns: readonly RegE
   return false;
 }
 
+function sanitizeMultilineBridgeText(raw: string | null | undefined): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  return raw
+    .split(/\r?\n/)
+    .map((line) => sanitizeBridgeText(line))
+    .filter(Boolean)
+    .join('\n');
+}
+
 function hasUnresolvedPricingObjection(meetings: readonly DealRiskMeetingSnapshot[]): boolean {
   const publishedChunks: string[] = [];
   for (const m of meetings) {
     if (m.publishedSummary) {
-      publishedChunks.push(sanitizeBridgeText(m.publishedSummary));
+      const clean = sanitizeMultilineBridgeText(m.publishedSummary);
+      if (clean) publishedChunks.push(clean);
     }
     for (const decision of m.publishedDecisions ?? []) {
-      const clean = sanitizeBridgeText(decision);
+      const clean = sanitizeMultilineBridgeText(decision);
       if (clean) publishedChunks.push(clean);
     }
   }
@@ -1330,13 +1340,19 @@ const BASE_VALUE_LABEL_BEFORE_RE =
 const BASE_VALUE_NOUN_IN_BETWEEN_RE =
   /\b(?:hop dong|gia tri|tong|don hang|goi|contract|package|order|deal value)\b/;
 
+// Detects adjustment/discount/fee/penalty labels governing an amount so they are never prefilled as the invoice unitPrice
+// (e.g. "nếu được giảm 5 triệu", "chiết khấu 5 triệu", "phí phạt 2 triệu", "discount of 500 USD"). Excludes "giám đốc".
+const ADJUSTMENT_LABEL_BEFORE_RE =
+  /\b(?:giam(?!\s+doc\b)(?:\s+(?:gia|them|bot|truc tiep|duoc|khoang|toi da|den|toi))?|chiet khau(?:\s+(?:them|truc tiep|khoang|toi da))?|khau tru(?:\s+(?:them|khoang))?|(?:phi\s+)?phat(?:\s+(?:tre|cham|vi pham|them|khoang))?|(?:phu\s+)?phi(?:\s+(?:van chuyen|ship|giao hang|dich vu|chuyen khoan|ngan hang|them|khoang))?|discount(?:ed)?(?:\s+(?:of|by))?|rebate(?:\s+of)?|deduct(?:ed|ion)?(?:\s+(?:of|by))?|penalt(?:y|ies)(?:\s+of)?|surcharge(?:\s+of)?|fee(?:s)?(?:\s+of)?)(?:\s+(?:la|khoang|them|of|by))?\s*:?$/;
+const ADJUSTMENT_LABEL_AFTER_RE = /^(?:discount|off|rebate|penalty|fee|surcharge)\b/;
+
 const RANGE_NUM_PATTERN = '\\d+(?:[.,]\\d+|\\s\\d{3})*';
 const RANGE_UNIT_PATTERN =
   '(?:ty|ti|trieu|tr|nghin|ngan|k|million|billion|bn|vnd|usd|eur|gbp|jpy|krw|sgd|aud|cad|chf|cny|hkd|thb|dong|d)';
-// Detects amount ranges ("từ 50 đến 100 triệu", "50 triệu - 100 triệu", "từ 20.000.000 đến 50.000.000 đ",
-// "20.000.000 đ - 50.000.000 đ", "$500 - $1,000") so neither bound is prefilled.
+// Detects amount ranges and alternatives ("từ 50 đến 100 triệu", "50 triệu - 100 triệu", "50 hoặc 100 triệu",
+// "từ 20.000.000 đến 50.000.000 đ", "20.000.000 đ - 50.000.000 đ", "$500 - $1,000") so neither bound is prefilled.
 const AMOUNT_RANGE_RE = new RegExp(
-  `(?:\\btu\\s+)?(?<![\\d/.-])(?:(?:(?:us|hk|nz|nt|au|sg|ca)?[$€£¥₩₹]\\s*)${RANGE_NUM_PATTERN}|\\b${RANGE_NUM_PATTERN})(?:\\s*${RANGE_UNIT_PATTERN}\\b)?\\s*(?:[-\\u2013\\u2212]|\\b(?:den|toi|to)\\b)\\s*(?:(?:(?:us|hk|nz|nt|au|sg|ca)?[$€£¥₩₹]\\s*)${RANGE_NUM_PATTERN}(?:\\s*${RANGE_UNIT_PATTERN}\\b)?|${RANGE_NUM_PATTERN}\\s*${RANGE_UNIT_PATTERN}\\b)`,
+  `(?:\\btu\\s+)?(?<![\\d/.-])(?:(?:(?:us|hk|nz|nt|au|sg|ca)?[$€£¥₩₹]\\s*)${RANGE_NUM_PATTERN}|\\b${RANGE_NUM_PATTERN})(?:\\s*${RANGE_UNIT_PATTERN}\\b)?\\s*(?:[-\\u2013\\u2212]|\\b(?:den|toi|to|hoac|hay|or)\\b)\\s*(?:(?:(?:us|hk|nz|nt|au|sg|ca)?[$€£¥₩₹]\\s*)${RANGE_NUM_PATTERN}(?:\\s*${RANGE_UNIT_PATTERN}\\b)?|${RANGE_NUM_PATTERN}\\s*${RANGE_UNIT_PATTERN}\\b)`,
 );
 
 function isExcludedClause(rawClause: string, normClause: string): boolean {
@@ -1378,13 +1394,17 @@ interface AnalyzedCommitmentLine {
   hasContinuationAmountClause: boolean;
 }
 
-function filterNonBaseValueAmounts(
+function filterNonPaymentAmounts(
   clause: string,
   rawMatches: readonly IndexedMoneyAmount[],
 ): IndexedMoneyAmount[] {
   return rawMatches.filter((m) => {
     const beforeMatch = normalizeAsciiCorpus(clause.slice(Math.max(0, m.index - 40), m.index));
-    return !BASE_VALUE_LABEL_BEFORE_RE.test(beforeMatch);
+    if (BASE_VALUE_LABEL_BEFORE_RE.test(beforeMatch)) return false;
+    if (ADJUSTMENT_LABEL_BEFORE_RE.test(beforeMatch)) return false;
+    const afterMatch = normalizeAsciiCorpus(clause.slice(m.endIndex, Math.min(clause.length, m.endIndex + 24)));
+    if (ADJUSTMENT_LABEL_AFTER_RE.test(afterMatch)) return false;
+    return true;
   });
 }
 
@@ -1407,7 +1427,7 @@ function analyzePaymentCommitmentLine(text: string): AnalyzedCommitmentLine | nu
       fallbackDeadlineClauses.push(clause);
     } else if (
       committedClauses.length > 0 &&
-      (filterNonBaseValueAmounts(clause, collectMeetingMoneyAmounts(clause)).length > 0 ||
+      (filterNonPaymentAmounts(clause, collectMeetingMoneyAmounts(clause)).length > 0 ||
         PROPORTIONAL_PAYMENT_RE.test(normClause))
     ) {
       // Later non-committed clause carrying another non-base-value amount (e.g. comma-separated installment
@@ -1453,8 +1473,8 @@ function selectCommittedMoneyAmount(committedClauses: readonly string[]): Parsed
       return null;
     }
 
-    // Exclude amounts explicitly labeled as contract/order/total base value ("Với hợp đồng 500 triệu khách sẽ đặt cọc trước 30/12").
-    const matches = filterNonBaseValueAmounts(clause, rawMatches);
+    // Exclude amounts explicitly labeled as contract/order/total base value or discount/fee/penalty adjustments.
+    const matches = filterNonPaymentAmounts(clause, rawMatches);
     if (matches.length === 0) continue;
 
     // Always require the promised amount to follow the commitment verb (or the explicit future-commitment verb when
@@ -1528,10 +1548,11 @@ export function extractMeetingPaymentPromises(input: {
     fallbackDueDate?: string | null | undefined;
   }) => {
     // Analyze, parse money/currency/dates, and dedupe on the FULL sanitized text (up to RESULT_DECISION_MAX = 500 chars)
-    // so amounts or foreign currency tags straddling character 300 are never truncated; only truncate display `citedText`.
+    // while preserving line breaks for clause splitting; only truncate display `citedText`.
     const fullText = sanitizeBridgeText(candidate.rawText);
-    if (!fullText) return;
-    const analyzed = analyzePaymentCommitmentLine(fullText);
+    const multilineText = sanitizeMultilineBridgeText(candidate.rawText);
+    if (!fullText || !multilineText) return;
+    const analyzed = analyzePaymentCommitmentLine(multilineText);
     if (!analyzed) return;
 
     const citedText = sliceCodePoints(fullText, 300);
@@ -1602,14 +1623,14 @@ export function extractMeetingPaymentPromises(input: {
   // Recorder-only check for unpublished draft promises (never returning draft content or amounts).
   let hasUnpublishedDraftPromises = false;
   for (const draftDecision of results.draft?.decisions ?? []) {
-    if (typeof draftDecision === 'string' && analyzePaymentCommitmentLine(sanitizeBridgeText(draftDecision)) !== null) {
+    if (typeof draftDecision === 'string' && analyzePaymentCommitmentLine(sanitizeMultilineBridgeText(draftDecision)) !== null) {
       hasUnpublishedDraftPromises = true;
       break;
     }
   }
   if (!hasUnpublishedDraftPromises) {
     for (const item of results.items) {
-      if (item.stage === 'draft' && item.status !== 'dismissed' && analyzePaymentCommitmentLine(sanitizeBridgeText(item.title)) !== null) {
+      if (item.stage === 'draft' && item.status !== 'dismissed' && analyzePaymentCommitmentLine(sanitizeMultilineBridgeText(item.title)) !== null) {
         hasUnpublishedDraftPromises = true;
         break;
       }

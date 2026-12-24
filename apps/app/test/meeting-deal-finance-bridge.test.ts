@@ -303,6 +303,37 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
         });
         expect(stillUnresolved.reasons).toContain('unresolved_pricing_objection');
       }
+
+      // Multi-line summaries preserve line breaks before clause splitting so negation does not leak across lines
+      const multilineObjection = evaluateDealMeetingRisk({
+        deal: makeDeal({ updatedAt: '2026-12-24T00:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Họp giá nhiều dòng',
+            startedAt: '2026-12-24T00:00:00.000Z',
+            openItems: 0,
+            publishedSummary: 'Khách chưa quyết định\nGiá cao',
+          },
+        ],
+        now: NOW,
+      });
+      expect(multilineObjection.reasons).toContain('unresolved_pricing_objection');
+
+      const multilineResolution = evaluateDealMeetingRisk({
+        deal: makeDeal({ updatedAt: '2026-12-24T00:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Họp giá nhiều dòng đã chốt',
+            startedAt: '2026-12-24T00:00:00.000Z',
+            openItems: 0,
+            publishedSummary: 'Ban đầu thấy giá hơi cao\nChưa chốt phạm vi\nĐã chốt giá',
+          },
+        ],
+        now: NOW,
+      });
+      expect(multilineResolution.risk).toBe('none');
     });
 
     it('escalates past_expected_close to high risk and ignores expectedClose equal to Vietnam today', () => {
@@ -775,6 +806,36 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(commaInstallmentsAndSignDate.promises[0]).toMatchObject({ amount: null, dueDate: null });
       expect(commaInstallmentsAndSignDate.promises[1]).toMatchObject({ amount: '40000000', dueDate: null });
       expect(commaInstallmentsAndSignDate.promises[2]).toMatchObject({ amount: '50000000', dueDate: '2026-12-30' });
+
+      // Discounts/fees/penalties are never prefilled as unitPrice, alternatives ("hoặc"/"or") fail closed,
+      // and "Giám đốc" is never misclassified as "giảm".
+      const discountsAndAlternatives = extractMeetingPaymentPromises({
+        results: makeResults({
+          published: {
+            id: RESULT_ID_PUB,
+            feature: 'meetings.summary',
+            stage: 'published',
+            summary: '',
+            decisions: [
+              'Khách sẽ thanh toán trước 30/12/2026 nếu được giảm 5 triệu',
+              'Khách cam kết thanh toán 50 triệu sau khi giảm 5 triệu trước 30/12/2026',
+              'Khách sẽ thanh toán 50 hoặc 100 triệu trước 30/12/2026',
+              'Client will pay 500 or 1,000 USD by 30/12/2026',
+              'Giám đốc cam kết thanh toán 50 triệu trước 30/12/2026',
+            ],
+            tainted: false,
+            updatedAt: '2026-12-24T03:00:00.000Z',
+          },
+        }),
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(discountsAndAlternatives.promises).toHaveLength(5);
+      expect(discountsAndAlternatives.promises[0]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(discountsAndAlternatives.promises[1]).toMatchObject({ amount: '50000000', dueDate: '2026-12-30' });
+      expect(discountsAndAlternatives.promises[2]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(discountsAndAlternatives.promises[3]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(discountsAndAlternatives.promises[4]).toMatchObject({ amount: '50000000', dueDate: '2026-12-30' });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {
