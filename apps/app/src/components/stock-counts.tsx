@@ -493,7 +493,7 @@ export function StockCounts({
           <div className="flex items-center gap-1.5">
             <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
             <InfoPopover label={t('title')} side="bottom" align="start">
-              {t(`hintInfo${chart}`)}
+              {t(chart ? 'hintGlobalInfo' : 'hintInfo')}
             </InfoPopover>
           </div>
           <p className="max-w-3xl text-sm text-subtle-foreground">{t(`hint${chart}`)}</p>

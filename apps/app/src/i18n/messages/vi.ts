@@ -13501,7 +13501,7 @@ export const vi = {
       hint: 'Nhập số thực đếm theo ngày; chênh lệch hạch toán 632/1381/3381 khi duyệt.',
       hintGlobal: 'Nhập số thực đếm theo ngày; chênh lệch hạch toán 5000/1120/2390 khi duyệt.',
       hintInfo: 'Đếm hàng ngày nào thì nhập số thực đếm của ngày đó; chênh lệch so với sổ được tính theo giá vốn bình quân của tháng và ghi sổ sau khi chủ sở hữu hoặc quản trị viên duyệt. Hao hụt trong định mức vào 632, phần vượt định mức vào 1381 chờ xử lý, hàng thừa vào 3381. Lần kiểm kê đã xác nhận không sửa được; nếu sai, kiểm kê lại. Sổ sách của ngày đếm gồm cả phát sinh ghi cùng ngày; nếu có phát sinh mới ghi ngày đó trước khi duyệt, đề xuất phải lập lại.',
-      hintInfoGlobal: 'Đếm hàng ngày nào thì nhập số thực đếm của ngày đó; chênh lệch so với sổ được tính theo giá vốn bình quân của tháng và ghi sổ sau khi chủ sở hữu hoặc quản trị viên duyệt. Hao hụt trong định mức vào 5000, phần vượt định mức vào 1120 chờ xử lý, hàng thừa vào 2390. Lần kiểm kê đã xác nhận không sửa được; nếu sai, kiểm kê lại. Sổ sách của ngày đếm gồm cả phát sinh ghi cùng ngày; nếu có phát sinh mới ghi ngày đó trước khi duyệt, đề xuất phải lập lại.',
+      hintGlobalInfo: 'Đếm hàng ngày nào thì nhập số thực đếm của ngày đó; chênh lệch so với sổ được tính theo giá vốn bình quân của tháng và ghi sổ sau khi chủ sở hữu hoặc quản trị viên duyệt. Hao hụt trong định mức vào 5000, phần vượt định mức vào 1120 chờ xử lý, hàng thừa vào 2390. Lần kiểm kê đã xác nhận không sửa được; nếu sai, kiểm kê lại. Sổ sách của ngày đếm gồm cả phát sinh ghi cùng ngày; nếu có phát sinh mới ghi ngày đó trước khi duyệt, đề xuất phải lập lại.',
       new: 'Tạo lần kiểm kê',
       date: 'Ngày kiểm kê',
       norm: 'Định mức hao hụt (%)',
