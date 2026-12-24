@@ -353,6 +353,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Free-text notes on a contact or target account profile that may name or hold contact details of a person (#9551)',
   },
+  // Customer loyalty manual VIP override reason (#12391, Wave F5): free text cleared for erased person contacts and mention-redacted on free-text match.
+  'ludy_crm.party_loyalty.manual_override_reason': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional free-text reason recorded for a manual customer loyalty tier override; cleared on PDPL erasure of the person contact or redacted on free-text match (#12391)',
+  },
   // CRM Contact & Company profile tags (#11198): free-text labels cleared for erased persons and matching tags removed on mention redaction.
   'ludy_crm.party_profile.tags': {
     kind: 'free_text',
@@ -5429,6 +5435,45 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // Customer loyalty manual override reason (#12391, Wave F5): add person-linked manual_override_reason not already matched by the generic free-text scan above.
+  const seenPartyLoyaltyReasonIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.party_loyalty.manual_override_reason' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const partyLoyaltyReasonEntry = PERSONAL_DATA_COLUMNS['ludy_crm.party_loyalty.manual_override_reason'];
+  const partyLoyaltyReasons = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT pl.id,
+           pg_catalog.jsonb_build_object(
+             'id', pl.id,
+             'party_id', pl.party_id,
+             'effective_tier_code', pl.effective_tier_code,
+             'manual_override_reason', pl.manual_override_reason
+           ) AS row
+      FROM ludy_crm.party_loyalty pl
+      JOIN ludy_kernel.party lp ON lp.org_id = pl.org_id AND lp.id = pl.party_id
+     WHERE pl.org_id = ${orgId}::uuid
+       AND pl.manual_override_reason IS NOT NULL
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = pl.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY pl.updated_at DESC, pl.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (partyLoyaltyReasons.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of partyLoyaltyReasons.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenPartyLoyaltyReasonIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.party_loyalty.manual_override_reason',
+      handling: partyLoyaltyReasonEntry.handling,
+      reason: partyLoyaltyReasonEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // CRM Contact & Company profile tags (#11198): add person-linked non-empty tags not already matched by the generic free-text scan above.
   const seenPartyProfileTagIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.party_profile.tags' && m.rowId !== null).map((m) => m.rowId!),
@@ -5882,6 +5927,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.company_dossier.unverified_and_questions',
   'ludy_crm.party_profile.target_notes',
   'ludy_crm.party_profile.tags',
+  'ludy_crm.party_loyalty.manual_override_reason',
   'ludy_crm.custom_field_definition.name',
   'ludy_crm.custom_field_definition.options',
   'ludy_crm.custom_field_value.text_value',
@@ -6570,6 +6616,28 @@ export const personalDataErase = defineCommand({
                    (pg_catalog.cardinality(o.tags) > 0) AS had_tags`.execute(ctx.trx);
       add('ludy_crm.party_profile.target_notes', clearedPersonProfiles.filter((r) => r.had_notes).length);
       add('ludy_crm.party_profile.tags', clearedPersonProfiles.filter((r) => r.had_tags).length);
+      // Customer loyalty manual override reason (#12391, Wave F5): clear free-text override reason across the erased person party's canonical merge cluster (keeper and merged duplicates).
+      const { rows: clearedPartyLoyaltyReasons } = await sql<{ id: string }>`
+        UPDATE ludy_crm.party_loyalty pl
+           SET manual_override_reason = NULL,
+               updated_at = ${ctx.now}
+         WHERE pl.org_id = ${ctx.orgId}::uuid
+           AND pl.manual_override_reason IS NOT NULL
+           AND pl.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = pl.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = pl.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )
+         RETURNING pl.id`.execute(ctx.trx);
+      add('ludy_crm.party_loyalty.manual_override_reason', clearedPartyLoyaltyReasons.length);
       // CRM Custom Fields marked data_class = 'pii' (#12122): delete values belonging to erased person contacts or their deals.
       const { rows: deletedPiiCustomFieldValues } = await sql<{ id: string }>`
         DELETE FROM ludy_crm.custom_field_value cfv
@@ -11060,6 +11128,18 @@ export const personalDataErase = defineCommand({
            AND ${profileMentionPred}
          RETURNING pp.id`.execute(ctx.trx);
       add('ludy_crm.party_profile.target_notes', redactedProfileNotes.length);
+
+      // Customer loyalty manual override reason (#12391, Wave F5): redact free-text mentions when not a short number.
+      const loyaltyReasonMentionPred = freeTextMatch(probe, sql.ref('pl.manual_override_reason'));
+      const { rows: redactedLoyaltyReasons } = await sql<{ id: string }>`
+        UPDATE ludy_crm.party_loyalty pl
+           SET manual_override_reason = NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pl.manual_override_reason'), REDACTED_MARK)}, 300)), ''),
+               updated_at = ${ctx.now}
+         WHERE pl.org_id = ${ctx.orgId}::uuid
+           AND pl.manual_override_reason IS NOT NULL
+           AND ${loyaltyReasonMentionPred}
+         RETURNING pl.id`.execute(ctx.trx);
+      add('ludy_crm.party_loyalty.manual_override_reason', redactedLoyaltyReasons.length);
 
       // CRM Contact & Company profile tags (#11198): remove matching tags (or clear all tags when the value spans across tags) when not a short number.
       const profileTagsText = sql`pg_catalog.array_to_string(pp.tags, ' ')`;

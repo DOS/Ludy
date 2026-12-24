@@ -225,6 +225,7 @@ import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/m
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
+import { loyaltyAi, suggestLoyaltyCampaignForOrg, suggestLoyaltyMessageForParty } from './loyalty-ai.ts';
 import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './conversation-task-ai.ts';
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
@@ -2168,6 +2169,15 @@ export function createRpcHandler(
   const orderPaymentCoworker = orderPaymentAi(
     conversationReader?.orderPaymentReminderWords
       ? { orderPaymentReminderWords: conversationReader.orderPaymentReminderWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const loyaltyCoworker = loyaltyAi(
+    conversationReader?.loyaltyMessageWords || conversationReader?.loyaltyCampaignWords
+      ? {
+          ...(conversationReader.loyaltyMessageWords ? { loyaltyMessageWords: conversationReader.loyaltyMessageWords.bind(conversationReader) } : {}),
+          ...(conversationReader.loyaltyCampaignWords ? { loyaltyCampaignWords: conversationReader.loyaltyCampaignWords.bind(conversationReader) } : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -6425,6 +6435,23 @@ export function createRpcHandler(
         resume: os.crm.retainers.resume.handler(crmCommand('crm.retainer.resume')),
         cancel: os.crm.retainers.cancel.handler(crmCommand('crm.retainer.cancel')),
       },
+      loyalty: {
+        tiers: os.crm.loyalty.tiers.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.loyalty.tiers.list', {}, { actor, orgId })),
+        ),
+        saveTiers: os.crm.loyalty.saveTiers.handler(crmCommand('crm.loyalty.tiers.save')),
+        getParty: os.crm.loyalty.getParty.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.loyalty.party.get', input, { actor, orgId })),
+        ),
+        setOverride: os.crm.loyalty.setOverride.handler(crmCommand('crm.loyalty.override.set')),
+        recompute: os.crm.loyalty.recompute.handler(crmCommand('crm.loyalty.recompute')),
+        suggestMessage: os.crm.loyalty.suggestMessage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestLoyaltyMessageForParty(runtime, loyaltyCoworker, orgId, actor, input)),
+        ),
+        suggestCampaign: os.crm.loyalty.suggestCampaign.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestLoyaltyCampaignForOrg(runtime, loyaltyCoworker, orgId, actor, input)),
+        ),
+      },
       customerPortal: {
         listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.customer_portal.links_list', input, { actor, orgId })),
@@ -9112,10 +9139,56 @@ export function createRpcHandler(
       create: os.parties.create.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.create', input, { actor, orgId }))),
       update: os.parties.update.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.update', input, { actor, orgId }))),
       markDuplicate: os.parties.markDuplicate.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => runtime.execute('kernel.party.mark_duplicate', input, { actor, orgId })),
+        inOrg(context, async (orgId, actor) => {
+          const res = await runtime.execute<{ partyId: string; keepId: string }>('kernel.party.mark_duplicate', input, { actor, orgId });
+          try {
+            await runtime.execute(
+              'crm.loyalty.recompute',
+              { partyId: res.keepId, adoptDuplicatePartyId: res.partyId },
+              { actor, orgId },
+            );
+          } catch (err) {
+            if (!(err instanceof DomainError && err.code === 'MODULE_OFF')) {
+              console.warn('[crm.loyalty] post-markDuplicate recompute failed', {
+                orgId,
+                keepId: res.keepId,
+                duplicateId: res.partyId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
+          return res;
+        }),
       ),
       unmarkDuplicate: os.parties.unmarkDuplicate.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => runtime.execute('kernel.party.unmark_duplicate', input, { actor, orgId })),
+        inOrg(context, async (orgId, actor) => {
+          let formerKeeperId: string | null = null;
+          try {
+            const before = await runtime.query<{ partyId: string }>('crm.loyalty.party.get', { partyId: input.partyId }, { actor, orgId });
+            if (before.partyId && before.partyId !== input.partyId) {
+              formerKeeperId = before.partyId;
+            }
+          } catch {
+            // Best-effort lookup when CRM module is disabled or party is unknown.
+          }
+          const res = await runtime.execute<{ partyId: string }>('kernel.party.unmark_duplicate', input, { actor, orgId });
+          try {
+            await runtime.execute('crm.loyalty.recompute', { partyId: res.partyId }, { actor, orgId });
+            if (formerKeeperId && formerKeeperId !== res.partyId) {
+              await runtime.execute('crm.loyalty.recompute', { partyId: formerKeeperId }, { actor, orgId });
+            }
+          } catch (err) {
+            if (!(err instanceof DomainError && err.code === 'MODULE_OFF')) {
+              console.warn('[crm.loyalty] post-unmarkDuplicate recompute failed', {
+                orgId,
+                partyId: res.partyId,
+                formerKeeperId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
+          return res;
+        }),
       ),
       setCompany: os.parties.setCompany.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.set_company', input, { actor, orgId }))),
       duplicateHints: os.parties.duplicateHints.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.duplicate_hints', {}, { actor, orgId }))),

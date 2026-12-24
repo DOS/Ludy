@@ -497,6 +497,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_promo_codes.sql',
       // #12389 (Wave F3 Unified Customer Self-Service Hub): org_purge restates the full table list adding ludy_crm.customer_portal_link ahead of ludy_crm.sales_order_link, preserving the meetings translation policy intact.
       'ludy_crm_customer_portal.sql',
+      // #12391 (Wave F5 customer loyalty tiers & repeat-buyer LTV): org_purge restates the full table list adding ludy_crm.party_loyalty and ludy_crm.loyalty_tier ahead of ludy_crm.party_profile, preserving the meetings translation policy intact.
+      'ludy_crm_loyalty_tiers.sql',
     ]);
   });
 });

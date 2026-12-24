@@ -305,6 +305,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.company_dossier.party_id',
       // Target Accounts & Contact Lifecycle Stage profile (#9551 Slice 2) attaches lifecycle/target metadata to any party (person or organization) without reading party.kind.
       'ludy_crm.party_profile.party_id',
+      // Customer loyalty tiers & repeat-buyer LTV projection (#12391, Wave F5) attaches loyalty/LTV metrics to any canonical customer party without reading party.kind.
+      'ludy_crm.party_loyalty.party_id',
       // Event-driven Dy pre-staged action bundles (#9313) cache the canonical deal party_id for PDPL erasure/filtering without reading party.kind.
       'ludy_crm.dy_action_bundle.party_id',
       // Wake-driven Dy pre-meeting brief drafts (#9751) attach a pre-meeting brief to a canonical party without reading party.kind.

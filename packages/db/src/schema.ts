@@ -1923,6 +1923,17 @@ export type CrmRetainerCycleTable = Refine<
     ai_origin: Generated<(typeof CRM_RETAINER_CYCLE_AI_ORIGINS)[number]>;
   }
 >;
+// Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5).
+export const CRM_LOYALTY_WINDOW_MODES = ['rolling_12m', 'lifetime'] as const;
+export const CRM_LOYALTY_ACCENT_COLORS = ['slate', 'sky', 'amber', 'violet', 'emerald', 'rose'] as const;
+export type CrmLoyaltyTierTable = Refine<
+  G.CrmLoyaltyTierTable,
+  {
+    window_mode: Generated<(typeof CRM_LOYALTY_WINDOW_MODES)[number]>;
+    accent_color: Generated<(typeof CRM_LOYALTY_ACCENT_COLORS)[number]>;
+  }
+>;
+export type CrmPartyLoyaltyTable = G.CrmPartyLoyaltyTable;
 // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
 export const CRM_PROMO_DISCOUNT_KINDS = ['percent', 'fixed'] as const;
 export const CRM_PROMO_STATUSES = ['active', 'paused', 'archived'] as const;
@@ -5225,8 +5236,10 @@ type Refined = Tables<{
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_loyalty': CrmPartyLoyaltyTable;
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;

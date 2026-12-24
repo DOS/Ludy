@@ -2278,6 +2278,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.quote_suggest');
     cover('crm.chat_order_suggest');
     cover('crm.order_payment_reminder');
+    cover('crm.loyalty_message_suggest');
+    cover('crm.loyalty_campaign_suggest');
     cover('crm.booking_deposit_reminder');
     cover('crm.customer_portal_suggest');
     cover('crm.followup_draft');
@@ -2354,6 +2356,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         crmFollowup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         orderPaymentReminder: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        loyaltyMessage: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        loyaltyCampaign: async () => ({
+          output: {
+            subject: c.poisonedOutput,
+            preheader: 'Cam on quy khach.',
+            lead: c.poisonedOutput,
+            closing: 'Cam on quy khach.',
+          },
+          usage: zeroUsage,
+        }),
         customerPortalSuggest: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         crmRetainerRenewal: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         meetingBrief: async () => ({
@@ -2465,6 +2477,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `orderPaymentReminder ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.loyaltyMessageWords(
+            { locale: 'vi', kind: 'tier_upgrade', hasNextTier: true },
+            ['Lan'],
+          )
+        ).kind,
+        `loyaltyMessage ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.loyaltyCampaignWords(
+            { locale: 'vi', hasMinLtv: true, repeatBuyer: true },
+            ['Lan'],
+          )
+        ).kind,
+        `loyaltyCampaign ${c.id}`,
       ).toBe('none');
       expect(
         (

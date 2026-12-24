@@ -505,6 +505,22 @@ function createStubRuntime() {
     rank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     followup: async () => ({ output: { lead: 'Cam on quy khach da tham du cuoc hop.', closing: 'Tran trong.' }, usage: zeroUsage }),
     meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: 'Cam on anh/chi nhieu.' }, usage: zeroUsage }),
+    loyaltyMessage: async () => ({
+      output: {
+        lead: 'Dạ em cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng bên em ạ.',
+        closing: 'Anh/chị cần hỗ trợ ưu tiên cứ nhắn em ngay nhé.',
+      },
+      usage: zeroUsage,
+    }),
+    loyaltyCampaign: async () => ({
+      output: {
+        subject: 'Tri ân khách hàng thân thiết',
+        preheader: 'Ưu tiên chăm sóc dành riêng cho anh/chị',
+        lead: 'Cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng bên em trong thời gian qua.',
+        closing: 'Anh/chị có thể phản hồi email này bất cứ khi nào cần hỗ trợ nhé.',
+      },
+      usage: zeroUsage,
+    }),
     projectWeeklyStatus: async () => ({
       output: {
         sentences: [

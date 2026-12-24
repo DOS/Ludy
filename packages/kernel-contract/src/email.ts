@@ -2,6 +2,7 @@
 // The Email module's contract (email plan docs/plan/email.md section 3.4-3.5, issues #540, #541):
 // sender domains, block templates, immutable published template versions, sandboxed preview, and message log.
 import { z } from 'zod';
+import { LOYALTY_TIERS_MAX, zLoyaltyAmount, zLoyaltyTierCode } from './crm-loyalty.ts';
 import { EMAIL_UTM_MAX_LENGTH, EMAIL_UTM_PARAM_PATTERN } from './email-utm.ts';
 import { zMcpWakeUrl } from './mcp.ts';
 import { zId } from './schemas.ts';
@@ -1155,6 +1156,10 @@ export const zEmailSegmentFilter = z.strictObject({
   receivedWithinDays: z.number().int().min(EMAIL_SEGMENT_MIN_DAYS).max(EMAIL_SEGMENT_MAX_DAYS).optional(),
   clickedWithinDays: z.number().int().min(EMAIL_SEGMENT_MIN_DAYS).max(EMAIL_SEGMENT_MAX_DAYS).optional(),
   neverEmailed: z.boolean().optional(),
+  // Customer Loyalty Tier & repeat-buyer LTV rules (#12391, Wave F5).
+  loyaltyTiers: z.array(zLoyaltyTierCode).min(1).max(LOYALTY_TIERS_MAX).optional(),
+  minLtv: zLoyaltyAmount.optional(),
+  repeatBuyer: z.boolean().optional(),
 });
 export type EmailSegmentFilter = z.infer<typeof zEmailSegmentFilter>;
 

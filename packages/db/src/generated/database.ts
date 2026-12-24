@@ -63,8 +63,10 @@ export interface LudyCrmSchema {
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_loyalty': CrmPartyLoyaltyTable;
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
@@ -1571,6 +1573,23 @@ export interface CrmImportRowTable {
   custom_fields: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
+/** ludy_crm.loyalty_tier */
+export interface CrmLoyaltyTierTable {
+  org_id: string;
+  id: string;
+  code: string;
+  name: string;
+  min_spend: Generated<string>;
+  currency: Generated<string>;
+  window_mode: Generated<string>;
+  accent_color: Generated<string>;
+  position: Generated<number>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.order_zns_template */
 export interface CrmOrderZnsTemplateTable {
   org_id: string;
@@ -1598,6 +1617,30 @@ export interface CrmPartyAttentionSeenTable {
   target_id: ColumnType<string, string, NotGranted>;
   seen_event_at: ColumnType<Date, Date | string, Date | string>;
   seen_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.party_loyalty */
+export interface CrmPartyLoyaltyTable {
+  org_id: string;
+  id: string;
+  party_id: string;
+  currency: Generated<string>;
+  ltv_total: Generated<string>;
+  window_spend: Generated<string>;
+  order_count: Generated<number>;
+  window_order_count: Generated<number>;
+  last_order_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  computed_tier_id: string | null;
+  computed_tier_code: Generated<string>;
+  manual_tier_id: string | null;
+  manual_override_reason: string | null;
+  effective_tier_id: string | null;
+  effective_tier_code: Generated<string>;
+  previous_tier_code: string | null;
+  tier_upgraded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  computed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.party_profile */
