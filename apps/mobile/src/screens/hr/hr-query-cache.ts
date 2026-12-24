@@ -77,6 +77,22 @@ export function hrJobPayChangeLocationsQueryKey(
   ] as const;
 }
 
+export function hrJobPayChangeQueueLocationsQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  entityIdsKey = '',
+) {
+  return [
+    ...HR_JOB_PAY_CHANGE_QUERY_PREFIX,
+    'queue-locations',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    entityIdsKey,
+  ] as const;
+}
+
 export function hrJobPayChangeTimelineQueryKey(
   serverUrl: string,
   orgSlug: string,

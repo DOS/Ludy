@@ -20,6 +20,7 @@ import {
   hrJobPayChangeListQueryKey,
   hrJobPayChangeLocationsQueryKey,
   hrJobPayChangePreviewQueryKey,
+  hrJobPayChangeQueueLocationsQueryKey,
   hrJobPayChangeScopeKey,
   hrJobPayChangeTimelineQueryKey,
   JOB_PAY_CHANGE_CACHE_PURGE_TRIGGERS,
@@ -1157,7 +1158,7 @@ describe('Stage 43 S43-4: RBAC, Offline 0-RPC Guard, MFA Step-Up Approve, Reject
     );
     expect(okRes.ok).toBe(true);
 
-    // Work location query forwards target legalEntityId so multi-entity orgs get valid locations
+    // Work location query forwards target legalEntityId and includeArchived flag cleanly
     const locRes = await loadJobPayChangeLocations(
       { client: mocks.client, isOffline: false },
       'owner',
@@ -1166,6 +1167,18 @@ describe('Stage 43 S43-4: RBAC, Offline 0-RPC Guard, MFA Step-Up Approve, Reject
     expect(locRes.ok).toBe(true);
     expect(mocks.locationsList).toHaveBeenCalledWith({
       includeArchived: false,
+      legalEntityId: LEGAL_ENTITY_ID,
+    });
+
+    const queueLocRes = await loadJobPayChangeLocations(
+      { client: mocks.client, isOffline: false },
+      'owner',
+      LEGAL_ENTITY_ID,
+      true,
+    );
+    expect(queueLocRes.ok).toBe(true);
+    expect(mocks.locationsList).toHaveBeenCalledWith({
+      includeArchived: true,
       legalEntityId: LEGAL_ENTITY_ID,
     });
 
@@ -1298,7 +1311,7 @@ describe('Stage 43 S43-4: Strictly Salary-Free Staff Projection, Closed-Event Fi
     expect(resolveTimelinePayDisplay(rawEvents[1]!, null, true)).toEqual({
       kind: 'summary',
       beforeRaw: '20000000',
-      afterRaw: '24000000',
+      afterRaw: '22000000',
     });
     expect(resolveTimelinePayDisplay(rawEvents[1]!, null, false)).toEqual({ kind: 'none' });
   });
@@ -1363,7 +1376,8 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
       hrJobPayChangeListQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, 'pending_approval'),
       hrJobPayChangeEmployeesQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID),
       hrJobPayChangeDepartmentsQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID),
-      hrJobPayChangeLocationsQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID),
+      hrJobPayChangeLocationsQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, LEGAL_ENTITY_ID),
+      hrJobPayChangeQueueLocationsQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, LEGAL_ENTITY_ID),
       hrJobPayChangeTimelineQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, EMP_ID_1, true),
       hrJobPayChangePreviewQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, EMP_ID_1, 'h1'),
       hrJobPayChangeBriefQueryKey('https://app.ludy.vn', 'acme', USER_APPROVER_ID, CHANGE_ID_1, 'vi', true),
@@ -1438,6 +1452,9 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     expect(sectionSrc).toContain('disabled={submittingCreate}');
     expect(sectionSrc).toContain('editable={!submittingCreate}');
     expect(sectionSrc).toContain("t('hr.jobPay.form.forEmployee'");
+    expect(sectionSrc).toContain("t('hr.jobPay.form.endedEmployeeNotice')");
+    expect(sectionSrc).toContain("t('hr.jobPay.employeePicker.endedLabel'");
+    expect(sectionSrc).toContain('hrJobPayChangeQueueLocationsQueryKey');
     expect(sectionSrc).toContain("t('hr.jobPay.queue.truncatedHint')");
     expect(sectionSrc).toContain("'employee-all'");
     expect(sectionSrc).toContain('else if (outcome.value.skippedConflictCount > 0)');

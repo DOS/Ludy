@@ -33,8 +33,6 @@ export type HrJobPayChangePreviewInput = Parameters<LudyClient['hr']['jobPayChan
 export type HrJobPayChangePreviewResult = Awaited<
   ReturnType<LudyClient['hr']['jobPayChange']['preview']>
 >;
-export type HrJobPayChangeSnapshotFigure = HrJobPayChangePreviewResult['before'];
-export type HrJobPayChangeRiskFinding = HrJobPayChangePreviewResult['riskFindings'][number];
 
 export type HrJobPayChangeCreateInput = Parameters<LudyClient['hr']['jobPayChange']['create']>[0];
 export type HrJobPayChangeView = Awaited<ReturnType<LudyClient['hr']['jobPayChange']['create']>>;
@@ -73,7 +71,6 @@ export type HrJobPayDepartmentOption = HrJobPayDepartmentListResult[number];
 export type HrJobPayWorkLocationListResult = Awaited<
   ReturnType<LudyClient['hr']['workLocations']['list']>
 >;
-export type HrJobPayWorkLocationOption = HrJobPayWorkLocationListResult['locations'][number];
 
 export const HR_JOB_PAY_CHANGE_KINDS = [
   'raise',
@@ -122,16 +119,6 @@ export const HR_JOB_PAY_CHANGE_CHECK_CODES = [
   'large_compensation_delta',
 ] as const;
 export type HrJobPayChangeCheckCode = (typeof HR_JOB_PAY_CHANGE_CHECK_CODES)[number];
-
-export const HR_JOB_PAY_CHANGE_BRIEF_AI_REASONS = [
-  'ok',
-  'off',
-  'budget',
-  'rate_limited',
-  'refused',
-  'unavailable',
-  'not_requested',
-] as const;
 
 export const HR_TIMELINE_EVENT_KINDS = [
   'employment_started',
@@ -597,7 +584,7 @@ export function createEmptyJobPayChangeDraft(
  * from the latest state rather than a stale closure capture.
  */
 export function resetJobPayChangeDraftAfterCreate(
-  prev: Pick<JobPayChangeDraftForm, 'employeeId'>,
+  prev: JobPayChangeDraftForm,
   nextEffectiveOn: string,
 ): JobPayChangeDraftForm {
   return createEmptyJobPayChangeDraft(prev.employeeId, nextEffectiveOn);

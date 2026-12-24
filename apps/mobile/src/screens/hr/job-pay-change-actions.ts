@@ -111,6 +111,7 @@ export async function loadJobPayChangeLocations(
   deps: HrJobPayChangeActionDeps,
   role: OrgRole,
   legalEntityId?: string | null,
+  includeArchived = false,
 ): Promise<HrJobPayChangeOutcome<HrJobPayWorkLocationListResult>> {
   if (!canManageJobPayChanges(role)) {
     return { ok: false, reason: 'forbidden' };
@@ -121,7 +122,7 @@ export async function loadJobPayChangeLocations(
   const cleanEntity = legalEntityId?.trim() || undefined;
   try {
     const value = await deps.client.hr.workLocations.list({
-      includeArchived: false,
+      includeArchived,
       ...(cleanEntity ? { legalEntityId: cleanEntity } : {}),
     });
     return { ok: true, value };

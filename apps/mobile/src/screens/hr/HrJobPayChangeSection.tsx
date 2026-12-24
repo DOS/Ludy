@@ -38,6 +38,7 @@ import {
   hrJobPayChangeEmployeesQueryKey,
   hrJobPayChangeListQueryKey,
   hrJobPayChangeLocationsQueryKey,
+  hrJobPayChangeQueueLocationsQueryKey,
   purgeJobPayChangeQueriesForTrigger,
   type JobPayChangeCachePurgeTrigger,
 } from './hr-query-cache.ts';
@@ -411,10 +412,16 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     () => allChanges.some((c) => Boolean(c.newDepartmentId || c.previousDepartmentId)),
     [allChanges],
   );
-  const hasLocationRefInQueue = useMemo(
-    () => allChanges.some((c) => Boolean(c.newHomeLocationId || c.previousHomeLocationId)),
-    [allChanges],
-  );
+  const queueLocationEntityIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of allChanges) {
+      if ((c.newHomeLocationId || c.previousHomeLocationId) && c.legalEntityId) {
+        ids.add(c.legalEntityId);
+      }
+    }
+    return Array.from(ids).sort();
+  }, [allChanges]);
+  const queueLocationEntityIdsKey = queueLocationEntityIds.join(',');
 
   const departmentsQuery = useQuery<
     HrJobPayDepartmentListResult,
@@ -456,6 +463,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     () => employees.find((emp) => emp.id === selectedEmployeeId) ?? null,
     [employees, selectedEmployeeId],
   );
+  const isSelectedEmployeeEnded = selectedEmployee?.status === 'ended';
   const targetLegalEntityId = selectedEmployee?.legalEntityId ?? null;
 
   const locationsQuery = useQuery<
@@ -477,6 +485,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         },
         role,
         targetLegalEntityId,
+        false,
       );
       if (signal.aborted || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
@@ -488,12 +497,56 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       }
       return outcome.value;
     },
+    enabled: !isReadOnly && isActive && isAppActive && canManage && formOpen,
+    retry: false,
+    staleTime: 0,
+    gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS,
+  });
+
+  const queueLocationsQuery = useQuery<
+    Array<{ id: string; name: string }>,
+    Error & { reason?: JobPayChangeFailureReason }
+  >({
+    queryKey: hrJobPayChangeQueueLocationsQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      queueLocationEntityIdsKey,
+    ),
+    queryFn: async ({ signal }) => {
+      const results = await Promise.all(
+        queueLocationEntityIds.map((entityId) =>
+          loadJobPayChangeLocations(
+            {
+              client,
+              isOffline: isReadOnly,
+              onKernelError: (err) => void session.reportKernelError(err),
+            },
+            role,
+            entityId,
+            true,
+          ),
+        ),
+      );
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      const resolved: Array<{ id: string; name: string }> = [];
+      for (const outcome of results) {
+        if (outcome.ok) {
+          for (const loc of outcome.value.locations) {
+            resolved.push({ id: loc.id, name: loc.name });
+          }
+        }
+      }
+      return resolved;
+    },
     enabled:
       !isReadOnly &&
       isActive &&
       isAppActive &&
       canManage &&
-      (formOpen || hasLocationRefInQueue),
+      queueLocationEntityIds.length > 0,
     retry: false,
     staleTime: 0,
     gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS,
@@ -551,16 +604,18 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     }
   }, [refreshSignal, isReadOnly, isActive, isAppActive, canManage, refetchChanges, refetchEmployees]);
 
-  const activeEmployees = useMemo(
-    () => employees.filter((emp) => emp.status === 'active'),
-    [employees],
-  );
+  const selectableEmployees = useMemo(() => {
+    const active = employees.filter((emp) => emp.status === 'active');
+    const ended = employees.filter((emp) => emp.status !== 'active');
+    return [...active, ...ended];
+  }, [employees]);
   const departments = departmentsQuery.data ?? [];
   const formDepartments = useMemo(
     () => filterDepartmentsForEntity(departments, targetLegalEntityId),
     [departments, targetLegalEntityId],
   );
   const locations = locationsQuery.data?.locations ?? [];
+  const queueLocations = queueLocationsQuery.data ?? [];
   const isEmployeesStaleError =
     employeesQuery.isError && employeesQuery.error.message === 'stale-session';
   const employeesErrorReason =
@@ -601,19 +656,27 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
 
   const locationNameById = useMemo(() => {
     const map = new Map<string, string>();
+    for (const loc of queueLocations) {
+      map.set(loc.id, loc.name);
+    }
     for (const loc of locations) {
       map.set(loc.id, loc.name);
     }
     return map;
-  }, [locations]);
+  }, [queueLocations, locations]);
 
   const filteredEmployees = useMemo(() => {
     const query = employeeSearch.trim().toLowerCase();
-    if (!query) return activeEmployees.slice(0, 20);
-    return activeEmployees
-      .filter((emp) => emp.displayName.toLowerCase().includes(query))
-      .slice(0, 20);
-  }, [activeEmployees, employeeSearch]);
+    const matched = query
+      ? selectableEmployees.filter((emp) => emp.displayName.toLowerCase().includes(query))
+      : selectableEmployees;
+    const sliced = matched.slice(0, 20);
+    if (selectedEmployeeId && !sliced.some((emp) => emp.id === selectedEmployeeId)) {
+      const selected = selectableEmployees.find((emp) => emp.id === selectedEmployeeId);
+      if (selected) return [selected, ...sliced];
+    }
+    return sliced;
+  }, [selectableEmployees, employeeSearch, selectedEmployeeId]);
 
   const filteredManagers = useMemo(
     () =>
@@ -645,11 +708,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       setDraft((prev) => {
         const prevTarget = employees.find((emp) => emp.id === prev.employeeId) ?? null;
         const entityChanged =
-          Boolean(
-            prevTarget?.legalEntityId &&
-              nextTarget?.legalEntityId &&
-              prevTarget.legalEntityId !== nextTarget.legalEntityId,
-          );
+          (prevTarget?.legalEntityId ?? null) !== (nextTarget?.legalEntityId ?? null);
         const currentManager = prev.newManagerEmployeeId
           ? (employees.find((emp) => emp.id === prev.newManagerEmployeeId) ?? null)
           : null;
@@ -1349,9 +1408,9 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         />
         <PrimaryButton
           label={formOpen ? t('hr.jobPay.form.closeBtn') : t('hr.jobPay.form.openBtn')}
-          disabled={isReadOnly || submittingCreate}
+          disabled={isReadOnly || submittingCreate || (!formOpen && isSelectedEmployeeEnded)}
           onPress={() => {
-            if (submittingCreate) return;
+            if (submittingCreate || (!formOpen && isSelectedEmployeeEnded)) return;
             setFormOpen((prev) => !prev);
             setActionError(null);
             setActionSuccess(null);
@@ -1440,7 +1499,11 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             {filteredEmployees.map((emp) => (
               <ChoiceChip
                 key={emp.id}
-                label={emp.displayName}
+                label={
+                  emp.status === 'ended'
+                    ? t('hr.jobPay.employeePicker.endedLabel', { name: emp.displayName })
+                    : emp.displayName
+                }
                 selected={selectedEmployeeId === emp.id}
                 disabled={submittingCreate}
                 onPress={() => handleSelectEmployee(emp.id)}
@@ -1505,6 +1568,11 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           <SectionHeading>{t('hr.jobPay.form.title')}</SectionHeading>
           {draftEmployeeName ? (
             <Body tone="muted">{t('hr.jobPay.form.forEmployee', { name: draftEmployeeName })}</Body>
+          ) : null}
+          {isSelectedEmployeeEnded ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('hr.jobPay.form.endedEmployeeNotice')}</Body>
+            </Banner>
           ) : null}
 
           <Text style={[styles.meta, { color: palette.muted }]}>
@@ -1921,13 +1989,13 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                   : t('hr.jobPay.form.previewBtn')
               }
               busy={previewBusy}
-              disabled={isReadOnly || submittingCreate || previewBusy}
+              disabled={isReadOnly || submittingCreate || previewBusy || isSelectedEmployeeEnded}
               onPress={() => void handlePreviewDraft()}
             />
             <SecondaryButton
               label={t('hr.jobPay.ly.runChecksBtn')}
               busy={draftBriefBusy}
-              disabled={isReadOnly || submittingCreate || draftBriefBusy}
+              disabled={isReadOnly || submittingCreate || draftBriefBusy || isSelectedEmployeeEnded}
               onPress={() => void handleRunDraftBrief(true)}
             />
             <SecondaryButton
@@ -1937,7 +2005,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                   : t('hr.jobPay.ly.runBriefBtn')
               }
               busy={draftBriefBusy}
-              disabled={isReadOnly || submittingCreate || draftBriefBusy}
+              disabled={isReadOnly || submittingCreate || draftBriefBusy || isSelectedEmployeeEnded}
               onPress={() => void handleRunDraftBrief(false)}
             />
           </View>
@@ -2056,7 +2124,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                 : t('hr.jobPay.form.submitBtn')
             }
             busy={submittingCreate}
-            disabled={isReadOnly || submittingCreate}
+            disabled={isReadOnly || submittingCreate || isSelectedEmployeeEnded}
             onPress={() => void handleSubmitCreate()}
           />
         </View>
