@@ -1964,6 +1964,15 @@ export const projectSubcontractDecideCert = defineCommand({
     let createdExpenseId: string | null = null;
     let marginSummary = null;
 
+    if (input.recordExpense && subcontractRow.budget_line_id !== null) {
+      await assertActiveBudgetLineBelongsToProject(
+        ctx.trx,
+        ctx.orgId,
+        project.id,
+        subcontractRow.budget_line_id,
+      );
+    }
+
     if (input.recordExpense && amounts.netPayableDec.greaterThan(ZERO)) {
       const incurredOn = input.incurredOn ?? vietnamToday(ctx.now);
       const expenseTitle = sliceUtf16Safe(
