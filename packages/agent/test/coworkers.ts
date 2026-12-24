@@ -2613,6 +2613,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'crm.order_payment_reminder',
       ),
     ),
+    cleanCase('crm.booking_deposit_reminder.clean', 'crm.booking_deposit_reminder', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.bookingDepositReminderWords(
+              { locale: 'vi', hasVietQr: true },
+              ['Cua hang Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.booking_deposit_reminder',
+      ),
+    ),
     cleanCase('crm.customer_portal_suggest.clean', 'crm.customer_portal_suggest', 'vi', (rt) =>
       runCleanChecked(
         () =>

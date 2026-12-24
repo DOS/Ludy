@@ -21,7 +21,9 @@ import { cn } from '@ludy/ui/lib/utils';
 import { CopyBookingLinkButton, OpenBookingPageLink, bookingUrlOf } from '../components/booking-link.tsx';
 import { FormPanel } from '../components/form-panel.tsx';
 import { Empty, ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { formatMoney } from '../lib/format.ts';
 import { appOrigin, BOOKING_EVENT_TYPES_ID, bookingLinkOf } from '../lib/booking.ts';
 import {
   EMPTY_EVENT_TYPE_FILTER,
@@ -111,9 +113,13 @@ export function EventTypeForm({
   // (DESIGN.md §4.2, #2004); the server checks again.
   const ids = useId();
   const idOf = (field: EventTypeCheckedField) => `${ids}-${field}`;
-  const fields = useFieldErrors<EventTypeCheckedField>((field) =>
-    !eventTypeFieldInvalid(draft, field) ? null : field === 'coHostUserIds' ? t('coHostsNeeded') : t('numberInvalid'),
-  );
+  const fields = useFieldErrors<EventTypeCheckedField>((field) => {
+    if (!eventTypeFieldInvalid(draft, field)) return null;
+    if (field === 'coHostUserIds') return t('coHostsNeeded');
+    if (field === 'depositAmount') return t('depositAmountInvalid');
+    if (field === 'depositHoldMinutes') return t('depositHoldInvalid');
+    return t('numberInvalid');
+  });
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -223,6 +229,29 @@ export function EventTypeForm({
             {number('dueBackDays', t('dueBackAuto'))}
           </div>
           <p className="text-xs text-subtle-foreground">{t('dueBackHint')}</p>
+          {/* Opt-in VND deposit hold settings (#12388, Wave F2): defaults off so zero-setup event types stay unchanged. */}
+          <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3" data-testid="event-type-deposit-section">
+            <label className={cn('flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground', PHONE_TARGET)}>
+              <Checkbox
+                checked={draft.depositRequired}
+                onCheckedChange={(checked) => {
+                  const enabled = checked === true;
+                  setDraft((d) => ({ ...d, depositRequired: enabled }));
+                  fields.edit('depositAmount');
+                  fields.edit('depositHoldMinutes');
+                }}
+                data-testid="event-type-deposit-required"
+              />
+              <span>{t('fields.depositRequired')}</span>
+            </label>
+            <p className="text-xs text-subtle-foreground">{t('depositHint')}</p>
+            {draft.depositRequired && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {number('depositAmount', t('depositAmountPlaceholder'))}
+                {number('depositHoldMinutes', t('depositHoldPlaceholder'))}
+              </div>
+            )}
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
               {t('fields.host')}
@@ -314,6 +343,7 @@ function EventTypeRow({
   workspace?: boolean;
 }) {
   const t = useTranslations('eventTypes');
+  const { locale } = useLocaleSetting();
   const [editing, setEditing] = useState(false);
   const update = useMutation(
     orpc.crm.eventTypes.update.mutationOptions({
@@ -351,6 +381,11 @@ function EventTypeRow({
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-2 font-medium text-foreground">
             <span className="truncate">{type.title}</span>
+            {type.depositRequired && type.depositAmount && (
+              <Badge variant="outline" data-testid="event-type-deposit-badge">
+                {t('depositBadge', { amount: formatMoney(type.depositAmount, locale, 'VND') })}
+              </Badge>
+            )}
             {!type.active && <Badge variant="secondary">{t('archived')}</Badge>}
           </p>
           <p className="text-xs text-subtle-foreground">

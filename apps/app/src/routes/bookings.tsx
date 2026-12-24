@@ -99,10 +99,12 @@ function Actions({ booking, slug, zone, when }: { booking: BookingItem; slug: st
   const cancel = useMutation(orpc.crm.bookings.cancel.mutationOptions({ onSuccess: done }));
   const move = useMutation(orpc.crm.bookings.move.mutationOptions({ onSuccess: done }));
   const path = `/api/booking/${encodeURIComponent(slug)}/${encodeURIComponent(booking.eventType.slug)}`;
+  const canMove = booking.status === 'confirmed' && booking.eventType.active;
+  const canCancel = booking.status === 'confirmed' || (booking.status === 'awaiting_deposit' && booking.deposit?.status !== 'proposed');
   return (
     <>
       <div className="flex flex-wrap gap-1">
-        {booking.eventType.active ? (
+        {canMove ? (
           <Button
             size="sm"
             variant="outline"
@@ -115,17 +117,19 @@ function Actions({ booking, slug, zone, when }: { booking: BookingItem; slug: st
             {t('move')}
           </Button>
         ) : null}
-        <Button
-          size="sm"
-          variant="outline"
-          className={PHONE_TARGET}
-          onClick={() => {
-            cancel.reset();
-            setMode('cancel');
-          }}
-        >
-          {t('cancel')}
-        </Button>
+        {canCancel ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            onClick={() => {
+              cancel.reset();
+              setMode('cancel');
+            }}
+          >
+            {t('cancel')}
+          </Button>
+        ) : null}
       </div>
       <Dialog open={mode === 'cancel'} onOpenChange={(open) => !open && close()}>
         <DialogContent variant="destructive" closeLabel={tCommon('close')} data-testid="booking-cancel-dialog">
@@ -354,17 +358,62 @@ function BookingRow({
         <TableCell>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge
-              variant={b.status === 'confirmed' ? 'success' : b.status === 'no_show' ? 'warning' : 'outline'}
-              data-testid={b.status === 'no_show' ? 'booking-status-no-show' : undefined}
+              variant={
+                b.status === 'confirmed'
+                  ? 'success'
+                  : b.status === 'no_show' || b.status === 'awaiting_deposit'
+                    ? 'warning'
+                    : 'outline'
+              }
+              data-testid={
+                b.status === 'no_show'
+                  ? 'booking-status-no-show'
+                  : b.status === 'awaiting_deposit'
+                    ? 'booking-status-awaiting-deposit'
+                    : b.status === 'deposit_expired'
+                      ? 'booking-status-deposit-expired'
+                      : undefined
+              }
             >
-              {t(`status.${b.status === 'confirmed' ? 'confirmed' : b.status === 'no_show' ? 'no_show' : 'cancelled'}`)}
+              {t(
+                `status.${
+                  b.status === 'confirmed'
+                    ? 'confirmed'
+                    : b.status === 'no_show'
+                      ? 'no_show'
+                      : b.status === 'awaiting_deposit'
+                        ? 'awaiting_deposit'
+                        : b.status === 'deposit_expired'
+                          ? 'deposit_expired'
+                          : 'cancelled'
+                }`,
+              )}
             </Badge>
+            {b.deposit && b.deposit.status !== 'none' && (
+              <Badge
+                variant={
+                  b.deposit.status === 'paid'
+                    ? 'success'
+                    : b.deposit.status === 'proposed' || b.deposit.status === 'late_received'
+                      ? 'warning'
+                      : 'outline'
+                }
+                data-testid="booking-row-deposit-badge"
+              >
+                {t(`deposit.status.${b.deposit.status}`)}
+              </Badge>
+            )}
             {b.rebookInvitedAt !== null && (
               <Badge variant="outline" data-testid="booking-rebook-invited">
                 {t('rebookInvited')}
               </Badge>
             )}
           </div>
+          {b.deposit?.paymentCode && (
+            <p className="mt-1 font-mono text-xs text-muted-foreground" data-testid="booking-row-deposit-code">
+              {b.deposit.paymentCode}
+            </p>
+          )}
         </TableCell>
         <TableCell>
           <div className="space-y-1.5">
@@ -379,7 +428,9 @@ function BookingRow({
               >
                 {t('detail.open')}
               </Button>
-              {b.status === 'confirmed' && Date.parse(b.startsAt) > now && <Actions booking={b} slug={slug} zone={zone} when={when} />}
+              {(b.status === 'confirmed' || b.status === 'awaiting_deposit') && Date.parse(b.startsAt) > now && (
+                <Actions booking={b} slug={slug} zone={zone} when={when} />
+              )}
               {editor && b.status === 'confirmed' && ended && (
                 <Button
                   size="sm"
@@ -827,9 +878,11 @@ export function BookingsPage() {
                             data-testid="booking-filter-status"
                           >
                             <NativeSelectOption value="">{t('filters.any')}</NativeSelectOption>
+                            <NativeSelectOption value="awaiting_deposit">{t('status.awaiting_deposit')}</NativeSelectOption>
                             <NativeSelectOption value="confirmed">{t('status.confirmed')}</NativeSelectOption>
                             <NativeSelectOption value="cancelled">{t('status.cancelled')}</NativeSelectOption>
                             <NativeSelectOption value="no_show">{t('status.no_show')}</NativeSelectOption>
+                            <NativeSelectOption value="deposit_expired">{t('status.deposit_expired')}</NativeSelectOption>
                           </NativeSelect>
                         </div>
 

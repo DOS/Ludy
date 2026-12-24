@@ -194,6 +194,7 @@ export * from './einvoice-reason.ts';
 export * from './quote-lines.ts';
 export * from './chat-order-suggest.ts';
 export * from './order-payment-reminder.ts';
+export * from './booking-deposit-reminder.ts';
 export * from './customer-portal-suggest.ts';
 export * from './crm-followup.ts';
 export * from './crm-retainer-renewal.ts';

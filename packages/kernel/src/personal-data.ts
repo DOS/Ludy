@@ -6740,12 +6740,12 @@ export const personalDataErase = defineCommand({
            AND ev.kind = 'booking' AND ev.title IS DISTINCT FROM pg_catalog.left(et.title, 200)
         RETURNING ev.id`.execute(ctx.trx);
       add('ludy_kernel.calendar_event.title', retitled.length);
-      // Clear optional free-text note inside queued/sent rebook invite mail payloads for erased bookings (#8185).
+      // Clear optional free-text note inside queued/sent rebook invite and deposit mail payloads for erased bookings (#8185, #12388).
       const { rows: clearedRebookMails } = await sql<{ id: string }>`
         UPDATE ludy_kernel.mail_message
            SET payload = NULL
          WHERE org_id = ${ctx.orgId}::uuid
-           AND source = 'crm.booking.rebook_invite'
+           AND source IN ('crm.booking.rebook_invite', 'crm.booking.deposit_hold', 'crm.booking.deposit_remind')
            AND source_id = ANY(${bookings.map((b) => b.id)}::uuid[])
            AND payload IS NOT NULL
         RETURNING id`.execute(ctx.trx);

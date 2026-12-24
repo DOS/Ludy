@@ -2138,8 +2138,11 @@ export type ConversationAttachmentTable = Refine<
     ai_state: Generated<(typeof ATTACHMENT_AI_STATES)[number]>;
   }
 >;
-// Bookings of the public booking page (#1318, #8185): requested, then confirmed or refused by the worker; ended confirmed bookings may be marked no_show.
-export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;
+// Bookings of the public booking page (#1318, #8185, #12388): requested, then awaiting_deposit or confirmed or refused by the worker; expired unpaid holds move to deposit_expired; ended confirmed bookings may be marked no_show.
+export const BOOKING_STATUSES = ['pending', 'awaiting_deposit', 'confirmed', 'refused', 'cancelled', 'no_show', 'deposit_expired'] as const;
+export const BOOKING_DEPOSIT_STATUSES = ['none', 'pending', 'proposed', 'paid', 'expired', 'late_received', 'refund_marked'] as const;
+export const BOOKING_DEPOSIT_MATCH_SOURCES = ['bank_feed', 'payment_collection'] as const;
+export const BOOKING_DEPOSIT_PAID_SOURCES = ['bank_feed', 'payment_collection', 'manual'] as const;
 export const BOOKING_REFUSALS = ['taken', 'unavailable'] as const;
 // The Google Meet of a booking (C7, #1375).
 export const BOOKING_MEETING_STATES = ['none', 'pending', 'ready', 'failed'] as const;
@@ -2158,6 +2161,10 @@ export type CrmBookingTable = Refine<
   G.CrmBookingTable,
   {
     status: Generated<(typeof BOOKING_STATUSES)[number]>;
+    deposit_status: Generated<(typeof BOOKING_DEPOSIT_STATUSES)[number]>;
+    deposit_proposed_source: (typeof BOOKING_DEPOSIT_PAID_SOURCES)[number] | null;
+    deposit_dismissed_source: (typeof BOOKING_DEPOSIT_MATCH_SOURCES)[number] | null;
+    deposit_paid_source: (typeof BOOKING_DEPOSIT_PAID_SOURCES)[number] | null;
     refusal: (typeof BOOKING_REFUSALS)[number] | null;
     meeting_state: Generated<(typeof BOOKING_MEETING_STATES)[number]>;
     manage_action: (typeof BOOKING_MANAGE_ACTIONS)[number] | null;

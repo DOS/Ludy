@@ -7,12 +7,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN,
   BOOKING_MANAGE_TOKEN,
   BOOKING_ZNS_CONSENT_VERSION,
   DEFAULT_WORKING_HOURS,
   freeSlots,
   isTimeZone,
   mergePublicUtm,
+  sanitizePublicPaymentCollection,
   sanitizePublicUtmPayload,
   serializePublicUtmGuc,
   teamSlots,
@@ -20,17 +22,22 @@ import {
   zBookingManageAsk,
   zBookingRequest,
   zBookingStatus,
+  zPublicBookingDeposit,
+  zPublicBookingDepositVietQr,
   zonedDate,
   type BookingManage,
   type BookingPage,
   type BookingStatus,
   type EventTypeAssignment,
+  type PublicBookingDeposit,
+  type PublicBookingDepositVietQr,
   type PublicUtmFields,
   type WorkingHours,
 } from '@ludy/kernel-contract';
+import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import { verifyDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
-import { publicPageAllowed } from './public-page-gate.ts';
+import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 
 export const BOOKING_VIEWS_PER_MINUTE = 60;
 export const BOOKING_REQUESTS_PER_MINUTE = 5;
@@ -63,6 +70,10 @@ interface PageRow {
     horizonDays: number;
     dailyLimit: number | null;
     locationKind: BookingPage['eventType']['locationKind'];
+    depositRequired?: boolean;
+    depositAmount?: string | null;
+    depositCurrency?: string | null;
+    depositHoldMinutes?: number;
   };
   assignment: EventTypeAssignment;
   // Each host who may still host, lead first (#1373): their weekly hours and busy times, never who they are.
@@ -130,7 +141,21 @@ export async function bookingView(runtime: Runtime, org: string, type: string, r
   return {
     orgName: row.orgName,
     znsAvailable: row.znsAvailable ?? true,
-    eventType: { slug: t.slug, title: t.title, description: t.description, durationMin: t.durationMin, locationKind: t.locationKind },
+    eventType: {
+      slug: t.slug,
+      title: t.title,
+      description: t.description,
+      durationMin: t.durationMin,
+      locationKind: t.locationKind,
+      ...(t.depositRequired !== undefined
+        ? {
+            depositRequired: t.depositRequired,
+            depositAmount: t.depositRequired ? (t.depositAmount ?? null) : null,
+            depositCurrency: t.depositRequired ? ((t.depositCurrency ?? 'VND') as 'VND') : null,
+            depositHoldMinutes: t.depositHoldMinutes ?? 30,
+          }
+        : {}),
+    },
     slots: slots.map((x) => ({ start: new Date(x.start).toISOString(), end: new Date(x.end).toISOString() })),
   };
 }
@@ -207,6 +232,113 @@ export async function bookingRequest(runtime: Runtime, org: string, type: string
   return id ? { token } : null;
 }
 
+/** Fail-closed sanitizer for booking deposit VietQR & payment collection returned by public booking definers (#12388).
+ * Strictly withholds VietQR, bankNote, and pending paymentCollection whenever the hold is paid, proposed, expired,
+ * cancelled, partially collected, or Finance is not entitled/installed. */
+export function sanitizePublicBookingDeposit(
+  raw: unknown,
+  bookingStatus: string,
+  financeEntitled: boolean,
+  nowMs = Date.now(),
+): PublicBookingDeposit | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const status = typeof obj.status === 'string' ? obj.status : 'none';
+  if (status === 'none') return null;
+  const amount = typeof obj.amount === 'string' && /^\d{1,16}(\.\d{1,4})?$/.test(obj.amount.trim()) ? obj.amount.trim() : null;
+  const currency = typeof obj.currency === 'string' ? obj.currency.trim().toUpperCase() : null;
+  const paymentCode =
+    typeof obj.paymentCode === 'string' && BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN.test(obj.paymentCode.trim().toUpperCase())
+      ? obj.paymentCode.trim().toUpperCase()
+      : null;
+  const expiresAt = typeof obj.expiresAt === 'string' && obj.expiresAt.length > 0 && obj.expiresAt.length <= 64 ? obj.expiresAt : null;
+  const paidAt = typeof obj.paidAt === 'string' && obj.paidAt.length > 0 && obj.paidAt.length <= 64 ? obj.paidAt : null;
+  const hasPartialCollection = obj.hasPartialCollection === true;
+
+  const isExpired = !expiresAt || Number.isNaN(Date.parse(expiresAt)) || Date.parse(expiresAt) <= nowMs;
+  const canShowPay = bookingStatus === 'awaiting_deposit' && status === 'pending' && !hasPartialCollection && !isExpired;
+  const bankNote = canShowPay && typeof obj.bankNote === 'string' && obj.bankNote.trim().length > 0 ? obj.bankNote : null;
+
+  let paymentCollection = financeEntitled ? sanitizePublicPaymentCollection(obj.paymentCollection) : null;
+  if (paymentCollection && paymentCollection.status === 'pending' && !canShowPay) {
+    paymentCollection = null;
+  }
+
+  let vietQr: PublicBookingDepositVietQr | null = null;
+  if (currency === 'VND' && amount && paymentCode) {
+    let normalizedAmount: string | null = null;
+    try {
+      const parsedAmount = money(amount);
+      if (parsedAmount.greaterThan(0)) normalizedAmount = parsedAmount.toFixed(0);
+    } catch {
+      normalizedAmount = null;
+    }
+    if (normalizedAmount) {
+      if (status === 'paid') {
+        const parsedPaid = zPublicBookingDepositVietQr.safeParse({
+          status: 'paid',
+          transferCode: paymentCode,
+          amount: normalizedAmount,
+          currency: 'VND',
+          bankCode: null,
+          accountNumber: null,
+          qrData: null,
+          paidAt,
+        });
+        if (parsedPaid.success) vietQr = parsedPaid.data;
+      } else if (canShowPay && financeEntitled && obj.vietQr && typeof obj.vietQr === 'object' && !Array.isArray(obj.vietQr)) {
+        const qrObj = obj.vietQr as Record<string, unknown>;
+        const rawCandidates: Array<{ bankCode: string; accountNumber: string }> = [];
+        if (Array.isArray(qrObj.candidates)) {
+          for (const entry of qrObj.candidates) {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+            const item = entry as Record<string, unknown>;
+            const bankCode = typeof item.bankCode === 'string' ? item.bankCode.trim().toUpperCase() : '';
+            const accountNumber = typeof item.accountNumber === 'string' ? item.accountNumber.replace(/\s+/g, '') : '';
+            if (bankCode && accountNumber) rawCandidates.push({ bankCode, accountNumber });
+          }
+        }
+        for (const candidate of rawCandidates) {
+          const qrData = vietQrForBank(candidate.bankCode, {
+            accountNumber: candidate.accountNumber,
+            amount: normalizedAmount,
+            memo: paymentCode,
+          });
+          if (!qrData) continue;
+          const parsedPending = zPublicBookingDepositVietQr.safeParse({
+            status: 'pending',
+            transferCode: paymentCode,
+            amount: normalizedAmount,
+            currency: 'VND',
+            bankCode: candidate.bankCode,
+            accountNumber: candidate.accountNumber,
+            qrData,
+            paidAt: null,
+          });
+          if (parsedPending.success) {
+            vietQr = parsedPending.data;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const parsed = zPublicBookingDeposit.safeParse({
+    status,
+    amount,
+    currency,
+    paymentCode,
+    expiresAt,
+    paidAt,
+    ...(hasPartialCollection ? { hasPartialCollection: true } : {}),
+    bankNote,
+    paymentCollection,
+    vietQr,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
 /** The status of the booking a request token names, or null when it names none of this page's. */
 export async function bookingStatus(runtime: Runtime, org: string, type: string, body: unknown): Promise<BookingStatus | null> {
   const s = slugs(org, type);
@@ -218,10 +350,19 @@ export async function bookingStatus(runtime: Runtime, org: string, type: string,
     return rows[0]?.status ?? null;
   });
   if (!row) return null;
+  const rawObj = row as Record<string, unknown>;
+  const bookingState = String(rawObj.status ?? '');
+  let financeEntitled = false;
+  if (rawObj.deposit !== undefined && runtime.installed('finance')) {
+    const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`);
+    if (orgId !== null) financeEntitled = await runtime.appEntitled(orgId, 'finance').catch(() => false);
+  }
+  const deposit = rawObj.deposit !== undefined ? sanitizePublicBookingDeposit(rawObj.deposit, bookingState, financeEntitled) : undefined;
   const status = zBookingStatus.parse({
-    ...(row as Record<string, unknown>),
-    startsAt: new Date(String((row as { startsAt: string }).startsAt)).toISOString(),
-    endsAt: new Date(String((row as { endsAt: string }).endsAt)).toISOString(),
+    ...rawObj,
+    startsAt: new Date(String(rawObj.startsAt)).toISOString(),
+    endsAt: new Date(String(rawObj.endsAt)).toISOString(),
+    ...(deposit !== undefined ? { deposit } : {}),
   });
   return status;
 }
@@ -239,7 +380,19 @@ export async function bookingManageView(runtime: Runtime, org: string, type: str
     return rows[0]?.view ?? null;
   });
   if (!row) return null;
-  return zBookingManage.parse({ ...row, startsAt: iso(row.startsAt), endsAt: iso(row.endsAt) });
+  const bookingState = String(row.status ?? '');
+  let financeEntitled = false;
+  if (row.deposit !== undefined && runtime.installed('finance')) {
+    const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'booking_manage' }, `${s.org}/${s.type}/${parsed.data.manage}`);
+    if (orgId !== null) financeEntitled = await runtime.appEntitled(orgId, 'finance').catch(() => false);
+  }
+  const deposit = row.deposit !== undefined ? sanitizePublicBookingDeposit(row.deposit, bookingState, financeEntitled) : undefined;
+  return zBookingManage.parse({
+    ...row,
+    startsAt: iso(row.startsAt),
+    endsAt: iso(row.endsAt),
+    ...(deposit !== undefined ? { deposit } : {}),
+  });
 }
 
 /**

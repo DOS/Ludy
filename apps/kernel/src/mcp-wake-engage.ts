@@ -133,6 +133,14 @@ export function crmItems(read: EngageWakeCrm, opts: { includeQuietCustomers?: bo
     const amount = wakeAmount(o.amount);
     if (amount !== null) out.push(item('engage.order_unpaid', o.orderId, o.confirmedOn, { order_id: o.orderId, confirmed_on: o.confirmedOn, amount, currency: currencyWord(o.currency) }));
   }
+  for (const b of read.bookingsDepositPending ?? []) {
+    const amount = wakeAmount(b.amount);
+    if (amount !== null) out.push(item('engage.booking_deposit_pending', b.bookingId, b.expiresOn, { booking_id: b.bookingId, event_type_id: b.eventTypeId, expires_on: b.expiresOn, amount, currency: currencyWord(b.currency) }));
+  }
+  for (const b of read.bookingsDepositConfirmed ?? []) {
+    const amount = wakeAmount(b.amount);
+    if (amount !== null) out.push(item('engage.booking_deposit_confirmed', b.bookingId, b.paidOn, { booking_id: b.bookingId, event_type_id: b.eventTypeId, paid_on: b.paidOn, amount, currency: currencyWord(b.currency) }));
+  }
   if (opts.includeQuietCustomers !== false) {
     for (const q of read.quietCustomers) {
       // Keyed by (partyId, lastContactOn) so each quiet customer wakes Dy at most once per 60-day quiet window (#6831).
@@ -507,7 +515,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -554,6 +562,8 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             quotesPaid: pages.flatMap((p) => p.quotesPaid ?? []),
             quotesOverdue: pages.flatMap((p) => p.quotesOverdue ?? []),
             ordersUnpaid: pages.flatMap((p) => p.ordersUnpaid ?? []),
+            bookingsDepositPending: pages.flatMap((p) => p.bookingsDepositPending ?? []),
+            bookingsDepositConfirmed: pages.flatMap((p) => p.bookingsDepositConfirmed ?? []),
           }),
           (p) =>
             p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX ||
@@ -561,7 +571,9 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             p.bookingsNoShow.length >= ENGAGE_WAKE_ROWS_MAX ||
             (p.quotesPaid?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX ||
             (p.quotesOverdue?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX ||
-            (p.ordersUnpaid?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX,
+            (p.ordersUnpaid?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX ||
+            (p.bookingsDepositPending?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX ||
+            (p.bookingsDepositConfirmed?.length ?? 0) >= ENGAGE_WAKE_ROWS_MAX,
           tracker,
         );
         if (crm) {
