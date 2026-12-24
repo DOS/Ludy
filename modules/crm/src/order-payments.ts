@@ -848,6 +848,9 @@ export const salesOrderPaymentReminderSource = defineQuery({
       .where('id', '=', input.orderId)
       .executeTakeFirst();
     if (!order) throw orderNotFound();
+    if (order.status === 'pending_confirmation') {
+      throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Đơn hàng đang chờ xác nhận; hãy xác nhận đơn hàng trước khi soạn nhắc thanh toán');
+    }
     if (order.status !== 'confirmed') {
       throw new DomainError('ORDER_CANCELLED', 409, 'Không soạn nhắc thanh toán cho đơn hàng đã hủy');
     }

@@ -156,7 +156,6 @@ export type LandingPageCatalogSourcesOutput = z.infer<typeof zLandingPageCatalog
 export const zLandingPageCatalogCopyDraftInput = z.strictObject({
   pageId: zId,
   language: z.enum(['vi', 'en']).default('vi'),
-  tone: zSafeText(0, 200).optional(),
 });
 export type LandingPageCatalogCopyDraftInput = z.infer<typeof zLandingPageCatalogCopyDraftInput>;
 

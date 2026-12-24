@@ -1692,11 +1692,33 @@ BEGIN
     (l ->> 'quantity')::numeric(20, 6),
     (l ->> 'unitPrice')::numeric(24, 8),
     0,
-    l ->> 'vatRate',
+    CASE WHEN (l ->> 'vatRate') = 'exempt' THEN 'KCT' ELSE (l ->> 'vatRate') END,
     (l ->> 'amount')::numeric(20, 4),
     (l ->> 'vatAmount')::numeric(20, 4),
     CASE WHEN NULLIF(l ->> 'stockItemId', '') IS NOT NULL THEN (l ->> 'stockItemId')::uuid ELSE NULL END
   FROM pg_catalog.jsonb_array_elements(v_resolved_lines) AS l;
+
+  IF v_note <> '' THEN
+    INSERT INTO ludy_crm.sales_order_line (
+      org_id, order_id, line_no, kind, description, unit,
+      quantity, unit_price, discount_percent, vat_rate, amount, vat_amount, stock_item_id
+    )
+    VALUES (
+      v_page.org_id,
+      v_order_id,
+      (v_line_no + 1)::smallint,
+      'text',
+      pg_catalog.left(v_note, 500),
+      NULL,
+      NULL,
+      NULL,
+      0,
+      'KCT',
+      0,
+      0,
+      NULL
+    );
+  END IF;
 
   IF v_promo_code_id IS NOT NULL THEN
     UPDATE ludy_crm.promo_code
@@ -2416,3 +2438,93 @@ BEGIN
 END $$;
 -- migration-lint: cross-module #12504 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
+
+-- ============================================================================
+-- 8. Restate ludy_kernel.conversation_inbound_claim(integer, integer)
+--    so dropped (poison/expired) landing_page_checkout notices also preserve
+--    ONLY PII-free {orgId, submissionId} metadata so the worker marks the
+--    landing_page_submission row 'failed' (#12504).
+-- ============================================================================
+-- migration-lint: cross-module #12504 restate conversation_inbound_claim to preserve PII-free {orgId, submissionId} for dropped landing_page_checkout notices alongside landing_page while keeping p_limit clamp and ludy_worker-only EXECUTE
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_inbound_claim(p_limit integer, p_lease_seconds integer)
+RETURNS TABLE (seq bigint, provider text, body bytea, attempts integer, dropped boolean, reason text, received_at timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_rec record;
+  v_json jsonb;
+BEGIN
+  FOR v_rec IN
+    WITH due AS (
+      SELECT p.seq, (p.received_at < pg_catalog.now() - pg_catalog.make_interval(days => 7)) AS stale
+      FROM ludy_kernel.conversation_inbound_pending p
+      WHERE p.claimed_until IS NULL OR p.claimed_until < pg_catalog.now() OR p.received_at < pg_catalog.now() - pg_catalog.make_interval(days => 7)
+      ORDER BY p.seq LIMIT LEAST(GREATEST(COALESCE(p_limit, 1), 1), 1000) FOR UPDATE SKIP LOCKED
+    ), expired AS (
+      DELETE FROM ludy_kernel.conversation_inbound_pending p USING due WHERE p.seq = due.seq AND due.stale
+      RETURNING p.seq, p.provider, p.body, p.attempts, p.received_at
+    ), poison AS (
+      DELETE FROM ludy_kernel.conversation_inbound_pending p USING due WHERE p.seq = due.seq AND NOT due.stale AND p.attempts >= 5
+      RETURNING p.seq, p.provider, p.body, p.attempts, p.received_at
+    ), taken AS (
+      UPDATE ludy_kernel.conversation_inbound_pending p
+      SET claimed_until = pg_catalog.now() + pg_catalog.make_interval(secs => p_lease_seconds), attempts = p.attempts + 1
+      FROM due WHERE p.seq = due.seq AND NOT due.stale AND p.attempts < 5
+      RETURNING p.seq, p.provider, p.body, p.attempts, p.received_at
+    )
+    SELECT t.seq, t.provider, t.body, t.attempts, false AS dropped, NULL::text AS reason, t.received_at FROM taken t
+    UNION ALL
+    SELECT d.seq, d.provider, CASE WHEN d.provider IN ('landing_page', 'landing_page_checkout') THEN d.body ELSE NULL::bytea END, d.attempts, true AS dropped, 'poison'::text AS reason, d.received_at FROM poison d
+    UNION ALL
+    SELECT e.seq, e.provider, CASE WHEN e.provider IN ('landing_page', 'landing_page_checkout') THEN e.body ELSE NULL::bytea END, e.attempts, true AS dropped, 'expired'::text AS reason, e.received_at FROM expired e
+    ORDER BY 1
+  LOOP
+    seq := v_rec.seq;
+    provider := v_rec.provider;
+    attempts := v_rec.attempts;
+    dropped := v_rec.dropped;
+    reason := v_rec.reason;
+    received_at := v_rec.received_at;
+    IF NOT v_rec.dropped THEN
+      body := v_rec.body;
+    ELSIF v_rec.provider IN ('landing_page', 'landing_page_checkout') AND v_rec.body IS NOT NULL THEN
+      body := NULL;
+      BEGIN
+        v_json := pg_catalog.convert_from(v_rec.body, 'UTF8')::jsonb;
+        IF pg_catalog.jsonb_typeof(v_json) = 'object'
+           AND pg_catalog.jsonb_typeof(v_json -> 'orgId') = 'string'
+           AND pg_catalog.jsonb_typeof(v_json -> 'submissionId') = 'string' THEN
+          body := pg_catalog.convert_to(
+            pg_catalog.jsonb_build_object(
+              'orgId', v_json ->> 'orgId',
+              'submissionId', v_json ->> 'submissionId'
+            )::text,
+            'UTF8'
+          );
+        END IF;
+      EXCEPTION WHEN others THEN
+        body := NULL;
+      END;
+    ELSE
+      body := NULL;
+    END IF;
+    RETURN NEXT;
+  END LOOP;
+END $$;
+
+-- migration-lint: cross-module #12504 restated conversation_inbound_claim EXECUTE matrix: revoke from PUBLIC
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_inbound_claim(integer, integer) FROM PUBLIC;
+-- migration-lint: cross-module #12504 restated conversation_inbound_claim EXECUTE matrix: revoke from non-owner roles
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    -- migration-lint: cross-module #12504 restated conversation_inbound_claim EXECUTE matrix: revoke from non-owner roles
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.conversation_inbound_claim(integer, integer) FROM %I', v_role);
+  END LOOP;
+END $$;
+-- migration-lint: cross-module #12504 restated conversation_inbound_claim EXECUTE matrix: grant to ludy_worker only
+GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_inbound_claim(integer, integer) TO ludy_worker;

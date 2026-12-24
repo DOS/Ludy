@@ -661,6 +661,7 @@ import {
   LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS,
   LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR,
   LANDING_PAGE_PER_SLUG_PER_MINUTE,
+  LANDING_PAGE_PROMO_CHECKS_PER_MINUTE,
   LANDING_PAGE_SUBMITS_PER_MINUTE,
   LANDING_PAGE_SUBMIT_BODY_MAX,
   LANDING_PAGE_VIEWS_PER_MINUTE,
@@ -1215,6 +1216,7 @@ export interface HttpDeps {
   landingPageLimits?: {
     views?: RateLimiter;
     submits?: RateLimiter;
+    promoChecks?: RateLimiter;
     perSlug?: RateLimiter;
     perIpPerSlugHour?: WindowRateLimiter;
     now?: () => number;
@@ -8469,6 +8471,8 @@ export function createHttpApp(deps: HttpDeps) {
     // optional Turnstile verification -> opaque 404 when unpublished or social app disabled.
     const landingViews = deps.landingPageLimits?.views ?? new RateLimiter({ perMinute: LANDING_PAGE_VIEWS_PER_MINUTE });
     const landingSubmits = deps.landingPageLimits?.submits ?? new RateLimiter({ perMinute: LANDING_PAGE_SUBMITS_PER_MINUTE });
+    const landingPromoChecks =
+      deps.landingPageLimits?.promoChecks ?? new RateLimiter({ perMinute: LANDING_PAGE_PROMO_CHECKS_PER_MINUTE });
     const landingPerSlug = deps.landingPageLimits?.perSlug ?? new RateLimiter({ perMinute: LANDING_PAGE_PER_SLUG_PER_MINUTE });
     const landingPerIpPerSlugHour =
       deps.landingPageLimits?.perIpPerSlugHour ??
@@ -8531,6 +8535,32 @@ export function createHttpApp(deps: HttpDeps) {
             ? 'Bạn đã đạt giới hạn gửi thông tin trong giờ này cho trang này, vui lòng thử lại sau.'
             : 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau';
         return formError(c, null, message, {
+          status: 429,
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: rl.retryAfterSeconds,
+          backHref: `/p/${slug}`,
+          brand: config.BRAND_NAME,
+        });
+      }
+      landingRefunds.set(c.req.raw, rl.refundNotStored);
+      await next();
+    };
+    const landingPromoPreBodyGuard: MiddlewareHandler = async (c, next) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      const slug = c.req.param('slug') ?? '';
+      if (!isValidLandingSlug(slug)) return landingNotFound(c);
+      const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const rl = rateLimit(c, {
+        ipKey,
+        target: slug,
+        perIp: landingPromoChecks,
+        perTarget: landingPerSlug,
+        onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
+      });
+      if (!rl.allowed) {
+        return formError(c, null, 'Bạn gửi quá nhiều yêu cầu kiểm tra mã, hãy thử lại sau', {
           status: 429,
           code: 'RATE_LIMITED',
           retryAfterSeconds: rl.retryAfterSeconds,
@@ -8746,7 +8776,7 @@ export function createHttpApp(deps: HttpDeps) {
     );
     app.post(
       '/p/:slug/promo-check',
-      landingSubmitPreBodyGuard,
+      landingPromoPreBodyGuard,
       bodyLimit({
         maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
         onError: async (c) => {

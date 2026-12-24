@@ -164,6 +164,7 @@ export function OrderPaymentPanel({
   const currency = info?.currency ?? 'VND';
   const activeStatus = info?.status ?? orderStatus;
   const confirmed = activeStatus === 'confirmed' || activeStatus === 'pending_confirmation';
+  const canConfirmPaid = activeStatus === 'confirmed';
 
   return (
     <section
@@ -378,17 +379,19 @@ export function OrderPaymentPanel({
           </p>
           {canEdit && (
             <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="default"
-                className={PHONE_TARGET}
-                loading={confirmPaidMutation.isPending}
-                onClick={() => confirmPaidMutation.mutate('confirm_proposal')}
-                data-testid="order-confirm-paid-proposal"
-              >
-                {tPay('confirmPaidButton')}
-              </Button>
+              {canConfirmPaid && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  className={PHONE_TARGET}
+                  loading={confirmPaidMutation.isPending}
+                  onClick={() => confirmPaidMutation.mutate('confirm_proposal')}
+                  data-testid="order-confirm-paid-proposal"
+                >
+                  {tPay('confirmPaidButton')}
+                </Button>
+              )}
               <Button
                 type="button"
                 size="sm"
@@ -421,47 +424,48 @@ export function OrderPaymentPanel({
                 {tPay('checkBankMatch')}
               </Button>
             )}
-            {!confirmManualOpen ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className={PHONE_TARGET}
-                onClick={() => setConfirmManualOpen(true)}
-                data-testid="order-mark-manual-paid-open"
-              >
-                {tPay('markManualPaid')}
-              </Button>
-            ) : (
-              <div className="w-full space-y-2 rounded-md border border-border bg-background p-2.5">
-                <p className="font-medium text-foreground">{t('manualConfirmTitle')}</p>
-                <p className="text-muted-foreground">
-                  {t('manualConfirmHint', { total: formatMoney(info.total, locale, currency) })}
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="default"
-                    className={PHONE_TARGET}
-                    loading={confirmPaidMutation.isPending}
-                    onClick={() => confirmPaidMutation.mutate('manual')}
-                    data-testid="order-mark-manual-paid-confirm"
-                  >
-                    {tPay('confirmPaidButton')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className={PHONE_TARGET}
-                    onClick={() => setConfirmManualOpen(false)}
-                  >
-                    {t('cancel')}
-                  </Button>
+            {canConfirmPaid &&
+              (!confirmManualOpen ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className={PHONE_TARGET}
+                  onClick={() => setConfirmManualOpen(true)}
+                  data-testid="order-mark-manual-paid-open"
+                >
+                  {tPay('markManualPaid')}
+                </Button>
+              ) : (
+                <div className="w-full space-y-2 rounded-md border border-border bg-background p-2.5">
+                  <p className="font-medium text-foreground">{t('manualConfirmTitle')}</p>
+                  <p className="text-muted-foreground">
+                    {t('manualConfirmHint', { total: formatMoney(info.total, locale, currency) })}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="default"
+                      className={PHONE_TARGET}
+                      loading={confirmPaidMutation.isPending}
+                      onClick={() => confirmPaidMutation.mutate('manual')}
+                      data-testid="order-mark-manual-paid-confirm"
+                    >
+                      {tPay('confirmPaidButton')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className={PHONE_TARGET}
+                      onClick={() => setConfirmManualOpen(false)}
+                    >
+                      {t('cancel')}
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            )}
+              ))}
           </div>
         </div>
       )}

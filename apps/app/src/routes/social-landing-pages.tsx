@@ -10,6 +10,7 @@ import {
   LANDING_PAGE_ACCENTS,
   LANDING_PAGE_BENEFITS_MAX,
   LANDING_PAGE_CATALOG_ITEMS_MAX,
+  LANDING_PAGE_CATALOG_MAX_QTY_MAX,
   LANDING_PAGE_CATALOG_VAT_RATES,
   LANDING_PAGE_DEFAULT_FORM_FIELDS,
   LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
@@ -394,7 +395,7 @@ function LandingPageEditor({
 
   const buildCatalogItemsPayload = () =>
     draft.catalogItems
-      .map((item, idx) => ({
+      .map((item) => ({
         sourceKind: item.sourceKind,
         sourceId: item.sourceKind === 'custom' ? null : item.sourceId,
         displayTitle: item.displayTitle.trim(),
@@ -403,18 +404,20 @@ function LandingPageEditor({
         unitPrice: item.unitPrice.trim(),
         currency: item.currency.trim().toUpperCase() || 'VND',
         vatRate: item.vatRate,
-        maxQty: Math.min(99, Math.max(1, Math.trunc(item.maxQty || 10))),
+        maxQty: Math.min(LANDING_PAGE_CATALOG_MAX_QTY_MAX, Math.max(1, Math.trunc(item.maxQty || 10))),
         mediaFileId: item.media[0]?.fileId ?? null,
-        sortOrder: idx,
         active: item.active,
       }))
       .filter((item) => item.displayTitle.length > 0);
 
-  const catalogValid = draft.catalogItems.every(
-    (item) =>
+  const catalogValid = draft.catalogItems.every((item) => {
+    const price = item.unitPrice.trim();
+    return (
       item.displayTitle.trim().length > 0 &&
-      /^\d{1,16}(?:\.\d{1,4})?$/.test(item.unitPrice.trim()),
-  );
+      /^\d{1,16}(?:\.\d{1,4})?$/.test(price) &&
+      /^(?:0*[1-9]\d*(?:\.\d+)?|0+\.0*[1-9]\d*)$/.test(price)
+    );
+  });
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -501,10 +504,6 @@ function LandingPageEditor({
     mutationFn: async () => {
       const targetId = page?.id ?? createdDraftIdRef.current;
       if (!targetId) throw new Error('Save page first');
-      await client.social.landingPages.catalogSave({
-        pageId: targetId,
-        items: buildCatalogItemsPayload(),
-      });
       return client.social.landingPages.catalogCopyDraft({
         pageId: targetId,
         language: 'vi',
@@ -1021,7 +1020,7 @@ function LandingPageEditor({
                   {t('catalogAddTitle', { count: String(draft.catalogItems.length), limit: String(LANDING_PAGE_CATALOG_ITEMS_MAX) })}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
-                  {(catalogSourcesQuery.data?.quotePresets.length ?? 0) > 0 && (
+                  {(catalogSourcesQuery.data?.presets.length ?? 0) > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <NativeSelect
                         size="sm"
@@ -1031,9 +1030,9 @@ function LandingPageEditor({
                         onChange={(e) => setSelectedPresetId(e.target.value)}
                       >
                         <NativeSelectOption value="">{t('catalogPickPreset')}</NativeSelectOption>
-                        {(catalogSourcesQuery.data?.quotePresets ?? []).map((p) => (
-                          <NativeSelectOption key={p.id} value={p.id}>
-                            {p.name} ({f.money(p.unitPrice, p.currency)})
+                        {(catalogSourcesQuery.data?.presets ?? []).map((p) => (
+                          <NativeSelectOption key={p.sourceId} value={p.sourceId}>
+                            {p.unitPrice ? `${p.displayTitle} (${f.money(p.unitPrice, p.currency)})` : p.displayTitle}
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>
@@ -1044,7 +1043,7 @@ function LandingPageEditor({
                         className="max-md:min-h-11"
                         disabled={disabled || !selectedPresetId}
                         onClick={() => {
-                          const p = (catalogSourcesQuery.data?.quotePresets ?? []).find((x) => x.id === selectedPresetId);
+                          const p = (catalogSourcesQuery.data?.presets ?? []).find((x) => x.sourceId === selectedPresetId);
                           if (!p) return;
                           setDraft((prev) => ({
                             ...prev,
@@ -1053,11 +1052,11 @@ function LandingPageEditor({
                               ...prev.catalogItems,
                               {
                                 sourceKind: 'quote_preset',
-                                sourceId: p.id,
-                                displayTitle: p.name,
+                                sourceId: p.sourceId,
+                                displayTitle: p.displayTitle,
                                 description: p.description ?? '',
                                 unit: p.unit ?? '',
-                                unitPrice: p.unitPrice,
+                                unitPrice: p.unitPrice ?? '',
                                 currency: p.currency,
                                 vatRate: p.vatRate,
                                 maxQty: 10,
@@ -1084,8 +1083,8 @@ function LandingPageEditor({
                       >
                         <NativeSelectOption value="">{t('catalogPickStock')}</NativeSelectOption>
                         {(catalogSourcesQuery.data?.stockItems ?? []).map((s) => (
-                          <NativeSelectOption key={s.id} value={s.id}>
-                            {s.name} ({f.money(s.unitPrice, s.currency)})
+                          <NativeSelectOption key={s.sourceId} value={s.sourceId}>
+                            {s.unitPrice ? `${s.displayTitle} (${f.money(s.unitPrice, s.currency)})` : s.displayTitle}
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>
@@ -1096,7 +1095,7 @@ function LandingPageEditor({
                         className="max-md:min-h-11"
                         disabled={disabled || !selectedStockId}
                         onClick={() => {
-                          const s = (catalogSourcesQuery.data?.stockItems ?? []).find((x) => x.id === selectedStockId);
+                          const s = (catalogSourcesQuery.data?.stockItems ?? []).find((x) => x.sourceId === selectedStockId);
                           if (!s) return;
                           setDraft((prev) => ({
                             ...prev,
@@ -1105,11 +1104,11 @@ function LandingPageEditor({
                               ...prev.catalogItems,
                               {
                                 sourceKind: 'stock_item',
-                                sourceId: s.id,
-                                displayTitle: s.name,
+                                sourceId: s.sourceId,
+                                displayTitle: s.displayTitle,
                                 description: s.description ?? '',
                                 unit: s.unit ?? '',
-                                unitPrice: s.unitPrice,
+                                unitPrice: s.unitPrice ?? '',
                                 currency: s.currency,
                                 vatRate: s.vatRate,
                                 maxQty: 10,
@@ -1144,7 +1143,7 @@ function LandingPageEditor({
                             displayTitle: '',
                             description: '',
                             unit: '',
-                            unitPrice: '0',
+                            unitPrice: '',
                             currency: 'VND',
                             vatRate: '0%',
                             maxQty: 10,
@@ -1321,14 +1320,16 @@ function LandingPageEditor({
                           id={`cat-maxqty-${idx}`}
                           type="number"
                           min={1}
-                          max={99}
+                          max={LANDING_PAGE_CATALOG_MAX_QTY_MAX}
                           disabled={disabled}
                           value={String(item.maxQty)}
                           onChange={(e) =>
                             setDraft((prev) => ({
                               ...prev,
                               catalogItems: prev.catalogItems.map((row, j) =>
-                                j === idx ? { ...row, maxQty: Math.min(99, Math.max(1, Number(e.target.value) || 1)) } : row,
+                                j === idx
+                                  ? { ...row, maxQty: Math.min(LANDING_PAGE_CATALOG_MAX_QTY_MAX, Math.max(1, Number(e.target.value) || 1)) }
+                                  : row,
                               ),
                             }))
                           }
@@ -1390,7 +1391,7 @@ function LandingPageEditor({
                     variant="outline"
                     className="max-md:min-h-11"
                     loading={catalogCopyDraftMutation.isPending}
-                    disabled={disabled || !catalogValid || catalogCopyDraftMutation.isPending}
+                    disabled={disabled || !page?.catalogItems.some((ci) => ci.active) || catalogCopyDraftMutation.isPending}
                     data-testid="uy-catalog-copy-btn"
                     onClick={() => {
                       setCatalogAiMessage(null);
@@ -1417,6 +1418,13 @@ function LandingPageEditor({
                     </span>
                   )}
                 </div>
+                {(catalogSaveMutation.error || catalogCopyDraftMutation.error) && (
+                  <Alert variant="destructive">
+                    <AlertDescription>
+                      {formatKernelError(catalogSaveMutation.error ?? catalogCopyDraftMutation.error, tErr)}
+                    </AlertDescription>
+                  </Alert>
+                )}
               </div>
             )}
           </TabsContent>

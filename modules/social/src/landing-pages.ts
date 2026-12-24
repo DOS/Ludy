@@ -745,6 +745,30 @@ export const landingPageCatalogSave = defineCommand({
       }
     }
 
+    const currencies = [...new Set(input.items.map((item) => item.currency))];
+    if (currencies.length > 0) {
+      const validCurrencies = await ctx.trx
+        .selectFrom('ludy_kernel.currency')
+        .select('code')
+        .where('code', 'in', currencies)
+        .execute();
+      const validSet = new Set(validCurrencies.map((c) => c.code));
+      for (const code of currencies) {
+        if (!validSet.has(code)) {
+          throw new DomainError('INVALID_CURRENCY', 422, 'Đơn vị tiền tệ không được hỗ trợ');
+        }
+      }
+    }
+
+    const ownedRows = await ctx.trx
+      .selectFrom('ludy_social.landing_page_catalog_item')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('page_id', '=', input.pageId)
+      .execute();
+    const ownedIds = new Set(ownedRows.map((r) => r.id));
+    const reusedIds = new Set<string>();
+
     await ctx.trx
       .deleteFrom('ludy_social.landing_page_catalog_item')
       .where('org_id', '=', ctx.orgId)
@@ -755,27 +779,31 @@ export const landingPageCatalogSave = defineCommand({
       await ctx.trx
         .insertInto('ludy_social.landing_page_catalog_item')
         .values(
-          input.items.map((item, idx) => ({
-            org_id: ctx.orgId,
-            ...(item.id ? { id: item.id } : {}),
-            page_id: input.pageId,
-            sort_order: idx,
-            source_kind: item.sourceKind,
-            source_id: item.sourceKind === 'custom' ? null : (item.sourceId ?? null),
-            display_title: item.displayTitle,
-            description: item.description || null,
-            unit: item.unit || null,
-            media_file_id: item.mediaFileId ?? null,
-            unit_price: normalizeDecimal(item.unitPrice),
-            currency: item.currency,
-            vat_rate: item.vatRate,
-            max_qty: item.maxQty,
-            active: item.active,
-            created_by: userId,
-            updated_by: userId,
-            created_at: ctx.now,
-            updated_at: ctx.now,
-          })),
+          input.items.map((item, idx) => {
+            const keepId = item.id && ownedIds.has(item.id) && !reusedIds.has(item.id) ? item.id : undefined;
+            if (keepId) reusedIds.add(keepId);
+            return {
+              org_id: ctx.orgId,
+              ...(keepId ? { id: keepId } : {}),
+              page_id: input.pageId,
+              sort_order: idx,
+              source_kind: item.sourceKind,
+              source_id: item.sourceKind === 'custom' ? null : (item.sourceId ?? null),
+              display_title: item.displayTitle,
+              description: item.description || null,
+              unit: item.unit || null,
+              media_file_id: item.mediaFileId ?? null,
+              unit_price: normalizeDecimal(item.unitPrice),
+              currency: item.currency,
+              vat_rate: item.vatRate,
+              max_qty: item.maxQty,
+              active: item.active,
+              created_by: userId,
+              updated_by: userId,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            };
+          }),
         )
         .execute();
     }

@@ -8,8 +8,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
-  LANDING_PAGE_CATALOG_MAX_ITEMS,
-  LANDING_PAGE_CATALOG_MAX_QTY,
+  LANDING_PAGE_CATALOG_ITEMS_MAX,
+  LANDING_PAGE_CATALOG_MAX_QTY_MAX,
   LANDING_PAGE_CONSENT_LINE_VI,
   LANDING_PAGE_CONSENT_VERSION,
   LANDING_PAGE_DEFAULT_FORM_FIELDS,
@@ -27,6 +27,7 @@ import { publicPageAllowed, publicPageAllowedOrg } from './public-page-gate.ts';
 
 export const LANDING_PAGE_VIEWS_PER_MINUTE = 120;
 export const LANDING_PAGE_SUBMITS_PER_MINUTE = 5;
+export const LANDING_PAGE_PROMO_CHECKS_PER_MINUTE = 20;
 export const LANDING_PAGE_PER_SLUG_PER_MINUTE = 30;
 export const LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR = 10;
 export const LANDING_PAGE_SUBMIT_BODY_MAX = 24_576;
@@ -66,7 +67,7 @@ const zOptionalClean = (max: number) =>
 
 const zCatalogSelectionItem = z.strictObject({
   itemId: z.string().trim().toLowerCase().regex(UUID),
-  quantity: z.coerce.number().int().min(1).max(LANDING_PAGE_CATALOG_MAX_QTY),
+  quantity: z.coerce.number().int().min(1).max(LANDING_PAGE_CATALOG_MAX_QTY_MAX),
 });
 
 const zLandingSubmitBody = z.strictObject({
@@ -96,14 +97,14 @@ const zLandingSubmitBody = z.strictObject({
 });
 
 const zLandingPromoPreviewBody = z.strictObject({
-  items: z.array(zCatalogSelectionItem).min(1).max(LANDING_PAGE_CATALOG_MAX_ITEMS),
+  items: z.array(zCatalogSelectionItem).min(1).max(LANDING_PAGE_CATALOG_ITEMS_MAX),
   promoCode: zOptionalClean(32),
 });
 
 const zLandingCheckoutBody = z.strictObject({
   pageId: z.string().trim().regex(UUID),
   pageUpdatedAt: zOptionalClean(64),
-  items: z.array(zCatalogSelectionItem).min(1).max(LANDING_PAGE_CATALOG_MAX_ITEMS),
+  items: z.array(zCatalogSelectionItem).min(1).max(LANDING_PAGE_CATALOG_ITEMS_MAX),
   buyerName: zOptionalClean(120),
   name: zOptionalClean(120),
   email: zOptionalClean(254),
@@ -332,7 +333,15 @@ export async function landingPageImage(
   options?: { semaphore?: ConcurrencySemaphore | undefined },
 ): Promise<{ bytes: Uint8Array; contentType: string } | null> {
   if (!isValidLandingSlug(slug) || !UUID.test(fileId)) return null;
-  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'landing_page' }, slug);
+  if (!orgId) return null;
+  if (!(await runtime.appEntitled(orgId, 'crm'))) {
+    const view = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ page: { heroFileId?: string | null } | null }>`SELECT ludy_social.landing_page_view(${slug}) AS page`.execute(db);
+      return rows[0]?.page ?? null;
+    });
+    if (!view || view.heroFileId !== fileId) return null;
+  }
   const file = await runtime.orgless(async (db) => {
     const { rows } = await sql<{
       storage_key: string;
@@ -656,6 +665,9 @@ export async function landingPageCheckout(
       if (code === '53000') {
         throw new DomainError('ORDER_PAYMENT_CODE_EXHAUSTED', 503, 'Hệ thống tạm thời quá tải, vui lòng thử lại sau ít phút');
       }
+      if (code === '55000') {
+        throw new DomainError('ORG_DEFAULT_ENTITY_MISSING', 503, 'Cửa hàng chưa hoàn tất thiết lập đơn vị phát hành để nhận đơn trực tuyến');
+      }
       throw error;
     }
   });
@@ -879,9 +891,12 @@ ${view.offerNote ? `<p class="offer-note">${escapeHtml(view.offerNote)}</p>` : '
             item.mediaFileId && UUID.test(item.mediaFileId)
               ? `<img class="catalog-thumb" src="${base}/img/${item.mediaFileId}" alt="${escapeHtml(item.displayTitle)}" loading="lazy" decoding="async">`
               : '';
-          const vatLabel = item.vatRate && item.vatRate !== 'KCT' && item.vatRate !== '0%' ? ` (chưa gồm VAT ${item.vatRate})` : '';
+          const vatLabel =
+            item.vatRate && item.vatRate !== 'KCT' && item.vatRate !== 'exempt' && item.vatRate !== '0%'
+              ? ` (chưa gồm VAT ${item.vatRate})`
+              : '';
           const unitSuffix = item.unit ? ` / ${item.unit}` : '';
-          return `<div class="catalog-item">
+          return `<div class="catalog-item${imgHtml ? ' has-thumb' : ''}">
 ${imgHtml}
 <div class="catalog-meta">
 <div class="catalog-title">${escapeHtml(item.displayTitle)}</div>
@@ -921,13 +936,17 @@ ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` :
 ${hiddenUtms}
 ${hiddenReferrer}
 ${catalogListHtml}
-<div class="field promo-row">
+${
+  view.allowPromoCode !== false
+    ? `<div class="field promo-row">
 <label for="lp-promo-code">Mã ưu đãi (tùy chọn)</label>
 <div class="promo-input-group">
 <input id="lp-promo-code" name="promoCode" type="text" maxlength="32" autocomplete="off" value="${escapeHtml((values.promoCode ?? '').slice(0, 32))}">
 <button class="promo-btn" type="submit" formaction="${base}/promo-check" formnovalidate>Kiểm tra mã</button>
 </div>
-</div>
+</div>`
+    : ''
+}
 ${promoPreviewHtml}
 <div class="field"><label for="lp-buyer-name">Họ và tên <span aria-hidden="true">*</span></label><input id="lp-buyer-name" name="buyerName" type="text" maxlength="120" autocomplete="name" required value="${escapeHtml(buyerNameVal)}"></div>
 <div class="field"><label for="lp-phone">Số điện thoại</label><input id="lp-phone" name="phone" type="tel" maxlength="30" autocomplete="tel" value="${escapeHtml((values.phone ?? '').slice(0, 30))}"></div>
@@ -1000,7 +1019,8 @@ h1 { font-size: clamp(1.625rem, 3vw, 2.25rem); line-height: 1.2; margin: 0 0 0.7
 .faqs details p { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.9375rem; }
 .form-card { position: sticky; top: 1.5rem; }
 .catalog-list { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
-.catalog-item { display: grid; grid-template-columns: auto 1fr auto; gap: 0.75rem; align-items: center; padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.625rem; background: var(--bg); }
+.catalog-item { display: grid; grid-template-columns: 1fr auto; gap: 0.75rem; align-items: center; padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.625rem; background: var(--bg); }
+.catalog-item.has-thumb { grid-template-columns: auto 1fr auto; }
 .catalog-thumb { width: 56px; height: 56px; border-radius: 0.5rem; object-fit: cover; border: 1px solid var(--line); }
 .catalog-meta { min-width: 0; }
 .catalog-title { font-weight: 600; font-size: 0.9375rem; }

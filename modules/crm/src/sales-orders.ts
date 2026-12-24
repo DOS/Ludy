@@ -1604,6 +1604,9 @@ export const salesOrderHandoff = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<SalesOrderHandoff> => {
     const order = await loadOrder(ctx, input.orderId);
+    if (order.status === 'pending_confirmation') {
+      throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Đơn hàng đang chờ xác nhận; hãy xác nhận đơn hàng trước khi lập hóa đơn');
+    }
     if (order.status !== 'confirmed') throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không lập hóa đơn được');
     const minorUnits = CURRENCY_MINOR_UNITS[order.currency] ?? 0;
     return {
@@ -1919,6 +1922,9 @@ async function lockedGoodsLine(ctx: Pick<CommandContext, 'trx' | 'orgId'>, order
     .forUpdate()
     .executeTakeFirst();
   if (!order) throw orderNotFound();
+  if (order.status === 'pending_confirmation') {
+    throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Đơn hàng đang chờ xác nhận; hãy xác nhận đơn hàng trước khi ghi giao hàng');
+  }
   if (order.status !== 'confirmed') throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không ghi giao hàng được');
   const line = await ctx.trx
     .selectFrom('ludy_crm.sales_order_line')

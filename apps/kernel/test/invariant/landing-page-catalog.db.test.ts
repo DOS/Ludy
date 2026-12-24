@@ -125,6 +125,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
 
   function makeApp(opts?: {
     submits?: RateLimiter;
+    promoChecks?: RateLimiter;
     perSlug?: RateLimiter;
     perIpPerSlugHour?: WindowRateLimiter;
     runtime?: Runtime;
@@ -148,6 +149,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
       landingPageLimits: {
         views: new RateLimiter({ perMinute: 1000 }),
         ...(opts?.submits ? { submits: opts.submits } : { submits: new RateLimiter({ perMinute: 1000 }) }),
+        ...(opts?.promoChecks ? { promoChecks: opts.promoChecks } : { promoChecks: new RateLimiter({ perMinute: 1000 }) }),
         ...(opts?.perSlug ? { perSlug: opts.perSlug } : { perSlug: new RateLimiter({ perMinute: 1000 }) }),
         ...(opts?.perIpPerSlugHour
           ? { perIpPerSlugHour: opts.perIpPerSlugHour }
@@ -418,11 +420,11 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
       ),
     ).rejects.toThrow();
 
-    // Tight rate limiter (2 slots/min) to prove invalid promo does NOT refund rate-limit slot
-    const tightLimit = new RateLimiter({ perMinute: 2 });
-    const app = makeApp({ submits: tightLimit, perSlug: new RateLimiter({ perMinute: 50 }) });
+    // Tight rate limiter (1 slot/min on promoChecks) to prove invalid promo does NOT refund rate-limit slot
+    const tightPromoLimit = new RateLimiter({ perMinute: 1 });
+    const app = makeApp({ promoChecks: tightPromoLimit, perSlug: new RateLimiter({ perMinute: 50 }) });
 
-    // Honeypot silently succeeds without creating any order or submission
+    // Honeypot silently succeeds (202) without creating any order or submission
     const hpRes = await app.request(`/p/${slugA}/checkout`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -437,13 +439,13 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
         consentVersion: LANDING_PAGE_CONSENT_VERSION,
       }),
     });
-    expect(hpRes.status).toBe(201);
+    expect(hpRes.status).toBe(202);
     const afterHp = await withAdmin((c) =>
       c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_crm.sales_order WHERE org_id = $1`, [orgA.orgId]),
     );
     expect(afterHp.rows[0]?.n).toBe('0');
 
-    // Invalid promo consumes slot #2 and returns uniform 422 PROMO_CODE_INVALID
+    // Invalid promo consumes slot #1 and returns uniform 422 PROMO_CODE_INVALID
     const badPromo = await app.request(`/p/${slugA}/promo-check`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -452,7 +454,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
     expect(badPromo.status).toBe(422);
     expect((await badPromo.json()) as { code: string }).toMatchObject({ code: 'PROMO_CODE_INVALID' });
 
-    // 3rd request hits 429 because invalid promo did NOT refund the slot
+    // 2nd request hits 429 because invalid promo did NOT refund the slot
     const throttled = await app.request(`/p/${slugA}/promo-check`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
