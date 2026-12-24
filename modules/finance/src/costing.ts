@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Read-only query for SME Costing & Profitability Hub (Wave 70b, Refs #8126):
+// Read-only query for SME Costing & Profitability Hub (Wave 70b, Refs #8126; Global parity #12437):
 // finance.costing.profitability computes per-SKU, per-Customer, and per-Channel revenue, COGS,
 // gross profit, gross margin %, MoM margin delta, and loss/thin status flags over posted ledger
-// entries (511%/521% revenue, 632% COGS, excluding 911% closing entries, including posted reversals
-// dated in the period so cross-month reversals reconcile with Trial Balance and B02-DNN) under
-// caller RLS and resolveLegalEntity.
+// entries (4000%/4100% revenue and 5000% COGS excluding 8900% closing entries for Global regimes;
+// 511%/521% revenue and 632% COGS excluding 911% closing entries for VN TT133/TT99; including
+// posted reversals dated in the period so cross-month reversals reconcile with Trial Balance and
+// Income Statement / B02-DNN) under caller RLS and resolveLegalEntity.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { zId, zMonth } from '@ludy/kernel-contract';
+import { zId, zMonth, type AccountingRegime } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
@@ -16,6 +17,7 @@ import {
   COSTING_PROFITABILITY_LIMIT_DEFAULT,
   COSTING_PROFITABILITY_LIMIT_MAX,
   buildCostingProfitability,
+  costingAccountPrefixesFor,
   type CostingProfitabilityReport,
   type CostingRawRow,
 } from './domain/costing.ts';
@@ -23,7 +25,7 @@ import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import { monthBounds, type MonthBounds } from './domain/month-close.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { statementsBooks } from './statements-regime.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const INVOICE_SOURCE = 'finance.purchase_document';
@@ -55,8 +57,19 @@ async function readLedgerCostingTotals(
   ctx: QueryContext,
   entity: string,
   b: MonthBounds,
-  regime: 'tt133' | 'tt99',
+  regime: AccountingRegime,
 ): Promise<{ revenue: string; cogs: string }> {
+  const prefixes = costingAccountPrefixesFor(regime);
+  const hasDeductions = prefixes.salesDeductions !== null;
+  const jlAcct = sql.ref('jl.account_code');
+  const revPred = prefixConditionSql(jlAcct, prefixes.revenue);
+  const dedPred =
+    prefixes.salesDeductions !== null
+      ? prefixConditionSql(jlAcct, prefixes.salesDeductions)
+      : sql<boolean>`false`;
+  const cogsPred = prefixConditionSql(jlAcct, prefixes.cogs);
+  const closingPred = prefixConditionSql(jlAcct, prefixes.closing);
+
   const { rows } = await sql<{
     net_revenue: string;
     cogs: string;
@@ -65,13 +78,13 @@ async function readLedgerCostingTotals(
       SELECT
         e.id,
         e.reverses_entry_id IS NOT NULL AS is_reversal,
-        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) AS touches_911,
-        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '521')}) AS touches_521,
-        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS dr_511,
-        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS cr_511,
-        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS dr_521,
-        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS cr_521,
-        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '632')}), 0) AS net_632
+        pg_catalog.bool_or(${closingPred}) AS touches_closing,
+        pg_catalog.bool_or(${dedPred}) AS touches_ded,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${revPred}), 0) AS dr_rev,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${revPred}), 0) AS cr_rev,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${dedPred}), 0) AS dr_ded,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${dedPred}), 0) AS cr_ded,
+        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${cogsPred}), 0) AS net_cogs
       FROM ludy_finance.journal_entry e
       JOIN ludy_finance.journal_line jl
         ON jl.org_id = e.org_id AND jl.entry_id = e.id
@@ -80,10 +93,10 @@ async function readLedgerCostingTotals(
         AND e.entry_date >= ${b.from}::date
         AND e.entry_date <= ${b.last}::date
         AND (
-          ${prefixConditionSql(sql.ref('jl.account_code'), '511')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '521')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '632')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '911')}
+          ${revPred}
+          OR ${dedPred}
+          OR ${cogsPred}
+          OR ${closingPred}
         )
       GROUP BY e.id, e.reverses_entry_id
     )
@@ -91,18 +104,18 @@ async function readLedgerCostingTotals(
       COALESCE(pg_catalog.sum(
         CASE
           WHEN er.is_reversal THEN
-            (-er.dr_511)
-            - CASE WHEN ${regime}::text = 'tt99' AND er.touches_521 THEN 0 ELSE (-er.cr_511) END
-            + CASE WHEN ${regime}::text = 'tt99' THEN er.cr_521 ELSE 0 END
+            (-er.dr_rev)
+            - CASE WHEN ${hasDeductions}::boolean AND er.touches_ded THEN 0 ELSE (-er.cr_rev) END
+            + CASE WHEN ${hasDeductions}::boolean THEN er.cr_ded ELSE 0 END
           ELSE
-            er.cr_511
-            - CASE WHEN ${regime}::text = 'tt99' AND er.touches_521 THEN 0 ELSE er.dr_511 END
-            - CASE WHEN ${regime}::text = 'tt99' THEN er.dr_521 ELSE 0 END
+            er.cr_rev
+            - CASE WHEN ${hasDeductions}::boolean AND er.touches_ded THEN 0 ELSE er.dr_rev END
+            - CASE WHEN ${hasDeductions}::boolean THEN er.dr_ded ELSE 0 END
         END
       ), 0)::text AS net_revenue,
-      COALESCE(pg_catalog.sum(er.net_632), 0)::text AS cogs
+      COALESCE(pg_catalog.sum(er.net_cogs), 0)::text AS cogs
     FROM entry_rollup er
-    WHERE er.touches_911 IS NOT TRUE`.execute(ctx.trx);
+    WHERE er.touches_closing IS NOT TRUE`.execute(ctx.trx);
 
   return {
     revenue: canonical(money(rows[0]?.net_revenue ?? '0')),
@@ -208,10 +221,39 @@ async function readCustomerCostingRows(
   ctx: QueryContext,
   entity: string,
   b: MonthBounds,
-  regime: 'tt133' | 'tt99',
+  regime: AccountingRegime,
   stockPeriodId: string | null,
   limit: number,
 ): Promise<CostingRawRow[]> {
+  const prefixes = costingAccountPrefixesFor(regime);
+  const hasDeductions = prefixes.salesDeductions !== null;
+  const jlAcct = sql.ref('jl.account_code');
+  const elAcct = sql.ref('el.account_code');
+  const jlClosingPred = prefixConditionSql(jlAcct, prefixes.closing);
+  const jlDedPred =
+    prefixes.salesDeductions !== null
+      ? prefixConditionSql(jlAcct, prefixes.salesDeductions)
+      : sql<boolean>`false`;
+  const elRevPred = prefixConditionSql(elAcct, prefixes.revenue);
+  const elDedPred =
+    prefixes.salesDeductions !== null
+      ? prefixConditionSql(elAcct, prefixes.salesDeductions)
+      : sql<boolean>`false`;
+  const elCogsPred = prefixConditionSql(elAcct, prefixes.cogs);
+  const revLineExpr = sql`
+    CASE
+      WHEN ${elRevPred} THEN
+        CASE
+          WHEN el.is_reversal THEN
+            (-el.debit) - CASE WHEN ${hasDeductions}::boolean AND el.touches_ded THEN 0 ELSE (-el.credit) END
+          ELSE
+            el.credit - CASE WHEN ${hasDeductions}::boolean AND el.touches_ded THEN 0 ELSE el.debit END
+        END
+      WHEN ${hasDeductions}::boolean AND ${elDedPred} THEN
+        CASE WHEN el.is_reversal THEN el.credit ELSE -el.debit END
+      ELSE 0
+    END`;
+
   const { rows } = await sql<{
     party_id: string;
     customer_name: string;
@@ -225,8 +267,8 @@ async function readCustomerCostingRows(
         jl.account_code,
         jl.debit,
         jl.credit,
-        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) OVER (PARTITION BY e.id) AS touches_911,
-        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '521')}) OVER (PARTITION BY e.id) AS touches_521,
+        pg_catalog.bool_or(${jlClosingPred}) OVER (PARTITION BY e.id) AS touches_closing,
+        pg_catalog.bool_or(${jlDedPred}) OVER (PARTITION BY e.id) AS touches_ded,
         COALESCE(
           jl.party_id,
           CASE
@@ -245,41 +287,15 @@ async function readCustomerCostingRows(
     rev_by_party AS (
       SELECT
         COALESCE(dp.duplicate_of, el.resolved_party_id) AS party_id,
-        COALESCE(pg_catalog.sum(
-          CASE
-            WHEN ${prefixConditionSql(sql.ref('el.account_code'), '511')} THEN
-              CASE
-                WHEN el.is_reversal THEN
-                  (-el.debit) - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE (-el.credit) END
-                ELSE
-                  el.credit - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE el.debit END
-              END
-            WHEN ${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')} THEN
-              CASE WHEN el.is_reversal THEN el.credit ELSE -el.debit END
-            ELSE 0
-          END
-        ), 0) AS net_revenue
+        COALESCE(pg_catalog.sum(${revLineExpr}), 0) AS net_revenue
       FROM entry_lines el
       LEFT JOIN ludy_kernel.party dp
         ON dp.org_id = ${ctx.orgId}::uuid AND dp.id = el.resolved_party_id
-      WHERE el.touches_911 IS NOT TRUE
+      WHERE el.touches_closing IS NOT TRUE
         AND el.resolved_party_id IS NOT NULL
-        AND (${prefixConditionSql(sql.ref('el.account_code'), '511')} OR (${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')}))
+        AND (${elRevPred} OR (${hasDeductions}::boolean AND ${elDedPred}))
       GROUP BY COALESCE(dp.duplicate_of, el.resolved_party_id)
-      HAVING COALESCE(pg_catalog.sum(
-        CASE
-          WHEN ${prefixConditionSql(sql.ref('el.account_code'), '511')} THEN
-            CASE
-              WHEN el.is_reversal THEN
-                (-el.debit) - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE (-el.credit) END
-              ELSE
-                el.credit - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE el.debit END
-            END
-          WHEN ${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')} THEN
-            CASE WHEN el.is_reversal THEN el.credit ELSE -el.debit END
-          ELSE 0
-        END
-      ), 0) <> 0
+      HAVING COALESCE(pg_catalog.sum(${revLineExpr}), 0) <> 0
     ),
     cogs_by_party AS (
       ${stockPeriodId !== null
@@ -314,9 +330,9 @@ async function readCustomerCostingRows(
       FROM entry_lines el
       LEFT JOIN ludy_kernel.party dp
         ON dp.org_id = ${ctx.orgId}::uuid AND dp.id = el.resolved_party_id
-      WHERE el.touches_911 IS NOT TRUE
+      WHERE el.touches_closing IS NOT TRUE
         AND el.resolved_party_id IS NOT NULL
-        AND ${prefixConditionSql(sql.ref('el.account_code'), '632')}
+        AND ${elCogsPred}
       GROUP BY COALESCE(dp.duplicate_of, el.resolved_party_id)`}
     )
     SELECT
@@ -344,9 +360,20 @@ async function readChannelCostingRows(
   ctx: QueryContext,
   entity: string,
   b: MonthBounds,
-  regime: 'tt133' | 'tt99',
+  regime: AccountingRegime,
   stockPeriodId: string | null,
 ): Promise<CostingRawRow[]> {
+  const prefixes = costingAccountPrefixesFor(regime);
+  const hasDeductions = prefixes.salesDeductions !== null;
+  const jlAcct = sql.ref('jl.account_code');
+  const revPred = prefixConditionSql(jlAcct, prefixes.revenue);
+  const dedPred =
+    prefixes.salesDeductions !== null
+      ? prefixConditionSql(jlAcct, prefixes.salesDeductions)
+      : sql<boolean>`false`;
+  const cogsPred = prefixConditionSql(jlAcct, prefixes.cogs);
+  const closingPred = prefixConditionSql(jlAcct, prefixes.closing);
+
   const { rows: revRows } = await sql<{
     channel: string;
     net_revenue: string;
@@ -361,13 +388,13 @@ async function readChannelCostingRows(
           WHEN COALESCE(orig.source_type, e.source_type) = ${INVOICE_SOURCE} AND pd.direction = 'sale' THEN 'direct'
           ELSE NULL
         END AS channel,
-        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) AS touches_911,
-        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '521')}) AS touches_521,
-        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS dr_511,
-        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS cr_511,
-        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS dr_521,
-        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS cr_521,
-        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '632')}), 0) AS net_632
+        pg_catalog.bool_or(${closingPred}) AS touches_closing,
+        pg_catalog.bool_or(${dedPred}) AS touches_ded,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${revPred}), 0) AS dr_rev,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${revPred}), 0) AS cr_rev,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${dedPred}), 0) AS dr_ded,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${dedPred}), 0) AS cr_ded,
+        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${cogsPred}), 0) AS net_cogs
       FROM ludy_finance.journal_entry e
       LEFT JOIN ludy_finance.journal_entry orig
         ON orig.org_id = e.org_id AND orig.id = e.reverses_entry_id
@@ -388,10 +415,10 @@ async function readChannelCostingRows(
         AND e.entry_date >= ${b.from}::date
         AND e.entry_date <= ${b.last}::date
         AND (
-          ${prefixConditionSql(sql.ref('jl.account_code'), '511')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '521')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '632')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '911')}
+          ${revPred}
+          OR ${dedPred}
+          OR ${cogsPred}
+          OR ${closingPred}
         )
       GROUP BY e.id, e.reverses_entry_id, COALESCE(orig.source_type, e.source_type), cs.platform, pd.direction
     ),
@@ -401,18 +428,18 @@ async function readChannelCostingRows(
         COALESCE(pg_catalog.sum(
           CASE
             WHEN er.is_reversal THEN
-              (-er.dr_511)
-              - CASE WHEN ${regime}::text = 'tt99' AND er.touches_521 THEN 0 ELSE (-er.cr_511) END
-              + CASE WHEN ${regime}::text = 'tt99' THEN er.cr_521 ELSE 0 END
+              (-er.dr_rev)
+              - CASE WHEN ${hasDeductions}::boolean AND er.touches_ded THEN 0 ELSE (-er.cr_rev) END
+              + CASE WHEN ${hasDeductions}::boolean THEN er.cr_ded ELSE 0 END
             ELSE
-              er.cr_511
-              - CASE WHEN ${regime}::text = 'tt99' AND er.touches_521 THEN 0 ELSE er.dr_511 END
-              - CASE WHEN ${regime}::text = 'tt99' THEN er.dr_521 ELSE 0 END
+              er.cr_rev
+              - CASE WHEN ${hasDeductions}::boolean AND er.touches_ded THEN 0 ELSE er.dr_rev END
+              - CASE WHEN ${hasDeductions}::boolean THEN er.dr_ded ELSE 0 END
           END
         ), 0) AS net_revenue,
-        COALESCE(pg_catalog.sum(er.net_632), 0) AS ledger_cogs
+        COALESCE(pg_catalog.sum(er.net_cogs), 0) AS ledger_cogs
       FROM entry_rollup er
-      WHERE er.touches_911 IS NOT TRUE
+      WHERE er.touches_closing IS NOT TRUE
         AND er.channel IS NOT NULL
       GROUP BY er.channel
     )
@@ -515,12 +542,8 @@ export async function financeCostingProfitability(
   const prevB = monthBounds(priorMonth);
   const limit = input.limit ?? COSTING_PROFITABILITY_LIMIT_DEFAULT;
 
-  const books = await statementsBooks(ctx, entity, b.last, [
-    { from: b.from, to: b.last },
-    { from: prevB.from, to: prevB.last },
-  ]);
-
-  const [currentStockPeriod, priorStockPeriod] = await Promise.all([
+  const [books, currentStockPeriod, priorStockPeriod] = await Promise.all([
+    effectiveBooksRegime(ctx, entity, b.last),
     ctx.trx
       .selectFrom('ludy_finance.stock_period')
       .select('id')

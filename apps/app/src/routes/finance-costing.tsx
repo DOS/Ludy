@@ -4,9 +4,16 @@
 // badges, 1-click formula-safe CSV export, and optional Vy Drawer handoff.
 // Works 100% deterministically with AI off.
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useMemo, useState } from 'react';
+import { useParams } from '@tanstack/react-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type { CostingMarginStatusOut, CostingProfitabilityRowOut } from '@ludy/kernel-contract';
+import {
+  ACCOUNTING_STANDARD_META,
+  isGlobalPack,
+  isInternationalRegime,
+  type CostingMarginStatusOut,
+  type CostingProfitabilityRowOut,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -27,7 +34,7 @@ import {
   PageHeader,
   TableSkeleton,
 } from '../components/ui.tsx';
-import { useOrgCurrency } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatMoney } from '../lib/format.ts';
@@ -75,11 +82,19 @@ function formatDeltaPct(delta: string | null): string {
 }
 
 export function FinanceCostingPage() {
+  const { slug } = useParams({ strict: false }) as { slug?: string };
   const t = useTranslations('financeCosting');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const bookCurrency = useOrgCurrency();
   const entity = useChosenEntity();
   const gmName = useCoworkerNames().gm;
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
+  const isGlobalOrg = Boolean(slug && org.data?.slug === slug && isGlobalPack(org.data));
+  const effectiveCurrency =
+    slug && org.data?.slug === slug && org.data.baseCurrency
+      ? normalizeOrgCurrency(org.data.baseCurrency)
+      : bookCurrency;
 
   const today = useMemo(() => new Date(), []);
   const months = useMemo(() => closeMonths(today), [today]);
@@ -88,6 +103,21 @@ export function FinanceCostingPage() {
   const [activeTab, setActiveTab] = useState<CostingTab>('sku');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
+
+  const prevScopeRef = useRef<{ slug: string | undefined; legalEntityId: string | undefined }>({
+    slug,
+    legalEntityId: entity.legalEntityId,
+  });
+
+  useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev.slug === slug && prev.legalEntityId === entity.legalEntityId) return;
+    prevScopeRef.current = { slug, legalEntityId: entity.legalEntityId };
+    setMonth(defaultCloseMonth(today));
+    setActiveTab('sku');
+    setStatusFilter('all');
+    setSearch('');
+  }, [slug, entity.legalEntityId, today]);
 
   const queryInput = useMemo(
     () => ({
@@ -99,9 +129,16 @@ export function FinanceCostingPage() {
 
   const costingQuery = useQuery({
     ...orpc.financeCosting.profitability.queryOptions({ input: queryInput }),
-    enabled: entity.ready,
+    enabled: entity.ready && orgMatchesSlug,
   });
-  const report = costingQuery.data;
+  const report = orgMatchesSlug ? costingQuery.data : undefined;
+  const isIntlReport = report ? isInternationalRegime(report.regime) : false;
+  const showGlobalRegime = Boolean(report && (isGlobalOrg || isIntlReport));
+  const regimeMeta = report ? ACCOUNTING_STANDARD_META[report.regime] : null;
+  const globalStandardLabel =
+    report && isIntlReport && regimeMeta ? regimeMeta.displayLabel : t('globalStandardFallback');
+  const globalStandardShort =
+    report && isIntlReport && regimeMeta ? regimeMeta.shortLabel : t('globalStandardFallback');
 
   const channelDisplayName = useCallback(
     (key: string): string => {
@@ -141,7 +178,7 @@ export function FinanceCostingPage() {
   }, [report]);
 
   const handleDownloadCsv = () => {
-    if (!report || filteredRows.length === 0) return;
+    if (!orgMatchesSlug || !report || filteredRows.length === 0) return;
     const dimLabel = t(`tabs.${activeTab}`);
     const headerCells = [
       t('csv.dimension'),
@@ -188,6 +225,7 @@ export function FinanceCostingPage() {
   };
 
   const handleAskVy = () => {
+    if (!orgMatchesSlug) return;
     dispatchOpenVyDrawer({
       prompt: t('askVyPrompt', { month, dimension: t(`tabs.${activeTab}`) }),
     });
@@ -203,7 +241,7 @@ export function FinanceCostingPage() {
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
               <span className="whitespace-nowrap">{t('monthLabel')}</span>
               <NativeSelect
-                className="w-40 max-md:min-h-11 [&_select]:min-h-11"
+                className="w-40 min-h-11 pointer-coarse:min-h-11 [&_select]:min-h-11 [&_select]:pointer-coarse:min-h-11"
                 value={month}
                 onChange={(e) => setMonth(e.target.value)}
                 data-testid="costing-month-select"
@@ -219,9 +257,9 @@ export function FinanceCostingPage() {
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11"
               onClick={handleDownloadCsv}
-              disabled={!report || costingQuery.isError || filteredRows.length === 0}
+              disabled={!orgMatchesSlug || !report || costingQuery.isError || filteredRows.length === 0}
               data-testid="costing-csv-export"
             >
               {t('exportCsvAction')}
@@ -230,8 +268,9 @@ export function FinanceCostingPage() {
               type="button"
               variant="secondary"
               size="sm"
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11"
               onClick={handleAskVy}
+              disabled={!orgMatchesSlug}
               data-testid="costing-ask-vy"
             >
               {t('askVyAction', { name: gmName })}
@@ -240,7 +279,7 @@ export function FinanceCostingPage() {
         }
       />
 
-      {costingQuery.isError && (
+      {orgMatchesSlug && costingQuery.isError && (
         <div className="accounting-panel-reveal mb-4">
           <LoadError
             error={costingQuery.error}
@@ -250,13 +289,29 @@ export function FinanceCostingPage() {
         </div>
       )}
 
+      {showGlobalRegime && !costingQuery.isError && (
+        <div
+          className="accounting-panel-reveal mb-4 flex flex-wrap items-center gap-2"
+          data-testid="costing-global-regime-bar"
+        >
+          <Badge variant="secondary" className="accounting-status-badge" data-testid="costing-regime-badge">
+            {globalStandardLabel}
+          </Badge>
+          {isIntlReport && (
+            <span className="font-mono text-xs text-muted-foreground" data-testid="costing-regime-accounts">
+              {t('globalAccountsHint')}
+            </span>
+          )}
+        </div>
+      )}
+
       {report?.stockClosePending && !costingQuery.isError && (
         <div className="accounting-panel-reveal mb-4">
           <Notice>{t('stockClosePendingNotice')}</Notice>
         </div>
       )}
 
-      {!report && !costingQuery.isError ? (
+      {!report && (!orgMatchesSlug || !costingQuery.isError) ? (
         <StatStrip columns={4} className="mb-6" data-testid="costing-stat-strip-skeleton">
           {[0, 1, 2, 3].map((i) => (
             <CardSkeleton key={i} className="min-h-[104px]" />
@@ -271,15 +326,19 @@ export function FinanceCostingPage() {
                 <span className="text-muted-foreground">--</span>
               ) : report ? (
                 <MoneyText data-testid="stat-costing-revenue">
-                  {formatMoney(report.totals.totalRevenue, locale, bookCurrency)}
+                  {formatMoney(report.totals.totalRevenue, locale, effectiveCurrency)}
                 </MoneyText>
               ) : (
                 '...'
               )
             }
             hint={
-              !costingQuery.isError && report
-                ? t('stats.regimeHint', { regime: report.regime.toUpperCase() })
+              !costingQuery.isError && report && regimeMeta
+                ? showGlobalRegime
+                  ? isIntlReport
+                    ? t('stats.globalRegimeHint', { standard: globalStandardShort })
+                    : globalStandardShort
+                  : t('stats.regimeHint', { regime: regimeMeta.shortLabel })
                 : undefined
             }
           />
@@ -291,7 +350,7 @@ export function FinanceCostingPage() {
                 <span className="text-muted-foreground">--</span>
               ) : report ? (
                 <MoneyText data-testid="stat-costing-cogs">
-                  {formatMoney(report.totals.totalCogs, locale, bookCurrency)}
+                  {formatMoney(report.totals.totalCogs, locale, effectiveCurrency)}
                 </MoneyText>
               ) : (
                 '...'
@@ -314,7 +373,7 @@ export function FinanceCostingPage() {
                   className={cn(report.totals.totalGrossProfit.startsWith('-') && 'text-destructive')}
                   data-testid="stat-costing-gross-profit"
                 >
-                  {formatMoney(report.totals.totalGrossProfit, locale, bookCurrency)}
+                  {formatMoney(report.totals.totalGrossProfit, locale, effectiveCurrency)}
                 </MoneyText>
               ) : (
                 '...'
@@ -372,7 +431,7 @@ export function FinanceCostingPage() {
                   <TabsTrigger
                     key={tab}
                     value={tab}
-                    className="min-h-11 flex-none gap-1.5 px-3 focus-visible:ring-2 focus-visible:ring-ring md:min-h-8"
+                    className="min-h-11 flex-none gap-1.5 px-3 focus-visible:ring-2 focus-visible:ring-ring md:min-h-8 pointer-coarse:min-h-11"
                     data-testid={`costing-tab-${tab}`}
                   >
                     <span>{t(`tabs.${tab}`)}</span>
@@ -393,7 +452,7 @@ export function FinanceCostingPage() {
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t('searchPlaceholder')}
                 aria-label={t('searchLabel')}
-                className="min-h-11 w-56"
+                className="min-h-11 pointer-coarse:min-h-11 w-56"
                 data-testid="costing-search"
               />
               <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('statusFilterLabel')}>
@@ -403,7 +462,7 @@ export function FinanceCostingPage() {
                     type="button"
                     variant={statusFilter === sf ? 'secondary' : 'ghost'}
                     size="sm"
-                    className="min-h-11"
+                    className="min-h-11 pointer-coarse:min-h-11"
                     aria-pressed={statusFilter === sf}
                     onClick={() => setStatusFilter(sf)}
                     data-testid={`costing-status-${sf}`}
@@ -423,7 +482,7 @@ export function FinanceCostingPage() {
 
           {COSTING_TABS.map((tab) => (
             <TabsContent key={tab} value={tab}>
-              {tab !== activeTab ? null : !report && !costingQuery.isError ? (
+              {tab !== activeTab ? null : !report && (!orgMatchesSlug || !costingQuery.isError) ? (
                 <div data-testid="costing-table-skeleton">
                   <TableSkeleton columns={activeTab === 'sku' ? 8 : 7} rows={6} rowClassName="min-h-11 py-2" />
                 </div>
@@ -437,7 +496,7 @@ export function FinanceCostingPage() {
                         <Button
                           type="button"
                           variant="outline"
-                          className="min-h-11"
+                          className="min-h-11 pointer-coarse:min-h-11"
                           onClick={() => {
                             setSearch('');
                             setStatusFilter('all');
@@ -484,14 +543,14 @@ export function FinanceCostingPage() {
                             )}
                             <TableCell className="font-medium text-foreground">{displayName}</TableCell>
                             <TableCell className="text-right">
-                              <MoneyText>{formatMoney(row.revenue, locale, bookCurrency)}</MoneyText>
+                              <MoneyText>{formatMoney(row.revenue, locale, effectiveCurrency)}</MoneyText>
                             </TableCell>
                             <TableCell className="text-right">
-                              <MoneyText>{formatMoney(row.cogs, locale, bookCurrency)}</MoneyText>
+                              <MoneyText>{formatMoney(row.cogs, locale, effectiveCurrency)}</MoneyText>
                             </TableCell>
                             <TableCell className="text-right">
                               <MoneyText className={cn(row.grossProfit.startsWith('-') && 'text-destructive')}>
-                                {formatMoney(row.grossProfit, locale, bookCurrency)}
+                                {formatMoney(row.grossProfit, locale, effectiveCurrency)}
                               </MoneyText>
                             </TableCell>
                             <TableCell className="text-right font-mono tabular-nums">
