@@ -247,6 +247,7 @@ export interface SnapshotDealAttributionParams {
     sourceKind: AttributionSourceKind;
     sourceRefId?: string | null | undefined;
     utm?: PublicUtmFields | null | undefined;
+    touchedAt?: Date | undefined;
   } | null;
 }
 
@@ -271,7 +272,7 @@ export async function snapshotDealAttribution(
       utmCampaign: params.fallback.utm?.utmCampaign ?? null,
       utmContent: params.fallback.utm?.utmContent ?? null,
       referrerHost: params.fallback.utm?.referrerHost ?? null,
-      touchedAt: ctx.now,
+      touchedAt: params.fallback.touchedAt ?? ctx.now,
     });
   }
 
@@ -542,9 +543,43 @@ interface TotalRevenueRow {
 
 interface AdsSpendLookupResult {
   hasConnectedAds: boolean;
-  accountSpend: Array<{ currency: string; spend: string }>;
-  campaignSpend: Array<{ externalObjectId: string; objectName: string; currency: string; spend: string }>;
-  adToCampaign?: Array<{ externalAdId: string; campaignExternalId: string; campaignName: string }>;
+  accountSpend: Array<{ provider: string; currency: string; spend: string }>;
+  campaignSpend: Array<{
+    provider: string;
+    externalObjectId: string;
+    objectName: string;
+    currency: string;
+    spend: string;
+  }>;
+  adToCampaign?: Array<{ provider?: string; externalAdId: string; campaignExternalId: string; campaignName: string }>;
+}
+
+const META_AD_PROVIDERS = new Set(['meta_ads', 'sandbox_ads']);
+
+function isMetaAdProvider(provider: string | undefined): boolean {
+  return provider !== undefined && META_AD_PROVIDERS.has(provider.trim().toLowerCase());
+}
+
+function preferredProviderForUtmSource(utmSource: string | null): string | null {
+  const src = (utmSource ?? '').trim().toLowerCase();
+  if (!src) return null;
+  if (
+    src === 'facebook' ||
+    src === 'fb' ||
+    src === 'instagram' ||
+    src === 'ig' ||
+    src === 'meta' ||
+    src === 'meta_ads' ||
+    src === 'facebook_ads' ||
+    src === 'fb_ads'
+  ) {
+    return 'meta_ads';
+  }
+  if (src === 'google' || src === 'google_ads' || src === 'adwords') return 'google_ads';
+  if (src === 'tiktok' || src === 'tiktok_ads') return 'tiktok_ads';
+  if (src === 'linkedin' || src === 'linkedin_ads') return 'linkedin_ads';
+  if (src === 'twitter' || src === 'x' || src === 'x_ads') return 'x_ads';
+  return null;
 }
 
 const PAID_UTM_MEDIUMS = new Set([
@@ -913,12 +948,14 @@ export async function loadAttributionReport(
 
   let hasConnectedAds = false;
   const totalAdSpendMap = new Map<string, DecimalValue>();
+  const metaAccountAdSpendMap = new Map<string, DecimalValue>();
   interface CampaignSpendEntry {
     canonicalKey: string;
+    provider: string;
     byCurrency: Map<string, DecimalValue>;
   }
   const campaignSpendByCanonical = new Map<string, CampaignSpendEntry>();
-  const campaignSpendById = new Map<string, CampaignSpendEntry>();
+  const campaignSpendById = new Map<string, Map<string, CampaignSpendEntry>>();
   const campaignSpendByName = new Map<string, Map<string, CampaignSpendEntry>>();
   const adIdToCampaign = new Map<string, { lookupKey: string; displayCampaign: string }>();
 
@@ -929,22 +966,37 @@ export async function loadAttributionReport(
       if (adsRes.status === 'ok' && adsRes.value.hasConnectedAds) {
         hasConnectedAds = true;
         for (const row of adsRes.value.accountSpend) {
-          const prev = totalAdSpendMap.get(row.currency) ?? money('0');
-          totalAdSpendMap.set(row.currency, prev.plus(money(row.spend)));
+          const spendAmt = money(row.spend);
+          totalAdSpendMap.set(row.currency, (totalAdSpendMap.get(row.currency) ?? money('0')).plus(spendAmt));
+          if (isMetaAdProvider(row.provider)) {
+            metaAccountAdSpendMap.set(
+              row.currency,
+              (metaAccountAdSpendMap.get(row.currency) ?? money('0')).plus(spendAmt),
+            );
+          }
         }
         for (const row of adsRes.value.campaignSpend) {
           const spendVal = money(row.spend);
+          const providerKey = row.provider.trim().toLowerCase();
           const idKey = row.externalObjectId.trim().toLowerCase();
           const nameKey = row.objectName.trim().toLowerCase();
-          const canonicalKey = idKey || nameKey;
-          if (!canonicalKey) continue;
+          const objectKey = idKey || nameKey;
+          if (!objectKey) continue;
+          const canonicalKey = `${providerKey}:${objectKey}`;
           let entry = campaignSpendByCanonical.get(canonicalKey);
           if (!entry) {
-            entry = { canonicalKey, byCurrency: new Map() };
+            entry = { canonicalKey, provider: providerKey, byCurrency: new Map() };
             campaignSpendByCanonical.set(canonicalKey, entry);
           }
           entry.byCurrency.set(row.currency, (entry.byCurrency.get(row.currency) ?? money('0')).plus(spendVal));
-          if (idKey && !campaignSpendById.has(idKey)) campaignSpendById.set(idKey, entry);
+          if (idKey) {
+            let byId = campaignSpendById.get(idKey);
+            if (!byId) {
+              byId = new Map();
+              campaignSpendById.set(idKey, byId);
+            }
+            byId.set(canonicalKey, entry);
+          }
           if (nameKey) {
             let byCanonical = campaignSpendByName.get(nameKey);
             if (!byCanonical) {
@@ -955,6 +1007,7 @@ export async function loadAttributionReport(
           }
         }
         for (const link of adsRes.value.adToCampaign ?? []) {
+          if (link.provider && !isMetaAdProvider(link.provider)) continue;
           const adKey = link.externalAdId.trim().toLowerCase();
           const campKey = link.campaignExternalId.trim().toLowerCase() || link.campaignName.trim().toLowerCase();
           const displayCampaign = link.campaignName.trim() || link.campaignExternalId.trim();
@@ -1032,15 +1085,25 @@ export async function loadAttributionReport(
 
   const buckets = buildBucketsFromRows(groupsRes.rows);
 
-  const resolveCampaignEntry = (lookupKey: string | null): CampaignSpendEntry | undefined => {
+  const resolveCampaignEntry = (bucket: MutableBucket): CampaignSpendEntry | undefined => {
+    const lookupKey = bucket.campaignLookupKey;
     if (!lookupKey) return undefined;
-    const byId = campaignSpendById.get(lookupKey);
-    if (byId) return byId;
-    const byName = campaignSpendByName.get(lookupKey);
-    if (byName && byName.size === 1) {
-      return [...byName.values()][0];
-    }
-    return undefined;
+    const pickCandidate = (candidates: Map<string, CampaignSpendEntry> | undefined): CampaignSpendEntry | undefined => {
+      if (!candidates || candidates.size === 0) return undefined;
+      let list = [...candidates.values()];
+      if (bucket.sourceKind === 'meta_ads') {
+        list = list.filter((e) => isMetaAdProvider(e.provider));
+      } else {
+        const preferred = preferredProviderForUtmSource(bucket.utmSource);
+        if (preferred === 'meta_ads') {
+          list = list.filter((e) => isMetaAdProvider(e.provider));
+        } else if (preferred !== null) {
+          list = list.filter((e) => e.provider === preferred);
+        }
+      }
+      return list.length === 1 ? list[0] : undefined;
+    };
+    return pickCandidate(campaignSpendById.get(lookupKey)) ?? pickCandidate(campaignSpendByName.get(lookupKey));
   };
 
   // Compute filter-invariant spend and ROAS across all paid-eligible buckets sharing a campaign before applying sourceKindFilter.
@@ -1048,7 +1111,7 @@ export async function loadAttributionReport(
     string,
     { spendByCurrency: Map<string, DecimalValue>; roasByCurrency: Map<string, string | null> }
   >();
-  const spendAllocatedToNonMetaSources = new Map<string, DecimalValue>();
+  const metaSpendAllocatedToNonMetaSources = new Map<string, DecimalValue>();
 
   if (hasConnectedAds) {
     const allocationBuckets =
@@ -1061,7 +1124,7 @@ export async function loadAttributionReport(
     const groupsByCampaign = new Map<string, { entry: CampaignSpendEntry; buckets: MutableBucket[] }>();
     for (const b of allocationBuckets.values()) {
       if (!isPaidEligibleBucket(b)) continue;
-      const entry = resolveCampaignEntry(b.campaignLookupKey);
+      const entry = resolveCampaignEntry(b);
       if (!entry) continue;
       let grp = groupsByCampaign.get(entry.canonicalKey);
       if (!grp) {
@@ -1111,10 +1174,10 @@ export async function loadAttributionReport(
           }
           alloc.spendByCurrency.set(curr, (alloc.spendByCurrency.get(curr) ?? money('0')).plus(share));
           alloc.roasByCurrency.set(curr, campRoas);
-          if (b.sourceKind !== 'meta_ads') {
-            spendAllocatedToNonMetaSources.set(
+          if (isMetaAdProvider(grp.entry.provider) && b.sourceKind !== 'meta_ads') {
+            metaSpendAllocatedToNonMetaSources.set(
               curr,
-              (spendAllocatedToNonMetaSources.get(curr) ?? money('0')).plus(share),
+              (metaSpendAllocatedToNonMetaSources.get(curr) ?? money('0')).plus(share),
             );
           }
         }
@@ -1176,13 +1239,13 @@ export async function loadAttributionReport(
     });
   }
 
-  // Under `meta_ads` filter, retain unmatched connected ad spend (so wasted spend with 0 leads is visible)
-  // while excluding spend already allocated to other paid source kinds (e.g. landing_page).
+  // Under `meta_ads` filter, start strictly from Meta/sandbox account spend (never Google/TikTok/etc.)
+  // so wasted Meta spend with 0 leads stays visible while excluding Meta campaign spend already allocated to other paid source kinds.
   let effectiveTotalAdSpendMap = totalAdSpendMap;
   if (sourceKindFilter === 'meta_ads') {
     const metaTotalMap = new Map<string, DecimalValue>();
-    for (const [curr, amt] of totalAdSpendMap.entries()) {
-      const other = spendAllocatedToNonMetaSources.get(curr) ?? money('0');
+    for (const [curr, amt] of metaAccountAdSpendMap.entries()) {
+      const other = metaSpendAllocatedToNonMetaSources.get(curr) ?? money('0');
       const rem = amt.minus(other);
       metaTotalMap.set(curr, rem.gt(0) ? rem : money('0'));
     }

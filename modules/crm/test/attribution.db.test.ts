@@ -40,9 +40,15 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
 
   let stubbedAdsSpend: {
     hasConnectedAds: boolean;
-    accountSpend: Array<{ currency: string; spend: string }>;
-    campaignSpend: Array<{ externalObjectId: string; objectName: string; currency: string; spend: string }>;
-    adToCampaign?: Array<{ externalAdId: string; campaignExternalId: string; campaignName: string }>;
+    accountSpend: Array<{ provider: string; currency: string; spend: string }>;
+    campaignSpend: Array<{
+      provider: string;
+      externalObjectId: string;
+      objectName: string;
+      currency: string;
+      spend: string;
+    }>;
+    adToCampaign?: Array<{ provider?: string; externalAdId: string; campaignExternalId: string; campaignName: string }>;
   } = { hasConnectedAds: false, accountSpend: [], campaignSpend: [], adToCampaign: [] };
 
   const asUser = (userId: string): UserActor => ({
@@ -329,10 +335,10 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     // 4. Optional connected ads spend & ROAS (matched by campaign name, safe decimal math, zero-spend yields null ROAS)
     stubbedAdsSpend = {
       hasConnectedAds: true,
-      accountSpend: [{ currency: 'VND', spend: '5000000' }],
+      accountSpend: [{ provider: 'meta_ads', currency: 'VND', spend: '5000000' }],
       campaignSpend: [
-        { externalObjectId: 'camp-1', objectName: 'tet_2027', currency: 'VND', spend: '5000000' },
-        { externalObjectId: 'camp-zero', objectName: 'tiktok_zero', currency: 'VND', spend: '0' },
+        { provider: 'meta_ads', externalObjectId: 'camp-1', objectName: 'tet_2027', currency: 'VND', spend: '5000000' },
+        { provider: 'tiktok_ads', externalObjectId: 'camp-zero', objectName: 'tiktok_zero', currency: 'VND', spend: '0' },
       ],
     };
     const withAds = await rt.query<AttributionReport>(
@@ -394,14 +400,14 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
 
     stubbedAdsSpend = {
       hasConnectedAds: true,
-      accountSpend: [{ currency: 'VND', spend: '20000000' }],
+      accountSpend: [{ provider: 'meta_ads', currency: 'VND', spend: '20000000' }],
       campaignSpend: [
-        { externalObjectId: 'camp-a', objectName: 'Meta Campaign A', currency: 'VND', spend: '10000000' },
-        { externalObjectId: 'camp-b', objectName: 'Meta Campaign B', currency: 'VND', spend: '10000000' },
+        { provider: 'meta_ads', externalObjectId: 'camp-a', objectName: 'Meta Campaign A', currency: 'VND', spend: '10000000' },
+        { provider: 'meta_ads', externalObjectId: 'camp-b', objectName: 'Meta Campaign B', currency: 'VND', spend: '10000000' },
       ],
       adToCampaign: [
-        { externalAdId: 'meta-ad-a', campaignExternalId: 'camp-a', campaignName: 'Meta Campaign A' },
-        { externalAdId: 'meta-ad-b', campaignExternalId: 'camp-b', campaignName: 'Meta Campaign B' },
+        { provider: 'meta_ads', externalAdId: 'meta-ad-a', campaignExternalId: 'camp-a', campaignName: 'Meta Campaign A' },
+        { provider: 'meta_ads', externalAdId: 'meta-ad-b', campaignExternalId: 'camp-b', campaignName: 'Meta Campaign B' },
       ],
     };
 
@@ -626,16 +632,17 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     stubbedAdsSpend = {
       hasConnectedAds: true,
       accountSpend: [
-        { currency: 'USD', spend: '100' },
-        { currency: 'VND', spend: '10000000' },
+        { provider: 'meta_ads', currency: 'USD', spend: '100' },
+        { provider: 'meta_ads', currency: 'VND', spend: '10000000' },
+        { provider: 'google_ads', currency: 'VND', spend: '20000000' },
       ],
       campaignSpend: [
-        { externalObjectId: 'camp-shared', objectName: 'shared_tet', currency: 'VND', spend: '10000000' },
-        { externalObjectId: 'camp-usd', objectName: 'usd_camp', currency: 'USD', spend: '100' },
+        { provider: 'meta_ads', externalObjectId: 'camp-shared', objectName: 'shared_tet', currency: 'VND', spend: '10000000' },
+        { provider: 'meta_ads', externalObjectId: 'camp-usd', objectName: 'usd_camp', currency: 'USD', spend: '100' },
       ],
       adToCampaign: [
-        { externalAdId: 'ad-shared-1', campaignExternalId: 'camp-shared', campaignName: 'shared_tet' },
-        { externalAdId: 'ad-usd-1', campaignExternalId: 'camp-usd', campaignName: 'usd_camp' },
+        { provider: 'meta_ads', externalAdId: 'ad-shared-1', campaignExternalId: 'camp-shared', campaignName: 'shared_tet' },
+        { provider: 'meta_ads', externalAdId: 'ad-usd-1', campaignExternalId: 'camp-usd', campaignName: 'usd_camp' },
       ],
     };
 
@@ -649,6 +656,11 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     const emailRow = full.rows.find((r) => r.sourceKind === 'email_campaign' && r.utmCampaign === 'shared_tet')!;
     const crossRow = full.rows.find((r) => r.sourceKind === 'meta_ads' && r.utmCampaign === 'usd_camp')!;
 
+    // Unfiltered total retains all connected ad providers (10M Meta + 20M Google = 30M VND, plus 100 USD).
+    expect(full.totals.adSpendByCurrency).toEqual([
+      { currency: 'USD', spend: '100' },
+      { currency: 'VND', spend: '30000000' },
+    ]);
     expect(lpRow.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
     expect(lpRow.roasByCurrency).toEqual([{ currency: 'VND', roas: '4.00' }]);
     expect(metaRow.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
@@ -667,5 +679,87 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     expect(lpOnly.totals.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
     expect(lpOnly.rows[0]?.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
     expect(lpOnly.rows[0]?.roasByCurrency).toEqual([{ currency: 'VND', roas: '4.00' }]);
+
+    // Meta Ads filter excludes unmatched Google Ads spend (20M) and deducts only Meta spend allocated to landing_page (5M).
+    const metaOnly = await rt.query<AttributionReport>(
+      'crm.attribution.report',
+      { days: 30, model: 'first', sourceKind: 'meta_ads' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(metaOnly.totals.adSpendByCurrency).toEqual([
+      { currency: 'USD', spend: '100' },
+      { currency: 'VND', spend: '5000000' },
+    ]);
+  });
+
+  it('preserves landing page slug and submission timestamp when crm.deal.create_from_lead runs after worker touch recording', async () => {
+    stubbedAdsSpend = { hasConnectedAds: false, accountSpend: [], campaignSpend: [] };
+    const { orgId } = await seedOrg();
+
+    const submittedAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const ingested = await workerRt.execute<{ conversationId: string | null; partyId: string | null }>(
+      'kernel.conversation.landing_page_lead_ingest',
+      {
+        submissionId: randomUUID(),
+        slug: 'promo-spring-slug',
+        pageTitle: 'Trang khuyến mãi mùa xuân',
+        name: 'Chị Hương',
+        phone: '0283334445',
+        email: 'huong-lp@attr.test',
+        consentedAt: submittedAt.toISOString(),
+        utmSource: 'facebook',
+        utmMedium: 'cpc',
+        utmCampaign: 'spring_lp',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    expect(ingested.conversationId).toBeTruthy();
+    expect(ingested.partyId).toBeTruthy();
+
+    // Worker records landing_page touch with slug + consentedAt first, then opens the deal from the lead.
+    await workerRt.execute(
+      'crm.attribution.record',
+      {
+        partyId: ingested.partyId!,
+        sourceKind: 'landing_page',
+        sourceRefId: 'promo-spring-slug',
+        utmSource: 'facebook',
+        utmMedium: 'cpc',
+        utmCampaign: 'spring_lp',
+        touchedAt: submittedAt.toISOString(),
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+
+    const dealRes = await workerRt.execute<{ dealId: string; created: boolean }>(
+      'crm.deal.create_from_lead',
+      {
+        conversationId: ingested.conversationId!,
+        partyId: ingested.partyId!,
+        formName: 'Trang khuyến mãi mùa xuân',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    expect(dealRes.created).toBe(true);
+
+    // Both the contact's last touch and the deal's immutable last-touch snapshot keep slug and submission timestamp.
+    const rows = (
+      await adminPool.query<{ deal_id: string | null; touch_role: string; source_kind: string; source_ref_id: string | null; touched_at: Date }>(
+        `SELECT deal_id, touch_role, source_kind, source_ref_id, touched_at
+         FROM ludy_crm.attribution_touch
+         WHERE org_id = $1 AND party_id = $2
+         ORDER BY deal_id NULLS FIRST, touch_role`,
+        [orgId, ingested.partyId!],
+      )
+    ).rows;
+
+    const contactLast = rows.find((r) => r.deal_id === null && r.touch_role === 'last');
+    const dealLast = rows.find((r) => r.deal_id === dealRes.dealId && r.touch_role === 'last');
+    expect(contactLast?.source_kind).toBe('landing_page');
+    expect(contactLast?.source_ref_id).toBe('promo-spring-slug');
+    expect(Math.abs(contactLast!.touched_at.getTime() - submittedAt.getTime())).toBeLessThan(1000);
+    expect(dealLast?.source_kind).toBe('landing_page');
+    expect(dealLast?.source_ref_id).toBe('promo-spring-slug');
+    expect(Math.abs(dealLast!.touched_at.getTime() - submittedAt.getTime())).toBeLessThan(1000);
   });
 });

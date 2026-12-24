@@ -336,9 +336,15 @@ export const adsAttributionReport = defineQuery({
 
 export interface AdsAttributionSpendResult {
   hasConnectedAds: boolean;
-  accountSpend: Array<{ currency: string; spend: string }>;
-  campaignSpend: Array<{ externalObjectId: string; objectName: string; currency: string; spend: string }>;
-  adToCampaign: Array<{ externalAdId: string; campaignExternalId: string; campaignName: string }>;
+  accountSpend: Array<{ provider: string; currency: string; spend: string }>;
+  campaignSpend: Array<{
+    provider: string;
+    externalObjectId: string;
+    objectName: string;
+    currency: string;
+    spend: string;
+  }>;
+  adToCampaign: Array<{ provider: string; externalAdId: string; campaignExternalId: string; campaignName: string }>;
 }
 
 // Read-only cross-module spend aggregate for CRM cross-channel attribution & ROAS (#12390, Wave F4):
@@ -366,49 +372,61 @@ export const adsAttributionSpend = defineQuery({
       return { hasConnectedAds: false, accountSpend: [], campaignSpend: [], adToCampaign: [] };
     }
     const [acctSpendRes, campSpendRes, objectRows] = await Promise.all([
-      sql<{ currency: string; spend: string }>`
+      sql<{ provider: string; currency: string; spend: string }>`
         SELECT
-          currency,
-          coalesce(pg_catalog.sum(spend), 0)::text AS spend
-        FROM ludy_ads.ad_spend_day
-        WHERE org_id = ${ctx.orgId}::uuid
-          AND level = 'account'
-          AND day >= ${input.fromDay}::date
-          AND day <= ${input.toDay}::date
-        GROUP BY currency
+          a.provider,
+          d.currency,
+          coalesce(pg_catalog.sum(d.spend), 0)::text AS spend
+        FROM ludy_ads.ad_spend_day d
+        JOIN ludy_ads.ad_account a
+          ON a.org_id = d.org_id
+         AND a.id = d.ad_account_id
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.level = 'account'
+          AND d.day >= ${input.fromDay}::date
+          AND d.day <= ${input.toDay}::date
+        GROUP BY a.provider, d.currency
       `.execute(ctx.trx),
-      sql<{ external_object_id: string; object_name: string; currency: string; spend: string }>`
+      sql<{ provider: string; external_object_id: string; object_name: string; currency: string; spend: string }>`
         SELECT
-          external_object_id,
-          object_name,
-          currency,
-          coalesce(pg_catalog.sum(spend), 0)::text AS spend
-        FROM ludy_ads.ad_spend_day
-        WHERE org_id = ${ctx.orgId}::uuid
-          AND level = 'campaign'
-          AND day >= ${input.fromDay}::date
-          AND day <= ${input.toDay}::date
-        GROUP BY external_object_id, object_name, currency
+          a.provider,
+          d.external_object_id,
+          (pg_catalog.array_agg(d.object_name ORDER BY d.day DESC))[1] AS object_name,
+          d.currency,
+          coalesce(pg_catalog.sum(d.spend), 0)::text AS spend
+        FROM ludy_ads.ad_spend_day d
+        JOIN ludy_ads.ad_account a
+          ON a.org_id = d.org_id
+         AND a.id = d.ad_account_id
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.level = 'campaign'
+          AND d.day >= ${input.fromDay}::date
+          AND d.day <= ${input.toDay}::date
+        GROUP BY a.provider, d.external_object_id, d.currency
       `.execute(ctx.trx),
       ctx.trx
-        .selectFrom('ludy_ads.ad_object')
-        .select(['launch_id', 'level', 'external_id', 'name'])
-        .where('org_id', '=', ctx.orgId)
-        .where('level', 'in', ['campaign', 'ad'])
+        .selectFrom('ludy_ads.ad_object as o')
+        .innerJoin('ludy_ads.ad_account as a', (j) =>
+          j.onRef('a.org_id', '=', 'o.org_id').onRef('a.id', '=', 'o.ad_account_id'),
+        )
+        .select(['a.provider', 'o.launch_id', 'o.level', 'o.external_id', 'o.name'])
+        .where('o.org_id', '=', ctx.orgId)
+        .where('o.level', 'in', ['campaign', 'ad'])
         .execute(),
     ]);
-    const campByLaunch = new Map<string, { externalId: string; name: string }>();
+    const campByLaunch = new Map<string, { provider: string; externalId: string; name: string }>();
     for (const row of objectRows) {
       if (row.level === 'campaign') {
-        campByLaunch.set(row.launch_id, { externalId: row.external_id, name: row.name });
+        campByLaunch.set(row.launch_id, { provider: row.provider, externalId: row.external_id, name: row.name });
       }
     }
-    const adToCampaign: Array<{ externalAdId: string; campaignExternalId: string; campaignName: string }> = [];
+    const adToCampaign: Array<{ provider: string; externalAdId: string; campaignExternalId: string; campaignName: string }> = [];
     for (const row of objectRows) {
       if (row.level !== 'ad') continue;
       const camp = campByLaunch.get(row.launch_id);
       if (!camp) continue;
       adToCampaign.push({
+        provider: camp.provider,
         externalAdId: row.external_id,
         campaignExternalId: camp.externalId,
         campaignName: camp.name,
@@ -416,8 +434,9 @@ export const adsAttributionSpend = defineQuery({
     }
     return {
       hasConnectedAds: true,
-      accountSpend: acctSpendRes.rows.map((r) => ({ currency: r.currency, spend: r.spend })),
+      accountSpend: acctSpendRes.rows.map((r) => ({ provider: r.provider, currency: r.currency, spend: r.spend })),
       campaignSpend: campSpendRes.rows.map((r) => ({
+        provider: r.provider,
         externalObjectId: r.external_object_id,
         objectName: r.object_name,
         currency: r.currency,

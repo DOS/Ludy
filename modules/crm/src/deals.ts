@@ -923,7 +923,7 @@ export const dealCreateFromLead = defineCommand({
 
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'kind', 'channel_connection_id', 'referral_ad_id', 'lead_form_id', 'campaign_id', 'attribution'])
+      .select(['id', 'kind', 'channel_connection_id', 'referral_ad_id', 'lead_form_id', 'campaign_id', 'attribution', 'opened_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.conversationId)
       .executeTakeFirst();
@@ -1023,14 +1023,31 @@ export const dealCreateFromLead = defineCommand({
       campaignId: conv.campaign_id,
     });
     const leadUtm = parseStoredAttributionJson(conv.attribution);
+    let skipLandingFallback = false;
+    if (leadSourceKind === 'landing_page') {
+      const existingLandingTouch = await ctx.trx
+        .selectFrom('ludy_crm.attribution_touch')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('party_id', '=', input.partyId)
+        .where('deal_id', 'is', null)
+        .where('touch_role', '=', 'last')
+        .where('source_kind', '=', 'landing_page')
+        .where('touched_at', '>=', conv.opened_at)
+        .executeTakeFirst();
+      skipLandingFallback = Boolean(existingLandingTouch);
+    }
     await snapshotDealAttribution(ctx, {
       dealId: row.id,
       partyId: input.partyId,
-      fallback: {
-        sourceKind: leadSourceKind,
-        sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
-        utm: leadUtm,
-      },
+      fallback: skipLandingFallback
+        ? null
+        : {
+            sourceKind: leadSourceKind,
+            sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
+            utm: leadUtm,
+            touchedAt: conv.opened_at,
+          },
     });
     ctx.audit({
       dealId: row.id,
