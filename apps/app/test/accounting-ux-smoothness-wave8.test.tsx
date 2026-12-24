@@ -284,7 +284,7 @@ function makeDraft(overrides: Partial<EInvoiceDraftSummary> = {}): EInvoiceDraft
     buyerKind: 'business',
     buyerHasTaxCode: true,
     seriesSymbol: '1C26TAA',
-    seriesKind: 'standard',
+    seriesKind: 'standard_coded',
     correction: null,
     correctedBy: null,
     replaced: false,
@@ -350,6 +350,17 @@ describe('Sales Invoice IssueAction currency parity (#12516)', () => {
       locale: 'en',
       currency: 'EUR',
       client: qc,
+    });
+    expect(capturedConfirms).toHaveLength(1);
+    const title = capturedConfirms[0]?.title ?? '';
+    expect(title).not.toContain('€');
+    expect(title).toContain('₫');
+  });
+
+  it('fails closed while org.get is pending and does not leak unverified context currency', () => {
+    renderWithProviders(<IssueAction draft={makeDraft({ total: '1500000' })} canApprove bookCurrency="EUR" />, {
+      locale: 'en',
+      currency: 'EUR',
     });
     expect(capturedConfirms).toHaveLength(1);
     const title = capturedConfirms[0]?.title ?? '';

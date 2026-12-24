@@ -315,7 +315,9 @@ export function CustomersPage() {
         </Button>
       </div>
       <p className="sr-only" role="status" aria-live="polite" data-testid="customers-live-status">
-        {!customers.isPending && !customers.error && rows.length === 0 ? (term ? t('noMatch') : t('empty')) : ''}
+        {!customers.isPending && !customers.error && rows.length === 0
+          ? t('filters.summaryAll', { count: 0, openCount: 0 })
+          : ''}
       </p>
       {rows.length > 0 && (
         <div

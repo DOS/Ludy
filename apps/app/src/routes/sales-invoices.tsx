@@ -1384,7 +1384,10 @@ export function IssueAction({
   const orgCurrency = useOrgCurrency();
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const org = useQuery(orpc.org.get.queryOptions());
-  const orgMatchesSlug = slug === undefined || org.data?.slug === undefined || org.data.slug === slug;
+  const orgMatchesSlug =
+    slug === undefined
+      ? true
+      : !org.isPending && org.data !== undefined && (org.data.slug === undefined || org.data.slug === slug);
   const resolvedBookCurrency = orgMatchesSlug
     ? normalizeOrgCurrency(bookCurrency ?? org.data?.baseCurrency ?? orgCurrency)
     : 'VND';
@@ -1547,7 +1550,8 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const entity = useChosenEntity();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery(orpc.org.get.queryOptions());
-  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
+  const orgMatchesSlug =
+    !org.isPending && org.data !== undefined && (org.data.slug === undefined || org.data.slug === slug);
   const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
   const defaultCurrency = orgMatchesSlug
     ? normalizeOrgCurrency(org.data?.baseCurrency ?? orgCurrency)

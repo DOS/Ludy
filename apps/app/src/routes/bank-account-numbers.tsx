@@ -307,9 +307,7 @@ export function BankAccountNumbersCard({
     <Card className="accounting-entry-reveal block p-4" role="region" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
-      <p className="sr-only" role="status" aria-live="polite" data-testid="bank-account-numbers-live-status">
-        {!loading && !failure ? (scopedNumbers.length === 0 ? t('none') : '') : ''}
-      </p>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="bank-account-numbers-live-status" />
       {loading ? (
         <div aria-busy="true" className="accounting-shimmer" data-testid="bank-account-numbers-skeleton">
           <RowsSkeleton />

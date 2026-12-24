@@ -448,7 +448,11 @@ function VendorsPageBody({ legalEntityId }: { legalEntityId: string | undefined 
         </Button>
       </div>
       <p className="sr-only" role="status" aria-live="polite" data-testid="vendors-live-status">
-        {!vendors.isPending && !vendors.error && rows.length === 0 ? (term ? t('noMatch') : t('empty')) : ''}
+        {!vendors.isPending && !vendors.error && rows.length === 0
+          ? isGlobalOrg
+            ? t('filters.summaryAllGlobal', { count: 0, missingTaxCount: 0, missingAccountCount: 0 })
+            : t('filters.summaryAll', { count: 0, missingTaxCount: 0, missingAccountCount: 0 })
+          : ''}
       </p>
       {rows.length > 0 && (
         <div
