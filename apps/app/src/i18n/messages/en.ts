@@ -13042,7 +13042,12 @@ export const en = {
           mismatchBadge: 'GL vs sub-ledger mismatch',
           caption: 'General ledger inventory breakdown and write-down provision summary',
           accounts: {
+            '1200': 'Merchandise inventory',
+            '1210': 'Raw materials',
+            '1220': 'Work in process',
+            '1230': 'Finished goods',
             gross: 'Gross GL inventory',
+            grossIntl: 'Gross GL inventory (1200-1230)',
             provision: 'Inventory write-down provision',
           },
           subledgerLabel: 'Stock sub-ledger total',
@@ -13079,6 +13084,8 @@ export const en = {
           targetInputPlaceholderWhole: 'e.g. 15,000 or 0 for full reversal',
           targetInputHint:
             'Above current balance creates a provision top-up; below current balance creates a provision reversal.',
+          targetInputHintAccounts:
+            'Above current balance: Dr {expense} / Cr {provision} (top-up). Below current: Dr {provision} / Cr {expense} (reversal).',
           draftErrors: {
             invalid_amount_decimal:
               'Enter a non-negative {currency} amount (up to {decimals} decimal places).',
@@ -13091,6 +13098,8 @@ export const en = {
           direction: {
             top_up: 'Provision top-up',
             reversal: 'Provision reversal',
+            top_up_accounts: 'Provision top-up (Dr {expense} / Cr {provision})',
+            reversal_accounts: 'Provision reversal (Dr {provision} / Cr {expense})',
           },
           roundedToBookCurrencyNote:
             'The delta was rounded to match book currency precision ({currency}).',
