@@ -1495,7 +1495,7 @@ export function initialInputsFor(
         ? { allowances: [] }
         : {}),
     ...(hasKpi && approvedKpi ? { kpiCommission: approvedKpi.kpiCommission, kpiCommissionFromEntries: true } : {}),
-    unpaidLeaveFromLedger: false,
+    unpaidLeaveFromLedger: null,
     sicknessBhxhDays: bhxh?.sicknessBhxhDays ?? '0',
     sicknessBhxhFromLedger: bhxh?.sicknessBhxhDays !== undefined ? true : null,
     maternityBhxhDays: bhxh?.maternityBhxhDays ?? '0',
@@ -2032,14 +2032,22 @@ export const lineInputsSet = defineCommand({
         'Số ngày phép năm chuẩn không được thấp hơn mức tối thiểu theo Bộ luật Lao động 2019 cho nhóm công việc này',
       );
     }
-    const existingFromLedger =
+    const existingFromLedger: boolean | null =
       existing.unpaidLeaveFromLedger !== null
         ? existing.unpaidLeaveFromLedger
-        : existing.unpaidLeaveDays !== '0' &&
-          (await resolveLegacySyncedLineIds(ctx, run.id, run.month, run.created_at, [{ lineId: line.id, employeeId: line.employee_id }])).has(line.id);
-    const unpaidLeaveFromLedger =
+        : existing.unpaidLeaveDays === '0'
+          ? null
+          : (
+              await resolveLegacySyncedLineIds(ctx, run.id, run.month, run.created_at, [
+                { lineId: line.id, employeeId: line.employee_id },
+              ])
+            ).has(line.id);
+    const unpaidLeaveFromLedger: boolean | null =
+      input.inputs.unpaidLeaveDays === undefined ||
       input.inputs.unpaidLeaveDays === existing.unpaidLeaveDays
-        ? (input.inputs.unpaidLeaveFromLedger ?? existingFromLedger)
+        ? input.inputs.unpaidLeaveFromLedger === undefined
+          ? existingFromLedger
+          : input.inputs.unpaidLeaveFromLedger
         : false;
     const workedHours = input.inputs.workedHours === undefined ? existing.workedHours : input.inputs.workedHours;
     const pieceCount = input.inputs.pieceCount === undefined ? existing.pieceCount : input.inputs.pieceCount;
@@ -2590,13 +2598,11 @@ export async function syncLeaveForDraftRunCore(
     let nextFromLedger: boolean | null = existing.unpaidLeaveFromLedger;
     let needsUnpaidStamp = false;
     let manualOverrideSkipped = false;
-    // Note: `defaultInputs` initializes untouched lines to `unpaidLeaveFromLedger: false` with `'0'`
-    // (asserted by `hr-leave-balance.db.test.ts`), so non-zero is required here to distinguish a manual edit.
+    // Untouched lines default to `unpaidLeaveFromLedger: null`; `false` (including `'0'`) marks a manual edit.
     const hasManualUnpaidOverride =
       options?.preserveManualOverrides === true &&
       ledgerUnpaidDays !== undefined &&
       existing.unpaidLeaveFromLedger === false &&
-      !money(existing.unpaidLeaveDays).isZero() &&
       !money(existing.unpaidLeaveDays).equals(money(ledgerUnpaidDays));
     if (hasManualUnpaidOverride) {
       manualOverrideSkipped = true;
@@ -2605,7 +2611,7 @@ export async function syncLeaveForDraftRunCore(
       nextFromLedger = true;
     } else if (cameFromLedger) {
       nextUnpaidDays = '0';
-      nextFromLedger = false;
+      nextFromLedger = null;
     } else if (existing.unpaidLeaveFromLedger === null && existing.unpaidLeaveDays !== '0') {
       nextFromLedger = false;
       needsUnpaidStamp = true;
@@ -2994,7 +3000,7 @@ export async function syncEmployeeDraftPayrollLeave(
     currentFromLedger: boolean | null,
   ): { days: string; fromLedger: boolean | null } => {
     if (ledgerDays !== undefined) return { days: ledgerDays, fromLedger: true };
-    if (currentFromLedger === true) return { days: '0', fromLedger: false };
+    if (currentFromLedger === true) return { days: '0', fromLedger: null };
     return { days: currentDays, fromLedger: currentFromLedger };
   };
 

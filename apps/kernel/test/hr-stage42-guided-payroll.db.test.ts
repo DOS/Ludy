@@ -763,50 +763,62 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     });
   }, 60_000);
 
-  it('handles two-decimal BHXH leave, zero BHXH manual override, and exact Stage 6B manual-override pending counts', async () => {
-    const o = await makeOrg('vn');
-    const empA = await o.exec<{ employeeId: string }>(o.owner, 'hr.payroll.employee.create', {
+  it('handles two-decimal BHXH leave, zero BHXH/unpaid manual overrides, and exact Stage 6B manual-override pending counts', async () => {
+    const o = await setupOrg('vn-bhxh');
+    const empA = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
-      code: 'VN-S42-BHXH-A',
       displayName: 'Tran Thi TwoDecimal',
-      nationalId: '079092000111',
+      birthDate: '1994-03-10',
+      phone: '0909111222',
+      address: '10 Nguyen Hue, Q1, HCMC',
+      emergencyContact: 'Tran Van Ba - 0909000222',
+      identityNumber: '079092000111',
       taxCode: '8000001111',
       insuranceNumber: '7900001111',
-      bankAccount: '190011112222',
       bankCode: 'VCB',
-    });
-    await o.exec(o.owner, 'hr.payroll.employment.add', {
-      employeeId: empA.employeeId,
-      effectiveFrom: '2026-01-01',
-      contractType: 'indefinite',
-      baseWage: '15000000',
-      region: 'I',
+      accountNumber: '190011112222',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '15000000',
+        region: 'I',
+      },
     });
 
-    const empB = await o.exec<{ employeeId: string }>(o.owner, 'hr.payroll.employee.create', {
+    const empB = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
-      code: 'VN-S42-BHXH-B',
       displayName: 'Pham Van Retro',
-      nationalId: '079092000222',
+      birthDate: '1993-07-18',
+      phone: '0909222333',
+      address: '20 Le Loi, Q1, HCMC',
+      emergencyContact: 'Pham Thi Me - 0909000333',
+      identityNumber: '079092000222',
       taxCode: '8000002222',
       insuranceNumber: '7900002222',
-      bankAccount: '190022223333',
       bankCode: 'TCB',
-    });
-    await o.exec(o.owner, 'hr.payroll.employment.add', {
-      employeeId: empB.employeeId,
-      effectiveFrom: '2026-01-01',
-      contractType: 'indefinite',
-      baseWage: '16000000',
-      region: 'I',
+      accountNumber: '190022223333',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '16000000',
+        region: 'I',
+      },
     });
 
-    // 1. Seed a valid two-decimal approved BHXH sickness entry (1.25 days) on 2026-10.
+    // 1. Seed a valid two-decimal approved BHXH sickness entry (1.25 days) on 2026-10 for empA,
+    //    plus 2 unpaid leave days for empB to test zero-waiver override preservation.
     await o.exec(o.owner, 'hr.payroll.leave.set', {
       employeeId: empA.employeeId,
       month: '2026-10',
       kind: 'sickness_bhxh',
       days: '1.25',
+      approved: true,
+    });
+    await o.exec(o.owner, 'hr.payroll.leave.set', {
+      employeeId: empB.employeeId,
+      month: '2026-10',
+      kind: 'unpaid_leave',
+      days: '2',
       approved: true,
     });
 
@@ -827,38 +839,64 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       'hr.payroll.guided.brief',
       { runId: opened.runId },
     );
-    expect(briefTwoDec.aiUsed).toBe(false);
+    expect(briefTwoDec.ai.ok).toBe(false);
 
-    // 2. Override empA's sicknessBhxhDays manually to '0': sync_all preserves '0' and state does not pin to Step 1.
+    // Sync once so empB picks up unpaid_leave = '2' (fromLedger = true) while empA already has 1.25 BHXH days.
+    await o.exec<HrPayrollGuidedSyncAllResult>(o.owner, 'hr.payroll.guided.sync_all', {
+      runId: opened.runId,
+    });
+
+    // 2. Override empA's sicknessBhxhDays to '0' AND waive empB's unpaidLeaveDays to '0':
+    //    sync_all must preserve both zero overrides and state must not pin to Step 1.
     const sheetBeforeOverride = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
       runId: opened.runId,
     });
     const empALine = sheetBeforeOverride.lines.find((l) => l.employeeId === empA.employeeId)!;
+    const empBLine = sheetBeforeOverride.lines.find((l) => l.employeeId === empB.employeeId)!;
     expect(empALine.inputs.sicknessBhxhDays).toBe('1.25');
+    expect(empBLine.inputs.unpaidLeaveDays).toBe('2');
 
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
       lineId: empALine.id,
       inputs: { sicknessBhxhDays: '0' },
     });
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: empBLine.id,
+      inputs: { unpaidLeaveDays: '0' },
+    });
 
-    const syncZeroBhxh = await o.exec<HrPayrollGuidedSyncAllResult>(
+    const syncZeroOverrides = await o.exec<HrPayrollGuidedSyncAllResult>(
       o.owner,
       'hr.payroll.guided.sync_all',
       { runId: opened.runId },
     );
-    const leaveSync = syncZeroBhxh.sources.find((s) => s.source === 'leave')!;
-    expect(leaveSync.skippedManualOverrides).toBe(1);
+    const leaveSync = syncZeroOverrides.sources.find((s) => s.source === 'leave')!;
+    expect(leaveSync.skippedManualOverrides).toBe(2);
 
-    const stateAfterZeroBhxh = await o.query<HrPayrollGuidedStateResult>(
+    const sheetAfterZeroOverrides = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: opened.runId,
+    });
+    expect(
+      sheetAfterZeroOverrides.lines.find((l) => l.employeeId === empA.employeeId)!.inputs
+        .sicknessBhxhDays,
+    ).toBe('0');
+    const empBAfterWaive = sheetAfterZeroOverrides.lines.find(
+      (l) => l.employeeId === empB.employeeId,
+    )!;
+    expect(empBAfterWaive.inputs.unpaidLeaveDays).toBe('0');
+    expect(empBAfterWaive.inputs.unpaidLeaveFromLedger).toBe(false);
+
+    const stateAfterZeroOverrides = await o.query<HrPayrollGuidedStateResult>(
       o.admin,
       'hr.payroll.guided.state',
       { runId: opened.runId },
     );
-    const unsyncedAfterZeroBhxh = stateAfterZeroBhxh.variance.checks.find(
+    const unsyncedAfterZeroOverrides = stateAfterZeroOverrides.variance.checks.find(
       (c) => c.code === 'guided_unsynced_inputs',
     )!;
-    expect(unsyncedAfterZeroBhxh.count).toBe(0);
-    expect(stateAfterZeroBhxh.recommendedStep).toBe(2);
+    expect(unsyncedAfterZeroOverrides.count).toBe(0);
+    // With no baseline run, no flags, and zero actionable unsynced inputs, Step 3 is recommended.
+    expect(stateAfterZeroOverrides.recommendedStep).toBe(3);
 
     // 3. Stage 6B installment-1 manual override on empA must NOT double-count and hide empB's pending retro_pay.
     const advReqId = randomUUID();
@@ -922,6 +960,7 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       { runId: opened.runId },
     );
     // Both pending items (empA installment #1 + empA staff expense) are covered by empA's manual overrides -> actionable = 0.
+    // Because empA carries `stage6b_manual_override` flag (`flaggedCount === 1`), Step 2 is recommended for review.
     expect(stateReimbOverride.inputs.sources.stage6bPendingSync).toBe(2);
     const unsyncedAfterReimb = stateReimbOverride.variance.checks.find(
       (c) => c.code === 'guided_unsynced_inputs',

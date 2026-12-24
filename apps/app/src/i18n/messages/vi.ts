@@ -53776,6 +53776,13 @@ export const vi = {
           ai_status: 'Kiểm tra trạng thái AI và ngân sách cho trung tâm chốt lương theo tháng',
           read: 'Tổng hợp 6 cổng kiểm tra chốt lương theo tháng và mức sẵn sàng chi trả (không mở dữ liệu cá nhân)',
         },
+        guided: {
+          ai_status: 'Kiểm tra trạng thái AI và ngân sách cho quy trình chạy lương 3 bước',
+          brief: 'Tổng hợp tóm tắt rà soát bảng lương và kiểm tra bất thường định lượng (chỉ dùng bí danh, không lộ PII)',
+          publish_payslips: 'Phát hành phiếu lương, gửi email và thông báo chat cho bảng lương đã duyệt (chống gửi trùng)',
+          state: 'Tổng hợp trạng thái chạy lương 3 bước, hồ sơ thiếu dữ liệu, biến động lương và tiến độ phát hành (không mở dữ liệu cá nhân)',
+          sync_all: 'Đồng bộ hàng loạt nghỉ phép, tăng ca, điều chỉnh, phụ cấp, công và hoa hồng vào bảng lương nháp',
+        },
         declaration: {
           export: 'Ghi nhận một lần tải bảng kê khai báo (chỉ số lượng, không có tên hay số tiền)',
           get: 'Xem bảng kê để khai báo (D02-LT, 05/KK-TNCN, 05/QTT-TNCN, dữ liệu chứng từ 03/TNCN, Sổ quản lý lao động, Báo cáo 01/PLI), kể cả số định danh, mã số thuế và số sổ BHXH',

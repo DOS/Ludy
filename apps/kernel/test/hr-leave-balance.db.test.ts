@@ -537,7 +537,7 @@ suite('HR annual leave ledger, unpaid-leave sync, and Ly anomaly (#3394)', () =>
       const decSheet = await o.sheet(decRun.runId);
       const decHeavy = decSheet.lines.find((l) => l.employeeId === heavyEmp.employeeId)!;
       expect(decHeavy.inputs.leaveCategory).toBe('heavy');
-      expect(decHeavy.inputs.unpaidLeaveFromLedger).toBe(false);
+      expect(decHeavy.inputs.unpaidLeaveFromLedger).toBeNull();
 
       // Taking another 2.5 days in Dec (total 15 > 14 heavy baseline) flags 1.0 exceeded day, until standardAnnualDays = '16' is set.
       await o.exec(o.owner, 'hr.payroll.leave.set', {

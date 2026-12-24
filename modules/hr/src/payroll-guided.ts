@@ -1132,12 +1132,9 @@ export async function computePayrollGuidedStateCore(
     for (const line of payLines) {
       const parsedInputs = parseInputs(line.inputs);
       const ledgerUnpaid = unpaidByEmp.get(line.employee_id);
-      // Matches `syncLeaveForDraftRunCore`: untouched lines start at `unpaidLeaveFromLedger: false, '0'`.
+      // Matches `syncLeaveForDraftRunCore`: untouched lines start at `null`; `false` (including `'0'`) is a manual edit.
       const hasManualUnpaidOverride =
-        ledgerUnpaid !== undefined &&
-        parsedInputs.unpaidLeaveFromLedger === false &&
-        !money(parsedInputs.unpaidLeaveDays).isZero() &&
-        !money(parsedInputs.unpaidLeaveDays).equals(money(ledgerUnpaid));
+        ledgerUnpaid !== undefined && parsedInputs.unpaidLeaveFromLedger === false;
       const unpaidOutOfSync =
         (!hasManualUnpaidOverride &&
           ledgerUnpaid !== undefined &&
@@ -1359,7 +1356,23 @@ export async function computePayrollGuidedStateCore(
     }
   }
 
-  const actionableStage6bPendingSync = Math.max(0, stage6bPendingSync - skippedStage6bPendingItems);
+  // On draft runs, only pending Stage 6B items for employees with a pay line can be linked by `sync_all`.
+  const payLineEmployeeIdSet = new Set(payLineEmployeeIds);
+  let draftPaidStage6bPending = 0;
+  if (isDraft) {
+    for (const [empId, bucket] of stage6bPendingByEmp) {
+      if (payLineEmployeeIdSet.has(empId)) {
+        draftPaidStage6bPending +=
+          bucket.advance +
+          bucket.retroPay +
+          bucket.expenseReimbursement +
+          bucket.offsetDeduction;
+      }
+    }
+  }
+  const actionableStage6bPendingSync = isDraft
+    ? Math.max(0, draftPaidStage6bPending - skippedStage6bPendingItems)
+    : 0;
 
   // Fold exact unrounded current & baseline net/gross per employee for:
   // (a) exact `>= 20%` variance outlier threshold (per docs/plan/payroll.md:1572), and
