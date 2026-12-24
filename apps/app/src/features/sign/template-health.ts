@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure deterministic template health evaluator for /sign/templates (Wave 42C, Slice 129).
-// Operates client-side from the existing template list payload (and optional detail roles/fields
-// when loaded) with zero extra backend endpoints, zero migrations, and 100% AI-off parity.
+// Operates client-side from the existing template list payload (summary precision) or full
+// template detail roles and fields (detail precision) with zero extra backend endpoints,
+// zero migrations, and 100% AI-off parity.
 import type { SignFieldType, SignInspectStatus, SignSignerRole } from '../../lib/sign-fields.ts';
 import type { SignTemplateStatus } from '../../lib/sign-api.ts';
 
@@ -17,7 +18,14 @@ export const TEMPLATE_HEALTH_ISSUE_CODES = [
 ] as const;
 
 export type TemplateHealthIssueCode = (typeof TEMPLATE_HEALTH_ISSUE_CODES)[number];
-export type TemplateHealthStatus = 'ready' | 'needs_review' | 'archived';
+/**
+ * - `'ready'`: detail-verified (all signer roles have required signature/stamp and fields).
+ * - `'ok'`: summary-level checks passed (list payload only; per-role field distribution is verified on open).
+ * - `'needs_review'`: one or more deterministic health issues detected.
+ * - `'archived'`: retired template, never flagged for review.
+ */
+export type TemplateHealthStatus = 'ready' | 'ok' | 'needs_review' | 'archived';
+export type TemplateHealthPrecision = 'summary' | 'detail';
 export type TemplateHealthIssueSeverity = 'error' | 'warning';
 
 export interface TemplateHealthRoleInput {
@@ -60,16 +68,17 @@ export interface TemplateHealthIssue {
   readonly severity: TemplateHealthIssueSeverity;
   /** Affected role count (for unassigned_role) or elapsed days (for stale_template). */
   readonly count?: number | undefined;
-  /** Labels of non-CC roles with zero fields when detail roles are available. */
+  /** Labels of signer roles with zero fields when detail roles are available. */
   readonly roleLabels?: readonly string[] | undefined;
 }
 
 export interface TemplateHealthResult {
   readonly templateId: string;
   readonly status: TemplateHealthStatus;
+  readonly precision: TemplateHealthPrecision;
   readonly needsReview: boolean;
   readonly issues: readonly TemplateHealthIssue[];
-  /** Highest-priority issue for compact card pills, or null when ready/archived. */
+  /** Highest-priority issue for compact card pills, or null when ready/ok/archived. */
   readonly primaryIssue: TemplateHealthIssue | null;
   /** Whole days elapsed since updatedAt (or createdAt fallback), or null when unavailable/SSR. */
   readonly daysSinceUpdate: number | null;
@@ -77,7 +86,8 @@ export interface TemplateHealthResult {
 
 export interface TemplateLibraryHealthSummary {
   readonly healthById: ReadonlyMap<string, TemplateHealthResult>;
-  readonly readyCount: number;
+  /** Count of non-archived templates with zero detected issues (`ready` or `ok`). */
+  readonly okCount: number;
   readonly needsReviewCount: number;
   readonly archivedCount: number;
   readonly issueCounts: Readonly<Record<TemplateHealthIssueCode, number>>;
@@ -112,13 +122,25 @@ function computeElapsedMs(template: Pick<TemplateHealthInput, 'updatedAt' | 'cre
 }
 
 /**
- * Evaluates deterministic template health checks on a template summary (optionally enriched
- * with detail roles and fields). Archived templates are never flagged as needing review.
+ * Evaluates deterministic template health checks on a template summary (`precision: 'summary'`)
+ * or detail payload with `roles` and `fields` (`precision: 'detail'`).
+ *
+ * Server send rules alignment:
+ * - Only `signer` roles require a signature/stamp field and at least one field; `approver`
+ *   and `cc` roles may validly have zero fields, and approver-only templates need no signature field.
+ * - In summary mode (no `roles`/`fields`), `nonCcRoleCount` includes approvers, so we never infer
+ *   unassigned roles from `fieldCount < nonCcRoleCount`, and a passing summary returns `'ok'`
+ *   rather than `'ready'` so cards never claim full per-role verification before detail is inspected.
+ * - Archived templates are never flagged as needing review.
  */
 export function evaluateTemplateHealth(
   template: TemplateHealthInput,
   options?: TemplateHealthOptions,
 ): TemplateHealthResult {
+  const hasRolesDetail = Array.isArray(template.roles);
+  const hasFieldsDetail = Array.isArray(template.fields);
+  const precision: TemplateHealthPrecision = hasRolesDetail && hasFieldsDetail ? 'detail' : 'summary';
+
   const nowMs = resolveNowMs(options);
   const elapsedMs = computeElapsedMs(template, nowMs);
   const daysSinceUpdate = elapsedMs === null ? null : elapsedMs > 0 ? Math.floor(elapsedMs / DAY_MS) : 0;
@@ -127,6 +149,7 @@ export function evaluateTemplateHealth(
     return {
       templateId: template.id,
       status: 'archived',
+      precision,
       needsReview: false,
       issues: [],
       primaryIssue: null,
@@ -135,8 +158,6 @@ export function evaluateTemplateHealth(
   }
 
   const issues: TemplateHealthIssue[] = [];
-  const hasRolesDetail = Array.isArray(template.roles);
-  const hasFieldsDetail = Array.isArray(template.fields);
 
   const nonCcRoles = hasRolesDetail ? template.roles!.filter((role) => role.signerRole !== 'cc') : [];
   const signerRoles = hasRolesDetail ? template.roles!.filter((role) => role.signerRole === 'signer') : [];
@@ -146,16 +167,20 @@ export function evaluateTemplateHealth(
   const effectiveFieldCount = hasFieldsDetail ? template.fields!.length : template.fieldCount;
 
   // 1. Missing required signature or stamp field.
+  // In detail mode: required only for `signer` roles (approver-only templates need no signature field).
+  // In summary mode: flagged only when zero fields exist at all (while roles exist).
   let missingSignatureField = false;
   if (hasFieldsDetail) {
     const requiredSigFields = template.fields!.filter(isRequiredSigningField);
-    if (hasRolesDetail && signerRoles.length > 0) {
-      const signedRoleIds = new Set(requiredSigFields.map((field) => field.templateRoleId));
-      missingSignatureField = signerRoles.some((role) => !signedRoleIds.has(role.id));
-    } else {
+    if (hasRolesDetail) {
+      if (signerRoles.length > 0) {
+        const signedRoleIds = new Set(requiredSigFields.map((field) => field.templateRoleId));
+        missingSignatureField = signerRoles.some((role) => !signedRoleIds.has(role.id));
+      }
+    } else if (effectiveNonCcRoleCount > 0) {
       missingSignatureField = requiredSigFields.length === 0;
     }
-  } else {
+  } else if (effectiveNonCcRoleCount > 0) {
     missingSignatureField = effectiveFieldCount <= 0;
   }
   if (missingSignatureField) {
@@ -165,7 +190,10 @@ export function evaluateTemplateHealth(
     });
   }
 
-  // 2. Unassigned signing role (no non-CC roles at all, or at least one non-CC role with 0 fields).
+  // 2. Unassigned signing role:
+  // - No non-CC (signer or approver) roles configured at all.
+  // - In detail mode: any `signer` role with zero fields (approver and CC roles may validly have zero fields).
+  // - In summary mode: never compare `fieldCount < nonCcRoleCount` because `nonCcRoleCount` includes approvers.
   let hasUnassignedRole = false;
   if (hasRolesDetail && hasFieldsDetail) {
     if (nonCcRoles.length === 0) {
@@ -175,19 +203,19 @@ export function evaluateTemplateHealth(
         severity: 'error',
         count: 0,
       });
-    } else {
+    } else if (signerRoles.length > 0) {
       const fieldCountByRoleId = new Map<string, number>();
       for (const field of template.fields!) {
         fieldCountByRoleId.set(field.templateRoleId, (fieldCountByRoleId.get(field.templateRoleId) ?? 0) + 1);
       }
-      const zeroFieldRoles = nonCcRoles.filter((role) => (fieldCountByRoleId.get(role.id) ?? 0) === 0);
-      if (zeroFieldRoles.length > 0) {
+      const zeroFieldSignerRoles = signerRoles.filter((role) => (fieldCountByRoleId.get(role.id) ?? 0) === 0);
+      if (zeroFieldSignerRoles.length > 0) {
         hasUnassignedRole = true;
         issues.push({
           code: 'unassigned_role',
           severity: 'error',
-          count: zeroFieldRoles.length,
-          roleLabels: zeroFieldRoles.map((role) => role.roleLabel?.trim() || role.id),
+          count: zeroFieldSignerRoles.length,
+          roleLabels: zeroFieldSignerRoles.map((role) => role.roleLabel?.trim() || role.id),
         });
       }
     }
@@ -197,13 +225,6 @@ export function evaluateTemplateHealth(
       code: 'unassigned_role',
       severity: 'error',
       count: 0,
-    });
-  } else if (effectiveFieldCount < effectiveNonCcRoleCount) {
-    hasUnassignedRole = true;
-    issues.push({
-      code: 'unassigned_role',
-      severity: 'error',
-      count: effectiveNonCcRoleCount - Math.max(0, effectiveFieldCount),
     });
   }
 
@@ -215,7 +236,6 @@ export function evaluateTemplateHealth(
     if (
       missingSignatureField ||
       hasUnassignedRole ||
-      effectiveFieldCount <= 0 ||
       inspectNotPassed ||
       templateNotActive
     ) {
@@ -237,9 +257,16 @@ export function evaluateTemplateHealth(
   }
 
   const needsReview = issues.length > 0;
+  const status: TemplateHealthStatus = needsReview
+    ? 'needs_review'
+    : precision === 'detail'
+      ? 'ready'
+      : 'ok';
+
   return {
     templateId: template.id,
-    status: needsReview ? 'needs_review' : 'ready',
+    status,
+    precision,
     needsReview,
     issues,
     primaryIssue: issues[0] ?? null,
@@ -274,7 +301,7 @@ export function summarizeLibraryHealth(
   options?: TemplateHealthOptions,
 ): TemplateLibraryHealthSummary {
   const healthById = evaluateTemplatesHealthMap(templates, options);
-  let readyCount = 0;
+  let okCount = 0;
   let needsReviewCount = 0;
   let archivedCount = 0;
   const issueCounts: Record<TemplateHealthIssueCode, number> = {
@@ -293,13 +320,13 @@ export function summarizeLibraryHealth(
         issueCounts[issue.code] += 1;
       }
     } else {
-      readyCount += 1;
+      okCount += 1;
     }
   }
 
   return {
     healthById,
-    readyCount,
+    okCount,
     needsReviewCount,
     archivedCount,
     issueCounts,

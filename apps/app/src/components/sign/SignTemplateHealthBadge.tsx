@@ -103,30 +103,45 @@ function HealthStatusIcon({ kind }: { readonly kind: 'ready' | 'error' | 'warnin
 
 export interface SignTemplateHealthBadgeProps {
   readonly health: TemplateHealthResult;
+  readonly testId?: string | undefined;
   readonly className?: string | undefined;
 }
 
 /**
- * Compact accessible health pill displayed on each non-archived template card.
+ * Compact accessible health pill displayed on each non-archived template card or detail header.
  * Archived templates return null so cards stay uncluttered.
  */
-export function SignTemplateHealthBadge({ health, className }: SignTemplateHealthBadgeProps) {
+export function SignTemplateHealthBadge({ health, testId, className }: SignTemplateHealthBadgeProps) {
   const t = useTranslations('sign.templates.health');
+  const resolvedTestId = testId ?? `sign-tpl-health-badge-${health.templateId}`;
 
   if (health.status === 'archived') {
     return null;
   }
 
   if (!health.needsReview || !health.primaryIssue) {
+    if (health.status === 'ready') {
+      return (
+        <Badge
+          variant="success"
+          className={cn('gap-1', className)}
+          data-testid={resolvedTestId}
+          data-health-status="ready"
+        >
+          <HealthStatusIcon kind="ready" />
+          <span>{t('badgeReady')}</span>
+        </Badge>
+      );
+    }
     return (
       <Badge
-        variant="success"
+        variant="secondary"
         className={cn('gap-1', className)}
-        data-testid={`sign-tpl-health-badge-${health.templateId}`}
-        data-health-status="ready"
+        data-testid={resolvedTestId}
+        data-health-status="ok"
       >
         <HealthStatusIcon kind="ready" />
-        <span>{t('badgeReady')}</span>
+        <span>{t('badgeSummaryOk')}</span>
       </Badge>
     );
   }
@@ -147,7 +162,7 @@ export function SignTemplateHealthBadge({ health, className }: SignTemplateHealt
     <Badge
       variant={variant}
       className={cn('gap-1', className)}
-      data-testid={`sign-tpl-health-badge-${health.templateId}`}
+      data-testid={resolvedTestId}
       data-health-status="needs_review"
       data-health-issue={primary.code}
     >
@@ -165,7 +180,7 @@ export interface SignTemplateNeedsReviewFilterChipProps {
   readonly active: boolean;
   readonly onToggle: (next: boolean) => void;
   readonly needsReviewCount: number;
-  readonly readyCount: number;
+  readonly okCount: number;
   readonly visibleCount: number;
   readonly totalCount: number;
   readonly resetKey?: string | undefined;
@@ -173,14 +188,14 @@ export interface SignTemplateNeedsReviewFilterChipProps {
 }
 
 /**
- * Compact "Needs review" ("Can ra soat") filter toggle chip paired with a ready-template count.
+ * Compact "Needs review" ("Can ra soat") filter toggle chip paired with a clean-template count.
  * Designed to complement SignTemplateFilterBar without duplicating search, sort, or status tabs.
  */
 export function SignTemplateNeedsReviewFilterChip({
   active,
   onToggle,
   needsReviewCount,
-  readyCount,
+  okCount,
   visibleCount,
   totalCount,
   resetKey,
@@ -251,8 +266,8 @@ export function SignTemplateNeedsReviewFilterChip({
         </span>
       </button>
 
-      <span className="text-xs text-muted-foreground tabular-nums" data-testid="sign-tpl-ready-count">
-        {t('filterReadySummary', { count: String(readyCount) })}
+      <span className="text-xs text-muted-foreground tabular-nums" data-testid="sign-tpl-ok-count">
+        {t('filterOkSummary', { count: String(okCount) })}
       </span>
 
       <div

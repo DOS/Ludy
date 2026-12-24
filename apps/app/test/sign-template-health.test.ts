@@ -79,13 +79,27 @@ async function clickNode(node: FakeDomNode | null): Promise<void> {
 }
 
 describe('template-health deterministic evaluator (#12408)', () => {
-  it('marks an active, recently updated template with roles and fields as ready', () => {
-    const result = evaluateTemplateHealth(makeTemplate({ id: 'tpl-ready' }), { nowMs: NOW_MS });
-    expect(result.status).toBe('ready');
-    expect(result.needsReview).toBe(false);
-    expect(result.issues).toEqual([]);
-    expect(result.primaryIssue).toBeNull();
-    expect(result.daysSinceUpdate).toBe(5);
+  it('returns summary ok (never claiming full detail ready) for a clean summary item, and ready when detail is verified', () => {
+    const summaryResult = evaluateTemplateHealth(makeTemplate({ id: 'tpl-summary-ok' }), { nowMs: NOW_MS });
+    expect(summaryResult.precision).toBe('summary');
+    expect(summaryResult.status).toBe('ok');
+    expect(summaryResult.needsReview).toBe(false);
+    expect(summaryResult.issues).toEqual([]);
+    expect(summaryResult.primaryIssue).toBeNull();
+    expect(summaryResult.daysSinceUpdate).toBe(5);
+
+    const detailResult = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-detail-ready',
+        roles: [{ id: 'r1', signerRole: 'signer', roleLabel: 'Khách hàng' }],
+        fields: [{ templateRoleId: 'r1', fieldType: 'signature', required: true }],
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(detailResult.precision).toBe('detail');
+    expect(detailResult.status).toBe('ready');
+    expect(detailResult.needsReview).toBe(false);
+    expect(detailResult.issues).toEqual([]);
   });
 
   it('never flags archived templates even when they have zero fields and are > 90 days old', () => {
@@ -107,8 +121,8 @@ describe('template-health deterministic evaluator (#12408)', () => {
     expect(result.primaryIssue).toBeNull();
   });
 
-  it('flags missing signature field and unassigned role from summary payload when fieldCount is 0', () => {
-    const result = evaluateTemplateHealth(
+  it('flags missing signature field from summary when roles exist and fieldCount is 0, and unassigned_role when nonCcRoleCount is 0', () => {
+    const zeroFields = evaluateTemplateHealth(
       makeTemplate({
         id: 'tpl-zero-fields',
         status: 'draft',
@@ -118,25 +132,10 @@ describe('template-health deterministic evaluator (#12408)', () => {
       }),
       { nowMs: NOW_MS },
     );
-    expect(result.status).toBe('needs_review');
-    expect(result.needsReview).toBe(true);
-    expect(result.issues.map((i) => i.code)).toEqual(['missing_signature_field', 'unassigned_role']);
-    expect(result.primaryIssue?.code).toBe('missing_signature_field');
-    expect(result.issues[1]?.count).toBe(2);
-  });
-
-  it('flags unassigned_role from summary payload when fieldCount < nonCcRoleCount or nonCcRoleCount === 0', () => {
-    const underAllocated = evaluateTemplateHealth(
-      makeTemplate({
-        id: 'tpl-under',
-        roleCount: 3,
-        nonCcRoleCount: 3,
-        fieldCount: 1,
-      }),
-      { nowMs: NOW_MS },
-    );
-    expect(underAllocated.issues.map((i) => i.code)).toEqual(['unassigned_role']);
-    expect(underAllocated.issues[0]?.count).toBe(2);
+    expect(zeroFields.status).toBe('needs_review');
+    expect(zeroFields.needsReview).toBe(true);
+    expect(zeroFields.issues.map((i) => i.code)).toEqual(['missing_signature_field']);
+    expect(zeroFields.primaryIssue?.code).toBe('missing_signature_field');
 
     const noRoles = evaluateTemplateHealth(
       makeTemplate({
@@ -151,7 +150,97 @@ describe('template-health deterministic evaluator (#12408)', () => {
     expect(noRoles.issues[0]?.count).toBe(0);
   });
 
-  it('evaluates exact required signature/stamp and per-role field coverage when detail roles/fields are present', () => {
+  it('treats field-less approver roles and approver-only templates as valid in both summary and detail paths', () => {
+    // Signer with 1 required signature + field-less approver (summary has nonCcRoleCount: 2, fieldCount: 1)
+    const signerPlusApproverSummary = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-signer-approver-summary',
+        roleCount: 2,
+        nonCcRoleCount: 2,
+        fieldCount: 1,
+        directLink: { enabled: true },
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(signerPlusApproverSummary.status).toBe('ok');
+    expect(signerPlusApproverSummary.needsReview).toBe(false);
+    expect(signerPlusApproverSummary.issues).toEqual([]);
+
+    const signerPlusApproverDetail = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-signer-approver-detail',
+        roleCount: 2,
+        nonCcRoleCount: 2,
+        fieldCount: 1,
+        directLink: { enabled: true },
+        roles: [
+          { id: 'r1', signerRole: 'signer', roleLabel: 'Khách hàng' },
+          { id: 'r2', signerRole: 'approver', roleLabel: 'Giám đốc duyệt' },
+        ],
+        fields: [{ templateRoleId: 'r1', fieldType: 'signature', required: true }],
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(signerPlusApproverDetail.status).toBe('ready');
+    expect(signerPlusApproverDetail.needsReview).toBe(false);
+    expect(signerPlusApproverDetail.issues).toEqual([]);
+
+    // Approver-only template with 0 fields (server send gate allows approver-only with zero fields)
+    const approverOnlyDetail = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-approver-only',
+        roleCount: 1,
+        nonCcRoleCount: 1,
+        fieldCount: 0,
+        directLink: { enabled: true },
+        roles: [{ id: 'r1', signerRole: 'approver', roleLabel: 'Kế toán trưởng duyệt' }],
+        fields: [],
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(approverOnlyDetail.status).toBe('ready');
+    expect(approverOnlyDetail.needsReview).toBe(false);
+    expect(approverOnlyDetail.issues).toEqual([]);
+  });
+
+  it('distinguishes summary ok from detail needs_review when 2 signers share 2 fields all placed on Signer A', () => {
+    const summaryView = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-skewed',
+        roleCount: 2,
+        nonCcRoleCount: 2,
+        fieldCount: 2,
+      }),
+      { nowMs: NOW_MS },
+    );
+    // Summary never falsely claims 'ready' because list payload lacks per-role field ownership
+    expect(summaryView.precision).toBe('summary');
+    expect(summaryView.status).toBe('ok');
+
+    const detailView = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-skewed',
+        roleCount: 2,
+        nonCcRoleCount: 2,
+        fieldCount: 2,
+        roles: [
+          { id: 'r1', signerRole: 'signer', roleLabel: 'Bên A' },
+          { id: 'r2', signerRole: 'signer', roleLabel: 'Bên B' },
+        ],
+        fields: [
+          { templateRoleId: 'r1', fieldType: 'signature', required: true },
+          { templateRoleId: 'r1', fieldType: 'text', required: true },
+        ],
+      }),
+      { nowMs: NOW_MS },
+    );
+    expect(detailView.precision).toBe('detail');
+    expect(detailView.status).toBe('needs_review');
+    expect(detailView.issues.map((i) => i.code)).toEqual(['missing_signature_field', 'unassigned_role']);
+    expect(detailView.issues[1]?.roleLabels).toEqual(['Bên B']);
+  });
+
+  it('evaluates exact required signature/stamp and CC exemption in detail mode', () => {
     // Only optional signature + text field -> missing_signature_field
     const optionalSig = evaluateTemplateHealth(
       makeTemplate({
@@ -180,21 +269,6 @@ describe('template-health deterministic evaluator (#12408)', () => {
     );
     expect(stampAndCc.status).toBe('ready');
     expect(stampAndCc.needsReview).toBe(false);
-
-    // 2 signer roles: role 2 has 0 fields -> missing_signature_field + unassigned_role with roleLabels
-    const secondRoleEmpty = evaluateTemplateHealth(
-      makeTemplate({
-        id: 'tpl-role-empty',
-        roles: [
-          { id: 'r1', signerRole: 'signer', roleLabel: 'Bên A' },
-          { id: 'r2', signerRole: 'signer', roleLabel: 'Bên B' },
-        ],
-        fields: [{ templateRoleId: 'r1', fieldType: 'signature', required: true }],
-      }),
-      { nowMs: NOW_MS },
-    );
-    expect(secondRoleEmpty.issues.map((i) => i.code)).toEqual(['missing_signature_field', 'unassigned_role']);
-    expect(secondRoleEmpty.issues[1]?.roleLabels).toEqual(['Bên B']);
   });
 
   it('flags direct_link_unready when direct link is enabled without ready fields, while draft, or before inspect pass', () => {
@@ -210,7 +284,6 @@ describe('template-health deterministic evaluator (#12408)', () => {
     );
     expect(enabledNoFields.issues.map((i) => i.code)).toEqual([
       'missing_signature_field',
-      'unassigned_role',
       'direct_link_unready',
     ]);
 
@@ -241,9 +314,9 @@ describe('template-health deterministic evaluator (#12408)', () => {
     );
     expect(enabledPendingInspect.issues.map((i) => i.code)).toEqual(['direct_link_unready']);
 
-    const enabledReady = evaluateTemplateHealth(
+    const enabledOk = evaluateTemplateHealth(
       makeTemplate({
-        id: 'tpl-dl-ready',
+        id: 'tpl-dl-ok',
         status: 'active',
         inspectStatus: 'passed',
         roleCount: 1,
@@ -253,25 +326,25 @@ describe('template-health deterministic evaluator (#12408)', () => {
       }),
       { nowMs: NOW_MS },
     );
-    expect(enabledReady.status).toBe('ready');
-    expect(enabledReady.issues).toEqual([]);
+    expect(enabledOk.status).toBe('ok');
+    expect(enabledOk.issues).toEqual([]);
   });
 
-  it('enforces the strict > 90 days staleness threshold and skips time-window checks when nowMs is null', () => {
+  it('enforces the strict > 90 full-day staleness threshold and skips time-window checks when nowMs is null', () => {
     expect(TEMPLATE_STALE_THRESHOLD_DAYS).toBe(90);
 
-    // Exactly 90 days (and 90 days + 12h, still day 90) -> NOT stale (avoids "90 days (over 90 days)")
+    // Exactly 90 days (and 90.5 days, still day 90) -> NOT stale (avoids "90 days (over 90 days)")
     const exact90 = evaluateTemplateHealth(makeTemplate({ id: 'tpl-90', updatedAt: isoDaysAgo(90) }), {
       nowMs: NOW_MS,
     });
-    expect(exact90.status).toBe('ready');
+    expect(exact90.status).toBe('ok');
     expect(exact90.issues).toEqual([]);
 
     const ninetyAndHalf = evaluateTemplateHealth(
-      makeTemplate({ id: 'tpl-90-half', updatedAt: new Date(NOW_MS - (90.5 * DAY_MS)).toISOString() }),
+      makeTemplate({ id: 'tpl-90-half', updatedAt: new Date(NOW_MS - 90.5 * DAY_MS).toISOString() }),
       { nowMs: NOW_MS },
     );
-    expect(ninetyAndHalf.status).toBe('ready');
+    expect(ninetyAndHalf.status).toBe('ok');
     expect(ninetyAndHalf.issues).toEqual([]);
 
     // 91 days -> stale warning
@@ -285,31 +358,31 @@ describe('template-health deterministic evaluator (#12408)', () => {
     const ssrStale = evaluateTemplateHealth(makeTemplate({ id: 'tpl-ssr', updatedAt: isoDaysAgo(180) }), {
       nowMs: null,
     });
-    expect(ssrStale.status).toBe('ready');
+    expect(ssrStale.status).toBe('ok');
     expect(ssrStale.daysSinceUpdate).toBeNull();
 
     // Unparseable timestamp never crashes or false-positives
     const badDate = evaluateTemplateHealth(makeTemplate({ id: 'tpl-bad-date', updatedAt: 'not-a-date' }), {
       nowMs: NOW_MS,
     });
-    expect(badDate.status).toBe('ready');
+    expect(badDate.status).toBe('ok');
   });
 
   it('summarizes and filters a template library in a single deterministic pass', () => {
     const library: readonly TemplateHealthInput[] = [
-      makeTemplate({ id: 'ready-1', updatedAt: isoDaysAgo(10) }),
+      makeTemplate({ id: 'ok-1', updatedAt: isoDaysAgo(10) }),
       makeTemplate({ id: 'missing-1', fieldCount: 0, nonCcRoleCount: 1, updatedAt: isoDaysAgo(3) }),
       makeTemplate({ id: 'stale-1', updatedAt: isoDaysAgo(120) }),
       makeTemplate({ id: 'arch-1', status: 'archived', fieldCount: 0, updatedAt: isoDaysAgo(200) }),
     ];
 
     const summary = summarizeLibraryHealth(library, { nowMs: NOW_MS });
-    expect(summary.readyCount).toBe(1);
+    expect(summary.okCount).toBe(1);
     expect(summary.needsReviewCount).toBe(2);
     expect(summary.archivedCount).toBe(1);
     expect(summary.issueCounts).toEqual({
       missing_signature_field: 1,
-      unassigned_role: 1,
+      unassigned_role: 0,
       direct_link_unready: 0,
       stale_template: 1,
     });
@@ -330,8 +403,16 @@ describe('SignTemplateHealthBadge SSR, mounted DOM & i18n guardrails (#12408)', 
     await domHarness.teardownScopedDom();
   });
 
-  it('renders accessible badges, filter chip, empty state, and detail callout in vi and en', () => {
-    const readyHealth = evaluateTemplateHealth(makeTemplate({ id: 'tpl-ready' }), { nowMs: NOW_MS });
+  it('renders distinct summary-ok vs detail-ready pills, error/warning pills, filter chip, and detail callout in vi and en', () => {
+    const summaryOkHealth = evaluateTemplateHealth(makeTemplate({ id: 'tpl-summary' }), { nowMs: NOW_MS });
+    const detailReadyHealth = evaluateTemplateHealth(
+      makeTemplate({
+        id: 'tpl-detail',
+        roles: [{ id: 'r1', signerRole: 'signer', roleLabel: 'Khách hàng' }],
+        fields: [{ templateRoleId: 'r1', fieldType: 'signature', required: true }],
+      }),
+      { nowMs: NOW_MS },
+    );
     const multiIssueHealth = evaluateTemplateHealth(
       makeTemplate({
         id: 'tpl-broken',
@@ -340,6 +421,11 @@ describe('SignTemplateHealthBadge SSR, mounted DOM & i18n guardrails (#12408)', 
         fieldCount: 0,
         directLink: { enabled: true },
         updatedAt: isoDaysAgo(110),
+        roles: [
+          { id: 'r1', signerRole: 'signer', roleLabel: 'Bên A' },
+          { id: 'r2', signerRole: 'signer', roleLabel: 'Bên B' },
+        ],
+        fields: [],
       }),
       { nowMs: NOW_MS },
     );
@@ -348,9 +434,21 @@ describe('SignTemplateHealthBadge SSR, mounted DOM & i18n guardrails (#12408)', 
     });
 
     for (const locale of ['vi', 'en'] as const) {
-      const readyHtml = renderWithIntl(createElement(SignTemplateHealthBadge, { health: readyHealth }), locale);
-      expect(readyHtml).toContain('data-testid="sign-tpl-health-badge-tpl-ready"');
-      expect(readyHtml).toContain('data-health-status="ready"');
+      const msgs = catalog(locale).sign.templates.health;
+
+      const summaryHtml = renderWithIntl(createElement(SignTemplateHealthBadge, { health: summaryOkHealth }), locale);
+      expect(summaryHtml).toContain('data-testid="sign-tpl-health-badge-tpl-summary"');
+      expect(summaryHtml).toContain('data-health-status="ok"');
+      expect(summaryHtml).toContain(msgs.badgeSummaryOk);
+      expect(summaryHtml).not.toContain(`>${msgs.badgeReady}<`);
+
+      const detailReadyHtml = renderWithIntl(
+        createElement(SignTemplateHealthBadge, { health: detailReadyHealth, testId: 'sign-tpl-detail-health-badge' }),
+        locale,
+      );
+      expect(detailReadyHtml).toContain('data-testid="sign-tpl-detail-health-badge"');
+      expect(detailReadyHtml).toContain('data-health-status="ready"');
+      expect(detailReadyHtml).toContain(msgs.badgeReady);
 
       const brokenHtml = renderWithIntl(createElement(SignTemplateHealthBadge, { health: multiIssueHealth }), locale);
       expect(brokenHtml).toContain('data-testid="sign-tpl-health-badge-tpl-broken"');
@@ -366,7 +464,7 @@ describe('SignTemplateHealthBadge SSR, mounted DOM & i18n guardrails (#12408)', 
           active: false,
           onToggle: () => {},
           needsReviewCount: 2,
-          readyCount: 5,
+          okCount: 5,
           visibleCount: 7,
           totalCount: 7,
         }),
@@ -389,6 +487,7 @@ describe('SignTemplateHealthBadge SSR, mounted DOM & i18n guardrails (#12408)', 
       expect(calloutWriterHtml).toContain('data-testid="sign-tpl-health-callout"');
       expect(calloutWriterHtml).toContain('data-testid="sign-tpl-health-callout-fix-btn"');
       expect(calloutWriterHtml).toContain('data-testid="sign-tpl-health-issue-missing_signature_field"');
+      expect(calloutWriterHtml).toContain('data-testid="sign-tpl-health-issue-unassigned_role"');
       expect(calloutWriterHtml).toContain('data-testid="sign-tpl-health-issue-stale_template"');
       expect(calloutWriterHtml).toContain('data-testid="sign-tpl-health-ai-hint"');
 
@@ -413,7 +512,7 @@ describe('SignTemplateHealthBadge SSR, mounted DOM & i18n guardrails (#12408)', 
     }
   });
 
-  it('toggles Needs review filter in mounted DOM, announces changes, invokes Studio jump, and resets on org change', async () => {
+  it('toggles Needs review filter in mounted DOM, announces changes only on toggle, invokes Studio jump, and resets on org change', async () => {
     const library = [
       { ...makeTemplate({ id: 'tpl-a' }), title: 'Hợp đồng chuẩn' },
       { ...makeTemplate({ id: 'tpl-b', fieldCount: 0, nonCcRoleCount: 1 }), title: 'Mẫu nháp thiếu ô' },
@@ -449,7 +548,7 @@ describe('SignTemplateHealthBadge SSR, mounted DOM & i18n guardrails (#12408)', 
           active: needsReviewOnly,
           onToggle: setNeedsReviewOnly,
           needsReviewCount: summary.needsReviewCount,
-          readyCount: summary.readyCount,
+          okCount: summary.okCount,
           visibleCount: visible.length,
           totalCount: library.length,
           resetKey: slug,
@@ -554,14 +653,15 @@ describe('SignTemplateHealthBadge SSR, mounted DOM & i18n guardrails (#12408)', 
     expect(enHealth.fixInStudioAria).toContain(enHealth.fixInStudioButton);
   });
 
-  it('wires health badges, Needs review filter, and 1-click Studio jump cleanly in sign-templates.tsx', () => {
+  it('wires selection-independent libraryHealth, detail health badge/callout, and 1-click Studio jump cleanly in sign-templates.tsx', () => {
     const routeSrc = readFileSync(new URL('../src/routes/sign-templates.tsx', import.meta.url), 'utf8');
+    expect(routeSrc).toContain('summarizeLibraryHealth(items, { nowMs: healthNowMs })');
     expect(routeSrc).toContain('SignTemplateHealthBadge');
     expect(routeSrc).toContain('SignTemplateNeedsReviewFilterChip');
     expect(routeSrc).toContain('SignTemplateHealthCallout');
-    expect(routeSrc).toContain('summarizeLibraryHealth');
     expect(routeSrc).toContain('filterTemplatesNeedingReview');
     expect(routeSrc).toContain('handleJumpToStudio');
     expect(routeSrc).toContain('data-testid={`sign-tpl-card-fix-studio-${item.id}`}');
+    expect(routeSrc).toContain('testId="sign-tpl-detail-health-badge"');
   });
 });

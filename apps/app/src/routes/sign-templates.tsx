@@ -170,7 +170,6 @@ import {
   evaluateTemplateHealth,
   filterTemplatesNeedingReview,
   summarizeLibraryHealth,
-  type TemplateHealthInput,
 } from '../features/sign/template-health.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -1991,30 +1990,15 @@ export function SignTemplatesPage() {
   }, [dropDeepLinkedTemplate, items, deepLinkTemplateId, slug, navigate]);
 
   const detail = detailQuery.data ?? null;
-  const healthInputs = useMemo<readonly TemplateHealthInput[]>(() => {
-    if (!detail) return items;
-    return items.map((item) =>
-      item.id === detail.template.id
-        ? {
-            ...item,
-            status: detail.template.status,
-            inspectStatus: detail.template.inspectStatus,
-            directLink: detail.directLink ? { enabled: detail.directLink.enabled } : null,
-            updatedAt: detail.template.updatedAt,
-            roles: detail.roles,
-            fields: detail.fields,
-          }
-        : item,
-    );
-  }, [items, detail]);
+  // Evaluate list cards strictly from list summaries so card badges and the "Needs review"
+  // filter stay 100% independent of which template card is currently selected.
   const libraryHealth = useMemo(
-    () => summarizeLibraryHealth(healthInputs, { nowMs: healthNowMs }),
-    [healthInputs, healthNowMs],
+    () => summarizeLibraryHealth(items, { nowMs: healthNowMs }),
+    [items, healthNowMs],
   );
+  // Detail pane evaluates exact per-role and required-signature health from full roles and fields.
   const selectedDetailHealth = useMemo(() => {
     if (!detail) return null;
-    const cached = libraryHealth.healthById.get(detail.template.id);
-    if (cached) return cached;
     return evaluateTemplateHealth(
       {
         id: detail.template.id,
@@ -2031,7 +2015,7 @@ export function SignTemplatesPage() {
       },
       { nowMs: healthNowMs },
     );
-  }, [detail, libraryHealth.healthById, healthNowMs]);
+  }, [detail, healthNowMs]);
   const filterableItems = useMemo(() => {
     if (!detail) return items;
     const detailRoleLabels = detail.roles.map((r) => r.roleLabel);
@@ -3724,7 +3708,7 @@ export function SignTemplatesPage() {
                 }
               }}
               needsReviewCount={libraryHealth.needsReviewCount}
-              readyCount={libraryHealth.readyCount}
+              okCount={libraryHealth.okCount}
               visibleCount={visibleItems.length}
               totalCount={items.length}
               resetKey={slug}
@@ -3898,6 +3882,12 @@ export function SignTemplatesPage() {
                           <Badge variant={TEMPLATE_BADGE_VARIANT[detail.template.status]}>
                             {t(`status.${detail.template.status}`)}
                           </Badge>
+                          {selectedDetailHealth ? (
+                            <SignTemplateHealthBadge
+                              health={selectedDetailHealth}
+                              testId="sign-tpl-detail-health-badge"
+                            />
+                          ) : null}
                         </div>
                         {detail.template.description ? (
                           <p className="text-sm text-muted-foreground">{detail.template.description}</p>
