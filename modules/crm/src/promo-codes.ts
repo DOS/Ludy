@@ -233,9 +233,10 @@ async function countPartyActiveUses(
   promoCodeId: string,
   partyId: string,
   now: Date,
-  excludeQuoteId?: string | null,
+  excludeQuoteIds?: readonly (string | null | undefined)[],
 ): Promise<number> {
   const today = vietnamToday(now);
+  const excluded = (excludeQuoteIds ?? []).filter((id): id is string => Boolean(id));
   const res = await sql<{ n: string }>`
     SELECT pg_catalog.count(*)::text AS n
       FROM ludy_crm.promo_redemption r
@@ -246,7 +247,7 @@ async function countPartyActiveUses(
        AND r.party_id = ${partyId}::uuid
        AND r.status = 'applied'
        AND NOT (r.target_kind = 'quote' AND q.status = 'sent' AND q.valid_until < ${today}::date)
-       AND (${excludeQuoteId ?? null}::uuid IS NULL OR r.quote_id IS NULL OR r.quote_id <> ${excludeQuoteId ?? null}::uuid)
+       AND (${excluded.length === 0} OR r.quote_id IS NULL OR NOT (r.quote_id = ANY(${excluded}::uuid[])))
   `.execute(ctx.trx);
   return Number(res.rows[0]?.n ?? 0);
 }
@@ -273,7 +274,7 @@ async function countExpiredQuoteHolds(
 }
 
 // Releases applied redemptions held by sent quotes whose validity date has already passed in Vietnam time.
-// Call only while holding FOR UPDATE on ludy_crm.promo_code so redemption_count stays consistent.
+// Call only while holding FOR NO KEY UPDATE on ludy_crm.promo_code so redemption_count stays consistent.
 async function releaseExpiredQuoteRedemptions(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
   promoCodeId: string,
@@ -310,9 +311,9 @@ async function releaseExpiredQuoteRedemptions(
   return count;
 }
 
-// Step 1 of atomic redemption claim: locks promo_code FOR UPDATE, releases any lapsed quote holds,
-// validates limits/dates/currency/min_order, computes discount via decimal.js, and atomically increments
-// redemption_count via conditional UPDATE.
+// Step 1 of atomic redemption claim: locks promo_code FOR NO KEY UPDATE (compatible with sales_order FK KEY SHARE),
+// releases any lapsed quote holds, validates limits/dates/currency/min_order, computes discount via decimal.js,
+// and atomically increments redemption_count via conditional UPDATE.
 // Callers insert the target row (e.g. sales_order) if needed, then call insertPromoRedemptionRow in the same transaction.
 export async function reservePromoCode(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
@@ -334,7 +335,7 @@ export async function reservePromoCode(
     .selectAll()
     .where('org_id', '=', ctx.orgId)
     .where('code', '=', normalized)
-    .forUpdate()
+    .forNoKeyUpdate()
     .executeTakeFirst();
   if (!promo) {
     throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi này');
@@ -358,7 +359,7 @@ export async function reservePromoCode(
     promo.id,
     params.partyId,
     ctx.now,
-    revisesHold > 0 ? params.excludeQuoteId : null,
+    revisesHold > 0 ? [params.excludeQuoteId] : [],
   );
   const verdict = validatePromoRow(
     { ...promo, redemption_count: Math.max(0, currentRedemptionCount - revisesHold) },
@@ -497,13 +498,13 @@ export async function releasePromoRedemption(
     .executeTakeFirst();
   if (!existing) return false;
 
-  // Lock promo_code before mutating promo_redemption (matches claimPromoRedemption lock order).
+  // Lock promo_code FOR NO KEY UPDATE before mutating promo_redemption (matches claimPromoRedemption lock order).
   await ctx.trx
     .selectFrom('ludy_crm.promo_code')
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', existing.promo_code_id)
-    .forUpdate()
+    .forNoKeyUpdate()
     .executeTakeFirst();
 
   const released = await ctx.trx
@@ -544,6 +545,7 @@ export async function recomputeQuotePromoAfterSave(
     subtotal: string;
     vatAmount: string;
     promoCodeId: string;
+    excludeQuoteId?: string | null;
   },
 ): Promise<{ promoCodeId: string; code: string; discountAmount: string; total: string }> {
   const promo = await ctx.trx
@@ -551,12 +553,15 @@ export async function recomputeQuotePromoAfterSave(
     .selectAll()
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', params.promoCodeId)
-    .forUpdate()
+    .forNoKeyUpdate()
     .executeTakeFirst();
   if (!promo) {
     throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi đang áp dụng trên báo giá');
   }
-  const partyOtherUses = await countPartyActiveUses(ctx, promo.id, params.partyId, ctx.now, params.quoteId);
+  const partyOtherUses = await countPartyActiveUses(ctx, promo.id, params.partyId, ctx.now, [
+    params.quoteId,
+    params.excludeQuoteId,
+  ]);
   const verdict = validatePromoRow(promo, {
     subtotal: params.subtotal,
     vatAmount: params.vatAmount,
@@ -590,6 +595,50 @@ export async function recomputeQuotePromoAfterSave(
     discountAmount: verdict.computed.discountAmount,
     total: verdict.computed.total,
   };
+}
+
+// Re-checks that a draft quote's applied promo code is still active, in-window, and meets terms before send.
+export async function assertQuotePromoStillValid(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  params: {
+    quoteId: string;
+    partyId: string;
+    currency: string;
+    subtotal: string;
+    vatAmount: string;
+    promoCodeId: string;
+    excludeQuoteId?: string | null;
+  },
+): Promise<void> {
+  const promo = await ctx.trx
+    .selectFrom('ludy_crm.promo_code')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', params.promoCodeId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!promo) {
+    throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi đang áp dụng trên báo giá');
+  }
+  const partyOtherUses = await countPartyActiveUses(ctx, promo.id, params.partyId, ctx.now, [
+    params.quoteId,
+    params.excludeQuoteId,
+  ]);
+  const verdict = validatePromoRow(promo, {
+    subtotal: params.subtotal,
+    vatAmount: params.vatAmount,
+    currency: params.currency,
+    partyActiveUses: partyOtherUses,
+    now: ctx.now,
+    skipUsageCapCheck: true,
+  });
+  if (!verdict.ok) {
+    throw new DomainError(
+      verdict.code,
+      verdict.status,
+      `${verdict.message}. Hãy gỡ mã ưu đãi trước khi gửi báo giá`,
+    );
+  }
 }
 
 // Transfers a quote's active redemption to its accepted sales order without double-counting redemption_count.
@@ -712,7 +761,7 @@ export const promoCodeUpdate = defineCommand({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.promoCodeId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!existing) throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi này');
     if (existing.version !== input.version) {
@@ -841,7 +890,7 @@ export const promoCodeSetStatus = defineCommand({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.promoCodeId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!existing) throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi này');
     if (existing.version !== input.version) {

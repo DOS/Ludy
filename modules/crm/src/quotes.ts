@@ -59,7 +59,7 @@ import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, zQuoteMail } from './quote-mail.ts';
-import { claimPromoRedemption, recomputeQuotePromoAfterSave, releasePromoRedemption } from './promo-codes.ts';
+import { assertQuotePromoStillValid, claimPromoRedemption, recomputeQuotePromoAfterSave, releasePromoRedemption } from './promo-codes.ts';
 import { allocateQuotePaymentCode } from './quote-payments.ts';
 import { sentQuotePdfSha256, type QuoteParty } from './pdf/quote-document.ts';
 
@@ -705,7 +705,7 @@ export const quoteSave = defineCommand({
     }
     const before = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'remarks', 'terms', 'promo_code_id', 'promo_code'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'remarks', 'terms', 'revises_id', 'promo_code_id', 'promo_code'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
@@ -730,6 +730,7 @@ export const quoteSave = defineCommand({
         subtotal: computed.subtotal,
         vatAmount: computed.vatAmount,
         promoCodeId: before.promo_code_id,
+        excludeQuoteId: before.revises_id,
       });
       promoDiscountAmount = recomputed.discountAmount;
       finalTotal = recomputed.total;
@@ -797,7 +798,7 @@ export const quoteApplyPromo = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', 'in', lockIds)
           .orderBy('id', 'asc')
-          .forUpdate()
+          .forNoKeyUpdate()
           .execute();
       }
       await releasePromoRedemption(ctx, {
@@ -1072,7 +1073,7 @@ export const quoteSend = defineCommand({
     if (locked.version !== input.version) throw stale();
     const quote = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'currency', 'remarks', 'terms', 'subtotal', 'vat_amount', 'promo_code', 'promo_discount_amount', 'total', 'revises_id', 'revision'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'currency', 'remarks', 'terms', 'subtotal', 'vat_amount', 'promo_code_id', 'promo_code', 'promo_discount_amount', 'total', 'revises_id', 'revision'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirstOrThrow();
@@ -1089,6 +1090,17 @@ export const quoteSend = defineCommand({
     const sentAt = ctx.now;
     const today = vietnamToday(sentAt);
     if (day(quote.valid_until) < today) throw new DomainError('QUOTE_VALIDITY_PAST', 422, 'Ngày hiệu lực đã qua; hãy chọn ngày hiệu lực mới rồi gửi');
+    if (quote.promo_code_id) {
+      await assertQuotePromoStillValid(ctx, {
+        quoteId: quote.id,
+        partyId: quote.party_id,
+        currency: quote.currency,
+        subtotal: money(quote.subtotal).toFixed(),
+        vatAmount: money(quote.vat_amount).toFixed(),
+        promoCodeId: quote.promo_code_id,
+        excludeQuoteId: quote.revises_id,
+      });
+    }
     const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['name', 'tax_code', 'address', 'email']).where('org_id', '=', ctx.orgId).where('id', '=', quote.party_id).executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
     const recipient = (input.to ?? party.email ?? '').trim();

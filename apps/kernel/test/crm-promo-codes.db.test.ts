@@ -496,6 +496,76 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     expect(detail.redemptionCount).toBe(1);
+
+    // Concurrent quote acceptance + direct sales order on the same promo code and numbering series must not deadlock (FOR NO KEY UPDATE).
+    const sharedPromo = await rt.execute<PromoCodeSummary>(
+      'crm.promo_code.create',
+      {
+        code: 'CONC2',
+        name: 'Ưu đãi đồng thời',
+        discountKind: 'fixed',
+        discountValue: '50000',
+        currency: 'VND',
+        maxTotalUses: 4,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const qConc = await createQuoteWithLine(org.orgId, org.owner, org.dealId, '500000', '1', '10%');
+    const qConcPromo = await rt.execute<Quote>(
+      'crm.quote.apply_promo',
+      { quoteId: qConc.id, version: qConc.version, code: 'CONC2' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const qConcSent = await rt.execute<QuoteSent>(
+      'crm.quote.send',
+      { quoteId: qConcPromo.id, version: qConcPromo.version, via: 'link' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const [acceptRes, directRes] = await Promise.all([
+      rt.execute<QuoteDecided>(
+        'crm.quote.accept',
+        { quoteId: qConcSent.quote.id, version: qConcSent.quote.version },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+      rt.execute<SalesOrder>(
+        'crm.sales_order.create_direct',
+        {
+          buyerName: 'Khách đồng thời',
+          currency: 'VND',
+          promoCode: 'CONC2',
+          lines: [{ kind: 'item', description: 'Gói song song', quantity: '1', unitPrice: '500000', vatRate: '10%' }],
+        },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ]);
+    expect(acceptRes.orderId).toBeTruthy();
+    expect(directRes.promoCode).toBe('CONC2');
+    const concAfter = await rt.query<PromoCodeDetail>(
+      'crm.promo_code.get',
+      { promoCodeId: sharedPromo.id },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(concAfter.redemptionCount).toBe(2);
+
+    // Pausing a promo code after applying it to a draft blocks sending that draft until the promo is removed or resumed.
+    const qPausedDraft = await createQuoteWithLine(org.orgId, org.owner, org.dealId, '500000', '1', '10%');
+    const qPausedApplied = await rt.execute<Quote>(
+      'crm.quote.apply_promo',
+      { quoteId: qPausedDraft.id, version: qPausedDraft.version, code: 'CONC2' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    await rt.execute(
+      'crm.promo_code.set_status',
+      { promoCodeId: sharedPromo.id, version: concAfter.version, status: 'paused' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    await expect(
+      rt.execute(
+        'crm.quote.send',
+        { quoteId: qPausedApplied.id, version: qPausedApplied.version, via: 'link' },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'PROMO_NOT_ACTIVE', status: 422 });
   });
 
   it('validates landing page promo codes server-side with uniform opaque errors and no enumeration', async () => {
