@@ -293,7 +293,14 @@ export function actionFeedBucketBadgeMessageKey(bucket: HrActionFeedBucket): Mes
   }
 }
 
-export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
+export const HR_GUIDED_PAYROLL_WATCH_IDS = [
+  'hr-guided-payroll-ready-to-review',
+  'hr-guided-payroll-payslips-unpublished',
+] as const;
+export type HrGuidedPayrollWatchId = (typeof HR_GUIDED_PAYROLL_WATCH_IDS)[number];
+export type HrActionFeedDisplayItemId = HrActionFeedItemId | HrGuidedPayrollWatchId;
+
+export function actionFeedItemTitleKey(id: HrActionFeedDisplayItemId): MessageKey {
   switch (id) {
     case 'probation-overdue':
       return 'hr.ops.feed.items.probation-overdue';
@@ -363,6 +370,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.hr-onboarding-missing-payroll-fields';
     case 'hr-self-onboarding-pending-review':
       return 'hr.ops.feed.items.hr-self-onboarding-pending-review';
+    case 'hr-guided-payroll-ready-to-review':
+      return 'hr.ops.feed.items.hr-guided-payroll-ready-to-review';
+    case 'hr-guided-payroll-payslips-unpublished':
+      return 'hr.ops.feed.items.hr-guided-payroll-payslips-unpublished';
   }
 }
 
@@ -484,7 +495,33 @@ export type ActionFeedNavigationTarget =
       onboardingFilter: 'payroll_blocking' | 'pending_review';
       buttonLabelKey: MessageKey;
     }
+  | {
+      kind: 'in-app-section';
+      section: 'payroll-close';
+      guidedStep: 1 | 2 | 3;
+      runId: string | null;
+      buttonLabelKey: MessageKey;
+    }
   | { kind: 'web-only'; guidanceKey: MessageKey };
+
+export function extractGuidedPayrollRunIdFromHref(href: string): string | null {
+  const queryStart = href.indexOf('?');
+  if (queryStart === -1) return null;
+  const query = href.slice(queryStart + 1).split('#')[0] ?? '';
+  for (const part of query.split('&')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq);
+    if (key !== 'runId') continue;
+    try {
+      const val = decodeURIComponent(part.slice(eq + 1)).trim();
+      return val.length > 0 && val.length <= 80 ? val : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 function webGuidanceKeyForHref(href: string): MessageKey {
   if (href.startsWith('/hr/employees')) return 'hr.ops.feed.guidance.employees';
@@ -497,12 +534,36 @@ function webGuidanceKeyForHref(href: string): MessageKey {
 /**
  * Resolves safe navigation for Action Feed items: pending approvals route in-app to the 'team' tab
  * when available; kiosk offline & anomaly items open the in-screen offline punch review section;
+ * Stage 41 self-onboarding watches focus Self-Onboarding; Stage 42 guided payroll watches jump
+ * directly to Payroll Close Step 2 or Step 3 without altering HR_OPS_PILLS;
  * web-only items always display read-only guidance without external URL launches.
  */
 export function resolveActionFeedNavigation(
-  item: Pick<HrActionFeedItem, 'id' | 'category' | 'href'>,
+  item: {
+    id: HrActionFeedDisplayItemId;
+    category?: HrActionFeedItem['category'];
+    href: string;
+  },
   options: { canOpenTeam: boolean },
 ): ActionFeedNavigationTarget {
+  if (item.id === 'hr-guided-payroll-ready-to-review') {
+    return {
+      kind: 'in-app-section',
+      section: 'payroll-close',
+      guidedStep: 2,
+      runId: extractGuidedPayrollRunIdFromHref(item.href),
+      buttonLabelKey: 'hr.ops.feed.actions.openGuidedPayrollReview',
+    };
+  }
+  if (item.id === 'hr-guided-payroll-payslips-unpublished') {
+    return {
+      kind: 'in-app-section',
+      section: 'payroll-close',
+      guidedStep: 3,
+      runId: extractGuidedPayrollRunIdFromHref(item.href),
+      buttonLabelKey: 'hr.ops.feed.actions.openGuidedPayrollPublish',
+    };
+  }
   if (
     item.id === 'hr-onboarding-missing-payroll-fields' ||
     item.category === 'onboarding_missing_payroll_fields'

@@ -122,6 +122,7 @@ export interface HrOpsPulseSectionProps {
   headerContent?: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
   onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   localAuth?: LocalAuthPort;
@@ -138,6 +139,7 @@ interface ActionFeedCardProps {
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusKioskOffline?: (options: { filterHighSkew: boolean }) => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
 }
 
 const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) {
@@ -148,6 +150,7 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
     onNavigateHrTab,
     onFocusKioskOffline,
     onFocusSelfOnboarding,
+    onOpenGuidedPayroll,
   } = props;
   const palette = usePalette();
   const daysHint = formatActionFeedDaysHint(item.daysRemaining, t);
@@ -213,6 +216,15 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
         <SecondaryButton
           label={t(navTarget.buttonLabelKey)}
           onPress={() => onFocusSelfOnboarding({ filter: navTarget.onboardingFilter })}
+        />
+      ) : navTarget.kind === 'in-app-section' &&
+        navTarget.section === 'payroll-close' &&
+        onOpenGuidedPayroll ? (
+        <SecondaryButton
+          label={t(navTarget.buttonLabelKey)}
+          onPress={() =>
+            onOpenGuidedPayroll({ step: navTarget.guidedStep, runId: navTarget.runId })
+          }
         />
       ) : (
         <Text style={[styles.meta, { color: palette.muted }]}>
@@ -301,6 +313,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     headerContent,
     onNavigateHrTab,
     onFocusSelfOnboarding,
+    onOpenGuidedPayroll,
     onRefresh,
     onScopeRevoked,
     localAuth = deviceLocalAuth,
@@ -1023,6 +1036,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         onNavigateHrTab={onNavigateHrTab}
         onFocusKioskOffline={handleFocusKioskOffline}
         onFocusSelfOnboarding={onFocusSelfOnboarding ? handleFocusSelfOnboarding : undefined}
+        onOpenGuidedPayroll={onOpenGuidedPayroll}
       />
     ),
     [
@@ -1032,6 +1046,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       handleFocusKioskOffline,
       onFocusSelfOnboarding,
       handleFocusSelfOnboarding,
+      onOpenGuidedPayroll,
     ],
   );
 

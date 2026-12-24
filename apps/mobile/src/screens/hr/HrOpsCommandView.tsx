@@ -29,7 +29,11 @@ import {
   hrOpsActionFeedScopeKey,
   type HrOpsPill,
 } from './ops-pulse-model.ts';
-import { purgeGlobalPayrollQueries, purgePayrollCloseQueries } from './payroll-close-model.ts';
+import {
+  purgeGlobalPayrollQueries,
+  purgeGuidedPayrollQueries,
+  purgePayrollCloseQueries,
+} from './payroll-close-model.ts';
 import {
   DEFAULT_HR_CURRENCY,
   DEFAULT_HR_LOCALIZATION_PACK,
@@ -52,6 +56,10 @@ export interface HrOpsSectionRenderProps {
   headerContent: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
+  initialGuidedStep?: 1 | 2 | 3 | null;
+  initialGuidedRunId?: string | null;
+  guidedFocusSignal?: number;
   onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
@@ -80,6 +88,10 @@ const DEFAULT_OPS_SECTIONS: HrOpsSectionMap = {
       isActiveTab={sectionProps.isActive}
       isReadOnly={sectionProps.isReadOnly}
       headerContent={sectionProps.headerContent}
+      initialGuidedStep={sectionProps.initialGuidedStep}
+      initialGuidedRunId={sectionProps.initialGuidedRunId}
+      guidedFocusSignal={sectionProps.guidedFocusSignal}
+      onFocusSelfOnboarding={sectionProps.onFocusSelfOnboarding}
       onScopeRevoked={sectionProps.onScopeRevoked}
     />
   ),
@@ -103,6 +115,10 @@ export interface HrOpsCommandViewProps {
   sections?: HrOpsSectionMap;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
+  initialGuidedStep?: 1 | 2 | 3 | null;
+  initialGuidedRunId?: string | null;
+  guidedFocusSignal?: number;
   onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
@@ -151,17 +167,24 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     'payroll_blocking' | 'pending_review' | null
   >(null);
   const [selfOnboardingFocusSignal, setSelfOnboardingFocusSignal] = useState(0);
+  const [guidedPayrollFocus, setGuidedPayrollFocus] = useState<{
+    step: 1 | 2 | 3;
+    runId: string | null;
+    signal: number;
+  } | null>(null);
   const [pulseRefreshSignal, setPulseRefreshSignal] = useState(0);
 
   useEffect(() => {
     setSelectedPill(resolvedInitialPill);
     setSelfOnboardingFocusFilter(null);
+    setGuidedPayrollFocus(null);
   }, [serverUrl, orgSlug, userId, resolvedInitialPill]);
 
   useEffect(() => {
     if (!canAccessOps || !isActiveTab) {
       purgePayrollCloseQueries(qc);
       purgeGlobalPayrollQueries(qc);
+      purgeGuidedPayrollQueries(qc);
       purgeBudgetForecastQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
@@ -174,11 +197,36 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
 
   const handleFocusSelfOnboarding = useCallback(
     (options: { filter: 'payroll_blocking' | 'pending_review' }) => {
+      if (activePill === 'payroll-close') {
+        purgePayrollCloseQueries(qc);
+        purgeGlobalPayrollQueries(qc);
+        purgeGuidedPayrollQueries(qc);
+      }
+      setSelectedPill('pulse');
       setSelfOnboardingFocusFilter(options.filter);
       setSelfOnboardingFocusSignal((prev) => prev + 1);
       onFocusSelfOnboardingProp?.(options);
     },
-    [onFocusSelfOnboardingProp],
+    [activePill, qc, onFocusSelfOnboardingProp],
+  );
+
+  const handleOpenGuidedPayroll = useCallback(
+    (options: { step: 1 | 2 | 3; runId: string | null }) => {
+      if (activePill === 'pulse') {
+        purgeOpsBranchCostQueries(qc);
+        purgeBudgetForecastQueries(qc);
+        purgeStaffExpenseApprovalQueries(qc);
+        purgeCommissionApprovalQueries(qc);
+        purgeSelfOnboardingQueries(qc);
+      }
+      setGuidedPayrollFocus((prev) => ({
+        step: options.step,
+        runId: options.runId,
+        signal: (prev?.signal ?? 0) + 1,
+      }));
+      setSelectedPill('payroll-close');
+    },
+    [activePill, qc],
   );
 
   const handlePulseRefresh = useCallback(() => {
@@ -211,6 +259,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     if (activePill === 'payroll-close' && next !== 'payroll-close') {
       purgePayrollCloseQueries(qc);
       purgeGlobalPayrollQueries(qc);
+      purgeGuidedPayrollQueries(qc);
     }
     setSelectedPill(next);
   }
@@ -334,6 +383,10 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     headerContent: opsHeaderContent,
     onNavigateHrTab,
     onFocusSelfOnboarding: handleFocusSelfOnboarding,
+    onOpenGuidedPayroll: handleOpenGuidedPayroll,
+    initialGuidedStep: guidedPayrollFocus?.step ?? null,
+    initialGuidedRunId: guidedPayrollFocus?.runId ?? null,
+    guidedFocusSignal: guidedPayrollFocus?.signal ?? 0,
     onRefresh: activePill === 'pulse' ? handlePulseRefresh : undefined,
     onScopeRevoked,
   });

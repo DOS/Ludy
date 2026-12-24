@@ -79,9 +79,12 @@ import {
   HR_ATTENDANCE_PAY_QUERY_PREFIX,
   HR_BRANCH_PAYROLL_COST_QUERY_PREFIX,
   HR_GLOBAL_PAYROLL_QUERY_PREFIX,
+  HR_GUIDED_PAYROLL_QUERY_PREFIX,
   hrGlobalPayrollScopeKey,
+  hrGuidedPayrollScopeKey,
   hrSelfAttendancePayScopeKey,
   purgeGlobalPayrollQueries,
+  purgeGuidedPayrollQueries,
   purgePayrollCloseQueries,
 } from './payroll-close-model.ts';
 import {
@@ -236,6 +239,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     purgeBudgetForecastQueries(qc);
     purgeHeadcountSlotsQueries(qc);
     purgeGlobalPayrollQueries(qc);
+    purgeGuidedPayrollQueries(qc);
     purgeSelfOnboardingQueries(qc);
   }, [serverUrl, orgSlug, userId, qc]);
 
@@ -248,6 +252,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       purgeBudgetForecastQueries(qc);
       purgeHeadcountSlotsQueries(qc);
       purgeGlobalPayrollQueries(qc);
+      purgeGuidedPayrollQueries(qc);
       purgeSelfOnboardingQueries(qc);
     }
   }, [isActiveTab, qc]);
@@ -262,6 +267,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         purgeBudgetForecastQueries(qc);
         purgeHeadcountSlotsQueries(qc);
         purgeGlobalPayrollQueries(qc);
+        purgeGuidedPayrollQueries(qc);
         purgeSelfOnboardingQueries(qc);
       }
     });
@@ -286,6 +292,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         purgeBudgetForecastQueries(qc);
         purgeHeadcountSlotsQueries(qc);
         purgeGlobalPayrollQueries(qc);
+        purgeGuidedPayrollQueries(qc);
         purgeSelfOnboardingQueries(qc);
       }
     });
@@ -317,8 +324,11 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     purgeSalaryAdvanceQueries(qc);
     purgePayrollCloseQueries(qc);
     purgeGlobalPayrollQueries(qc);
+    purgeGuidedPayrollQueries(qc);
     qc.removeQueries({ queryKey: HR_GLOBAL_PAYROLL_QUERY_PREFIX });
     qc.removeQueries({ queryKey: hrGlobalPayrollScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: HR_GUIDED_PAYROLL_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrGuidedPayrollScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
     qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
     qc.removeQueries({ queryKey: hrSelfAttendancePayScopeKey(serverUrl, orgSlug) });
@@ -651,6 +661,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
       purgePayrollCloseQueries(qc);
       purgeGlobalPayrollQueries(qc);
+      purgeGuidedPayrollQueries(qc);
       purgeOpsBranchCostQueries(qc);
       purgeBudgetForecastQueries(qc);
       purgeSelfOnboardingQueries(qc);
@@ -899,6 +910,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
                 if (subTab === 'hr-ops' && tabItem.id !== 'hr-ops') {
                   purgePayrollCloseQueries(qc);
                   purgeGlobalPayrollQueries(qc);
+                  purgeGuidedPayrollQueries(qc);
                   purgeOpsBranchCostQueries(qc);
                   purgeBudgetForecastQueries(qc);
                   purgeSelfOnboardingQueries(qc);

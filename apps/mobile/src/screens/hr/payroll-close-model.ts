@@ -90,6 +90,60 @@ export type HrGlobalPayrollDeterministicCheck = HrGlobalPayrollBriefResult['chec
 export type HrGlobalPayrollCheckCode = HrGlobalPayrollDeterministicCheck['code'];
 export type HrGlobalPayrollBriefAiReason = HrGlobalPayrollBriefResult['ai']['reason'];
 
+export type HrPayrollGuidedStateResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['guided']['state']>
+>;
+export type HrPayrollGuidedSyncAllResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['guided']['syncAll']>
+>;
+export type HrPayrollGuidedPublishPayslipsResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['guided']['publishPayslips']>
+>;
+export type HrPayrollGuidedAiStatusResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['guided']['aiStatus']>
+>;
+export type HrPayrollGuidedBriefResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['guided']['brief']>
+>;
+export type HrPayrollRunApproveResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['runs']['approve']>
+>;
+
+export const HR_GUIDED_PAYROLL_STEPS = [1, 2, 3] as const;
+export type HrGuidedPayrollStep = (typeof HR_GUIDED_PAYROLL_STEPS)[number];
+
+export type HrGuidedPayrollCheck = HrPayrollGuidedStateResult['variance']['checks'][number];
+export type HrGuidedPayrollCheckCode = HrGuidedPayrollCheck['code'];
+export type HrGuidedPayrollSources = HrPayrollGuidedStateResult['inputs']['sources'];
+export type HrGuidedSourceDisplayKind =
+  | 'timesheet'
+  | 'leave_ot'
+  | 'attendance_pay'
+  | 'expenses_advances'
+  | 'commissions'
+  | 'global_deductions';
+export interface HrGuidedSourceDisplayItem {
+  kind: HrGuidedSourceDisplayKind;
+  status: 'ready' | 'pending' | 'missing';
+  pendingCount: number;
+  syncedCount: number;
+}
+export type HrGuidedPayrollVarianceRow = HrPayrollGuidedStateResult['variance']['rows'][number];
+export type HrGuidedPayrollVarianceReason = HrGuidedPayrollVarianceRow['reasons'][number];
+export type HrGuidedPayrollBriefAiReason = HrPayrollGuidedBriefResult['ai']['reason'];
+
+export const HR_GUIDED_PAYROLL_CHECK_CODES = [
+  'guided_unsynced_inputs',
+  'guided_onboarding_payroll_blockers',
+  'guided_variance_outlier',
+  'guided_compliance_blockers',
+] as const satisfies readonly HrGuidedPayrollCheckCode[];
+
+export interface GuidedPayrollBriefState {
+  source: 'server' | 'local';
+  data: HrPayrollGuidedBriefResult;
+}
+
 export const HR_GLOBAL_PAYROLL_CHECK_CODES = [
   'global_missing_payout_details',
   'global_net_variance_outlier',
@@ -101,6 +155,17 @@ export const HR_PAYROLL_VIETQR_QUERY_PREFIX = ['hr', 'payroll-vietqr'] as const;
 export const HR_BRANCH_PAYROLL_COST_QUERY_PREFIX = ['hr', 'branch-payroll-cost'] as const;
 export const HR_ATTENDANCE_PAY_QUERY_PREFIX = ['hr', 'attendance-pay'] as const;
 export const HR_GLOBAL_PAYROLL_QUERY_PREFIX = ['hr', 'global-payroll'] as const;
+export const HR_GUIDED_PAYROLL_QUERY_PREFIX = ['hr', 'guided-payroll'] as const;
+
+export const GUIDED_PAYROLL_CACHE_PURGE_TRIGGERS = [
+  'logout',
+  'org-switch',
+  'background-lock',
+  'session-expired',
+  'biometric-lock',
+] as const;
+export type GuidedPayrollCachePurgeTrigger =
+  (typeof GUIDED_PAYROLL_CACHE_PURGE_TRIGGERS)[number];
 
 export const GLOBAL_PAYROLL_CACHE_PURGE_TRIGGERS = [
   'tab-leave',
@@ -241,6 +306,60 @@ export function hrGlobalPayrollBriefQueryKey(
   return ['hr', 'global-payroll', serverUrl, orgSlug, userId ?? '', 'brief', runId, lang] as const;
 }
 
+export function hrGuidedPayrollScopeKey(
+  serverUrl: string,
+  orgSlug: string,
+): readonly ['hr', 'guided-payroll', string, string] {
+  return ['hr', 'guided-payroll', serverUrl, orgSlug] as const;
+}
+
+export function hrGuidedPayrollStateQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  runId?: string | null,
+  month?: string | null,
+  legalEntityId?: string | null,
+): readonly ['hr', 'guided-payroll', string, string, string, 'state', string, string, string] {
+  return [
+    'hr',
+    'guided-payroll',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    'state',
+    runId ?? '',
+    month ?? '',
+    legalEntityId ?? '',
+  ] as const;
+}
+
+export function hrGuidedPayrollAiStatusQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+): readonly ['hr', 'guided-payroll', string, string, string, 'ai-status'] {
+  return ['hr', 'guided-payroll', serverUrl, orgSlug, userId ?? '', 'ai-status'] as const;
+}
+
+export function evictStaleRunGuidedPayrollQueries(
+  qc: PayrollCloseQueryClientPort,
+  activeRunId: string,
+): void {
+  const isStaleGuidedState = (q: { queryKey: readonly unknown[] }) =>
+    q.queryKey[5] === 'state' && q.queryKey[6] !== activeRunId;
+  void Promise.resolve(
+    qc.cancelQueries?.({
+      queryKey: HR_GUIDED_PAYROLL_QUERY_PREFIX,
+      predicate: isStaleGuidedState,
+    }),
+  ).catch(() => undefined);
+  qc.removeQueries({
+    queryKey: HR_GUIDED_PAYROLL_QUERY_PREFIX,
+    predicate: isStaleGuidedState,
+  });
+}
+
 /**
  * Cancels and removes cached branch-payroll-cost and attendance-pay preview entries belonging
  * to payroll runs other than `activeRunId`, without aborting the newly selected run's query.
@@ -306,8 +425,29 @@ export function purgeGlobalPayrollQueries(qc: PayrollCloseQueryClientPort): void
 }
 
 /**
+ * Cancels in-flight requests and purges all memory-only Guided Payroll queries (`['hr', 'guided-payroll']`).
+ * Must be invoked on all 5 purge triggers: logout, org-switch, background/lock, session-expired, biometric-lock.
+ */
+export function purgeGuidedPayrollQueries(qc: PayrollCloseQueryClientPort): void {
+  qc.removeQueries({ queryKey: HR_GUIDED_PAYROLL_QUERY_PREFIX });
+  void Promise.resolve(qc.cancelQueries?.({ queryKey: HR_GUIDED_PAYROLL_QUERY_PREFIX }))
+    .catch(() => undefined)
+    .finally(() => {
+      qc.removeQueries({ queryKey: HR_GUIDED_PAYROLL_QUERY_PREFIX });
+    });
+}
+
+export function purgeGuidedPayrollQueriesForTrigger(
+  qc: PayrollCloseQueryClientPort,
+  trigger: GuidedPayrollCachePurgeTrigger,
+): GuidedPayrollCachePurgeTrigger {
+  purgeGuidedPayrollQueries(qc);
+  return trigger;
+}
+
+/**
  * Cancels in-flight requests and purges all memory-only payroll-close, VietQR,
- * actual branch payroll cost, attendance-pay, and global-payroll caches.
+ * actual branch payroll cost, attendance-pay, global-payroll, and guided-payroll caches.
  * Must be invoked on Hide, tab leave, pill switch, backgrounding, org switch, and session lock.
  */
 export function purgePayrollCloseQueries(qc: PayrollCloseQueryClientPort): void {
@@ -328,6 +468,7 @@ export function purgePayrollCloseQueries(qc: PayrollCloseQueryClientPort): void 
   qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
   qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
   purgeGlobalPayrollQueries(qc);
+  purgeGuidedPayrollQueries(qc);
 }
 
 /**
@@ -356,7 +497,16 @@ export type PayrollCloseFailureReason =
   | 'biometric-locked'
   | 'invalid-month'
   | 'invalid-run-id'
+  | 'invalid-fingerprint'
   | 'run-not-approved'
+  | 'run-not-draft'
+  | 'run-changed'
+  | 'run-stale'
+  | 'run-empty'
+  | 'run-has-refused'
+  | 'flags-not-accepted'
+  | 'rules-commentary'
+  | 'conflict'
   | 'vietqr-too-many-people'
   | 'bank-file-mismatch'
   | 'bank-file-negative'
@@ -383,6 +533,20 @@ export function classifyPayrollCloseError(error: unknown): {
   switch (code) {
     case 'HR_RUN_NOT_APPROVED':
       return { reason: 'run-not-approved', code, status, message };
+    case 'HR_RUN_NOT_DRAFT':
+      return { reason: 'run-not-draft', code, status, message };
+    case 'HR_RUN_CHANGED':
+      return { reason: 'run-changed', code, status, message };
+    case 'HR_RUN_STALE':
+      return { reason: 'run-stale', code, status, message };
+    case 'HR_RUN_EMPTY':
+      return { reason: 'run-empty', code, status, message };
+    case 'HR_RUN_HAS_REFUSED':
+      return { reason: 'run-has-refused', code, status, message };
+    case 'HR_FLAGS_NOT_ACCEPTED':
+      return { reason: 'flags-not-accepted', code, status, message };
+    case 'HR_RULES_COMMENTARY':
+      return { reason: 'rules-commentary', code, status, message };
     case 'HR_VIETQR_TOO_MANY_PEOPLE':
       return { reason: 'vietqr-too-many-people', code, status, message };
     case 'HR_BANK_FILE_MISMATCH':
@@ -399,6 +563,9 @@ export function classifyPayrollCloseError(error: unknown): {
       if (status === 429) {
         return { reason: 'rate-limited', code, status, message };
       }
+      if (status === 409) {
+        return { reason: 'conflict', code, status, message };
+      }
       return base;
   }
 }
@@ -411,8 +578,26 @@ export function payrollCloseFailureMessageKey(reason: PayrollCloseFailureReason)
       return 'hr.payrollClose.error.invalidMonth';
     case 'invalid-run-id':
       return 'hr.payrollClose.error.runNotFound';
+    case 'invalid-fingerprint':
+      return 'hr.payrollClose.error.invalidFingerprint';
     case 'run-not-approved':
       return 'hr.payrollClose.error.runNotApproved';
+    case 'run-not-draft':
+      return 'hr.payrollClose.error.runNotDraft';
+    case 'run-changed':
+      return 'hr.payrollClose.error.runChanged';
+    case 'run-stale':
+      return 'hr.payrollClose.error.runStale';
+    case 'run-empty':
+      return 'hr.payrollClose.error.runEmpty';
+    case 'run-has-refused':
+      return 'hr.payrollClose.error.runHasRefused';
+    case 'flags-not-accepted':
+      return 'hr.payrollClose.error.flagsNotAccepted';
+    case 'rules-commentary':
+      return 'hr.payrollClose.error.rulesCommentary';
+    case 'conflict':
+      return 'hr.payrollClose.error.conflict';
     case 'vietqr-too-many-people':
       return 'hr.payrollClose.error.tooManyPeople';
     case 'bank-file-mismatch':
@@ -639,18 +824,23 @@ export function resetPayrollCloseRunScopedState(params: {
   clearAuditState: () => void;
   clearGlobalBriefState: () => void;
   clearVietQrState: () => void;
+  clearGuidedPayrollState?: () => void;
   evictStaleAttendancePay?: (qc: QueryClient, runId: string) => void;
+  evictStaleGuidedPayroll?: (qc: QueryClient, runId: string) => void;
 }): void {
   params.bumpRequestEpoch();
   params.clearAuditState();
   params.clearGlobalBriefState();
   params.clearVietQrState();
+  params.clearGuidedPayrollState?.();
   void Promise.resolve(
     params.qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX }),
   ).catch(() => undefined);
   params.qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
   const evict = params.evictStaleAttendancePay ?? evictStaleRunAttendancePayQueries;
   evict(params.qc, params.nextRunId);
+  const evictGuided = params.evictStaleGuidedPayroll ?? evictStaleRunGuidedPayrollQueries;
+  evictGuided(params.qc, params.nextRunId);
 }
 
 export function globalPayrollCheckTone(
@@ -1215,4 +1405,418 @@ export function resolveSelfAttendanceBonusTone(
   if (bonus.qualified) return 'success';
   if (bonus.nearMiss) return 'warn';
   return 'danger';
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+export function buildGuidedPayrollStateInput(params?: {
+  runId?: string | null;
+  month?: string | null;
+  legalEntityId?: string | null;
+}):
+  | { ok: true; payload: { runId?: string; month?: string; legalEntityId?: string } }
+  | { ok: false; reason: 'invalid-month' } {
+  const runId = params?.runId?.trim() ?? '';
+  const month = params?.month?.trim() ?? '';
+  if (month.length > 0 && !isValidPayrollMonth(month)) {
+    return { ok: false, reason: 'invalid-month' };
+  }
+  const legalEntityId = params?.legalEntityId?.trim() ?? '';
+  return {
+    ok: true,
+    payload: {
+      ...(runId ? { runId } : {}),
+      ...(month ? { month } : {}),
+      ...(legalEntityId ? { legalEntityId } : {}),
+    },
+  };
+}
+
+export function buildGuidedPayrollSyncAllInput(params?: {
+  runId?: string | null;
+  month?: string | null;
+  legalEntityId?: string | null;
+  openIfMissing?: boolean;
+  workingDays?: string | null;
+}):
+  | {
+      ok: true;
+      payload: {
+        runId?: string;
+        month?: string;
+        legalEntityId?: string;
+        openIfMissing?: boolean;
+        workingDays?: string;
+      };
+    }
+  | { ok: false; reason: 'invalid-month' } {
+  const runId = params?.runId?.trim() ?? '';
+  const month = params?.month?.trim() ?? '';
+  if (month.length > 0 && !isValidPayrollMonth(month)) {
+    return { ok: false, reason: 'invalid-month' };
+  }
+  const legalEntityId = params?.legalEntityId?.trim() ?? '';
+  const workingDays = params?.workingDays?.trim() ?? '';
+  return {
+    ok: true,
+    payload: {
+      ...(runId ? { runId } : {}),
+      ...(month ? { month } : {}),
+      ...(legalEntityId ? { legalEntityId } : {}),
+      ...(params?.openIfMissing !== undefined ? { openIfMissing: params.openIfMissing } : {}),
+      ...(workingDays ? { workingDays } : {}),
+    },
+  };
+}
+
+export function buildGuidedPayrollPublishPayslipsInput(params: {
+  runId: string;
+  publishReceipts?: boolean;
+  sendEmails?: boolean;
+  notifyChat?: boolean;
+}):
+  | {
+      ok: true;
+      payload: {
+        runId: string;
+        publishReceipts: boolean;
+        sendEmails: boolean;
+        notifyChat: boolean;
+      };
+    }
+  | { ok: false; reason: 'invalid-run-id' } {
+  const runId = params.runId.trim();
+  if (!runId) {
+    return { ok: false, reason: 'invalid-run-id' };
+  }
+  return {
+    ok: true,
+    payload: {
+      runId,
+      publishReceipts: params.publishReceipts ?? true,
+      sendEmails: params.sendEmails ?? false,
+      notifyChat: params.notifyChat ?? false,
+    },
+  };
+}
+
+export function buildGuidedPayrollBriefInput(params: {
+  runId?: string | null;
+  month?: string | null;
+  legalEntityId?: string | null;
+  lang: Locale;
+}):
+  | { ok: true; payload: { runId?: string; month?: string; legalEntityId?: string; lang: Locale } }
+  | { ok: false; reason: 'invalid-month' } {
+  const runId = params.runId?.trim() ?? '';
+  const month = params.month?.trim() ?? '';
+  if (month.length > 0 && !isValidPayrollMonth(month)) {
+    return { ok: false, reason: 'invalid-month' };
+  }
+  const legalEntityId = params.legalEntityId?.trim() ?? '';
+  return {
+    ok: true,
+    payload: {
+      ...(runId ? { runId } : {}),
+      ...(month ? { month } : {}),
+      ...(legalEntityId ? { legalEntityId } : {}),
+      lang: params.lang === 'en' ? 'en' : 'vi',
+    },
+  };
+}
+
+export function buildApprovePayrollRunInput(params: {
+  runId: string;
+  fingerprint: string;
+  acceptFlags?: boolean;
+}):
+  | { ok: true; payload: { runId: string; fingerprint: string; acceptFlags: boolean } }
+  | { ok: false; reason: 'invalid-run-id' | 'invalid-fingerprint' } {
+  const runId = params.runId.trim();
+  if (!runId) {
+    return { ok: false, reason: 'invalid-run-id' };
+  }
+  const fingerprint = params.fingerprint.trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(fingerprint)) {
+    return { ok: false, reason: 'invalid-fingerprint' };
+  }
+  return {
+    ok: true,
+    payload: {
+      runId,
+      fingerprint,
+      acceptFlags: Boolean(params.acceptFlags),
+    },
+  };
+}
+
+/**
+ * Tenant + epoch guard preventing stale async responses from mutating UI state
+ * after an org switch, biometric lock, tab leave, or run switch.
+ */
+export function isTenantCurrent(params: {
+  capturedScope: string;
+  currentScope: string;
+  capturedEpoch: number;
+  currentEpoch: number;
+  isMounted: boolean;
+  isGateUnlocked: boolean;
+}): boolean {
+  return (
+    params.isMounted &&
+    params.isGateUnlocked &&
+    params.capturedScope === params.currentScope &&
+    params.capturedEpoch === params.currentEpoch
+  );
+}
+
+/**
+ * Builds Step 1 auto-gathered input source summary rows for the active localization pack:
+ * Global Mode omits Vietnam-only attendance-pay and sales-commission rows and surfaces
+ * voluntary deduction rules instead.
+ */
+export function buildGuidedSourceItems(
+  sources: HrGuidedPayrollSources,
+  pack: HrLocalizationPack,
+): HrGuidedSourceDisplayItem[] {
+  const timesheetStatus: 'ready' | 'pending' | 'missing' =
+    sources.timesheetStatus === 'locked' || sources.timesheetStatus === 'published'
+      ? 'ready'
+      : sources.timesheetStatus === 'draft'
+        ? 'pending'
+        : 'missing';
+  const leaveOtPending = sources.leavePending + sources.overtimePending;
+  const leaveOtApproved = sources.leaveApproved + sources.overtimeApproved;
+  const items: HrGuidedSourceDisplayItem[] = [
+    {
+      kind: 'timesheet',
+      status: timesheetStatus,
+      pendingCount: timesheetStatus === 'pending' ? 1 : 0,
+      syncedCount: timesheetStatus === 'ready' ? 1 : 0,
+    },
+    {
+      kind: 'leave_ot',
+      status: leaveOtPending > 0 ? 'pending' : 'ready',
+      pendingCount: leaveOtPending,
+      syncedCount: leaveOtApproved,
+    },
+    {
+      kind: 'expenses_advances',
+      status: sources.stage6bPendingSync > 0 ? 'pending' : 'ready',
+      pendingCount: sources.stage6bPendingSync,
+      syncedCount: sources.stage8cAllowances,
+    },
+  ];
+  if (isGlobalHrPack(pack)) {
+    items.push({
+      kind: 'global_deductions',
+      status: 'ready',
+      pendingCount: 0,
+      syncedCount: sources.globalDeductionRulesCount,
+    });
+  } else {
+    items.push(
+      {
+        kind: 'attendance_pay',
+        status: sources.attendancePayReady ? 'ready' : 'pending',
+        pendingCount: sources.attendancePayReady ? 0 : 1,
+        syncedCount: sources.attendancePayReady ? 1 : 0,
+      },
+      {
+        kind: 'commissions',
+        status: sources.unsyncedCommissions > 0 ? 'pending' : 'ready',
+        pendingCount: sources.unsyncedCommissions,
+        syncedCount: 0,
+      },
+    );
+  }
+  return items;
+}
+
+export function guidedSourceLabelKey(source: HrGuidedSourceDisplayKind): MessageKey {
+  switch (source) {
+    case 'timesheet':
+      return 'hr.payrollClose.guided.source.timesheet';
+    case 'leave_ot':
+      return 'hr.payrollClose.guided.source.leave_ot';
+    case 'attendance_pay':
+      return 'hr.payrollClose.guided.source.attendance_pay';
+    case 'expenses_advances':
+      return 'hr.payrollClose.guided.source.expenses_advances';
+    case 'commissions':
+      return 'hr.payrollClose.guided.source.commissions';
+    case 'global_deductions':
+      return 'hr.payrollClose.guided.source.global_deductions';
+  }
+}
+
+export function guidedSourceStatusTone(
+  status: HrGuidedSourceDisplayItem['status'],
+): 'success' | 'warn' | 'info' {
+  if (status === 'ready') return 'success';
+  if (status === 'pending') return 'warn';
+  return 'info';
+}
+
+export function guidedCheckLabelKey(code: HrGuidedPayrollCheckCode): MessageKey {
+  switch (code) {
+    case 'guided_unsynced_inputs':
+      return 'hr.payrollClose.guided.check.guided_unsynced_inputs';
+    case 'guided_onboarding_payroll_blockers':
+      return 'hr.payrollClose.guided.check.guided_onboarding_payroll_blockers';
+    case 'guided_variance_outlier':
+      return 'hr.payrollClose.guided.check.guided_variance_outlier';
+    case 'guided_compliance_blockers':
+      return 'hr.payrollClose.guided.check.guided_compliance_blockers';
+  }
+}
+
+export function guidedCheckTone(
+  check: Pick<HrGuidedPayrollCheck, 'severity' | 'count'>,
+): 'danger' | 'warn' | 'info' {
+  if (check.severity === 'block') return 'danger';
+  if (check.severity === 'warn' || check.count > 0) return 'warn';
+  return 'info';
+}
+
+export function guidedVarianceReasonLabelKey(reason: HrGuidedPayrollVarianceReason): MessageKey {
+  switch (reason) {
+    case 'new_hire':
+      return 'hr.payrollClose.guided.reason.new_hire';
+    case 'leaver':
+      return 'hr.payrollClose.guided.reason.leaver';
+    case 'probation_end':
+      return 'hr.payrollClose.guided.reason.probation_end';
+    case 'base_wage_change':
+      return 'hr.payrollClose.guided.reason.base_wage_change';
+    case 'overtime_change':
+      return 'hr.payrollClose.guided.reason.overtime_change';
+    case 'bonus_or_retro':
+      return 'hr.payrollClose.guided.reason.bonus_or_retro';
+    case 'leave_or_bhxh':
+      return 'hr.payrollClose.guided.reason.leave_or_bhxh';
+    case 'deduction_or_advance':
+      return 'hr.payrollClose.guided.reason.deduction_or_advance';
+    case 'net_jump_over_20pct':
+      return 'hr.payrollClose.guided.reason.net_jump_over_20pct';
+    case 'refused_line':
+      return 'hr.payrollClose.guided.reason.refused_line';
+  }
+}
+
+export function guidedBriefAiReasonTone(reason: HrGuidedPayrollBriefAiReason): 'info' | 'warn' {
+  if (reason === 'ok' || reason === 'off') return 'info';
+  return 'warn';
+}
+
+export function guidedBriefAiReasonMessageKey(reason: HrGuidedPayrollBriefAiReason): MessageKey {
+  switch (reason) {
+    case 'ok':
+      return 'hr.payrollClose.guided.ly.aiState.ok';
+    case 'off':
+      return 'hr.payrollClose.guided.ly.aiState.off';
+    case 'budget':
+      return 'hr.payrollClose.guided.ly.aiState.budget';
+    case 'rate_limited':
+      return 'hr.payrollClose.guided.ly.aiState.rate_limited';
+    case 'refused':
+      return 'hr.payrollClose.guided.ly.aiState.refused';
+    case 'unavailable':
+      return 'hr.payrollClose.guided.ly.aiState.unavailable';
+  }
+}
+
+export function isGuidedVarianceOutlier(row: HrGuidedPayrollVarianceRow): boolean {
+  return row.reasons.length > 0 || row.flags.length > 0;
+}
+
+export function filterGuidedVarianceRows(
+  rows: readonly HrGuidedPayrollVarianceRow[],
+  outliersOnly: boolean,
+): HrGuidedPayrollVarianceRow[] {
+  if (!outliersOnly) return [...rows];
+  return rows.filter(isGuidedVarianceOutlier);
+}
+
+export function countGuidedRetryableEmailFailures(
+  publishResult: HrPayrollGuidedPublishPayslipsResult | null,
+  state: HrPayrollGuidedStateResult | null,
+): number {
+  const fromResult = publishResult?.emailsSkippedFailed ?? 0;
+  const fromState = state?.finalize.payslips.email.failed ?? 0;
+  return Math.max(fromResult, fromState);
+}
+
+/**
+ * 100% deterministic fallback Guided Payroll brief (0 AI cost) when AI is off, over budget,
+ * rate-limited, or unavailable. Uses decimal-string formatting in the run/org currency with
+ * zero Vietnam statutory leakage on Global orgs.
+ */
+export function buildDeterministicGuidedPayrollBrief(params: {
+  state: HrPayrollGuidedStateResult;
+  locale: Locale;
+  orgBaseCurrency?: string | null;
+  reason?: Exclude<HrGuidedPayrollBriefAiReason, 'ok'>;
+}): HrPayrollGuidedBriefResult {
+  const { state, locale } = params;
+  const run = state.inputs.run;
+  const currency = resolveHrCurrency(run.currency, params.orgBaseCurrency);
+  const pack: HrLocalizationPack = run.localizationPack;
+  const vi = locale === 'vi';
+  const netStr = formatHrMoney(state.variance.totals.net.current, currency, locale);
+  const grossStr = formatHrMoney(state.variance.totals.gross.current, currency, locale);
+  const checks = state.variance.checks;
+  const blockingChecks = checks.filter((c) => c.severity === 'block' || c.count > 0);
+
+  const summary = vi
+    ? `Kỳ lương ${state.month} (${currency}): tổng thực lĩnh ${netStr}, tổng gộp ${grossStr} cho ${state.variance.headcount.current} nhân sự. Bước khuyên dùng: Bước ${state.recommendedStep}.`
+    : `Pay run ${state.month} (${currency}): total net ${netStr}, total gross ${grossStr} across ${state.variance.headcount.current} employee(s). Recommended step: Step ${state.recommendedStep}.`;
+
+  const highlights: string[] =
+    blockingChecks.length > 0
+      ? blockingChecks.map((check) => (vi ? check.summaryVi : check.summaryEn))
+      : [
+          vi
+            ? 'Tất cả 4 kiểm tra chuẩn xác từ Ly đều không phát hiện cảnh báo chặn duyệt.'
+            : 'All 4 deterministic Ly checks are clear with no approval blockers.',
+        ];
+
+  const nextActions: string[] = [];
+  if (state.recommendedStep === 1) {
+    nextActions.push(
+      vi
+        ? 'Hoàn tất Đồng bộ tất cả ở Bước 1 trước khi sang kiểm tra biến động.'
+        : 'Complete Sync All in Step 1 before reviewing variance.',
+    );
+  } else if (state.recommendedStep === 2) {
+    nextActions.push(
+      vi
+        ? 'Rà soát nhân sự biến động bất thường ở Bước 2 rồi chuyển sang duyệt MFA ở Bước 3.'
+        : 'Review flagged variance outliers in Step 2, then proceed to MFA approval in Step 3.',
+    );
+  } else {
+    nextActions.push(
+      vi
+        ? 'Hoàn tất duyệt MFA và phát hành phiếu lương ở Bước 3.'
+        : 'Complete MFA approval and batch publish payslips in Step 3.',
+    );
+  }
+
+  return {
+    runId: run.runId,
+    month: state.month,
+    currency,
+    localizationPack: pack,
+    recommendedStep: state.recommendedStep,
+    checks,
+    summary,
+    highlights,
+    nextActions,
+    ai: {
+      ok: false,
+      reason: params.reason ?? 'off',
+    },
+    tainted: true,
+    humanApprovalRequired: true,
+  };
 }
