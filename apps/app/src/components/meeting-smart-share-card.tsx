@@ -123,14 +123,17 @@ export function MeetingSmartShareCard({
     [orgRole, results],
   );
 
+  const linksQueryEnabled = gate.allowed && isActive;
   // Strictly 0 RPCs when gate is closed (viewer, unpublished, or tainted) or tab is inactive.
   const linksQuery = useQuery({
     ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }),
-    enabled: gate.allowed && isActive,
+    enabled: linksQueryEnabled,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
     retry: false,
   });
+  const linksLoading = linksQueryEnabled && linksQuery.isPending && !linksQuery.isError;
+  const linksError = linksQueryEnabled && linksQuery.isError;
 
   // Recorder-only published follow-up recipients: NEVER fetched for non-recorders, viewers, or while tab is hidden (sensitive audited read).
   const followupDraftQuery = useQuery({
@@ -477,6 +480,36 @@ export function MeetingSmartShareCard({
               </span>
             )}
           </div>
+          {linksLoading ? (
+            <p className="text-xs text-muted-foreground" data-testid="smart-share-audiences-loading">
+              {uiLocale === 'en'
+                ? 'Loading linked contacts and projects...'
+                : 'Đang tải gợi ý khách hàng và dự án liên kết...'}
+            </p>
+          ) : null}
+          {linksError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+              data-testid="smart-share-audiences-error"
+            >
+              <span>
+                {uiLocale === 'en'
+                  ? 'Could not load linked contacts and projects.'
+                  : 'Không tải được gợi ý khách hàng và dự án liên kết.'}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void linksQuery.refetch()}
+                className="min-h-11 text-xs focus-visible:ring-2 focus-visible:ring-ring"
+                data-testid="smart-share-audiences-retry"
+              >
+                {uiLocale === 'en' ? 'Retry' : 'Thử lại'}
+              </Button>
+            </div>
+          ) : null}
           {audiences.length > 0 ? (
             <>
               <p className="text-xs text-muted-foreground">{copy.audiencesHint}</p>
@@ -509,11 +542,11 @@ export function MeetingSmartShareCard({
                 })}
               </div>
             </>
-          ) : (
+          ) : !linksLoading && !linksError ? (
             <p className="text-xs text-muted-foreground" data-testid="smart-share-audiences-empty">
               {copy.audiencesEmpty}
             </p>
-          )}
+          ) : null}
         </div>
 
         {/* Format selector + VI/EN output language switch */}

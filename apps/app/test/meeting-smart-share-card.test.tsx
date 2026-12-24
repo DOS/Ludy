@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   queryFnsCalled: [] as Array<{ route: string; input: Record<string, unknown> }>,
   linksResponse: [] as MeetingLink[],
+  linksShouldFail: false,
   dealsById: {} as Record<string, { title: string; partyName?: string | null }>,
   projectsById: {} as Record<string, { name: string }>,
   followupResponse: null as FollowupDraft | null,
@@ -65,7 +66,10 @@ vi.mock('../src/lib/api.ts', async () => {
               queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
               queryFn: async () => {
                 state.queryFnsCalled.push({ route, input });
-                if (route === 'meetings.links.list') return state.linksResponse;
+                if (route === 'meetings.links.list') {
+                  if (state.linksShouldFail) throw new Error('network error');
+                  return state.linksResponse;
+                }
                 if (route === 'meetings.followup.draft') return state.followupResponse;
                 if (route === 'crm.deals.get') {
                   const dealId = String(input['dealId'] ?? '');
@@ -185,6 +189,7 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     mountedRoots = [];
     state.client.clear();
     state.queryFnsCalled = [];
+    state.linksShouldFail = false;
     state.vyEvents = [];
     state.clipboardWrites = [];
     setOrgModules(['meetings', 'crm', 'projects']);
@@ -446,6 +451,24 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     expect(state.vyEvents[0]?.prompt).not.toContain('an@acme.vn');
     expect(state.vyEvents[0]?.prompt).not.toContain('0912 345 678');
     expect(state.vyEvents[0]?.prompt).not.toContain('DRAFT_NEVER_LEAK');
+  });
+
+  it('shows retryable error state instead of audiencesEmpty when meetings.links.list fails', async () => {
+    state.linksShouldFail = true;
+    const { container } = renderCard({ readers: [], orgMembers: [], isRecorder: false, orgRole: 'member' });
+    await flushAsync();
+
+    expect(container.querySelector('[data-testid="smart-share-audiences-error"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="smart-share-audiences-empty"]')).toBeNull();
+
+    state.linksShouldFail = false;
+    act(() => {
+      clickNode(container.querySelector('[data-testid="smart-share-audiences-retry"]'));
+    });
+    await flushAsync();
+
+    expect(container.querySelector('[data-testid="smart-share-audiences-error"]')).toBeNull();
+    expect(container.querySelector('[data-testid="smart-share-audience-chip-party"]')).not.toBeNull();
   });
 
   it('renders redaction warning alert banner when REDACTION_MARK_BY_KIND markers exist', async () => {

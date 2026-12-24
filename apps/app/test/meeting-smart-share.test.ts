@@ -187,7 +187,8 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     const dirty = [
       'Liên hệ khach@congty.vn hoặc https://files.example.com/bao-gia?ticket=abc và www.demo.vn/x',
       'Link nội bộ /api/meetings/123/audio?ticket=xyz và zalo.me/g/room123',
-      'SĐT: +84 912 345 678 hoặc +84.912.345.678 hoặc 0912.345.678 hoặc (028) 3822 1234',
+      'SĐT: +84 912 345 678 hoặc +84.912.345.678 hoặc +84 (0)912 345 678 hoặc 0912.345.678 hoặc (028) 3822 1234',
+      'Số cố định và di động: 028 38256789, 024 38256789, 091 2345678, 090 123 45 67',
       '0912 345 678\n0987 654 321 và 0901 222 333 0909 888 777',
       '0912 345 678\n15 người tham dự',
       'UUID 11111111-1111-4111-8111-111111111111 và CCCD: 079123456789',
@@ -204,6 +205,11 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).not.toContain('zalo.me');
     expect(cleaned).not.toContain('912 345 678');
     expect(cleaned).not.toContain('912.345.678');
+    expect(cleaned).not.toContain('(0)912');
+    expect(cleaned).not.toContain('028 38256789');
+    expect(cleaned).not.toContain('024 38256789');
+    expect(cleaned).not.toContain('091 2345678');
+    expect(cleaned).not.toContain('090 123 45 67');
     expect(cleaned).not.toContain('0912.345.678');
     expect(cleaned).not.toContain('0987 654 321');
     expect(cleaned).not.toContain('0901 222 333');
@@ -225,6 +231,46 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).toContain('1.500.000/tháng');
     expect(cleaned).toContain('Mr.An/Ms.Binh');
     expect(cleaned).toContain('01.2026.TT/BTC');
+  });
+
+  it('preserves ISO due dates and REDACTION_MARK_BY_KIND markers on action items containing STK/MST/CCCD', () => {
+    const results = makeResults({
+      items: [
+        makeItem({
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa91',
+          title: 'Gửi STK cho khách',
+          who: 'An',
+          whoUserId: null,
+          when: 'Thứ Sáu',
+          whenDate: '2026-12-26',
+        }),
+        makeItem({
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa92',
+          title: `Gửi ${REDACTION_MARK_BY_KIND.national_id} bổ sung MST`,
+          who: 'Bình',
+          whoUserId: null,
+          when: 'Thứ Bảy',
+          whenDate: '2026-12-27',
+        }),
+      ],
+    });
+
+    for (const format of ['client_safe', 'zalo_quick'] as const) {
+      const pack = buildSmartSharePack({
+        role: 'owner',
+        results,
+        format,
+        locale: 'vi',
+        title: 'Họp đối soát',
+      });
+      expect(pack.ok).toBe(true);
+      if (!pack.ok) continue;
+      expect(pack.text).toContain('Gửi STK cho khách');
+      expect(pack.text).toContain('2026-12-26');
+      expect(pack.text).toContain(REDACTION_MARK_BY_KIND.national_id);
+      expect(pack.text).toContain('2026-12-27');
+      expect(pack.redaction.hasRedactionMarks).toBe(true);
+    }
   });
 
   it('bounds zalo_quick strictly to MEETING_ZALO_DRAFT_MAX (2000) chars without splitting surrogate pairs', () => {

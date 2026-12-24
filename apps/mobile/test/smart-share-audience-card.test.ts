@@ -164,6 +164,7 @@ vi.mock('@tanstack/react-query', () => ({
       isFetching: false,
       isError: false,
       error: null,
+      refetch: async () => ({ data: queryHarness.linksData }),
     };
   },
 }));

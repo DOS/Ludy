@@ -137,17 +137,18 @@ const MEDIA_PATH_RE = /\/api\/[^\s<>]*/gi;
 const BARE_HOST_RE =
   /\b((?:[a-z0-9-]{1,63}\.){1,10})([a-z]{2,24}|xn--[a-z0-9-]{1,59})(?::\d+)?([/?#][^\s<>]*)/gi;
 const INTL_PHONE_RE =
-  /\+\d{1,3}(?:[ \t.-]?\(0?\d{0,3}\))?(?:(?:[ \t.-]\d{2,4}){2,3}|[ \t.-]?\d{6,12})\b/g;
+  /\+\d{1,3}(?:[ \t.-]?\(0?\d{0,3}\))?(?:[ \t.-]?\d{2,4}(?:[ \t.-]\d{2,4}){1,2}|[ \t.-]?\d{6,12})\b/g;
 const LOCAL_PHONE_RE =
-  /(?:\(0\d{1,3}\)[ \t.-]?\d{3,4}[ \t.-]?\d{3,4}\b|\b0[1-9]\d{8,9}\b|\b0[1-9]\d{1,2}[ \t.-]\d{3,4}[ \t.-]\d{3,4}\b|\b0[1-9]\d{2,3}[ \t.-]\d{6,7}\b|\b0[1-9]\d{1,2}(?:[ \t.-]\d{2}){3}\b)/g;
+  /(?:\(0\d{1,3}\)[ \t.-]?\d(?:[ \t.-]?\d){6,8}\b|\b0(?:[35789]\d(?:[ \t.-]?\d){7}|2\d(?:[ \t.-]?\d){7,8}|1\d(?:[ \t.-]?\d){8})\b)/g;
 const UNSIGNED_THOUSANDS_RE = /^\d{1,3}(?:\.\d{3}){2,}$/;
 const SIGNED_THOUSANDS_RE = /^\+\d{1,3}(?:\.\d{3}){2,}$/;
 const CURRENCY_AFTER_RE = /^[ \t]*(?:đ|₫|vnd\b|usd\b|eur\b|đồng|triệu|tỷ|%)/i;
 const DATE_PREFIX_RE = /^(?:0[1-9]|[12]\d|3[01])([.-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?:$|[\s.-])/;
+const ISO_DATE_PREFIX_RE = /^(?:19|20)\d{2}([.-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:$|[\s.-])/;
 const LABELED_ID_RE =
-  /\b(?:CCCD|CMND|MST|STK|TK)[^\d\r\n.;!?]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+  /\b(?:CCCD|CMND|MST|STK|TK)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const SPELLED_LABELED_ID_RE =
-  /(^|[\s(,;:])(?:số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)[^\d\r\n.;!?]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
+  /(^|[\s(,;:])(?:số[ \t]+tài[ \t]+khoản|mã[ \t]+số[ \t]+thuế|căn[ \t]+cước[ \t]+công[ \t]+dân)[^\d\r\n.;!?()[\]|]{0,30}(\d[\d \t.-]{6,18}\d)\b/gi;
 const TWELVE_DIGIT_ID_RE = /\b\d{12}\b/g;
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(' '));
@@ -276,7 +277,9 @@ function isSignedGroupedAmount(match: string, after: string): boolean {
 
 function scrubLabeledIds(text: string): string {
   const isSensitiveNumber = (num: string): boolean => {
-    if (UNSIGNED_THOUSANDS_RE.test(num) || DATE_PREFIX_RE.test(num)) return false;
+    if (UNSIGNED_THOUSANDS_RE.test(num) || DATE_PREFIX_RE.test(num) || ISO_DATE_PREFIX_RE.test(num)) {
+      return false;
+    }
     const digits = num.replace(/\D/g, '');
     return digits.length >= 8 && digits.length <= 18;
   };
@@ -291,13 +294,17 @@ function scrubPhoneNumbers(text: string): string {
   return text
     .replace(INTL_PHONE_RE, (match, offset: number, full: string) => {
       const after = full.slice(offset + match.length);
-      if (isSignedGroupedAmount(match, after) || DATE_PREFIX_RE.test(match)) return match;
+      if (isSignedGroupedAmount(match, after) || DATE_PREFIX_RE.test(match) || ISO_DATE_PREFIX_RE.test(match)) {
+        return match;
+      }
       const digits = match.replace(/\D/g, '');
       if (digits.length < 8 || digits.length > 15) return match;
       return '';
     })
     .replace(LOCAL_PHONE_RE, (match) => {
-      if (UNSIGNED_THOUSANDS_RE.test(match) || DATE_PREFIX_RE.test(match)) return match;
+      if (UNSIGNED_THOUSANDS_RE.test(match) || DATE_PREFIX_RE.test(match) || ISO_DATE_PREFIX_RE.test(match)) {
+        return match;
+      }
       const digits = match.replace(/\D/g, '');
       if (digits.length < 9 || digits.length > 12) return match;
       return '';

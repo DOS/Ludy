@@ -279,6 +279,7 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
     [serverUrl, orgSlug, userId, meetingId],
   );
 
+  const linksQueryEnabled = gate.allowed && hasStrictOnlineBinding && !isReadOnly && hasLiveDetail;
   const linksQuery = useQuery<MeetingLinksSnapshot>({
     queryKey: linksQueryKey,
     queryFn: async ({ signal }) => {
@@ -369,11 +370,14 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
       }
     },
     // Strictly 0 RPCs for viewer, unpublished/tainted, offline, or unbound session.
-    enabled: gate.allowed && hasStrictOnlineBinding && !isReadOnly && hasLiveDetail,
+    enabled: linksQueryEnabled,
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: false,
   });
+
+  const linksLoading = linksQueryEnabled && linksQuery.isPending && !linksQuery.isError;
+  const linksError = linksQueryEnabled && linksQuery.isError;
 
   const links = gate.allowed ? (linksQuery.data?.links ?? []) : [];
 
@@ -550,6 +554,30 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
         <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
           {copy.audiencesHeading}
         </Text>
+        {linksLoading ? (
+          <Body tone="muted">
+            {uiLocale === 'en'
+              ? 'Loading linked contacts and projects...'
+              : 'Đang tải gợi ý khách hàng và dự án liên kết...'}
+          </Body>
+        ) : null}
+        {linksError ? (
+          <Banner tone="warn" {...ALERT_A11Y}>
+            <View style={{ gap: 8 }}>
+              <Body>
+                {uiLocale === 'en'
+                  ? 'Could not load linked contacts and projects.'
+                  : 'Không tải được gợi ý khách hàng và dự án liên kết.'}
+              </Body>
+              <SecondaryButton
+                label={uiLocale === 'en' ? 'Retry links' : 'Thử lại tải liên kết'}
+                onPress={() => {
+                  void linksQuery.refetch();
+                }}
+              />
+            </View>
+          </Banner>
+        ) : null}
         {audiences.length > 0 ? (
           <>
             <Body tone="muted">{copy.audiencesHint}</Body>
@@ -564,9 +592,9 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
               ))}
             </View>
           </>
-        ) : (
+        ) : !linksLoading && !linksError ? (
           <Body tone="muted">{copy.audiencesEmpty}</Body>
-        )}
+        ) : null}
       </View>
 
       {/* Format selection */}
