@@ -2,6 +2,7 @@
 // Contracts for Wave 7C-1A (#10958): comparative financial statement variance (B01/B02/B03),
 // line-item GL drilldown (finance.statement.line_drilldown), and metered PII-free Ly commentary.
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
 import { zId, zLedgerPeriod, zLocalDate, zMoney } from './schemas.ts';
 
 export const STATEMENT_VARIANCE_KINDS = ['b01', 'b02', 'b03'] as const;
@@ -89,8 +90,8 @@ export const zStatementLineDrilldownInput = z.object({
     .string()
     .trim()
     .min(1)
-    .max(16)
-    .regex(/^[0-9a-zA-Z]+$/, 'statement line code'),
+    .max(48)
+    .regex(/^[0-9a-zA-Z_]+$/, 'statement line code'),
   fromDate: zLocalDate,
   toDate: zLocalDate,
   compareFromDate: zLocalDate.optional(),
@@ -128,7 +129,7 @@ export type StatementLineDrilldownVoucher = z.infer<typeof zStatementLineDrilldo
 
 export const zStatementLineDrilldown = z.object({
   legalEntityId: zId,
-  regime: z.enum(['tt133', 'tt99']),
+  regime: zAccountingRegime,
   statement: zStatementKind,
   lineCode: z.string(),
   lineLabel: z.string(),

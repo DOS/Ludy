@@ -16,7 +16,10 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { InternationalStatementsPanel } from '../components/finance/international-statements-panel.tsx';
+import {
+  InternationalStatementsPanel,
+  type InternationalStatementLineClick,
+} from '../components/finance/international-statements-panel.tsx';
 import {
   StatementDrilldownSheet,
   StatementVarianceCommentaryCard,
@@ -882,7 +885,15 @@ function B09NotesSection({ notes, from, to }: { notes: B09Data; from: string; to
   );
 }
 
-function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: boolean }) {
+function Statements({
+  period,
+  isGlobalOrg,
+  orgMatchesSlug,
+}: {
+  period: string;
+  isGlobalOrg: boolean;
+  orgMatchesSlug: boolean;
+}) {
   const t = useTranslations('ledger');
   const tg = useTranslations('globalBooks');
   const f = useFormat();
@@ -925,9 +936,11 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
   const [compare, setCompare] = useState<StatementCompare>('last_year');
   useEffect(() => {
     setActiveDrilldown(null);
-  }, [period, entity.legalEntityId, compare]);
+    drilldownTriggerRef.current = null;
+  }, [slug, entity.legalEntityId, period, compare]);
 
   const openDrilldown = (target: StatementDrilldownTarget, trigger: HTMLButtonElement) => {
+    if (!orgMatchesSlug) return;
     drilldownTriggerRef.current = trigger;
     setActiveDrilldown(target);
   };
@@ -947,21 +960,89 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
   const data = query.data;
   if (!data) return null;
   if (data.international) {
+    const intlData = data.international;
     const chosenEntityName =
       entity.entities.find((e) => e.id === entity.legalEntityId)?.name ??
       entity.entities.find((e) => e.isDefault)?.name ??
       getCurrentOrg() ??
       undefined;
+    const intlStartOfYear = data.comparison.startOfYear;
+    const intlLastYear = data.comparison.lastYear;
+    const intlIsYear = data.period.kind === 'year';
+    const handleIntlLineClick = (line: InternationalStatementLineClick, trigger: HTMLButtonElement) => {
+      if (line.statement === 'b01') {
+        openDrilldown(
+          {
+            statement: 'b01',
+            lineCode: line.lineCode,
+            lineLabel: line.lineLabel,
+            fromDate: data.period.from,
+            toDate: data.b01.asOf,
+            regime: intlData.regime,
+            currency: intlData.currency,
+            ...(intlStartOfYear
+              ? {
+                  compareToDate: intlStartOfYear.asOf,
+                  compareLabel: t('columns.startOfYear', { date: f.date(intlStartOfYear.asOf) }),
+                }
+              : {}),
+          },
+          trigger,
+        );
+      } else {
+        openDrilldown(
+          {
+            statement: 'b02',
+            lineCode: line.lineCode,
+            lineLabel: line.lineLabel,
+            fromDate: data.b02.from,
+            toDate: data.b02.to,
+            regime: intlData.regime,
+            currency: intlData.currency,
+            ...(intlLastYear?.from && intlLastYear.to
+              ? {
+                  compareFromDate: intlLastYear.from,
+                  compareToDate: intlLastYear.to,
+                  compareLabel: t(intlIsYear ? 'columns.lastYear' : 'columns.sameLastYear', {
+                    period: intlLastYear.period,
+                  }),
+                }
+              : {}),
+          },
+          trigger,
+        );
+      }
+    };
     return (
-      <InternationalStatementsPanel
-        international={data.international}
-        period={data.period}
-        orgName={chosenEntityName}
-        mixedCharts={data.mixedCharts === true}
-        onExportExcel={() => exportXlsx.mutate()}
-        isExportingExcel={exportXlsx.isPending}
-        exportExcelError={exportXlsx.error ? errorMessage(exportXlsx.error) : null}
-      />
+      <>
+        <InternationalStatementsPanel
+          international={intlData}
+          period={data.period}
+          orgName={chosenEntityName}
+          mixedCharts={data.mixedCharts === true}
+          onExportExcel={() => exportXlsx.mutate()}
+          isExportingExcel={exportXlsx.isPending}
+          exportExcelError={exportXlsx.error ? errorMessage(exportXlsx.error) : null}
+          activeDrilldown={
+            activeDrilldown && (activeDrilldown.statement === 'b01' || activeDrilldown.statement === 'b02')
+              ? { statement: activeDrilldown.statement, lineCode: activeDrilldown.lineCode }
+              : null
+          }
+          drilldownSheetId={drilldownSheetId}
+          onLineClick={orgMatchesSlug ? handleIntlLineClick : undefined}
+        />
+        <StatementDrilldownSheet
+          open={orgMatchesSlug && activeDrilldown !== null}
+          orgMatchesSlug={orgMatchesSlug}
+          onClose={() => setActiveDrilldown(null)}
+          slug={slug}
+          period={period}
+          legalEntityId={entity.legalEntityId}
+          target={orgMatchesSlug ? activeDrilldown : null}
+          sheetId={drilldownSheetId}
+          finalFocus={() => (drilldownTriggerRef.current?.isConnected ? drilldownTriggerRef.current : true)}
+        />
+      </>
     );
   }
   if (isGlobalOrg) {
@@ -1187,12 +1268,13 @@ function Statements({ period, isGlobalOrg }: { period: string; isGlobalOrg: bool
       )}
       {data.b09 && <B09NotesSection notes={data.b09} from={data.b02.from} to={data.b02.to} />}
       <StatementDrilldownSheet
-        open={activeDrilldown !== null}
+        open={orgMatchesSlug && activeDrilldown !== null}
+        orgMatchesSlug={orgMatchesSlug}
         onClose={() => setActiveDrilldown(null)}
         slug={slug}
         period={period}
         legalEntityId={entity.legalEntityId}
-        target={activeDrilldown}
+        target={orgMatchesSlug ? activeDrilldown : null}
         sheetId={drilldownSheetId}
         finalFocus={() => (drilldownTriggerRef.current?.isConnected ? drilldownTriggerRef.current : true)}
       />
@@ -1803,7 +1885,7 @@ export function LedgerPage() {
           )}
         </TabsContent>
         <TabsContent value="statements" className="accounting-below-fold accounting-entry-reveal mt-4">
-          <Statements period={period} isGlobalOrg={isGlobalOrg} />
+          <Statements period={period} isGlobalOrg={isGlobalOrg} orgMatchesSlug={orgMatchesSlug} />
         </TabsContent>
         {/* Locking a month and archiving a year are the end of a period, not a report (#3602): their own tab, so a lock is not a card under the trial balance. */}
         <TabsContent value="closing" className="accounting-below-fold accounting-entry-reveal mt-4">
