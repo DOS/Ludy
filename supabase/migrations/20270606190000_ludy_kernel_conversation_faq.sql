@@ -10,7 +10,7 @@
 --      awaiting explicit owner/admin review (user/system read; owner/admin or system write).
 --   5. ludy_kernel.conversation_message: nullable auto_reply_kind ('away' | 'faq') and auto_reply_rule_id FK.
 --   6. ludy_kernel.conversation_faq_mine_orgs(uuid, integer): worker-only org discovery definer for weekly mining.
---   7. pg-boss queue 'conversation-faq-mine' for the weekly mining sweep.
+--   7. pg-boss queue 'kernel-conversation-faq-mine' for the weekly mining sweep.
 --   8. Restate ludy_kernel.org_purge(integer) whole to include all three new FAQ tables.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -598,7 +598,7 @@ GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_faq_mine_orgs(uuid, integer) 
 -- ============================================================================
 -- 7. pg-boss queue for weekly Uy/Dy Inbox FAQ repeated-question mining
 -- ============================================================================
-SELECT ludy_jobs.create_queue('conversation-faq-mine', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
+SELECT ludy_jobs.create_queue('kernel-conversation-faq-mine', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
 
 -- ============================================================================
 -- 8. Restate ludy_kernel.org_purge(integer) adding conversation_faq_* tables
