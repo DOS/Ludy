@@ -1772,9 +1772,14 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     expect(page).not.toBeNull();
     expect(page!.slots.length).toBeGreaterThanOrEqual(3);
 
+    const firstSlotMs = Date.parse(page!.slots[0]!.start);
+    const nextDaySlot = page!.slots.find((s) => Date.parse(s.start) - firstSlotMs >= 48 * 3_600_000);
+    expect(nextDaySlot).toBeDefined();
+    const chosenSlots = [page!.slots[0]!, page!.slots[1]!, nextDaySlot!];
+
     const makeHold = async (slotIdx: number, suffix: string) => {
       const req = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
-        startsAt: page!.slots[slotIdx]!.start,
+        startsAt: chosenSlots[slotIdx]!.start,
         name: `Visitor ${suffix}`,
         email: `visitor-${suffix}@example.com`,
         timeZone: 'Asia/Ho_Chi_Minh',
