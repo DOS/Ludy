@@ -254,7 +254,7 @@ CREATE TRIGGER project_template_no_material_receipts
   FOR EACH ROW EXECUTE FUNCTION ludy_projects.project_template_no_material_receipts();
 
 -- ---------------------------------------------------------------------------
--- 2. Restate ludy_kernel.org_purge(integer) from 20270607140000_ludy_crm_loyalty_tiers.sql
+-- 2. Restate ludy_kernel.org_purge(integer) from 20270607160000_ludy_sign_member_ca_connection.sql
 -- ---------------------------------------------------------------------------
 -- migration-lint: cross-module #12551 org_purge restatement adding ludy_projects.project_material_receipt ahead of project_site_log, project_expense, project_budget_line, and project
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -308,7 +308,7 @@ DECLARE
     'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.messaging_delivery', 'ludy_sign.messaging_settings', 'ludy_sign.org_seal_config', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
-    'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
+    'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection', 'ludy_sign.member_ca_connection',
     'ludy_sign.bulk_send_recipient', 'ludy_sign.bulk_send',
     'ludy_sign.template_catalog_source', 'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template_document', 'ludy_sign.template_approver', 'ludy_sign.template',
     'ludy_sign.envelope_anchor_receipt', 'ludy_sign.envelope_approval_step', 'ludy_sign.envelope_change_request',

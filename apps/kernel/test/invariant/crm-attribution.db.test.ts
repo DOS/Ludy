@@ -21,9 +21,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, PipelineStage } from '@ludy/kernel-contract';
+import type { Deal, EmailTopic, PipelineStage } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type Actor, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries, type AttributionBriefSourceOutput } from '@ludy/mod-crm';
+import { emailCommands, emailQueries } from '@ludy/mod-email';
+import { emailSignupFormSubmit } from '../../src/email-signup.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import {
   createDbClient,
@@ -146,8 +148,8 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const commands = [...kernelCommands, ...crmCommands];
-    const queries = [...kernelQueries({ inboundDomain: null }), ...crmQueries];
+    const commands = [...kernelCommands, ...crmCommands, ...emailCommands];
+    const queries = [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries];
     rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({ commands, queries });
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({ commands, queries });
   }, 60_000);
@@ -478,6 +480,118 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
       const rem = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_crm.attribution_touch WHERE org_id = $1`, [orgA.orgId]);
       expect(Number(rem.rows[0]?.n ?? 0)).toBe(0);
       await c.query('ROLLBACK');
+    });
+  });
+
+  it('records email signup attribution inside ludy_email.signup_form_submit over ludy_app pool without enter_system_context failure (#12537)', async () => {
+    const org = await makeOrg('EmailSignupAttr');
+    const topic = await rt.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Bản tin ưu đãi', preferenceText: 'Nhận bản tin hàng tuần' },
+      { actor: asMfa(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const slug = `attr-form-${randomUUID().slice(0, 8)}`;
+    await rt.execute(
+      'email.signup_form.create',
+      {
+        slug,
+        title: 'Đăng ký nhận ưu đãi',
+        topicId: topic.id,
+        consentText: 'Tôi đồng ý nhận email tiếp thị.',
+        doubleOptIn: false,
+        enabled: true,
+      },
+      { actor: asMfa(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const leadEmail = `signup-attr-${randomUUID().slice(0, 8)}@attr-inv.test`;
+    const submitted = await emailSignupFormSubmit(rt, {
+      slug,
+      email: leadEmail,
+      name: 'Khách Đăng Ký',
+      metaSha256: 'a'.repeat(64),
+      publicUrl: 'https://ludy.test',
+      utm: {
+        utmSource: 'newsletter',
+        utmMedium: 'email',
+        utmCampaign: 'spring_launch',
+        utmContent: 'cta_1',
+        referrerHost: 'blog.example.com',
+      },
+    });
+    expect(submitted).toEqual({ status: 'subscribed', doubleOptIn: false });
+
+    const touches = await withClient(adminUrl, async (c) => {
+      const party = await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND lower(email) = $2 LIMIT 1',
+        [org.orgId, leadEmail],
+      );
+      expect(party.rows).toHaveLength(1);
+      const r = await c.query<{
+        touch_role: string;
+        source_kind: string;
+        source_ref_id: string | null;
+        utm_source: string | null;
+        utm_medium: string | null;
+        utm_campaign: string | null;
+        utm_content: string | null;
+        referrer_host: string | null;
+      }>(
+        `SELECT touch_role, source_kind, source_ref_id, utm_source, utm_medium, utm_campaign, utm_content, referrer_host
+           FROM ludy_crm.attribution_touch
+          WHERE org_id = $1 AND party_id = $2 AND deal_id IS NULL
+          ORDER BY touch_role ASC`,
+        [org.orgId, party.rows[0]!.id],
+      );
+      return r.rows;
+    });
+
+    expect(touches).toEqual([
+      {
+        touch_role: 'first',
+        source_kind: 'email_campaign',
+        source_ref_id: `form:${slug}`,
+        utm_source: 'newsletter',
+        utm_medium: 'email',
+        utm_campaign: 'spring_launch',
+        utm_content: 'cta_1',
+        referrer_host: 'blog.example.com',
+      },
+      {
+        touch_role: 'last',
+        source_kind: 'email_campaign',
+        source_ref_id: `form:${slug}`,
+        utm_source: 'newsletter',
+        utm_medium: 'email',
+        utm_campaign: 'spring_launch',
+        utm_content: 'cta_1',
+        referrer_host: 'blog.example.com',
+      },
+    ]);
+
+    // When CRM is turned off for the org, signup still succeeds and writes zero attribution_touch rows.
+    await withClient(adminUrl, async (c) => {
+      await c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['crm'] WHERE org_id = $1", [org.orgId]);
+    });
+    const crmOffEmail = `signup-crm-off-${randomUUID().slice(0, 8)}@attr-inv.test`;
+    const crmOffRes = await emailSignupFormSubmit(rt, {
+      slug,
+      email: crmOffEmail,
+      name: 'Khách CRM Tắt',
+      metaSha256: 'b'.repeat(64),
+      publicUrl: 'https://ludy.test',
+      utm: { utmSource: 'facebook', utmMedium: null, utmCampaign: null, utmContent: null, referrerHost: null },
+    });
+    expect(crmOffRes).toEqual({ status: 'subscribed', doubleOptIn: false });
+    await withClient(adminUrl, async (c) => {
+      const n = await c.query<{ n: string }>(
+        `SELECT count(*)::text AS n
+           FROM ludy_crm.attribution_touch at
+           JOIN ludy_kernel.party p ON p.org_id = at.org_id AND p.id = at.party_id
+          WHERE at.org_id = $1 AND lower(p.email) = $2`,
+        [org.orgId, crmOffEmail],
+      );
+      expect(Number(n.rows[0]?.n ?? 0)).toBe(0);
     });
   });
 });

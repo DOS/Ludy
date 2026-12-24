@@ -18147,6 +18147,120 @@ export function createRpcHandler(
             );
           }),
         ),
+        member_settings: os.sign.ca.member_settings.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query<SignCaSettingsResult>('sign.ca.member.settings', {}, { actor, orgId })),
+        ),
+        member_save_connection: os.sign.ca.member_save_connection.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            assertSignCaProviderAllowed(input.provider);
+            const certRef = input.certRef?.trim() || (input.provider === 'sandbox' ? 'sandbox-default' : `${input.provider}-default`);
+            if (input.provider === 'sandbox') {
+              return runtime.execute<SignCaConnectionRecord>(
+                'sign.ca.member.upsert',
+                {
+                  provider: 'sandbox',
+                  label: input.label,
+                  certRef,
+                  status: input.status,
+                  keyId: 'sandbox-local',
+                  secretEnvelope: 'sandbox-offline',
+                },
+                { actor, orgId },
+              );
+            }
+            if (input.status === 'disabled') {
+              return runtime.execute<SignCaConnectionRecord>(
+                'sign.ca.member.upsert',
+                {
+                  provider: input.provider,
+                  label: input.label,
+                  certRef,
+                  status: 'disabled',
+                  keyId: 'disabled',
+                  secretEnvelope: 'disabled',
+                },
+                { actor, orgId },
+              );
+            }
+            if (!input.credentials || input.credentials.provider !== input.provider) {
+              throw new DomainError('SIGN_CA_CREDENTIALS_REQUIRED', 422, 'Provider credentials matching the selected CA are required');
+            }
+            if (!channels?.broker) {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Credential broker is not configured');
+            }
+            const lookup = await runtime.query<{ id: string | null }>(
+              'sign.ca.member.lookup_id',
+              { provider: input.provider },
+              { actor, orgId },
+            );
+            const targetId = lookup.id ?? randomUUID();
+            const { provider: _providerTag, ...credentialFields } = input.credentials;
+            const sealed = channels.broker.seal(JSON.stringify(credentialFields), {
+              orgId,
+              provider: `sign_member_ca:${input.provider}`,
+              externalAccountId: targetId,
+            });
+            return runtime.execute<SignCaConnectionRecord>(
+              'sign.ca.member.upsert',
+              {
+                id: targetId,
+                provider: input.provider,
+                label: input.label,
+                certRef,
+                status: input.status,
+                keyId: sealed.keyId,
+                secretEnvelope: sealed.envelope.toString('base64'),
+              },
+              { actor, orgId },
+            );
+          }),
+        ),
+        member_disable_connection: os.sign.ca.member_disable_connection.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runtime.execute<SignCaConnectionRecord>('sign.ca.member.disable', input, { actor, orgId }),
+          ),
+        ),
+        member_test_connection: os.sign.ca.member_test_connection.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            const settings = await runtime.query<SignCaSettingsResult>('sign.ca.member.settings', {}, { actor, orgId });
+            const conn = settings.connections.find((c) => c.id === input.connectionId);
+            if (!conn) {
+              throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'Personal CA connection not found');
+            }
+            assertSignCaProviderAllowed(conn.provider);
+            if (conn.provider !== 'sandbox') {
+              throw new DomainError(
+                'SIGN_CA_PROVIDER_NOT_READY',
+                503,
+                'Live CA connection checks run through the background worker once #62 is enabled',
+              );
+            }
+            const state = await createSandboxCaAdapter().adapter.testConnection(SANDBOX_CA_SECRET);
+            return runtime.execute<SignCaConnectionRecord>(
+              'sign.ca.member.record_test',
+              { connectionId: conn.id, state },
+              { actor, orgId },
+            );
+          }),
+        ),
+        member_verify_misa_otp: os.sign.ca.member_verify_misa_otp.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            assertSignCaProviderAllowed('misa_wesign');
+            const settings = await runtime.query<SignCaSettingsResult>('sign.ca.member.settings', {}, { actor, orgId });
+            const conn = settings.connections.find((c) => c.id === input.connectionId);
+            if (!conn || conn.provider !== 'misa_wesign') {
+              throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối MISA eSign cá nhân');
+            }
+            if (conn.status !== 'active') {
+              throw new DomainError('SIGN_CA_CONNECTION_DISABLED', 409, 'Kết nối MISA eSign cá nhân đang tắt');
+            }
+            throw new DomainError(
+              'SIGN_CA_PROVIDER_NOT_READY',
+              503,
+              'Live MISA eSign 2FA OTP verification runs through the background worker once #62 is enabled',
+            );
+          }),
+        ),
         list_requests: os.sign.ca.list_requests.handler(signQuery('sign.ca.requests.by_envelope')),
         initiate_request: os.sign.ca.initiate_request.handler(signCommand('sign.ca.request.initiate')),
       },
