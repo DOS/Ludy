@@ -401,3 +401,30 @@ export function filterTemplatesNeedingReview<T extends { readonly id: string }>(
 ): T[] {
   return templates.filter((item) => Boolean(healthById.get(item.id)?.needsReview));
 }
+
+/**
+ * Returns the polling interval (2000ms) for `sign.template.list` while any non-archived template
+ * or bundled child document is still pending PDF inspection, so card health badges and the
+ * "Needs review" filter update automatically when inspection settles to passed or failed.
+ */
+export function shouldPollTemplateList(
+  data:
+    | {
+        readonly items: ReadonlyArray<{
+          readonly status: SignTemplateStatus;
+          readonly inspectStatus?: SignInspectStatus | undefined;
+          readonly anyDocumentInspectPending?: boolean | undefined;
+        }>;
+      }
+    | null
+    | undefined,
+): 2000 | false {
+  if (!data?.items?.length) return false;
+  for (const item of data.items) {
+    if (item.status === 'archived') continue;
+    if (item.inspectStatus === 'pending' || item.anyDocumentInspectPending) {
+      return 2000;
+    }
+  }
+  return false;
+}

@@ -12,6 +12,7 @@ import {
   evaluateTemplateHealth,
   evaluateTemplatesHealthMap,
   filterTemplatesNeedingReview,
+  shouldPollTemplateList,
   summarizeLibraryHealth,
   type TemplateHealthInput,
 } from '../src/features/sign/template-health.ts';
@@ -419,6 +420,26 @@ describe('template-health deterministic evaluator (#12408)', () => {
     );
     expect(pendingDetail.status).toBe('ok');
     expect(pendingDetail.needsReview).toBe(false);
+
+    // Polling helper keeps list refreshing while any non-archived primary or child doc is pending,
+    // then stops once inspection settles to failed or passed (pending -> failed updates health).
+    expect(shouldPollTemplateList(undefined)).toBe(false);
+    expect(shouldPollTemplateList({ items: [makeTemplate({ id: 'p1', inspectStatus: 'pending' })] })).toBe(2000);
+    expect(
+      shouldPollTemplateList({
+        items: [makeTemplate({ id: 'p2', inspectStatus: 'passed', anyDocumentInspectPending: true })],
+      }),
+    ).toBe(2000);
+    expect(
+      shouldPollTemplateList({
+        items: [makeTemplate({ id: 'p3', status: 'archived', inspectStatus: 'pending' })],
+      }),
+    ).toBe(false);
+    const settledFailed = makeTemplate({ id: 'p1', inspectStatus: 'failed' });
+    expect(shouldPollTemplateList({ items: [settledFailed] })).toBe(false);
+    expect(evaluateTemplateHealth(settledFailed, { nowMs: NOW_MS }).issues.map((i) => i.code)).toEqual([
+      'inspection_failed',
+    ]);
   });
 
   it('enforces the strict > 90 full-day staleness threshold and skips time-window checks when nowMs is null', () => {
@@ -781,6 +802,8 @@ describe('SignTemplateHealthBadge SSR, mounted DOM & i18n guardrails (#12408)', 
   it('wires selection-independent libraryHealth, detail health badge/callout, and 1-click Studio jump cleanly in sign-templates.tsx', () => {
     const routeSrc = readFileSync(new URL('../src/routes/sign-templates.tsx', import.meta.url), 'utf8');
     expect(routeSrc).toContain('summarizeLibraryHealth(items, { nowMs: healthNowMs })');
+    expect(routeSrc).toContain('shouldPollTemplateList(query.state.data)');
+    expect(routeSrc).toContain("['sign', 'templates', 'list-overflow']");
     expect(routeSrc).toContain('SignTemplateHealthBadge');
     expect(routeSrc).toContain('SignTemplateNeedsReviewFilterChip');
     expect(routeSrc).toContain('SignTemplateHealthCallout');

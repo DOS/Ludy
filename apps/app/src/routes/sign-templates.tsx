@@ -169,6 +169,7 @@ import {
 import {
   evaluateTemplateHealth,
   filterTemplatesNeedingReview,
+  shouldPollTemplateList,
   summarizeLibraryHealth,
 } from '../features/sign/template-health.ts';
 import { toast } from '../lib/toast.ts';
@@ -1906,6 +1907,7 @@ export function SignTemplatesPage() {
         ...(tab === 'all' ? {} : { status: tab as SignTemplateStatus }),
         limit: 100,
       }),
+    refetchInterval: (query) => shouldPollTemplateList(query.state.data),
   });
 
   const baseItems: readonly SignTemplateSummary[] = listQuery.data?.items ?? [];
@@ -1919,6 +1921,7 @@ export function SignTemplatesPage() {
         limit: 100,
       }),
     enabled: baseItems.length >= 100 && trimmedSearchQuery.length > 0,
+    refetchInterval: (query) => shouldPollTemplateList(query.state.data),
   });
 
   const items: readonly SignTemplateSummary[] = useMemo(() => {
@@ -2224,11 +2227,12 @@ export function SignTemplatesPage() {
   }, [resolvedSelectedId, detail, draftTracker, bundleDocuments.length, activeDocIndex]);
 
   const invalidateTemplates = async (id?: string) => {
-    // The list, the tidy-up panel's list and role check (Slice 80, #8552: a field save clears its stale flag) and
-    // the template's detail.
+    // The list, overflow search hits, the tidy-up panel's list and role check (Slice 80, #8552:
+    // a field save clears its stale flag) and the template's detail.
     for (const queryKey of signTemplateChangeQueryKeys(id)) {
       await queryClient.invalidateQueries({ queryKey });
     }
+    await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'list-overflow'] });
   };
 
   const handleCreateFileChange = async (file: File | null) => {
