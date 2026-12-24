@@ -743,6 +743,16 @@ export function formatPreboardingShareMessage(params: {
   });
 }
 
+export function resolveInitialSelfOnboardingFilter(
+  focusedFilter: 'payroll_blocking' | 'pending_review' | null | undefined,
+  focusSignal = 0,
+): HrSelfOnboardingRosterFilter {
+  if (focusSignal > 0 && focusedFilter) {
+    return focusedFilter;
+  }
+  return 'all';
+}
+
 export function buildEmployeeRosterListInput(
   filter: HrSelfOnboardingRosterFilter,
   limit = HR_SELF_ONBOARDING_VERIFY_LIMIT,

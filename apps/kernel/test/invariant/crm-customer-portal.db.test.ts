@@ -53,7 +53,7 @@ const suite = ADMIN ? describe : describe.skip;
 
 const SELLER_CANARY = 'SellerShopPortal12389';
 const BUYER_EMAIL_CANARY = 'buyer-secret-12389@example.com';
-const BUYER_PHONE_CANARY = '0000123890';
+const BUYER_PHONE_CANARY = '0000123891';
 const BUYER_TAX_CANARY = '0318881238';
 const BUYER_ADDR_CANARY = '88 Le Loi, Q1';
 const DRAFT_QUOTE_CANARY = 'DraftQuoteSecret12389';
@@ -799,6 +799,11 @@ suite('Unified Customer Self-Service Hub & Dy Inbox suggestion invariants (#1238
       );
       expect(purged.rows[0]?.outcome).toBe('ok');
       expect(Number(purged.rows[0]?.counts?.deleted?.['ludy_crm.customer_portal_link'] ?? 0)).toBeGreaterThanOrEqual(1);
+      await workerClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1::uuid, pg_catalog.now(), 'system', NULL, 'kernel.org.purge', $2::uuid, 'ok', $3, '{}'::jsonb)`,
+        [orgA.orgId, randomUUID(), '0'.repeat(64)],
+      );
       await workerClient.query('COMMIT');
     } finally {
       await workerClient.query('ROLLBACK').catch(() => undefined);
