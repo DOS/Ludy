@@ -114,6 +114,9 @@ const MACHINERY = new Set([
   'ludy_kernel.refusal_tally',
   // The wrapped data key of one person as an org knows them (ADR-0017, #2640): definer-only, like ludy_kernel.credential.
   'ludy_kernel.subject_key',
+  // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (token_sha256):
+  // reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_kernel.web_chat_session',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
   'ludy_meetings.media_key',
   // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Its table landed in #6089, which removed it from PENDING_TABLES.
@@ -264,6 +267,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.conversation_faq_hit',
   'ludy_kernel.conversation_faq_rule',
   'ludy_kernel.conversation_faq_suggestion',
+  // #12307 (Wave E5, Step 0): website live chat widget configuration (user/system read; owner/admin or system write) and definer-only visitor sessions (MACHINERY). Land before their tables.
+  'ludy_kernel.web_chat_session',
+  'ludy_kernel.web_chat_widget',
   // #12196 (Phase A2, Step 0 #12197 -> Step 1): ludy_kernel.member_nav_prefs graduated to active RLS checks.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
@@ -497,6 +503,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.push_subscription', () => 'false'], // A member's own browser push subscriptions (generic web push, #3736): endpoint and keys, read by that member, a user; an agent context reads none.
   ['ludy_kernel.saved_view', () => 'false'], // Per member.
   ['ludy_kernel.today_mail', () => 'false'], // Per member.
+  ['ludy_kernel.web_chat_widget', () => 'false'], // Website live chat widget settings (#12307); read in user and system contexts only, agent contexts read none.
   ['ludy_meetings.action_item', () => 'false'], // As above (action items, ADR-0047).
   ['ludy_meetings.audio_segment', () => 'false'], // Meetings read through the recorder and the readers, who are users (ADR-0047).
   ['ludy_meetings.calendar_agenda', () => 'false'], // A member's own calendar meetings, read by that member, a user (meetings integrations B1, #3165).
@@ -1028,6 +1035,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
   'ludy_kernel.external_mcp_tool',
+  'ludy_kernel.web_chat_widget',
   'ludy_projects.portal_csat_rating',
   'ludy_projects.portal_document_request',
   'ludy_projects.portal_notification',
@@ -1109,6 +1117,7 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
   'ludy_kernel.external_mcp_tool',
+  'ludy_kernel.web_chat_widget',
   'ludy_projects.project_meta_field',
   'ludy_social.listening_source',
 ]);
@@ -1122,6 +1131,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_kernel.conversation_routing_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.external_mcp_server', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.external_mcp_tool', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.web_chat_widget', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_csat_rating', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_document_request', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_notification', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1362,6 +1372,22 @@ const externalMcpServerRow = (o: { id: string; owner: string }) => ({
   masked_token_suffix: '1234',
   enabled: 'true',
   status: 'pending',
+  created_by: o.owner,
+  updated_by: o.owner,
+});
+const webChatWidgetRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  widget_key: `wc_${randomUUID().replace(/-/g, '')}`,
+  enabled: 'false',
+  show_on_bio_page: 'true',
+  show_on_landing_pages: 'true',
+  title: 'RLS matrix chat',
+  greeting: 'Hello',
+  offline_message: 'Offline',
+  accent: 'blue',
+  locale: 'vi',
+  require_contact_info: 'false',
   created_by: o.owner,
   updated_by: o.owner,
 });
@@ -8532,6 +8558,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_kernel.usage_deferral': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), metric: 'extraction_pages', subject_type: 'file', subject_id: randomUUID(), retry_at: '2099-01-01T00:00:00Z' } }),
   },
+  // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (MACHINERY: RLS enabled, zero login role grants). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.web_chat_session': {
+    make: (o) => {
+      const widget = webChatWidgetRow(o);
+      return {
+        setup: [{ table: 'ludy_kernel.web_chat_widget', values: widget }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          widget_id: widget.id,
+          token_sha256: hex64(),
+          source_kind: 'external',
+          status: 'active',
+          expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        },
+      };
+    },
+  },
+  // #12307 (Wave E5, Step 0): per-org website live chat widget configuration (user/system read; owner/admin or system write; agent reads none). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.web_chat_widget': {
+    make: (o) => ({ row: webChatWidgetRow(o) }),
+  },
   // #8182 (Zalo OA follower broadcast, step 0): broadcast draft, approval, spend ledger and send state per Zalo OA. Lands in PENDING_TABLES before its migration.
   'ludy_kernel.zalo_broadcast': {
     make: (o) => {
@@ -14454,6 +14502,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                   })()
                 : {}),
               ...('hook_key_hash' in baseRow ? { hook_key_hash: hex64() } : {}),
+              ...('widget_key' in baseRow ? { widget_key: `wc_${randomUUID().replace(/-/g, '')}` } : {}),
               ...('user_id' in baseRow ? { user_id: actorUserId } : {}),
               ...('author_user_id' in baseRow ? { author_user_id: actorUserId } : {}),
               ...('created_by' in baseRow ? { created_by: actorUserId } : {}),
