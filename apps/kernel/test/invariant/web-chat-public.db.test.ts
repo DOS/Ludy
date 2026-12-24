@@ -213,9 +213,26 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
       expect(eraseRows[0]?.prosecdef).toBe(true);
       expect(eraseRows[0]?.proconfig).toContain('search_path=pg_catalog, pg_temp');
       expect(eraseRows[0]?.public_exec).toBe(false);
-      const eraseExec = await auditRoleFunctionExecute(c, dbIds, eraseDefiner, ['ludy_tenant', 'ludy_app', 'ludy_worker']);
+      const tenantRole = dbIds!.roleName('ludy_tenant');
+      const eraseExec = await c.query<{ rolname: string; ok: boolean; expected: boolean }>(
+        `SELECT r.rolname,
+                pg_catalog.has_function_privilege(r.oid, $1::regprocedure, 'EXECUTE') AS ok,
+                pg_catalog.pg_has_role(r.oid, $2, 'MEMBER') AS expected
+         FROM pg_catalog.pg_roles r
+         WHERE (r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%')
+           AND r.rolname NOT LIKE '%\\_test\\_%'
+           AND r.rolname NOT LIKE 'crove\\_test%'
+           AND r.rolname NOT LIKE 'ludy\\_test%'
+           AND r.rolname <> 'ludy_migrate_test'
+           AND NOT r.rolsuper
+         ORDER BY r.rolname`,
+        [eraseDefiner, tenantRole],
+      );
       expect(eraseExec.rows.length).toBeGreaterThan(0);
-      expect(eraseExec.rows.every((r) => r.ok === r.expected), JSON.stringify(eraseExec.rows.filter((r) => r.ok !== r.expected))).toBe(true);
+      expect(
+        eraseExec.rows.every((r) => r.ok === r.expected),
+        JSON.stringify(eraseExec.rows.filter((r) => r.ok !== r.expected)),
+      ).toBe(true);
 
       // MACHINERY table: neither ludy_tenant nor ludy_app has direct table privileges on web_chat_session.
       for (const roleKey of ['ludy_tenant', 'ludy_app', 'ludy_worker'] as const) {
