@@ -142,14 +142,20 @@ function flattenStrings(obj: unknown, prefix = ''): Record<string, string> {
 }
 
 describe('project-material-receipts decimal.js quantity and money math', () => {
-  it('parses and normalizes quantities up to 4dp while round-tripping 3dp quantities safely', () => {
+  it('parses and normalizes quantities up to 4dp while rejecting ambiguous single-group 3-digit shapes', () => {
     expect(normalizeMaterialQuantityInput('100')).toBe('100.0000');
     expect(normalizeMaterialQuantityInput('12.5')).toBe('12.5000');
     expect(normalizeMaterialQuantityInput('12,5')).toBe('12.5000');
     expect(normalizeMaterialQuantityInput('0.125')).toBe('0.1250');
-    // 3dp quantity (e.g. 1.125 tons of steel) stays 1.1250 and NEVER scales by 1000x
-    expect(normalizeMaterialQuantityInput('1.125')).toBe('1.1250');
+    expect(normalizeMaterialQuantityInput('1.1250')).toBe('1.1250');
+    expect(normalizeMaterialQuantityInput('1,1250')).toBe('1.1250');
     expect(normalizeMaterialQuantityInput('2.3456')).toBe('2.3456');
+    // Ambiguous 1-group 3-digit shapes (1.000 / 1,000 / 1.125) MUST be rejected so typed
+    // quantities never silently scale by 1000x
+    expect(parseMaterialQuantityInput('1.000')).toBeNull();
+    expect(parseMaterialQuantityInput('1,000')).toBeNull();
+    expect(parseMaterialQuantityInput('1.125')).toBeNull();
+    expect(parseMaterialQuantityInput('12.345')).toBeNull();
     // Multi-thousand grouped & mixed grouped decimals (including 3dp grouped decimals)
     expect(normalizeMaterialQuantityInput('1.000.000')).toBe('1000000.0000');
     expect(normalizeMaterialQuantityInput('1,000,000')).toBe('1000000.0000');
@@ -171,13 +177,17 @@ describe('project-material-receipts decimal.js quantity and money math', () => {
     expect(parseMaterialQuantityInput('10000000000')).toBeNull();
   });
 
-  it('formats quantities trimmed up to 4dp without JS float drift', () => {
+  it('formats quantities trimmed up to 4dp and round-trips 3dp edit inputs via 4dp safely', () => {
     expect(formatMaterialQuantityTrimmed('100.0000')).toBe('100');
     expect(formatMaterialQuantityTrimmed('12.5000')).toBe('12.5');
     expect(formatMaterialQuantityTrimmed('1.1250')).toBe('1.125');
     expect(formatMaterialQuantityTrimmed('0.0001')).toBe('0.0001');
-    expect(toInputQuantityString('1.1250')).toBe('1.125');
+    expect(toInputQuantityString('0.1250')).toBe('0.125');
+    // 3dp values with 1-3 integer digits keep 4dp in edit inputs so they pass validation on save
+    expect(toInputQuantityString('1.1250')).toBe('1.1250');
     expect(normalizeMaterialQuantityInput(toInputQuantityString('1.1250'))).toBe('1.1250');
+    expect(toInputQuantityString('12.3450')).toBe('12.3450');
+    expect(normalizeMaterialQuantityInput(toInputQuantityString('12.3450'))).toBe('12.3450');
   });
 
   it('parses grouped Vietnamese/English money inputs with VND 0dp and USD 2dp HALF_UP', () => {
@@ -244,10 +254,10 @@ describe('project-material-receipts decimal.js quantity and money math', () => {
       isZeroTotal: false,
     });
 
-    // Classic float-drift case in USD: 1.125 * 19.99 = 22.48875 -> 22.49
+    // Classic float-drift case in USD: 1.1250 * 19.99 = 22.48875 -> 22.49
     expect(
       computeMaterialReceiptPreview({
-        quantity: '1.125',
+        quantity: '1.1250',
         unitCost: '19.99',
         currency: 'USD',
       }),
@@ -258,6 +268,11 @@ describe('project-material-receipts decimal.js quantity and money math', () => {
       totalAmount: '22.49',
       isZeroTotal: false,
     });
+
+    // Ambiguous single-group 3-digit quantity is rejected
+    expect(
+      computeMaterialReceiptPreview({ quantity: '1.000', unitCost: '2000', currency: 'VND' }),
+    ).toEqual({ ok: false, reason: 'invalidQuantity' });
 
     // Zero unit cost -> valid preview with isZeroTotal: true
     expect(
@@ -303,6 +318,9 @@ describe('project-material-receipts decimal.js quantity and money math', () => {
     expect(
       formatMaterialAmount('19.95', 'USD', (v, cur) => `${v ?? ''} ${cur ?? ''}`),
     ).toBe('19.95 USD');
+    expect(
+      formatMaterialAmount('50000.50', 'EUR', (v, cur) => `${v ?? ''} ${cur ?? ''}`),
+    ).toBe('50000.50 EUR');
 
     expect(boqUtilizationBarPct('-5.00')).toBe('0');
     expect(boqUtilizationBarPct('78.45')).toBe('78.5');

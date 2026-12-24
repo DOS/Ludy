@@ -41298,7 +41298,8 @@ export const en = {
       errors: {
         materialNameRequired: 'Please enter the material name.',
         unitRequired: 'Please enter the unit of measurement.',
-        quantityInvalid: 'Quantity must be greater than 0 (up to 4 decimal places).',
+        quantityInvalid:
+          'Enter a quantity > 0 (up to 4 decimals). Avoid 1,000; use 1000 or 1.1250.',
         unitCostInvalid: 'Unit cost must be a valid non-negative number.',
         totalOverflow: 'Calculated total exceeds the maximum allowed amount.',
         deliveryDateRequired: 'Please select a valid delivery date.',

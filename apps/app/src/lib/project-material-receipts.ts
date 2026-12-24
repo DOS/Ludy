@@ -39,12 +39,14 @@ const DECIMAL_QTY_CANONICAL_RE = /^\d{1,10}(?:\.\d{1,4})?$/;
 
 // Quantity patterns: supports plain integers, 1-4dp decimal with "." or ",",
 // multi-thousand grouped integers ("1.000.000", "1,000,000"), and mixed grouped decimals
-// ("1.250,5", "1,250.25"). Single-separator 3dp values like "1.125" stay decimals so
-// round-tripping 3dp construction quantities (e.g. 1.125 tons of steel) never scales by 1000x.
+// ("1.250,5", "1,250.25", "1.234,567"). Single-separator 3-digit shapes like "1.000" or
+// "1,000" are ambiguous between 1000 and 1.000 and are rejected so typed input never
+// silently scales by 1000x; 3dp decimals can be written with 4dp ("1.1250") or "0.125".
 const QTY_PLAIN_RE = /^\d+$/;
 const QTY_MULTI_GROUPED_RE = /^[1-9]\d{0,2}([.,])\d{3}(?:\1\d{3})+$/;
 const QTY_VI_GROUPED_DEC_RE = /^[1-9]\d{0,2}(?:\.\d{3})+,\d{1,4}$/;
 const QTY_EN_GROUPED_DEC_RE = /^[1-9]\d{0,2}(?:,\d{3})+\.\d{1,4}$/;
+const QTY_AMBIGUOUS_SINGLE_GROUP_RE = /^[1-9]\d{0,2}[.,]\d{3}$/;
 const QTY_DECIMAL_RE = /^\d+[.,]\d{1,4}$/;
 
 export const PROJECT_MATERIAL_RECEIPT_DEFAULT_LIMIT = 50;
@@ -55,9 +57,7 @@ const trimLeadingZeros = (digits: string): string => digits.replace(/^0+(?=\d)/,
 // Currency Scale & Decimal.js Math
 // ---------------------------------------------------------------------------
 
-export function materialReceiptCurrencyScale(
-  currency: ProjectMaterialReceiptCurrencyContract,
-): 0 | 2 {
+export function materialReceiptCurrencyScale(currency: ProjectBudgetCurrency): 0 | 2 {
   return currency === 'VND' ? 0 : 2;
 }
 
@@ -97,7 +97,15 @@ export function formatMaterialQuantityTrimmed(value: string): string {
 }
 
 export function toInputQuantityString(value: string): string {
-  return formatMaterialQuantityTrimmed(value);
+  const trimmed = formatMaterialQuantityTrimmed(value);
+  if (QTY_AMBIGUOUS_SINGLE_GROUP_RE.test(trimmed)) {
+    try {
+      return formatMaterialQuantity4(money(value));
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
 }
 
 export function toInputMaterialAmountString(
@@ -134,6 +142,7 @@ function parseCanonicalQuantityString(raw: string): string | null {
     const [whole = '', frac = ''] = t.split('.');
     return `${trimLeadingZeros(whole.split(',').join(''))}.${frac}`;
   }
+  if (QTY_AMBIGUOUS_SINGLE_GROUP_RE.test(t)) return null;
   if (QTY_DECIMAL_RE.test(t)) {
     const [whole = '', frac = ''] = t.split(/[.,]/);
     return `${trimLeadingZeros(whole)}.${frac}`;
@@ -253,7 +262,7 @@ export function computeMaterialReceiptPreview(params: {
 
 export function formatMaterialAmount(
   value: string | null | undefined,
-  currency: ProjectMaterialReceiptCurrencyContract,
+  currency: ProjectBudgetCurrency,
   formatMoneyFn: (val: string | null | undefined, cur?: string) => string,
 ): string {
   if (value === null || value === undefined || value === '') return '';

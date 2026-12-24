@@ -41330,7 +41330,8 @@ export const vi = {
       errors: {
         materialNameRequired: 'Vui lòng nhập tên vật tư.',
         unitRequired: 'Vui lòng nhập đơn vị tính.',
-        quantityInvalid: 'Số lượng vật tư phải lớn hơn 0 (tối đa 4 chữ số thập phân).',
+        quantityInvalid:
+          'Nhập số lượng > 0 (tối đa 4 số lẻ). Tránh dạng 1.000; viết 1000 hoặc 1,1250.',
         unitCostInvalid: 'Đơn giá vật tư phải là số không âm hợp lệ.',
         totalOverflow: 'Thành tiền vượt quá giới hạn cho phép.',
         deliveryDateRequired: 'Vui lòng chọn ngày giao hàng hợp lệ.',

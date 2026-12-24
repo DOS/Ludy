@@ -545,6 +545,28 @@ describe('ProjectMaterialReceiptsPanel SSR & RBAC rendering', () => {
       decidedAt: '2026-12-22T12:00:00Z',
       decidedByName: 'Giám đốc Lan',
     });
+    const eurSummary = sampleSummary({
+      currency: 'EUR',
+      approvedSpend: '12500.50',
+      pendingSpend: '0.00',
+      boqBreakdown: [
+        {
+          budgetLineId: BOQ_1_ID,
+          budgetLineCode: 'MAT-EUR',
+          budgetLineName: 'Concrete & Steel',
+          budgetLineStatus: 'active',
+          plannedAmount: '50000.50',
+          approvedMaterialSpend: '12500.50',
+          pendingMaterialSpend: '0.00',
+          otherApprovedExpenseSpend: '0.00',
+          totalActualSpend: '12500.50',
+          varianceAmount: '37500.00',
+          utilizationPercent: '25.0',
+          isOverrun: false,
+          receiptCount: 1,
+        },
+      ],
+    });
     const eurLockedHtml = renderToStaticMarkup(
       wrap(
         'en',
@@ -555,7 +577,13 @@ describe('ProjectMaterialReceiptsPanel SSR & RBAC rendering', () => {
           projectStatus="active"
           projectCurrency="EUR"
           canManage={true}
-          initialListData={sampleListResult([approvedReceipt])}
+          initialListData={{
+            projectId: PROJECT_ID,
+            items: [approvedReceipt],
+            nextCursor: null,
+            summary: eurSummary,
+            canManage: true,
+          }}
           initialDetailData={sampleDetailResult(approvedReceipt)}
         />,
       ),
@@ -567,6 +595,10 @@ describe('ProjectMaterialReceiptsPanel SSR & RBAC rendering', () => {
     expect(eurLockedHtml).not.toContain('data-testid="material-receipt-edit-btn"');
     expect(eurLockedHtml).not.toContain('data-testid="material-receipt-decide-btn"');
     expect(eurLockedHtml).not.toContain('data-testid="material-receipt-delete-btn"');
+    // EUR summary KPIs & BOQ planned/spend amounts MUST format as EUR (2dp), never VND
+    expect(eurLockedHtml).toContain('€50,000.50');
+    expect(eurLockedHtml).toContain('€12,500.50');
+    expect(eurLockedHtml).not.toContain('50,001');
   });
 });
 
@@ -884,8 +916,18 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
       notes: 'Không đúng quy cách',
     });
 
-    // Open delete dialog and verify expectedUpdatedAt is passed
+    // Open delete dialog and verify expectedUpdatedAt is passed AND deleted receipt is NEVER refetched via get
     await waitForAct(() => findTestId('material-receipt-delete-btn') !== null);
+    const queryCallsBeforeDelete = rpcState.queryCalls.length;
+    rpcState.queryHandler = async (path) => {
+      if (path === 'projects.materialReceipts.list') return sampleListResult([]);
+      if (path === 'projects.materialReceipts.get') {
+        throw new Error('Unexpected get call after delete');
+      }
+      if (path === 'projects.budgetLines.list') return { lines: [sampleBudgetLine()] };
+      if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
+      return {};
+    };
     await act(async () => {
       clickFakeNode(findTestId('material-receipt-delete-btn')!);
     });
@@ -899,6 +941,18 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
       receiptId: RECEIPT_1_ID,
       expectedUpdatedAt: '2026-12-22T09:00:00Z',
     });
+    // Flush any post-delete effects & invalidations and assert deleted ID was NEVER fetched via get
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const postDeleteGetCalls = rpcState.queryCalls
+      .slice(queryCallsBeforeDelete)
+      .filter(
+        (c) =>
+          c.path === 'projects.materialReceipts.get' &&
+          (c.input as { receiptId?: string } | undefined)?.receiptId === RECEIPT_1_ID,
+      );
+    expect(postDeleteGetCalls).toHaveLength(0);
   });
 
   it('loads next page via keyset cursor and fences stale responses on project switch', async () => {

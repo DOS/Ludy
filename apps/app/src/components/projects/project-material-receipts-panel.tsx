@@ -1499,7 +1499,7 @@ export function ProjectMaterialReceiptsPanel({
   );
 
   const summary: ProjectMaterialReceiptSummary = useMemo(() => {
-    const fallbackCurrency: ProjectMaterialReceiptCurrencyContract = resolvedCurrency ?? 'VND';
+    const fallbackCurrency: ProjectBudgetCurrency = projectCurrency ?? 'VND';
     const fromSummaryQuery =
       summaryQuery.data?.summary.projectId === projectId ? summaryQuery.data.summary : null;
     const fromListQuery = scopedListData?.summary ?? null;
@@ -1533,7 +1533,7 @@ export function ProjectMaterialReceiptsPanel({
     scopedListData?.summary,
     listQuery.dataUpdatedAt,
     projectId,
-    resolvedCurrency,
+    projectCurrency,
   ]);
 
   const budgetLines = useMemo<readonly ProjectBudgetLine[]>(
@@ -1549,20 +1549,35 @@ export function ProjectMaterialReceiptsPanel({
   const isArchived = projectStatus === 'archived';
   const canMutate = canMutateMaterialReceipts(canManage, projectStatus);
   const canCreateReceipt = canMutate && resolvedCurrency !== null;
-  const displayCurrency: ProjectMaterialReceiptCurrencyContract =
-    summary.currency === 'USD' ? 'USD' : 'VND';
+  const displayCurrency: ProjectBudgetCurrency = summary.currency;
 
-  const reloadAll = useCallback(() => {
-    listFenceRef.current.invalidate();
-    setExtraItems([]);
-    setExtraNextCursor(undefined);
-    setLoadMoreBusy(false);
-    setLoadMoreError(null);
-    void queryClient.invalidateQueries({ queryKey: orpc.projects.materialReceipts.list.key() });
-    void queryClient.invalidateQueries({ queryKey: orpc.projects.materialReceipts.get.key() });
-    void queryClient.invalidateQueries({ queryKey: orpc.projects.materialReceipts.summary.key() });
-    void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetLines.list.key() });
-  }, [queryClient]);
+  const reloadAll = useCallback(
+    (excludeReceiptId?: string) => {
+      listFenceRef.current.invalidate();
+      setExtraItems([]);
+      setExtraNextCursor(undefined);
+      setLoadMoreBusy(false);
+      setLoadMoreError(null);
+      void queryClient.invalidateQueries({ queryKey: orpc.projects.materialReceipts.list.key() });
+      void queryClient.invalidateQueries({
+        queryKey: orpc.projects.materialReceipts.get.key(),
+        ...(excludeReceiptId
+          ? {
+              predicate: (query) => {
+                const key = query.queryKey;
+                const meta = key[1] as { input?: { receiptId?: string } } | undefined;
+                return meta?.input?.receiptId !== excludeReceiptId;
+              },
+            }
+          : {}),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: orpc.projects.materialReceipts.summary.key(),
+      });
+      void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetLines.list.key() });
+    },
+    [queryClient],
+  );
 
   const handleLoadMore = async () => {
     if (!activeNextCursor || loadMoreBusy) return;
@@ -1604,20 +1619,37 @@ export function ProjectMaterialReceiptsPanel({
   const deleteMutation = useMutation(
     orpc.projects.materialReceipts.delete.mutationOptions({
       onSuccess: (res) => {
+        const deletedId = res.receiptId;
+        const nextSelectedId =
+          selectedReceiptId === deletedId
+            ? (combinedItems.find((item) => item.id !== deletedId)?.id ?? '')
+            : selectedReceiptId;
+
         setDeleteTarget(null);
         setDeleteError(null);
         setDeleteStaleConflict(false);
-        setRecentSavedReceipt((prev) => (prev?.id === res.receiptId ? null : prev));
-        if (selectedReceiptId === res.receiptId) {
-          setSelectedReceiptId('');
+        setRecentSavedReceipt((prev) => (prev?.id === deletedId ? null : prev));
+        setExtraItems((prev) => prev.filter((item) => item.id !== deletedId));
+        queryClient.setQueriesData<ProjectMaterialReceiptListResult>(
+          { queryKey: orpc.projects.materialReceipts.list.key() },
+          (prev) => {
+            if (!prev || !prev.items.some((item) => item.id === deletedId)) return prev;
+            return {
+              ...prev,
+              items: prev.items.filter((item) => item.id !== deletedId),
+            };
+          },
+        );
+        if (selectedReceiptId === deletedId) {
+          setSelectedReceiptId(nextSelectedId);
         }
         toast(t('toasts.receiptDeleted'), 'success');
-        queryClient.removeQueries({
-          queryKey: orpc.projects.materialReceipts.get.queryOptions({
-            input: { projectId, receiptId: res.receiptId },
-          }).queryKey,
-        });
-        reloadAll();
+        const deletedGetKey = orpc.projects.materialReceipts.get.queryOptions({
+          input: { projectId, receiptId: deletedId },
+        }).queryKey;
+        void queryClient.cancelQueries({ queryKey: deletedGetKey });
+        queryClient.removeQueries({ queryKey: deletedGetKey });
+        reloadAll(deletedId);
       },
       onError: (err) => {
         if (isMaterialReceiptStaleError(err)) {
