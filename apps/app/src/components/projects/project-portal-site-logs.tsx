@@ -3,7 +3,7 @@
 // Displays published portal-visible daily site logs with weather, crew count, summary,
 // work completed, Before vs. After comparison, and lightbox photo preview.
 // Fetches photos strictly via POST /api/projects/portal/site-log/photo with header-only
-// portal token (never query tokens, never credentials: 'include'), bounded concurrency
+// portal token (never query tokens, never cross-origin credentialed fetch), bounded concurrency
 // (<= 3 parallel fetches so we stay within per-IP rate limits), OTP expiry recovery,
 // clean URL.revokeObjectURL on unmount/token change, and strictly zero internal notes.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -168,13 +168,12 @@ export function ProjectPortalSiteLogs({
     }
 
     if (!trimmedToken || visiblePhotoIds.length === 0) {
+      setPhotoStateById({});
       return;
     }
 
-    const controller = new AbortController();
-    let cancelled = false;
-    const toFetch: string[] = [];
-
+    // Compute fetch list synchronously BEFORE setState so React 19 deferred/batched updaters never skip fetches
+    const toFetch = visiblePhotoIds.filter((photoId) => !objectUrlMapRef.current.has(photoId));
     setPhotoStateById((prev) => {
       const next: Record<string, PortalPhotoEntry> = {};
       for (const photoId of visiblePhotoIds) {
@@ -183,13 +182,15 @@ export function ProjectPortalSiteLogs({
           next[photoId] = prev[photoId]!;
         } else {
           next[photoId] = { url: null, loading: true, error: null };
-          toFetch.push(photoId);
         }
       }
       return next;
     });
 
     if (toFetch.length === 0) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
 
     let cursor = 0;
     let otpSignaled = false;

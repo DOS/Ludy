@@ -191,8 +191,16 @@ function SiteLogFormDialog({
   const [formError, setFormError] = useState<string | null>(null);
   const [dateExistsError, setDateExistsError] = useState(false);
 
+  const initializedKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedKeyRef.current = null;
+      return;
+    }
+    const initKey = `${mode}:${siteLog?.id ?? 'new'}`;
+    if (initializedKeyRef.current === initKey) return;
+    initializedKeyRef.current = initKey;
     setLogDate(siteLog?.logDate ?? vietnamToday(new Date()));
     setTitle(siteLog?.title ?? '');
     setWeather(siteLog?.weather ?? 'sunny');
@@ -201,7 +209,7 @@ function SiteLogFormDialog({
     setWorkCompleted(siteLog?.workCompleted ?? '');
     setBlockers(siteLog?.blockers ?? '');
     setSafetyNotes(siteLog?.safetyNotes ?? '');
-    setPortalVisible(siteLog?.portalVisible ?? false);
+    setPortalVisible(siteLog?.status === 'published' ? Boolean(siteLog.portalVisible) : false);
     setFormError(null);
     setDateExistsError(false);
   }, [open, siteLog, mode]);
@@ -245,6 +253,9 @@ function SiteLogFormDialog({
   );
 
   const busy = createMutation.isPending || updateMutation.isPending;
+  // Backend invariant: only published logs may have portalVisible=true.
+  const canTogglePortalInDialog =
+    canManage && mode === 'edit' && siteLog !== null && siteLog.status === 'published';
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -281,22 +292,28 @@ function SiteLogFormDialog({
         blockers: blockers.trim(),
         safetyNotes: safetyNotes.trim(),
         status: 'draft',
-        portalVisible: canManage ? portalVisible : false,
+        portalVisible: false,
         idempotencyKey: crypto.randomUUID(),
       });
     } else if (siteLog) {
+      const trimmedSummary = summary.trim();
+      const trimmedWork = workCompleted.trim();
+      const trimmedBlockers = blockers.trim();
+      const trimmedSafety = safetyNotes.trim();
       updateMutation.mutate({
         projectId,
         siteLogId: siteLog.id,
-        logDate: trimmedDate,
-        title: trimmedTitle,
-        weather,
-        crewCount: parsedCrew,
-        summary: summary.trim(),
-        workCompleted: workCompleted.trim(),
-        blockers: blockers.trim(),
-        safetyNotes: safetyNotes.trim(),
-        ...(canManage ? { portalVisible } : {}),
+        ...(trimmedDate !== siteLog.logDate ? { logDate: trimmedDate } : {}),
+        ...(trimmedTitle !== siteLog.title ? { title: trimmedTitle } : {}),
+        ...(weather !== siteLog.weather ? { weather } : {}),
+        ...(parsedCrew !== siteLog.crewCount ? { crewCount: parsedCrew } : {}),
+        ...(trimmedSummary !== siteLog.summary ? { summary: trimmedSummary } : {}),
+        ...(trimmedWork !== siteLog.workCompleted ? { workCompleted: trimmedWork } : {}),
+        ...(trimmedBlockers !== siteLog.blockers ? { blockers: trimmedBlockers } : {}),
+        ...(trimmedSafety !== siteLog.safetyNotes ? { safetyNotes: trimmedSafety } : {}),
+        ...(canTogglePortalInDialog && portalVisible !== siteLog.portalVisible
+          ? { portalVisible }
+          : {}),
         idempotencyKey: crypto.randomUUID(),
       });
     }
@@ -459,13 +476,17 @@ function SiteLogFormDialog({
             <div className="space-y-0.5">
               <Label htmlFor={portalVisibleId}>{t('form.portalVisibleLabel')}</Label>
               <p className="text-xs text-muted-foreground">
-                {canManage ? t('form.portalVisibleHint') : t('form.portalVisibleManagerOnly')}
+                {!canManage
+                  ? t('form.portalVisibleManagerOnly')
+                  : canTogglePortalInDialog
+                    ? t('form.portalVisibleHint')
+                    : t('detail.portalShareDraftHint')}
               </p>
             </div>
             <Switch
               id={portalVisibleId}
-              checked={portalVisible}
-              disabled={!canManage || busy}
+              checked={canTogglePortalInDialog ? portalVisible : false}
+              disabled={!canTogglePortalInDialog || busy}
               onCheckedChange={setPortalVisible}
               data-testid="site-log-form-portal-visible"
             />
@@ -531,8 +552,15 @@ function SiteLogPhotoEditDialog({
   const [portalVisible, setPortalVisible] = useState<boolean>(() => photo?.portalVisible ?? false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const initializedPhotoIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open || !photo) return;
+    if (!open || !photo) {
+      initializedPhotoIdRef.current = null;
+      return;
+    }
+    if (initializedPhotoIdRef.current === photo.id) return;
+    initializedPhotoIdRef.current = photo.id;
     setPhotoKind(photo.photoKind);
     setCaption(photo.caption);
     setPortalVisible(photo.portalVisible);
@@ -689,6 +717,8 @@ export function ProjectSiteLogsPanel({
   const [selectedLogId, setSelectedLogId] = useState<string>(
     () => initialDetailData?.siteLog.id ?? initialListData?.items[0]?.id ?? '',
   );
+  const [recentSavedLog, setRecentSavedLog] = useState<ProjectSiteLogItem | null>(null);
+  const pendingSelectedIdRef = useRef<string | null>(null);
 
   const [formDialogOpen, setFormDialogOpen] = useState(false);
   const [formDialogMode, setFormDialogMode] = useState<'create' | 'edit'>('create');
@@ -769,6 +799,18 @@ export function ProjectSiteLogsPanel({
   const effectiveCanManage = listQuery.data?.canManage ?? canManage;
 
   useEffect(() => {
+    const pendingId = pendingSelectedIdRef.current;
+    if (pendingId) {
+      if (listItems.some((item) => item.id === pendingId)) {
+        pendingSelectedIdRef.current = null;
+        if (selectedLogId !== pendingId) setSelectedLogId(pendingId);
+        return;
+      }
+      if (listQuery.isFetching || recentSavedLog?.id === pendingId) {
+        return;
+      }
+      pendingSelectedIdRef.current = null;
+    }
     if (listItems.length === 0) {
       if (selectedLogId !== '') setSelectedLogId('');
       return;
@@ -776,7 +818,7 @@ export function ProjectSiteLogsPanel({
     if (!listItems.some((item) => item.id === selectedLogId)) {
       setSelectedLogId(listItems[0]!.id);
     }
-  }, [listItems, selectedLogId]);
+  }, [listItems, selectedLogId, listQuery.isFetching, recentSavedLog]);
 
   const detailQuery = useQuery({
     ...orpc.projects.siteLogs.get.queryOptions({
@@ -793,8 +835,13 @@ export function ProjectSiteLogsPanel({
     if (detailQuery.data && detailQuery.data.siteLog.id === selectedLogId) {
       return detailQuery.data.siteLog;
     }
-    return listItems.find((item) => item.id === selectedLogId) ?? null;
-  }, [detailQuery.data, listItems, selectedLogId]);
+    const fromList = listItems.find((item) => item.id === selectedLogId);
+    if (fromList) return fromList;
+    if (recentSavedLog && recentSavedLog.id === selectedLogId) {
+      return recentSavedLog;
+    }
+    return null;
+  }, [detailQuery.data, listItems, selectedLogId, recentSavedLog]);
 
   const activeDetail: ProjectSiteLogDetail | null = useMemo(() => {
     if (detailQuery.data && detailQuery.data.siteLog.id === selectedLogId) {
@@ -836,6 +883,15 @@ export function ProjectSiteLogsPanel({
     void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
   }, [queryClient]);
 
+  // Revoke cached object URLs whenever org slug changes so cross-org URLs are never reused
+  useEffect(() => {
+    for (const url of objectUrlMapRef.current.values()) {
+      URL.revokeObjectURL(url);
+    }
+    objectUrlMapRef.current.clear();
+    setPhotoBlobMap({});
+  }, [slug]);
+
   // Fetch authenticated photo blobs for the active log with bounded concurrency + full URL revocation
   const activePhotoIdsKey = (activeLog?.photos ?? []).map((p) => p.id).join(',');
 
@@ -856,10 +912,8 @@ export function ProjectSiteLogsPanel({
       return;
     }
 
-    const controller = new AbortController();
-    let cancelled = false;
-
-    const toFetch: ProjectSiteLogPhotoItem[] = [];
+    // Compute fetch list synchronously BEFORE setState so React 19 deferred/batched updaters never skip fetches
+    const toFetch = photos.filter((p) => !objectUrlMapRef.current.has(p.id));
     setPhotoBlobMap((prev) => {
       const next: typeof prev = {};
       for (const p of photos) {
@@ -868,13 +922,15 @@ export function ProjectSiteLogsPanel({
           next[p.id] = prev[p.id]!;
         } else {
           next[p.id] = { url: null, blob: null, loading: true, error: false };
-          toFetch.push(p);
         }
       }
       return next;
     });
 
     if (toFetch.length === 0) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
 
     let cursor = 0;
     const worker = async () => {
@@ -944,20 +1000,6 @@ export function ProjectSiteLogsPanel({
     }),
   );
 
-  const togglePortalMutation = useMutation(
-    orpc.projects.siteLogs.update.mutationOptions({
-      onSuccess: () => {
-        setActionError(null);
-        toast(t('toasts.updated'), 'success');
-        void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.list.key() });
-        void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
-      },
-      onError: (err) => {
-        setActionError(errorMessage(err));
-      },
-    }),
-  );
-
   const deleteLogMutation = useMutation(
     orpc.projects.siteLogs.delete.mutationOptions({
       onSuccess: () => {
@@ -983,6 +1025,12 @@ export function ProjectSiteLogsPanel({
           URL.revokeObjectURL(existingUrl);
           objectUrlMapRef.current.delete(res.photoId);
         }
+        setPhotoBlobMap((prev) => {
+          if (!(res.photoId in prev)) return prev;
+          const next = { ...prev };
+          delete next[res.photoId];
+          return next;
+        });
         toast(t('toasts.photoDeleted'), 'success');
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.list.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
@@ -1011,37 +1059,30 @@ export function ProjectSiteLogsPanel({
     setConflictError(null);
     setActionError(null);
     const nextStatus: ProjectSiteLogStatus = activeLog.status === 'published' ? 'draft' : 'published';
+    // Backend invariant: unpublishing to draft must clear portalVisible to false.
+    const nextPortalVisible = nextStatus === 'draft' ? false : activeLog.portalVisible;
     publishMutation.mutate({
       projectId,
       siteLogId: activeLog.id,
       status: nextStatus,
-      portalVisible: activeLog.portalVisible,
+      portalVisible: nextPortalVisible,
       expectedUpdatedAt: activeLog.updatedAt,
       idempotencyKey: crypto.randomUUID(),
     });
   };
 
   const handleLogPortalVisibleChange = (nextVisible: boolean) => {
-    if (!activeLog || !canManageActiveLog) return;
+    if (!activeLog || !canManageActiveLog || activeLog.status !== 'published') return;
     setConflictError(null);
     setActionError(null);
-    if (activeLog.status === 'published') {
-      publishMutation.mutate({
-        projectId,
-        siteLogId: activeLog.id,
-        status: 'published',
-        portalVisible: nextVisible,
-        expectedUpdatedAt: activeLog.updatedAt,
-        idempotencyKey: crypto.randomUUID(),
-      });
-    } else {
-      togglePortalMutation.mutate({
-        projectId,
-        siteLogId: activeLog.id,
-        portalVisible: nextVisible,
-        idempotencyKey: crypto.randomUUID(),
-      });
-    }
+    publishMutation.mutate({
+      projectId,
+      siteLogId: activeLog.id,
+      status: 'published',
+      portalVisible: nextVisible,
+      expectedUpdatedAt: activeLog.updatedAt,
+      idempotencyKey: crypto.randomUUID(),
+    });
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -1363,9 +1404,8 @@ export function ProjectSiteLogsPanel({
       ) : (
         <div className="grid gap-4 lg:grid-cols-[minmax(280px,360px)_1fr]">
           {/* Chronological Site Log List */}
-          <div
+          <ul
             className="space-y-2.5"
-            role="list"
             aria-label={t('list.aria')}
             data-testid="site-logs-list"
           >
@@ -1374,60 +1414,64 @@ export function ProjectSiteLogsPanel({
               const hasInternalNotes =
                 item.blockers.trim().length > 0 || item.safetyNotes.trim().length > 0;
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSelectedLogId(item.id)}
-                  aria-current={selected ? 'true' : undefined}
-                  data-testid={`site-log-card-${item.id}`}
-                  className={cn(
-                    'w-full rounded-lg border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    selected
-                      ? 'border-primary bg-primary/5'
-                      : 'border-border bg-card hover:bg-muted/40',
-                  )}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <span className="text-xs font-semibold tabular-nums text-muted-foreground">
-                      {f.date(item.logDate)}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <Badge variant={siteLogStatusBadgeVariant(item.status)}>
-                        {t(`status.${item.status}`)}
-                      </Badge>
-                      <Badge variant={item.portalVisible ? 'brand' : 'secondary'}>
-                        {item.portalVisible ? t('badges.portalVisible') : t('badges.internalShort')}
-                      </Badge>
-                    </div>
-                  </div>
-
-                  <p className="mt-1.5 line-clamp-2 break-words text-sm font-semibold text-foreground">
-                    {item.title}
-                  </p>
-
-                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <Badge variant={siteLogWeatherBadgeVariant(item.weather)}>
-                      {t(`weather.${item.weather}`)}
-                    </Badge>
-                    <span className="tabular-nums">
-                      {t('list.crewCount', { count: String(item.crewCount) })}
-                    </span>
-                    <span className="tabular-nums">
-                      {t('list.photoCount', { count: String(item.photos.length) })}
-                    </span>
-                    {hasInternalNotes && (
-                      <Badge
-                        variant="warning"
-                        data-testid={`site-log-card-internal-indicator-${item.id}`}
-                      >
-                        {t('badges.hasInternalNotes')}
-                      </Badge>
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pendingSelectedIdRef.current = null;
+                      setSelectedLogId(item.id);
+                    }}
+                    aria-current={selected ? 'true' : undefined}
+                    data-testid={`site-log-card-${item.id}`}
+                    className={cn(
+                      'w-full rounded-lg border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      selected
+                        ? 'border-primary bg-primary/5'
+                        : 'border-border bg-card hover:bg-muted/40',
                     )}
-                  </div>
-                </button>
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-xs font-semibold tabular-nums text-muted-foreground">
+                        {f.date(item.logDate)}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant={siteLogStatusBadgeVariant(item.status)}>
+                          {t(`status.${item.status}`)}
+                        </Badge>
+                        <Badge variant={item.portalVisible ? 'brand' : 'secondary'}>
+                          {item.portalVisible ? t('badges.portalVisible') : t('badges.internalShort')}
+                        </Badge>
+                      </div>
+                    </div>
+
+                    <p className="mt-1.5 line-clamp-2 break-words text-sm font-semibold text-foreground">
+                      {item.title}
+                    </p>
+
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <Badge variant={siteLogWeatherBadgeVariant(item.weather)}>
+                        {t(`weather.${item.weather}`)}
+                      </Badge>
+                      <span className="tabular-nums">
+                        {t('list.crewCount', { count: String(item.crewCount) })}
+                      </span>
+                      <span className="tabular-nums">
+                        {t('list.photoCount', { count: String(item.photos.length) })}
+                      </span>
+                      {hasInternalNotes && (
+                        <Badge
+                          variant="warning"
+                          data-testid={`site-log-card-internal-indicator-${item.id}`}
+                        >
+                          {t('badges.hasInternalNotes')}
+                        </Badge>
+                      )}
+                    </div>
+                  </button>
+                </li>
               );
             })}
-          </div>
+          </ul>
 
           {/* Selected Site Log Detail + Photo Manager */}
           {activeLog && (
@@ -1557,8 +1601,8 @@ export function ProjectSiteLogsPanel({
                         </p>
                       </div>
                       <Switch
-                        checked={activeLog.portalVisible}
-                        disabled={publishMutation.isPending || togglePortalMutation.isPending}
+                        checked={activeLog.status === 'published' && activeLog.portalVisible}
+                        disabled={activeLog.status !== 'published' || publishMutation.isPending}
                         onCheckedChange={handleLogPortalVisibleChange}
                         aria-label={t('detail.portalShareToggleLabel')}
                         data-testid="site-log-detail-portal-switch"
@@ -1634,7 +1678,7 @@ export function ProjectSiteLogsPanel({
                         {beforePhotos.length > 1 && (
                           <NativeSelect
                             aria-label={t('photos.selectBeforeAria')}
-                            value={String(compareBeforeIdx)}
+                            value={String(Math.min(compareBeforeIdx, Math.max(0, beforePhotos.length - 1)))}
                             onChange={(e) => setCompareBeforeIdx(Number(e.target.value))}
                             className="[&>select]:min-h-11"
                           >
@@ -1648,7 +1692,7 @@ export function ProjectSiteLogsPanel({
                         {afterPhotos.length > 1 && (
                           <NativeSelect
                             aria-label={t('photos.selectAfterAria')}
-                            value={String(compareAfterIdx)}
+                            value={String(Math.min(compareAfterIdx, Math.max(0, afterPhotos.length - 1)))}
                             onChange={(e) => setCompareAfterIdx(Number(e.target.value))}
                             className="[&>select]:min-h-11"
                           >
@@ -1929,7 +1973,7 @@ export function ProjectSiteLogsPanel({
                                 {photo.filename} · {formatFileSize(photo.sizeBytes, locale)}
                               </p>
 
-                              {canEditActiveLog && (
+                              {canEditActiveLog && (canManageActiveLog || !photo.portalVisible) && (
                                 <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1">
                                   {confirmingDelete ? (
                                     <>
@@ -2037,6 +2081,8 @@ export function ProjectSiteLogsPanel({
         open={formDialogOpen}
         onOpenChange={setFormDialogOpen}
         onSaved={(saved, isNew) => {
+          setRecentSavedLog(saved);
+          pendingSelectedIdRef.current = saved.id;
           if (isNew) {
             setStatusFilter('all');
             setVisibilityFilter('all');

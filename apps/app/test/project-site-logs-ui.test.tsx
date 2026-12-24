@@ -405,7 +405,7 @@ function sampleSiteLogItem(
     blockers: 'SECRET_INTERNAL_BLOCKER: Thiếu 5 bao keo chà ron màu xám.',
     safetyNotes: 'SECRET_INTERNAL_SAFETY: Nhắc tổ điện mang dây an toàn khi đứng mép mái.',
     status: 'draft',
-    portalVisible: true,
+    portalVisible: false,
     publishedAt: null,
     createdBy: USER_1_ID,
     createdByName: 'Kỹ sư Minh',
@@ -816,14 +816,40 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
 
-    const log = sampleSiteLogItem();
-    rpcState.queryHandler = async (path) => {
-      if (path === 'projects.siteLogs.list') return sampleListResult([log], true);
-      if (path === 'projects.siteLogs.get') return sampleDetailResult({ siteLog: log });
+    const log1 = sampleSiteLogItem({ status: 'published', portalVisible: true, publishedAt: '2026-12-23T17:30:00Z' });
+    const log2PhotoId = '01900000-0000-7000-8000-000000039b99';
+    const log2 = sampleSiteLogItem({
+      id: LOG_2_ID,
+      logDate: '2026-12-24',
+      title: 'Nhật ký mới tạo',
+      status: 'draft',
+      portalVisible: false,
+      publishedAt: null,
+      photos: [
+        samplePhotoItem({
+          id: log2PhotoId,
+          siteLogId: LOG_2_ID,
+          photoKind: 'progress',
+          caption: 'Ảnh thi công ngày 24',
+          filename: 'day24.png',
+          portalVisible: false,
+        }),
+      ],
+    });
+    let currentItems = [log1];
+    rpcState.queryHandler = async (path, input) => {
+      if (path === 'projects.siteLogs.list') return sampleListResult(currentItems, true);
+      if (path === 'projects.siteLogs.get') {
+        const reqId = (input as { siteLogId?: string } | undefined)?.siteLogId;
+        const found = currentItems.find((item) => item.id === reqId) ?? currentItems[0]!;
+        return sampleDetailResult({ siteLog: found });
+      }
       return {};
     };
 
-    const doApiFetch = vi.fn(async () => {
+    const fetchedPhotoPaths: string[] = [];
+    const doApiFetch = vi.fn(async (path: string) => {
+      fetchedPhotoPaths.push(path);
       return new Response(new Blob(['img-data'], { type: 'image/png' }), {
         status: 200,
         headers: { 'content-type': 'image/png' },
@@ -842,8 +868,8 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
             projectStatus="active"
             canWrite={true}
             canManage={true}
-            initialListData={sampleListResult([log], true)}
-            initialDetailData={sampleDetailResult({ siteLog: log })}
+            initialListData={sampleListResult([log1], true)}
+            initialDetailData={sampleDetailResult({ siteLog: log1 })}
             doApiFetch={doApiFetch}
           />,
         ),
@@ -881,8 +907,9 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
     });
     expect(container.querySelector('[data-testid="site-log-date-exists-error"]')).not.toBeNull();
 
-    // Clear error and create successfully
+    // Clear error and create successfully -> verify newly created log stays selected & its photo loads
     rpcState.createError = null;
+    currentItems = [log2, log1];
     await act(async () => {
       titleInput!.closest('form')!.dispatchEvent({
         type: 'submit',
@@ -892,8 +919,19 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
       await flushAsync();
     });
     expect(rpcState.createCalls).toHaveLength(2);
+    expect(rpcState.createCalls[1]?.portalVisible).toBe(false);
+    await waitForAct(
+      () =>
+        container.querySelector(`[data-testid="site-log-card-${LOG_2_ID}"]`)?.getAttribute('aria-current') ===
+        'true',
+    );
+    expect(
+      container.querySelector(`[data-testid="site-log-card-${LOG_2_ID}"]`)?.getAttribute('aria-current'),
+    ).toBe('true');
+    await waitForAct(() => fetchedPhotoPaths.some((p) => p.includes(log2PhotoId)));
+    expect(fetchedPhotoPaths.some((p) => p.includes(log2PhotoId))).toBe(true);
 
-    // Re-select Log 1 to test publish + conflict + photos
+    // Switch back to Log 1 (published + portalVisible: true) to test unpublish invariant + 409 CONFLICT + photos
     await act(async () => {
       container.querySelector(`[data-testid="site-log-card-${LOG_1_ID}"]`)!.dispatchEvent({
         type: 'click',
@@ -902,8 +940,9 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
       });
       await flushAsync();
     });
+    await waitForAct(() => container.querySelector('[data-testid="site-log-publish-btn"]') !== null);
 
-    // 2. Publish with expectedUpdatedAt -> simulate 409 CONFLICT first
+    // 2. Unpublish with expectedUpdatedAt -> simulate 409 CONFLICT first
     rpcState.publishError = { code: 'CONFLICT', status: 409, message: 'Stale log' };
     await act(async () => {
       container.querySelector('[data-testid="site-log-publish-btn"]')!.dispatchEvent({
@@ -914,10 +953,13 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
       await flushAsync();
     });
     expect(rpcState.publishCalls).toHaveLength(1);
-    expect(rpcState.publishCalls[0]?.expectedUpdatedAt).toBe(log.updatedAt);
+    expect(rpcState.publishCalls[0]?.expectedUpdatedAt).toBe(log1.updatedAt);
+    expect(rpcState.publishCalls[0]?.status).toBe('draft');
+    // Unpublishing a portal-visible log MUST clear portalVisible to false (avoiding HTTP 422)
+    expect(rpcState.publishCalls[0]?.portalVisible).toBe(false);
     expect(container.querySelector('[data-testid="site-log-conflict-alert"]')).not.toBeNull();
 
-    // Refresh clears conflict and retry publish succeeds
+    // Refresh clears conflict and retry unpublish succeeds
     await act(async () => {
       container.querySelector('[data-testid="site-log-conflict-refresh-btn"]')!.dispatchEvent({
         type: 'click',
@@ -938,7 +980,8 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
       await flushAsync();
     });
     expect(rpcState.publishCalls).toHaveLength(2);
-    expect(rpcState.publishCalls[1]?.status).toBe('published');
+    expect(rpcState.publishCalls[1]?.status).toBe('draft');
+    expect(rpcState.publishCalls[1]?.portalVisible).toBe(false);
 
     // 3. Quick photo portal visibility toggle + photo delete
     await act(async () => {
@@ -1182,9 +1225,7 @@ describe('Wave 39B Slice 2 (#12337): ProjectPortalSiteLogs & PublicPortalView', 
     const view: ProjectPortalPublicViewOpen = {
       requiresEmailOtp: false,
       portalLabel: 'Cổng tiến độ Biệt thự Thảo Điền',
-      projectName: 'Biệt thự Thảo Điền',
-      projectStatus: 'active',
-      org: { name: 'Ludy Build Co.' },
+      org: 'Ludy Build Co.',
       brand: null,
       showDueDate: true,
       allowClientFeedback: false,
@@ -1201,7 +1242,7 @@ describe('Wave 39B Slice 2 (#12337): ProjectPortalSiteLogs & PublicPortalView', 
         'vi',
         <PublicPortalView
           token={PORTAL_TOKEN}
-          view={view}
+          state={{ kind: 'ok', view }}
           onRetry={() => undefined}
         />,
       ),
@@ -1256,8 +1297,9 @@ describe('Wave 39B Slice 2 (#12337): i18n parity, view mode & UI invariants', ()
         expect(match[0]).toContain('closeLabel=');
       }
       expect(src).not.toMatch(/(?<![\w:-])uppercase(?![\w-])/);
-      expect(src).not.toContain('credentials: \'include\'');
-      expect(src).not.toContain('credentials: "include"');
+      const codeWithoutLineComments = src.replace(/^\s*\/\/.*$/gm, '');
+      expect(codeWithoutLineComments).not.toContain("credentials: 'include'");
+      expect(codeWithoutLineComments).not.toContain('credentials: "include"');
     }
   });
 });
