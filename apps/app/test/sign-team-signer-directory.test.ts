@@ -63,11 +63,12 @@ function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
     createElement(
       QueryClientProvider,
       { client: qc },
-      createElement(
-        IntlProvider,
-        { locale, messages: catalog(locale), timeZone: 'Asia/Ho_Chi_Minh' },
-        node,
-      ),
+      createElement(IntlProvider, {
+        locale,
+        messages: catalog(locale),
+        timeZone: 'Asia/Ho_Chi_Minh',
+        children: node,
+      }),
     ),
   );
 }
@@ -75,12 +76,11 @@ function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
 function makeSigner(overrides: Partial<SignSignerRecord> = {}): SignSignerRecord {
   return {
     id: '01900000-0000-7000-8000-000000012401',
-    envelopeId: '01900000-0000-7000-8000-000000012484',
     routingOrder: 1,
     signerRole: 'signer',
     roleLabel: null,
     name: 'Nguyen Van An',
-    email: 'an@acme.vn',
+    email: 'an@example.com',
     phone: '0900000001',
     deliveryMode: 'email',
     requireEmailOtp: false,
@@ -106,19 +106,20 @@ describe('eSign Wave 43A: Workspace Team Member Picker in Signer Directory (#124
   it('merges active workspace members and deduplicates cleanly against past signers and CRM contacts', () => {
     const merged = mergeSignerDirectoryOptions(
       [
-        { name: 'Nguyen Van An', email: 'an@acme.vn', phone: '0901234567' },
-        { name: 'Tran Thi Bich', email: 'bich@partner.vn', phone: '0907654321' },
+        { name: 'Nguyen Van An', email: 'an@example.com', phone: '0900000001' },
+        { name: 'Tran Thi Bich', email: 'bich@example.org', phone: null },
       ],
       [
-        { name: 'Le Minh Tuan', email: 'tuan@acme.vn', phone: '0911222333' },
-        { name: 'Pham Quoc Bao', email: 'bao@client.vn', phone: '0988777666' },
+        { name: 'Tran Thi Bich', email: 'BICH@EXAMPLE.ORG', phone: '0900000002' },
+        { name: 'Le Minh Tuan', email: 'tuan@example.com', phone: '0900000003' },
+        { name: 'Pham Quoc Bao', email: 'bao@example.org', phone: '0900000004' },
       ],
       [
-        { userId: 'u-1', displayName: 'Nguyen Van An', email: 'AN@ACME.VN', role: 'owner' },
-        { userId: 'u-2', displayName: 'Le Minh Tuan', email: 'tuan@acme.vn', role: 'admin' },
-        { userId: 'u-3', displayName: 'Vo Thi Lan', email: 'lan@acme.vn', role: 'member' },
-        { userId: 'u-4', displayName: null, email: 'ops@acme.vn', role: 'viewer' },
-        { userId: 'u-5', displayName: 'Duplicate Lan', email: 'LAN@ACME.VN', role: 'member' },
+        { userId: 'u-1', displayName: 'Nguyen Van An', email: 'AN@EXAMPLE.COM', role: 'owner' },
+        { userId: 'u-2', displayName: 'Le Minh Tuan', email: 'tuan@example.com', role: 'admin' },
+        { userId: 'u-3', displayName: 'Vo Thi Lan', email: 'lan@example.com', role: 'member' },
+        { userId: 'u-4', displayName: null, email: 'ops@example.com', role: 'viewer' },
+        { userId: 'u-5', displayName: 'Duplicate Lan', email: 'LAN@EXAMPLE.COM', role: 'member' },
         { userId: 'u-6', displayName: '   ', email: '   ', role: 'member' },
       ],
     );
@@ -128,24 +129,25 @@ describe('eSign Wave 43A: Workspace Team Member Picker in Signer Directory (#124
     // Past signer who is also an active team member is deduplicated, tagged as team, and keeps phone.
     expect(merged[0]).toMatchObject({
       name: 'Nguyen Van An',
-      email: 'an@acme.vn',
-      phone: '0901234567',
+      email: 'an@example.com',
+      phone: '0900000001',
       source: 'team',
       memberRole: 'owner',
     });
 
-    // External past signer stays tagged as past.
+    // External past signer stays tagged as past and backfills missing phone from matching CRM contact.
     expect(merged[1]).toMatchObject({
       name: 'Tran Thi Bich',
-      email: 'bich@partner.vn',
+      email: 'bich@example.org',
+      phone: '0900000002',
       source: 'past',
     });
 
     // CRM contact who is also an active team member is deduplicated, tagged as team, and keeps phone.
     expect(merged[2]).toMatchObject({
       name: 'Le Minh Tuan',
-      email: 'tuan@acme.vn',
-      phone: '0911222333',
+      email: 'tuan@example.com',
+      phone: '0900000003',
       source: 'team',
       memberRole: 'admin',
     });
@@ -153,21 +155,21 @@ describe('eSign Wave 43A: Workspace Team Member Picker in Signer Directory (#124
     // External CRM contact stays tagged as crm.
     expect(merged[3]).toMatchObject({
       name: 'Pham Quoc Bao',
-      email: 'bao@client.vn',
+      email: 'bao@example.org',
       source: 'crm',
     });
 
     // Pure workspace members are appended with team source and role; null displayName falls back to email.
     expect(merged[4]).toMatchObject({
       name: 'Vo Thi Lan',
-      email: 'lan@acme.vn',
+      email: 'lan@example.com',
       phone: null,
       source: 'team',
       memberRole: 'member',
     });
     expect(merged[5]).toMatchObject({
-      name: 'ops@acme.vn',
-      email: 'ops@acme.vn',
+      name: 'ops@example.com',
+      email: 'ops@example.com',
       phone: null,
       source: 'team',
       memberRole: 'viewer',
@@ -186,7 +188,7 @@ describe('eSign Wave 43A: Workspace Team Member Picker in Signer Directory (#124
 
   it('renders SignerPanel directory quick-pick toggle when only team members are provided (VI and EN)', () => {
     const teamOptions = mergeSignerDirectoryOptions([], [], [
-      { userId: 'u-1', displayName: 'Vo Thi Lan', email: 'lan@acme.vn', role: 'admin' },
+      { userId: 'u-1', displayName: 'Vo Thi Lan', email: 'lan@example.com', role: 'admin' },
     ]);
 
     const viHtml = renderWithIntl(
@@ -231,7 +233,7 @@ describe('eSign Wave 43A: Workspace Team Member Picker in Signer Directory (#124
 
   it('renders CloneEnvelopeDialog cleanly with team directory options', () => {
     const teamOptions = mergeSignerDirectoryOptions([], [], [
-      { userId: 'u-1', displayName: 'Vo Thi Lan', email: 'lan@acme.vn', role: 'admin' },
+      { userId: 'u-1', displayName: 'Vo Thi Lan', email: 'lan@example.com', role: 'admin' },
     ]);
 
     const html = renderWithIntl(

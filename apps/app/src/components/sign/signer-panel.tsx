@@ -100,13 +100,22 @@ export function mergeSignerDirectoryOptions(
     const existingIdx = emailKey ? indexByEmail.get(emailKey) : undefined;
     if (existingIdx !== undefined) {
       const existing = out[existingIdx];
-      if (existing && source === 'team' && existing.source !== 'team') {
-        out[existingIdx] = {
-          ...existing,
-          key: `team:${dedupeKey}`,
-          source: 'team',
-          ...(memberRole ? { memberRole } : {}),
-        };
+      if (existing) {
+        const mergedPhone = existing.phone ?? phone;
+        const upgradeToTeam = source === 'team' && existing.source !== 'team';
+        if (mergedPhone !== existing.phone || upgradeToTeam) {
+          out[existingIdx] = {
+            ...existing,
+            phone: mergedPhone,
+            ...(upgradeToTeam
+              ? {
+                  key: `team:${dedupeKey}`,
+                  source: 'team',
+                  ...(memberRole ? { memberRole } : {}),
+                }
+              : {}),
+          };
+        }
       }
       return;
     }
