@@ -735,6 +735,12 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
           `oauth-${companyGrantId}`,
         ],
       );
+      await c.query(
+        `INSERT INTO ludy_kernel.agent_grant_wake
+           (org_id, grant_id, url, enabled, secret_sealed, secret_hint, schedule, created_by)
+         VALUES ($1, $2, 'https://hooks.example.com/ludy', true, '{"keyId":"test","envelope":"test"}'::jsonb, 'whk_00000001', 'off', $3)`,
+        [orgA.orgId, companyGrantId, orgA.owner],
+      );
     });
     await expect(
       workerRt.query(

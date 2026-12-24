@@ -1664,7 +1664,11 @@ BEGIN
   SELECT a.period_key, a.number INTO v_alloc
   FROM ludy_kernel.number_allocate(v_page.org_id, v_entity_id, 'crm.sales_order', v_today, 'crm.sales_order', v_order_id) a;
   v_year := CASE WHEN v_alloc.period_key ~ '^[0-9]{4}' THEN pg_catalog.substr(v_alloc.period_key, 1, 4) ELSE pg_catalog.to_char(v_today, 'YYYY') END;
-  v_order_number := 'DH-' OPERATOR(pg_catalog.||) v_year OPERATOR(pg_catalog.||) '-' OPERATOR(pg_catalog.||) pg_catalog.lpad(v_alloc.number::text, 4, '0');
+  v_order_number := 'DH-' OPERATOR(pg_catalog.||) v_year OPERATOR(pg_catalog.||) '-' OPERATOR(pg_catalog.||)
+    CASE
+      WHEN pg_catalog.length(v_alloc.number::text) >= 4 THEN v_alloc.number::text
+      ELSE pg_catalog.lpad(v_alloc.number::text, 4, '0')
+    END;
 
   -- Allocate unique VND VietQR payment transfer code (^LDYDH[A-Z0-9]{8}$).
   IF v_currency = 'VND' THEN

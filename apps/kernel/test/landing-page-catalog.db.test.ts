@@ -550,7 +550,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     const skippedPayload = await workerRt.query(
       'crm.whatsapp.template_send_read',
       { sendId: queuedWa.sendId },
-      { actor: { type: 'system' }, orgId: org.orgId },
+      { actor: { type: 'system', component: 'test.landing.catalog' }, orgId: org.orgId },
     );
     expect(skippedPayload).toBeNull();
     await admin(async (c) => {
