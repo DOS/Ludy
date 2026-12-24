@@ -59,7 +59,7 @@ import {
   type TranscribeConfig,
 } from '@ludy/agent';
 import type { AttachmentAiSource, AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits, UsageReserveResult } from '@ludy/kernel';
-import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
+import type { ConversationAwayReplyEnqueue, ConversationFaqReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import type { MediaMeasurer } from './meetings-measure.ts';
 import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_RAW_DATA_URL_FIT_BYTES, encodeVerifiedAvatarBytes, fetchChannelAvatarResult, type FetchAvatarDeps } from './channel-avatar-fetch.ts';
@@ -761,7 +761,12 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             const outcome = await readBackBusinessConnection(deps, deps.businessLookup, lookups, target, parsed.businessConnectionId);
             if (outcome !== 'known' && outcome !== 'limited') log(`a telegram business connection read back: ${outcome}`);
           }
-          const done = await deps.runtime.execute<{ stored: number; deferred?: number; awayReplyCandidates?: ConversationAwayReplyEnqueue[] }>(
+          const done = await deps.runtime.execute<{
+            stored: number;
+            deferred?: number;
+            awayReplyCandidates?: ConversationAwayReplyEnqueue[];
+            faqReplyCandidates?: ConversationFaqReplyEnqueue[];
+          }>(
             'kernel.conversation.ingest',
             {
               connectionId: target.connectionId,
@@ -789,7 +794,23 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               }
             }
           }
+          const faqRepliedConversations = new Set<string>();
+          for (const candidate of done.faqReplyCandidates ?? []) {
+            try {
+              const faqRes = await deps.runtime.execute<{ queued: boolean; messageId: string | null; ruleId: string | null }>(
+                'kernel.conversation.faq_reply_enqueue',
+                candidate,
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+              if (faqRes.queued) faqRepliedConversations.add(candidate.conversationId);
+            } catch (faqError) {
+              const code = faqError instanceof DomainError ? faqError.code : 'UNKNOWN';
+              log(`faq auto-reply enqueue skipped (${notice.provider}, ${code})`);
+            }
+          }
           for (const candidate of done.awayReplyCandidates ?? []) {
+            // FAQ rule already queued a fixed reply for this inbound message: suppress away reply to avoid double auto-replies.
+            if (faqRepliedConversations.has(candidate.conversationId)) continue;
             try {
               await deps.runtime.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId: target.orgId });
             } catch (awayError) {

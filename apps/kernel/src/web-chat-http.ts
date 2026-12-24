@@ -601,6 +601,7 @@ export function renderWebChatWidgetScript(): string {
 
     var session = loadSession();
     var renderedSeqs = {};
+    var renderedClientIds = {};
     var pendingById = {};
     var lastSeq = 0;
     var lastActivityAt = Date.now();
@@ -685,6 +686,7 @@ export function renderWebChatWidgetScript(): string {
       session = null;
       lastSeq = 0;
       renderedSeqs = {};
+      renderedClientIds = {};
       pendingById = {};
       try { window.localStorage.removeItem(storageKey); } catch (e) {}
       while (list.firstChild) list.removeChild(list.firstChild);
@@ -767,9 +769,12 @@ export function renderWebChatWidgetScript(): string {
               renderedSeqs[msg.seq] = true;
               if (msg.seq > lastSeq) lastSeq = msg.seq;
               lastActivityAt = Date.now();
-              if (msg.direction === 'in' && msg.clientMessageId && pendingById[msg.clientMessageId]) {
-                delete pendingById[msg.clientMessageId];
-                continue;
+              if (msg.direction === 'in' && msg.clientMessageId) {
+                renderedClientIds[msg.clientMessageId] = true;
+                if (pendingById[msg.clientMessageId]) {
+                  delete pendingById[msg.clientMessageId];
+                  continue;
+                }
               }
               var meta = msg.direction === 'in' ? t.sent : (msg.deliveryState === 'read' ? t.read : null);
               addBubble(msg.direction, String(msg.body || ''), meta);
@@ -905,9 +910,13 @@ export function renderWebChatWidgetScript(): string {
             contactWrap.style.display = 'none';
           }
           lastActivityAt = Date.now();
-          var rendered = addBubble('in', text, t.sent);
-          if (ack && typeof ack.clientMessageId === 'string') {
-            pendingById[ack.clientMessageId] = rendered;
+          var ackId = ack && typeof ack.clientMessageId === 'string' ? ack.clientMessageId : null;
+          if (!ackId || !renderedClientIds[ackId]) {
+            var rendered = addBubble('in', text, t.sent);
+            if (ackId) {
+              renderedClientIds[ackId] = true;
+              pendingById[ackId] = rendered;
+            }
           }
           window.setTimeout(pollMessages, 1500);
         })

@@ -263,10 +263,7 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
-  // #12306 (Wave E4, Step 0): org-scoped deterministic Inbox FAQ auto-reply rules, per-conversation/rule cooldown hit log, and tainted Uy/Dy repeated-question suggestions (user/system read; owner/admin or system write). Land before their migration.
-  'ludy_kernel.conversation_faq_hit',
-  'ludy_kernel.conversation_faq_rule',
-  'ludy_kernel.conversation_faq_suggestion',
+  // #12306 (Wave E4, Step 0 #12319 -> Step 1): ludy_kernel.conversation_faq_hit, ludy_kernel.conversation_faq_rule, and ludy_kernel.conversation_faq_suggestion graduated to active RLS checks.
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_session (MACHINERY) and ludy_kernel.web_chat_widget graduated to active RLS checks.
   // #12196 (Phase A2, Step 0 #12197 -> Step 1): ludy_kernel.member_nav_prefs graduated to active RLS checks.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.

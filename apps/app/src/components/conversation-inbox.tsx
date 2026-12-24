@@ -3010,7 +3010,15 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const canWriteThread = canWrite && (detail.conversation.kind === 'comment_thread' || canWriteDirect);
   // A customer message names its own author (in a comment thread the replies are other people's), else the thread's contact.
   const customer = m.authorName ?? (m.authorTail ? t('anonymous', { tail: m.authorTail }) : contact);
-  const author = mine ? (m.authorKind === 'member' ? (m.authorUserId === userId ? t('you') : (members.find((x) => x.userId === m.authorUserId)?.displayName ?? t('member'))) : t('platformSide')) : customer;
+  const author = mine
+    ? m.authorKind === 'member'
+      ? m.authorUserId === userId
+        ? t('you')
+        : (members.find((x) => x.userId === m.authorUserId)?.displayName ?? t('member'))
+      : m.isAutoReply
+        ? t('autoReplyAuthor')
+        : t('platformSide')
+    : customer;
   const settle = useMutation({
     mutationFn: (action: 'retry' | 'mark_sent') => client.conversations.settle({ messageId: m.id, action }),
     onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
@@ -3062,6 +3070,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const [showQuoted, setShowQuoted] = useState(false);
   const email = detail.conversation.kind === 'email' && !mine && !m.removed ? splitQuoted(m.body) : null;
   const hasMetaOrActions =
+    m.isAutoReply === true ||
     m.templateKind === 'zalo_share_info' ||
     Boolean(m.sendState && m.sendState !== 'sent') ||
     Boolean(m.sendErrorCode && (m.sendState === 'failed' || m.sendState === 'unknown')) ||
@@ -3137,6 +3146,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
           )}
           {hasMetaOrActions && (
             <div className="flex flex-wrap items-center gap-1.5">
+              {m.isAutoReply && (
+                <Badge variant="outline" data-testid="conversation-auto-reply-badge">
+                  {m.autoReplyKind === 'faq' ? t('autoReplyBadge.faq') : t('autoReplyBadge.away')}
+                </Badge>
+              )}
               {m.templateKind === 'zalo_share_info' && (
                 <Badge variant="outline" data-testid="conversation-share-info-badge">
                   {t('shareInfo.cardBadge')}

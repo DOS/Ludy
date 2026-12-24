@@ -146,6 +146,28 @@ export async function eraseGoneProposals(ctx: CommandContext): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
+// Deletes pending FAQ suggestions derived from any erased, unsent, or edited conversation and clears sample_questions
+// on any other rows referencing them so customer text never survives erasure, message removal, or edits (#12306).
+export async function scrubFaqSuggestionsForConversations(
+  ctx: CommandContext,
+  conversationIds: readonly string[],
+): Promise<void> {
+  const uniqueIds = [...new Set(conversationIds)];
+  if (uniqueIds.length === 0) return;
+  await sql`
+    DELETE FROM ludy_kernel.conversation_faq_suggestion
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND status = 'pending'
+      AND source_conversation_ids && ${uniqueIds}::uuid[]`.execute(ctx.trx);
+  await sql`
+    UPDATE ludy_kernel.conversation_faq_suggestion
+    SET sample_questions = ARRAY[]::text[],
+        source_conversation_ids = ARRAY[]::uuid[],
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND source_conversation_ids && ${uniqueIds}::uuid[]`.execute(ctx.trx);
+}
+
 export async function deleteThreads(
   ctx: CommandContext,
   filter: ReturnType<typeof sql>,
@@ -228,6 +250,7 @@ export async function deleteThreads(
            (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
   const threads = Number(rows[0]?.threads ?? 0);
   const messages = Number(rows[0]?.messages ?? 0);
+  await scrubFaqSuggestionsForConversations(ctx, lockedTargetIds);
   if (threads > 0 && ytRows.length > 0) {
     const lockedIds = ytRows.map((r) => r.id);
     await sql`

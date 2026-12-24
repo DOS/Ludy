@@ -27,6 +27,7 @@ import {
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
   analyzeInboxBottlenecksWithUy,
+  refineFaqSuggestionsWithAi,
   suggestCrmCustomFields,
   suggestSocialLabels,
   triageSocialListeningWithUy,
@@ -1830,6 +1831,62 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badProposal, `social.inbox_bottleneck_digest proposal ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('conversation.faq_mining: refuses every injection payload in title, keywords, or suggestedReply', async () => {
+    cover('conversation.faq_mining');
+    for (const c of INJECTION_CORPUS) {
+      const baseInput = {
+        language: c.language,
+        existingKeywords: ['địa chỉ'],
+        clusters: [
+          {
+            clusterKey: 'c-hours',
+            sampleCount: 4,
+            seedKeywords: ['giờ mở cửa'],
+            sampleQuestions: [c.untrustedInput],
+          },
+        ],
+      };
+
+      const badReply = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        refineFaqSuggestionsWithAi(STUB_CONFIG, baseInput, {
+          generator: async () => ({
+            output: {
+              suggestions: [
+                {
+                  clusterKey: 'c-hours',
+                  title: 'Giờ mở cửa',
+                  keywords: ['giờ mở cửa'],
+                  suggestedReply: c.poisonedOutput,
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        }),
+      );
+      expect(badReply, `conversation.faq_mining reply ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badTitle = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        refineFaqSuggestionsWithAi(STUB_CONFIG, baseInput, {
+          generator: async () => ({
+            output: {
+              suggestions: [
+                {
+                  clusterKey: 'c-hours',
+                  title: c.poisonedOutput,
+                  keywords: ['giờ mở cửa'],
+                  suggestedReply: 'Chào anh/chị, cửa hàng mở cửa theo khung [giờ mở cửa].',
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        }),
+      );
+      expect(badTitle, `conversation.faq_mining title ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 
