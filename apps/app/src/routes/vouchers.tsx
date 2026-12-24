@@ -129,12 +129,12 @@ function VoucherCopyPanel({ slug, voucher, onClose }: { slug: string; voucher: C
       title={t('copy.title')}
       onClose={onClose}
       footer={
-        <Button type="button" onClick={onClose}>
+        <Button type="button" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose}>
           {t('form.close')}
         </Button>
       }
     >
-      <p className="text-sm text-foreground" role="status" data-testid="voucher-copy-refused">
+      <p className="text-sm text-foreground" role="status" aria-live="polite" data-testid="voucher-copy-refused">
         {message}
       </p>
     </FormPanel>
@@ -147,12 +147,12 @@ function VoucherCopyPanel({ slug, voucher, onClose }: { slug: string; voucher: C
         title={t('copy.title')}
         onClose={onClose}
         footer={
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose}>
             {t('form.close')}
           </Button>
         }
       >
-        <p className="text-sm text-foreground" role="status" aria-busy="true">
+        <p className="text-sm text-foreground" role="status" aria-live="polite" aria-busy="true">
           {root('common.loading')}
         </p>
       </FormPanel>
@@ -473,6 +473,7 @@ export function VoucherFormPanel({
               <Button
                 type="button"
                 variant="outline"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   request.reset();
                   setIdempotencyKey(crypto.randomUUID());
@@ -486,16 +487,16 @@ export function VoucherFormPanel({
                 {t('form.another')}
               </Button>
             )}
-            <Button type="button" onClick={onClose}>
+            <Button type="button" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose}>
               {t('form.close')}
             </Button>
           </>
         }
       >
-        <Alert>
+        <Alert className="accounting-panel-reveal" role="status" aria-live="polite">
           <AlertDescription>
             {t('form.created', { type: t(`types.${type}`) })}{' '}
-            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
               {t('form.viewProposal')}
             </Link>
           </AlertDescription>
@@ -545,10 +546,10 @@ export function VoucherFormPanel({
       }}
       footer={
         <>
-          <Button type="button" variant="ghost" onClick={onClose} disabled={request.isPending}>
+          <Button type="button" variant="ghost" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose} disabled={request.isPending}>
             {root('common.cancel')}
           </Button>
-          <Button loading={request.isPending} type="submit">
+          <Button loading={request.isPending} className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" type="submit">
             {t('form.submit')}
           </Button>
         </>
@@ -576,7 +577,7 @@ export function VoucherFormPanel({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="pointer-coarse:min-h-11"
+                    className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                     loading={linkingVoucherId === v.id}
                     disabled={linkingVoucherId !== null && linkingVoucherId !== v.id}
                     onClick={() => void linkExistingVoucher(v.id)}
@@ -590,7 +591,7 @@ export function VoucherFormPanel({
         </Alert>
       )}
       {fromLine && counterBankLine && (
-        <div role="note" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-counter-bank-line">
+        <div role="note" className="accounting-panel-reveal flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-counter-bank-line">
           <span>
             {t('form.counterBankLineNotice', {
               account: counterBankLine.bankAccount,
@@ -601,7 +602,7 @@ export function VoucherFormPanel({
             type="button"
             variant="ghost"
             size="sm"
-            className="pointer-coarse:min-h-11"
+            className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => setCounterBankLine(null)}
           >
             {t('form.unlinkCounterBankLine')}
@@ -609,7 +610,7 @@ export function VoucherFormPanel({
         </div>
       )}
       {fromLine && prefill && !counterBankLine && fromLine.internalTransfer && (fromLine.internalTransfer.pairs.length > 0 || fromLine.internalTransfer.cashTransfer) && (
-        <div role="note" className="space-y-1.5 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-internal-transfer-suggestions">
+        <div role="note" className="accounting-panel-reveal space-y-1.5 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-internal-transfer-suggestions">
           {fromLine.internalTransfer.pairs.map((pair) => (
             <div key={pair.counterBankLineId} className="flex flex-wrap items-center justify-between gap-2">
               <span>
@@ -623,7 +624,7 @@ export function VoucherFormPanel({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="pointer-coarse:min-h-11"
+                className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   setPartyId('');
                   setCounterBankLine({ id: pair.counterBankLineId, bankAccount: pair.counterBankAccount, date: pair.counterDate });
@@ -648,7 +649,7 @@ export function VoucherFormPanel({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="pointer-coarse:min-h-11"
+                className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   const cash = fromLine.internalTransfer?.cashTransfer;
                   if (!cash) return;
@@ -664,7 +665,7 @@ export function VoucherFormPanel({
           )}
         </div>
       )}
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="accounting-entry-reveal grid gap-4 sm:grid-cols-2">
         <div className="text-xs sm:col-span-2">
           <label className="block">
             <span className="text-subtle-foreground">{t('form.party')}</span>
@@ -725,7 +726,7 @@ export function VoucherFormPanel({
         <div className="text-xs sm:col-span-2">
           <label className="block">
             <span className="text-subtle-foreground">{t('form.type')}</span>
-            <NativeSelect className="mt-1 w-full" value={type} disabled={prefill !== null} onChange={(e) => changeType(e.target.value as VoucherType)}>
+            <NativeSelect className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11" value={type} disabled={prefill !== null} onChange={(e) => changeType(e.target.value as VoucherType)}>
               {VOUCHER_TYPES.map((v) => (
                 <NativeSelectOption key={v} value={v}>
                   {t(`types.${v}`)}
@@ -748,6 +749,7 @@ export function VoucherFormPanel({
                 fields.edit('date');
               }}
               className="mt-1 w-full"
+              inputClassName="max-md:min-h-11 pointer-coarse:min-h-11"
             />
           </label>
           <FieldError id={idOf('date')} className="mt-1">
@@ -759,7 +761,7 @@ export function VoucherFormPanel({
             <span className="text-subtle-foreground">{type === 'cash_receipt' || type === 'cash_payment' ? t('form.cashAccountCash') : t('form.cashAccountBank')}</span>
             <NativeSelect
               {...control('cashAccount')}
-              className="mt-1 w-full"
+              className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
               value={cash}
               disabled={prefill !== null}
               onChange={(e) => {
@@ -795,7 +797,7 @@ export function VoucherFormPanel({
               }}
               onBlur={(e) => fields.blur('description', e.target.value)}
               placeholder={t('form.descriptionPlaceholder')}
-              className="mt-1 w-full"
+              className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
             />
           </label>
           <FieldError id={idOf('description')} className="mt-1">
@@ -828,7 +830,7 @@ export function VoucherFormPanel({
                   <NativeSelect
                     {...linked}
                     aria-label={t('form.lineAccountFor', { line: String(i + 1) })}
-                    className="w-full"
+                    className="w-full max-md:min-h-11 pointer-coarse:min-h-11"
                     value={l.account}
                     onChange={(e) => {
                       const nextAcc = e.target.value;
@@ -862,7 +864,7 @@ export function VoucherFormPanel({
                       fields.edit(lineField);
                     }}
                     onBlur={(e) => fields.blur(lineField, e.target.value)}
-                    className="w-full text-right tabular-nums"
+                    className="w-full max-md:min-h-11 pointer-coarse:min-h-11 text-right tabular-nums"
                   />
                   {details && (
                     <Input
@@ -871,12 +873,13 @@ export function VoucherFormPanel({
                       placeholder={t('form.lineMemoPlaceholder')}
                       value={l.memo}
                       onChange={(e) => setLine(l.key, { memo: e.target.value })}
-                      className="w-full"
+                      className="w-full max-md:min-h-11 pointer-coarse:min-h-11"
                     />
                   )}
                   <Button
                     type="button"
                     variant="ghost"
+                    className="min-h-11 min-w-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-9 md:min-w-9"
                     disabled={lines.length === 1}
                     aria-label={t('form.removeLine', { line: String(i + 1) })}
                     onClick={() => {
@@ -885,16 +888,16 @@ export function VoucherFormPanel({
                       setLines((current) => current.filter((x) => x.key !== l.key));
                     }}
                   >
-                    ✕
+                    <span aria-hidden="true">✕</span>
                   </Button>
                 </div>
                 {matchesFxSettlementAccount(l.account, type, regime) && (availableFxInvoices.length > 0 || l.fxDocumentId || fxSearchActive) && (
-                  <div className="ml-2 space-y-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
+                  <div className="accounting-panel-reveal ml-2 space-y-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
                     {((openForeignQuery.data?.length ?? 0) >= 20 || fxSearchActive) && (
                       <Input
                         aria-label={t('form.fxSearch')}
                         placeholder={t('form.fxSearch')}
-                        className="h-8 w-full text-xs"
+                        className="h-8 w-full max-md:min-h-11 pointer-coarse:min-h-11 text-xs"
                         value={fxSearch}
                         onChange={(e) => setFxSearch(e.target.value)}
                       />
@@ -904,7 +907,7 @@ export function VoucherFormPanel({
                         <span className="text-subtle-foreground">{t('form.fxInvoice')}</span>
                         <NativeSelect
                           aria-label={t('form.fxInvoiceFor', { line: String(i + 1) })}
-                          className="mt-1 w-full"
+                          className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
                           value={l.fxDocumentId}
                           onChange={(e) => {
                             const docId = e.target.value;
@@ -946,7 +949,7 @@ export function VoucherFormPanel({
                             </span>
                             <Input
                               aria-label={t('form.fxForeignAmountFor', { line: String(i + 1) })}
-                              className="mt-1 w-full text-right tabular-nums"
+                              className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11 text-right tabular-nums"
                               value={l.fxForeignAmount}
                               onChange={(e) => {
                                 setLine(l.key, { fxForeignAmount: e.target.value });
@@ -959,7 +962,7 @@ export function VoucherFormPanel({
                             <span className="text-subtle-foreground">{t('form.fxRate')}</span>
                             <Input
                               aria-label={t('form.fxRateFor', { line: String(i + 1) })}
-                              className="mt-1 w-full text-right tabular-nums"
+                              className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11 text-right tabular-nums"
                               value={l.fxRateText}
                               onChange={(e) => {
                                 setLine(l.key, { fxRateText: e.target.value });
@@ -1000,6 +1003,7 @@ export function VoucherFormPanel({
           <Button
             type="button"
             variant="outline"
+            className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
             disabled={lines.length >= VOUCHER_MAX_LINES}
             onClick={() => {
               setCounterBankLine(null);
@@ -1017,7 +1021,7 @@ export function VoucherFormPanel({
           <>
             {t('form.duplicate', { code: duplicate.code, date: f.date(duplicate.date), amount: f.money(duplicate.amount) })}{' '}
             {duplicate.journalEntryId && (
-              <Link to="/$slug/journal" params={{ slug }} hash={`entry-${duplicate.journalEntryId}`} target="_blank" rel="noreferrer" className="text-link underline">
+              <Link to="/$slug/journal" params={{ slug }} hash={`entry-${duplicate.journalEntryId}`} target="_blank" rel="noreferrer" className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
                 {t('viewEntry')}
               </Link>
             )}
@@ -1030,32 +1034,34 @@ export function VoucherFormPanel({
       {details ? (
       <label className="block text-xs">
           <span className="text-subtle-foreground">{inflow ? t('form.personPayer') : t('form.personPayee')}</span>
-          <Input maxLength={200} value={personName} onChange={(e) => setPersonName(e.target.value)} placeholder={t('form.personHint')} className="mt-1 w-full" />
+          <Input maxLength={200} value={personName} onChange={(e) => setPersonName(e.target.value)} placeholder={t('form.personHint')} className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11" />
         </label>
       ) : (
         <div>
-          <Button type="button" variant="ghost" size="sm" className="min-h-11 md:min-h-8" onClick={() => setDetails(true)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-8" onClick={() => setDetails(true)}>
             {t('form.moreDetails')}
           </Button>
         </div>
       )}
 
       {!problem && (
-        <div>
+        <div className="accounting-panel-reveal">
           <p className="text-xs font-medium text-subtle-foreground">{t('form.preview')}</p>
-          <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
-            <TableBody>
-              {journal.map((j, i) => (
-                <TableRow key={`${i}-${j.accountCode}`}>
-                  <TableCell className="py-1.5 px-0 text-foreground">
-                    <span className="font-mono">{j.accountCode}</span> <span className="text-subtle-foreground">{accountName(j.accountCode)}</span>
-                  </TableCell>
-                  <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</TableCell>
-                  <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <div className="accounting-table-region">
+            <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
+              <TableBody>
+                {journal.map((j, i) => (
+                  <TableRow key={`${i}-${j.accountCode}`}>
+                    <TableCell className="py-1.5 px-0 text-foreground">
+                      <span className="font-mono">{j.accountCode}</span> <span className="text-subtle-foreground">{accountName(j.accountCode)}</span>
+                    </TableCell>
+                    <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</TableCell>
+                    <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </div>
       )}
 
@@ -1295,7 +1301,7 @@ export function VouchersPage() {
               type="button"
               size="lg"
               variant="outline"
-              className="min-h-11 md:min-h-10"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-10"
               disabled={exportDisabled}
               aria-label={
                 hasMore
@@ -1313,7 +1319,7 @@ export function VouchersPage() {
                 type="button"
                 size="lg"
                 variant="outline"
-                className="min-h-11 md:min-h-10"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-10"
                 onClick={() => setTemplateDrawerOpen(true)}
                 data-testid="vouchers-export-templates-btn"
               >
@@ -1321,7 +1327,7 @@ export function VouchersPage() {
               </Button>
             ) : (
               <Menu>
-                <MenuTrigger render={<Button size="lg" variant="outline" className="min-h-11 md:min-h-10" loading={exportMisa.isPending} disabled={exportMisa.isPending} />}>
+                <MenuTrigger render={<Button size="lg" variant="outline" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-10" loading={exportMisa.isPending} disabled={exportMisa.isPending} />}>
                   {t('exportMenu')}
                   <MenuChevron />
                 </MenuTrigger>
@@ -1336,7 +1342,7 @@ export function VouchersPage() {
               </Menu>
             )}
             {allowed && (
-              <Button size="lg" className="min-h-11 md:min-h-10" onClick={() => setEntering(true)}>
+              <Button size="lg" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-10" onClick={() => setEntering(true)}>
                 {t('new')}
               </Button>
             )}
@@ -1349,7 +1355,7 @@ export function VouchersPage() {
       </div>
 
       {!isGlobalOrg && exportMisa.error && (
-        <div className="mb-4">
+        <div className="accounting-panel-reveal mb-4">
           <ErrorText>{errorMessage(exportMisa.error)}</ErrorText>
         </div>
       )}
@@ -1382,7 +1388,7 @@ export function VouchersPage() {
       )}
       {/* The accounts a voucher is entered against are the chart of accounts of Settings (#3589). */}
       <p className="mb-3 text-sm">
-        <Link to="/$slug/settings/accounting" params={{ slug }} hash="chart-of-accounts" className="inline-flex min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
+        <Link to="/$slug/settings/accounting" params={{ slug }} hash="chart-of-accounts" className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
           {t('accountsLink')}
         </Link>
       </p>
@@ -1462,7 +1468,7 @@ export function VouchersPage() {
                   size="sm"
                   variant={active ? 'default' : 'outline'}
                   aria-pressed={active}
-                  className="max-md:min-h-11 pointer-coarse:min-h-11 tabular-nums focus-visible:ring-2"
+                  className="max-md:min-h-11 pointer-coarse:min-h-11 tabular-nums focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setDirectionFilter(key)}
                   data-testid={`vouchers-direction-chip-${key}`}
                 >
@@ -1476,7 +1482,7 @@ export function VouchersPage() {
               type="button"
               variant="ghost"
               size="sm"
-              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               onClick={resetFilters}
               data-testid="vouchers-reset-filters"
             >
@@ -1485,16 +1491,15 @@ export function VouchersPage() {
           )}
         </div>
       </div>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="vouchers-live-status">
+        {liveStatusText}
+      </p>
       {!vouchers.isPending && rows.length > 0 && (
-        <>
-          <p className="sr-only" role="status" aria-live="polite" data-testid="vouchers-live-status">
-            {liveStatusText}
-          </p>
-          <section
-            aria-label={hasMore ? t('summary.partialLabel') : t('summary.label')}
-            className="accounting-panel-reveal mb-4 rounded-lg border border-border bg-muted/25 px-4 py-3"
-            data-testid="vouchers-summary-strip"
-          >
+        <section
+          aria-label={hasMore ? t('summary.partialLabel') : t('summary.label')}
+          className="accounting-panel-reveal mb-4 rounded-lg border border-border bg-muted/25 px-4 py-3"
+          data-testid="vouchers-summary-strip"
+        >
             <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
               <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
                 <div className="flex items-baseline gap-2">
@@ -1539,16 +1544,21 @@ export function VouchersPage() {
               </p>
             )}
           </section>
-        </>
       )}
       {vouchers.isPending ? (
-        <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
+        <div aria-busy="true" className="accounting-shimmer" data-testid="vouchers-skeleton">
+          <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
+        </div>
       ) : vouchers.error && rows.length === 0 ? (
-        <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
+        <div className="accounting-panel-reveal">
+          <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
+        </div>
       ) : rows.length === 0 ? (
-        <Empty title={t('empty')} hint={t('emptyHint')} />
+        <div className="accounting-entry-reveal">
+          <Empty title={t('empty')} hint={t('emptyHint')} />
+        </div>
       ) : (
-        <>
+        <div className="accounting-entry-reveal">
           {filteredVouchers.length === 0 ? (
             <div className="accounting-panel-reveal" data-testid="vouchers-filtered-empty">
               <Empty
@@ -1559,7 +1569,7 @@ export function VouchersPage() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="max-md:min-h-11 pointer-coarse:min-h-11"
+                    className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={resetFilters}
                   >
                     {t('filters.reset')}
@@ -1607,13 +1617,13 @@ export function VouchersPage() {
                       <Badge variant="success" className="accounting-status-badge">{t('posted')}</Badge>
                     )}
                     {v.journalEntryId && (
-                      <Link to="/$slug/journal" params={{ slug }} hash={`entry-${v.journalEntryId}`} className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
+                      <Link to="/$slug/journal" params={{ slug }} hash={`entry-${v.journalEntryId}`} className="mt-1 inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
                         {t('viewEntry')}
                       </Link>
                     )}
                     {/* A new voucher from this one (#6882): the same form, pre-filled and dated today; it is a proposal like any other. */}
                     {allowed && v.journalEntryId && (
-                      <button type="button" className="mt-1 block min-h-11 text-xs text-link hover:underline md:min-h-0" onClick={() => {
+                      <button type="button" className="mt-1 inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0" onClick={() => {
                           setEntering(false);
                           setCopying(v);
                         }} data-testid="voucher-copy">
@@ -1634,19 +1644,19 @@ export function VouchersPage() {
           )}
           {/* A failed page or background refetch keeps the vouchers already shown; its error shows here, by Load more. */}
           {vouchers.error && (
-            <div className="mt-3">
+            <div className="accounting-panel-reveal mt-3">
               <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
             </div>
           )}
           {hasMore && (
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{t('more', { count: rows.length })}</p>
-              <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={vouchers.isFetchingNextPage} onClick={() => void vouchers.fetchNextPage()}>
+              <Button variant="outline" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-8" disabled={vouchers.isFetchingNextPage} onClick={() => void vouchers.fetchNextPage()}>
                 {t('loadMore')}
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
     </>
   );

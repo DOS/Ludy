@@ -89,11 +89,11 @@ export function AddSubAccountDialog({
     >
       {/* The name first: it is what the owner knows ("Vietcombank"); the parent and the code follow from it. */}
       <Field label={t('name')}>
-        {(control) => <Input {...control} className="max-md:min-h-11" required maxLength={200} placeholder={isGlobal ? t('globalNamePlaceholder') : t('namePlaceholder')} value={name} onChange={(e) => setName(e.target.value)} />}
+        {(control) => <Input {...control} className="max-md:min-h-11 pointer-coarse:min-h-11" required maxLength={200} placeholder={isGlobal ? t('globalNamePlaceholder') : t('namePlaceholder')} value={name} onChange={(e) => setName(e.target.value)} />}
       </Field>
       <Field label={t('parent')}>
         {(control) => (
-          <NativeSelect {...control} className="max-md:min-h-11" value={parentCode} required onChange={(e) => pickParent(e.target.value)}>
+          <NativeSelect {...control} className="max-md:min-h-11 pointer-coarse:min-h-11" value={parentCode} required onChange={(e) => pickParent(e.target.value)}>
             <NativeSelectOption value="">{t('pickParent')}</NativeSelectOption>
             {parents.map((a) => (
               <NativeSelectOption key={a.code} value={a.code}>
@@ -104,7 +104,7 @@ export function AddSubAccountDialog({
         )}
       </Field>
       <Field label={t('code')}>
-        {(control) => <Input {...control} className="font-mono max-md:min-h-11" required maxLength={31} placeholder={isGlobal ? (parentCode ? `${parentCode}.CHECKING` : undefined) : t('codePlaceholder')} value={code} onChange={(e) => setCode(e.target.value)} />}
+        {(control) => <Input {...control} className="font-mono max-md:min-h-11 pointer-coarse:min-h-11" required maxLength={31} placeholder={isGlobal ? (parentCode ? `${parentCode}.CHECKING` : undefined) : t('codePlaceholder')} value={code} onChange={(e) => setCode(e.target.value)} />}
       </Field>
       <DuplicateHint testId="account-code-duplicate">{repeated ? t('duplicate', { code: repeated.code, name: repeated.name }) : null}</DuplicateHint>
       {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
@@ -138,11 +138,11 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
             }}
           >
             <span className="shrink-0 py-1.5 font-mono text-foreground">{account.code}</span>
-            <Input className="min-w-40 flex-1 max-md:min-h-11" required maxLength={200} aria-label={t('renameOf', { code: account.code })} value={name} onChange={(e) => setName(e.target.value)} />
-            <Button type="submit" variant="outline" size="sm" className="max-md:min-h-11" loading={update.isPending}>
+            <Input className="min-w-40 flex-1 max-md:min-h-11 pointer-coarse:min-h-11" required maxLength={200} aria-label={t('renameOf', { code: account.code })} value={name} onChange={(e) => setName(e.target.value)} />
+            <Button type="submit" variant="outline" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" loading={update.isPending}>
               {t('save')}
             </Button>
-            <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setRenaming(false)}>
+            <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setRenaming(false)}>
               {tc('cancel')}
             </Button>
           </form>
@@ -163,17 +163,17 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
             )}
             {canManage && (
               <>
-                <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={update.isPending} onClick={() => setRenaming(true)} aria-label={t('renameOf', { code: account.code })}>
+                <Button variant="ghost" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" disabled={update.isPending} onClick={() => setRenaming(true)} aria-label={t('renameOf', { code: account.code })}>
                   {t('rename')}
                 </Button>
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="max-md:min-h-11"
+                  className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   loading={update.isPending && update.variables?.active !== undefined}
                   disabled={update.isPending}
                   onClick={() => update.mutate({ code: account.code, active: !account.active })}
-                  aria-label={account.active ? t('deactivateOf', { account: label }) : t('reactivateOf', { account: label })}
+                  aria-label={account.active ? t('deactivateOf', { account: label }) : `${t('reactivate')}: ${label}`}
                 >
                   {account.active ? t('deactivate') : t('reactivate')}
                 </Button>
@@ -265,7 +265,7 @@ export function ChartOfAccountsCard({
   };
 
   return (
-    <Card className="block p-4" role="region" aria-label={t('title')}>
+    <Card className="accounting-entry-reveal block p-4" role="region" aria-label={t('title')}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
@@ -277,7 +277,7 @@ export function ChartOfAccountsCard({
               type="button"
               variant="outline"
               size="sm"
-              className="max-md:min-h-11"
+              className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               aria-expanded={browserOpen}
               aria-controls={browserOpen ? browserPanelId : undefined}
               onClick={() => setBrowserOpen((prev) => !prev)}
@@ -293,7 +293,7 @@ export function ChartOfAccountsCard({
               type="button"
               variant="outline"
               size="sm"
-              className="max-md:min-h-11"
+              className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               disabled={browserAccountsQuery.isPending || exportedAccounts.length === 0}
               aria-label={t('exportCsvLabel', { count: String(exportedAccounts.length) })}
               onClick={handleExportCsv}
@@ -304,8 +304,13 @@ export function ChartOfAccountsCard({
           </div>
         )}
       </div>
+      {(!browserOpen || browserAccountsQuery.isPending) && (
+        <p className="sr-only" role="status" aria-live="polite" data-testid="coa-live-status" />
+      )}
       {accounts.isLoading ? (
-        <RowsSkeleton />
+        <div aria-busy="true" className="accounting-shimmer" data-testid="coa-skeleton">
+          <RowsSkeleton />
+        </div>
       ) : accounts.error && !accounts.data ? (
         <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : (
@@ -330,7 +335,7 @@ export function ChartOfAccountsCard({
           )}
           {canManage && canHaveSubAccounts && (
             <div className="mt-4">
-              <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setAdding(true)}>
+              <Button type="button" variant="outline" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setAdding(true)}>
                 {t('addTitle')}
               </Button>
             </div>
@@ -347,7 +352,7 @@ export function ChartOfAccountsCard({
                 </div>
               ) : browserAccountsQuery.isPending ? (
                 // Search bar, class filter pills, and 6-column COA table near the heights they load into.
-                <div className="space-y-3" data-testid="coa-browser-skeleton">
+                <div aria-busy="true" className="accounting-shimmer space-y-3" data-testid="coa-browser-skeleton">
                   <div className="flex flex-wrap items-center gap-2">
                     <Skeleton className="h-11 min-w-48 flex-1 md:h-9" />
                     <Skeleton className="h-11 w-28 md:h-8" />
@@ -368,7 +373,7 @@ export function ChartOfAccountsCard({
                     <Input
                       id={searchId}
                       type="search"
-                      className="min-w-48 flex-1 max-md:min-h-11"
+                      className="min-w-48 flex-1 max-md:min-h-11 pointer-coarse:min-h-11"
                       placeholder={isGlobal && chartStyle === 'global' ? t('globalSearchPlaceholder') : t('searchPlaceholder')}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
@@ -379,7 +384,7 @@ export function ChartOfAccountsCard({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="max-md:min-h-11"
+                        className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={() => setQuery('')}
                         data-testid="coa-search-clear"
                       >
@@ -391,7 +396,7 @@ export function ChartOfAccountsCard({
                       size="sm"
                       variant={showInactive ? 'secondary' : 'outline'}
                       aria-pressed={showInactive}
-                      className="max-md:min-h-11"
+                      className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => setShowInactive((prev) => !prev)}
                       data-testid="coa-toggle-inactive"
                     >
@@ -408,7 +413,7 @@ export function ChartOfAccountsCard({
                           size="sm"
                           variant={active ? 'default' : 'outline'}
                           aria-pressed={active}
-                          className="gap-1.5 max-md:min-h-11"
+                          className="gap-1.5 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                           onClick={() => setFilter(choice)}
                           data-testid={`coa-filter-${choice}`}
                         >
@@ -435,7 +440,7 @@ export function ChartOfAccountsCard({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="max-md:min-h-11"
+                        className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={resetFilters}
                         data-testid="coa-reset-filters"
                       >
@@ -451,7 +456,7 @@ export function ChartOfAccountsCard({
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="mt-2 max-md:min-h-11"
+                          className="mt-2 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                           onClick={resetFilters}
                         >
                           {t('resetFilters')}
@@ -465,7 +470,7 @@ export function ChartOfAccountsCard({
                           tabIndex: 0,
                           role: 'region',
                           'aria-label': t('browserTableLabel'),
-                          className: 'max-h-[420px] overflow-auto rounded-md border focus-visible:ring-2 focus-visible:ring-ring',
+                          className: 'max-h-[420px] overflow-auto rounded-md border focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',
                         }}
                         data-testid="coa-browser-table"
                       >
