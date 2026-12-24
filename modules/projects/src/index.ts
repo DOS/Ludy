@@ -182,6 +182,38 @@ export {
   type ProjectProofRevisionDownloadMeta,
 };
 import {
+  loadProjectSiteLogSummary,
+  projectSiteLogCommands,
+  projectSiteLogCreate,
+  projectSiteLogDelete,
+  projectSiteLogGet,
+  projectSiteLogList,
+  projectSiteLogPhotoAttach,
+  projectSiteLogPhotoDelete,
+  projectSiteLogPhotoDownloadMeta,
+  projectSiteLogPhotoUpdate,
+  projectSiteLogPublish,
+  projectSiteLogQueries,
+  projectSiteLogUpdate,
+  type ProjectSiteLogPhotoDownloadMeta,
+} from './site-logs.ts';
+export {
+  loadProjectSiteLogSummary,
+  projectSiteLogCommands,
+  projectSiteLogCreate,
+  projectSiteLogDelete,
+  projectSiteLogGet,
+  projectSiteLogList,
+  projectSiteLogPhotoAttach,
+  projectSiteLogPhotoDelete,
+  projectSiteLogPhotoDownloadMeta,
+  projectSiteLogPhotoUpdate,
+  projectSiteLogPublish,
+  projectSiteLogQueries,
+  projectSiteLogUpdate,
+  type ProjectSiteLogPhotoDownloadMeta,
+};
+import {
   projectProofAdvisorCommands,
   projectProofAdvisorQueries,
   projectProofAdvisorSource,
@@ -1472,6 +1504,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectWarrantyCommands,
   ...projectProofCommands,
   ...projectProofAdvisorCommands,
+  ...projectSiteLogCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1565,6 +1598,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectWarrantyQueries,
   ...projectProofQueries,
   ...projectProofAdvisorQueries,
+  ...projectSiteLogQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

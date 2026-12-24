@@ -22,6 +22,22 @@ import {
   zProjectProofUpdateInput,
 } from './projects-proofs.ts';
 import {
+  zProjectSiteLogCreateInput,
+  zProjectSiteLogDeleteInput,
+  zProjectSiteLogDeleteResult,
+  zProjectSiteLogDetail,
+  zProjectSiteLogGetInput,
+  zProjectSiteLogListInput,
+  zProjectSiteLogListResult,
+  zProjectSiteLogMutateResult,
+  zProjectSiteLogPhotoDeleteInput,
+  zProjectSiteLogPhotoDeleteResult,
+  zProjectSiteLogPhotoMutateResult,
+  zProjectSiteLogPhotoUpdateInput,
+  zProjectSiteLogPublishInput,
+  zProjectSiteLogUpdateInput,
+} from './projects-site-logs.ts';
+import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
   zProjectMessengerThreadActionsInput,
@@ -2526,6 +2542,28 @@ export const projectsContract = {
     applyProposal: oc
       .input(zProjectProofApplyProposalInput.extend({ idempotencyKey: zId }))
       .output(zProjectProofApplyProposalResult),
+  },
+  siteLogs: {
+    list: oc.input(zProjectSiteLogListInput).output(zProjectSiteLogListResult),
+    get: oc.input(zProjectSiteLogGetInput).output(zProjectSiteLogDetail),
+    create: oc
+      .input(zProjectSiteLogCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSiteLogMutateResult),
+    update: oc
+      .input(zProjectSiteLogUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSiteLogMutateResult),
+    publish: oc
+      .input(zProjectSiteLogPublishInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSiteLogMutateResult),
+    delete: oc
+      .input(zProjectSiteLogDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSiteLogDeleteResult),
+    photoUpdate: oc
+      .input(zProjectSiteLogPhotoUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSiteLogPhotoMutateResult),
+    photoDelete: oc
+      .input(zProjectSiteLogPhotoDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSiteLogPhotoDeleteResult),
   },
   costControl: {
     summary: oc

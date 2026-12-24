@@ -16390,6 +16390,16 @@ export function createRpcHandler(
           projectsCommand('projects.proof.apply_proposal'),
         ),
       },
+      siteLogs: {
+        list: os.projects.siteLogs.list.handler(projectsQuery('projects.site_log.list')),
+        get: os.projects.siteLogs.get.handler(projectsQuery('projects.site_log.get')),
+        create: os.projects.siteLogs.create.handler(projectsCommand('projects.site_log.create')),
+        update: os.projects.siteLogs.update.handler(projectsCommand('projects.site_log.update')),
+        publish: os.projects.siteLogs.publish.handler(projectsCommand('projects.site_log.publish')),
+        delete: os.projects.siteLogs.delete.handler(projectsCommand('projects.site_log.delete')),
+        photoUpdate: os.projects.siteLogs.photoUpdate.handler(projectsCommand('projects.site_log.photo_update')),
+        photoDelete: os.projects.siteLogs.photoDelete.handler(projectsCommand('projects.site_log.photo_delete')),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {

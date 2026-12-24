@@ -486,6 +486,10 @@ import {
   PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_PROOF_TOKEN_FILES_PER_MINUTE,
   PORTAL_PUBLIC_PROOF_TOKEN_PINS_PER_MINUTE,
+  PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT,
+  PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT,
+  PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE,
+  PORTAL_PUBLIC_SITE_LOG_TOKEN_PHOTOS_PER_MINUTE,
   PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
@@ -513,6 +517,7 @@ import {
   portalProofDecide,
   portalProofFile,
   portalProofPinCreate,
+  portalSiteLogPhoto,
   portalView,
   verifyPortalSessionForBody,
 } from './projects-portal.ts';
@@ -766,6 +771,8 @@ import {
   handleProjectCommsAttachmentUpload,
   handleProjectProofRevisionDownload,
   handleProjectProofRevisionUpload,
+  handleProjectSiteLogPhotoDownload,
+  handleProjectSiteLogPhotoUpload,
   handleProjectTaskAttachmentDownload,
   handleProjectTaskAttachmentUpload,
 } from './project-attachments.ts';
@@ -1070,6 +1077,9 @@ export interface HttpDeps {
     proofTokenPins: RateLimiter;
     proofDecides: RateLimiter;
     proofTokenDecides: RateLimiter;
+    siteLogPhotos: RateLimiter;
+    siteLogTokenPhotos: RateLimiter;
+    siteLogPhotoSlots: ConcurrencyLimiter;
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
@@ -5647,6 +5657,18 @@ export function createHttpApp(deps: HttpDeps) {
     const portalProofTokenDecideLimit =
       deps.portalLimits?.proofTokenDecides ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE });
+    const portalSiteLogPhotoLimit =
+      deps.portalLimits?.siteLogPhotos ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE });
+    const portalSiteLogTokenPhotoLimit =
+      deps.portalLimits?.siteLogTokenPhotos ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_SITE_LOG_TOKEN_PHOTOS_PER_MINUTE });
+    const portalSiteLogPhotoSlots =
+      deps.portalLimits?.siteLogPhotoSlots ??
+      new ConcurrencyLimiter({
+        total: PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT,
+        perKey: PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT,
+      });
     const intakeViewLimit =
       deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
     const intakeSubmitLimit =
@@ -6460,6 +6482,75 @@ export function createHttpApp(deps: HttpDeps) {
           return problem(c, error);
         } finally {
           release();
+        }
+      },
+    );
+
+    app.post(
+      '/api/projects/portal/site-log/photo',
+      portalEdgeGuard(portalSiteLogPhotoLimit),
+      makePortalProofPreBodyTokenGuard(portalSiteLogTokenPhotoLimit),
+      portalBodyLimit(2048),
+      async (c) => {
+        const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const release = portalSiteLogPhotoSlots.tryAcquire(slotKey);
+        if (!release) {
+          c.header('retry-after', '5');
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Hệ thống đang xử lý quá nhiều lượt tải cùng lúc, vui lòng thử lại sau',
+              retryAfterSeconds: 5,
+            },
+            429,
+          );
+        }
+        let handedOff = false;
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const resolved = resolvePortalProofToken(c, rawBody, portalSiteLogTokenPhotoLimit);
+          if (resolved.status === 'invalid') return portalOpaqueInvalid(c);
+          if (resolved.status === 'rate_limited') return roadmapRateLimited(c, resolved.retryAfterSeconds);
+          const res = await portalSiteLogPhoto(
+            runtime,
+            store,
+            resolved.token,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          const payload = new Uint8Array(res.bytes);
+          const stream = heldStream(
+            (async function* () {
+              yield payload;
+            })(),
+            release,
+          );
+          handedOff = true;
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              'content-type': res.contentType,
+              'content-length': String(payload.byteLength),
+              'content-disposition': formatAttachmentContentDisposition(res.filename, 'attachment'),
+              'content-security-policy': PROJECT_ATTACHMENT_CSP,
+              'x-content-type-options': 'nosniff',
+              'cache-control': 'no-store',
+              'referrer-policy': 'no-referrer',
+              'x-robots-tag': 'noindex, nofollow',
+            },
+          });
+        } catch (error) {
+          return problem(c, error);
+        } finally {
+          if (!handedOff) release();
         }
       },
     );
@@ -10167,6 +10258,60 @@ export function createHttpApp(deps: HttpDeps) {
         user,
         orgId,
         revisionId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Daily site log before/after photo uploads & downloads (#12328, Wave 39B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap,
+  // refuses extension tokens (403), checks Origin on POST, and serves downloads with attachment CSP.
+  app.post('/api/projects/:projectId/site-logs/:logId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectSiteLogPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        siteLogId: c.req.param('logId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/site-logs/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_SITE_LOG_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nhật ký công trường này');
+      }
+      return await handleProjectSiteLogPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
       });
     } catch (error) {
       return problem(c, error);
