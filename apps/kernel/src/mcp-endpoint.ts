@@ -24,7 +24,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -2620,6 +2620,71 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       annotations: READ_ONLY,
       read: run('crm.mcp.loyalty_status'),
       rows: () => 1,
+    },
+    {
+      name: 'ludy_crm_service_packs',
+      title: 'Customer prepaid service packs',
+      description:
+        'Lists customer prepaid service packages and session credit balances (optional partyId, filter: all | active | attention, limit up to 50) with exact remainingSessions, totalSessions, price, currency, expiresAt, and deterministic attentionReason (low_sessions | expiring_soon | both). Zero customer PII (no names, emails, phones, or internal notes). Use after engage.pack_low_or_expiring wake events to inspect exact session balance and expiry before proposing a grounded renewal via ludy_crm_service_pack_send_renewal. Read only.',
+      module: 'crm',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          partyId: { type: 'string', format: 'uuid' },
+          filter: { enum: ['all', 'active', 'attention'] },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+      argsSchema: zMcpServicePacksInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          packs: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                packId: { type: 'string' },
+                partyId: { type: 'string' },
+                templateId: NS,
+                name: { type: 'string' },
+                totalSessions: { type: 'integer' },
+                remainingSessions: { type: 'integer' },
+                price: { type: 'string' },
+                currency: { type: 'string' },
+                eligibleEventTypeIds: { type: 'array', items: { type: 'string' } },
+                status: { enum: ['active', 'exhausted', 'expired', 'cancelled'] },
+                attentionReason: { oneOf: [{ enum: ['low_sessions', 'expiring_soon', 'both'] }, { type: 'null' }] },
+                grantedAt: { type: 'string' },
+                expiresAt: NS,
+                renewalRemindedAt: NS,
+              },
+              required: [
+                'packId',
+                'partyId',
+                'templateId',
+                'name',
+                'totalSessions',
+                'remainingSessions',
+                'price',
+                'currency',
+                'eligibleEventTypeIds',
+                'status',
+                'attentionReason',
+                'grantedAt',
+                'expiresAt',
+                'renewalRemindedAt',
+              ],
+            },
+          },
+          attentionCount: { type: 'integer' },
+        },
+        required: ['packs', 'attentionCount'],
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.service_packs'),
+      rows: (value) => rowCount(value.packs),
     },
     {
       name: 'ludy_order_shipments',

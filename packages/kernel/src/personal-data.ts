@@ -359,6 +359,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional free-text reason recorded for a manual customer loyalty tier override; cleared on PDPL erasure of the person contact or redacted on free-text match (#12391)',
   },
+  // Prepaid customer service pack internal notes (#12506, Wave G2): staff free text cleared for erased person contacts and mention-redacted on free-text match.
+  'ludy_crm.customer_service_pack.notes': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional staff free-text notes on a customer prepaid service package; cleared on PDPL erasure of the person contact or redacted on free-text match (#12506)',
+  },
   // CRM Contact & Company profile tags (#11198): free-text labels cleared for erased persons and matching tags removed on mention redaction.
   'ludy_crm.party_profile.tags': {
     kind: 'free_text',
@@ -5480,6 +5486,45 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // Customer prepaid service package internal notes (#12506, Wave G2): add person-linked notes not already matched by the generic free-text scan above.
+  const seenServicePackNoteIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.customer_service_pack.notes' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const servicePackNotesEntry = PERSONAL_DATA_COLUMNS['ludy_crm.customer_service_pack.notes'];
+  const servicePackNotes = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT sp.id,
+           pg_catalog.jsonb_build_object(
+             'id', sp.id,
+             'party_id', sp.party_id,
+             'name', sp.name,
+             'notes', sp.notes
+           ) AS row
+      FROM ludy_crm.customer_service_pack sp
+      JOIN ludy_kernel.party lp ON lp.org_id = sp.org_id AND lp.id = sp.party_id
+     WHERE sp.org_id = ${orgId}::uuid
+       AND sp.notes IS NOT NULL
+       AND lp.kind = 'person'
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_kernel.party p
+          WHERE p.org_id = sp.org_id
+            AND COALESCE(p.duplicate_of, p.id) = COALESCE(lp.duplicate_of, lp.id)
+            AND p.kind = 'person'
+            AND ${partySignalFilter}
+       )
+     ORDER BY sp.updated_at DESC, sp.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (servicePackNotes.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of servicePackNotes.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenServicePackNoteIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.customer_service_pack.notes',
+      handling: servicePackNotesEntry.handling,
+      reason: servicePackNotesEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // CRM Contact & Company profile tags (#11198): add person-linked non-empty tags not already matched by the generic free-text scan above.
   const seenPartyProfileTagIds = new Set(
     matches.filter((m) => m.column === 'ludy_crm.party_profile.tags' && m.rowId !== null).map((m) => m.rowId!),
@@ -5934,6 +5979,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.party_profile.target_notes',
   'ludy_crm.party_profile.tags',
   'ludy_crm.party_loyalty.manual_override_reason',
+  'ludy_crm.customer_service_pack.notes',
   'ludy_crm.custom_field_definition.name',
   'ludy_crm.custom_field_definition.options',
   'ludy_crm.custom_field_value.text_value',
@@ -6644,6 +6690,28 @@ export const personalDataErase = defineCommand({
            )
          RETURNING pl.id`.execute(ctx.trx);
       add('ludy_crm.party_loyalty.manual_override_reason', clearedPartyLoyaltyReasons.length);
+      // Prepaid customer service package notes (#12506, Wave G2): clear free-text notes across the erased person party's canonical merge cluster.
+      const { rows: clearedServicePackNotes } = await sql<{ id: string }>`
+        UPDATE ludy_crm.customer_service_pack sp
+           SET notes = NULL,
+               updated_at = ${ctx.now}
+         WHERE sp.org_id = ${ctx.orgId}::uuid
+           AND sp.notes IS NOT NULL
+           AND sp.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = sp.org_id
+                AND lp.kind = 'person'
+                AND COALESCE(lp.duplicate_of, lp.id) IN (
+                  SELECT COALESCE(m.duplicate_of, m.id)
+                    FROM ludy_kernel.party m
+                   WHERE m.org_id = sp.org_id
+                     AND m.id = ANY(${linkedPartyIds}::uuid[])
+                     AND m.kind = 'person'
+                )
+           )
+         RETURNING sp.id`.execute(ctx.trx);
+      add('ludy_crm.customer_service_pack.notes', clearedServicePackNotes.length);
       // CRM Custom Fields marked data_class = 'pii' (#12122): delete values belonging to erased person contacts or their deals.
       const { rows: deletedPiiCustomFieldValues } = await sql<{ id: string }>`
         DELETE FROM ludy_crm.custom_field_value cfv
@@ -11146,6 +11214,18 @@ export const personalDataErase = defineCommand({
            AND ${loyaltyReasonMentionPred}
          RETURNING pl.id`.execute(ctx.trx);
       add('ludy_crm.party_loyalty.manual_override_reason', redactedLoyaltyReasons.length);
+
+      // Prepaid customer service package internal notes (#12506, Wave G2): redact free-text mentions when not a short number.
+      const servicePackNotesMentionPred = freeTextMatch(probe, sql.ref('sp.notes'));
+      const { rows: redactedServicePackNotes } = await sql<{ id: string }>`
+        UPDATE ludy_crm.customer_service_pack sp
+           SET notes = NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('sp.notes'), REDACTED_MARK)}, 1000)), ''),
+               updated_at = ${ctx.now}
+         WHERE sp.org_id = ${ctx.orgId}::uuid
+           AND sp.notes IS NOT NULL
+           AND ${servicePackNotesMentionPred}
+         RETURNING sp.id`.execute(ctx.trx);
+      add('ludy_crm.customer_service_pack.notes', redactedServicePackNotes.length);
 
       // CRM Contact & Company profile tags (#11198): remove matching tags (or clear all tags when the value spans across tags) when not a short number.
       const profileTagsText = sql`pg_catalog.array_to_string(pp.tags, ' ')`;

@@ -103,7 +103,7 @@ type ShipmentStatusKey = (typeof SHIPMENT_STATUS_KEYS)[number];
 const SHIPMENT_STATUS_SET = new Set<string>(SHIPMENT_STATUS_KEYS);
 const isShipmentStatusKey = (status: string): status is ShipmentStatusKey => SHIPMENT_STATUS_SET.has(status);
 
-type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'bookings';
+type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'packages' | 'bookings';
 
 export function CustomerPortalPage() {
   const token = useSyncExternalStore(subscribeToHash, customerPortalTokenOfHash, customerPortalTokenOfHash);
@@ -378,13 +378,20 @@ function CustomerPortalView({ token }: { token: string | null }) {
   const phoneDial = hub.seller.phone ? dialOf(hub.seller.phone) : null;
   const phoneZalo = hub.seller.phone ? zaloOf(hub.seller.phone) : null;
   const sellerMail = hub.seller.email ? mailOf(hub.seller.email) : null;
-  const totalCount = hub.orders.length + hub.quotes.length + hub.retainers.length + hub.bookings.length;
+  const servicePacks = hub.servicePacks ?? [];
+  const totalCount =
+    hub.orders.length +
+    hub.quotes.length +
+    hub.retainers.length +
+    servicePacks.length +
+    hub.bookings.length;
 
   const tabs: Array<{ id: HubSection; label: string; count: number }> = [
     { id: 'all', label: t('tabs.all'), count: totalCount },
     { id: 'orders', label: t('tabs.orders'), count: hub.orders.length },
     { id: 'quotes', label: t('tabs.quotes'), count: hub.quotes.length },
     { id: 'retainers', label: t('tabs.retainers'), count: hub.retainers.length },
+    { id: 'packages', label: t('tabs.packages'), count: servicePacks.length },
     { id: 'bookings', label: t('tabs.bookings'), count: hub.bookings.length },
   ];
 
@@ -583,6 +590,97 @@ function CustomerPortalView({ token }: { token: string | null }) {
                   </div>
                 </li>
               ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {showSection('packages') && (servicePacks.length > 0 || section === 'packages') && (
+        <section aria-labelledby="portal-packages-heading" className="space-y-3" data-testid="customer-portal-packages-section">
+          <h2 id="portal-packages-heading" className="text-sm font-semibold text-foreground">
+            {t('sections.packages')}
+          </h2>
+          {servicePacks.length === 0 ? (
+            <p className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">{t('packages.empty')}</p>
+          ) : (
+            <ul className="space-y-3">
+              {servicePacks.map((pack, idx) => {
+                const pct =
+                  pack.totalSessions > 0
+                    ? Math.min(100, Math.round((pack.remainingSessions / pack.totalSessions) * 100))
+                    : 0;
+                return (
+                  <li
+                    key={`${pack.name}-${pack.grantedAt}-${idx}`}
+                    className="space-y-3 rounded-xl border border-border bg-card p-4"
+                    data-testid="customer-portal-service-pack"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-semibold text-foreground">{pack.name}</p>
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          {t('packages.remainingOfTotal', {
+                            remaining: f.number(pack.remainingSessions),
+                            total: f.number(pack.totalSessions),
+                          })}
+                          {' · '}
+                          {pack.expiresAt
+                            ? t('packages.expiresOn', { date: f.date(pack.expiresAt) })
+                            : t('packages.noExpiry')}
+                        </p>
+                      </div>
+                      <Badge
+                        variant={
+                          pack.status === 'active'
+                            ? 'success'
+                            : pack.status === 'exhausted'
+                              ? 'warning'
+                              : 'outline'
+                        }
+                      >
+                        {t(`packageStatus.${pack.status}`)}
+                      </Badge>
+                    </div>
+
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                      role="progressbar"
+                      aria-valuenow={pack.remainingSessions}
+                      aria-valuemin={0}
+                      aria-valuemax={pack.totalSessions}
+                      aria-label={t('packages.progressAria', {
+                        name: pack.name,
+                        remaining: f.number(pack.remainingSessions),
+                        total: f.number(pack.totalSessions),
+                      })}
+                    >
+                      <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pct}%` }} />
+                    </div>
+
+                    {pack.recentHistory.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border/60 pt-2.5" data-testid="customer-portal-service-pack-history">
+                        <p className="text-xs font-medium text-muted-foreground">{t('packages.recentHistory')}</p>
+                        <ul className="space-y-1">
+                          {pack.recentHistory.map((entry, hIdx) => (
+                            <li
+                              key={`${entry.occurredAt}-${entry.entryKind}-${hIdx}`}
+                              className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="text-muted-foreground tabular-nums">
+                                {f.dateTime(entry.occurredAt)} · {t(`packageEntryKind.${entry.entryKind}`)}
+                              </span>
+                              <span className="font-medium tabular-nums text-foreground">
+                                {entry.delta > 0 ? `+${entry.delta}` : String(entry.delta)}{' '}
+                                ({t('packages.balanceShort', { balance: f.number(entry.balanceAfter) })})
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>

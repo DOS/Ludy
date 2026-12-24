@@ -27,6 +27,7 @@ import { DealPartyDuplicate, refreshDeals, type Member } from '../components/dea
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
 import { DealRenewalsTab } from '../components/deal-renewals-tab.tsx';
 import { PromoCodesTab } from '../components/promo-codes-tab.tsx';
+import { ServicePacksTab } from '../components/service-packs-tab.tsx';
 import { DealsAnalyticsTab } from '../components/deals-analytics-tab.tsx';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { PipelineStagesDialog } from '../components/pipeline-stages-dialog.tsx';
@@ -554,10 +555,13 @@ export function DealsPage() {
                 <TabsTrigger value="promos" data-testid="promos-tab">
                   {t('view.promos')}
                 </TabsTrigger>
+                <TabsTrigger value="packs" data-testid="packs-tab">
+                  {t('view.packs')}
+                </TabsTrigger>
               </TabsList>
             </Tabs>
           )}
-          {hasMultiplePipelines && view !== 'next' && view !== 'renewals' && view !== 'promos' && (
+          {hasMultiplePipelines && view !== 'next' && view !== 'renewals' && view !== 'promos' && view !== 'packs' && (
             <NativeSelect
               size="sm"
               aria-label={t('pipeline.switcherLabel')}
@@ -621,6 +625,8 @@ export function DealsPage() {
         />
       ) : view === 'promos' ? (
         <PromoCodesTab canEdit={canEdit} baseCurrency={baseCurrency} />
+      ) : view === 'packs' ? (
+        <ServicePacksTab slug={slug} canEdit={canEdit} baseCurrency={baseCurrency} />
       ) : view === 'analytics' ? (
         <DealsAnalyticsTab
           key={slug}

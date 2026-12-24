@@ -2653,6 +2653,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'crm.booking_deposit_reminder',
       ),
     ),
+    cleanCase('crm.service_pack_renewal.clean', 'crm.service_pack_renewal', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.servicePackRenewalWords(
+              { locale: 'vi', attentionReason: 'low_sessions' },
+              ['Studio Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.service_pack_renewal',
+      ),
+    ),
     cleanCase('crm.customer_portal_suggest.clean', 'crm.customer_portal_suggest', 'vi', (rt) =>
       runCleanChecked(
         () =>

@@ -647,6 +647,7 @@ import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
 import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
+import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   analyzeSignAuditReadiness,
@@ -2188,6 +2189,12 @@ export function createRpcHandler(
   const bookingDepositCoworker = bookingDepositAi(
     conversationReader?.bookingDepositReminderWords
       ? { bookingDepositReminderWords: conversationReader.bookingDepositReminderWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const servicePackCoworker = servicePackAi(
+    conversationReader?.servicePackRenewalWords
+      ? { servicePackRenewalWords: conversationReader.servicePackRenewalWords.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -6465,6 +6472,29 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => suggestLoyaltyCampaignForOrg(runtime, loyaltyCoworker, orgId, actor, input)),
         ),
       },
+      servicePacks: {
+        listTemplates: os.crm.servicePacks.listTemplates.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.service_pack.template.list', input, { actor, orgId })),
+        ),
+        createTemplate: os.crm.servicePacks.createTemplate.handler(crmCommand('crm.service_pack.template.create')),
+        updateTemplate: os.crm.servicePacks.updateTemplate.handler(crmCommand('crm.service_pack.template.update')),
+        toggleTemplate: os.crm.servicePacks.toggleTemplate.handler(crmCommand('crm.service_pack.template.toggle')),
+        list: os.crm.servicePacks.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.service_pack.list', input, { actor, orgId })),
+        ),
+        get: os.crm.servicePacks.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.service_pack.get', input, { actor, orgId })),
+        ),
+        grant: os.crm.servicePacks.grant.handler(crmCommand('crm.service_pack.grant')),
+        redeem: os.crm.servicePacks.redeem.handler(crmCommand('crm.service_pack.redeem')),
+        undo: os.crm.servicePacks.undo.handler(crmCommand('crm.service_pack.undo')),
+        adjust: os.crm.servicePacks.adjust.handler(crmCommand('crm.service_pack.adjust')),
+        cancel: os.crm.servicePacks.cancel.handler(crmCommand('crm.service_pack.cancel')),
+        draftRenewal: os.crm.servicePacks.draftRenewal.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftServicePackRenewalForPack(runtime, servicePackCoworker, orgId, actor, input)),
+        ),
+        sendRenewal: os.crm.servicePacks.sendRenewal.handler(crmCommand('crm.service_pack.send_renewal')),
+      },
       customerPortal: {
         listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.customer_portal.links_list', input, { actor, orgId })),
@@ -7296,6 +7326,7 @@ export function createRpcHandler(
         confirmContact: os.crm.bookings.confirmContact.handler(crmCommand('crm.booking.confirm_contact')),
         confirmZnsConsent: os.crm.bookings.confirmZnsConsent.handler(crmCommand('crm.booking.confirm_zns_consent')),
         markNoShow: os.crm.bookings.markNoShow.handler(crmCommand('crm.booking.mark_no_show')),
+        markAttended: os.crm.bookings.markAttended.handler(crmCommand('crm.booking.mark_attended')),
         rebookInvite: os.crm.bookings.rebookInvite.handler(crmCommand('crm.booking.rebook_invite')),
         depositInfo: os.crm.bookings.depositInfo.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.booking.deposit_info', input, { actor, orgId })),

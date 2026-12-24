@@ -29,6 +29,7 @@ import { quoteSend } from './quotes.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 import { assertNothingCollected, createSalesOrderLinkInTx } from './order-payments.ts';
 import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
+import { servicePackSendRenewal } from './service-packs.ts';
 
 export const quoteSendApproved = defineCommand({
   name: 'crm.quote.send_approved',
@@ -762,6 +763,27 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy sending a grounded service pack renewal reminder email (and optional renewal quote, #12506):
+// Dy proposes via `ludy_crm_service_pack_send_renewal`; a human approves in the Inbox before
+// `crm.service_pack.send_renewal` runs as the approving human (enforcing non-cancelled, valid email,
+// and fail-closed suppression checks).
+export const servicePackSendRenewalApproved = defineCommand({
+  name: 'crm.service_pack.send_renewal_approved',
+  input: zApprovedCall(servicePackSendRenewal.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.service_pack_renewal_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.customer_service_pack', id: input.payload.packId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.service_pack.send_renewal', input.payload);
+    ctx.audit({ approved_command: 'crm.service_pack.send_renewal' });
+    return sent;
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
@@ -780,4 +802,5 @@ export const crmEngageProposalCommands = [
   salesOrderDeliverApproved,
   salesOrderCancelApproved,
   customFieldFillApproved,
+  servicePackSendRenewalApproved,
 ];

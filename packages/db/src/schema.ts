@@ -1934,6 +1934,41 @@ export type CrmLoyaltyTierTable = Refine<
   }
 >;
 export type CrmPartyLoyaltyTable = G.CrmPartyLoyaltyTable;
+// Prepaid service packages and append-only session credit ledger (#12506, Wave G2).
+export const CRM_SERVICE_PACK_STATUSES = ['active', 'exhausted', 'expired', 'cancelled'] as const;
+export const CRM_SESSION_CREDIT_ENTRY_KINDS = ['grant', 'redeem', 'undo', 'expire', 'adjust'] as const;
+export const CRM_SESSION_CREDIT_REASON_CODES = [
+  'manual_grant',
+  'order_grant',
+  'quote_grant',
+  'booking_attended',
+  'staff_checkin',
+  'staff_undo',
+  'pack_expired',
+  'manual_adjustment',
+] as const;
+export type CrmServicePackTemplateTable = G.CrmServicePackTemplateTable;
+export type CrmCustomerServicePackTable = Refine<
+  G.CrmCustomerServicePackTable,
+  {
+    status: Generated<(typeof CRM_SERVICE_PACK_STATUSES)[number]>;
+  }
+>;
+export type CrmSessionCreditLedgerTable = Refine<
+  G.CrmSessionCreditLedgerTable,
+  {
+    entry_kind: ColumnType<
+      (typeof CRM_SESSION_CREDIT_ENTRY_KINDS)[number],
+      (typeof CRM_SESSION_CREDIT_ENTRY_KINDS)[number],
+      G.NotGranted
+    >;
+    reason_code: ColumnType<
+      (typeof CRM_SESSION_CREDIT_REASON_CODES)[number] | null,
+      (typeof CRM_SESSION_CREDIT_REASON_CODES)[number] | null,
+      G.NotGranted
+    >;
+  }
+>;
 // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
 export const CRM_PROMO_DISCOUNT_KINDS = ['percent', 'fixed'] as const;
 export const CRM_PROMO_STATUSES = ['active', 'paused', 'archived'] as const;
@@ -5225,6 +5260,7 @@ type Refined = Tables<{
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
+  'ludy_crm.customer_service_pack': CrmCustomerServicePackTable;
   'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
@@ -5258,6 +5294,8 @@ type Refined = Tables<{
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
+  'ludy_crm.service_pack_template': CrmServicePackTemplateTable;
+  'ludy_crm.session_credit_ledger': CrmSessionCreditLedgerTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
   'ludy_crm.whatsapp_template': CrmWhatsappTemplateTable;
   'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;

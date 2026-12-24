@@ -27,6 +27,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
 import { OrderRetainerTrigger } from '../components/retainer-drawer.tsx';
+import { GrantServicePackDialog } from '../components/service-pack-dialogs.tsx';
 import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
@@ -214,6 +215,7 @@ export function SalesOrdersPage() {
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [copyingOrderId, setCopyingOrderId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<{ orderId: string; message: string } | null>(null);
+  const [grantPackOrder, setGrantPackOrder] = useState<SalesOrderSummary | null>(null);
   const [cachedLinkPaths, setCachedLinkPaths] = useState<Record<string, { linkId: string; path: string }>>({});
   const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
     slug: string;
@@ -702,6 +704,18 @@ export function SalesOrdersPage() {
                           canEdit={canEdit}
                         />
                       )}
+                      {order.status === 'confirmed' && canEdit && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          onClick={() => setGrantPackOrder(order)}
+                          data-testid="order-workspace-grant-pack"
+                        >
+                          {t('ordersWorkspace.grantServicePack')}
+                        </Button>
+                      )}
                     </div>
                     {copyError?.orderId === order.id && copyingOrderId !== order.id && (
                       <p className="mt-1 text-xs text-destructive" role="alert">
@@ -761,6 +775,20 @@ export function SalesOrdersPage() {
             </div>
           )}
         </>
+      )}
+      {grantPackOrder && (
+        <GrantServicePackDialog
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setGrantPackOrder(null);
+          }}
+          partyId={grantPackOrder.partyId}
+          partyName={grantPackOrder.buyerName}
+          salesOrderId={grantPackOrder.id}
+          orderNumber={grantPackOrder.number}
+          quoteId={grantPackOrder.quoteId}
+          baseCurrency={grantPackOrder.currency ?? orgBaseCurrency}
+        />
       )}
     </div>
   );
