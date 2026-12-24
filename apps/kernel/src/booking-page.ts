@@ -24,6 +24,7 @@ import {
   zBookingStatus,
   zPublicBookingDeposit,
   zPublicBookingDepositVietQr,
+  zPublicVerifiedTestimonial,
   zonedDate,
   type BookingManage,
   type BookingPage,
@@ -32,6 +33,7 @@ import {
   type PublicBookingDeposit,
   type PublicBookingDepositVietQr,
   type PublicUtmFields,
+  type PublicVerifiedTestimonial,
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
@@ -79,6 +81,7 @@ interface PageRow {
   // Each host who may still host, lead first (#1373): their weekly hours and busy times, never who they are.
   hosts: { hours: HoursRow[]; busy: [string, string][] }[];
   booked: string[];
+  testimonials?: unknown[];
 }
 type HoursRow = { weekday: number; start: number; end: number; timeZone: string };
 
@@ -138,6 +141,13 @@ export async function bookingView(runtime: Runtime, org: string, type: string, r
     });
   });
   const slots = teamSlots(row.assignment === 'collective' ? 'all' : 'any', perHost);
+  const testimonials: PublicVerifiedTestimonial[] = [];
+  if (Array.isArray(row.testimonials)) {
+    for (const entry of row.testimonials) {
+      const parsed = zPublicVerifiedTestimonial.safeParse(entry);
+      if (parsed.success) testimonials.push(parsed.data);
+    }
+  }
   return {
     orgName: row.orgName,
     znsAvailable: row.znsAvailable ?? true,
@@ -157,6 +167,7 @@ export async function bookingView(runtime: Runtime, org: string, type: string, r
         : {}),
     },
     slots: slots.map((x) => ({ start: new Date(x.start).toISOString(), end: new Date(x.end).toISOString() })),
+    testimonials,
   };
 }
 

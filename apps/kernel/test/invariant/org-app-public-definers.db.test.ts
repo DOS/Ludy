@@ -76,40 +76,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link_view(text) and sales_order_link_logo(text) graduated to CHECKED below.
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link_view(text) and customer_portal_link_logo(text) graduated to CHECKED below.
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_checkout(text,jsonb,text) and landing_page_promo_preview(text,jsonb) graduated to CHECKED below.
-  // #12508 (Wave G4, Step 0): orgless ludy_app definers for post-order/post-booking CSAT collector and Customer Hub feedback submission, enforcing ludy_kernel.org_app_on(..., 'crm') + publicPageAllowed.
-  {
-    fn: 'ludy_crm.feedback_link_view(text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'feedback-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12508 (Wave G4 Step 0: post-order and post-booking CSAT feedback link view definer)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.feedback_link_submit(text,smallint,text,boolean,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'feedback-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12508 (Wave G4 Step 0: post-order and post-booking CSAT feedback link submit definer)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.customer_portal_feedback_submit(text,text,uuid,smallint,text,boolean,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'customer-portal-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12508 (Wave G4 Step 0: Customer Hub inline post-order and post-booking CSAT submit definer)',
-    expires: '2027-07-31',
-  },
+  // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.feedback_link_view, feedback_link_submit, and customer_portal_feedback_submit graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -225,6 +192,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.sales_order_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.customer_portal_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.customer_portal_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.feedback_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'feedback-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.feedback_link_submit(text,smallint,text,boolean,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'feedback-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.customer_portal_feedback_submit(text,text,uuid,smallint,text,boolean,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },

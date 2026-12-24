@@ -19,6 +19,8 @@ export const crmManifest = defineModule({
       // CRM custom fields (#12122, Wave D2): field labels, select option labels, and free-text values are classified pii for PDPL find/erase coverage.
       custom_field_definition: columns(['org_id', 'id', 'entity_type', 'key', 'field_type', 'data_class', 'position', 'archived_at', 'created_by', 'created_at', 'updated_at'], { name: 'pii', options: 'pii' }),
       custom_field_value: columns(['org_id', 'id', 'field_id', 'entity_type', 'entity_id', 'party_id', 'deal_id', 'numeric_value', 'date_value', 'bool_value', 'option_key', 'source', 'human_verified_at', 'updated_by', 'created_at', 'updated_at'], { text_value: 'pii' }),
+      // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4): customer comment, optional public display name, and internal recovery note are pii for PDPL find/erase coverage.
+      customer_feedback: columns(['org_id', 'id', 'party_id', 'source_kind', 'sales_order_id', 'booking_id', 'token_hash', 'expires_at', 'created_by', 'revoked_at', 'revoked_by', 'submitted_at', 'rating', 'public_consent', 'moderation_status', 'moderated_by', 'moderated_at', 'recovery_status', 'recovery_resolved_by', 'recovery_resolved_at', 'erased_at', 'created_at', 'updated_at'], { comment: 'pii', display_name: 'pii', recovery_note: 'pii' }),
       // The hash of a unified customer self-service hub capability token, optional expiry, revocation metadata, and view metrics (#12389): no free text.
       customer_portal_link: columns(['org_id', 'id', 'party_id', 'token_sha256', 'expires_at', 'created_by', 'created_at', 'revoked_at', 'revoked_by', 'first_viewed_at', 'last_viewed_at', 'views']),
       // Customer prepaid service packages (#12506, Wave G2): custom name and staff notes are classified pii for PDPL find/erase coverage; session counts, money, and status are internal.
@@ -107,6 +109,7 @@ export const crmManifest = defineModule({
     { type: 'crm.booking', table: 'booking', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.company_dossier', table: 'company_dossier', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.custom_field', table: 'custom_field_definition', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.customer_feedback', table: 'customer_feedback', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.customer_service_pack', table: 'customer_service_pack', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.dy_bundle', table: 'dy_action_bundle', legalEntityScoped: false, audit: 'command' },

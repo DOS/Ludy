@@ -540,6 +540,24 @@ import {
   zRetainerView,
 } from './crm-retainers.ts';
 import {
+  zApprovedTestimonialsListInput,
+  zApprovedTestimonialsListResult,
+  zFeedbackItem,
+  zFeedbackLinkCreated,
+  zFeedbackLinkCreateInput,
+  zFeedbackLinkRevoked,
+  zFeedbackLinkRevokeInput,
+  zFeedbackListInput,
+  zFeedbackListResult,
+  zFeedbackModerateInput,
+  zFeedbackRecoveryDraftInput,
+  zFeedbackRecoveryDraftOutput,
+  zFeedbackRecoveryResolveInput,
+  zFeedbackSummary,
+  zTestimonialSocialDraftInput,
+  zTestimonialSocialDraftOutput,
+} from './crm-feedback.ts';
+import {
   zCustomerPortalInboxSuggestInput,
   zCustomerPortalInboxSuggestion,
   zCustomerPortalLinkCreate,
@@ -1941,6 +1959,18 @@ export const crmContract = {
     createLink: oc.input(zCustomerPortalLinkCreate).output(zCustomerPortalLinkCreated),
     revokeLink: oc.input(zCustomerPortalLinkRevoke).output(zCustomerPortalLinkRevoked),
     suggestForConversation: oc.input(zCustomerPortalInboxSuggestInput).output(zCustomerPortalInboxSuggestion),
+  },
+  // Post-Order and Post-Booking CSAT Collector & Verified Testimonials Moderation (#12508, Wave G4).
+  feedback: {
+    linkCreate: oc.input(zFeedbackLinkCreateInput).output(zFeedbackLinkCreated),
+    linkRevoke: oc.input(zFeedbackLinkRevokeInput).output(zFeedbackLinkRevoked),
+    list: oc.input(zFeedbackListInput).output(zFeedbackListResult),
+    summary: oc.input(z.strictObject({})).output(zFeedbackSummary),
+    moderate: oc.input(zFeedbackModerateInput).output(zFeedbackItem),
+    recoveryResolve: oc.input(zFeedbackRecoveryResolveInput).output(zFeedbackItem),
+    testimonialsList: oc.input(zApprovedTestimonialsListInput).output(zApprovedTestimonialsListResult),
+    draftRecovery: oc.input(zFeedbackRecoveryDraftInput).output(zFeedbackRecoveryDraftOutput),
+    draftSocialQuote: oc.input(zTestimonialSocialDraftInput).output(zTestimonialSocialDraftOutput),
   },
   // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
   promoCodes: {

@@ -38,6 +38,7 @@ import {
   zEngageWakeContactShares,
   zEngageWakeConversations,
   zEngageWakeCrm,
+  zEngageWakeCrmCsatLow,
   zEngageWakeCrmDueBack,
   zEngageWakeCrmLoyalty,
   zEngageWakeCrmReferrals,
@@ -59,6 +60,7 @@ import {
   type EngageWakeContactShares,
   type EngageWakeConversations,
   type EngageWakeCrm,
+  type EngageWakeCrmCsatLow,
   type EngageWakeCrmDueBack,
   type EngageWakeCrmLoyalty,
   type EngageWakeCrmReferrals,
@@ -283,6 +285,21 @@ export function crmServicePackItems(read: EngageWakeServicePacks): LineWakeItem[
       as_of: p.asOf,
     },
   }));
+}
+
+// Low post-order / post-booking CSAT recovery wake rule (crm.wake.csat_low, #12508, Wave G4):
+// zero-PII ids, closed source & rating enums, and Vietnam day only; never customer name, comment, phone, or email.
+export function crmCsatLowItems(read: EngageWakeCrmCsatLow): LineWakeItem[] {
+  return read.items.map((r) =>
+    item('engage.csat_low_received', r.feedbackId, r.submittedOn, {
+      feedback_id: r.feedbackId,
+      party_id: r.partyId,
+      source: r.source,
+      source_id: r.sourceId,
+      rating: r.rating,
+      submitted_on: r.submittedOn,
+    }),
+  );
 }
 
 // Deal referral won wake rule (crm.wake.referrals, #8184): once per referred deal's first win day (`referral_won_at`).
@@ -571,7 +588,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.csat_low_received', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -835,6 +852,41 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           }
           if (suppressionOk) {
             out.push(...crmServicePackItems({ packs: servicePacks.packs.filter((p) => !suppressed.has(p.partyId)) }));
+          }
+        }
+        // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): zero-PII ids, closed source/rating, and Vietnam day.
+        // Post-filter partyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const csatLow = await readPages<EngageWakeCrmCsatLow>(
+          runtime,
+          'crm.wake.csat_low',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.csat_low', grant, zEngageWakeCrmCsatLow, raw, tracker),
+          (pages) => ({ items: pages.flatMap((p) => p.items) }),
+          (p) => p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (csatLow && csatLow.items.length > 0) {
+          const uniquePartyIds = [...new Set(csatLow.items.map((r) => r.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping low CSAT wake items`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(...crmCsatLowItems({ items: csatLow.items.filter((r) => !suppressed.has(r.partyId)) }));
           }
         }
         // Deal referral won (#8184): ids and first-win Vietnam day only; wakes Dy once per referred deal so Dy can propose a thank-you.

@@ -1938,6 +1938,18 @@ export type CrmRetainerCycleTable = Refine<
     ai_origin: Generated<(typeof CRM_RETAINER_CYCLE_AI_ORIGINS)[number]>;
   }
 >;
+// Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4).
+export const CRM_FEEDBACK_SOURCE_KINDS = ['order', 'booking'] as const;
+export const CRM_FEEDBACK_MODERATION_STATUSES = ['pending', 'approved', 'hidden'] as const;
+export const CRM_FEEDBACK_RECOVERY_STATUSES = ['none', 'open', 'resolved'] as const;
+export type CrmCustomerFeedbackTable = Refine<
+  G.CrmCustomerFeedbackTable,
+  {
+    source_kind: (typeof CRM_FEEDBACK_SOURCE_KINDS)[number];
+    moderation_status: Generated<(typeof CRM_FEEDBACK_MODERATION_STATUSES)[number]>;
+    recovery_status: Generated<(typeof CRM_FEEDBACK_RECOVERY_STATUSES)[number]>;
+  }
+>;
 // Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5).
 export const CRM_LOYALTY_WINDOW_MODES = ['rolling_12m', 'lifetime'] as const;
 export const CRM_LOYALTY_ACCENT_COLORS = ['slate', 'sky', 'amber', 'violet', 'emerald', 'rose'] as const;
@@ -5346,6 +5358,7 @@ type Refined = Tables<{
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
+  'ludy_crm.customer_feedback': CrmCustomerFeedbackTable;
   'ludy_crm.customer_service_pack': CrmCustomerServicePackTable;
   'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.deal': CrmDealTable;

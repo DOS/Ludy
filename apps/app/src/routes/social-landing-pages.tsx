@@ -102,6 +102,8 @@ interface FormDraft {
   catalogEnabled: boolean;
   checkoutCtaLabel: string;
   catalogItems: CatalogItemDraft[];
+  showTestimonials: boolean;
+  testimonialIds: string[];
 }
 
 const STATUS_TONE: Record<LandingPageStatus, 'secondary' | 'success' | 'outline'> = {
@@ -149,6 +151,8 @@ function draftFromDetail(page: LandingPageDetail): FormDraft {
       media: item.mediaFileId ? [{ fileId: item.mediaFileId, altText: '', mime: 'image/jpeg', sizeBytes: 0 }] : [],
       active: item.active,
     })),
+    showTestimonials: page.showTestimonials ?? false,
+    testimonialIds: page.testimonialIds ? [...page.testimonialIds] : [],
   };
 }
 
@@ -179,6 +183,8 @@ function emptyDraft(orgName: string): FormDraft {
     catalogEnabled: false,
     checkoutCtaLabel: 'Đặt hàng ngay',
     catalogItems: [],
+    showTestimonials: false,
+    testimonialIds: [],
   };
 }
 
@@ -261,6 +267,16 @@ function LivePreview({ draft }: { draft: FormDraft }) {
             ))}
           </div>
         )}
+        {draft.showTestimonials && (
+          <div className="space-y-1 border-t border-border pt-2">
+            <p className="text-xs font-semibold text-foreground">{t('testimonialsPreviewTitle')}</p>
+            <p className="text-xs text-muted-foreground">
+              {draft.testimonialIds.length > 0
+                ? t('testimonialsPreviewPinned', { count: String(draft.testimonialIds.length) })
+                : t('testimonialsPreviewAuto')}
+            </p>
+          </div>
+        )}
         <div className="space-y-2 border-t border-border pt-3">
           {visibleFields.map((key) => (
             <div key={key} className="rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground">
@@ -323,6 +339,7 @@ function LandingPageEditor({
   const [aiOffer, setAiOffer] = useState('');
   const [aiAudience, setAiAudience] = useState('');
   const [aiMessage, setAiMessage] = useState<string | null>(null);
+  const [testimonialSuggestNote, setTestimonialSuggestNote] = useState<string | null>(null);
 
   // Uy catalog copy draft state
   const [catalogAiMessage, setCatalogAiMessage] = useState<string | null>(null);
@@ -359,6 +376,21 @@ function LandingPageEditor({
     ...orpc.social.landingPages.submissions.queryOptions({ input: { pageId: page?.id ?? '', limit: 25 } }),
     enabled: Boolean(page?.id),
   });
+  const approvedTestimonialsQuery = useQuery({
+    ...orpc.crm.feedback.testimonialsList.queryOptions({
+      input: {
+        limit: 30,
+        ...(draft.testimonialIds.length > 0 ? { includeIds: draft.testimonialIds } : {}),
+      },
+    }),
+    retry: false,
+  });
+  const approvedTestimonials = approvedTestimonialsQuery.data?.items ?? [];
+  const unavailablePinnedIds = useMemo(() => {
+    if (!approvedTestimonialsQuery.isSuccess) return [];
+    const loadedIds = new Set(approvedTestimonials.map((item) => item.id));
+    return draft.testimonialIds.filter((id) => !loadedIds.has(id));
+  }, [approvedTestimonialsQuery.isSuccess, approvedTestimonials, draft.testimonialIds]);
 
   const openStages = useMemo(
     () => (stagesQuery.data ?? []).filter((s) => s.kind === 'open'),
@@ -394,6 +426,8 @@ function LandingPageEditor({
     webChatEnabled: draft.webChatEnabled,
     catalogEnabled: draft.catalogEnabled,
     checkoutCtaLabel: draft.checkoutCtaLabel.trim() || null,
+    showTestimonials: draft.showTestimonials,
+    testimonialIds: draft.showTestimonials ? draft.testimonialIds : [],
     tainted: taintedByAi,
   });
 
@@ -598,6 +632,28 @@ function LandingPageEditor({
     },
   });
 
+  const suggestTestimonialsMutation = useMutation({
+    mutationFn: () =>
+      client.social.landingPages.suggestTestimonials({
+        ...(page?.id ? { pageId: page.id } : {}),
+        ...(draft.headline.trim() ? { headline: draft.headline.trim() } : {}),
+        ...(draft.offerTitle.trim() ? { offerTitle: draft.offerTitle.trim() } : {}),
+        maxCount: 3,
+      }),
+    onSuccess: (res) => {
+      if (res.recommendedIds.length > 0) {
+        setDraft((prev) => ({
+          ...prev,
+          showTestimonials: true,
+          testimonialIds: res.recommendedIds,
+        }));
+      }
+      setTestimonialSuggestNote(
+        res.reason ?? t('testimonialsSuggestApplied', { count: String(res.recommendedIds.length), coworker }),
+      );
+    },
+  });
+
   const busy =
     saveMutation.isPending ||
     publishMutation.isPending ||
@@ -614,7 +670,8 @@ function LandingPageEditor({
     deleteMutation.error ??
     aiDraftMutation.error ??
     catalogSaveMutation.error ??
-    catalogCopyDraftMutation.error;
+    catalogCopyDraftMutation.error ??
+    suggestTestimonialsMutation.error;
   const publicUrl = landingPageUrl(draft.slug.trim().toLowerCase());
   const utmUrl = buildUtmUrl(publicUrl, { utmSource, utmMedium, utmCampaign, utmContent, utmTerm });
 
@@ -1615,6 +1672,105 @@ function LandingPageEditor({
                 <span>{t('webChatEnabled')}</span>
               </label>
               <p className="text-xs text-muted-foreground">{t('webChatHint')}</p>
+            </div>
+
+            <div className="space-y-2.5 border-t border-border pt-3" data-testid="landing-page-testimonials-section">
+              <label className="flex min-h-11 items-center gap-2 text-sm text-foreground">
+                <Checkbox
+                  checked={draft.showTestimonials}
+                  disabled={disabled}
+                  onCheckedChange={(checked) => setDraft((prev) => ({ ...prev, showTestimonials: checked === true }))}
+                  data-testid="landing-page-show-testimonials"
+                />
+                <span>{t('showTestimonials')}</span>
+              </label>
+              <p className="text-xs text-muted-foreground">{t('showTestimonialsHint')}</p>
+              {draft.showTestimonials && (
+                <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground">{t('testimonialsPickerLabel')}</span>
+                    {canManage && approvedTestimonials.length > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        loading={suggestTestimonialsMutation.isPending}
+                        disabled={disabled || suggestTestimonialsMutation.isPending}
+                        onClick={() => {
+                          setTestimonialSuggestNote(null);
+                          suggestTestimonialsMutation.mutate();
+                        }}
+                        data-testid="landing-page-suggest-testimonials-btn"
+                      >
+                        {t('testimonialsSuggestButton', { coworker })}
+                      </Button>
+                    )}
+                  </div>
+                  {testimonialSuggestNote && (
+                    <p className="text-xs text-muted-foreground" role="status">
+                      {testimonialSuggestNote}
+                    </p>
+                  )}
+                  {unavailablePinnedIds.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
+                      <span>{t('testimonialsPinnedUnavailable', { count: String(unavailablePinnedIds.length) })}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="max-md:min-h-11"
+                        disabled={disabled}
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            testimonialIds: prev.testimonialIds.filter((id) => !unavailablePinnedIds.includes(id)),
+                          }))
+                        }
+                      >
+                        {t('testimonialsUnpinUnavailable')}
+                      </Button>
+                    </div>
+                  )}
+                  {approvedTestimonials.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{t('testimonialsPickerEmpty')}</p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {approvedTestimonials.map((item) => {
+                        const checked = draft.testimonialIds.includes(item.id);
+                        return (
+                          <li key={item.id}>
+                            <label className="flex min-h-11 cursor-pointer items-start gap-2 rounded-md border border-border bg-background p-2 text-xs">
+                              <Checkbox
+                                className="mt-0.5"
+                                checked={checked}
+                                disabled={disabled || (!checked && draft.testimonialIds.length >= 6)}
+                                onCheckedChange={(next) => {
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    testimonialIds:
+                                      next === true
+                                        ? [...prev.testimonialIds, item.id].slice(0, 6)
+                                        : prev.testimonialIds.filter((id) => id !== item.id),
+                                  }));
+                                }}
+                              />
+                              <span className="space-y-0.5">
+                                <span className="block font-medium text-foreground">
+                                  {'★'.repeat(item.rating)} · {item.displayName}
+                                </span>
+                                {item.comment && (
+                                  <span className="line-clamp-2 block text-muted-foreground">{item.comment}</span>
+                                )}
+                              </span>
+                            </label>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              )}
             </div>
           </TabsContent>
 

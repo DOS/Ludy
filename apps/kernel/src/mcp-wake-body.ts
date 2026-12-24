@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BANK_CHANGED_READ } from '@ludy/kernel';
 import {
   ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
+  ENGAGE_WAKE_CSAT_LOW_RATINGS,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   MINUTES_WAKE_TYPE,
   SOCIAL_PACK_OCCASIONS,
@@ -114,6 +115,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.customer_near_tier': { scope: ENGAGE, fields: { party_id: 'id', next_tier_id: 'id', remaining: 'amount', currency: WAKE_CURRENCIES, as_of: 'date' } },
   // Prepaid service pack low sessions or expiring soon (#12506, Wave G2): pack id, canonical party id, closed reason enum, and Vietnam week Monday date only (zero PII).
   'engage.pack_low_or_expiring': { scope: ENGAGE, fields: { pack_id: 'id', party_id: 'id', reason: SERVICE_PACK_WAKE_REASONS, as_of: 'date' } },
+  // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): ids, closed source enum, closed rating enum, and Vietnam day only (zero PII, zero comment text).
+  'engage.csat_low_received': { scope: ENGAGE, fields: { feedback_id: 'id', party_id: 'id', source: ['order', 'booking'], source_id: 'id', rating: ENGAGE_WAKE_CSAT_LOW_RATINGS, submitted_on: 'date' } },
   'engage.booking_tomorrow': { scope: ENGAGE, fields: { booking_id: 'id', on: 'date' } },
   'engage.booking_no_show': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', on: 'date' } },
   // Booking deposit pending and human-confirmed paid wakes (#12388, Wave F2): ids, date, decimal amount, currency word only (zero PII).

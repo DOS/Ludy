@@ -337,6 +337,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       // Prepaid service packages and append-only session credit ledger (#12506, Wave G2) attach to a canonical customer party without reading party.kind in SQL.
       'ludy_crm.customer_service_pack.party_id',
       'ludy_crm.session_credit_ledger.party_id',
+      // Post-order and post-booking CSAT feedback rows (#12508, Wave G4) reference the canonical customer party (ON DELETE CASCADE) without reading party.kind in SQL.
+      'ludy_crm.customer_feedback.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

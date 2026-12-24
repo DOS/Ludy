@@ -50,6 +50,7 @@ export interface LudyCrmSchema {
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
+  'ludy_crm.customer_feedback': CrmCustomerFeedbackTable;
   'ludy_crm.customer_portal_link': CrmCustomerPortalLinkTable;
   'ludy_crm.customer_service_pack': CrmCustomerServicePackTable;
   'ludy_crm.deal': CrmDealTable;
@@ -1320,6 +1321,36 @@ export interface CrmCustomFieldValueTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.customer_feedback */
+export interface CrmCustomerFeedbackTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  source_kind: ColumnType<string, string, NotGranted>;
+  sales_order_id: ColumnType<string | null, string | null, NotGranted>;
+  booking_id: ColumnType<string | null, string | null, NotGranted>;
+  token_hash: ColumnType<string | null, string | null, NotGranted>;
+  expires_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+  submitted_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  rating: ColumnType<number | null, number | null, NotGranted>;
+  comment: string | null;
+  display_name: string | null;
+  public_consent: Generated<boolean>;
+  moderation_status: Generated<string>;
+  moderated_by: string | null;
+  moderated_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  recovery_status: Generated<string>;
+  recovery_note: string | null;
+  recovery_resolved_by: string | null;
+  recovery_resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.customer_portal_link */
@@ -11911,6 +11942,8 @@ export interface SocialLandingPageTable {
   allow_promo_code: Generated<boolean>;
   catalog_enabled: Generated<boolean>;
   checkout_cta_label: string | null;
+  show_testimonials: Generated<boolean>;
+  testimonial_ids: Generated<string[]>;
 }
 
 /** ludy_social.link_preview */

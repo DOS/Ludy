@@ -35,6 +35,7 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'crm.wake.zns_unknown',
   'crm.wake.loyalty',
   'crm.wake.service_packs',
+  'crm.wake.csat_low',
   'email.mcp.campaigns',
   'email.wake.facts',
   'social.wake.facts',
@@ -423,6 +424,24 @@ export const zEngageWakeCrmLoyalty = z.strictObject({
 });
 export type EngageWakeCrmLoyalty = z.infer<typeof zEngageWakeCrmLoyalty>;
 
+// crm.wake.csat_low (#12508, Wave G4): ids, source enum, closed rating word ('one'|'two'|'three'), and Vietnam
+// submittedOn calendar day only for `engage.csat_low_received`. Never returns comments, customer names, phones,
+// emails, or recovery notes. Company grants alone.
+export const ENGAGE_WAKE_CSAT_LOW_RATINGS = ['one', 'two', 'three'] as const;
+export type EngageWakeCsatLowRating = (typeof ENGAGE_WAKE_CSAT_LOW_RATINGS)[number];
+const zEngageWakeCrmCsatLowItem = z.strictObject({
+  feedbackId: zId,
+  partyId: zId,
+  source: z.enum(['order', 'booking']),
+  sourceId: zId,
+  rating: z.enum(ENGAGE_WAKE_CSAT_LOW_RATINGS),
+  submittedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmCsatLow = z.strictObject({
+  items: z.array(zEngageWakeCrmCsatLowItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmCsatLow = z.infer<typeof zEngageWakeCrmCsatLow>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -576,6 +595,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.customer_tier_upgraded', scope: 'ludy.engage.write' },
   { type: 'engage.customer_near_tier', scope: 'ludy.engage.write' },
   { type: 'engage.pack_low_or_expiring', scope: 'ludy.engage.write' },
+  { type: 'engage.csat_low_received', scope: 'ludy.engage.write' },
   { type: 'engage.sales_week_ready', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },

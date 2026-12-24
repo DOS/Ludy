@@ -143,8 +143,12 @@ import {
   type LandingCatalogCopyAiDraftInput,
   type LandingPageAiDraftCheckResult,
   type LandingPageAiDraftInput,
+  type LandingTestimonialsCheckResult,
+  type LandingTestimonialsSuggestInput,
   type PromoCopyAiDraftCheckResult,
   type PromoCopyAiDraftInput,
+  type TestimonialQuoteCheckResult,
+  type TestimonialQuoteDraftInput,
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
@@ -652,6 +656,12 @@ import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booki
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
+  crmFeedbackAi,
+  draftRecoveryForFeedback,
+  draftSocialQuoteForTestimonial,
+  suggestTestimonialsForLandingPage,
+} from './crm-feedback-ai.ts';
+import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
   askSignVault,
@@ -930,6 +940,10 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftLandingCatalogCopy?: (input: LandingCatalogCopyAiDraftInput) => Promise<LandingCatalogCopyAiDraftCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
+    // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
+    draftTestimonialQuote?: (input: TestimonialQuoteDraftInput) => Promise<TestimonialQuoteCheckResult>;
+    // Uy's top verified testimonials picker for the Landing Page editor (#12508, Wave G4).
+    suggestLandingTestimonials?: (input: LandingTestimonialsSuggestInput) => Promise<LandingTestimonialsCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -2229,6 +2243,20 @@ export function createRpcHandler(
     conversationReader?.customerPortalSuggestWords
       ? { customerPortalSuggestWords: conversationReader.customerPortalSuggestWords.bind(conversationReader) }
       : null,
+    suggestionBudget(),
+  );
+  const crmFeedbackCoworker = crmFeedbackAi(
+    {
+      draftCsatRecovery: conversationReader?.draftCsatRecovery
+        ? conversationReader.draftCsatRecovery.bind(conversationReader)
+        : null,
+      draftTestimonialQuote: socialWriter?.draftTestimonialQuote
+        ? socialWriter.draftTestimonialQuote.bind(socialWriter)
+        : null,
+      suggestLandingTestimonials: socialWriter?.suggestLandingTestimonials
+        ? socialWriter.suggestLandingTestimonials.bind(socialWriter)
+        : null,
+    },
     suggestionBudget(),
   );
 
@@ -6558,6 +6586,27 @@ export function createRpcHandler(
           ),
         ),
       },
+      feedback: {
+        linkCreate: os.crm.feedback.linkCreate.handler(crmCommand('crm.feedback.link_create')),
+        linkRevoke: os.crm.feedback.linkRevoke.handler(crmCommand('crm.feedback.link_revoke')),
+        list: os.crm.feedback.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.feedback.list', input, { actor, orgId })),
+        ),
+        summary: os.crm.feedback.summary.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.feedback.summary', {}, { actor, orgId })),
+        ),
+        moderate: os.crm.feedback.moderate.handler(crmCommand('crm.feedback.moderate')),
+        recoveryResolve: os.crm.feedback.recoveryResolve.handler(crmCommand('crm.feedback.recovery_resolve')),
+        testimonialsList: os.crm.feedback.testimonialsList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.feedback.testimonials_list', input, { actor, orgId })),
+        ),
+        draftRecovery: os.crm.feedback.draftRecovery.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftRecoveryForFeedback(runtime, crmFeedbackCoworker, orgId, actor, input)),
+        ),
+        draftSocialQuote: os.crm.feedback.draftSocialQuote.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftSocialQuoteForTestimonial(runtime, crmFeedbackCoworker, orgId, actor, input)),
+        ),
+      },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),
@@ -8240,6 +8289,15 @@ export function createRpcHandler(
             } finally {
               ticket.release();
             }
+          }),
+        ),
+        suggestTestimonials: os.social.landingPages.suggestTestimonials.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được gợi ý đánh giá nổi bật');
+            }
+            return suggestTestimonialsForLandingPage(runtime, crmFeedbackCoworker, orgId, actor, input);
           }),
         ),
       },
