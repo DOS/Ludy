@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Issue #12306: validate NOT VALID constraints added on ludy_kernel.conversation_message in 20270606210000
+-- Issue #12306: validate NOT VALID constraints added on ludy_kernel.conversation_message in 20270606230000
 -- in a separate transaction so only SHARE UPDATE EXCLUSIVE is held during table scans.
 SET LOCAL lock_timeout = '2s';
 
