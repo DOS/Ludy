@@ -37,7 +37,7 @@ import {
 import { signOut } from './lib/session-actions.ts';
 import { pendingInteraction, rememberInteraction, wellFormedUid } from './lib/oauth-consent.ts';
 import { legacySettingsTab, MOVED_SETTINGS_PAGES, SETTINGS_CARD, SETTINGS_TAB_TO } from './routes/settings/tabs.ts';
-import { parseConversationInboxSearch } from './lib/conversation-inbox.ts';
+import { inboxCountsInput, parseConversationInboxSearch } from './lib/conversation-inbox.ts';
 import { OCCASION_IDS } from './lib/social-occasions.ts';
 import { parsePlanSearch } from './lib/social-plan-export.ts';
 import { parseSocialSearch } from './lib/social.ts';
@@ -67,6 +67,7 @@ import { parseVouchersSearch } from './lib/vouchers.ts';
 import { SHARE_PATH, forgetShare, pendingShare, readShareFragment, readShareOrg, rememberShare } from './lib/social-share.ts';
 import { RecordingChip } from './components/recording-chip.tsx';
 import { RecordingHost } from './components/recording-host.tsx';
+import { RoutePendingSkeleton } from './components/route-pending-skeleton.tsx';
 import { Toaster } from './components/toaster.tsx';
 import { VersionBanner } from './components/version-banner.tsx';
 import { parseSignBulkSearch } from './lib/sign-bulk-search.ts';
@@ -823,7 +824,7 @@ async function enterOrg(slug: string) {
   }
 }
 
-function safeModuleInstalled(mod: 'notes' | 'projects' | 'messenger'): boolean {
+function safeModuleInstalled(mod: 'notes' | 'projects' | 'messenger' | 'social'): boolean {
   try {
     return mod === 'projects' ? projectsInstalled() : installedModules().includes(mod);
   } catch {
@@ -1334,7 +1335,29 @@ const socialSnippetsRoute = createRoute({ getParentRoute: () => socialRoute, pat
 const socialNotificationsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'notifications', component: SocialNotificationsPage });
 // The Inbox of the Social app (CV3, #2306): comments and private messages in three panes; ?status=&kind=&channel=&assignee=&q= keep the tab and the filters,
 // ?c= the open thread (where Home's and a notification's links go).
-const socialInboxRoute = createRoute({ getParentRoute: () => socialRoute, path: 'inbox', validateSearch: parseConversationInboxSearch, component: SocialInboxPage });
+const socialInboxRoute = createRoute({
+  getParentRoute: () => socialRoute,
+  path: 'inbox',
+  validateSearch: parseConversationInboxSearch,
+  loaderDeps: ({ search }) => ({
+    ...(search.status ? { status: search.status } : {}),
+    ...(search.kind ? { kind: search.kind } : {}),
+    ...(search.channel ? { channel: search.channel } : {}),
+    ...(search.c ? { c: search.c } : {}),
+  }),
+  loader: ({ params, deps }) => {
+    if (!safeModuleInstalled('social')) return;
+    const countsInput = inboxCountsInput(deps);
+    const status = deps.status ?? 'new';
+    prefetchActiveOrg(params.slug, orpc.channels.list.queryOptions({ input: { includeMessaging: true } }));
+    prefetchActiveOrg(params.slug, orpc.conversations.counts.queryOptions({ input: countsInput }));
+    prefetchActiveOrg(params.slug, orpc.conversations.inboxFacets.queryOptions({ input: { ...countsInput, status } }));
+    if (deps.c) {
+      prefetchActiveOrg(params.slug, orpc.conversations.get.queryOptions({ input: { conversationId: deps.c } }));
+    }
+  },
+  component: SocialInboxPage,
+});
 // The comment inbox of CV1 (#2303) moved into the Inbox group: its old address opens the Inbox on the comment threads.
 const socialCommentsRoute = createRoute({
   getParentRoute: () => socialRoute,
@@ -1902,6 +1925,9 @@ const routeTree = rootRoute.addChildren([
 
 export const router = createRouter({
   routeTree,
+  defaultPendingComponent: RoutePendingSkeleton,
+  defaultPendingMs: 80,
+  defaultPendingMinMs: 0,
   defaultPreload: 'intent',
   defaultPreloadDelay: ROUTE_PREFETCH_DELAY_MS,
   defaultPreloadStaleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,

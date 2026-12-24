@@ -14,10 +14,8 @@ import {
   zSalesOrderCreateDirectProposal,
   zSalesOrderSendPaymentLinkProposal,
   type DirectOrderLineInput,
-  type FinanceOrderVietQrInfoResult,
   type StockItem,
 } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
@@ -28,7 +26,7 @@ import { whatsappTemplateSend } from './whatsapp-templates.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
-import { createSalesOrderLinkInTx } from './order-payments.ts';
+import { assertNothingCollected, createSalesOrderLinkInTx } from './order-payments.ts';
 import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
 
 export const quoteSendApproved = defineCommand({
@@ -651,17 +649,14 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
     // so concurrent payment confirmation or party re-linking cannot slip between check and send.
     const { rows: orderRows } = await sql<{
       id: string;
-      issuer_entity_id: string | null;
       number: string;
       status: string;
-      currency: string;
-      total: string;
       payment_status: string;
       payment_code: string | null;
       party_id: string;
       quote_id: string | null;
     }>`
-      SELECT id, issuer_entity_id, number, status, currency, total, payment_status, payment_code, party_id, quote_id
+      SELECT id, number, status, payment_status, payment_code, party_id, quote_id
       FROM ludy_crm.sales_order
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.payload.orderId}::uuid
       FOR UPDATE`.execute(ctx.trx);
@@ -679,37 +674,17 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
     if (order.payment_status === 'proposed') {
       throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Đơn hàng này đã có khoản khớp thanh toán đang chờ xác nhận');
     }
-    let linkedQuotePaymentCode: string | null = null;
     if (order.quote_id) {
-      const { rows: quoteRows } = await sql<{ payment_status: string; payment_code: string | null }>`
-        SELECT payment_status, payment_code FROM ludy_crm.quote
+      const { rows: quoteRows } = await sql<{ payment_status: string }>`
+        SELECT payment_status FROM ludy_crm.quote
         WHERE org_id = ${ctx.orgId}::uuid AND id = ${order.quote_id}::uuid
         FOR SHARE`.execute(ctx.trx);
       if (quoteRows[0] && quoteRows[0].payment_status !== 'unpaid') {
         throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Báo giá gốc của đơn hàng này đã ghi nhận thanh toán');
       }
-      linkedQuotePaymentCode = quoteRows[0]?.payment_code ?? null;
     }
-    const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
-    if (financeEnabled && order.currency === 'VND' && order.payment_code !== null) {
-      const lookup = await ctx.query<FinanceOrderVietQrInfoResult>('finance.bank.order_vietqr_info', {
-        orderId: order.id,
-        issuerEntityId: order.issuer_entity_id,
-        quoteId: order.quote_id,
-        quotePaymentCode: linkedQuotePaymentCode,
-        paymentCode: order.payment_code,
-        total: money(order.total).toFixed(),
-        currency: order.currency,
-        paymentStatus: 'unpaid',
-      });
-      if (lookup.status === 'ok' && (lookup.value.hasPartialCollection || lookup.value.paymentCollection?.status === 'paid')) {
-        throw new DomainError(
-          'ORDER_PAYMENT_PROPOSED',
-          409,
-          'Đơn hàng này đã ghi nhận khoản thu từ ngân hàng hoặc cổng thanh toán, hãy kiểm tra trước khi gửi nhắc thanh toán',
-        );
-      }
-    }
+    // Every paid or partly paid collection counts here, with Finance on or off (#12423).
+    await assertNothingCollected(ctx, order.id);
 
     const { rows: convRows } = await sql<{
       id: string;

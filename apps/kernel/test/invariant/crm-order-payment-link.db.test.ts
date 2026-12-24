@@ -598,4 +598,71 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
       else process.env.PUBLIC_URL = prevPublicUrl;
     }
   });
+
+  it('never reads "nothing collected" from a collection the caller may not see (#12423)', async () => {
+    const s = await seedOrgWithOrder('VND');
+    const other = await seedOrgWithOrder('VND');
+    const branch = await admin((c) =>
+      c
+        .query<{ id: string }>(
+          "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhanh 12423', 'branch', $2) RETURNING id",
+          [s.orgId, s.owner],
+        )
+        .then((r) => r.rows[0]!.id),
+    );
+    const scoped = await upsertIdentity(db, {
+      issuer: 'inv-order-12303',
+      subject: `scoped-${randomUUID()}`,
+      email: `scoped-${randomUUID().slice(0, 8)}@inv-order.test`,
+      name: null,
+    });
+    await admin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [s.orgId, scoped]);
+      await c.query(
+        "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)",
+        [s.orgId, scoped, branch, s.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status)
+         VALUES ($1, $2, $3, 'tingee', 'sales_order', $4, 2200000, 500000, 'VND', 'partial')`,
+        [s.orgId, randomUUID(), s.legalEntityId, s.order.id],
+      );
+    });
+
+    const collectedAs = async (userId: string, orgId: string): Promise<boolean | null> => {
+      const client = await pool!.connect();
+      try {
+        await client.query('BEGIN');
+        await enterUser(client, userId, orgId);
+        const { rows } = await client.query<{ collected: boolean | null }>('SELECT ludy_crm.sales_order_has_collection($1, $2) AS collected', [
+          s.orgId,
+          s.order.id,
+        ]);
+        return rows[0]!.collected;
+      } finally {
+        await client.query('ROLLBACK').catch(() => undefined);
+        client.release();
+      }
+    };
+    expect(await collectedAs(s.member, s.orgId)).toBe(true);
+    // Another org, and a member limited to another legal entity, get "cannot tell", never "nothing collected".
+    expect(await collectedAs(other.member, other.orgId)).toBeNull();
+    expect(await collectedAs(scoped, s.orgId)).toBeNull();
+
+    // So the limited member sees no payment instructions and cannot draft a reminder, with Finance on and off.
+    for (const appsOff of [[], ['finance']]) {
+      await admin((c) => c.query('UPDATE ludy_kernel.tenant SET apps_off = $2::text[] WHERE org_id = $1', [s.orgId, appsOff]));
+      const info = await rt.query<OrderPaymentInfo>('crm.sales_order.payment_info', { orderId: s.order.id }, { actor: asUser(scoped), orgId: s.orgId });
+      expect(info.bankNote).toBeNull();
+      expect(info.vietQr).toBeNull();
+      expect(info.paymentCollection).toBeNull();
+      await expect(
+        rt.query('crm.sales_order.payment_reminder_source', { orderId: s.order.id }, { actor: asUser(scoped), orgId: s.orgId }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        rt.query('crm.sales_order.payment_reminder_source', { orderId: s.order.id }, { actor: asUser(s.member), orgId: s.orgId }),
+      ).rejects.toMatchObject({ code: 'ORDER_PAYMENT_PROPOSED' });
+    }
+  });
 });
