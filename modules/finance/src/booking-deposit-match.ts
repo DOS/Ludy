@@ -14,6 +14,7 @@ import {
   type FinanceBookingDepositMatchCandidate,
   type FinanceBookingDepositMatchItem,
   type FinanceBookingDepositMatchResult,
+  type FinanceBookingDepositReviewEntry,
   type FinanceBookingDepositVietQrInfoResult,
   type PublicPaymentCollectionView,
 } from '@ludy/kernel-contract';
@@ -194,7 +195,6 @@ export const financeBookingDepositMatches = defineQuery({
   handler: async (ctx, input): Promise<FinanceBookingDepositMatchResult> => {
     if (input.bookings.length === 0) return { matches: [] };
     const entityIds = [...new Set(input.bookings.map((b) => b.legalEntityId))];
-    const exactAmounts = [...new Set(input.bookings.map((b) => money(b.amount).toFixed()))];
     const earliestCreatedOn = input.bookings.reduce(
       (min, b) => (b.createdOn < min ? b.createdOn : min),
       input.bookings[0]!.createdOn,
@@ -212,7 +212,7 @@ export const financeBookingDepositMatches = defineQuery({
     // before bounded bank-line/paid-intent queries, so an overflow path can never fail open and drop collectedBookingIds (#12388).
     const collectedRows = await ctx.trx
       .selectFrom('ludy_finance.payment_collection_intent')
-      .select(['legal_entity_id', 'reference_id'])
+      .select(['id', 'legal_entity_id', 'reference_id', 'status', 'amount', 'paid_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', 'in', entityIds)
       .where('provider', '=', 'tingee')
@@ -227,12 +227,24 @@ export const financeBookingDepositMatches = defineQuery({
       .execute();
 
     const collectedBookingIds = new Set<string>();
+    const tingeeReviewEntries: FinanceBookingDepositReviewEntry[] = [];
     for (const row of collectedRows) {
       const upperRef = row.reference_id.toUpperCase();
+      const paidDec = money(row.paid_amount);
+      const amtDec = money(row.amount);
+      const received = paidDec.greaterThan(0) ? paidDec.toFixed() : amtDec.toFixed();
+      const isFullPaid = row.status === 'paid' && paidDec.equals(amtDec);
       for (const b of input.bookings) {
         if (b.legalEntityId !== row.legal_entity_id) continue;
         if (b.bookingId === row.reference_id || b.paymentCode.toUpperCase() === upperRef) {
           collectedBookingIds.add(b.bookingId);
+          tingeeReviewEntries.push({
+            bookingId: b.bookingId,
+            source: 'payment_collection',
+            refId: row.id,
+            amount: received,
+            reason: isFullPaid ? 'paid_collection' : 'partial_collection',
+          });
         }
       }
     }
@@ -241,23 +253,30 @@ export const financeBookingDepositMatches = defineQuery({
     const bookCurrency = await orgBookCurrency(ctx);
     let bankLines: BookingDepositMatchBankLine[] = [];
     if (bookCurrency === 'VND') {
+      // Query ALL positive credits carrying a Ludy deposit code (without amount or ambiguous filters)
+      // so wrong-amount, duplicate, and ambiguous transfers surface in reviewEntries/needsReviewBookingIds (#12388).
       const lineRows = await ctx.trx
         .selectFrom('ludy_finance.bank_line')
         .select(['id', 'legal_entity_id', 'value_date', 'amount', 'description', 'bank_ref', 'ambiguous'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', 'in', entityIds)
         .where('value_date', '>=', sinceDate)
-        .where('ambiguous', '=', false)
         .where(sql<boolean>`pg_catalog.left(bank_account, 4) <> '1122'`)
         .where(sql<boolean>`amount > 0`)
-        .where(sql<boolean>`amount = ANY(${exactAmounts}::numeric[])`)
         .where(sql<boolean>`pg_catalog.upper(COALESCE(description, '') || ' ' || COALESCE(bank_ref, '')) LIKE '%LDYDL%'`)
         .orderBy('value_date', 'desc')
         .orderBy('id', 'desc')
         .limit(BANK_LINE_MATCH_LIMIT + 1)
         .execute();
 
-      if (lineRows.length > BANK_LINE_MATCH_LIMIT) return { matches: [], ...collectedField, truncated: true };
+      if (lineRows.length > BANK_LINE_MATCH_LIMIT) {
+        return {
+          matches: [],
+          ...collectedField,
+          ...(tingeeReviewEntries.length > 0 ? { reviewEntries: tingeeReviewEntries } : {}),
+          truncated: true,
+        };
+      }
       bankLines = lineRows.map((row) => ({
         id: row.id,
         legalEntityId: row.legal_entity_id,
@@ -287,7 +306,14 @@ export const financeBookingDepositMatches = defineQuery({
       .limit(PAID_INTENT_MATCH_LIMIT + 1)
       .execute();
 
-    if (intentRows.length > PAID_INTENT_MATCH_LIMIT) return { matches: [], ...collectedField, truncated: true };
+    if (intentRows.length > PAID_INTENT_MATCH_LIMIT) {
+      return {
+        matches: [],
+        ...collectedField,
+        ...(tingeeReviewEntries.length > 0 ? { reviewEntries: tingeeReviewEntries } : {}),
+        truncated: true,
+      };
+    }
     const paidIntents: BookingDepositMatchPaidIntent[] = intentRows.map((row) => ({
       id: row.id,
       legalEntityId: row.legal_entity_id,
@@ -299,9 +325,62 @@ export const financeBookingDepositMatches = defineQuery({
       paidOn: vietnamDayOf(row.paid_at ?? row.created_at),
     }));
 
+    const matches = matchBookingDepositCredits(input.bookings, bankLines, paidIntents);
+    const cleanMatchKeys = new Set(matches.map((m) => `${m.bookingId}:${m.source}:${m.refId}`));
+    const cleanMatchBookingIds = new Set(matches.map((m) => m.bookingId));
+
+    // Surface bank transfers carrying a candidate's exact deposit code that did NOT produce a clean match
+    // (duplicate transfers, wrong/under/overpaid amounts, ambiguous or multi-code lines) so expiry/cancel fail closed.
+    const bankReviewEntries: FinanceBookingDepositReviewEntry[] = [];
+    for (const line of bankLines) {
+      const codes = extractBookingDepositTransferCodes(line.description, line.reference);
+      if (codes.size === 0) continue;
+      for (const b of input.bookings) {
+        if (b.legalEntityId !== line.legalEntityId) continue;
+        if (line.valueDate < b.createdOn) continue;
+        if (!codes.has(b.paymentCode.toUpperCase())) continue;
+        if (cleanMatchKeys.has(`${b.bookingId}:bank_feed:${line.id}`)) continue;
+        // If this booking already cleanly matched via payment_collection and this bank line is the paired settlement
+        // (same exact amount, non-ambiguous, single code, within 1 day), do not flag it as a duplicate exception.
+        if (
+          cleanMatchBookingIds.has(b.bookingId) &&
+          !line.ambiguous &&
+          codes.size === 1 &&
+          money(line.amount).equals(money(b.amount))
+        ) {
+          const pcMatch = matches.find((m) => m.bookingId === b.bookingId && m.source === 'payment_collection');
+          if (pcMatch && Math.abs(daysBetweenIsoDates(pcMatch.matchedOn, line.valueDate)) <= 1) continue;
+        }
+        const reason: FinanceBookingDepositReviewEntry['reason'] =
+          line.ambiguous || codes.size > 1
+            ? 'ambiguous_transfer'
+            : !money(line.amount).equals(money(b.amount))
+              ? 'wrong_amount'
+              : 'duplicate_transfer';
+        bankReviewEntries.push({
+          bookingId: b.bookingId,
+          source: 'bank_feed',
+          refId: line.id,
+          amount: money(line.amount).toFixed(),
+          reason,
+        });
+      }
+    }
+
+    const reviewEntries = [...tingeeReviewEntries, ...bankReviewEntries];
+    const needsReviewBookingIds = [
+      ...new Set(
+        reviewEntries
+          .filter((e) => e.source === 'bank_feed' || e.reason === 'partial_collection')
+          .map((e) => e.bookingId),
+      ),
+    ];
+
     return {
-      matches: matchBookingDepositCredits(input.bookings, bankLines, paidIntents),
+      matches,
       ...collectedField,
+      ...(needsReviewBookingIds.length > 0 ? { needsReviewBookingIds } : {}),
+      ...(reviewEntries.length > 0 ? { reviewEntries } : {}),
     };
   },
 });

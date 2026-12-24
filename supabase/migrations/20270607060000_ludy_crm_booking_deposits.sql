@@ -414,18 +414,35 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Strictly human-only refund marking on a late payment (late_received -> refund_marked).
-  IF OLD.deposit_status = 'late_received' AND NEW.deposit_status = 'refund_marked' THEN
+  -- Strictly human-only refund marking:
+  --   1. Late payment on expired/cancelled hold (`late_received -> refund_marked`),
+  --   2. Cancelling an awaiting_deposit hold that received partial/wrong-amount/duplicate money
+  --      (`awaiting_deposit + pending/proposed -> cancelled + refund_marked`, storing actual received amount/ref),
+  --   3. Direct refund mark on an expired/cancelled hold after partial/wrong-amount/duplicate money arrived.
+  -- NEVER writes deposit_paid_* columns so a false full-paid settlement is impossible.
+  IF NEW.deposit_status = 'refund_marked' AND OLD.deposit_status IS DISTINCT FROM 'refund_marked' THEN
     IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_HUMAN_ONLY'
-        USING ERRCODE = '42501', DETAIL = 'only a human user may mark a late booking deposit for refund';
+        USING ERRCODE = '42501', DETAIL = 'only a human user may mark a booking deposit for refund';
     END IF;
-    IF OLD.status NOT IN ('deposit_expired', 'cancelled')
-       OR NEW.status IS DISTINCT FROM OLD.status
+    IF NOT (
+      (OLD.status IN ('deposit_expired', 'cancelled') AND OLD.deposit_status = 'late_received' AND NEW.status = OLD.status)
+      OR (OLD.status = 'awaiting_deposit' AND OLD.deposit_status IN ('pending', 'proposed') AND NEW.status = 'cancelled' AND NEW.cancelled_at IS NOT NULL)
+      OR (OLD.status IN ('deposit_expired', 'cancelled') AND OLD.deposit_status IN ('expired', 'pending') AND NEW.status = OLD.status)
+    )
        OR NEW.deposit_refund_marked_at IS NULL
-       OR NEW.deposit_refund_marked_by IS DISTINCT FROM ludy_kernel.ctx_user_id() THEN
+       OR NEW.deposit_refund_marked_by IS DISTINCT FROM ludy_kernel.ctx_user_id()
+       OR NEW.deposit_proposed_at IS NULL
+       OR NEW.deposit_proposed_source IS NULL
+       OR NEW.deposit_proposed_ref_id IS NULL
+       OR NEW.deposit_proposed_amount IS NULL
+       OR NEW.deposit_proposed_amount <= 0
+       OR NEW.deposit_paid_at IS NOT NULL
+       OR NEW.deposit_paid_by IS NOT NULL
+       OR NEW.deposit_paid_source IS NOT NULL
+       OR NEW.deposit_paid_amount IS NOT NULL THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
-        USING ERRCODE = '42501', DETAIL = 'marking a late deposit for refund requires deposit_expired or cancelled status and confirming user';
+        USING ERRCODE = '42501', DETAIL = 'marking a booking deposit for refund requires human actor, received amount/reference, and no paid settlement';
     END IF;
     RETURN NEW;
   END IF;

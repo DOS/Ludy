@@ -957,21 +957,20 @@ async function hostBooking(
             'Không thể kiểm tra giao dịch đặt cọc lúc này; hãy kiểm tra khớp cọc trước khi hủy lịch hẹn',
           );
         }
-        if (lookup.value.collectedBookingIds?.includes(booking.id)) {
-          throw new DomainError(
-            'BOOKING_DEPOSIT_LOCKED',
-            409,
-            'Lịch hẹn này đã ghi nhận khoản thu đặt cọc từ cổng thanh toán; hãy kiểm tra và xử lý trước khi hủy',
-          );
-        }
+        const reviewItems = (lookup.value.reviewEntries ?? []).filter(
+          (e) =>
+            e.bookingId === booking.id &&
+            !(booking.deposit_dismissed_source === e.source && booking.deposit_dismissed_ref_id === e.refId),
+        );
         const candidates = lookup.value.matches.filter(
           (m) =>
             m.bookingId === booking.id &&
             money(m.amount).equals(money(booking.deposit_amount!)) &&
             !(booking.deposit_dismissed_source === m.source && booking.deposit_dismissed_ref_id === m.refId),
         );
-        if (candidates.length > 0) {
-          const refIds = [...new Set(candidates.map((m) => m.refId))];
+        const allRefIds = [...new Set([...reviewItems.map((e) => e.refId), ...candidates.map((m) => m.refId)])];
+        const claimedKeys = new Set<string>();
+        if (allRefIds.length > 0) {
           const claimed = await ctx.trx
             .selectFrom('ludy_crm.booking')
             .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
@@ -979,12 +978,11 @@ async function hostBooking(
             .where('id', '<>', booking.id)
             .where((eb) =>
               eb.or([
-                eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', refIds)]),
-                eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', refIds)]),
+                eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', allRefIds)]),
+                eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', allRefIds)]),
               ]),
             )
             .execute();
-          const claimedKeys = new Set<string>();
           for (const c of claimed) {
             if (
               (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
@@ -997,13 +995,34 @@ async function hostBooking(
               claimedKeys.add(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`);
             }
           }
-          if (candidates.some((m) => !claimedKeys.has(`${m.source}:${m.refId}`))) {
-            throw new DomainError(
-              'BOOKING_DEPOSIT_LOCKED',
-              409,
-              'Đã phát hiện giao dịch chuyển khoản khớp mã đặt cọc; hãy bấm Kiểm tra khớp cọc trước khi hủy',
-            );
-          }
+        }
+        // Fail closed on any non-dismissed, unclaimed collected payment, partial Tingee payment, or abnormal bank credit (#12388).
+        const activeReview = reviewItems.find((e) => !claimedKeys.has(`${e.source}:${e.refId}`));
+        if (activeReview) {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_LOCKED',
+            409,
+            activeReview.source === 'payment_collection'
+              ? 'Lịch hẹn này đã ghi nhận khoản thu đặt cọc từ cổng thanh toán; hãy hủy kèm đánh dấu hoàn tiền hoặc kiểm tra trước khi hủy'
+              : 'Đã phát hiện giao dịch chuyển khoản mang mã đặt cọc này; hãy hủy kèm đánh dấu hoàn tiền hoặc kiểm tra khớp cọc trước khi hủy',
+          );
+        }
+        if (
+          lookup.value.reviewEntries === undefined &&
+          (lookup.value.collectedBookingIds?.includes(booking.id) || lookup.value.needsReviewBookingIds?.includes(booking.id))
+        ) {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_LOCKED',
+            409,
+            'Lịch hẹn này đã ghi nhận giao dịch đặt cọc; hãy kiểm tra và xử lý trước khi hủy',
+          );
+        }
+        if (candidates.some((m) => !claimedKeys.has(`${m.source}:${m.refId}`))) {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_LOCKED',
+            409,
+            'Đã phát hiện giao dịch chuyển khoản khớp mã đặt cọc; hãy bấm Kiểm tra khớp cọc trước khi hủy',
+          );
         }
       }
     }

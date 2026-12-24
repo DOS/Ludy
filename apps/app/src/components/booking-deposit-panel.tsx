@@ -73,8 +73,12 @@ export function BookingDepositPanel({
   const syncMutation = useMutation({
     mutationFn: () => client.crm.bookings.syncDepositMatches({ bookingId: booking.id }),
     onSuccess: (res) => {
-      if ((res.lateReceived ?? 0) > 0) {
+      if (res.truncated) {
+        setStatusNote(t('deposit.syncTruncated'));
+      } else if ((res.lateReceived ?? 0) > 0) {
         setStatusNote(t('deposit.syncLateReceived'));
+      } else if (res.needsReviewBookingIds?.includes(booking.id)) {
+        setStatusNote(t('deposit.syncNeedsReview'));
       } else {
         setStatusNote(res.proposed > 0 ? t('deposit.syncProposed') : t('deposit.syncNone'));
       }
@@ -105,6 +109,14 @@ export function BookingDepositPanel({
       client.crm.bookings.resolveLateDeposit({ bookingId: booking.id, action }),
     onSuccess: (_res, action) => {
       setStatusNote(action === 'rebook' ? t('deposit.lateRebooked') : t('deposit.lateRefundMarked'));
+      refresh();
+    },
+  });
+
+  const cancelForRefundMutation = useMutation({
+    mutationFn: () => client.crm.bookings.cancelDepositForRefund({ bookingId: booking.id }),
+    onSuccess: () => {
+      setStatusNote(t('deposit.cancelAndRefundDone'));
       refresh();
     },
   });
@@ -155,13 +167,14 @@ export function BookingDepositPanel({
   const isRefundMarked = depositStatus === 'refund_marked';
   const isExpired = depositStatus === 'expired' || (bookingStatus === 'deposit_expired' && !isLateReceived && !isRefundMarked);
   const hasPartialCollection = info?.hasPartialCollection === true;
+  const reviewCredit = info?.reviewCredit ?? null;
 
   const pc = info?.paymentCollection ?? null;
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
   const vietQr = info?.vietQr ?? null;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
-  const canShowPayPreview = isPending && !hasPartialCollection;
+  const canShowPayPreview = isPending && !hasPartialCollection && !reviewCredit;
   const canSendEmailReminder = canEdit && isPending && remindedAt === null && booking.visitor.email !== null;
 
   const badgeVariant = isPaid
@@ -290,10 +303,31 @@ export function BookingDepositPanel({
         </>
       )}
 
-      {isPending && hasPartialCollection && (
-        <p className="rounded-md border border-border bg-background p-2.5 text-xs text-muted-foreground" data-testid="booking-deposit-partial-note">
-          {t('deposit.partialCollectionNote')}
-        </p>
+      {(reviewCredit || (isPending && hasPartialCollection)) && !isPaid && !isRefundMarked && (
+        <div className="space-y-2 rounded-md border border-border bg-background p-3 text-xs" data-testid="booking-deposit-partial-note">
+          <p className="font-medium text-foreground">{t('deposit.reviewCreditTitle')}</p>
+          <p className="text-muted-foreground">
+            {reviewCredit
+              ? t('deposit.reviewCreditHint', {
+                  amount: formatMoney(reviewCredit.amount, locale, currency),
+                  code: paymentCode ?? '',
+                })
+              : t('deposit.partialCollectionNote')}
+          </p>
+          {canEdit && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={cancelForRefundMutation.isPending}
+              onClick={() => cancelForRefundMutation.mutate()}
+              data-testid="booking-deposit-cancel-for-refund"
+            >
+              {isAwaiting ? t('deposit.cancelAndRefundButton') : t('deposit.markRefundButton')}
+            </Button>
+          )}
+        </div>
       )}
 
       {/* Staged bank-feed / Tingee match proposal awaiting strictly human confirmation */}
@@ -508,6 +542,7 @@ export function BookingDepositPanel({
       {confirmMutation.error && <ErrorText>{errorMessage(confirmMutation.error)}</ErrorText>}
       {dismissMutation.error && <ErrorText>{errorMessage(dismissMutation.error)}</ErrorText>}
       {resolveLateMutation.error && <ErrorText>{errorMessage(resolveLateMutation.error)}</ErrorText>}
+      {cancelForRefundMutation.error && <ErrorText>{errorMessage(cancelForRefundMutation.error)}</ErrorText>}
       {draftReminderMutation.error && <ErrorText>{errorMessage(draftReminderMutation.error)}</ErrorText>}
 
       {/* Manual deposit paid confirmation dialog */}

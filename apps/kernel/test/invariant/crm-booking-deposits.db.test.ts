@@ -687,7 +687,7 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
         distinctDaySlots.push(s);
       }
     }
-    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(8);
+    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(12);
 
     async function createHeldBooking(slotIdx: number, tag: string) {
       const slot = distinctDaySlots[slotIdx]!;
@@ -1004,6 +1004,122 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     );
     expect(cancelRebooked.bookingStatus).toBe('confirmed');
     expect(cancelRebooked.depositStatus).toBe('paid');
+
+    // 3c. Partial Tingee hold -> truthful cancel_deposit_for_refund frees slot & records actual partial amount (100000), NEVER 'paid'.
+    const partialRefunded = await rt.execute<BookingDepositInfo>(
+      'crm.booking.cancel_deposit_for_refund',
+      { bookingId: bPartialSweep.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(partialRefunded.bookingStatus).toBe('cancelled');
+    expect(partialRefunded.depositStatus).toBe('refund_marked');
+    expect(partialRefunded.proposedAmount).toBe('100000');
+    expect(partialRefunded.paidAt).toBeNull();
+
+    // 3d. Duplicate exact bank transfers & wrong-amount bank transfers:
+    //     - Sweep MUST NOT expire them; cancel MUST fail BOOKING_DEPOSIT_LOCKED; sync surfaces needsReviewBookingIds;
+    //     - cancel_deposit_for_refund frees slot and marks refund_marked with the actual received amount.
+    const bDupBank = await createHeldBooking(8, 'dup-bank');
+    const bWrongBank = await createHeldBooking(9, 'wrong-bank');
+    const dupLine1 = randomUUID();
+    const dupLine2 = randomUUID();
+    const wrongLine = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false),
+                ($1, $7, $3, '1121', $4, 2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $8, 250000, NULL, $9, false),
+                ($1, $10, $3, '1121', $4, 3, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $11, 180000, NULL, $12, false)`,
+        [
+          o.orgId,
+          dupLine1,
+          o.legalEntityId,
+          randomUUID(),
+          `DUP1 ${bDupBank.paymentCode}`,
+          `dedupe-${dupLine1}`,
+          dupLine2,
+          `DUP2 ${bDupBank.paymentCode}`,
+          `dedupe-${dupLine2}`,
+          wrongLine,
+          `UNDERPAID ${bWrongBank.paymentCode}`,
+          `dedupe-${wrongLine}`,
+        ],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_crm.booking SET deposit_expires_at = now() - interval '2 minutes'
+         WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [o.orgId, [bDupBank.bookingId, bWrongBank.bookingId]],
+      ),
+    );
+    const sweepAbnormal = await worker.execute<{ expired: number; bookingIds: string[] }>(
+      'crm.booking.expire_deposits',
+      {},
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(sweepAbnormal.bookingIds).not.toContain(bDupBank.bookingId);
+    expect(sweepAbnormal.bookingIds).not.toContain(bWrongBank.bookingId);
+    await expect(
+      rt.execute('crm.booking.cancel', { bookingId: bDupBank.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_DEPOSIT_LOCKED' });
+    await expect(
+      rt.execute('crm.booking.cancel', { bookingId: bWrongBank.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_DEPOSIT_LOCKED' });
+
+    const syncAbnormal = await rt.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      {},
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(syncAbnormal.needsReviewBookingIds).toEqual(expect.arrayContaining([bDupBank.bookingId, bWrongBank.bookingId]));
+
+    const wrongRefunded = await rt.execute<BookingDepositInfo>(
+      'crm.booking.cancel_deposit_for_refund',
+      { bookingId: bWrongBank.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(wrongRefunded.bookingStatus).toBe('cancelled');
+    expect(wrongRefunded.depositStatus).toBe('refund_marked');
+    expect(wrongRefunded.proposedAmount).toBe('180000');
+    expect(wrongRefunded.paidAt).toBeNull();
+
+    // 3e. Dismissed paid Tingee match -> excluded from collected lock so BOTH cancel AND expiry succeed cleanly.
+    const bDismissTingeeCancel = await createHeldBooking(10, 'dismiss-tingee-cancel');
+    const bDismissTingeeExpire = await createHeldBooking(11, 'dismiss-tingee-expire');
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 250000, 'VND', 'paid', 'Paid Tingee 1', 'QR', 'https://pay.tingee.vn/d1', now()),
+                ($1, $5, $3, 'tingee', 'deposit', $6, 250000, 250000, 'VND', 'paid', 'Paid Tingee 2', 'QR', 'https://pay.tingee.vn/d2', now())`,
+        [o.orgId, randomUUID(), o.legalEntityId, bDismissTingeeCancel.bookingId, randomUUID(), bDismissTingeeExpire.bookingId],
+      ),
+    );
+    await rt.execute('crm.booking.sync_deposit_matches', { bookingId: bDismissTingeeCancel.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('crm.booking.dismiss_deposit_proposal', { bookingId: bDismissTingeeCancel.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    const cancelledDismissedTingee = await rt.execute<{ bookingId: string; status: string }>(
+      'crm.booking.cancel',
+      { bookingId: bDismissTingeeCancel.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(cancelledDismissedTingee.status).toBe('cancelled');
+
+    await rt.execute('crm.booking.sync_deposit_matches', { bookingId: bDismissTingeeExpire.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('crm.booking.dismiss_deposit_proposal', { bookingId: bDismissTingeeExpire.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await admin((c) =>
+      c.query("UPDATE ludy_crm.booking SET deposit_expires_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = $2", [
+        o.orgId,
+        bDismissTingeeExpire.bookingId,
+      ]),
+    );
+    const expiredDismissedTingee = await worker.execute<{ expired: number; bookingIds: string[] }>(
+      'crm.booking.expire_deposits',
+      {},
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(expiredDismissedTingee.bookingIds).toContain(bDismissTingeeExpire.bookingId);
 
     // 4. Cross-host Google Meet confirmation: owner confirms deposit for a DIFFERENT member host who has
     //    an active Google calendar_connection (write_back = true). System-context crm.booking.deposit_meet_prepare
