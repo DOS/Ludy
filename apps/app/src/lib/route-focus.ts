@@ -32,7 +32,7 @@ export function moveFocusToScreen(main: HTMLElement | null): void {
   const doc = main.ownerDocument;
   if (hasOpenModalDialog(doc)) return;
   const active = doc.activeElement;
-  if (active && active !== doc.body && main.contains(active)) return;
+  if (active && active !== doc.body && active !== main && main.contains(active)) return;
   const heading = main.querySelector<HTMLElement>('h1');
   const target = heading ?? main;
   if (target !== main && !target.hasAttribute('tabindex')) target.tabIndex = -1;
@@ -51,35 +51,46 @@ export function useRouteFocus(main: RefObject<HTMLElement | null>): RouteAnnounc
   // mounted (the org's beforeLoad runs first), so it would focus the screen that is about to go.
   const pathname = useRouterState({ select: (s) => (s.resolvedLocation ?? s.location).pathname });
   const href = useRouterState({ select: (s) => (s.resolvedLocation ?? s.location).href });
+  const isPending = useRouterState({
+    select: (s) => {
+      const leaf = Array.isArray(s.matches) ? s.matches.at(-1) : undefined;
+      return s.status === 'pending' || leaf?.status === 'pending';
+    },
+  });
   const [announcement, setAnnouncement] = useState<RouteAnnouncement>({ name: '', seq: 0 });
   const say = (name: string) => setAnnouncement((before) => ({ name, seq: before.seq + 1 }));
   const previousPath = useRef(pathname);
 
   useEffect(() => {
+    // Wait until any lazy route pending skeleton settles before moving focus to the new screen (#12395).
+    if (isPending) return;
     const byHistory = popped;
     if (pathname === previousPath.current) return;
     previousPath.current = pathname;
-    let moved = byHistory;
+    let movedToScreen = byHistory;
+    let movedByTimer = false;
     say('');
-    const settle = () => {
-      if (moved) return;
-      moved = true;
+    const settleFromTimer = () => {
+      if (movedToScreen || movedByTimer) return;
+      movedByTimer = true;
       moveFocusToScreen(main.current);
     };
     const announce = () => {
       const name = currentScreenName();
       if (!name) return;
       say(name);
-      settle();
+      if (movedToScreen) return;
+      movedToScreen = true;
+      moveFocusToScreen(main.current);
     };
     announce();
     const unsubscribe = subscribeScreenName(announce);
-    const timer = setTimeout(settle, NAME_WAIT_MS);
+    const timer = setTimeout(settleFromTimer, NAME_WAIT_MS);
     return () => {
       clearTimeout(timer);
       unsubscribe();
     };
-  }, [pathname, main]);
+  }, [pathname, isPending, main]);
 
   // A back or forward step that kept the path (a search param moved) must not mark the next link press as one.
   useEffect(() => {

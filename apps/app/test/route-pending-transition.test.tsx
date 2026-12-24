@@ -38,6 +38,7 @@ const domHarness = createScopedDomHarness();
 afterEach(async () => {
   vi.useRealTimers();
   await domHarness.teardownScopedDom();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -92,6 +93,7 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
 
   it('unmounts route A into RoutePendingSkeleton once defaultPendingMs elapses, then swaps to route B on resolve', async () => {
     const body = domHarness.installScopedDom();
+    vi.stubGlobal('self', globalThis);
 
     let resolveRouteB!: (mod: { default: () => ReactNode }) => void;
     const routeBPromise = new Promise<{ default: () => ReactNode }>((resolve) => {
@@ -141,7 +143,7 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
 
     let navPromise!: Promise<void>;
     await act(async () => {
-      navPromise = testRouter.navigate({ to: '/b' });
+      navPromise = testRouter.navigate({ to: '/b' as never });
     });
 
     await act(async () => {
@@ -162,6 +164,7 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
 
   it('preloads pinned AppRail shortcuts on hover/focus after ROUTE_PREFETCH_DELAY_MS and cancels on early leave/blur', async () => {
     const body = domHarness.installScopedDom();
+    vi.stubGlobal('self', globalThis);
 
     const pinnedInbox: NavItem = {
       to: '/$slug/social/inbox',
