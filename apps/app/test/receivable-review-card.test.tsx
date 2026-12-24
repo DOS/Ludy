@@ -331,6 +331,20 @@ describe('receivable-review-csv helpers (#12571)', () => {
     const dom = createScopedDomHarness();
     dom.installScopedDom();
     const revoked: string[] = [];
+    const clickedDownloads: string[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    const createElementSpy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const el = origCreateElement(tag) as unknown as FakeDomNode & {
+        download?: string;
+        click?: () => void;
+      };
+      if (tag.toLowerCase() === 'a') {
+        el.click = () => {
+          clickedDownloads.push(el.download ?? '');
+        };
+      }
+      return el as unknown as HTMLElement;
+    }) as typeof document.createElement);
     const origCreate = URL.createObjectURL;
     const origRevoke = URL.revokeObjectURL;
     URL.createObjectURL = vi.fn(() => 'blob:rr-1');
@@ -338,11 +352,13 @@ describe('receivable-review-csv helpers (#12571)', () => {
       revoked.push(u);
     });
     try {
-      expect(downloadReceivableReviewCsv('test.csv', csv)).toBe(true);
+      expect(downloadReceivableReviewCsv('../test.csv', csv)).toBe(true);
+      expect(clickedDownloads).toEqual(['test.csv']);
       expect(revoked).toEqual([]);
       vi.advanceTimersByTime(RECEIVABLE_REVIEW_CSV_REVOKE_DELAY_MS);
       expect(revoked).toEqual(['blob:rr-1']);
     } finally {
+      createElementSpy.mockRestore();
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;
       vi.useRealTimers();
@@ -570,7 +586,10 @@ describe('ReceivableReviewCard Global parity, search/filter, CSV, WCAG 2.5.3, an
       });
 
       expect(createdBlobs).toHaveLength(1);
-      const csvText = await createdBlobs[0]!.text();
+      // Blob.prototype.text() strips UTF-8 BOM per WHATWG Encoding Standard, so inspect raw bytes + ignoreBOM decoder.
+      const csvBytes = new Uint8Array(await createdBlobs[0]!.arrayBuffer());
+      expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
       expect(csvText.startsWith(RECEIVABLE_REVIEW_CSV_UTF8_BOM)).toBe(true);
       const csvLines = csvText.slice(1).split('\r\n').filter(Boolean);
       expect(csvLines).toHaveLength(2);

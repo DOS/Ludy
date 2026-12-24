@@ -100,8 +100,8 @@ describe('buildReceivableReviewWorkbook', () => {
     expect(rows[1]?.[0]).toBe(RECEIVABLE_REVIEW_CAUTION);
     // Band total row amount cell uses whole VND numFmt.
     const totalRowIndex = rows.findIndex((r) => r[0] === 'Tổng quá hạn') + 1;
-    expect(sheet.getRow(totalRowIndex).getCell('d').numFmt).toBe('#,##0');
-    expect(sheet.getRow(totalRowIndex).getCell('e').numFmt).toBe('#,##0');
+    expect(sheet.getRow(totalRowIndex).getCell('D').numFmt).toBe('#,##0');
+    expect(sheet.getRow(totalRowIndex).getCell('E').numFmt).toBe('#,##0');
   });
 
   it('emits English international headers, ASC 326/FRS 102/IFRS caution, and USD 2-decimal numFmt on Global orgs (#12571)', async () => {
@@ -156,15 +156,15 @@ describe('buildReceivableReviewWorkbook', () => {
 
     const totalIdx = rows.findIndex((r) => r[0] === 'Total overdue') + 1;
     expect(totalIdx).toBeGreaterThan(0);
-    expect(sheet.getRow(totalIdx).getCell('d').value).toBe(9100.75);
-    expect(sheet.getRow(totalIdx).getCell('d').numFmt).toBe('#,##0.00');
-    expect(sheet.getRow(totalIdx).getCell('e').value).toBe(8300.5);
-    expect(sheet.getRow(totalIdx).getCell('e').numFmt).toBe('#,##0.00');
+    expect(sheet.getRow(totalIdx).getCell('D').value).toBe(9100.75);
+    expect(sheet.getRow(totalIdx).getCell('D').numFmt).toBe('#,##0.00');
+    expect(sheet.getRow(totalIdx).getCell('E').value).toBe(8300.5);
+    expect(sheet.getRow(totalIdx).getCell('E').numFmt).toBe('#,##0.00');
 
     const undatedIdx = rows.findIndex((r) => String(r[0] ?? '').startsWith('Unallocated balance')) + 1;
     expect(undatedIdx).toBeGreaterThan(0);
-    expect(sheet.getRow(undatedIdx).getCell('d').value).toBe(70.5);
-    expect(sheet.getRow(undatedIdx).getCell('d').numFmt).toBe('#,##0.00');
+    expect(sheet.getRow(undatedIdx).getCell('D').value).toBe(70.5);
+    expect(sheet.getRow(undatedIdx).getCell('D').numFmt).toBe('#,##0.00');
 
     const invHeadIdx = rows.findIndex((r) => r[0] === 'Customer');
     expect(invHeadIdx).toBeGreaterThan(0);
@@ -184,8 +184,8 @@ describe('buildReceivableReviewWorkbook', () => {
 
     // Formula-like customer name stays text ('@'), never a formula, and whole USD amount still gets '#,##0.00'.
     const secondInvRow = sheet.getRow(invHeadIdx + 3);
-    expect(secondInvRow.getCell('a').numFmt).toBe('@');
-    expect(secondInvRow.getCell('e').numFmt).toBe('#,##0.00');
+    expect(secondInvRow.getCell('A').numFmt).toBe('@');
+    expect(secondInvRow.getCell('E').numFmt).toBe('#,##0.00');
   });
 
   it('respects 3-decimal (KWD) and 0-decimal (JPY) currencies and keeps >15 significant digits as exact text', async () => {
@@ -209,11 +209,11 @@ describe('buildReceivableReviewWorkbook', () => {
     const kwdRows = (kwdSheet.getRows(1, kwdSheet.rowCount) ?? []).map((row) => (row.values as unknown[]).slice(1));
     const kwdTotalIdx = kwdRows.findIndex((r) => r[0] === 'Total overdue') + 1;
     // 16 significant digits exceeds Excel's 15-digit limit -> preserved as exact right-aligned text!
-    expect(kwdSheet.getRow(kwdTotalIdx).getCell('d').value).toBe('1234567890123.456');
-    expect(kwdSheet.getRow(kwdTotalIdx).getCell('d').numFmt).toBe('@');
+    expect(kwdSheet.getRow(kwdTotalIdx).getCell('D').value).toBe('1234567890123.456');
+    expect(kwdSheet.getRow(kwdTotalIdx).getCell('D').numFmt).toBe('@');
     // Zero-amount band in KWD still uses 3 decimal places '#,##0.000'.
     const kwdNotDueIdx = kwdRows.findIndex((r) => r[0] === 'Not yet due') + 1;
-    expect(kwdSheet.getRow(kwdNotDueIdx).getCell('d').numFmt).toBe('#,##0.000');
+    expect(kwdSheet.getRow(kwdNotDueIdx).getCell('D').numFmt).toBe('#,##0.000');
 
     const builtJpy = buildReceivableReview([invoice('2', '2025-01-01', '50000', 729, 'Tokyo Co')], '2026-12-31');
     const jpyBook = await loadWorkbook(
@@ -234,6 +234,6 @@ describe('buildReceivableReviewWorkbook', () => {
     const jpySheet = jpyBook.getWorksheet('Overdue Receivables')!;
     const jpyRows = (jpySheet.getRows(1, jpySheet.rowCount) ?? []).map((row) => (row.values as unknown[]).slice(1));
     const jpyTotalIdx = jpyRows.findIndex((r) => r[0] === 'Total overdue') + 1;
-    expect(jpySheet.getRow(jpyTotalIdx).getCell('d').numFmt).toBe('#,##0');
+    expect(jpySheet.getRow(jpyTotalIdx).getCell('D').numFmt).toBe('#,##0');
   });
 });

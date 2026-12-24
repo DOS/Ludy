@@ -40,9 +40,6 @@ import {
 const overdueInvoices = (data: ReceivableReview): number =>
   data.bands.filter((b) => b.band !== 'not_due').reduce((sum, b) => sum + b.count, 0);
 
-const TOUCH_TARGET = 'min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring';
-const CHIP_TARGET = 'min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring';
-
 interface ReceivableReviewTableProps {
   data: ReceivableReview;
   isGlobalOrg?: boolean | undefined;
@@ -171,7 +168,7 @@ export function ReceivableReviewTable({
                     id="receivable-review-search-input"
                     type="search"
                     placeholder={t('searchPlaceholder')}
-                    className={`mt-1 w-full ${TOUCH_TARGET}`}
+                    className="mt-1 w-full min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                     value={searchQuery}
                     onChange={(e) => onSearchQueryChange?.(e.target.value)}
                     data-testid="receivable-review-search"
@@ -182,7 +179,7 @@ export function ReceivableReviewTable({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className={TOUCH_TARGET}
+                    className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={onClearFilters}
                     data-testid="receivable-review-clear-filters"
                   >
@@ -207,7 +204,7 @@ export function ReceivableReviewTable({
                       size="sm"
                       variant={selected ? 'default' : 'outline'}
                       aria-pressed={selected}
-                      className={CHIP_TARGET}
+                      className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => onBandFilterChange?.(chip)}
                       data-testid={`receivable-review-chip-${chip}`}
                     >
@@ -258,7 +255,7 @@ export function ReceivableReviewTable({
                   type="button"
                   variant="outline"
                   size="sm"
-                  className={`mt-2 ${TOUCH_TARGET}`}
+                  className="mt-2 min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={onClearFilters}
                 >
                   {t('clearFilters')}
@@ -531,7 +528,7 @@ export function ReceivableReviewCard({
               <Button
                 type="button"
                 variant="outline"
-                className={TOUCH_TARGET}
+                className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                 disabled={csvDisabled}
                 aria-label={csvButtonAria}
                 onClick={handleExportCsv}
@@ -542,7 +539,7 @@ export function ReceivableReviewCard({
               <Button
                 type="button"
                 variant="outline"
-                className={TOUCH_TARGET}
+                className="min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                 loading={download.isPending}
                 disabled={excelDisabled}
                 onClick={() => download.mutate()}
