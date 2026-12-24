@@ -76,6 +76,10 @@ describe('Dy shipping carrier recommendation (#12305)', () => {
       expect(shippingRecommendationPrompt([ghn, { ...ghtk, expectedDeliveryAt }], rec)).toContain('fastest=none');
     }
     expect(shippingRecommendationPrompt([ghn, ghtk], faster)).toContain('fastest=ghn');
+    // A third quote without a delivery time leaves the fastest of all unproven, though GHN still beats GHTK.
+    const three = [ghn, ghtk, { ...CANDIDATES[2]!, expectedDeliveryAt: null }];
+    expect(recommendShippingCarrier(three).summaryVi).toContain('GHN giao nhanh hơn');
+    expect(shippingRecommendationPrompt(three, recommendShippingCarrier(three))).toContain('fastest=none');
   });
 
   it('gives the model the Vietnam day of a date-only delivery answer (#12424)', () => {

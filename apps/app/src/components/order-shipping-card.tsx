@@ -192,7 +192,14 @@ function computeLocalRecommendation(latestByCarrier: ReadonlyMap<ShippingCarrier
       if (feeCmp !== 0) return feeCmp;
       return carrierOrderRank(a.carrier) - carrierOrderRank(b.carrier);
     });
-  const fastest = withEta[0] ?? null;
+  // "Fastest" needs proof (#12424): every other quote names a delivery day, and a later one in Vietnam.
+  const earliest = withEta[0] ?? null;
+  const fastest =
+    earliest !== null &&
+    withEta.length === quoted.length &&
+    withEta.slice(1).every((r) => vietnamDayOf(earliest.expectedDeliveryAt!) < vietnamDayOf(r.expectedDeliveryAt!))
+      ? earliest
+      : null;
   const savings = money(highest.quotedFeeVnd).minus(money(cheapest.quotedFeeVnd));
   return {
     recommendedCarrier: cheapest.carrier,
@@ -992,7 +999,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                       </p>
                     ) : (
                       <p className="text-destructive" role="alert" data-testid={`carrier-quote-error-${carrier}`}>
-                        {t('quoteFailedLine', { code: quote.errorCode ?? 'ERROR' })}
+                        {quote.errorCode === 'CARRIER_CONFIG_CHANGED' ? t('shipmentConfigChanged') : t('quoteFailedLine', { code: quote.errorCode ?? 'ERROR' })}
                       </p>
                     )}
                   </Card>
