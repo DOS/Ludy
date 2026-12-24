@@ -13412,7 +13412,7 @@ export const en = {
     },
     csv: {
       export: 'Export CSV',
-      exportAria: 'Export {count, number} filtered sales invoices as CSV',
+      exportAria: 'Export CSV ({count, number} filtered sales invoices)',
       truncatedRowLabel: 'Notice: partial data',
       truncatedNotice: 'Exported {exported, number} filtered rows from the {loaded, number} newest loaded invoices. Load more before exporting the full list.',
       notesReplaced: 'Replaced',

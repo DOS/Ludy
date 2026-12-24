@@ -809,6 +809,48 @@ describe('SalesInvoicesPage quick filters, multi-currency summary strip, and CSV
       expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'invoice-draft')).toHaveLength(3);
       expect(findByTestId(rootNode, 'sales-invoices-live-status')!.textContent).not.toContain('Exported 1');
 
+      // Re-apply a filter and verify switching legalEntityId resets filters cleanly
+      await act(async () => {
+        pillAttention.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(pillAttention.getAttribute('aria-pressed')).toBe('true');
+
+      testState.legalEntityId = 'entity-2';
+      testState.qc.setQueryData(['einvoice', 'drafts', 'listPage', { legalEntityId: 'entity-2' }], {
+        pages: [{ items: [draftWithIssue, issuedAdjustment], truncated: false, nextCursor: null }],
+        pageParams: [undefined],
+      });
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <I18nProvider>
+              <SalesInvoicesPage />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      expect(findByTestId(rootNode, 'sales-invoices-quick-filter-all')!.getAttribute('aria-pressed')).toBe('true');
+      expect(findAllNodes(rootNode, (n) => n.getAttribute('data-testid') === 'invoice-draft')).toHaveLength(2);
+
+      // Fail-closed tenancy guard: mismatched org slug disables CSV export and blocks clicks
+      testState.slug = 'other-org';
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <I18nProvider>
+              <SalesInvoicesPage />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      const guardedExportBtn = findByTestId(rootNode, 'sales-invoices-export-csv-btn')!;
+      expect(guardedExportBtn.getAttribute('disabled')).not.toBeNull();
+      const prevCalls = createObjectURLSpy.mock.calls.length;
+      await act(async () => {
+        guardedExportBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(createObjectURLSpy).toHaveBeenCalledTimes(prevCalls);
+
       await act(async () => {
         root.unmount();
       });
@@ -840,14 +882,20 @@ describe('SalesInvoicesPage quick filters, multi-currency summary strip, and CSV
     expect(viHtml).toContain('aria-live="polite"');
     expect(viHtml).toContain('data-testid="sales-invoices-export-csv-btn"');
     expect(viHtml).toContain('Xuất CSV');
+    expect(viHtml).toContain('aria-label="Xuất CSV (1 hóa đơn đang lọc)"');
     expect(viHtml).toContain('accounting-table-region');
     expect(viHtml).toContain('max-md:min-h-11');
     expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly|An Nhan|An Nhân|\bDOS\b/i);
 
     const enHtml = renderScreen(<SalesInvoicesPage />, 'en');
     expect(enHtml).toContain('Export CSV');
+    expect(enHtml).toContain('aria-label="Export CSV (1 filtered sales invoices)"');
     expect(enHtml).toContain('Needs attention (1)');
     expect(enHtml).toContain('Corrections (0)');
+
+    // WCAG 2.5.3 Label in Name: exportAria must include the exact visible button label verbatim
+    expect(en.salesInvoices.csv.exportAria).toContain(en.salesInvoices.csv.export);
+    expect(viMessages.salesInvoices.csv.exportAria).toContain(viMessages.salesInvoices.csv.export);
 
     // Global org parity check
     seedShellQueries({ global: true, baseCurrency: 'USD' });

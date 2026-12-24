@@ -13434,7 +13434,7 @@ export const vi = {
     },
     csv: {
       export: 'Xuất CSV',
-      exportAria: 'Xuất {count, number} hóa đơn đang lọc thành tệp CSV',
+      exportAria: 'Xuất CSV ({count, number} hóa đơn đang lọc)',
       truncatedRowLabel: 'Lưu ý: dữ liệu chưa đầy đủ',
       truncatedNotice: 'Chỉ xuất {exported, number} dòng đang lọc trong {loaded, number} hóa đơn mới nhất đã tải. Hãy tải thêm trước khi xuất đủ.',
       notesReplaced: 'Đã được thay thế',

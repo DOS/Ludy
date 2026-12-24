@@ -1644,6 +1644,12 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     setExportAnnouncement(null);
   };
   useEffect(() => {
+    setFilterQuery('');
+    setFilterState('all');
+    setQuickFilter('all');
+    setExportAnnouncement(null);
+  }, [slug, entity.legalEntityId]);
+  useEffect(() => {
     setExportAnnouncement(null);
   }, [quickFilter, filterState, deferredFilterQuery, slug, entity.legalEntityId, loadedDrafts.length]);
   const sync = useMutation({ mutationFn: () => client.einvoice.series.sync({ legalEntityId: entity.legalEntityId ?? null, provider: 'sandbox' }), onSuccess: refresh });
@@ -1749,8 +1755,10 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     return t(STATE_KEY[state as keyof typeof STATE_KEY] ?? 'states.failed');
   };
 
+  const exportDisabled = filteredDrafts.length === 0 || org.isPending || !orgMatchesSlug;
+
   const handleExportCsv = () => {
-    if (filteredDrafts.length === 0) return;
+    if (exportDisabled) return;
     const csv = buildSalesInvoicesCsv({
       rows: filteredDrafts,
       defaultCurrency,
@@ -1983,7 +1991,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                 variant="outline"
                 size="sm"
                 className="max-md:min-h-11 focus-visible:ring-2"
-                disabled={filteredDrafts.length === 0}
+                disabled={exportDisabled}
                 aria-label={t('csv.exportAria', { count: filteredDrafts.length })}
                 onClick={handleExportCsv}
                 data-testid="sales-invoices-export-csv-btn"
