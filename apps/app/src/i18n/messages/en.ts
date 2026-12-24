@@ -52500,11 +52500,28 @@ export const en = {
       segment: {
         behaviour_parties: 'Read org-scoped CRM party IDs matching behaviour presets for email segments',
         deal_parties: 'Read org-scoped CRM party IDs matching deal stage or status for email segments',
+        loyalty_parties: 'Read org-scoped CRM party IDs matching loyalty tier, minimum LTV, or repeat-buyer filters for email segments',
+      },
+      loyalty: {
+        override: {
+          set: 'Set or clear a manual customer loyalty tier override for a contact',
+        },
+        party: {
+          get: 'Read customer loyalty tier and repeat-buyer LTV summary for a contact',
+        },
+        recompute: 'Recalculate customer loyalty tiers and LTV rollups from confirmed sales orders',
+        suggest_campaign_source: 'Read loyalty segment counts and AI kill-switch state to draft a retention email campaign',
+        suggest_message_source: 'Read customer loyalty summary and AI kill-switch state to draft a recognition message',
+        tiers: {
+          list: 'Read organization customer loyalty tier thresholds and window settings',
+          save: 'Update organization customer loyalty tier thresholds and qualification window',
+        },
       },
       today: 'Read the CRM items that need you today',
       wake: {
         due_back: 'Read repeat booking customers who are due back to call an AI coworker in',
         facts: 'Read the quote follow-ups and bookings tomorrow that call an AI coworker in',
+        loyalty: 'Read recently upgraded and near-next-tier customers to call an AI coworker in',
         referrals: 'Read referred deals recently won to call an AI coworker in',
         review_asks: 'Read delivered orders and attended bookings due for a Google review ask',
         shipments: 'Read GHN shipment status updates and unshipped orders after 24 hours that call an AI coworker in',
@@ -52542,6 +52559,7 @@ export const en = {
       mcp: {
         items_list: 'Read items, prices and stock for AI',
         custom_fields: 'Let an AI app read CRM custom field definitions and non-PII values (PDPL PII fields are redacted)',
+        loyalty_status: 'Let a company AI app read zero-PII customer loyalty tier and repeat-buyer LTV status',
         deal_create: 'Lets a connected AI app create a sales deal',
         deal_context: 'Let a company AI app read combined deal, contact, quote, and thread context',
         deal_move: 'Lets a connected AI app move a deal to another stage',

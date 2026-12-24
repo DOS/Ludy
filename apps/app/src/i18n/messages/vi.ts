@@ -52533,11 +52533,28 @@ export const vi = {
       segment: {
         behaviour_parties: 'Đọc mã liên hệ CRM theo hành vi mua hàng, báo giá hoặc đặt lịch cho phân khúc email',
         deal_parties: 'Đọc mã liên hệ CRM theo giai đoạn hoặc trạng thái deal cho phân khúc email',
+        loyalty_parties: 'Đọc mã liên hệ CRM theo hạng khách hàng thân thiết, LTV hoặc khách mua lại cho phân khúc email',
+      },
+      loyalty: {
+        override: {
+          set: 'Gán hoặc gỡ hạng khách hàng thân thiết thủ công cho liên hệ',
+        },
+        party: {
+          get: 'Xem tóm tắt hạng khách hàng thân thiết và LTV mua lại của liên hệ',
+        },
+        recompute: 'Tính lại hạng khách hàng thân thiết và LTV từ đơn hàng đã xác nhận',
+        suggest_campaign_source: 'Đọc số liệu phân khúc khách hàng thân thiết và trạng thái AI để soạn nháp chiến dịch email',
+        suggest_message_source: 'Đọc dữ kiện hạng khách hàng thân thiết và trạng thái AI để soạn nháp lời tri ân',
+        tiers: {
+          list: 'Xem cấu hình mốc hạng khách hàng thân thiết của tổ chức',
+          save: 'Cập nhật cấu hình mốc hạng khách hàng thân thiết và chu kỳ xét hạng',
+        },
       },
       today: 'Xem việc CRM cần bạn trong hôm nay',
       wake: {
         due_back: 'Xem danh sách khách đến hẹn quay lại theo loại lịch hẹn để gọi đồng nghiệp AI vào việc',
         facts: 'Xem các việc theo dõi báo giá và lịch hẹn ngày mai để gọi đồng nghiệp AI vào việc',
+        loyalty: 'Xem các khách hàng vừa lên hạng hoặc sắp chạm mốc hạng tiếp theo để gọi đồng nghiệp AI vào việc',
         referrals: 'Xem các deal có người giới thiệu mới thắng để gọi đồng nghiệp AI vào việc',
         review_asks: 'Xem các đơn hàng đã giao và lịch hẹn đã hoàn tất đến hạn mời đánh giá Google',
         shipments: 'Xem trạng thái vận đơn GHN và đơn chưa tạo vận đơn sau 24 giờ để gọi đồng nghiệp AI vào việc',
@@ -52575,6 +52592,7 @@ export const vi = {
       mcp: {
         items_list: 'Đọc danh sách hàng hóa, giá bán và tồn kho cho AI',
         custom_fields: 'Cho ứng dụng AI đọc định nghĩa và giá trị không chứa PII của trường tùy chỉnh CRM (ẩn các trường PDPL PII)',
+        loyalty_status: 'Cho ứng dụng AI công ty đọc hạng khách hàng thân thiết và tổng chi tiêu không chứa PII',
         deal_create: 'Cho ứng dụng AI tạo một deal bán hàng',
         deal_context: 'Cho ứng dụng AI công ty xem chi tiết deal, khách hàng, báo giá và hội thoại gần đây',
         deal_move: 'Cho ứng dụng AI chuyển một deal sang giai đoạn khác',

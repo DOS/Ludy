@@ -797,26 +797,24 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
       expect(purgeRes.rows[0]?.outcome).toBe('ok');
       expect(purgeRes.rows[0]?.counts.deleted['ludy_crm.party_loyalty']).toBeGreaterThanOrEqual(1);
       expect(purgeRes.rows[0]?.counts.deleted['ludy_crm.loyalty_tier']).toBeGreaterThanOrEqual(1);
-      await wc.query('COMMIT');
-    } finally {
-      await wc.end();
-    }
-    const remA = await admin((c) =>
-      c
+      const remA = await wc
         .query<{ tiers: string; loyalties: string }>(
           `SELECT (SELECT count(*)::text FROM ludy_crm.loyalty_tier WHERE org_id = $1) AS tiers,
                   (SELECT count(*)::text FROM ludy_crm.party_loyalty WHERE org_id = $1) AS loyalties`,
           [orgA.orgId],
         )
-        .then((r) => r.rows[0]),
-    );
+        .then((r) => r.rows[0]);
+      expect(Number(remA?.tiers ?? 1)).toBe(0);
+      expect(Number(remA?.loyalties ?? 1)).toBe(0);
+      await wc.query('ROLLBACK');
+    } finally {
+      await wc.end();
+    }
     const remB = await admin((c) =>
       c
         .query<{ loyalties: string }>('SELECT count(*)::text AS loyalties FROM ludy_crm.party_loyalty WHERE org_id = $1', [orgB.orgId])
         .then((r) => r.rows[0]),
     );
-    expect(Number(remA?.tiers ?? 1)).toBe(0);
-    expect(Number(remA?.loyalties ?? 1)).toBe(0);
     expect(Number(remB?.loyalties ?? 0)).toBeGreaterThanOrEqual(1);
 
     // 5. Rejects tier minSpend exceeding numeric(20,4) integer precision (17+ integer digits -> 422, never 22003 500).
