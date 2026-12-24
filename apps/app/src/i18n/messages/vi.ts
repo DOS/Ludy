@@ -29134,10 +29134,11 @@ export const vi = {
       unbalancedError: 'Bút toán dự thảo chưa cân bằng Nợ/Có nên không thể gửi.',
       global: {
         title: 'Cảnh báo vốn hóa tài sản',
-        subtitle: 'Chi phí vận hành (6100/6200/6300/1220) từ {from} đến {to} cần rà soát vốn hóa.',
+        subtitle: 'Chi phí vận hành ({prefixes}) từ {from} đến {to} cần rà soát vốn hóa.',
+        policyStandardFallback: 'doanh nghiệp',
         badges: {
           highCount: '{count} mức cao (>= {threshold} tài sản cố định)',
-          mediumCount: '{count} mức vừa ({min} đến {max} trả trước 1300)',
+          mediumCount: '{count} mức vừa ({min} đến {max} trả trước {account})',
         },
         ruleSource: 'Kiểm tra tự động theo chính sách vốn hóa {standard} (>= {threshold}; hoạt động đầy đủ khi tắt AI).',
         filters: {
@@ -29149,8 +29150,8 @@ export const vi = {
           medium: 'Mức vừa ({min}-{max})',
         },
         verdicts: {
-          tscd_211_213: 'Tài sản cố định 1500/1600',
-          prepaid_242: 'Trả trước 1300',
+          tscd_211_213: 'Tài sản cố định {accounts}',
+          prepaid_242: 'Trả trước {account}',
           valid_period_service: 'Chi phí dịch vụ hợp lệ',
         },
         suggestedMonths: 'Gợi ý {months} tháng',
@@ -29168,6 +29169,7 @@ export const vi = {
       broughtForwardHint: 'Với tài sản mang sang từ số dư đầu kỳ: nhập nguyên giá, tháng bắt đầu ở trên, cùng khấu hao lũy kế và số tháng đã dùng.',
       broughtAmount: 'Khấu hao lũy kế mang sang ({currency})',
       fromLineIntro: 'Từ hóa đơn mua ngày {date}: nguyên giá và tài khoản tài sản lấy theo dòng hóa đơn. Hãy nhập số tháng sử dụng.',
+      fromGuardIntro: 'Điền sẵn từ đề xuất chuyển loại vốn hóa ngày {date}. Kiểm tra nguyên giá, tài khoản và số tháng sử dụng trước khi lưu.',
       depreciationIntro: '{brand} lập bút toán khấu hao cuối tháng từ sổ tài sản. Chủ sở hữu hoặc quản trị duyệt ở Hộp thư trước khi ghi sổ.',
       endKindHint: 'Thanh lý hoặc xóa sổ: {finance} lập đề xuất bút toán ghi giảm tài sản để người duyệt xác nhận; tiền thu thanh lý ghi riêng.',
       newPrepaid: 'Thêm chi phí trả trước',

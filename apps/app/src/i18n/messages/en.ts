@@ -29107,10 +29107,11 @@ export const en = {
       unbalancedError: 'Draft entry is not balanced and cannot be submitted.',
       global: {
         title: 'Capitalization guard',
-        subtitle: 'Operating expense lines (6100/6200/6300/1220) from {from} to {to} to review.',
+        subtitle: 'Operating expense lines ({prefixes}) from {from} to {to} to review.',
+        policyStandardFallback: 'SME',
         badges: {
           highCount: '{count} high (>= {threshold} fixed asset)',
-          mediumCount: '{count} medium ({min} to {max} prepaid 1300)',
+          mediumCount: '{count} medium ({min} to {max} prepaid {account})',
         },
         ruleSource: 'Deterministic {standard} capitalization policy check (>= {threshold}; works identically with AI off).',
         filters: {
@@ -29122,8 +29123,8 @@ export const en = {
           medium: 'Medium ({min}-{max})',
         },
         verdicts: {
-          tscd_211_213: 'Fixed asset 1500/1600',
-          prepaid_242: 'Prepaid 1300',
+          tscd_211_213: 'Fixed asset {accounts}',
+          prepaid_242: 'Prepaid {account}',
           valid_period_service: 'Valid period service',
         },
         suggestedMonths: 'Suggested {months} mos',
@@ -29141,6 +29142,7 @@ export const en = {
       broughtForwardHint: 'For an asset carried in with the opening balances: enter its original cost and start month above, plus the opening accumulated depreciation and months already used.',
       broughtAmount: 'Opening accumulated depreciation ({currency})',
       fromLineIntro: 'From the purchase invoice dated {date}: cost and asset account come from the line. Enter the useful life in months.',
+      fromGuardIntro: 'Prefilled from the capitalization reclassification dated {date}. Review cost, accounts, and useful life before saving.',
       depreciationIntro: '{brand} builds the monthly journal entry from the register dated the last day of the month. An owner or admin approves it in the Inbox before posting.',
       endKindHint: 'Disposal or write-off: {finance} prepares the disposal journal voucher proposal. It posts only after human approval; sale proceeds are recorded separately.',
       newPrepaid: 'Add prepaid expense',

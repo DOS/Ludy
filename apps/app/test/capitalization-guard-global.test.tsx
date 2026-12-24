@@ -430,6 +430,21 @@ describe('CapitalizationGuardPanel Global copy rendering and fail-closed orgMatc
     });
     expect(ifrsHtml).toContain('IFRS for SMEs');
     expect(ifrsHtml).toContain('€');
+
+    // Global USD org on fallback TT133 chart renders truthful 641/642/627/154 labels with neutral SME policy (no Circular 45 or TT133 policy label).
+    const fallbackGlobalHtml = renderPanel({
+      report: makeGlobalReport({ regime: 'tt133' }),
+      slug: 'acme-us',
+      locale: 'en',
+      currency: 'USD',
+      org: { slug: 'acme-us', localizationPack: 'global', baseCurrency: 'USD' },
+    });
+    expect(fallbackGlobalHtml).toContain('data-pack="global"');
+    expect(fallbackGlobalHtml).toContain('641/642/627/154');
+    expect(fallbackGlobalHtml).not.toContain('6100/6200/6300/1220');
+    expect(fallbackGlobalHtml).toContain('SME capitalization policy');
+    expect(fallbackGlobalHtml).not.toContain('TT133 capitalization policy');
+    expect(fallbackGlobalHtml).not.toMatch(/Circular 45|TT45/);
   });
 
   it('fails closed on orgMatchesSlug so stale cached Global org data never leaks into a Vietnam org route', () => {

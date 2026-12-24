@@ -14,10 +14,12 @@ import {
   type CapGuardClassifySuggestion,
   type InboxReader,
 } from '@ludy/agent';
-import type {
-  CapitalizationAiState,
-  CapitalizationGuardCandidate,
-  CapitalizationGuardReport,
+import {
+  CAPITALIZATION_TSCD_MIN_VND,
+  isInternationalRegime,
+  type CapitalizationAiState,
+  type CapitalizationGuardCandidate,
+  type CapitalizationGuardReport,
 } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -40,12 +42,14 @@ export function capitalizationGuardAi(
 export function buildCapitalizationGuardFacts(
   candidates: readonly CapitalizationGuardCandidate[],
   language: 'vi' | 'en',
+  isGlobal = false,
 ): { facts: CapGuardClassifyFacts; boundedCount: number } {
   const bounded = candidates.slice(0, CAP_GUARD_MAX_CANDIDATES);
   return {
     boundedCount: bounded.length,
     facts: {
       language,
+      ...(isGlobal ? { isGlobal: true } : {}),
       candidates: bounded.map((candidate, index) => ({
         row: index + 1,
         sanitizedDescription: sanitizeCapitalizationDescription(candidate.sanitizedDescription, {
@@ -114,7 +118,10 @@ export async function enrichCapitalizationGuardWithLy(
 
   if (!ai.reader) return asFallback('off');
 
-  const { facts, boundedCount } = buildCapitalizationGuardFacts(report.candidates, language);
+  const isGlobal =
+    isInternationalRegime(report.regime) ||
+    report.thresholds.tscdMinVnd !== CAPITALIZATION_TSCD_MIN_VND;
+  const { facts, boundedCount } = buildCapitalizationGuardFacts(report.candidates, language, isGlobal);
   const candidateSignature = report.candidates
     .slice(0, boundedCount)
     .map((c) => c.candidateKey)

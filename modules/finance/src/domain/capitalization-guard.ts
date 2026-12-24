@@ -163,6 +163,8 @@ export interface DetectCapitalizationGuardInput {
   chartVersion: string;
   /** Book currency ISO 4217 code (defaults to 'VND' for 100% Vietnam zero-regression). */
   bookCurrency?: string | undefined;
+  /** Org localization pack ('vn' | 'global'): keeps policy copy international even when books fall back to tt133. */
+  localizationPack?: 'vn' | 'global' | undefined;
   fromDate: string;
   toDate: string;
   lockedThrough: string | null;
@@ -556,15 +558,17 @@ export function deterministicCapitalizationClassification(
   sanitizedDescription: string,
   language: 'vi' | 'en',
   regime: AccountingRegime = 'tt133',
+  useGlobalPolicy = false,
 ): CapitalizationGuardClassification {
   const normalized = normalizeCapitalizationText(sanitizedDescription);
-  const isGlobal = isInternationalRegime(regime);
+  const isIntlChart = isInternationalRegime(regime);
+  const isGlobal = useGlobalPolicy || isIntlChart;
   if (kind === 'tscd_candidate') {
     const months = IT_OR_SOFTWARE_RE.test(normalized) ? 36 : VEHICLE_RE.test(normalized) ? 72 : 60;
     const looksLikeService =
       PERIOD_SERVICE_HINT_RE.test(normalized) && !IT_OR_SOFTWARE_RE.test(normalized);
     const confidence: CapitalizationConfidence = looksLikeService ? 'low' : 'medium';
-    const fixedAcctPair = isGlobal
+    const fixedAcctPair = isIntlChart
       ? `${accountFor(regime, 'fixed_assets')}/${accountFor(regime, 'intangible_assets')}`
       : '211/213';
     const reason = isGlobal
@@ -592,7 +596,7 @@ export function deterministicCapitalizationClassification(
   }
 
   const months = ANNUAL_SERVICE_PREPAID_RE.test(normalized) ? 12 : 24;
-  const prepaidAcct = isGlobal ? accountFor(regime, 'prepaid_expenses') : '242';
+  const prepaidAcct = isIntlChart ? accountFor(regime, 'prepaid_expenses') : '242';
   const reason = isGlobal
     ? language === 'en'
       ? `Suggested prepaid expense allocation via ${prepaidAcct} (indicative ${months} months); please review benefit period.`
@@ -619,6 +623,8 @@ export interface BuildReclassificationProposalInput {
   entryRegime?: AccountingRegime | undefined;
   /** Book currency ISO 4217 code (defaults to 'VND'). */
   bookCurrency?: string | undefined;
+  /** Org localization pack ('vn' | 'global'): keeps voucher copy international even on fallback charts. */
+  localizationPack?: 'vn' | 'global' | undefined;
   kind: CapitalizationCandidateKind;
   originalExpenseAccount: string;
   netAmount: string;
@@ -673,7 +679,10 @@ export function buildReclassificationProposal(
     params.openFallbackDate,
   );
 
-  const isGlobal = isInternationalRegime(params.regime);
+  const isGlobal =
+    params.localizationPack === 'global' ||
+    isInternationalRegime(params.regime) ||
+    bookCurrency !== 'VND';
   const safeDescSnippet = params.description.replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
   const label = isGlobal
     ? params.kind === 'tscd_candidate'
@@ -892,6 +901,11 @@ export function detectCapitalizationCandidates(
         ? line.dominantItemDescription
         : itemText;
 
+    const useGlobalPolicy =
+      input.localizationPack === 'global' ||
+      isInternationalRegime(proposalRegime) ||
+      bookCurrency !== 'VND';
+
     const reclassificationProposal = buildReclassificationProposal({
       entryId: line.entryId,
       lineNo: line.lineNo,
@@ -900,6 +914,7 @@ export function detectCapitalizationCandidates(
       regime: proposalRegime,
       entryRegime,
       bookCurrency,
+      localizationPack: input.localizationPack,
       kind,
       originalExpenseAccount: line.accountCode,
       netAmount,
@@ -915,6 +930,7 @@ export function detectCapitalizationCandidates(
       sanitizedDescription,
       language,
       proposalRegime,
+      useGlobalPolicy,
     );
     const pendingProposalId =
       pendingByTag.get(reclassificationProposal.reclassificationTag.toLowerCase()) ?? null;

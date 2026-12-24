@@ -251,7 +251,9 @@ export function AssetFormPanel({
             ? t('intl.fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' })
             : t('fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' })
           : prefill
-            ? t('fromGuardIntro', { date: f.date(prefill.reclassificationDate) })
+            ? isGlobalOrg || (regime !== undefined && isInternationalRegime(regime))
+              ? t('intl.fromGuardIntro', { date: f.date(prefill.reclassificationDate) })
+              : t('fromGuardIntro', { date: f.date(prefill.reclassificationDate) })
             : isGlobalOrg
               ? t('intl.newIntro', { currency: bookCurrency })
               : t('newIntro')

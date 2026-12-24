@@ -23,7 +23,7 @@ import {
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { orgBookCurrency } from './book-currency.ts';
+import { orgLocale } from './book-currency.ts';
 import { dayAfter, entityBooksRows } from './books.ts';
 import {
   CAPITALIZATION_RECLASS_TAG_PREFIX,
@@ -202,11 +202,13 @@ export async function financeCapitalizationGuard(
   input: CapitalizationGuardInput = {},
 ): Promise<CapitalizationGuardReport> {
   // resolveLegalEntity enforces both org_id and ctx_le_scope() via ludy_kernel.legal_entity RLS.
-  const [legalEntityId, bookCurrency, today] = await Promise.all([
+  const [legalEntityId, localeInfo, today] = await Promise.all([
     resolveLegalEntity(ctx, input.legalEntityId),
-    orgBookCurrency(ctx),
+    orgLocale(ctx),
     databaseToday(ctx.trx),
   ]);
+  const bookCurrency = localeInfo.baseCurrency;
+  const localizationPack = localeInfo.localizationPack;
   const { fromDate, toDate } = resolveCapitalizationDateSpan(input, today);
 
   const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
@@ -411,6 +413,7 @@ export async function financeCapitalizationGuard(
       regime,
       chartVersion,
       bookCurrency,
+      localizationPack,
       fromDate,
       toDate,
       lockedThrough,
@@ -618,6 +621,7 @@ export async function financeCapitalizationGuard(
     regime,
     chartVersion,
     bookCurrency,
+    localizationPack,
     fromDate,
     toDate,
     lockedThrough,

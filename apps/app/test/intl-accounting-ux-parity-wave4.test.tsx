@@ -515,6 +515,32 @@ describe('Fixed Assets regime & currency parity (#12202)', () => {
       expect(formHtml).toContain('inputMode="decimal"');
       expect(formHtml).not.toMatch(/Circular 45|Thông tư 45|TT45|VND|\b(?:211|214|242)\b/);
 
+      const prefilledFormHtml = render(
+        <AssetFormPanel
+          line={null}
+          prefill={{
+            kind: 'fixed_asset',
+            name: 'Office Server',
+            cost: '3250.75',
+            assetAccount: '1500',
+            accumulatedAccount: '1510',
+            expenseAccount: '6200',
+            startMonth: '2026-06',
+            months: '36',
+            candidateKey: 'entry-1:1',
+            reclassificationDate: '2026-06-15',
+          }}
+          isGlobalOrg
+          regime="us_gaap"
+          bookCurrency="USD"
+          onClose={() => undefined}
+        />,
+        locale,
+        'USD',
+      );
+      expect(prefilledFormHtml).not.toMatch(/Circular 45|Thông tư 45|TT45|TT 45|VND|\b(?:211|214|242)\b/);
+      expect(prefilledFormHtml).toContain(locale === 'vi' ? '3250,75' : '3250.75');
+
       const endHtml = render(<EndPanel asset={usdAsset} slug="acme" isGlobalOrg onClose={() => undefined} />, locale, 'USD');
       expect(endHtml).not.toMatch(/\b214\b|\b811\b/);
     },

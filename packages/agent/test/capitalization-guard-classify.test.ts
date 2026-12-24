@@ -496,5 +496,50 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
         },
       ),
     ).toEqual({ kind: 'none', code: 'FORMAT' });
+
+    // Global org on fallback TT133 chart (isGlobal: true, accountPrefix: '642') uses neutral tiers
+    // and rejects Circular 45 wording while allowing active TT133 accounts (211/242).
+    const fallbackChartFacts: CapGuardClassifyFacts = {
+      language: 'en',
+      isGlobal: true,
+      candidates: [
+        {
+          row: 1,
+          sanitizedDescription: 'Rack server hardware',
+          amountBand: '30m_to_100m',
+          accountPrefix: '642',
+        },
+      ],
+    };
+    const fallbackPrompt = capitalizationGuardClassifyPrompt(fallbackChartFacts);
+    expect(fallbackPrompt).toContain('amountBand=at_or_above_policy_low');
+    expect(fallbackPrompt).toContain('(211/213)');
+    expect(fallbackPrompt).not.toMatch(/TT45|TT96|30m_to_100m/);
+    expect(
+      checkCapitalizationGuardClassifyOutput(fallbackChartFacts, {
+        items: [
+          {
+            row: 1,
+            verdict: 'tscd_211_213',
+            usefulLifeMonths: 36,
+            confidence: 'medium',
+            reason: 'Suggested fixed asset capitalization to 211 over 36 months; review invoice scope.',
+          },
+        ],
+      }),
+    ).toMatchObject({ kind: 'suggestions' });
+    expect(
+      checkCapitalizationGuardClassifyOutput(fallbackChartFacts, {
+        items: [
+          {
+            row: 1,
+            verdict: 'tscd_211_213',
+            usefulLifeMonths: 36,
+            confidence: 'medium',
+            reason: 'Suggested fixed asset capitalization under Circular 45 over 36 months.',
+          },
+        ],
+      }),
+    ).toEqual({ kind: 'none', code: 'FORMAT' });
   });
 });

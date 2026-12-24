@@ -562,8 +562,13 @@ export function CapitalizationGuardPanel({
     );
   }
 
+  const isIntlChart = isInternationalRegime(report.regime);
   const regimeLabel =
     ACCOUNTING_STANDARD_META[report.regime]?.shortLabel ?? report.regime.toUpperCase();
+  const policyStandardLabel = isIntlChart ? regimeLabel : t('global.policyStandardFallback');
+  const expensePrefixesLabel = isIntlChart ? '6100/6200/6300/1220' : '641/642/627/154';
+  const fixedAssetAccountsLabel = isIntlChart ? '1500/1600' : '211/213';
+  const prepaidAccountLabel = isIntlChart ? '1300' : '242';
   const tscdThresholdText = formatMoney(report.thresholds.tscdMinVnd, locale, bookCurrency);
   const prepaidMinText = formatMoney(report.thresholds.prepaidMinVnd, locale, bookCurrency);
   const hasCandidates = report.candidates.length > 0;
@@ -633,6 +638,7 @@ export function CapitalizationGuardPanel({
                       count: String(report.summary.prepaidCount),
                       min: prepaidMinText,
                       max: tscdThresholdText,
+                      account: prepaidAccountLabel,
                     })
                   : t('badges.mediumCount', { count: String(report.summary.prepaidCount) })}
               </Badge>
@@ -641,6 +647,7 @@ export function CapitalizationGuardPanel({
           <p className="text-xs text-muted-foreground">
             {isGlobal
               ? t('global.subtitle', {
+                  prefixes: expensePrefixesLabel,
                   from: formatDate(report.fromDate, locale),
                   to: formatDate(report.toDate, locale),
                 })
@@ -695,7 +702,7 @@ export function CapitalizationGuardPanel({
                       ? t('aiLoading')
                       : isGlobal
                         ? t('global.ruleSource', {
-                            standard: regimeLabel,
+                            standard: policyStandardLabel,
                             threshold: tscdThresholdText,
                           })
                         : t('ruleSource')}
@@ -787,7 +794,11 @@ export function CapitalizationGuardPanel({
               const reclassExpanded =
                 reclassDrawer?.candidate.candidateKey === candidate.candidateKey;
               const verdictLabel = isGlobal
-                ? t(`global.verdicts.${candidate.classification.verdict}`)
+                ? candidate.classification.verdict === 'tscd_211_213'
+                  ? t('global.verdicts.tscd_211_213', { accounts: fixedAssetAccountsLabel })
+                  : candidate.classification.verdict === 'prepaid_242'
+                    ? t('global.verdicts.prepaid_242', { account: prepaidAccountLabel })
+                    : t('global.verdicts.valid_period_service')
                 : t(`verdicts.${candidate.classification.verdict}`);
 
               return (
@@ -894,11 +905,11 @@ export function CapitalizationGuardPanel({
                       >
                         {candidate.kind === 'tscd_candidate'
                           ? t('global.policyRef.fixedAsset', {
-                              standard: regimeLabel,
+                              standard: policyStandardLabel,
                               threshold: tscdThresholdText,
                             })
                           : t('global.policyRef.prepaid', {
-                              standard: regimeLabel,
+                              standard: policyStandardLabel,
                               min: prepaidMinText,
                             })}
                       </Badge>

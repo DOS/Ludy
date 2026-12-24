@@ -590,4 +590,59 @@ describe('Capitalization Guard Global detection and decimal reclassification pro
     expect(report.candidates[1]?.reclassificationProposal.suggestedAssetAccount).toBe('242');
     expect(report.candidates[1]?.reclassificationProposal.input.description).toContain('TT 96/2015');
   });
+
+  it('keeps international policy copy while targeting active TT133 accounts for a Global USD org on fallback books', () => {
+    const report = detectCapitalizationCandidates({
+      legalEntityId: LE_ID,
+      regime: 'tt133',
+      chartVersion: '2026.1',
+      bookCurrency: 'USD',
+      localizationPack: 'global',
+      fromDate: '2026-06-01',
+      toDate: '2026-06-30',
+      lockedThrough: null,
+      openFallbackDate: '2026-06-30',
+      language: 'en',
+      lines: [
+        makeGlobalLine({
+          entryId: ENTRY_A,
+          accountCode: '6422',
+          debitAmount: '2500.50',
+          description: 'Marketing consulting retainer',
+        }),
+        makeGlobalLine({
+          entryId: ENTRY_B,
+          accountCode: '6421',
+          debitAmount: '1500.25',
+          description: 'Annual cloud subscription 12 months',
+        }),
+      ],
+      priorReclassifications: [],
+    });
+
+    expect(report.regime).toBe('tt133');
+    expect(report.thresholds).toEqual({
+      tscdMinVnd: '2500',
+      prepaidMinVnd: '1000',
+      prepaidMaxVnd: '2499.99',
+    });
+    expect(report.candidates).toHaveLength(2);
+
+    const fixedCand = report.candidates[0]!;
+    // Accounts match active TT133 chart (2111 / 6422), while copy & amounts stay international USD.
+    expect(fixedCand.reclassificationProposal.suggestedAssetAccount).toBe('2111');
+    expect(fixedCand.reclassificationProposal.originalExpenseAccount).toBe('6422');
+    expect(fixedCand.reclassificationProposal.amount).toBe('2500.5');
+    expect(fixedCand.reclassificationProposal.input.description).toContain('Reclassify fixed asset to account 2111');
+    expect(fixedCand.reclassificationProposal.input.description).not.toMatch(/TT 45|Circular 45|HĐ/);
+    expect(fixedCand.classification.reason).toContain('211/213');
+    expect(fixedCand.classification.reason).not.toMatch(/Circular 45|30M VND|TT 45/);
+
+    const prepaidCand = report.candidates[1]!;
+    expect(prepaidCand.reclassificationProposal.suggestedAssetAccount).toBe('242');
+    expect(prepaidCand.reclassificationProposal.amount).toBe('1500.25');
+    expect(prepaidCand.reclassificationProposal.input.description).not.toMatch(/TT 96|Circular 96|HĐ/);
+    expect(prepaidCand.classification.reason).toContain('242');
+    expect(prepaidCand.classification.reason).not.toMatch(/Circular 96|TT 96/);
+  });
 });
