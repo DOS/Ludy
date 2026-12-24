@@ -274,6 +274,13 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
     expect(staleRes.status).toBe(409);
     expect(staleRes.headers.get('cache-control')).toBe('no-store');
 
+    // #12310: the definer itself refuses a submission that names no page version.
+    await expect(
+      withAdmin((c) =>
+        c.query('SELECT ludy_social.landing_page_submit($1, $2::jsonb)', [slug, JSON.stringify({ pageId: created.id })]),
+      ),
+    ).rejects.toMatchObject({ code: '22023' });
+
     // Pre-body guard order: invalid slug returns 404 even with oversized body.
     const oversized = 'x'.repeat(LANDING_PAGE_SUBMIT_BODY_MAX + 512);
     const badSlugRes = await app.request('/p/BAD_SLUG!!/submit', {
