@@ -198,6 +198,7 @@ async function loadPageDetail(ctx: Pick<QueryContext, 'trx' | 'orgId'>, id: stri
     emailSequenceId: row.email_sequence_id,
     emailConsentLabel: row.email_consent_label,
     webChatEnabled: row.web_chat_enabled,
+    allowPromoCode: row.allow_promo_code,
     tainted: row.tainted,
     publishedAt: isoOrNull(row.published_at),
     archivedAt: isoOrNull(row.archived_at),
@@ -257,6 +258,7 @@ export const landingPageCreate = defineCommand({
         email_sequence_id: input.emailSequenceId ?? null,
         email_consent_label: input.emailConsentLabel || null,
         web_chat_enabled: input.webChatEnabled ?? true,
+        allow_promo_code: input.allowPromoCode ?? false,
         tainted: input.tainted ?? false,
         created_by: userId,
         updated_by: userId,
@@ -333,6 +335,7 @@ export const landingPageUpdate = defineCommand({
     if (input.emailSequenceId !== undefined) patch.email_sequence_id = input.emailSequenceId;
     if (input.emailConsentLabel !== undefined) patch.email_consent_label = input.emailConsentLabel || null;
     if (input.webChatEnabled !== undefined) patch.web_chat_enabled = input.webChatEnabled;
+    if (input.allowPromoCode !== undefined) patch.allow_promo_code = input.allowPromoCode;
     if (input.tainted !== undefined) patch.tainted = input.tainted;
 
     await ctx.trx
@@ -582,6 +585,7 @@ export const landingPageList = defineQuery({
           'source_tag',
           'email_sequence_id',
           'web_chat_enabled',
+          'allow_promo_code',
           'tainted',
           'published_at',
           'archived_at',
@@ -625,6 +629,7 @@ export const landingPageList = defineQuery({
         sourceTag: row.source_tag,
         emailSequenceId: row.email_sequence_id,
         webChatEnabled: row.web_chat_enabled,
+        allowPromoCode: row.allow_promo_code,
         tainted: row.tainted,
         publishedAt: isoOrNull(row.published_at),
         archivedAt: isoOrNull(row.archived_at),
@@ -732,6 +737,7 @@ export const landingPageSubmissions = defineQuery({
         'party_id',
         'deal_id',
         'email_enrollment_id',
+        'promo_code_id',
         'consent_version',
         'consented_at',
         'email_marketing_consent',
@@ -759,6 +765,7 @@ export const landingPageSubmissions = defineQuery({
         partyId: r.party_id,
         dealId: r.deal_id,
         emailEnrollmentId: r.email_enrollment_id,
+        promoCodeId: r.promo_code_id,
         consentVersion: r.consent_version,
         consentedAt: new Date(r.consented_at).toISOString(),
         emailMarketingConsent: r.email_marketing_consent,

@@ -70,6 +70,8 @@ export interface LudyCrmSchema {
   'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
+  'ludy_crm.promo_code': CrmPromoCodeTable;
+  'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.quote_link': CrmQuoteLinkTable;
@@ -1650,6 +1652,51 @@ export interface CrmPreMeetingBriefTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_crm.promo_code */
+export interface CrmPromoCodeTable {
+  org_id: string;
+  id: Generated<string>;
+  code: string;
+  name: string;
+  description: string | null;
+  discount_kind: string;
+  discount_value: string;
+  currency: string | null;
+  min_order_amount: string | null;
+  max_discount_amount: string | null;
+  starts_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  max_total_uses: number | null;
+  max_uses_per_party: number | null;
+  redemption_count: Generated<number>;
+  status: Generated<string>;
+  version: Generated<number>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.promo_redemption */
+export interface CrmPromoRedemptionTable {
+  org_id: string;
+  id: Generated<string>;
+  promo_code_id: string;
+  target_kind: string;
+  quote_id: string | null;
+  sales_order_id: string | null;
+  party_id: string;
+  currency: string;
+  order_subtotal: string;
+  discount_amount: string;
+  status: Generated<string>;
+  applied_by: string;
+  applied_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  released_by: string | null;
+  released_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  release_reason: string | null;
+}
+
 /** ludy_crm.quote_line */
 export interface CrmQuoteLineTable {
   org_id: string;
@@ -1787,6 +1834,9 @@ export interface CrmQuoteTable {
   customer_response_note: ColumnType<string | null, string | null, NotGranted>;
   customer_response_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   customer_response_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
+  promo_code_id: string | null;
+  promo_code: string | null;
+  promo_discount_amount: Generated<string>;
 }
 
 /** ludy_crm.rep_style_profile */
@@ -1984,6 +2034,9 @@ export interface CrmSalesOrderTable {
   payment_paid_source: string | null;
   payment_paid_ref_id: string | null;
   payment_paid_amount: string | null;
+  promo_code_id: ColumnType<string | null, string | null, NotGranted>;
+  promo_code: ColumnType<string | null, string | null, NotGranted>;
+  promo_discount_amount: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_crm.sales_target */
@@ -11486,6 +11539,7 @@ export interface SocialLandingPageSubmissionTable {
   utm_term: string | null;
   referrer_host: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  promo_code_id: string | null;
 }
 
 /** ludy_social.landing_page */
@@ -11521,6 +11575,7 @@ export interface SocialLandingPageTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   web_chat_enabled: Generated<boolean>;
+  allow_promo_code: Generated<boolean>;
 }
 
 /** ludy_social.link_preview */

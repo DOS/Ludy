@@ -490,6 +490,22 @@ import {
   zRetainerView,
 } from './crm-retainers.ts';
 import {
+  zPromoCodeCreate,
+  zPromoCodeDetail,
+  zPromoCodeListQuery,
+  zPromoCodePage,
+  zPromoCodePreviewInput,
+  zPromoCodePreviewResult,
+  zPromoCodeRef,
+  zPromoCodeSetStatus,
+  zPromoCodeSummary,
+  zPromoCodeUpdate,
+  zPromoCopyDraftInput,
+  zPromoCopyDraftOutput,
+  zQuoteApplyPromo,
+  zQuoteRemovePromo,
+} from './crm-promo-codes.ts';
+import {
   zBoard,
   zBoardQuery,
   zDeal,
@@ -1685,6 +1701,8 @@ export const crmContract = {
       archive: oc.input(zQuotePresetArchive).output(zQuotePreset),
     },
     save: oc.input(zQuoteSave).output(zQuote),
+    applyPromo: oc.input(zQuoteApplyPromo).output(zQuote),
+    removePromo: oc.input(zQuoteRemovePromo).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
     send: oc.input(zQuoteSend).output(zQuoteSent),
     createLink: oc.input(zQuoteRef).output(zQuoteLinkCreated),
@@ -1778,6 +1796,16 @@ export const crmContract = {
     pause: oc.input(zRetainerPause).output(zRetainerView),
     resume: oc.input(zRetainerResume).output(zRetainerView),
     cancel: oc.input(zRetainerCancel).output(zRetainerView),
+  },
+  // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
+  promoCodes: {
+    list: oc.input(zPromoCodeListQuery).output(zPromoCodePage),
+    get: oc.input(zPromoCodeRef).output(zPromoCodeDetail),
+    create: oc.input(zPromoCodeCreate).output(zPromoCodeSummary),
+    update: oc.input(zPromoCodeUpdate).output(zPromoCodeSummary),
+    setStatus: oc.input(zPromoCodeSetStatus).output(zPromoCodeSummary),
+    preview: oc.input(zPromoCodePreviewInput).output(zPromoCodePreviewResult),
+    draftCopy: oc.input(zPromoCopyDraftInput).output(zPromoCopyDraftOutput),
   },
 };
 
