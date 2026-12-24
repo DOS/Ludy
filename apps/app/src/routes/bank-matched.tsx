@@ -209,9 +209,12 @@ export function BankMatchedPage() {
     setExportedCount(null);
   }, [slug]);
 
-  // Reset selected bank account and export notice when switching legal entities within the org.
+  // Reset local filters and export notice when switching legal entities within the org.
   useEffect(() => {
     setAccount('');
+    setSearchQuery('');
+    setStatusFilter('all');
+    setSourceFilter('all');
     setExportedCount(null);
   }, [entity.legalEntityId]);
 
@@ -265,7 +268,7 @@ export function BankMatchedPage() {
   }
 
   function handleExportCsv() {
-    if (filteredItems.length === 0) return;
+    if (!orgMatchesSlug || isLoading || filteredItems.length === 0) return;
     const csv = buildBankMatchedCsv(filteredItems, {
       headers: {
         date: t('csv.headers.date'),

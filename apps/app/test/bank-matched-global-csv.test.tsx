@@ -829,6 +829,7 @@ describe('BankMatchedPage & BankAccountNumbersCard Global COA (1010) SSR and mou
       });
       const exportBtn = rootNode.querySelector('[data-testid="bank-matched-export-csv"]');
       expect(exportBtn).not.toBeNull();
+      expect(exportBtn?.getAttribute('aria-label')?.startsWith(exportBtn.textContent)).toBe(true);
       await act(async () => {
         clickNode(exportBtn!);
         await flushDom();
@@ -924,6 +925,7 @@ describe('BankMatchedPage & BankAccountNumbersCard Global COA (1010) SSR and mou
       });
       const exportBtn = rootNode.querySelector('[data-testid="bank-matched-export-csv"]');
       expect(exportBtn?.textContent).toBe(en.bank.matched.exportCsvPartial);
+      expect(exportBtn?.getAttribute('aria-label')?.startsWith(en.bank.matched.exportCsvPartial)).toBe(true);
       await act(async () => {
         clickNode(exportBtn!);
         await flushDom();
@@ -967,6 +969,13 @@ describe('Bilingual parity and guardrails (#12296)', () => {
     expect(leafKeys(en.bankFeeds as unknown as Record<string, unknown>)).toEqual(
       leafKeys(viMessages.bankFeeds as unknown as Record<string, unknown>),
     );
+  });
+
+  it('satisfies WCAG 2.5.3 Label in Name on CSV export aria-labels across en and vi (normal and partial)', () => {
+    expect(en.bank.matched.exportCsvAria.startsWith(en.bank.matched.exportCsv)).toBe(true);
+    expect(en.bank.matched.exportCsvPartialAria.startsWith(en.bank.matched.exportCsvPartial)).toBe(true);
+    expect(viMessages.bank.matched.exportCsvAria.startsWith(viMessages.bank.matched.exportCsv)).toBe(true);
+    expect(viMessages.bank.matched.exportCsvPartialAria.startsWith(viMessages.bank.matched.exportCsvPartial)).toBe(true);
   });
 
   it('enforces AGPL vendor neutrality, Vy-only coworker rule, >= 44px mobile targets, and zero em dashes', () => {
