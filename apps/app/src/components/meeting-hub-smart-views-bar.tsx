@@ -143,7 +143,7 @@ export function MeetingHubSmartViewsBar({
             >
               <span>{copy.chips[chip]}</span>
               <span
-                className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground"
+                className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground"
                 data-testid={`meetings-smart-chip-count-${chip}`}
               >
                 {f.number(count)}
@@ -362,11 +362,6 @@ export function MeetingHubSmartViewsBar({
                 reelDisabled
                   ? copy.compileReelEmptyLabel
                   : copy.compileReelAria(reelCount, reelSelection.totalMatching, reelSelection.capped)
-              }
-              title={
-                reelSelection.capped
-                  ? copy.compileReelCappedTitle(reelCount, reelSelection.totalMatching)
-                  : undefined
               }
               onClick={() => {
                 if (!reelDisabled) onCompileFilteredReel(reelSelection);

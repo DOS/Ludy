@@ -167,7 +167,6 @@ export interface MeetingHubViewsCopy {
   readonly compileReelLabel: (selected: number, total: number, capped: boolean) => string;
   readonly compileReelAria: (selected: number, total: number, capped: boolean) => string;
   readonly compileReelEmptyLabel: string;
-  readonly compileReelCappedTitle: (selected: number, total: number) => string;
   readonly groupCountSuffix: (count: number) => string;
 }
 
@@ -228,8 +227,6 @@ export const MEETING_HUB_VIEWS_COPY: Record<HubViewsLocale, MeetingHubViewsCopy>
         ? `Tạo tuyển tập nổi bật từ ${selected} cuộc họp đầu tiên trong ${total} cuộc họp đang lọc`
         : `Tạo tuyển tập nổi bật từ ${selected} cuộc họp đang lọc`,
     compileReelEmptyLabel: 'Tạo tuyển tập nổi bật',
-    compileReelCappedTitle: (selected, total) =>
-      `Tuyển tập lấy tối đa ${selected} cuộc họp đầu tiên trong tổng số ${total} cuộc họp khớp bộ lọc.`,
     groupCountSuffix: (count) => `${count} cuộc họp`,
   },
   en: {
@@ -288,8 +285,6 @@ export const MEETING_HUB_VIEWS_COPY: Record<HubViewsLocale, MeetingHubViewsCopy>
         ? `Compile highlight reel from the first ${selected} of ${total} filtered meetings`
         : `Compile highlight reel from ${selected} filtered meetings`,
     compileReelEmptyLabel: 'Compile filtered reel',
-    compileReelCappedTitle: (selected, total) =>
-      `Highlight reel includes up to the first ${selected} of ${total} matching meetings.`,
     groupCountSuffix: (count) => (count === 1 ? '1 meeting' : `${count} meetings`),
   },
 };
@@ -843,7 +838,6 @@ export function readMeetingHubSavedViews(
   if (key === null) return [];
   const store = storage === undefined ? defaultStorage() : storage;
   if (!store) return [];
-  trackedStorageKeys.add(key);
 
   let raw: string | null = null;
   try {
@@ -852,6 +846,7 @@ export function readMeetingHubSavedViews(
     return [];
   }
   if (typeof raw !== 'string' || raw.trim() === '') return [];
+  trackedStorageKeys.add(key);
 
   let parsed: unknown;
   try {
@@ -884,13 +879,14 @@ function writeMeetingHubSavedViews(
 ): boolean {
   const store = storage === undefined ? defaultStorage() : storage;
   if (!store) return false;
-  trackedStorageKeys.add(key);
   const capped = views.slice(0, MEETING_HUB_SAVED_VIEWS_MAX);
   try {
     if (capped.length === 0 && typeof store.removeItem === 'function') {
       store.removeItem(key);
+      trackedStorageKeys.delete(key);
     } else {
       store.setItem(key, JSON.stringify(capped));
+      trackedStorageKeys.add(key);
     }
     return true;
   } catch {
@@ -1004,8 +1000,16 @@ export function clearAllMeetingHubSavedViews(storage?: HubViewsStorageLike | nul
   let removed = 0;
   for (const k of toRemove) {
     try {
+      let existed = true;
+      if (typeof store.getItem === 'function') {
+        try {
+          existed = store.getItem(k) !== null;
+        } catch {
+          existed = true;
+        }
+      }
       store.removeItem(k);
-      removed += 1;
+      if (existed) removed += 1;
     } catch {
       // Ignore storage errors during sign-out teardown.
     }

@@ -494,8 +494,17 @@ describe('meeting-hub-views Saved Views storage, cap of 8 & sign-out eviction (#
     );
     store.setItem('unrelated:key', 'keep-me');
 
-    const savedStorage = (globalThis as { localStorage?: unknown }).localStorage;
-    (globalThis as unknown as { localStorage: HubViewsStorageLike }).localStorage = store;
+    const sessionStore = createMemoryStorage();
+    const url = new URL('https://app.ludy.vn/acme/overview');
+    vi.stubGlobal('window', {
+      location: url,
+      localStorage: store,
+      sessionStorage: sessionStore,
+      isSecureContext: false,
+    });
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('localStorage', store);
+    vi.stubGlobal('sessionStorage', sessionStore);
     try {
       vi.resetModules();
       const { ensureSignedOutListener } = await import('../src/lib/ceremony-boot.ts');
@@ -514,8 +523,8 @@ describe('meeting-hub-views Saved Views storage, cap of 8 & sign-out eviction (#
       expect(store.getItem(key)).toBeNull();
       expect(store.getItem('unrelated:key')).toBe('keep-me');
     } finally {
-      if (savedStorage !== undefined) (globalThis as { localStorage?: unknown }).localStorage = savedStorage;
-      else delete (globalThis as { localStorage?: unknown }).localStorage;
+      vi.unstubAllGlobals();
+      vi.resetModules();
     }
   });
 });
@@ -570,7 +579,6 @@ describe('meeting-hub-views Filtered Reel selection & copy invariants (#12523)',
         copy.compileReelLabel(10, 10, false),
         copy.compileReelLabel(50, 72, true),
         copy.compileReelAria(50, 72, true),
-        copy.compileReelCappedTitle(50, 72),
         copy.groupCountSuffix(3),
         ...Object.values(copy.chips),
         ...Object.values(copy.groupModes),
