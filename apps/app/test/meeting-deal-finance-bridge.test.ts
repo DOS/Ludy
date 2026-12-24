@@ -470,12 +470,17 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
             'Khách hàng không thanh toán 50 triệu trong tháng này',
             'Khách hàng không cam kết thanh toán 50 triệu',
             'Khách chưa cam kết sẽ thanh toán 50 triệu',
+            'Khách chưa chắc sẽ thanh toán 50 triệu',
+            'Khách chưa xác nhận chuyển khoản 50 triệu',
             'Khách không đồng ý sẽ chuyển khoản 50 triệu',
             'Khách không cần đặt cọc 50 triệu',
+            'Khách hủy chuyển khoản 50 triệu',
             'Bên mua chưa thanh toán 25.000.000 đ đợt 1',
             'Client cannot pay 500 USD until Q2',
             'Client will not be able to pay by 30/12',
             'Client won\u2019t pay by 30/12',
+            'Client never agreed to pay 500 USD',
+            'Client doesn\'t agree to pay by 30/12/2026',
             'Client refused to wire 500 USD',
             'Customer has not agreed to pay 500 USD',
             'Customer will not transfer deposit before sign-off',
@@ -566,6 +571,8 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
           summary: '',
           decisions: [
             'Khách đã đặt cọc 50 triệu và sẽ thanh toán phần còn lại trước 30/12/2026',
+            'Khách sẽ thanh toán phần còn lại trước 30/12/2026 (đã đặt cọc 50 triệu)',
+            'Khách sẽ thanh toán phần còn lại trước 30/12/2026 dù đã đặt cọc 50 triệu',
             'Khách đã đặt cọc 50 triệu và sẽ thanh toán 100 triệu trước 30/12/2026',
             longUsdDecision,
           ],
@@ -578,14 +585,18 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
         isRecorder: false,
         referenceDay: '2026-12-24',
       });
-      expect(out.promises).toHaveLength(3);
+      expect(out.promises).toHaveLength(5);
       // 1. Completed 50M before "sẽ thanh toán phần còn lại" -> amount MUST be null, never 50M
       expect(out.promises[0]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
-      // 2. Explicit 100M AFTER "sẽ thanh toán" -> picks 100M, ignores already-paid 50M
-      expect(out.promises[1]).toMatchObject({ amount: '100000000', currency: 'VND', dueDate: '2026-12-30' });
-      // 3. Full-text parse across char 300 preserves USD currency and non-VND flag while truncating display citedText
-      expect(out.promises[2]).toMatchObject({ amount: '50000000', currency: 'USD', isNonVnd: true, dueDate: '2026-12-30' });
-      expect(out.promises[2]!.citedText.length).toBeLessThanOrEqual(300);
+      // 2. Parenthesized completed 50M after future verb -> amount MUST be null
+      expect(out.promises[1]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      // 3. Inline completed 50M after future verb (no parentheses) -> amount MUST be null
+      expect(out.promises[2]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      // 4. Explicit 100M AFTER "sẽ thanh toán" -> picks 100M, ignores already-paid 50M
+      expect(out.promises[3]).toMatchObject({ amount: '100000000', currency: 'VND', dueDate: '2026-12-30' });
+      // 5. Full-text parse across char 300 preserves USD currency and non-VND flag while truncating display citedText
+      expect(out.promises[4]).toMatchObject({ amount: '50000000', currency: 'USD', isNonVnd: true, dueDate: '2026-12-30' });
+      expect(out.promises[4]!.citedText.length).toBeLessThanOrEqual(300);
     });
 
     it('rejects percentage/contract-total base values as lone amounts and splits sentences ending in dates', () => {
@@ -599,8 +610,8 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
             'Khách cam kết đặt cọc 30% giá trị hợp đồng 500 triệu trước 30/12/2026',
             'Với hợp đồng 500 triệu khách sẽ đặt cọc trước 30/12/2026',
             'Gói ERP 500 triệu khách sẽ đặt cọc trước 30/12/2026',
-            'Hợp đồng ERP 500 triệu khách sẽ đặt cọc trước 30/12/2026',
-            'Hợp đồng ký ngày 20/12/2026. Khách cam kết chuyển khoản 45 triệu trước 30/12/2026',
+            'Khách cam kết đặt cọc cho hợp đồng ERP 500 triệu trước 30/12/2026',
+            'Hợp đồng ký ngày 20/12/2026. Anh Huy chuyển khoản 45 triệu trước 30/12/2026',
           ],
           tainted: false,
           updatedAt: '2026-12-24T03:00:00.000Z',

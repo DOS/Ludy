@@ -1065,11 +1065,11 @@ const DMY_DATE_IN_TEXT_RE = /(?<!\d)(\d{1,2})([/.-])(\d{1,2})\2(\d{4})(?!\d)/g;
 const VI_NAMED_DATE_RE = /ng[aà]y\s+(\d{1,2})\s+th[aá]ng\s+(\d{1,2})(?:\s+n[aă]m\s+(\d{4}))?/giu;
 const DEADLINE_CUE_PREFIX = '(?<![\\p{L}\\p{N}_])(?:tr[uư][oớ]c(?:\\s+ng[aà]y)?|h[aạ]n(?:\\s+ch[oó]t|\\s+cu[oố]i)?(?:\\s+ng[aà]y)?|[đd][eế]n(?:\\s+ng[aà]y)?|t[oớ]i(?:\\s+ng[aà]y)?|by|before|due(?:\\s+on|\\s+by)?|until)\\s+';
 const DEADLINE_FULL_OR_DM_RE = new RegExp(
-  `${DEADLINE_CUE_PREFIX}(?:(?<isoY>\\d{4})-(?<isoM>\\d{1,2})-(?<isoD>\\d{1,2})(?!\\d)|(?<dmyD>\\d{1,2})(?<sep>[/.-])(?<dmyM>\\d{1,2})\\k<sep>(?<dmyY>\\d{4})(?!\\d)|ng[aà]y\\s+(?<viD>\\d{1,2})\\s+th[aá]ng\\s+(?<viM>\\d{1,2})(?:\\s+n[aă]m\\s+(?<viY>\\d{4}))?|(?<dmD>\\d{1,2})\\/(?<dmM>\\d{1,2})(?![\\d/%]))`,
+  `${DEADLINE_CUE_PREFIX}(?:(?<isoY>\\d{4})-(?<isoM>\\d{1,2})-(?<isoD>\\d{1,2})(?!\\d)|(?<dmyD>\\d{1,2})(?<sep>[/.-])(?<dmyM>\\d{1,2})\\k<sep>(?<dmyY>\\d{4})(?!\\d)|ng[aà]y\\s+(?<viD>\\d{1,2})\\s+th[aá]ng\\s+(?<viM>\\d{1,2})(?:\\s+n[aă]m\\s+(?<viY>\\d{4}))?|(?<dmD>\\d{1,2})\\/(?<dmM>\\d{1,2})(?![\\d/%]|[.-]\\d))`,
   'giu',
 );
 const CUED_DM_DATE_IN_TEXT_RE =
-  /(?:(?<![\p{L}\p{N}_])(?:ng[aà]y|tr[uư][oớ]c|v[aà]o|h[aạ]n|[đd][eế]n|t[oớ]i|by|before|on|due|until)\s+)(?<day>\d{1,2})\/(?<month>\d{1,2})(?![\d/%])/giu;
+  /(?:(?<![\p{L}\p{N}_])(?:ng[aà]y|tr[uư][oớ]c|v[aà]o|h[aạ]n|[đd][eế]n|t[oớ]i|by|before|on|due|until)\s+)(?<day>\d{1,2})\/(?<month>\d{1,2})(?![\d/%]|[.-]\d)/giu;
 
 function resolveYearForDayMonth(day: number, month: number, referenceDay: string): string | null {
   const ref = validateIsoCalendarDay(referenceDay);
@@ -1178,10 +1178,9 @@ export function extractPaymentDueDate(
 // --- Payment Promise Commitment Detection with Clause-Level Negation, Completed-Payment & Internal-Reminder Guards ---
 
 const NEGATION_EXCLUSION_PATTERNS: readonly RegExp[] = [
-  /\bkhong\s+(?:the\s+|dong y\s+|cam ket\s+|co kha nang\s+|muon\s+|can\s+|phai\s+|chiu\s+|co nhu cau\s+)?(?:se\s+|viec\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
-  /\bchua\s+(?:the\s+|duoc\s+|co\s+|dong y\s+|cam ket\s+|can\s+)?(?:se\s+|viec\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
+  /\bkhong\s+(?:the\s+|dong y\s+|cam ket\s+|chac\s+|xac nhan\s+|chot\s+|quyet dinh\s+|san sang\s+|co kha nang\s+|du kha nang\s+|muon\s+|can\s+|phai\s+|chiu\s+|co nhu cau\s+)?(?:se\s+|viec\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
+  /\bchua\s+(?:the\s+|duoc\s+|co\s+|dong y\s+|cam ket\s+|chac\s+|xac nhan\s+|chot\s+|quyet dinh\s+|san sang\s+|can\s+)?(?:se\s+|viec\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
   /\btu choi\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
-  /\bhuy\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
   /\bngung\s+(?:thanh toan|chuyen khoan)\b/,
   /\bhoan\s+thanh toan\s+vo thoi han\b/,
   /\bcannot\s+(?:pay|transfer|wire|remit|deposit)\b/,
@@ -1193,14 +1192,20 @@ const NEGATION_EXCLUSION_PATTERNS: readonly RegExp[] = [
   /\bunable to\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\brefus(?:e|ed|es|ing)\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\bdeclin(?:e|ed|es|ing)\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\bnever\s+(?:agreed|promised|committed)\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\b(?:has|have|did)\s+not\s+agreed?\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\b(?:hasn't|haven't|didn't)\s+agreed?\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
-  /\b(?:do|does|did)\s+not\s+need\s+to\s+(?:pay|transfer|wire|deposit)\b/,
+  /\b(?:do|does|did)\s+not\s+(?:agree|want|plan|intend|commit|promise|need)\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\b(?:don't|doesn't|didn't)\s+(?:agree|want|plan|intend|commit|promise|need)\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\b(?:no|don't|doesn't)\s+need\s+(?:a\s+|to\s+)?(?:deposit|pay|payment)\b/,
   /\bnot\s+(?:yet\s+)?(?:paid|paying|going to pay)\b/,
   /\b(?:didn't|did not|haven't|have not)\s+pay\b/,
   /\bno\s+(?:payment|deposit|transfer)\b/,
 ];
+
+// Checked against the diacritic-preserved clause so Vietnamese proper names like "Anh Huy" are never misread as "hủy" (cancel).
+const DIACRITIC_CANCEL_PAYMENT_RE =
+  /(?<![\p{L}\p{N}_])(?:hủy|huỷ)\s+(?:thanh\s+toán|chuyển\s+khoản|đặt\s+cọc|tạm\s+ứng|thanh\s+toan|chuyen\s+khoan|dat\s+coc|tam\s+ung)/iu;
 
 const OUTGOING_PAYMENT_EXCLUSION_PATTERNS: readonly RegExp[] = [
   /\b(?:cho|toi|den)\s+(?:nha cung cap|ncc|doi tac cung cap|nhan vien|nha thau|ben thu ba|don vi van chuyen|dai ly)\b/,
@@ -1254,9 +1259,9 @@ const PAYMENT_COMMITMENT_PATTERNS: readonly RegExp[] = [
   /\bdown\s+payment\b/,
 ];
 
-// Split clauses on newlines, semicolons, and commas/periods NOT flanked by digits on both sides
-// (protects numeric separators like "25.000.000", "15,000,000", "1,5" while splitting "đợt 1, cam kết" and "30/12/2026. Khách").
-const CLAUSE_SPLIT_RE = /(?:\r?\n|;|[.,](?!\d)|(?<!\d)[.,])+/u;
+// Split clauses on newlines, semicolons, parentheses, and commas/periods NOT flanked by digits on both sides
+// (protects numeric separators like "25.000.000", "15,000,000", "1,5" while splitting "đợt 1, cam kết", "(đã đặt cọc 50 triệu)", and "30/12/2026. Khách").
+const CLAUSE_SPLIT_RE = /(?:\r?\n|;|[()]|[.,](?!\d)|(?<!\d)[.,])+/u;
 
 // Detects percentage or fractional deposit/payment expressions referencing a base value (e.g. "đặt cọc 30% giá trị hợp đồng 500 triệu").
 const PROPORTIONAL_PAYMENT_RE =
@@ -1267,6 +1272,10 @@ const PROPORTIONAL_PAYMENT_RE =
 const BASE_VALUE_LABEL_BEFORE_RE =
   /(?:hop dong|gia tri(?:\s+hop dong)?|tong(?:\s+(?:gia tri|hop dong|don hang|bill|hoa don))?|don hang|contract(?:\s+value)?|total(?:\s+(?:value|amount|contract))?|deal\s+value)(?:\s+(?:la|tri gia|khoang|gan|len toi|len den|tuong duong|of|is|worth))?\s*:?$/;
 
+// Detects a base-value noun sitting between the commitment verb and an amount (e.g. "cam kết đặt cọc cho hợp đồng ERP 500 triệu").
+const BASE_VALUE_NOUN_IN_BETWEEN_RE =
+  /\b(?:hop dong|gia tri|tong|don hang|goi|contract|package|order|deal value)\b/;
+
 function splitPromiseClauses(text: string): string[] {
   return text
     .split(CLAUSE_SPLIT_RE)
@@ -1274,7 +1283,8 @@ function splitPromiseClauses(text: string): string[] {
     .filter(Boolean);
 }
 
-function isExcludedClause(normClause: string): boolean {
+function isExcludedClause(rawClause: string, normClause: string): boolean {
+  if (DIACRITIC_CANCEL_PAYMENT_RE.test(rawClause)) return true;
   if (NEGATION_EXCLUSION_PATTERNS.some((re) => re.test(normClause))) return true;
   if (OUTGOING_PAYMENT_EXCLUSION_PATTERNS.some((re) => re.test(normClause))) return true;
   if (
@@ -1323,7 +1333,7 @@ function analyzePaymentCommitmentLine(text: string): AnalyzedCommitmentLine | nu
   for (const clause of clauses) {
     const normClause = normalizeAsciiCorpus(clause);
     if (!normClause) continue;
-    if (isExcludedClause(normClause)) continue;
+    if (isExcludedClause(clause, normClause)) continue;
     activeClauses.push(clause);
     if (PAYMENT_COMMITMENT_PATTERNS.some((re) => re.test(normClause))) {
       committedClauses.push(clause);
@@ -1368,15 +1378,22 @@ function selectCommittedMoneyAmount(committedClauses: readonly string[]): Parsed
     if (matches.length === 0) continue;
 
     // Always require the promised amount to follow the commitment verb (or the explicit future-commitment verb when
-    // the clause also mentions an already-completed payment). This prevents a lone pre-verb contract/package value
-    // ("Gói ERP 500 triệu khách sẽ đặt cọc trước 30/12") or already-paid deposit from being prefilled as unitPrice.
-    const anchorVerbIdx = COMPLETED_PAYMENT_PATTERNS.some((re) => re.test(normClause))
+    // the clause also mentions an already-completed payment). Also exclude amounts governed by a completed-payment
+    // phrase appearing after the future verb, or amounts separated from the commitment verb by a contract/package
+    // base-value noun ("cam kết đặt cọc cho hợp đồng ERP 500 triệu").
+    const completedIdx = findFirstPatternIndexInClause(clause, COMPLETED_PAYMENT_PATTERNS);
+    const anchorVerbIdx = completedIdx >= 0
       ? findFirstExplicitFutureIndexInClause(clause)
       : findFirstCommitmentIndexInClause(clause);
     if (anchorVerbIdx < 0) return null;
-    const postVerbMatches = matches.filter(
-      (m) => normalizeAsciiCorpus(clause.slice(0, m.index)).length >= anchorVerbIdx,
-    );
+    const upperBoundIdx = completedIdx >= 0 && completedIdx >= anchorVerbIdx ? completedIdx : Number.POSITIVE_INFINITY;
+    const postVerbMatches = matches.filter((m) => {
+      const normPos = normalizeAsciiCorpus(clause.slice(0, m.index)).length;
+      if (normPos < anchorVerbIdx || normPos >= upperBoundIdx) return false;
+      const betweenVerbAndAmount = normClause.slice(anchorVerbIdx, normPos);
+      if (BASE_VALUE_NOUN_IN_BETWEEN_RE.test(betweenVerbAndAmount)) return false;
+      return true;
+    });
     if (postVerbMatches.length === 0) return null;
     const postVerbUnique = selectUniqueMoneyFromMatches(postVerbMatches);
     if (!postVerbUnique) return null;
