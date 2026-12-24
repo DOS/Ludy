@@ -225,6 +225,11 @@ const LazyProjectSiteLogsPanel = lazy(() =>
     default: m.ProjectSiteLogsPanel,
   })),
 );
+const LazyProjectSiteLogVyCard = lazy(() =>
+  import('../components/projects/project-site-log-vy-card.tsx').then((m) => ({
+    default: m.ProjectSiteLogVyCard,
+  })),
+);
 const LazyProjectSnagsWarrantyPanel = lazy(() =>
   import('../components/projects/project-snags-warranty-panel.tsx').then((m) => ({
     default: m.ProjectSnagsWarrantyPanel,
@@ -5035,6 +5040,21 @@ export function ProjectDetailView({
             canManage={project.canManage}
             currentUserId={currentUserId}
             onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({ projectId: activeProjectId, onReload }) =>
+              project.canManage || project.canWrite ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectSiteLogVyCard
+                    projectId={activeProjectId}
+                    canUse={project.canManage || project.canWrite}
+                    canApply={
+                      (project.canManage || project.canWrite) && project.status !== 'archived'
+                    }
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
           />
         </Suspense>
       ) : view === 'snags_warranty' ? (

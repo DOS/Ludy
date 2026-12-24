@@ -195,6 +195,12 @@ import {
   zProjectProofApplyProposalResult,
 } from './projects-proof-advisor.ts';
 import {
+  zProjectSiteLogAdvisorInput,
+  zProjectSiteLogAdvisorResult,
+  zProjectSiteLogApplyProposalInput,
+  zProjectSiteLogApplyProposalResult,
+} from './projects-site-log-advisor.ts';
+import {
   zProjectCostControlAuditInput,
   zProjectCostControlAuditResult,
   zProjectCostControlSummaryResult,
@@ -2564,6 +2570,12 @@ export const projectsContract = {
     photoDelete: oc
       .input(zProjectSiteLogPhotoDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectSiteLogPhotoDeleteResult),
+    advisor: oc
+      .input(zProjectSiteLogAdvisorInput)
+      .output(zProjectSiteLogAdvisorResult),
+    applyProposal: oc
+      .input(zProjectSiteLogApplyProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectSiteLogApplyProposalResult),
   },
   costControl: {
     summary: oc

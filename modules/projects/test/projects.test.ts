@@ -531,6 +531,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.saved_view.save',
       'projects.saved_view.set_shared',
       'projects.settings.goals_toggle',
+      'projects.site_log.apply_proposal',
       'projects.site_log.create',
       'projects.site_log.delete',
       'projects.site_log.photo_attach',
@@ -756,6 +757,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.rollup',
       'projects.saved_view.list',
       'projects.settings.get',
+      'projects.site_log.advisor_source',
       'projects.site_log.get',
       'projects.site_log.list',
       'projects.site_log.photo_download_meta',
@@ -896,6 +898,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.snag.link_task' ||
         command.name === 'projects.proof.pin_link_task' ||
         command.name === 'projects.proof.apply_proposal' ||
+        command.name === 'projects.site_log.apply_proposal' ||
         command.name === 'projects.warranty.request_retention_release' ||
         command.name === 'projects.warranty.spawn_maintenance_task'
       ) {
