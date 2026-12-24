@@ -13,6 +13,7 @@ import { OPEN_VY_DRAWER_EVENT, type OpenVyDrawerDetail } from '../src/lib/home-v
 import {
   CUSTOM_PLAYBOOKS_MAX,
   PLAYBOOK_STORAGE_PREFIX,
+  clearLiveRecordingPlaybookState,
   saveCustomMeetingPlaybook,
 } from '../src/lib/meeting-playbooks.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -328,6 +329,7 @@ describe('MeetingPlaybookStudio viewer/recorder gates, a11y, and ADR-0047 compli
     state.signedOutListeners.clear();
     state.phase = 'idle';
     state.meetingId = null;
+    clearLiveRecordingPlaybookState();
     storageCleanup = installMemoryLocalStorage().restore;
   });
 
@@ -442,13 +444,15 @@ describe('MeetingPlaybookStudio viewer/recorder gates, a11y, and ADR-0047 compli
       expect(copiedTexts[0]).toContain('- [x] Ngân sách dự kiến và biên độ chi trả');
       expect(copiedTexts[0]).toContain('- [ ] Người quyết định và quy trình duyệt mua');
 
-      // Ask Vy dispatches global Vy drawer with published summary only (ADR-0047).
+      // Ask Vy dispatches global Vy drawer with playbook structure only (no draft or raw untrusted summary injection).
       const askVyBtn = container.querySelector('[data-testid="detail-playbook-ask-vy"]')!;
       await act(async () => {
         clickNode(askVyBtn);
       });
       expect(dispatched).toHaveLength(1);
-      expect(dispatched[0]?.prompt).toContain('Khách quan tâm gói SME 12 tháng.');
+      expect(dispatched[0]?.prompt).toContain('Khám nhu cầu bán hàng (BANT)');
+      expect(dispatched[0]?.prompt).toContain('biên bản đã công bố');
+      expect(dispatched[0]?.prompt).not.toContain('Khách quan tâm gói SME 12 tháng.');
       expect(dispatched[0]?.prompt).not.toContain('SECRET_DRAFT_DO_NOT_LEAK');
       expect(container.textContent).not.toContain('\u2014');
       expect(container.textContent).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/u);
@@ -483,8 +487,13 @@ describe('MeetingPlaybookStudio viewer/recorder gates, a11y, and ADR-0047 compli
       );
     });
 
-    // Switch playbook to weekly_briefing -> baseTemplate 'briefing' -> recorder clicks Apply template.
+    // For a 'general' meeting, no playbook is auto-selected and no mismatched Apply button is shown.
     const select = container.querySelector('[data-testid="detail-playbook-select"]')!;
+    expect(select.value).toBe('');
+    expect(container.querySelector('[data-testid="detail-playbook-empty-hint"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="detail-playbook-apply-template"]')).toBeNull();
+
+    // Switch playbook to weekly_briefing -> baseTemplate 'briefing' -> recorder clicks Apply template.
     await act(async () => {
       setSelectValue(select, 'weekly_briefing');
     });
@@ -498,6 +507,13 @@ describe('MeetingPlaybookStudio viewer/recorder gates, a11y, and ADR-0047 compli
     expect(state.rpcCalls).toEqual([
       { route: 'meetings.setTemplate', input: { meetingId: MEETING_ID, summaryTemplate: 'briefing' } },
     ]);
+
+    // User can explicitly return to "No playbook" ('').
+    await act(async () => {
+      setSelectValue(select, '');
+    });
+    expect(select.value).toBe('');
+    expect(container.querySelector('[data-testid="detail-playbook-empty-hint"]')).not.toBeNull();
 
     // Open Custom Playbooks Studio modal and create a custom playbook.
     const studioTrigger = container.querySelector('[data-testid="detail-playbook-studio-trigger"]')!;
@@ -551,6 +567,7 @@ describe('MeetingRecordPage Playbook Picker & Live Checklist integration (#12575
     state.signedOutListeners.clear();
     state.phase = 'idle';
     state.meetingId = null;
+    clearLiveRecordingPlaybookState();
     storageCleanup = installMemoryLocalStorage().restore;
   });
 
@@ -673,6 +690,33 @@ describe('MeetingRecordPage Playbook Picker & Live Checklist integration (#12575
       expect(copied[0]).toContain('- [ ] Biên bản nghiệm thu và người ký xác nhận');
       expect(copied[0]).toContain('- [x] Đợt thanh toán cuối và lịch xuất hoá đơn');
       expect(state.rpcCalls).toEqual([]);
+
+      // Unmounting and remounting MeetingRecordPage during the same recording preserves playbook + ticked cues.
+      await act(async () => {
+        root.unmount();
+      });
+      const remountContainer = new FakeDomNode(1, 'div');
+      body.appendChild(remountContainer);
+      const remountRoot = createRoot(remountContainer as unknown as Element);
+      domHarness.setMountedRoot(remountRoot);
+
+      await act(async () => {
+        remountRoot.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <MeetingRecordPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      expect(
+        remountContainer.querySelector('[data-testid="record-live-playbook-select"]')?.value,
+      ).toBe('project_handover');
+      expect(
+        remountContainer.querySelector('[data-testid="playbook-checklist-progress"]')?.textContent,
+      ).toBe('2/4');
     } finally {
       vi.unstubAllGlobals();
     }

@@ -895,7 +895,8 @@ export function MeetingPlaybookStudio({
   const scopeEpochRef = useRef(0);
   const applyInFlightRef = useRef(false);
 
-  const [selectedPlaybookId, setSelectedPlaybookId] = useState<string>('');
+  // `null` = follow `matchDefaultPlaybookForTemplate(summaryTemplate)`; `''` = explicit "No playbook".
+  const [selectedPlaybookId, setSelectedPlaybookId] = useState<string | null>(null);
   const [tickedCues, setTickedCues] = useState<ReadonlySet<number>>(() => new Set());
   const [studioOpen, setStudioOpen] = useState(false);
 
@@ -903,7 +904,7 @@ export function MeetingPlaybookStudio({
     useScopedPlaybooks(slug, userId, locale, {
       onSignedOut: () => {
         setStudioOpen(false);
-        setSelectedPlaybookId('');
+        setSelectedPlaybookId(null);
         setTickedCues(new Set());
       },
       onScopeChange: () => {
@@ -915,10 +916,13 @@ export function MeetingPlaybookStudio({
     () => matchDefaultPlaybookForTemplate(summaryTemplate, allPlaybooks),
     [summaryTemplate, allPlaybooks],
   );
-  const activePlaybook = useMemo(
-    () => allPlaybooks.find((pb) => pb.id === selectedPlaybookId) ?? defaultPlaybook,
-    [allPlaybooks, selectedPlaybookId, defaultPlaybook],
-  );
+  const activePlaybook = useMemo(() => {
+    if (selectedPlaybookId === '') return null;
+    if (selectedPlaybookId !== null) {
+      return allPlaybooks.find((pb) => pb.id === selectedPlaybookId) ?? null;
+    }
+    return defaultPlaybook;
+  }, [allPlaybooks, selectedPlaybookId, defaultPlaybook]);
 
   const { copyState, copyText } = useCopyOutlineFeedback(`${scopeKey}:${activePlaybook?.id ?? ''}`);
 
@@ -937,7 +941,7 @@ export function MeetingPlaybookStudio({
     prevScopeRef.current = scopeKey;
     scopeEpochRef.current += 1;
     applyInFlightRef.current = false;
-    setSelectedPlaybookId('');
+    setSelectedPlaybookId(null);
     setTickedCues(new Set());
     setStudioOpen(false);
   }, [scopeKey]);
@@ -973,13 +977,17 @@ export function MeetingPlaybookStudio({
   });
 
   // Fail-closed viewer gate.
-  if (!orgRole || orgRole === 'viewer' || !activePlaybook) {
+  if (!orgRole || orgRole === 'viewer') {
     return null;
   }
 
-  const visibleLinks = filterPlaybookLinksByModules(activePlaybook.suggestedLinks, installedModules);
-  const doneCount = activePlaybook.cues.reduce((acc, _cue, idx) => (tickedCues.has(idx) ? acc + 1 : acc), 0);
-  const templateAlreadyApplied = summaryTemplate === activePlaybook.baseTemplate;
+  const visibleLinks = activePlaybook
+    ? filterPlaybookLinksByModules(activePlaybook.suggestedLinks, installedModules)
+    : [];
+  const doneCount = activePlaybook
+    ? activePlaybook.cues.reduce((acc, _cue, idx) => (tickedCues.has(idx) ? acc + 1 : acc), 0)
+    : 0;
+  const templateAlreadyApplied = activePlaybook !== null && summaryTemplate === activePlaybook.baseTemplate;
   const applyPending =
     applyTemplateMutation.isPending &&
     applyTemplateMutation.variables?.scopeKey === scopeKey &&
@@ -1001,6 +1009,7 @@ export function MeetingPlaybookStudio({
   };
 
   const handleCopyOutline = () => {
+    if (!activePlaybook) return;
     const outline = formatPlaybookOutline({
       playbook: activePlaybook,
       meetingTitle,
@@ -1011,7 +1020,7 @@ export function MeetingPlaybookStudio({
   };
 
   const handleApplyTemplate = () => {
-    if (!isRecorder || templateAlreadyApplied || applyPending || applyInFlightRef.current) return;
+    if (!activePlaybook || !isRecorder || templateAlreadyApplied || applyPending || applyInFlightRef.current) return;
     applyInFlightRef.current = true;
     applyTemplateMutation.mutate({
       targetMeetingId: meetingId,
@@ -1023,6 +1032,7 @@ export function MeetingPlaybookStudio({
   };
 
   const handleAskVy = () => {
+    if (!activePlaybook) return;
     const prompt = buildPlaybookVyPrompt({
       playbook: activePlaybook,
       meetingTitle,
@@ -1072,7 +1082,7 @@ export function MeetingPlaybookStudio({
             <NativeSelect
               id={selectId}
               className="w-full min-w-0 max-md:min-h-11"
-              value={activePlaybook.id}
+              value={activePlaybook?.id ?? ''}
               onChange={(e) => {
                 setSelectedPlaybookId(e.target.value);
                 setTickedCues(new Set());
@@ -1080,6 +1090,7 @@ export function MeetingPlaybookStudio({
               }}
               data-testid="detail-playbook-select"
             >
+              <NativeSelectOption value="">{copy.pickerNone}</NativeSelectOption>
               {builtInPlaybooks.map((pb) => (
                 <NativeSelectOption key={pb.id} value={pb.id}>
                   {`${copy.builtInBadge}: ${pb.title}`}
@@ -1092,123 +1103,133 @@ export function MeetingPlaybookStudio({
               ))}
             </NativeSelect>
           </div>
-          <Badge variant="secondary" className="h-7 text-xs tabular-nums" data-testid="detail-playbook-progress">
-            {copy.liveProgress(doneCount, activePlaybook.cues.length)}
-          </Badge>
+          {activePlaybook && (
+            <Badge variant="secondary" className="h-7 text-xs tabular-nums" data-testid="detail-playbook-progress">
+              {copy.liveProgress(doneCount, activePlaybook.cues.length)}
+            </Badge>
+          )}
         </div>
       </CardHeader>
 
       <CardContent className="space-y-4">
-        {activePlaybook.description !== '' && (
-          <p className="text-xs text-muted-foreground">{activePlaybook.description}</p>
-        )}
+        {!activePlaybook ? (
+          <p className="text-xs text-muted-foreground" data-testid="detail-playbook-empty-hint">
+            {copy.detailEmptyHint}
+          </p>
+        ) : (
+          <>
+            {activePlaybook.description !== '' && (
+              <p className="text-xs text-muted-foreground">{activePlaybook.description}</p>
+            )}
 
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-foreground">{copy.cuesHeading}</div>
-          <ul className="space-y-1" data-testid="detail-playbook-cues">
-            {activePlaybook.cues.map((cue, idx) => {
-              const checkboxId = `${cueIdPrefix}-detail-cue-${idx}`;
-              const checked = tickedCues.has(idx);
-              return (
-                <li key={checkboxId} className="flex min-h-11 items-center gap-2.5 rounded-md border border-border/60 px-2.5 py-1">
-                  <Checkbox
-                    id={checkboxId}
-                    checked={checked}
-                    onCheckedChange={() => handleToggleCue(idx)}
-                    data-testid={`detail-playbook-cue-${idx}`}
-                  />
-                  <Label
-                    htmlFor={checkboxId}
-                    className={`flex-1 cursor-pointer text-xs leading-snug ${checked ? 'line-through text-muted-foreground' : 'text-foreground'}`}
-                  >
-                    {cue}
-                  </Label>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-foreground">{copy.headingsHeading}</div>
-          <div className="flex flex-wrap gap-1.5" data-testid="detail-playbook-headings">
-            {activePlaybook.headings.map((heading) => (
-              <Badge key={heading} variant="outline" className="text-xs font-normal">
-                {heading}
-              </Badge>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={PHONE_TARGET}
-            onClick={handleCopyOutline}
-            data-testid="detail-playbook-copy-outline"
-          >
-            {copyState === 'copied' ? copy.copiedOutline : copy.copyOutline}
-          </Button>
-
-          {isRecorder && (
-            <Button
-              type="button"
-              size="sm"
-              variant={templateAlreadyApplied ? 'secondary' : 'default'}
-              className={PHONE_TARGET}
-              disabled={templateAlreadyApplied || applyPending}
-              loading={applyPending}
-              onClick={handleApplyTemplate}
-              data-testid="detail-playbook-apply-template"
-            >
-              {templateAlreadyApplied
-                ? copy.applyTemplateApplied(copy.templateNames[activePlaybook.baseTemplate])
-                : copy.applyTemplate(copy.templateNames[activePlaybook.baseTemplate])}
-            </Button>
-          )}
-
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className={PHONE_TARGET}
-            onClick={handleAskVy}
-            data-testid="detail-playbook-ask-vy"
-          >
-            {copy.askVyButton}
-          </Button>
-
-          <span
-            role="status"
-            aria-live="polite"
-            className={copyState === 'failed' ? 'text-xs text-destructive' : 'sr-only'}
-            data-testid="detail-playbook-copy-status"
-          >
-            {copyAnnouncement}
-          </span>
-        </div>
-
-        {applyError && <ErrorText>{errorMessage(applyError)}</ErrorText>}
-
-        {visibleLinks.length > 0 && (
-          <div className="space-y-1.5 border-t border-border/60 pt-3" data-testid="detail-playbook-links">
-            <div className="text-xs font-medium text-muted-foreground">{copy.linksHeading}</div>
-            <div className="flex flex-wrap gap-2">
-              {visibleLinks.map((path) => (
-                <Link
-                  key={path}
-                  to={path}
-                  params={{ slug }}
-                  className={`${buttonVariants({ size: 'sm', variant: 'outline' })} ${PHONE_TARGET}`}
-                  data-testid={`detail-playbook-link-${path.replace(/[^a-z0-9]+/gi, '-')}`}
-                >
-                  {getPlaybookLinkLabel(path, locale)}
-                </Link>
-              ))}
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-foreground">{copy.cuesHeading}</div>
+              <ul className="space-y-1" data-testid="detail-playbook-cues">
+                {activePlaybook.cues.map((cue, idx) => {
+                  const checkboxId = `${cueIdPrefix}-detail-cue-${idx}`;
+                  const checked = tickedCues.has(idx);
+                  return (
+                    <li key={checkboxId} className="flex min-h-11 items-center gap-2.5 rounded-md border border-border/60 px-2.5 py-1">
+                      <Checkbox
+                        id={checkboxId}
+                        checked={checked}
+                        onCheckedChange={() => handleToggleCue(idx)}
+                        data-testid={`detail-playbook-cue-${idx}`}
+                      />
+                      <Label
+                        htmlFor={checkboxId}
+                        className={`flex-1 cursor-pointer text-xs leading-snug ${checked ? 'line-through text-muted-foreground' : 'text-foreground'}`}
+                      >
+                        {cue}
+                      </Label>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
-          </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-foreground">{copy.headingsHeading}</div>
+              <div className="flex flex-wrap gap-1.5" data-testid="detail-playbook-headings">
+                {activePlaybook.headings.map((heading) => (
+                  <Badge key={heading} variant="outline" className="text-xs font-normal">
+                    {heading}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                onClick={handleCopyOutline}
+                data-testid="detail-playbook-copy-outline"
+              >
+                {copyState === 'copied' ? copy.copiedOutline : copy.copyOutline}
+              </Button>
+
+              {isRecorder && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={templateAlreadyApplied ? 'secondary' : 'default'}
+                  className={PHONE_TARGET}
+                  disabled={templateAlreadyApplied || applyPending}
+                  loading={applyPending}
+                  onClick={handleApplyTemplate}
+                  data-testid="detail-playbook-apply-template"
+                >
+                  {templateAlreadyApplied
+                    ? copy.applyTemplateApplied(copy.templateNames[activePlaybook.baseTemplate])
+                    : copy.applyTemplate(copy.templateNames[activePlaybook.baseTemplate])}
+                </Button>
+              )}
+
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={PHONE_TARGET}
+                onClick={handleAskVy}
+                data-testid="detail-playbook-ask-vy"
+              >
+                {copy.askVyButton}
+              </Button>
+
+              <span
+                role="status"
+                aria-live="polite"
+                className={copyState === 'failed' ? 'text-xs text-destructive' : 'sr-only'}
+                data-testid="detail-playbook-copy-status"
+              >
+                {copyAnnouncement}
+              </span>
+            </div>
+
+            {applyError && <ErrorText>{errorMessage(applyError)}</ErrorText>}
+
+            {visibleLinks.length > 0 && (
+              <div className="space-y-1.5 border-t border-border/60 pt-3" data-testid="detail-playbook-links">
+                <div className="text-xs font-medium text-muted-foreground">{copy.linksHeading}</div>
+                <div className="flex flex-wrap gap-2">
+                  {visibleLinks.map((path) => (
+                    <Link
+                      key={path}
+                      to={path}
+                      params={{ slug }}
+                      className={`${buttonVariants({ size: 'sm', variant: 'outline' })} ${PHONE_TARGET}`}
+                      data-testid={`detail-playbook-link-${path.replace(/[^a-z0-9]+/gi, '-')}`}
+                    >
+                      {getPlaybookLinkLabel(path, locale)}
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </CardContent>
 
@@ -1221,9 +1242,10 @@ export function MeetingPlaybookStudio({
         onSave={savePlaybook}
         onDelete={(id) => {
           const res = deletePlaybook(id);
-          if (res.ok && selectedPlaybookId === id) {
+          if (res.ok && (selectedPlaybookId === id || activePlaybook?.id === id)) {
             setSelectedPlaybookId('');
             setTickedCues(new Set());
+            applyTemplateMutation.reset();
           }
           return res;
         }}

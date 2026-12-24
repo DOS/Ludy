@@ -117,6 +117,7 @@ export interface MeetingPlaybooksCopy {
   readonly liveProgress: (done: number, total: number) => string;
   readonly detailCardTitle: string;
   readonly detailCardDesc: string;
+  readonly detailEmptyHint: string;
   readonly cuesHeading: string;
   readonly headingsHeading: string;
   readonly linksHeading: string;
@@ -183,6 +184,7 @@ export const MEETING_PLAYBOOKS_COPY: Record<PlaybookLocale, MeetingPlaybooksCopy
     liveProgress: (done, total) => `${done}/${total}`,
     detailCardTitle: 'Playbook & Khung ghi chú cuộc họp',
     detailCardDesc: 'Áp dụng khung trao đổi chuẩn SME, sao chép dàn ý ghi chú khi tắt AI hoặc mở nhanh ứng dụng Ludy liên quan.',
+    detailEmptyHint: 'Chưa gắn playbook cho cuộc họp này. Hãy chọn một playbook ở trên để xem checklist, sao chép dàn ý hoặc đổi mẫu biên bản.',
     cuesHeading: 'Checklist ý cần kiểm tra',
     headingsHeading: 'Cấu trúc mục ghi chú',
     linksHeading: 'Mở nhanh ứng dụng Ludy',
@@ -193,7 +195,7 @@ export const MEETING_PLAYBOOKS_COPY: Record<PlaybookLocale, MeetingPlaybooksCopy
     applyTemplateApplied: (name) => `Đang dùng mẫu: ${name}`,
     applyTemplateToast: (name) => `Đã chuyển mẫu biên bản sang "${name}".`,
     askVyButton: 'Hỏi Vy theo playbook',
-    askVyHint: 'Mở Vy với ngữ cảnh playbook đã chọn (chỉ dùng bản tóm tắt đã công bố với người xem khác).',
+    askVyHint: 'Mở Vy với cấu trúc playbook đã chọn (không chèn nội dung nháp hoặc văn bản tự do vào lệnh tự gửi).',
     builtInBadge: 'Có sẵn',
     customBadge: 'Tùy chỉnh',
     baseTemplatePrefix: 'Mẫu biên bản gốc',
@@ -262,6 +264,7 @@ export const MEETING_PLAYBOOKS_COPY: Record<PlaybookLocale, MeetingPlaybooksCopy
     liveProgress: (done, total) => `${done}/${total}`,
     detailCardTitle: 'Meeting Playbook & Note Outline',
     detailCardDesc: 'Use proven SME playbooks, copy a structured outline with AI off, or jump directly to linked Ludy apps.',
+    detailEmptyHint: 'No playbook is active for this meeting yet. Pick a playbook above to view cues, copy an outline, or apply its base template.',
     cuesHeading: 'Checklist cues',
     headingsHeading: 'Structured note headings',
     linksHeading: 'Suggested Ludy apps',
@@ -272,7 +275,7 @@ export const MEETING_PLAYBOOKS_COPY: Record<PlaybookLocale, MeetingPlaybooksCopy
     applyTemplateApplied: (name) => `Current template: ${name}`,
     applyTemplateToast: (name) => `Updated summary template to "${name}".`,
     askVyButton: 'Ask Vy with playbook',
-    askVyHint: 'Opens Vy with this playbook context (uses published summary only for non-recorders).',
+    askVyHint: 'Opens Vy with the selected playbook structure only (never embeds unpublished drafts or raw untrusted summary text).',
     builtInBadge: 'Built-in',
     customBadge: 'Custom',
     baseTemplatePrefix: 'Base template',
@@ -600,9 +603,10 @@ export function filterPlaybookLinksByModules(
   modules: readonly string[] | null | undefined,
 ): PlaybookLinkPath[] {
   if (!Array.isArray(links) || links.length === 0) return [];
-  if (!Array.isArray(modules) || modules.length === 0) return [...links];
-  const installed = new Set(modules);
-  return links.filter((path) => {
+  const typedLinks: readonly PlaybookLinkPath[] = links;
+  if (!Array.isArray(modules) || modules.length === 0) return [...typedLinks];
+  const installed = new Set<string>(modules);
+  return typedLinks.filter((path: PlaybookLinkPath) => {
     const req = PLAYBOOK_LINK_META[path].module;
     return req === 'kernel' || installed.has(req);
   });
@@ -613,11 +617,9 @@ export function matchDefaultPlaybookForTemplate(
   playbooks: readonly MeetingPlaybook[],
 ): MeetingPlaybook | null {
   if (!Array.isArray(playbooks) || playbooks.length === 0) return null;
-  if (typeof summaryTemplate === 'string') {
-    const matched = playbooks.find((p) => p.baseTemplate === summaryTemplate);
-    if (matched) return matched;
-  }
-  return playbooks[0] ?? null;
+  if (typeof summaryTemplate !== 'string' || summaryTemplate.trim() === '') return null;
+  const typedPlaybooks: readonly MeetingPlaybook[] = playbooks;
+  return typedPlaybooks.find((p: MeetingPlaybook) => p.baseTemplate === summaryTemplate) ?? null;
 }
 
 function isStrippedCodePoint(code: number): boolean {
@@ -961,11 +963,76 @@ export function deleteCustomMeetingPlaybook(
   return { ok: true, playbooks: next };
 }
 
+interface LiveRecordingPlaybookEntry {
+  readonly scopeKey: string;
+  readonly playbookId: string;
+  readonly tickedCues: ReadonlySet<number>;
+}
+
+let liveRecordingPlaybookEntry: LiveRecordingPlaybookEntry | null = null;
+
+function buildLiveRecordingPlaybookScopeKey(
+  orgSlug: unknown,
+  userId: unknown,
+  meetingId: unknown,
+): string | null {
+  const baseKey = buildMeetingPlaybooksStorageKey(orgSlug, userId);
+  const safeMeetingId = sanitizePlaybookScopeSegment(meetingId);
+  if (baseKey === null || safeMeetingId === '') return null;
+  return `${baseKey}:${safeMeetingId}`;
+}
+
+/**
+ * Reads in-memory live recording playbook selection & ticked cues scoped to orgSlug + userId + meetingId.
+ * Keeps checklist state intact when navigating away from /meetings/record during an active recording.
+ */
+export function getLiveRecordingPlaybookState(
+  orgSlug: unknown,
+  userId: unknown,
+  meetingId: unknown,
+): { readonly playbookId: string; readonly tickedCues: ReadonlySet<number> } | null {
+  const key = buildLiveRecordingPlaybookScopeKey(orgSlug, userId, meetingId);
+  if (key === null || liveRecordingPlaybookEntry === null || liveRecordingPlaybookEntry.scopeKey !== key) {
+    return null;
+  }
+  return {
+    playbookId: liveRecordingPlaybookEntry.playbookId,
+    tickedCues: new Set(liveRecordingPlaybookEntry.tickedCues),
+  };
+}
+
+/** Saves or clears in-memory live recording playbook state for the active orgSlug + userId + meetingId. */
+export function setLiveRecordingPlaybookState(
+  orgSlug: unknown,
+  userId: unknown,
+  meetingId: unknown,
+  state: { readonly playbookId: string; readonly tickedCues: ReadonlySet<number> } | null,
+): void {
+  const key = buildLiveRecordingPlaybookScopeKey(orgSlug, userId, meetingId);
+  if (key === null || state === null || state.playbookId.trim() === '') {
+    if (key === null || liveRecordingPlaybookEntry?.scopeKey === key) {
+      liveRecordingPlaybookEntry = null;
+    }
+    return;
+  }
+  liveRecordingPlaybookEntry = {
+    scopeKey: key,
+    playbookId: state.playbookId,
+    tickedCues: new Set(state.tickedCues),
+  };
+}
+
+/** Clears the in-memory live recording playbook checklist state (called on meeting change, org switch, and sign-out). */
+export function clearLiveRecordingPlaybookState(): void {
+  liveRecordingPlaybookEntry = null;
+}
+
 /**
  * Evicts every `ludy:meetings:playbooks:*` entry from localStorage (called synchronously on sign-out).
  * Snapshots matching keys before removal so index shifting never skips an entry.
  */
 export function clearAllMeetingPlaybooks(storage?: PlaybooksStorageLike | null): number {
+  clearLiveRecordingPlaybookState();
   const store = storage === undefined ? defaultStorage() : storage;
   if (!store || typeof store.removeItem !== 'function') {
     trackedStorageKeys.clear();
@@ -1123,8 +1190,10 @@ function truncateByCharsAndUtf8Bytes(text: string, maxChars: number, maxBytes: n
 }
 
 /**
- * Builds a bounded, ADR-0047-safe Vy prompt for a meeting playbook.
- * Non-recorders NEVER include unpublished draft content: only published summary text (if present) or playbook structure is used.
+ * Builds a bounded, ADR-0047-safe and prompt-injection-safe Vy prompt for a meeting playbook.
+ * Never embeds unpublished `draftSummary` (ADR-0047) or raw untrusted `publishedSummary` prose
+ * directly into the auto-submitted Vy drawer prompt; uses only the playbook structure and
+ * cues, noting whether published minutes exist so Vy reads them through governed tools.
  */
 export function buildPlaybookVyPrompt(params: {
   readonly playbook: MeetingPlaybook;
@@ -1136,39 +1205,50 @@ export function buildPlaybookVyPrompt(params: {
   readonly locale: PlaybookLocale;
 }): string {
   const { playbook, locale } = params;
-  const safeTitle = sanitizeInlineText(params.meetingTitle ?? '', 100);
+  const safeTitle = sanitizeInlineText(params.meetingTitle ?? '', 90);
   const safePlaybook = sanitizeInlineText(playbook.title, PLAYBOOK_TITLE_MAX);
-  // ADR-0047: unpublished draft content is strictly excluded from Vy drawer handoff;
-  // only published summary text (when available) and playbook structure are used.
-  const safeSummaryExcerpt = sanitizeInlineText(params.publishedSummary ?? '', 360);
+  const hasPublishedSummary = sanitizeInlineText(params.publishedSummary ?? '', 16) !== '';
 
   const ticked = toTickedSet(params.tickedCueIndexes);
-  const cuePreview = playbook.cues
-    .slice(0, 6)
-    .map((cue, idx) => `${ticked.has(idx) ? '[x]' : '[ ]'} ${sanitizeInlineText(cue, 70)}`)
-    .join('; ');
-  const headingPreview = playbook.headings
-    .slice(0, 6)
-    .map((h) => sanitizeInlineText(h, 60))
-    .join(', ');
+  const headingPreview = truncateByCharsAndUtf8Bytes(
+    playbook.headings
+      .slice(0, 6)
+      .map((h) => sanitizeInlineText(h, 55))
+      .filter((h) => h !== '')
+      .join(', '),
+    220,
+    560,
+  );
+  const cuePreview = truncateByCharsAndUtf8Bytes(
+    playbook.cues
+      .slice(0, 6)
+      .map((cue, idx) => `${ticked.has(idx) ? '[x]' : '[ ]'} ${sanitizeInlineText(cue, 60)}`)
+      .join('; '),
+    300,
+    760,
+  );
 
   const parts: string[] = [];
   if (locale === 'vi') {
+    const action = hasPublishedSummary
+      ? 'hãy rà soát biên bản đã công bố và sắp xếp ghi chú theo các mục'
+      : 'hãy chuẩn bị khung ghi chú theo các mục';
     parts.push(
       safeTitle !== ''
-        ? `Dựa trên playbook "${safePlaybook}" cho cuộc họp "${safeTitle}", hãy tổng hợp ghi chú theo các mục: ${headingPreview}.`
-        : `Dựa trên playbook "${safePlaybook}", hãy tổng hợp ghi chú theo các mục: ${headingPreview}.`,
+        ? `Dựa trên playbook "${safePlaybook}" cho cuộc họp "${safeTitle}", ${action}: ${headingPreview}.`
+        : `Dựa trên playbook "${safePlaybook}", ${action}: ${headingPreview}.`,
     );
     if (cuePreview !== '') parts.push(`Checklist: ${cuePreview}.`);
-    if (safeSummaryExcerpt !== '') parts.push(`Tóm tắt đã công bố: ${safeSummaryExcerpt}`);
   } else {
+    const action = hasPublishedSummary
+      ? 'review the published minutes and organize takeaways under'
+      : 'prepare a structured note outline under';
     parts.push(
       safeTitle !== ''
-        ? `Using playbook "${safePlaybook}" for meeting "${safeTitle}", organize takeaways under: ${headingPreview}.`
-        : `Using playbook "${safePlaybook}", organize takeaways under: ${headingPreview}.`,
+        ? `Using playbook "${safePlaybook}" for meeting "${safeTitle}", ${action}: ${headingPreview}.`
+        : `Using playbook "${safePlaybook}", ${action}: ${headingPreview}.`,
     );
     if (cuePreview !== '') parts.push(`Checklist: ${cuePreview}.`);
-    if (safeSummaryExcerpt !== '') parts.push(`Published summary: ${safeSummaryExcerpt}`);
   }
 
   return truncateByCharsAndUtf8Bytes(
