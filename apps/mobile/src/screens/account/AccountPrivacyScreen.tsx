@@ -3,7 +3,7 @@
 // immediate device disconnect + local wipe, Apple 5.1.1(v) & Google Play data deletion guidance, and legal links.
 
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { resolveWebAppOrigin } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
@@ -25,6 +25,8 @@ import {
   teamworkEodCache,
   teamworkFieldOpsCache,
   teamworkProofsCache,
+  teamworkSiteLogPhotoController,
+  teamworkSiteLogsCache,
   teamworkSnagsWarrantyCache,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
@@ -46,6 +48,7 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { OrgDetail } from '../approvals/model.ts';
 import { clearDeploymentAiCache } from '../conversations/model.ts';
+import { watchSiteLogPhotoQueuePendingCount } from '../teamwork/site-log-photo-queue.ts';
 import {
   buildAccountWebUrl,
   canManagePersonalData,
@@ -68,6 +71,7 @@ export interface AccountPrivacyScreenProps {
   userId: string | null;
   isReadOnly?: boolean;
   pendingCaptureCount?: number;
+  pendingSiteLogPhotoCount?: number;
   appVersion?: string;
   canSwitchOrg?: boolean;
   onSwitchOrg?: () => void;
@@ -99,6 +103,26 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
   const [disconnecting, setDisconnecting] = useState(false);
   const [erasureExpanded, setErasureExpanded] = useState(false);
   const [webError, setWebError] = useState<string | null>(null);
+  const [loadedPendingSiteLogPhotoCount, setLoadedPendingSiteLogPhotoCount] = useState(0);
+
+  useEffect(() => {
+    if (props.pendingSiteLogPhotoCount !== undefined) {
+      setLoadedPendingSiteLogPhotoCount(props.pendingSiteLogPhotoCount);
+      return;
+    }
+    if (!orgSlug || !userId) {
+      setLoadedPendingSiteLogPhotoCount(0);
+      return;
+    }
+    return watchSiteLogPhotoQueuePendingCount(
+      teamworkSiteLogPhotoController,
+      { serverUrl, orgSlug, userId },
+      setLoadedPendingSiteLogPhotoCount,
+    );
+  }, [props.pendingSiteLogPhotoCount, serverUrl, orgSlug, userId]);
+
+  const effectivePendingSiteLogPhotoCount =
+    props.pendingSiteLogPhotoCount ?? loadedPendingSiteLogPhotoCount;
 
   const safeServerOrigin = formatSafeServerHost(serverUrl);
   const webOrigin = resolveWebAppOrigin(serverUrl);
@@ -162,10 +186,12 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear(),
           clearTeamworkSnagsWarrantyCache: () => teamworkSnagsWarrantyCache.clear(),
           clearTeamworkProofsCache: () => teamworkProofsCache.clear(),
+          clearTeamworkSiteLogsCache: () => teamworkSiteLogsCache.clear(),
           clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
           clearTeamworkSopCache: () => teamworkSopCache.clear(),
           clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
           clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
+          clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),
           clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
           clearDeploymentAi: () => clearDeploymentAiCache(),
         });
@@ -252,6 +278,15 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
         {pendingCaptureCount > 0 ? (
           <Banner tone="warn">
             <Body tone="warning">{t('account.disconnectPendingWarning', { count: String(pendingCaptureCount) })}</Body>
+          </Banner>
+        ) : null}
+        {effectivePendingSiteLogPhotoCount > 0 ? (
+          <Banner tone="warn">
+            <Body tone="warning">
+              {t('teamwork.siteLogs.queue.disconnectWarning', {
+                count: String(effectivePendingSiteLogPhotoCount),
+              })}
+            </Body>
           </Banner>
         ) : null}
         {confirmDisconnect ? (
