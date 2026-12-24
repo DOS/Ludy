@@ -300,6 +300,22 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/projects/portal/site-log/photo':
+    'public Projects client portal daily site log photo binary fetch (#12301, Wave 39B Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP and per-token-hash rate limits plus bounded concurrency before bodyLimit, verifies portal_visible = true site log photo ownership via ludy_projects.portal_site_log_photo_meta, and streams isolated BlobStore bytes with attachment CSP, nosniff, no-store, no-referrer, and noindex headers',
+  '/api/web-chat/widget.js':
+    'public embeddable website live chat widget script (#12307, Wave E5 Step 0): GET-only static zero-tenant-data JavaScript bundle with Cross-Origin-Resource-Policy: cross-origin, nosniff, and plain-text XSS-safe rendering (zero raw HTML in messages)',
+  '/api/web-chat/config':
+    'public website live chat widget configuration read (#12307, Wave E5 Step 0): GET/OPTIONS validating widgetKey and explicit per-widget allowed_origins CORS (never wildcard with credentials), per-IP rate limit, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, no-store/no-referrer headers, and allowlisted public widget copy only',
+  '/api/web-chat/sessions':
+    'public website live chat visitor session bootstrap (#12307, Wave E5 Step 0): POST/OPTIONS validating widgetKey and explicit per-widget allowed_origins CORS, per-IP and DB hourly rate limits, 4 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, minting opaque 256-bit visitor session token stored only as SHA-256 in MACHINERY web_chat_session',
+  '/api/web-chat/messages':
+    'public website live chat visitor message poll and send (#12307, Wave E5 Step 0): GET/POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 8 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, parking inbound visitor text into conversation_inbound_pending for worker Runtime.execute() ingestion with sender_unverified = true and returning bounded plain-text conversation messages only',
+  '/api/web-chat/read':
+    'public website live chat visitor read receipt (#12307, Wave E5 Step 0): POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 2 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, and advancing visitor_read_seq and outbound delivery_state = read for that single session conversation only',
+  '/api/order/view':
+    'public Sales Order tracking and payment page JSON read (#12303, Wave E1 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), per-IP rate limit, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, no-store, no-referrer, and noindex headers, returning only order summary, lines, VietQR/bank payment info, and shipment tracking status with zero buyer or recipient PII',
+  '/api/order/logo':
+    'public Sales Order seller letterhead logo fetch (#12303, Wave E1 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), per-IP rate limit and bounded concurrency cap, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, streaming only the seller logo blob with nosniff, no-store, no-referrer, and noindex headers',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -447,6 +463,16 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     }
   });
 
+  it('keeps /api/projects/portal/site-log/photo POST-only once registered (#12301)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter(
+      (r) => r.path === '/api/projects/portal/site-log/photo',
+    );
+    if (registered.length > 0) expect(registered.length).toBe(1);
+    for (const route of registered) {
+      expect(route.method, `${route.path} must be POST-only, found ${route.method}`).toBe('POST');
+    }
+  });
+
   it('keeps /p/:slug and /p/:slug/img/:file GET-only and /p/:slug/submit POST-only (#12123)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
     const landingRoutes = registered.filter(
@@ -460,6 +486,43 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
       } else if (route.path === '/p/:slug/submit') {
         expect(route.method, `/p/:slug/submit must be POST-only, found ${route.method}`).toBe('POST');
       }
+    }
+  });
+
+  it('pins HTTP methods on /api/web-chat/* routes once registered (#12307)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path.startsWith('/api/web-chat/'));
+    if (registered.length > 0) {
+      expect(new Set(registered.map((r) => r.path))).toEqual(
+        new Set([
+          '/api/web-chat/widget.js',
+          '/api/web-chat/config',
+          '/api/web-chat/sessions',
+          '/api/web-chat/messages',
+          '/api/web-chat/read',
+        ]),
+      );
+    }
+    for (const route of registered) {
+      if (route.path === '/api/web-chat/widget.js') {
+        expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
+      } else if (route.path === '/api/web-chat/config') {
+        expect(['GET', 'HEAD', 'OPTIONS'], `${route.path} must be GET/OPTIONS only, found ${route.method}`).toContain(route.method);
+      } else if (route.path === '/api/web-chat/sessions' || route.path === '/api/web-chat/read') {
+        expect(['POST', 'OPTIONS'], `${route.path} must be POST/OPTIONS only, found ${route.method}`).toContain(route.method);
+      } else if (route.path === '/api/web-chat/messages') {
+        expect(['GET', 'HEAD', 'POST', 'OPTIONS'], `${route.path} must be GET/POST/OPTIONS only, found ${route.method}`).toContain(route.method);
+      }
+    }
+  });
+
+  it('keeps /api/order/view and /api/order/logo POST-only once registered (#12303)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter(
+      (r) => r.path === '/api/order/view' || r.path === '/api/order/logo',
+    );
+    if (registered.length === 0) return;
+    expect(new Set(registered.map((r) => r.path))).toEqual(new Set(['/api/order/view', '/api/order/logo']));
+    for (const route of registered) {
+      expect(route.method, `${route.path} must be POST-only, found ${route.method}`).toBe('POST');
     }
   });
 
@@ -664,6 +727,9 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/projects/proofs/pinLinkTask'],
       ['POST', '/api/rpc/projects/proofs/decide'],
       ['POST', '/api/rpc/projects/proofs/archive'],
+      // Projects Daily Site Logs (Wave 39B Step 0, #12301): authenticated photo upload and download stay closed to extension tokens.
+      ['POST', `/api/projects/${UUID}/site-logs/${UUID}/photos`],
+      ['GET', `/api/projects/site-logs/photos/${UUID}`],
       ['GET', `/api/meetings/${UUID}/audio`],
       ['GET', `/api/meetings/${UUID}/video`],
       ['GET', `/api/files/${UUID}`],
