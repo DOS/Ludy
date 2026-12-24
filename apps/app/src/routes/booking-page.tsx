@@ -649,7 +649,7 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
     );
   } else {
     const canMove = b.eventType.active && b.status === 'confirmed';
-    const canCancel = b.status === 'confirmed' || (b.status === 'awaiting_deposit' && b.deposit?.status !== 'proposed');
+    const canCancel = b.status === 'confirmed';
     body = (
       <div className="space-y-2">
         {answered === 'taken' || answered === 'unavailable' ? (

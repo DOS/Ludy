@@ -977,7 +977,7 @@ const UNIONS = unions({
   'ludy_crm.booking.deal_link_source': BOOKING_DEAL_LINK_SOURCES,
   'ludy_crm.booking.deposit_dismissed_source': BOOKING_DEPOSIT_MATCH_SOURCES,
   'ludy_crm.booking.deposit_paid_source': BOOKING_DEPOSIT_PAID_SOURCES,
-  'ludy_crm.booking.deposit_proposed_source': BOOKING_DEPOSIT_MATCH_SOURCES,
+  'ludy_crm.booking.deposit_proposed_source': BOOKING_DEPOSIT_PAID_SOURCES,
   'ludy_crm.booking.deposit_status': BOOKING_DEPOSIT_STATUSES,
   'ludy_crm.booking.manage_action': BOOKING_MANAGE_ACTIONS,
   'ludy_crm.booking.manage_outcome': BOOKING_MANAGE_OUTCOMES,

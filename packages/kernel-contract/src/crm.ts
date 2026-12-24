@@ -670,6 +670,7 @@ export const zFinanceBookingDepositReviewEntry = z.strictObject({
   amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
   reason: z.enum(BOOKING_DEPOSIT_REVIEW_REASONS),
   pairedBankLineId: zId.optional(),
+  pairedBankLineIds: z.array(zId).optional(),
 });
 export type FinanceBookingDepositReviewEntry = z.infer<typeof zFinanceBookingDepositReviewEntry>;
 

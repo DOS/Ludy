@@ -40,6 +40,7 @@ import { bookingDepositAi, draftBookingDepositReminderForBooking } from '../../s
 import { renderBookingMail } from '../../src/booking-mail.ts';
 import { bookingRequest, bookingStatus, bookingView } from '../../src/booking-page.ts';
 import { toolsFor } from '../../src/mcp-endpoint.ts';
+import { makeWakeSecret } from '../../src/mcp-wake-setup.ts';
 import { McpWriteBudget } from '../../src/mcp-write-limit.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -65,6 +66,7 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
   let db!: Db;
   let rt!: Runtime;
   let worker!: Runtime;
+  const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
 
   const asUser = (userId: string, mfa = false): UserActor => ({
     type: 'user',
@@ -223,6 +225,12 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
          VALUES ($1, $2, $3, $5, 'Dy', 'client.example.com', ARRAY['ludy.read', 'ludy.engage.write']::text[], $4, now(), now() + interval '30 days', $3, 'company', NULL)`,
         [orgId, grantId, owner, `oauth-${grantId}`, `client-${grantId}`],
       ),
+    );
+    const wakeSecret = makeWakeSecret(vault, orgId, grantId);
+    await rt.execute(
+      'kernel.mcp.wake.set',
+      { grantId, url: 'https://hooks.example.com/ludy', credential: wakeSecret.credential, schedule: 'off', enabled: true },
+      { actor: asUser(owner), orgId },
     );
     return { orgId, orgSlug, owner, adminUser, legalEntityId, defaultType, depositType, grantId };
   }
@@ -1285,7 +1293,7 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
         distinctDaySlots.push(s);
       }
     }
-    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(6);
+    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(7);
 
     async function createHeldBooking(slotIdx: number, tag: string) {
       const slot = distinctDaySlots[slotIdx]!;
@@ -1506,7 +1514,7 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
         distinctDaySlots.push(s);
       }
     }
-    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(6);
+    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(7);
 
     async function createHeldBooking(slotIdx: number, tag: string) {
       const slot = distinctDaySlots[slotIdx]!;
@@ -1695,5 +1703,64 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(dismissedRemind.mailId).toBeTruthy();
+
+    // 6. Multi-partial Tingee (two 50k webhook transfers summing to 100k on intent + two 50k settlement bank lines + one extra 50k bank line):
+    // pairs the two 50k settlement lines with the 100k Tingee intent, preserving only the 3rd extra 50k bank line (150k total, NOT 250k).
+    const bMultiPartial = await createHeldBooking(6, 'multi-partial');
+    const mpIntentId = randomUUID();
+    const mpWh1 = randomUUID();
+    const mpWh2 = randomUUID();
+    const mpLine1 = randomUUID();
+    const mpLine2 = randomUUID();
+    const mpLineExtra = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 100000, 'VND', 'partial', 'Multi partial', 'QR', 'https://pay.tingee.vn/mp', now())`,
+        [o.orgId, mpIntentId, o.legalEntityId, bMultiPartial.bookingId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_webhook_event
+           (org_id, id, legal_entity_id, provider, external_tx_id, intent_id, reference_id, amount, currency, paid_at, signature_sha512, raw_payload, processing_status)
+         VALUES ($1, $2, $3, 'tingee', $4, $5, $6, 50000, 'VND', now(), 'sig1', '{}'::jsonb, 'matched'),
+                ($1, $7, $3, 'tingee', $8, $5, $6, 50000, 'VND', now(), 'sig2', '{}'::jsonb, 'matched')`,
+        [o.orgId, mpWh1, o.legalEntityId, `tx-${mpWh1}`, mpIntentId, bMultiPartial.bookingId, mpWh2, `tx-${mpWh2}`],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 50000, NULL, $6, false),
+                ($1, $7, $3, '1121', $4, 2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 50000, NULL, $8, false),
+                ($1, $9, $3, '1121', $4, 3, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 50000, NULL, $10, false)`,
+        [
+          o.orgId,
+          mpLine1,
+          o.legalEntityId,
+          randomUUID(),
+          `MP ${bMultiPartial.paymentCode}`,
+          `dedupe-${mpLine1}`,
+          mpLine2,
+          `dedupe-${mpLine2}`,
+          mpLineExtra,
+          `dedupe-${mpLineExtra}`,
+        ],
+      ),
+    );
+    const mpRefund = await rt.execute<BookingDepositInfo>(
+      'crm.booking.cancel_deposit_for_refund',
+      { bookingId: bMultiPartial.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(mpRefund.depositStatus).toBe('refund_marked');
+    expect(mpRefund.refundCredits).toHaveLength(2);
+    expect(mpRefund.refundCredits?.map((c) => ({ source: c.source, amount: c.amount })).sort((a, b) => a.source.localeCompare(b.source))).toEqual([
+      { source: 'bank_feed', amount: '50000' },
+      { source: 'payment_collection', amount: '100000' },
+    ]);
   });
 });

@@ -2099,7 +2099,7 @@ export type ConversationAttachmentTable = Refine<
 >;
 // Bookings of the public booking page (#1318, #8185, #12388): requested, then awaiting_deposit or confirmed or refused by the worker; expired unpaid holds move to deposit_expired; ended confirmed bookings may be marked no_show.
 export const BOOKING_STATUSES = ['pending', 'awaiting_deposit', 'confirmed', 'refused', 'cancelled', 'no_show', 'deposit_expired'] as const;
-export const BOOKING_DEPOSIT_STATUSES = ['none', 'pending', 'proposed', 'paid', 'expired'] as const;
+export const BOOKING_DEPOSIT_STATUSES = ['none', 'pending', 'proposed', 'paid', 'expired', 'late_received', 'refund_marked'] as const;
 export const BOOKING_DEPOSIT_MATCH_SOURCES = ['bank_feed', 'payment_collection'] as const;
 export const BOOKING_DEPOSIT_PAID_SOURCES = ['bank_feed', 'payment_collection', 'manual'] as const;
 export const BOOKING_REFUSALS = ['taken', 'unavailable'] as const;
@@ -2121,7 +2121,7 @@ export type CrmBookingTable = Refine<
   {
     status: Generated<(typeof BOOKING_STATUSES)[number]>;
     deposit_status: Generated<(typeof BOOKING_DEPOSIT_STATUSES)[number]>;
-    deposit_proposed_source: (typeof BOOKING_DEPOSIT_MATCH_SOURCES)[number] | null;
+    deposit_proposed_source: (typeof BOOKING_DEPOSIT_PAID_SOURCES)[number] | null;
     deposit_dismissed_source: (typeof BOOKING_DEPOSIT_MATCH_SOURCES)[number] | null;
     deposit_paid_source: (typeof BOOKING_DEPOSIT_PAID_SOURCES)[number] | null;
     refusal: (typeof BOOKING_REFUSALS)[number] | null;

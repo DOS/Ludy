@@ -143,33 +143,55 @@ function parseRefundCredits(raw: unknown): BookingDepositReviewCredit[] | null {
   return out.length > 0 ? out : null;
 }
 
-// Build bidirectional equivalence map between a paid Tingee intent and its paired bank-feed settlement line
-// returned by Finance so bank-first + Tingee-second (or vice versa) is ALWAYS treated as one single payment (#12388).
+// Non-PII refund credit projection for audit events (avoids keys/property reads named `reason`, which collides with
+// classified free-text columns in other tables; #12388).
+function toAuditRefundCredits(
+  credits: readonly BookingDepositReviewCredit[],
+): Array<{ source: BookingDepositReviewCredit['source']; refId: string; amount: string; creditKind: BookingDepositReviewCredit['reason'] }> {
+  return credits.map(({ source, refId, amount, reason: creditKind }) => ({ source, refId, amount, creditKind }));
+}
+
+// Build bidirectional equivalence map between a collected Tingee intent and its paired bank-feed settlement line(s)
+// returned by Finance (1-to-1 or 1-to-many for multi-partial transfers) so bank-first + Tingee-second (or vice versa)
+// is ALWAYS treated as one logical payment (#12388).
 function buildPairedCreditMap(
   matches: readonly FinanceBookingDepositMatchItem[],
   reviewEntries: readonly FinanceBookingDepositReviewEntry[],
-): Map<string, string> {
-  const paired = new Map<string, string>();
+): Map<string, Set<string>> {
+  const paired = new Map<string, Set<string>>();
+  const addEdge = (from: string, to: string) => {
+    const set = paired.get(from);
+    if (set) set.add(to);
+    else paired.set(from, new Set([to]));
+  };
   const link = (intentId: string, bankLineId: string) => {
     const pcKey = `payment_collection:${intentId}`;
     const bfKey = `bank_feed:${bankLineId}`;
-    paired.set(pcKey, bfKey);
-    paired.set(bfKey, pcKey);
+    addEdge(pcKey, bfKey);
+    addEdge(bfKey, pcKey);
   };
   for (const m of matches) {
     if (m.source === 'payment_collection' && m.pairedBankLineId) link(m.refId, m.pairedBankLineId);
   }
   for (const e of reviewEntries) {
-    if (e.source === 'payment_collection' && e.pairedBankLineId) link(e.refId, e.pairedBankLineId);
+    if (e.source === 'payment_collection') {
+      if (e.pairedBankLineId) link(e.refId, e.pairedBankLineId);
+      for (const lineId of e.pairedBankLineIds ?? []) {
+        link(e.refId, lineId);
+      }
+    }
   }
   return paired;
 }
 
-function expandKeysWithPaired(keys: Set<string>, paired: Map<string, string>): void {
+function expandKeysWithPaired(keys: Set<string>, paired: Map<string, Set<string>>): void {
   const additions: string[] = [];
   for (const key of keys) {
-    const mate = paired.get(key);
-    if (mate && !keys.has(mate)) additions.push(mate);
+    const mates = paired.get(key);
+    if (!mates) continue;
+    for (const mate of mates) {
+      if (!keys.has(mate)) additions.push(mate);
+    }
   }
   for (const mate of additions) keys.add(mate);
 }
@@ -184,7 +206,7 @@ function isDismissedDepositRef(
   },
   source: string,
   refId: string,
-  paired?: Map<string, string>,
+  paired?: Map<string, Set<string>>,
 ): boolean {
   if (!row.deposit_dismissed_source || !row.deposit_dismissed_ref_id) return false;
   if (row.deposit_dismissed_source === source && row.deposit_dismissed_ref_id === refId) return true;
@@ -197,7 +219,7 @@ function isDismissedDepositRef(
   }
   if (paired) {
     const dismissedKey = `${row.deposit_dismissed_source}:${row.deposit_dismissed_ref_id}`;
-    if (paired.get(dismissedKey) === `${source}:${refId}`) return true;
+    if (paired.get(dismissedKey)?.has(`${source}:${refId}`)) return true;
   }
   return false;
 }
@@ -207,15 +229,17 @@ function isDismissedDepositRef(
 async function findClaimedDepositRefs(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   refIds: readonly string[],
-  paired: Map<string, string>,
+  paired: Map<string, Set<string>>,
   excludeBookingId?: string,
 ): Promise<Map<string, string>> {
   const claimedByRef = new Map<string, string>();
   const expandedRefIds = new Set<string>(refIds);
-  for (const [k, v] of paired.entries()) {
+  for (const [k, mates] of paired.entries()) {
     const kId = k.slice(k.indexOf(':') + 1);
-    const vId = v.slice(v.indexOf(':') + 1);
-    if (expandedRefIds.has(kId)) expandedRefIds.add(vId);
+    if (!expandedRefIds.has(kId)) continue;
+    for (const v of mates) {
+      expandedRefIds.add(v.slice(v.indexOf(':') + 1));
+    }
   }
   const allIds = [...expandedRefIds];
   if (allIds.length === 0) return claimedByRef;
@@ -252,8 +276,11 @@ async function findClaimedDepositRefs(
   const rows = await query.execute();
   const mark = (key: string, ownerId: string) => {
     if (!claimedByRef.has(key)) claimedByRef.set(key, ownerId);
-    const mate = paired.get(key);
-    if (mate && !claimedByRef.has(mate)) claimedByRef.set(mate, ownerId);
+    const mates = paired.get(key);
+    if (!mates) return;
+    for (const mate of mates) {
+      if (!claimedByRef.has(mate)) claimedByRef.set(mate, ownerId);
+    }
   };
   for (const c of rows) {
     if (
@@ -329,10 +356,17 @@ async function collectAuthoritativeRefundCredits(
   const seenCreditKeys = new Set<string>();
   const pushCredit = (c: BookingDepositReviewCredit) => {
     const key = `${c.source}:${c.refId}`;
-    const mate = paired.get(key);
-    if (seenCreditKeys.has(key) || (mate !== undefined && seenCreditKeys.has(mate))) return;
+    const mates = paired.get(key);
+    if (seenCreditKeys.has(key)) return;
+    if (mates) {
+      for (const mate of mates) {
+        if (seenCreditKeys.has(mate)) return;
+      }
+    }
     seenCreditKeys.add(key);
-    if (mate !== undefined) seenCreditKeys.add(mate);
+    if (mates) {
+      for (const mate of mates) seenCreditKeys.add(mate);
+    }
     collectedCredits.push(c);
   };
 
@@ -345,7 +379,7 @@ async function collectAuthoritativeRefundCredits(
     pushCredit({
       source: booking.deposit_proposed_source,
       refId: booking.deposit_proposed_ref_id,
-      amount: money(booking.deposit_proposed_amount).toFixed(0),
+      amount: money(booking.deposit_proposed_amount).toFixed(),
       reason: booking.deposit_proposed_source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
     });
   }
@@ -355,7 +389,7 @@ async function collectAuthoritativeRefundCredits(
     pushCredit({
       source: e.source,
       refId: e.refId,
-      amount: money(e.amount).toFixed(0),
+      amount: money(e.amount).toFixed(),
       reason: e.reason,
     });
   }
@@ -364,7 +398,7 @@ async function collectAuthoritativeRefundCredits(
     pushCredit({
       source: m.source,
       refId: m.refId,
-      amount: money(m.amount).toFixed(0),
+      amount: money(m.amount).toFixed(),
       reason: m.source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
     });
   }
@@ -546,6 +580,7 @@ async function loadBookingDepositInfo(
 
   let financeInfo: FinanceBookingDepositVietQrInfoResult | null = null;
   let reviewCredits: BookingDepositReviewCredit[] = [];
+  let hasUnsyncedCredit = false;
   const financeOn = await isFinanceActive(ctx);
   if (
     financeOn &&
@@ -613,12 +648,18 @@ async function loadBookingDepositInfo(
         const seen = new Set<string>();
         const markSeen = (key: string) => {
           seen.add(key);
-          const mate = paired.get(key);
-          if (mate) seen.add(mate);
+          const mates = paired.get(key);
+          if (!mates) return;
+          for (const mate of mates) seen.add(mate);
         };
         const isSeenOrClaimed = (key: string): boolean => {
-          const mate = paired.get(key);
-          return seen.has(key) || ownClaimedKeys.has(key) || (mate !== undefined && (seen.has(mate) || ownClaimedKeys.has(mate)));
+          if (seen.has(key) || ownClaimedKeys.has(key)) return true;
+          const mates = paired.get(key);
+          if (!mates) return false;
+          for (const mate of mates) {
+            if (seen.has(mate) || ownClaimedKeys.has(mate)) return true;
+          }
+          return false;
         };
 
         const found: BookingDepositReviewCredit[] = [];
@@ -633,7 +674,7 @@ async function loadBookingDepositInfo(
             found.push({
               source: settlement.source,
               refId: settlement.refId,
-              amount: money(settlement.amount).toFixed(0),
+              amount: money(settlement.amount).toFixed(),
               reason: 'manual_settlement_candidate',
             });
           }
@@ -653,7 +694,7 @@ async function loadBookingDepositInfo(
           found.push({
             source: e.source,
             refId: e.refId,
-            amount: money(e.amount).toFixed(0),
+            amount: money(e.amount).toFixed(),
             reason: e.reason,
           });
         }
@@ -672,12 +713,28 @@ async function loadBookingDepositInfo(
             found.push({
               source: m.source,
               refId: m.refId,
-              amount: money(m.amount).toFixed(0),
+              amount: money(m.amount).toFixed(),
               reason: m.source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
             });
           }
         }
         reviewCredits = found;
+
+        // Withhold payment instructions on pending holds whenever an unsynced non-dismissed, unclaimed exact match
+        // already exists in Finance (consistent with public SQL and reminder guard; #12388).
+        if (depositStatus === 'pending') {
+          if (matchLookup.value.truncated === true) {
+            hasUnsyncedCredit = true;
+          } else if (bookingMatches.length > 0) {
+            const matchRefIds = bookingMatches.map((m) => m.refId);
+            const claimedOther = await findClaimedDepositRefs(ctx, matchRefIds, paired, row.id);
+            hasUnsyncedCredit = bookingMatches.some((m) => {
+              const key = `${m.source}:${m.refId}`;
+              if (isDismissedDepositRef(row, m.source, m.refId, paired)) return false;
+              return !claimedOther.has(key);
+            });
+          }
+        }
       }
     }
   }
@@ -685,13 +742,13 @@ async function loadBookingDepositInfo(
   const abnormalReviewCredits = reviewCredits.filter((c) => c.reason !== 'manual_settlement_candidate');
   const reviewCredit = abnormalReviewCredits[0] ?? null;
   const hasPartialCollection = financeInfo?.hasPartialCollection ?? false;
-  const withholdPay = !canShowPay || hasPartialCollection || reviewCredit !== null;
+  const withholdPay = !canShowPay || hasPartialCollection || reviewCredit !== null || hasUnsyncedCredit;
   const rawPc = financeInfo?.paymentCollection ?? null;
   const paymentCollection: PublicPaymentCollectionView | null =
     withholdPay && rawPc?.status === 'pending' ? null : rawPc;
 
   const vietQr =
-    reviewCredit !== null && depositStatus !== 'paid'
+    (reviewCredit !== null || hasUnsyncedCredit) && depositStatus !== 'paid'
       ? null
       : buildLocalBookingDepositVietQr({
           bookingStatus: row.status,
@@ -1018,11 +1075,7 @@ export const bookingSyncDepositMatches = defineCommand({
             eb.and([
               eb('b.status', 'in', ['deposit_expired', 'cancelled']),
               eb('b.deposit_status', 'in', ['late_received', 'refund_marked']),
-              eb(
-                sql<boolean>`COALESCE(b.deposit_refund_marked_at, b.deposit_proposed_at, b.deposit_expired_at, b.cancelled_at) >= ${recentExpiredSince}`,
-                '=',
-                true,
-              ),
+              sql<boolean>`COALESCE(b.deposit_refund_marked_at, b.deposit_proposed_at, b.deposit_expired_at, b.cancelled_at) >= ${recentExpiredSince}`,
             ]),
           ]),
         )
@@ -1128,8 +1181,11 @@ export const bookingSyncDepositMatches = defineCommand({
           const claimedByRef = claimedRows;
           const markClaimed = (key: string, ownerId: string) => {
             claimedByRef.set(key, ownerId);
-            const mate = paired.get(key);
-            if (mate && !claimedByRef.has(mate)) claimedByRef.set(mate, ownerId);
+            const mates = paired.get(key);
+            if (!mates) return;
+            for (const mate of mates) {
+              if (!claimedByRef.has(mate)) claimedByRef.set(mate, ownerId);
+            }
           };
 
           const transitionedThisPage = new Set<string>();
@@ -1369,7 +1425,7 @@ export const bookingConfirmDeposit = defineCommand({
         'kernel.party',
         booking.party_id,
         'crm.booking.deposit_confirmed',
-        `Xác nhận đặt cọc lịch hẹn ${type.title} lúc ${wallTime(tz, new Date(booking.starts_at).getTime())}`,
+        `Xác nhận đặt cọc lịch hẹn lúc ${wallTime(tz, new Date(booking.starts_at).getTime())}`,
       );
     }
 
@@ -1541,7 +1597,7 @@ export const bookingResolveLateDeposit = defineCommand({
           'kernel.party',
           booking.party_id,
           'crm.booking.deposit_refund_marked',
-          `Đánh dấu cần hoàn tiền đặt cọc đến muộn cho lịch hẹn ${type.title}`,
+          'Đánh dấu cần hoàn tiền đặt cọc đến muộn cho lịch hẹn',
         );
       }
       ctx.audit({
@@ -1551,7 +1607,7 @@ export const bookingResolveLateDeposit = defineCommand({
         mode: isManualLate ? 'manual' : 'matched',
         source: picked ? picked.source : 'manual',
         refId: picked ? picked.refId : null,
-        credits: collectedCredits.map((c) => ({ source: c.source, refId: c.refId, amount: c.amount, reason: c.reason })),
+        credits: toAuditRefundCredits(collectedCredits),
       });
       return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
     }
@@ -1626,7 +1682,7 @@ export const bookingResolveLateDeposit = defineCommand({
         'kernel.party',
         booking.party_id,
         'crm.booking.deposit_late_rebooked',
-        `Xác nhận cọc đến muộn và đặt lại lịch hẹn ${type.title} lúc ${wallTime(tz, start)}`,
+        `Xác nhận cọc đến muộn và đặt lại lịch hẹn lúc ${wallTime(tz, start)}`,
       );
     }
 
@@ -1752,7 +1808,7 @@ export const bookingCancelDepositForRefund = defineCommand({
           'kernel.party',
           booking.party_id,
           'crm.booking.deposit_refund_marked',
-          `Hủy giữ chỗ lịch hẹn ${type.title} và đánh dấu cần hoàn tiền đặt cọc đã nhận`,
+          'Hủy giữ chỗ lịch hẹn và đánh dấu cần hoàn tiền đặt cọc đã nhận',
         );
       }
       if (held.length > 0) {
@@ -1784,11 +1840,12 @@ export const bookingCancelDepositForRefund = defineCommand({
           'kernel.party',
           booking.party_id,
           'crm.booking.deposit_refund_marked',
-          `Đánh dấu cần hoàn tiền đặt cọc đã nhận cho lịch hẹn ${type.title}`,
+          'Đánh dấu cần hoàn tiền đặt cọc đã nhận cho lịch hẹn',
         );
       }
     }
 
+    const { reason: pickedCreditKind } = picked;
     ctx.audit({
       bookingId: booking.id,
       eventTypeId: type.id,
@@ -1796,8 +1853,8 @@ export const bookingCancelDepositForRefund = defineCommand({
       source: picked.source,
       refId: picked.refId,
       receivedAmount: picked.amount,
-      reason: picked.reason,
-      credits: collectedCredits,
+      creditKind: pickedCreditKind,
+      credits: toAuditRefundCredits(collectedCredits),
     });
     return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
   },
@@ -1845,9 +1902,10 @@ export const bookingDismissDepositProposal = defineCommand({
         });
         if (lookup.status === 'ok') {
           const paired = buildPairedCreditMap(lookup.value.matches, lookup.value.reviewEntries ?? []);
-          const mate = paired.get(`${booking.deposit_proposed_source}:${booking.deposit_proposed_ref_id}`);
-          if (mate) {
-            dismissedPairedRefId = mate.slice(mate.indexOf(':') + 1);
+          const mates = paired.get(`${booking.deposit_proposed_source}:${booking.deposit_proposed_ref_id}`);
+          const firstMate = mates ? [...mates][0] : undefined;
+          if (firstMate) {
+            dismissedPairedRefId = firstMate.slice(firstMate.indexOf(':') + 1);
           }
         }
       }
@@ -1959,7 +2017,7 @@ export const bookingSendDepositReminder = defineCommand({
       .select(['slug', 'name'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirstOrThrow();
-    const note = input.note?.trim() ? input.note.trim() : null;
+    const reminderMessage = input.note?.trim() ? input.note.trim() : null;
     const depositAmount = money(booking.deposit_amount).toFixed(0);
     const mail = await createMailMessage(ctx, {
       stream: 'transactional',
@@ -1986,7 +2044,7 @@ export const bookingSendDepositReminder = defineCommand({
         depositCurrency: 'VND',
         depositPaymentCode: booking.deposit_payment_code,
         depositExpiresAt: iso(booking.deposit_expires_at),
-        ...(note ? { note } : {}),
+        ...(reminderMessage ? { note: reminderMessage } : {}),
       },
       status: 'queued',
     });
@@ -2002,9 +2060,9 @@ export const bookingSendDepositReminder = defineCommand({
       .execute();
 
     if (booking.party_id && !booking.party_unverified) {
-      await ctx.activity('kernel.party', booking.party_id, 'crm.booking.deposit_reminded', `Đã gửi email nhắc đặt cọc lịch hẹn ${type.title}`);
+      await ctx.activity('kernel.party', booking.party_id, 'crm.booking.deposit_reminded', 'Đã gửi email nhắc đặt cọc lịch hẹn');
     }
-    ctx.audit({ bookingId: booking.id, eventTypeId: type.id, mailId: mail.id, hasNote: note !== null });
+    ctx.audit({ bookingId: booking.id, eventTypeId: type.id, mailId: mail.id, hasReminderMessage: reminderMessage !== null });
     return { bookingId: booking.id, mailId: mail.id, remindedAt: ctx.now.toISOString() };
   },
 });

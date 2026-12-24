@@ -114,43 +114,105 @@ describe('booking deposit deterministic credit matching (#12388)', () => {
     ).toEqual([]);
   });
 
-  it('pairs Tingee receipts (full, partial, real duplicate, weekend settlement up to 5 days) 1-to-1 with settlement bank lines', () => {
+  it('pairs Tingee receipts (full, partial, multi-partial, real duplicate, weekend settlement up to 5 days) with settlement bank lines', () => {
+    const LINE_3 = '00000000-0000-7000-8000-000000000203';
     const bookings = [
       { bookingId: BOOKING_1, legalEntityId: ENTITY_A, paymentCode: 'LDYDLABCD1234', amount: '200000', currency: 'VND' as const, createdOn: '2026-12-19' },
     ];
+    const intentKey = `${BOOKING_1}:${INTENT_1}`;
+
     // 1. Real duplicate: 1 paid Tingee intent + 2 matching bank lines -> pairs intent with ONE bank line only, leaving the second unpaired.
     const dupPair = pairTingeeReceiptsWithBankLines(
       bookings,
-      [{ id: INTENT_1, legalEntityId: ENTITY_A, bookingId: BOOKING_1, receivedAmount: '200000', paidOn: '2026-12-19' }],
+      [{ intentId: INTENT_1, legalEntityId: ENTITY_A, bookingId: BOOKING_1, receivedAmount: '200000', receivedOn: '2026-12-19' }],
       [
         { id: LINE_1, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '200000', description: 'LDYDLABCD1234', reference: null, ambiguous: false },
         { id: LINE_2, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '200000', description: 'LDYDLABCD1234', reference: null, ambiguous: false },
       ],
     );
-    expect(dupPair.get(INTENT_1)).toBe(LINE_1);
-    expect([...dupPair.values()]).toEqual([LINE_1]);
+    expect(dupPair.pairedBankLineByIntentKey.get(intentKey)).toBe(LINE_1);
+    expect(dupPair.pairedBankLineIdsByIntentKey.get(intentKey)).toEqual([LINE_1]);
+    expect([...dupPair.pairedBankLineKeys]).toEqual([`${BOOKING_1}:${LINE_1}`]);
 
     // 2. Partial Tingee receipt (100k) + matching 100k bank settlement -> pairs cleanly so refund is 100k, not 200k.
     const partialPair = pairTingeeReceiptsWithBankLines(
       bookings,
-      [{ id: INTENT_1, legalEntityId: ENTITY_A, bookingId: BOOKING_1, receivedAmount: '100000', paidOn: '2026-12-19' }],
+      [{ intentId: INTENT_1, legalEntityId: ENTITY_A, bookingId: BOOKING_1, receivedAmount: '100000', receivedOn: '2026-12-19' }],
       [{ id: LINE_1, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '100000', description: 'LDYDLABCD1234', reference: null, ambiguous: false }],
     );
-    expect(partialPair.get(INTENT_1)).toBe(LINE_1);
+    expect(partialPair.pairedBankLineByIntentKey.get(intentKey)).toBe(LINE_1);
 
-    // 3. Weekend settlement (3 days later) pairs cleanly; 6 days later does NOT pair.
+    // 3. Multi-partial Tingee transfers (50k + 50k) + 3 bank lines (50k + 50k + extra 50k) -> pairs 2 bank lines, leaves 3rd unpaired.
+    const multiTransferPair = pairTingeeReceiptsWithBankLines(
+      bookings,
+      [
+        {
+          intentId: INTENT_1,
+          legalEntityId: ENTITY_A,
+          bookingId: BOOKING_1,
+          receivedAmount: '100000',
+          receivedOn: '2026-12-19',
+          transfers: [
+            { receivedAmount: '50000', receivedOn: '2026-12-19' },
+            { receivedAmount: '50000', receivedOn: '2026-12-19' },
+          ],
+        },
+      ],
+      [
+        { id: LINE_1, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '50000', description: 'LDYDLABCD1234', reference: null, ambiguous: false },
+        { id: LINE_2, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '50000', description: 'LDYDLABCD1234', reference: null, ambiguous: false },
+        { id: LINE_3, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '50000', description: 'LDYDLABCD1234', reference: null, ambiguous: false },
+      ],
+    );
+    expect(multiTransferPair.pairedBankLineIdsByIntentKey.get(intentKey)).toEqual([LINE_1, LINE_2]);
+    expect(multiTransferPair.pairedBankLineKeys.has(`${BOOKING_1}:${LINE_3}`)).toBe(false);
+
+    // 4. Multi-partial Tingee transfers (50k + 50k) settled as one batched 100k bank line -> falls back to batched 1-to-1 pair.
+    const batchedPair = pairTingeeReceiptsWithBankLines(
+      bookings,
+      [
+        {
+          intentId: INTENT_1,
+          legalEntityId: ENTITY_A,
+          bookingId: BOOKING_1,
+          receivedAmount: '100000',
+          receivedOn: '2026-12-19',
+          transfers: [
+            { receivedAmount: '50000', receivedOn: '2026-12-19' },
+            { receivedAmount: '50000', receivedOn: '2026-12-19' },
+          ],
+        },
+      ],
+      [{ id: LINE_1, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '100000', description: 'LDYDLABCD1234', reference: null, ambiguous: false }],
+    );
+    expect(batchedPair.pairedBankLineIdsByIntentKey.get(intentKey)).toEqual([LINE_1]);
+
+    // 5. Fallback without per-transfer webhooks: 100k partial intent + two 50k bank lines + extra 50k bank line -> subset-sum pairs 2 lines, leaves 3rd unpaired.
+    const subsetPair = pairTingeeReceiptsWithBankLines(
+      bookings,
+      [{ intentId: INTENT_1, legalEntityId: ENTITY_A, bookingId: BOOKING_1, receivedAmount: '100000', receivedOn: '2026-12-19' }],
+      [
+        { id: LINE_1, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '50000', description: 'LDYDLABCD1234', reference: null, ambiguous: false },
+        { id: LINE_2, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '50000', description: 'LDYDLABCD1234', reference: null, ambiguous: false },
+        { id: LINE_3, legalEntityId: ENTITY_A, valueDate: '2026-12-19', amount: '50000', description: 'LDYDLABCD1234', reference: null, ambiguous: false },
+      ],
+    );
+    expect(subsetPair.pairedBankLineIdsByIntentKey.get(intentKey)).toEqual([LINE_1, LINE_2]);
+    expect(subsetPair.pairedBankLineKeys.has(`${BOOKING_1}:${LINE_3}`)).toBe(false);
+
+    // 6. Weekend settlement (3 days later) pairs cleanly; 6 days later does NOT pair.
     const weekendPair = pairTingeeReceiptsWithBankLines(
       bookings,
-      [{ id: INTENT_1, legalEntityId: ENTITY_A, bookingId: BOOKING_1, receivedAmount: '200000', paidOn: '2026-12-19' }],
+      [{ intentId: INTENT_1, legalEntityId: ENTITY_A, bookingId: BOOKING_1, receivedAmount: '200000', receivedOn: '2026-12-19' }],
       [{ id: LINE_1, legalEntityId: ENTITY_A, valueDate: '2026-12-22', amount: '200000', description: 'LDYDLABCD1234', reference: null, ambiguous: false }],
     );
-    expect(weekendPair.get(INTENT_1)).toBe(LINE_1);
+    expect(weekendPair.pairedBankLineByIntentKey.get(intentKey)).toBe(LINE_1);
 
     const tooLatePair = pairTingeeReceiptsWithBankLines(
       bookings,
-      [{ id: INTENT_1, legalEntityId: ENTITY_A, bookingId: BOOKING_1, receivedAmount: '200000', paidOn: '2026-12-19' }],
+      [{ intentId: INTENT_1, legalEntityId: ENTITY_A, bookingId: BOOKING_1, receivedAmount: '200000', receivedOn: '2026-12-19' }],
       [{ id: LINE_1, legalEntityId: ENTITY_A, valueDate: '2026-12-25', amount: '200000', description: 'LDYDLABCD1234', reference: null, ambiguous: false }],
     );
-    expect(tooLatePair.size).toBe(0);
+    expect(tooLatePair.pairedBankLineByIntentKey.size).toBe(0);
   });
 });

@@ -38,7 +38,7 @@ const DEAL_KEYS = ['amount', 'closedAt', 'createdAt', 'currency', 'expectedClose
 const QUOTE_KEYS = ['createdAt', 'currency', 'dealId', 'dealTitle', 'expired', 'firstViewedAt', 'id', 'lineCount', 'number', 'partyId', 'partyName', 'paymentPaidAt', 'paymentProposedAt', 'paymentStatus', 'revision', 'sentAt', 'sentVia', 'status', 'subtotal', 'tainted', 'total', 'updatedAt', 'validUntil', 'vatAmount', 'version'].sort();
 const QUOTE_FULL_KEYS = [...QUOTE_KEYS, 'acceptedAt', 'acceptedByName', 'acceptedNote', 'buyer', 'customerResponseAction', 'customerResponseAt', 'customerResponseNote', 'customerResponseReasonCode', 'lines', 'notes', 'terms'].sort();
 const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'optional', 'quantity', 'selected', 'unit', 'unitPrice', 'vatAmount', 'vatRate'];
-const BOOKING_KEYS = ['consentProven', 'contactVerified', 'deal', 'endsAt', 'eventType', 'guest', 'id', 'meetingState', 'noShowAt', 'partyId', 'rebookInvitedAt', 'sourceTrust', 'startsAt', 'status', 'tainted', 'timeZone', 'znsSends'].sort();
+const BOOKING_KEYS = ['consentProven', 'contactVerified', 'deal', 'depositExpiresAt', 'depositRemindedAt', 'depositStatus', 'endsAt', 'eventType', 'guest', 'id', 'meetingState', 'noShowAt', 'partyId', 'rebookInvitedAt', 'sourceTrust', 'startsAt', 'status', 'tainted', 'timeZone', 'znsSends'].sort();
 
 interface McpDeal {
   id: string;

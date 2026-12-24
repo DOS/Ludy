@@ -59,7 +59,7 @@ export const QUEUES = {
   crmBooking: 'crm-booking',
   // Created by the crm booking manage migration (20261031250000).
   crmBookingRemind: 'crm-booking-remind',
-  // Created by the booking deposits migration (20270607060000, #12388): every 5 minutes releases expired pending deposit holds.
+  // Created by the booking deposits migration (20270607070000, #12388): every 5 minutes releases expired pending deposit holds.
   crmBookingDepositExpire: 'crm-booking-deposit-expire',
   // Created by the Zalo ZNS booking reminders migration (20270508190000): sends one fixed Zalo-approved ZNS booking reminder or order notice template (#6829, #8178).
   crmBookingZnsRemind: 'crm-booking-zns-remind',
