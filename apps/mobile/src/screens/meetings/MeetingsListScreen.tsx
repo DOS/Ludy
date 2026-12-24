@@ -1248,17 +1248,19 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   function handleRecordUpcomingEvent(event: UpcomingAgendaEvent) {
     if (role === 'viewer' || isReadOnly || isBlocked) return;
     if (activeRecordingStore.get() !== null) return;
-    if (event.meetingId) {
-      handleOpenMeetingById(event.meetingId);
+    const latestEvents = upcomingAgendaQuery.data?.enabled ? upcomingAgendaQuery.data.events : [];
+    const liveEvent = latestEvents.find((item) => item.id === event.id) ?? event;
+    if (liveEvent.meetingId) {
+      handleOpenMeetingById(liveEvent.meetingId);
       return;
     }
-    const endMs = Date.parse(event.endsAt);
+    const endMs = Date.parse(liveEvent.endsAt);
     if (!Number.isNaN(endMs) && endMs <= Date.now()) {
       setAgendaClockMs(Date.now());
       return;
     }
-    if (pendingAgendaIds.has(event.id.toLowerCase())) return;
-    setRecordPrefill(buildRecordPrefillFromAgendaEvent(event));
+    if (pendingAgendaIds.has(liveEvent.id.toLowerCase())) return;
+    setRecordPrefill(buildRecordPrefillFromAgendaEvent(liveEvent));
     setRecordingOpen(true);
   }
 
@@ -1560,6 +1562,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const activeUpcomingEvents = upcomingAgendaData
     ? filterActiveUpcomingAgendaEvents(upcomingAgendaData.events, agendaClockMs)
     : [];
+  const latestUpcomingEvents = upcomingAgendaQuery.data?.enabled
+    ? upcomingAgendaQuery.data.events
+    : [];
+  const resolvedBriefSheetEvent = briefSheetEvent
+    ? (latestUpcomingEvents.find((item) => item.id === briefSheetEvent.id) ?? briefSheetEvent)
+    : null;
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
@@ -2147,8 +2155,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       ) : null}
       <PreMeetingBriefSheet
         key={`pre-brief-sheet:${serverUrl}:${orgSlug}:${userId ?? ''}`}
-        visible={briefSheetEvent !== null && !isBlocked}
-        event={briefSheetEvent}
+        visible={resolvedBriefSheetEvent !== null && !isBlocked}
+        event={resolvedBriefSheetEvent}
         serverUrl={serverUrl}
         orgSlug={orgSlug}
         userId={userId}
@@ -2157,7 +2165,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         isReadOnly={isReadOnly}
         isRecordingActive={isRecordingActive}
         isPendingUpload={
-          briefSheetEvent !== null && pendingAgendaIds.has(briefSheetEvent.id.trim().toLowerCase())
+          resolvedBriefSheetEvent !== null &&
+          pendingAgendaIds.has(resolvedBriefSheetEvent.id.trim().toLowerCase())
         }
         cachedSnapshot={cachedSnapshot}
         onClose={() => setBriefSheetEvent(null)}

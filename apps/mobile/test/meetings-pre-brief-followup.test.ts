@@ -1446,11 +1446,11 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     expect(collectAllText(tree).join(' ')).not.toContain('Chốt giá 150 triệu');
     onlineDriver.unmount();
 
-    // 4. Online party-only mode on transient server error (500): preserves offline cache,
+    // 4. Online party-only mode on transient server rate-limit (429): preserves offline cache,
     // does not display unverified cached decisions online, and exposes a retryable error state
     runtimeHarness.cacheEvictMeetingMock.mockClear();
     runtimeHarness.meetingGetMock.mockRejectedValueOnce(
-      Object.assign(new Error('Server error'), { status: 500 }),
+      Object.assign(new Error('Too many requests'), { status: 429, code: 'RATE_LIMITED' }),
     );
     const transientDriver = createDriver(PreRecordBriefCard);
     tree = transientDriver.render({
