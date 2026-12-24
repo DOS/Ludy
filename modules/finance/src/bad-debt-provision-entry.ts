@@ -12,7 +12,8 @@ import { sql } from 'kysely';
 import { JOURNAL_VOUCHER_KIND, badDebtKey, parseBadDebtKey } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { PROVISION_ACCOUNT } from './bad-debt-provision.ts';
+import { badDebtAccountsFor } from './domain/bad-debt-provision.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
 
@@ -24,9 +25,17 @@ export interface StandingBadDebtEntry {
   reversedOn: string | null;
 }
 
-// The entries of an entity that carry the key of a date and still stand in the books of that date: an original (not a reversal) on the voucher source with no reversal dated on or before the date, with a line on 2293
-// (or a sub-account). `reversedOn` is the date of a reversal that came after it, null when there is none.
-export async function standingBadDebtEntries(ctx: Ctx, legalEntityId: string, asOf: string): Promise<StandingBadDebtEntry[]> {
+// The entries of an entity that carry the key of a date and still stand in the books of that date: an original (not a reversal) on the voucher source with no reversal dated on or before the date, with a line on the
+// entity's regime provision account (1110 for international regimes, 2293 for Vietnam TT133/TT99, or a sub-account). `reversedOn` is the date of a reversal that came after it, null when there is none.
+export async function standingBadDebtEntries(
+  ctx: Ctx,
+  legalEntityId: string,
+  asOf: string,
+  provisionAccount?: string,
+): Promise<StandingBadDebtEntry[]> {
+  const account =
+    provisionAccount ??
+    badDebtAccountsFor((await effectiveBooksRegime(ctx as QueryContext, legalEntityId, asOf)).regime).provision;
   const rows = await ctx.trx
     .selectFrom(
       ctx.trx
@@ -35,7 +44,7 @@ export async function standingBadDebtEntries(ctx: Ctx, legalEntityId: string, as
         .distinct()
         .where('l.org_id', '=', ctx.orgId)
         .where('l.legal_entity_id', '=', legalEntityId)
-        .where(prefixConditionSql(sql.ref('l.account_code'), PROVISION_ACCOUNT))
+        .where(prefixConditionSql(sql.ref('l.account_code'), account))
         .as('pl'),
     )
     .innerJoin('ludy_finance.journal_entry as e', (join) => join.on('e.org_id', '=', ctx.orgId).onRef('e.id', '=', 'pl.entry_id'))
@@ -73,7 +82,9 @@ export async function refuseSecondBadDebtProvision(ctx: Ctx, legalEntityId: stri
   const asOf = parseBadDebtKey(description);
   if (asOf === null) return;
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`bad_debt_provision:${ctx.orgId}:${legalEntityId}:${asOf}`}, 0))`.execute(ctx.trx);
-  const standing = (await standingBadDebtEntries(ctx, legalEntityId, asOf))[0];
+  const { regime } = await effectiveBooksRegime(ctx as QueryContext, legalEntityId, asOf);
+  const { provision } = badDebtAccountsFor(regime);
+  const standing = (await standingBadDebtEntries(ctx, legalEntityId, asOf, provision))[0];
   if (standing) {
     throw new DomainError(
       'BAD_DEBT_EXISTS',
