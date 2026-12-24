@@ -16,9 +16,20 @@ import {
 
 export type CoverSheetLocale = 'vi' | 'en';
 
-export const COVER_SHEET_MAX_SIGNER_ROWS = 14;
+export const COVER_SHEET_MAX_SIGNER_ROWS = 10;
 export const COVER_SHEET_MAX_SUMMARY_LINES = 3;
 export const COVER_SHEET_MAX_SUMMARY_TERMS = 3;
+
+/** Computes the signer row budget for a single portrait A4 page based on optional sections rendered. */
+export function resolveCoverSheetMaxSignerRows(
+  hasFinancials: boolean,
+  hasApprovedSummary: boolean,
+): number {
+  let cap = COVER_SHEET_MAX_SIGNER_ROWS;
+  if (hasFinancials) cap -= 2;
+  if (hasApprovedSummary) cap -= 2;
+  return cap;
+}
 
 const TITLE_MAX_CHARS = 240;
 const ORG_MAX_CHARS = 160;
@@ -146,6 +157,7 @@ export interface CoverSheetFinancials {
   readonly depositCurrency: string;
   readonly depositPercent: number | null;
   readonly depositProofRecorded: boolean;
+  readonly depositNoticeRecorded: boolean;
 }
 
 export interface CoverSheetApprovedSummary {
@@ -350,9 +362,8 @@ function buildFinancials(
     }
   }
 
-  const depositProofRecorded = Boolean(
-    input.deposit?.signerProofFilename?.trim() || input.deposit?.signerNoticeAt?.trim(),
-  );
+  const depositProofRecorded = Boolean(input.deposit?.signerProofFilename?.trim());
+  const depositNoticeRecorded = Boolean(input.deposit?.signerNoticeAt?.trim());
 
   if (!contractDec && !depositDec && depositPercent === null) {
     return null;
@@ -374,6 +385,7 @@ function buildFinancials(
     depositCurrency,
     depositPercent,
     depositProofRecorded,
+    depositNoticeRecorded,
   };
 }
 
@@ -492,7 +504,13 @@ export function buildEnvelopeCoverSheet(input: EnvelopeCoverSheetInput): Envelop
     };
   });
 
-  const visibleSigners = allSignerRows.slice(0, COVER_SHEET_MAX_SIGNER_ROWS);
+  const financials = buildFinancials(input, isConfidential);
+  const approvedSummary = buildApprovedSummary(envelope.sharedSummary, isConfidential);
+  const maxSignerRows = resolveCoverSheetMaxSignerRows(
+    financials !== null,
+    approvedSummary !== null,
+  );
+  const visibleSigners = allSignerRows.slice(0, maxSignerRows);
   const omittedSignersCount = Math.max(0, allSignerRows.length - visibleSigners.length);
 
   const signerEntries = allSignerRows.filter((row) => row.signerRole === 'signer');
@@ -552,7 +570,7 @@ export function buildEnvelopeCoverSheet(input: EnvelopeCoverSheetInput): Envelop
       approvedApprovers: approverEntries.filter((row) => row.status === 'signed' || row.signedAtLabel !== null).length,
       ccCount: ccEntries.length,
     },
-    financials: buildFinancials(input, isConfidential),
-    approvedSummary: buildApprovedSummary(envelope.sharedSummary, isConfidential),
+    financials,
+    approvedSummary,
   };
 }

@@ -401,7 +401,13 @@ function SignEnvelopeCoverSheetDialogBody({
                         </span>
                       ) : null}
                       {model.financials.depositProofRecorded ? (
-                        <Badge variant="success">{t('depositProofBadge')}</Badge>
+                        <Badge variant="success" data-testid="sign-cover-sheet-deposit-proof-badge">
+                          {t('depositProofBadge')}
+                        </Badge>
+                      ) : model.financials.depositNoticeRecorded ? (
+                        <Badge variant="warning" data-testid="sign-cover-sheet-deposit-notice-badge">
+                          {t('depositTransferReportedBadge')}
+                        </Badge>
                       ) : null}
                     </dd>
                   </div>
@@ -479,7 +485,13 @@ function SignEnvelopeCoverSheetDialogBody({
                             </div>
                           </TableCell>
                           <TableCell className="text-xs text-foreground tabular-nums">
-                            {signer.signedAtLabel ?? t('notSignedYet')}
+                            {signer.signedAtLabel ??
+                              (signer.signerRole !== 'cc' &&
+                              (signer.status === 'waiting' ||
+                                signer.status === 'pending' ||
+                                signer.status === 'viewed')
+                                ? t('notSignedYet')
+                                : '-')}
                           </TableCell>
                         </TableRow>
                       );

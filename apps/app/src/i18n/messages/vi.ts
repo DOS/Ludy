@@ -57561,6 +57561,7 @@ export const vi = {
       depositPercentOnly: '{percent}% giá trị hợp đồng',
       depositPercentTag: '{percent}%',
       depositProofBadge: 'Đã gửi chứng từ cọc',
+      depositTransferReportedBadge: 'Đã báo chuyển khoản',
       signersSectionTitle: 'Danh sách các bên tham gia',
       recipientCountLabel: '{count} bên',
       noSignersRecorded: 'Hồ sơ chưa có người nhận nào.',

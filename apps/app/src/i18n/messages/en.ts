@@ -57528,6 +57528,7 @@ export const en = {
       depositPercentOnly: '{percent}% of contract value',
       depositPercentTag: '{percent}%',
       depositProofBadge: 'Deposit proof recorded',
+      depositTransferReportedBadge: 'Transfer reported',
       signersSectionTitle: 'Signing parties',
       recipientCountLabel: '{count} parties',
       noSignersRecorded: 'No recipients recorded on this envelope yet.',

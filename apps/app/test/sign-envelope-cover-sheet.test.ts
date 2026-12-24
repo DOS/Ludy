@@ -15,6 +15,7 @@ import {
   formatCoverSheetMoney,
   formatCoverSheetTimestamp,
   redactCoverSheetText,
+  resolveCoverSheetMaxSignerRows,
   type CoverSheetDepositLike,
   type CoverSheetEnvelopeLike,
   type CoverSheetSignerLike,
@@ -215,6 +216,24 @@ describe('envelope-cover-sheet pure builder (Wave 42B, Slice 128)', () => {
     expect(model.financials?.depositAmountFormatted).toBe('25.650.000 VND');
     expect(model.financials?.depositPercent).toBe(30);
     expect(model.financials?.depositProofRecorded).toBe(true);
+    expect(model.financials?.depositNoticeRecorded).toBe(false);
+
+    // Transfer notice without an uploaded proof file must NOT claim deposit proof is recorded.
+    const noticeOnlyModel = buildEnvelopeCoverSheet({
+      envelope: makeBaseEnvelope(),
+      signers: makeBaseSigners(),
+      deposit: {
+        amountMode: 'fixed',
+        amount: '15000000',
+        currency: 'VND',
+        signerNoticeAt: '2027-02-01T04:45:00.000Z',
+        signerProofFilename: null,
+      },
+      origin: ORIGIN,
+      locale: 'vi',
+    });
+    expect(noticeOnlyModel.financials?.depositProofRecorded).toBe(false);
+    expect(noticeOnlyModel.financials?.depositNoticeRecorded).toBe(true);
   });
 
   it('extracts contract value from a signed pricing_table field and fixed deposit', () => {
@@ -357,7 +376,12 @@ describe('envelope-cover-sheet pure builder (Wave 42B, Slice 128)', () => {
     expect(serialized).not.toMatch(DASH_RE);
   });
 
-  it('caps signer table rows at COVER_SHEET_MAX_SIGNER_ROWS to keep A4 output strictly 1 page', () => {
+  it('adapts signer row budget to optional sections so fullest cover sheet stays compact for A4', () => {
+    expect(resolveCoverSheetMaxSignerRows(false, false)).toBe(COVER_SHEET_MAX_SIGNER_ROWS);
+    expect(resolveCoverSheetMaxSignerRows(true, false)).toBe(COVER_SHEET_MAX_SIGNER_ROWS - 2);
+    expect(resolveCoverSheetMaxSignerRows(false, true)).toBe(COVER_SHEET_MAX_SIGNER_ROWS - 2);
+    expect(resolveCoverSheetMaxSignerRows(true, true)).toBe(COVER_SHEET_MAX_SIGNER_ROWS - 4);
+
     const manySigners: CoverSheetSignerLike[] = Array.from({ length: COVER_SHEET_MAX_SIGNER_ROWS + 4 }, (_, i) => ({
       id: `signer-${i + 1}`,
       name: `Người ký ${i + 1}`,
@@ -367,16 +391,27 @@ describe('envelope-cover-sheet pure builder (Wave 42B, Slice 128)', () => {
       signedAt: '2027-02-01T04:00:00.000Z',
     }));
 
-    const model = buildEnvelopeCoverSheet({
+    const baseModel = buildEnvelopeCoverSheet({
       envelope: makeBaseEnvelope(),
       signers: manySigners,
       origin: ORIGIN,
       locale: 'vi',
     });
+    expect(baseModel.signers).toHaveLength(COVER_SHEET_MAX_SIGNER_ROWS);
+    expect(baseModel.totalRecipients).toBe(COVER_SHEET_MAX_SIGNER_ROWS + 4);
+    expect(baseModel.omittedSignersCount).toBe(4);
 
-    expect(model.signers).toHaveLength(COVER_SHEET_MAX_SIGNER_ROWS);
-    expect(model.totalRecipients).toBe(COVER_SHEET_MAX_SIGNER_ROWS + 4);
-    expect(model.omittedSignersCount).toBe(4);
+    const fullModel = buildEnvelopeCoverSheet({
+      envelope: makeBaseEnvelope({
+        sharedSummary: { summaryText: 'Tóm tắt đã duyệt ngắn gọn.' },
+      }),
+      signers: manySigners,
+      contractValue: { amount: '120000000', currency: 'VND' },
+      origin: ORIGIN,
+      locale: 'vi',
+    });
+    expect(fullModel.signers).toHaveLength(COVER_SHEET_MAX_SIGNER_ROWS - 4);
+    expect(fullModel.omittedSignersCount).toBe(8);
   });
 });
 
@@ -417,8 +452,34 @@ describe('SignEnvelopeCoverSheetDialog SSR & wiring', () => {
       expect(html).toContain('data-testid="sign-cover-sheet-approved-summary"');
       expect(html).toContain(locale === 'vi' ? '120.000.000 VND' : '120,000,000 VND');
       expect(html).toContain(locale === 'vi' ? '36.000.000 VND' : '36,000,000 VND');
+      // CC recipient row must render neutral '-' instead of Pending / Chưa ký.
+      expect(html).not.toContain(locale === 'vi' ? '>Chưa ký<' : '>Pending<');
       expect(html).not.toMatch(DASH_RE);
     }
+
+    // Notice-only deposit renders transfer-reported badge, not deposit-proof badge.
+    const noticeHtml = renderToStaticMarkup(
+      createElement(IntlProvider, {
+        locale: 'vi',
+        messages: catalog('vi'),
+        children: createElement(SignEnvelopeCoverSheetDialog, {
+          open: true,
+          onOpenChange: () => {},
+          envelope: makeBaseEnvelope(),
+          signers: makeBaseSigners(),
+          deposit: {
+            amountMode: 'fixed',
+            amount: '36000000',
+            currency: 'VND',
+            signerNoticeAt: '2027-02-01T04:45:00.000Z',
+            signerProofFilename: null,
+          },
+          origin: ORIGIN,
+        }),
+      }),
+    );
+    expect(noticeHtml).toContain('data-testid="sign-cover-sheet-deposit-notice-badge"');
+    expect(noticeHtml).not.toContain('data-testid="sign-cover-sheet-deposit-proof-badge"');
   });
 
   it('mounts nothing when closed and omits financials/summary on hr_contract', () => {
