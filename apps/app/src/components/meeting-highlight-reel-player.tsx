@@ -791,7 +791,7 @@ export function MeetingHighlightReelPlayer({
             aria-live="polite"
             data-testid="reel-caption-strip"
           >
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {copy.captionsLabel}
             </p>
             {activeCaption ? (
@@ -960,7 +960,7 @@ export function MeetingHighlightReelPlayer({
                       <span className="font-mono tabular-nums">
                         #{idx + 1} · {itemRange}
                       </span>
-                      <Badge variant="outline" className="text-[10px]">
+                      <Badge variant="outline" className="text-xs">
                         {itemKind === 'video'
                           ? copy.mediaBadgeVideo
                           : itemKind === 'audio'

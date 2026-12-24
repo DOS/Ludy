@@ -530,7 +530,7 @@ suite('Highlight Reels on PostgreSQL (#12393)', () => {
       visibility: 'org',
       lengthSeconds: 1200,
     });
-    const longSpeaker = 'S'.repeat(120);
+    const longSpeaker = 'S'.repeat(HIGHLIGHT_REEL_SPEAKER_MAX);
     const longText = 'Noi dung dai '.repeat(80);
     for (let i = 0; i < 25; i += 1) {
       await addSegment(denseMeeting, i * 10, i * 10 + 9, `${i}: ${longText}`, 'published', longSpeaker);
