@@ -48,6 +48,17 @@ import {
   cleanSingleLineBulkCell,
 } from '../../features/sign/bulk-csv-preflight.ts';
 import {
+  BULK_TEAM_ROLES,
+  buildTeamBulkDraftRows,
+  countTeamMembersByRole,
+  filterTeamMembers,
+  normalizeTeamMembers,
+  resolveTeamMemberDisplayName,
+  selectTeamRosterIds,
+  type BulkTeamMemberCandidate,
+  type BulkTeamRoleFilter,
+} from '../../features/sign/bulk-team-roster.ts';
+import {
   BulkFileParseError,
   applyServerHeaderSuggestions,
   buildMappedBulkDraftRows,
@@ -82,13 +93,211 @@ function isRpcErrorCode(error: unknown, code: string): boolean {
 }
 
 type WizardStep = 1 | 2 | 3 | 4 | 5;
-type SourceMode = 'file' | 'crm';
+type SourceMode = 'file' | 'crm' | 'team';
 
 interface CrmContactCandidate {
   id: string;
   name: string;
   email: string | null;
   phone: string | null;
+}
+
+export interface SignBulkTeamPickerProps {
+  members: readonly BulkTeamMemberCandidate[];
+  loading: boolean;
+  error: unknown;
+  isFetching: boolean;
+  onRetry: () => void;
+  skippedDuplicateEmails: number;
+  selectedIds: readonly string[];
+  roleFilter: BulkTeamRoleFilter;
+  onRoleFilterChange: (role: BulkTeamRoleFilter) => void;
+  search: string;
+  onSearchChange: (search: string) => void;
+  onSelectAllActive: () => void;
+  onSelectFiltered: () => void;
+  onClearSelection: () => void;
+  onToggleMember: (userId: string) => void;
+  capHit: boolean;
+  hasMergeVariables: boolean;
+}
+
+export function SignBulkTeamPicker({
+  members,
+  loading,
+  error,
+  isFetching,
+  onRetry,
+  skippedDuplicateEmails,
+  selectedIds,
+  roleFilter,
+  onRoleFilterChange,
+  search,
+  onSearchChange,
+  onSelectAllActive,
+  onSelectFiltered,
+  onClearSelection,
+  onToggleMember,
+  capHit,
+  hasMergeVariables,
+}: SignBulkTeamPickerProps) {
+  const t = useTranslations('sign.bulk');
+
+  const roleCounts = useMemo(() => countTeamMembersByRole(members), [members]);
+  const filteredMembers = useMemo(
+    () => filterTeamMembers(members, { role: roleFilter, search }),
+    [members, roleFilter, search],
+  );
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const activeSelectedCount = useMemo(
+    () => members.filter((m) => selectedSet.has(m.userId)).length,
+    [members, selectedSet],
+  );
+  const hasActiveFilter = roleFilter !== 'all' || search.trim().length > 0;
+  const excludedCount = Math.max(0, members.length - activeSelectedCount);
+  const showCapNotice = capHit || members.length > SIGN_BULK_MAX_RECIPIENTS;
+
+  return (
+    <div className="space-y-3 border-t border-border pt-4" data-testid="sign-bulk-team-picker">
+      {loading ? (
+        <ListSkeleton rows={3} />
+      ) : error ? (
+        <LoadError error={error} refetch={onRetry} isFetching={isFetching} />
+      ) : members.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t('teamEmptyHint')}</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor="sign-bulk-team-search">{t('teamSearchLabel')}</Label>
+              <Input
+                id="sign-bulk-team-search"
+                className="min-h-11"
+                value={search}
+                placeholder={t('teamSearchPlaceholder')}
+                onChange={(e) => onSearchChange(e.target.value)}
+                data-testid="sign-bulk-team-search"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="sign-bulk-team-role-filter">{t('teamRoleFilterLabel')}</Label>
+              <NativeSelect
+                id="sign-bulk-team-role-filter"
+                className="min-h-11"
+                value={roleFilter}
+                onChange={(e) => onRoleFilterChange(e.target.value as BulkTeamRoleFilter)}
+                data-testid="sign-bulk-team-role-filter"
+              >
+                <NativeSelectOption value="all">
+                  {t('teamRoleAll', { count: String(roleCounts.all) })}
+                </NativeSelectOption>
+                {BULK_TEAM_ROLES.map((role) => (
+                  <NativeSelectOption key={role} value={role}>
+                    {t('teamRoleOption', {
+                      role: t(`teamRoles.${role}`),
+                      count: String(roleCounts[role]),
+                    })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={onSelectAllActive}
+              data-testid="sign-bulk-team-select-all-active"
+            >
+              {t('teamSelectAllActive', {
+                count: String(Math.min(members.length, SIGN_BULK_MAX_RECIPIENTS)),
+              })}
+            </Button>
+            {hasActiveFilter && filteredMembers.length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={onSelectFiltered}
+                data-testid="sign-bulk-team-select-filtered"
+              >
+                {t('teamSelectFiltered', { count: String(filteredMembers.length) })}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              className="min-h-11"
+              onClick={onClearSelection}
+              data-testid="sign-bulk-team-clear"
+            >
+              {t('teamClearSelection')}
+            </Button>
+          </div>
+
+          <p className="text-xs text-muted-foreground" aria-live="polite" data-testid="sign-bulk-team-selected-count">
+            {t('teamSelectedCount', {
+              count: String(activeSelectedCount),
+              excluded: String(excludedCount),
+            })}
+          </p>
+
+          {showCapNotice ? (
+            <Alert data-testid="sign-bulk-team-cap-alert">
+              <AlertDescription>{t('teamCapNotice')}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {skippedDuplicateEmails > 0 ? (
+            <p className="text-xs text-muted-foreground" data-testid="sign-bulk-team-dedupe-hint">
+              {t('teamDuplicateEmailSkippedHint', { count: String(skippedDuplicateEmails) })}
+            </p>
+          ) : null}
+
+          {hasMergeVariables ? (
+            <p className="text-xs text-muted-foreground">{t('teamMergeHint')}</p>
+          ) : null}
+
+          {filteredMembers.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{t('teamFilteredEmptyHint')}</p>
+          ) : (
+            <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+              {filteredMembers.map((member) => {
+                const isChecked = selectedSet.has(member.userId);
+                const boxId = `sign-bulk-team-${member.userId}`;
+                const displayName = resolveTeamMemberDisplayName(member, true) || member.email;
+                return (
+                  <label
+                    key={member.userId}
+                    htmlFor={boxId}
+                    className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm hover:bg-muted/30"
+                  >
+                    <span className="flex min-w-0 items-center gap-3">
+                      <Checkbox
+                        id={boxId}
+                        checked={isChecked}
+                        onCheckedChange={() => onToggleMember(member.userId)}
+                        data-testid={`sign-bulk-team-checkbox-${member.userId}`}
+                      />
+                      <span className="min-w-0 truncate font-medium text-foreground">{displayName}</span>
+                      <Badge variant="outline" className="shrink-0 text-xs">
+                        {t(`teamRoles.${member.role}`)}
+                      </Badge>
+                    </span>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {member.email || t('crmNoEmailNote')}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 export interface SignBulkWizardProps {
@@ -102,6 +311,7 @@ export interface SignBulkWizardProps {
   templateDetailLoading: boolean;
   templateDetailError: unknown;
   onRetryTemplateDetail: () => void;
+  teamMembers?: readonly BulkTeamMemberCandidate[] | undefined;
   onCancel?: (() => void) | undefined;
   onBatchCreated: (bulkSendId: string) => void;
 }
@@ -117,6 +327,7 @@ export function SignBulkWizard({
   templateDetailLoading,
   templateDetailError,
   onRetryTemplateDetail,
+  teamMembers: propTeamMembers,
   onCancel,
   onBatchCreated,
 }: SignBulkWizardProps) {
@@ -143,6 +354,13 @@ export function SignBulkWizard({
   const [selectedCrmContactsMap, setSelectedCrmContactsMap] = useState<Record<string, CrmContactCandidate>>({});
   const [crmTrimmedIds, setCrmTrimmedIds] = useState<string[]>([]);
   const [crmMergeOverrides, setCrmMergeOverrides] = useState<Record<string, Record<string, string>>>({});
+
+  const [teamSearch, setTeamSearch] = useState('');
+  const [teamRoleFilter, setTeamRoleFilter] = useState<BulkTeamRoleFilter>('all');
+  const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
+  const [teamTrimmedIds, setTeamTrimmedIds] = useState<string[]>([]);
+  const [teamMergeOverrides, setTeamMergeOverrides] = useState<Record<string, Record<string, string>>>({});
+  const [teamCapHit, setTeamCapHit] = useState(false);
 
   const [batchTitle, setBatchTitle] = useState('');
   const [deliveryMode, setDeliveryMode] = useState<SignDeliveryMode>('email');
@@ -340,12 +558,59 @@ export function SignBulkWizard({
       .filter((r): r is BulkDraftRowInput => r !== null);
   }, [crmContacts, crmTrimmedIds, selectedCrmContactsMap, selectedCrmIds, crmMergeOverrides]);
 
+  const hasOrgQuery = Boolean(
+    (orpc as { org?: { get?: { queryOptions?: () => unknown } } }).org?.get?.queryOptions,
+  );
+  const orgMembersQuery = useQuery(
+    hasOrgQuery
+      ? {
+          ...orpc.org.get.queryOptions(),
+          enabled: step >= 2 && sourceMode === 'team' && propTeamMembers === undefined,
+          retry: false,
+        }
+      : {
+          queryKey: ['org', 'get', 'bulk-team-noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+
+  const normalizedTeamRoster = useMemo(
+    () => normalizeTeamMembers(propTeamMembers ?? orgMembersQuery.data?.members ?? []),
+    [propTeamMembers, orgMembersQuery.data?.members],
+  );
+  const teamMembers = normalizedTeamRoster.members;
+  const filteredTeamMembers = useMemo(
+    () => filterTeamMembers(teamMembers, { role: teamRoleFilter, search: teamSearch }),
+    [teamMembers, teamRoleFilter, teamSearch],
+  );
+
+  const selectedTeamBundle = useMemo(
+    () =>
+      buildTeamBulkDraftRows({
+        members: teamMembers,
+        selectedIds: selectedTeamIds,
+        mergeOverrides: teamMergeOverrides,
+        trimmedIds: teamTrimmedIds,
+      }),
+    [teamMembers, selectedTeamIds, teamMergeOverrides, teamTrimmedIds],
+  );
+  const selectedTeamRows = selectedTeamBundle.rows;
+  const selectedTeamUserIdByRowIndex = useMemo(() => {
+    const map = new Map<number, string>();
+    selectedTeamBundle.rowUserIds.forEach((userId, idx) => {
+      map.set(idx + 1, userId);
+    });
+    return map;
+  }, [selectedTeamBundle.rowUserIds]);
+
   const fileDraftRows = useMemo<BulkDraftRowInput[]>(() => {
     if (!parsedFile) return [];
     return buildMappedBulkDraftRows(parsedFile.table, columnMapping, mergeVariables);
   }, [parsedFile, columnMapping, mergeVariables]);
 
-  const activeDraftRows = sourceMode === 'file' ? fileDraftRows : selectedCrmRows;
+  const activeDraftRows =
+    sourceMode === 'file' ? fileDraftRows : sourceMode === 'crm' ? selectedCrmRows : selectedTeamRows;
   const validation = useMemo(
     () =>
       validateBulkDraftRows(activeDraftRows, {
@@ -630,6 +895,52 @@ export function SignBulkWizard({
       setVyCheckDismissed(false);
       setVyCheckedFingerprint(null);
       toast(summary);
+      return;
+    }
+
+    if (sourceMode === 'team') {
+      const cleaned = cleanBulkDraftRows(selectedTeamRows, cleanOptions);
+      const summary = buildSummary(cleaned.trimmedRows, cleaned.removedDuplicateRows);
+      setLastCleanSummary(summary);
+      if (!cleaned.changed) {
+        toast(summary);
+        return;
+      }
+      // buildTeamBulkDraftRows already deduplicates by normalized email, so cleaned.rows preserves 1:1 order with rowUserIds.
+      const keptUserIds = selectedTeamBundle.rowUserIds;
+      const keptUserIdSet = new Set(keptUserIds);
+      if (cleaned.removedDuplicateRows > 0) {
+        setSelectedTeamIds((prev) => prev.filter((id) => keptUserIdSet.has(id)));
+      }
+      setTeamTrimmedIds((prev) => {
+        const nextSet = new Set(prev.filter((id) => keptUserIdSet.has(id)));
+        for (const id of keptUserIds) {
+          nextSet.add(id);
+        }
+        return [...nextSet];
+      });
+      setTeamMergeOverrides((prev) => {
+        const next: Record<string, Record<string, string>> = {};
+        for (const [id, vals] of Object.entries(prev)) {
+          if (keptUserIdSet.has(id)) {
+            next[id] = vals;
+          }
+        }
+        cleaned.rows.forEach((row, idx) => {
+          const userId = keptUserIds[idx];
+          if (userId && Object.keys(row.mergeValues).length > 0) {
+            next[userId] = { ...row.mergeValues };
+          }
+        });
+        return next;
+      });
+      setPreviewPage(0);
+      setConfirmedFingerprint(null);
+      checkSeqRef.current += 1;
+      setVyCheckState(null);
+      setVyCheckDismissed(false);
+      setVyCheckedFingerprint(null);
+      toast(summary);
     }
   };
 
@@ -685,6 +996,27 @@ export function SignBulkWizard({
       }
       return merged;
     });
+  };
+
+  const applyTeamSelection = (
+    action: 'select_all_active' | 'select_filtered' | 'clear_all' | 'toggle',
+    targetUserId?: string,
+  ) => {
+    setLastCleanSummary(null);
+    const result = selectTeamRosterIds({
+      allMembers: teamMembers,
+      filteredMembers: filteredTeamMembers,
+      selectedIds: selectedTeamIds,
+      action,
+      targetUserId,
+    });
+    setSelectedTeamIds(result.selectedIds);
+    setTeamCapHit(result.capped);
+    if (action === 'clear_all') {
+      setTeamTrimmedIds([]);
+    } else if (action === 'toggle' && targetUserId && !result.selectedIds.includes(targetUserId)) {
+      setTeamTrimmedIds((prev) => prev.filter((id) => id !== targetUserId));
+    }
   };
 
   const handleRunVyCheck = async () => {
@@ -832,7 +1164,13 @@ export function SignBulkWizard({
       }
 
       const sourceKind: SignBulkSourceKind =
-        sourceMode === 'crm' ? 'crm' : parsedFile?.kind === 'xlsx' ? 'xlsx' : 'csv';
+        sourceMode === 'crm'
+          ? 'crm'
+          : sourceMode === 'team'
+            ? 'manual'
+            : parsedFile?.kind === 'xlsx'
+              ? 'xlsx'
+              : 'csv';
 
       const reused = pendingCreateRef.current;
       const payload: SignBulkCreateInput =
@@ -887,10 +1225,10 @@ export function SignBulkWizard({
     }
   };
 
-  const hasNameMapping = sourceMode === 'crm' || columnMapping.includes('name');
+  const hasNameMapping = sourceMode !== 'file' || columnMapping.includes('name');
   const canProceedStep1 = Boolean(templateDetail && eligibility?.eligible);
   const canProceedStep2 =
-    (sourceMode === 'crm' || !isParsingFile) &&
+    (sourceMode !== 'file' || !isParsingFile) &&
     activeDraftRows.length >= 1 &&
     activeDraftRows.length <= SIGN_BULK_MAX_RECIPIENTS;
   const canProceedStep3 =
@@ -1122,6 +1460,24 @@ export function SignBulkWizard({
                 >
                   {t('sourceTabCrm')}
                 </Button>
+                <Button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceMode === 'team'}
+                  variant={sourceMode === 'team' ? 'default' : 'outline'}
+                  className="min-h-11"
+                  onClick={() => {
+                    if (isParsingFile) {
+                      fileReadSeqRef.current += 1;
+                      setIsParsingFile(false);
+                    }
+                    setLastCleanSummary(null);
+                    setSourceMode('team');
+                  }}
+                  data-testid="sign-bulk-source-tab-team"
+                >
+                  {t('sourceTabTeam')}
+                </Button>
               </div>
               <Button
                 type="button"
@@ -1176,7 +1532,7 @@ export function SignBulkWizard({
                   </div>
                 ) : null}
               </div>
-            ) : (
+            ) : sourceMode === 'crm' ? (
               <div className="space-y-3 border-t border-border pt-4" data-testid="sign-bulk-crm-picker">
                 {!crmEnabled ? (
                   <Alert>
@@ -1291,6 +1647,26 @@ export function SignBulkWizard({
                   </>
                 )}
               </div>
+            ) : (
+              <SignBulkTeamPicker
+                members={teamMembers}
+                loading={propTeamMembers === undefined && orgMembersQuery.isLoading}
+                error={propTeamMembers === undefined ? orgMembersQuery.error : null}
+                isFetching={propTeamMembers === undefined && orgMembersQuery.isFetching}
+                onRetry={() => void orgMembersQuery.refetch()}
+                skippedDuplicateEmails={normalizedTeamRoster.skippedDuplicateEmails}
+                selectedIds={selectedTeamIds}
+                roleFilter={teamRoleFilter}
+                onRoleFilterChange={setTeamRoleFilter}
+                search={teamSearch}
+                onSearchChange={setTeamSearch}
+                onSelectAllActive={() => applyTeamSelection('select_all_active')}
+                onSelectFiltered={() => applyTeamSelection('select_filtered')}
+                onClearSelection={() => applyTeamSelection('clear_all')}
+                onToggleMember={(userId) => applyTeamSelection('toggle', userId)}
+                capHit={teamCapHit}
+                hasMergeVariables={mergeVariables.length > 0}
+              />
             )}
           </div>
         ) : null}
@@ -1635,6 +2011,32 @@ export function SignBulkWizard({
                                 }}
                               />
                             ))}
+                          </div>
+                        ) : sourceMode === 'team' && selectedTeamUserIdByRowIndex.has(row.rowIndex) ? (
+                          <div className="grid grid-cols-1 gap-1.5">
+                            {mergeVariables.map((v) => {
+                              const teamUserId = selectedTeamUserIdByRowIndex.get(row.rowIndex)!;
+                              return (
+                                <Input
+                                  key={v}
+                                  className="min-h-11 text-xs"
+                                  aria-label={`${row.sanitizedName} - ${v}`}
+                                  placeholder={v}
+                                  value={teamMergeOverrides[teamUserId]?.[v] ?? ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setLastCleanSummary(null);
+                                    setTeamMergeOverrides((prev) => ({
+                                      ...prev,
+                                      [teamUserId]: {
+                                        ...prev[teamUserId],
+                                        [v]: val,
+                                      },
+                                    }));
+                                  }}
+                                />
+                              );
+                            })}
                           </div>
                         ) : (
                           mergeVariables.map((v) => (
