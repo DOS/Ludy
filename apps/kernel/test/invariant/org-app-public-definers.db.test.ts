@@ -75,6 +75,28 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12307 (Wave E5, graduated from Step 0 #12324): all 5 ludy_kernel.web_chat_* public definers graduated to CHECKED below.
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link_view(text) and sales_order_link_logo(text) graduated to CHECKED below.
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link_view(text) and customer_portal_link_logo(text) graduated to CHECKED below.
+  {
+    fn: 'ludy_social.landing_page_checkout(text,jsonb,text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'landing-page-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12504 (Wave G1 landing page mini-catalog direct VietQR order checkout, Step 1 PR pending)',
+    expires: '2027-06-30',
+  },
+  {
+    fn: 'ludy_social.landing_page_promo_preview(text,jsonb)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'landing-page-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12504 (Wave G1 landing page mini-catalog promo preview, Step 1 PR pending)',
+    expires: '2027-06-30',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
