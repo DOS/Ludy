@@ -63,7 +63,9 @@ import { childAge18Status } from '../hr-dependents-cards.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../two-factor.tsx';
 import { DateInput, datesBlockSave, hasInvalidDate } from '../date-input.tsx';
+import { HrEmployeeLifecycleTimelinePanel } from './hr-employee-lifecycle-timeline.tsx';
 import { HrEmployeeSelfOnboardingPanel } from './hr-employee-self-onboarding-panel.tsx';
+import { HrJobPayChangeDrawer } from './hr-job-pay-change-drawer.tsx';
 import { EmployeeDetailSkeleton } from './hr-skeletons.tsx';
 import { DataTable, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PeekSheet, useFieldErrors } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
@@ -86,7 +88,7 @@ export const HR_NUM_CELL = 'text-right font-sans tabular-nums whitespace-nowrap'
 export const HR_PHONE_TARGET = 'max-md:min-h-11';
 export const HR_PHONE_SELECT_TARGET = 'max-w-full max-md:min-h-11 [&_select]:max-md:min-h-11';
 
-export const EMPLOYEE_PEEK_QUICK_TABS = ['all', 'profile', 'contracts', 'compensation', 'assets', 'leave'] as const;
+export const EMPLOYEE_PEEK_QUICK_TABS = ['all', 'timeline', 'profile', 'contracts', 'compensation', 'assets', 'leave'] as const;
 export type EmployeePeekQuickTab = (typeof EMPLOYEE_PEEK_QUICK_TABS)[number];
 
 export const globalTaxCodeOk = (v: string): boolean =>
@@ -1435,6 +1437,7 @@ export function Detail({
     if (initialContractsOpen) setAddendumOpen(true);
   }, [initialContractsOpen]);
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [jobPayChangeOpen, setJobPayChangeOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [certificatesOpen, setCertificatesOpen] = useState(false);
   const [documentsOpen, setDocumentsOpen] = useState(false);
@@ -1745,6 +1748,21 @@ export function Detail({
         )}
         {saveEdit.error && <ErrorText>{errorMessage(saveEdit.error)}</ErrorText>}
       </div>
+    ) : null;
+
+  // One button on the page at a time: under the name, on every tab, for a person still employed whose terms are recorded.
+  const renderJobPayChangeButton = () =>
+    active && !e.erased && e.employments.length > 0 ? (
+      <Button
+        type="button"
+        size="sm"
+        className="min-h-11"
+        aria-haspopup="dialog"
+        onClick={() => setJobPayChangeOpen(true)}
+        data-testid="hr-job-pay-change-open"
+      >
+        {t('jobPayChange.open')}
+      </Button>
     ) : null;
 
   const renderTermsTable = (includeRenewalHeader: boolean) => (
@@ -2220,6 +2238,7 @@ export function Detail({
           className={inSheet ? 'space-y-4' : 'mt-3 space-y-4'}
           data-testid="hr-employee-peek-tabs"
         >
+          {renderJobPayChangeButton()}
           <TabsList variant="line" className="w-full justify-start overflow-x-auto border-b border-border pb-1" aria-label={t('peek.drawerTabsLabel')}>
             {EMPLOYEE_PEEK_QUICK_TABS.map((tab) => (
               <TabsTrigger
@@ -2256,6 +2275,12 @@ export function Detail({
                 <HrRecordMinutesPanel employeeId={e.id} />
                 {renderEraseSection()}
               </>
+            )}
+          </TabsContent>
+
+          <TabsContent value="timeline" className="space-y-5">
+            {activeQuickTab === 'timeline' && (
+              <HrEmployeeLifecycleTimelinePanel employee={e} employer={employerMeta} signEnabled={signEnabled} />
             )}
           </TabsContent>
 
@@ -2331,6 +2356,15 @@ export function Detail({
             )}
           </TabsContent>
         </Tabs>
+      )}
+      {jobPayChangeOpen && !e.erased && (
+        <HrJobPayChangeDrawer
+          employee={e}
+          departments={activeDepartments}
+          employer={employerMeta}
+          signEnabled={signEnabled}
+          onClose={() => setJobPayChangeOpen(false)}
+        />
       )}
       {!onOpenRenewal && localRenewal !== null && (
         <HrContractRenewalDrawer
