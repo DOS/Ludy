@@ -713,6 +713,25 @@ describe('the approval queue', () => {
     expect(get(root, 'hr-job-pay-change-detail-pay')).toBeNull();
   });
 
+  it('shows a pay line when a direct API request changes only the pay basis', async () => {
+    api.queries['hr.jobPayChange.list'] = () => ({
+      items: [
+        change({
+          changeKind: 'pay_adjustment',
+          previousPayBasis: 'monthly',
+          newPayBasis: 'hourly',
+          previousBaseWage: '5000',
+          newBaseWage: null,
+          newHourlyRate: null,
+        }),
+      ],
+    });
+    const root = await mount(queue('pending_approval'));
+    expect(must(root, 'hr-job-pay-change-detail-pay').textContent).toContain(
+      `US$5,000.00 per month -> ${enMessages.hrEmployees.payBases.hourly}`,
+    );
+  });
+
   it('stops asking for a second factor when the person cancels it', async () => {
     api.queries['hr.jobPayChange.list'] = () => ({ items: [change()] });
     api.approve.mockRejectedValue(Object.assign(new Error('step up'), { code: 'STEP_UP_REQUIRED' }));

@@ -326,16 +326,26 @@ export function HrJobPayChangeAddendumHandoff({
 /** The amounts a change moves, in the change's own currency; null when it moves no pay. */
 export function useJobPayChangePaySummary() {
   const t = useTranslations('hrEmployees.jobPayChange');
+  const te = useTranslations('hrEmployees');
   const money = useHrMoney();
   return (change: HrJobPayChangeView): string | null => {
     const rate = (basis: HrJobPayChangeView['newPayBasis'], base: string | null, hourly: string | null, piece: string | null) =>
       basis === 'hourly' ? hourly : basis === 'piece_rate' ? piece : base;
     const nextBasis = change.newPayBasis ?? change.previousPayBasis;
     const next = rate(nextBasis, change.newBaseWage, change.newHourlyRate, change.newPieceRate);
-    if (next === null) return null;
     const before = rate(change.previousPayBasis, change.previousBaseWage, change.previousHourlyRate, change.previousPieceRate);
     const show = (value: string | null, basis: HrJobPayChangeView['newPayBasis']) =>
       value === null ? '-' : t(`rate.${basis ?? 'monthly'}`, { amount: money.format(value, change.currency) });
+    if (next === null) {
+      if (change.newPayBasis === null || change.newPayBasis === change.previousPayBasis) return null;
+      const beforeText =
+        before !== null
+          ? show(before, change.previousPayBasis)
+          : change.previousPayBasis !== null
+            ? te(`payBases.${change.previousPayBasis}`)
+            : '-';
+      return t('fromTo', { before: beforeText, after: te(`payBases.${change.newPayBasis}`) });
+    }
     return t('fromTo', { before: show(before, change.previousPayBasis), after: show(next, nextBasis) });
   };
 }
@@ -464,7 +474,7 @@ export function HrJobPayChangeQueue({
           ))}
         </ul>
       )}
-      {items.length >= QUEUE_LIMIT && <p className="text-xs text-muted-foreground">{t('queue.capped', { count: QUEUE_LIMIT })}</p>}
+      {items.length >= QUEUE_LIMIT && <p className="text-xs text-muted-foreground">{t('queue.capped', { count: f.number(QUEUE_LIMIT) })}</p>}
     </Card>
   );
 }
