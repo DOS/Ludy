@@ -67139,6 +67139,7 @@ export const vi = {
         evidence: 'Chứng từ',
       },
       accountPrefix: 'TK {code}',
+      accountPrefixGlobal: '{code}',
       expandRow: 'Xem chi tiết chứng từ tài khoản {code}',
       collapseRow: 'Thu gọn chi tiết tài khoản {code}',
       evidenceCount: '{count} chứng từ',
@@ -67180,15 +67181,23 @@ export const vi = {
         tax_risk_explanation: 'Giải trình rủi ro thuế',
       },
       links: {
-        arBalanceConfirm: 'Đối chiếu công nợ phải thu (131)',
-        apBalanceConfirm: 'Đối chiếu công nợ phải trả (331)',
-        employeeAdvances: 'Tạm ứng nhân viên (141)',
-        fixedAssets242: 'TSCĐ & Chi phí trả trước (242)',
+        arBalanceConfirm: 'Đối chiếu công nợ phải thu ({code})',
+        apBalanceConfirm: 'Đối chiếu công nợ phải trả ({code})',
+        employeeAdvances: 'Tạm ứng nhân viên ({code})',
+        fixedAssets242: 'TSCĐ & Chi phí trả trước ({code})',
         generalLedger: 'Sổ chi tiết TK {code}',
+        generalLedgerGlobal: 'Sổ chi tiết tài khoản {code}',
         uploadIntake: 'Bổ sung chứng từ tại Tiếp nhận',
       },
       emptyTitle: 'Chưa có số dư cần giải trình trong kỳ',
       emptyBody: 'Cả 7 tài khoản theo dõi (131, 141, 242, 244, 331, 335, 341) đều có số dư đầu kỳ và cuối kỳ {month} bằng 0.',
+      global: {
+        title: 'Hồ sơ chứng từ số dư 7 nhóm tài khoản bảng cân đối kế toán',
+        subtitle: 'Đối chiếu số dư kỳ {month} với {priorMonth} và kế thừa chứng từ cho 7 nhóm tài khoản bảng cân đối kế toán.',
+        tableCaption: 'Bảng đối chiếu số dư và hồ sơ chứng từ cho 7 nhóm tài khoản bảng cân đối kế toán kỳ {month}',
+        emptyBody: 'Cả 7 nhóm tài khoản theo dõi (1100, 1130, 1300, 1350, 2000, 2100, 2400/2500) đều có số dư đầu kỳ và cuối kỳ {month} bằng 0.',
+        taxRiskExplanationSource: 'Giải trình kiểm tra kỳ kế toán',
+      },
     },
     exportCard: {
       title: 'Xuất bộ hồ sơ thanh tra thuế (ZIP 5 thư mục)',
@@ -67245,6 +67254,34 @@ export const vi = {
       copiedChecksum: 'Đã sao chép',
       copyChecksumSuccess: 'Đã sao chép mã băm {label} vào bộ nhớ tạm.',
       copyChecksumFailed: 'Không thể sao chép mã băm vào bộ nhớ tạm. Vui lòng thử lại.',
+      global: {
+        title: 'Xuất bộ hồ sơ chứng từ cuối kỳ (ZIP 5 thư mục)',
+        subtitle: 'Đóng gói 5 thư mục kèm INDEX.csv và MANIFEST.sha256.json để rà soát và lưu trữ kiểm toán.',
+        statusBadge: 'Chỉ rà soát và lưu trữ',
+        scopeGroupLabel: 'Phạm vi đóng gói bộ hồ sơ chứng từ cuối kỳ',
+        nonFilingBanner: 'Bộ hồ sơ chỉ dùng để đối chiếu và lưu trữ kiểm toán; Ludy không tự động ký số hay nộp tờ khai. Kế toán cần tự rà soát và nộp.',
+        folders: {
+          '01_Invoices': {
+            description: 'Danh mục hóa đơn mua vào, bán ra và tệp gốc XML/PDF (nếu chọn đính kèm)',
+          },
+          '02_Bank_Reconciliation': {
+            description: 'Đối chiếu số dư sao kê ngân hàng (1010) với sổ cái từng kỳ',
+          },
+          '03_TB_Supporting_Docs': {
+            description: 'Hồ sơ giải trình số dư và kế thừa chứng từ 7 nhóm tài khoản bảng cân đối kế toán',
+          },
+          '04_CIT_Expense_Evidence': {
+            description: 'Chưa đánh giá theo chuẩn kế toán quốc tế; rà soát hóa đơn đầu vào tại 01_Invoices',
+          },
+          '05_Tax_Filings': {
+            description: 'Biên nhận nộp tờ khai đã lưu trữ và bảng tổng hợp kỳ',
+          },
+        },
+        exportButton: 'Tải bộ hồ sơ cuối kỳ (.zip)',
+        exportingButton: 'Đang đóng gói bộ hồ sơ (.zip)...',
+        viewerReadOnlyHint: 'Tài khoản chỉ xem không có quyền xuất bộ hồ sơ chứng từ cuối kỳ. Liên hệ chủ doanh nghiệp, quản trị viên hoặc kế toán.',
+        exportSuccessTitle: 'Đã tạo và tải xuống bộ hồ sơ cuối kỳ (.zip)',
+      },
     },
     lyReadiness: {
       title: 'Đánh giá mức độ sẵn sàng hồ sơ thanh tra',
@@ -67254,6 +67291,11 @@ export const vi = {
       fallbackSource: 'Tổng hợp theo quy tắc tất định khi AI tắt hoặc hết hạn mức',
       fallbackReady: 'Kỳ {period}: {folders} tệp trên 5 thư mục, chưa có cảnh báo thiếu nguồn. Kế toán vẫn cần tự kiểm tra và ký nộp tờ khai.',
       fallbackAttention: 'Kỳ {period}: {warnings} cảnh báo thiếu nguồn và {tbAttention} TK CĐKT cần rà soát chứng từ gốc trước khi lưu trữ hoặc giải trình.',
+      global: {
+        title: 'Đánh giá mức độ sẵn sàng bộ hồ sơ cuối kỳ',
+        fallbackReady: 'Kỳ {period}: {folders} tệp trên 5 thư mục, chưa có cảnh báo thiếu nguồn. Kế toán vẫn cần tự rà soát và phê duyệt cuối kỳ.',
+        fallbackAttention: 'Kỳ {period}: {warnings} cảnh báo thiếu nguồn và {tbAttention} tài khoản cần rà soát chứng từ gốc trước khi lưu trữ.',
+      },
     },
   },
   analyticsPage: {

@@ -9,6 +9,7 @@ import {
   TaxDossierReadinessCoworker,
   checkTaxDossierReadinessOutput,
   deterministicTaxDossierReadinessFallback,
+  taxDossierReadinessInstructions,
   taxDossierReadinessPrompt,
   type TaxDossierReadinessFacts,
 } from '../src/tax-dossier-readiness.ts';
@@ -218,5 +219,69 @@ describe('tax-dossier-readiness coworker (#11096)', () => {
         summary: `Cần rà soát ${'\u337F'.repeat(120)}`,
       }),
     ).toEqual({ kind: 'none', code: 'TOO_LONG' });
+  });
+
+  it('grounds Global COA codes (1010/1100..2400/2500), rejects VN codes on Global, and frames Global fallback & prompt (#12513)', () => {
+    const globalFactsEn: TaxDossierReadinessFacts = {
+      ...SAMPLE_FACTS_EN,
+      regime: 'us_gaap',
+      bankMismatchedCount: 1,
+      displayAccountCodes: {
+        tk131: '1100',
+        tk141: '1130',
+        tk242: '1300',
+        tk244: '1350',
+        tk331: '2000',
+        tk335: '2100',
+        tk341: '2400/2500',
+      },
+    };
+
+    const fbEn = deterministicTaxDossierReadinessFallback(globalFactsEn);
+    expect(fbEn).toContain('month-end supporting pack');
+    expect(fbEn).toContain('1010');
+    expect(fbEn).toContain('2000');
+    expect(fbEn).toContain('2400/2500');
+    expect(fbEn).not.toContain('TK 112');
+    expect(fbEn).not.toContain('tax-audit dossier');
+    expect(checkTaxDossierReadinessOutput(globalFactsEn, { summary: fbEn })).toEqual({
+      kind: 'summary',
+      summary: fbEn,
+    });
+
+    const fbVi = deterministicTaxDossierReadinessFallback({ ...globalFactsEn, language: 'vi' });
+    expect(fbVi).toContain('1010');
+    expect(fbVi).toContain('2400/2500');
+    expect(fbVi).not.toContain('TK 112');
+    expect(fbVi).not.toContain('CĐKT');
+    expect(checkTaxDossierReadinessOutput({ ...globalFactsEn, language: 'vi' }, { summary: fbVi })).toEqual({
+      kind: 'summary',
+      summary: fbVi,
+    });
+
+    // Accepts grounded Global account codes (1100, 2400/2500)
+    expect(
+      checkTaxDossierReadinessOutput(globalFactsEn, {
+        summary: 'Review period 2026-07: accounts 1100 and 2400/2500 need supporting docs across the 5 folders.',
+      }).kind,
+    ).toBe('summary');
+
+    // Rejects VN account codes (131, 112, 341) as UNGROUNDED_NUMBER under Global regime
+    expect(
+      checkTaxDossierReadinessOutput(globalFactsEn, {
+        summary: 'Review period 2026-07: TK 131 and TK 112 need supporting docs.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    const prompt = taxDossierReadinessPrompt(globalFactsEn);
+    expect(prompt).toContain('regime=us_gaap');
+    expect(prompt).toContain('acct_1100=carried_forward');
+    expect(prompt).toContain('acct_2400_2500=needs_new_evidence');
+    expect(prompt).not.toContain('tk131=');
+
+    const instructions = taxDossierReadinessInstructions('en', 'us_gaap');
+    expect(instructions).toContain('month-end supporting pack');
+    expect(instructions).toContain('1010/1100/1130/1300/1350/2000/2100/2400/2500');
+    expect(instructions).not.toContain('Vietnamese SME');
   });
 });

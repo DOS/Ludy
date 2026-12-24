@@ -202,14 +202,18 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       subtotal: string;
       vatAmount: string;
       total: string;
+      currency?: string;
       debitAccount?: string;
+      creditAccount?: string;
       lineDescription?: string;
     },
   ): Promise<string> {
     if (!adminPool) throw new Error('adminPool not initialized');
     const docId = randomUUID();
     const entryId = randomUUID();
+    const currency = opts.currency ?? 'VND';
     const debitAccount = opts.debitAccount ?? '6422';
+    const creditAccount = opts.creditAccount ?? '331';
     const periodMonth = `${opts.invoiceDate.slice(0, 7)}-01`;
     const client = await adminPool.connect();
     try {
@@ -217,7 +221,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       await client.query(
         `INSERT INTO ludy_finance.purchase_document
            (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::date, 'VND', $7::numeric, $8::numeric, $9::numeric, 'purchase', $10::uuid)`,
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::date, $7, $8::numeric, $9::numeric, $10::numeric, 'purchase', $11::uuid)`,
         [
           org.orgId,
           docId,
@@ -225,6 +229,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
           opts.series,
           opts.number,
           opts.invoiceDate,
+          currency,
           opts.subtotal,
           opts.vatAmount,
           opts.total,
@@ -265,7 +270,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       if (opts.vatAmount !== '0') {
         lines.push({ accountCode: '1331', debit: opts.vatAmount, credit: '0', partyId: null });
       }
-      lines.push({ accountCode: '331', debit: '0', credit: opts.total, partyId: opts.partyId });
+      lines.push({ accountCode: creditAccount, debit: '0', credit: opts.total, partyId: opts.partyId });
       for (let i = 0; i < lines.length; i += 1) {
         const l = lines[i]!;
         await client.query(
@@ -1173,5 +1178,161 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
         { actor: asUser(viewer), orgId: org.orgId },
       ),
     ).rejects.toThrow();
+  });
+
+  it('evaluates Global us_gaap/USD roll-forward (1100, 2400+2500 loans) and supporting pack without VN CIT/HTKK leakage (#12513)', async () => {
+    const owner = await identity('owner-global-us');
+    const { orgId } = await createOrg(rt, asUser(owner), 'Acme US LLC', undefined, undefined, {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+    const entities = await adminQuery<{ id: string }>(
+      'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default',
+      [orgId],
+    );
+    const entity = entities[0]?.id;
+    if (!entity) throw new Error('default legal entity missing for global org');
+    const globalOrg: OrgCtx = { orgId, owner, entity };
+
+    await rt.execute(
+      'finance.books.configure_global',
+      { legalEntityId: entity, regime: 'us_gaap' },
+      { actor: asUser(owner), orgId },
+    );
+
+    const customer = await seedParty(globalOrg, 'Northwind Customer Inc');
+    const vendor = await seedParty(globalOrg, 'Cloud Hosting LLC');
+
+    // Prior month (2026-09): AR 1100 ($1,250.50) and Short-Term Debt 2400 ($4,000.00)
+    await seedBalancedEntry(globalOrg, entity, {
+      entryDate: '2026-09-15',
+      description: 'US customer invoice AR 1100',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '1100', debit: '1250.50', credit: '0', partyId: customer },
+        { accountCode: '4000', debit: '0', credit: '1250.50' },
+      ],
+    });
+    await seedBalancedEntry(globalOrg, entity, {
+      entryDate: '2026-09-20',
+      description: 'Short-term credit line drawdown 2400',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '1010', debit: '4000.00', credit: '0' },
+        { accountCode: '2400', debit: '0', credit: '4000.00' },
+      ],
+    });
+
+    // Current month (2026-10): Long-Term Debt 2500 ($6,500.25) -> combined 2400+2500 = $10,500.25
+    await seedBalancedEntry(globalOrg, entity, {
+      entryDate: '2026-10-10',
+      description: 'Long-term equipment loan 2500',
+      sourceType: 'finance.manual_seed',
+      sourceId: randomUUID(),
+      lines: [
+        { accountCode: '1010', debit: '6500.25', credit: '0' },
+        { accountCode: '2500', debit: '0', credit: '6500.25' },
+      ],
+    });
+
+    // Domestic USD purchase service invoice in 2026-10 (must NOT trigger VN import customs or VN CIT exposure!)
+    await seedPurchaseDoc(globalOrg, entity, {
+      partyId: vendor,
+      series: 'INV',
+      number: 'US-0042',
+      invoiceDate: '2026-10-12',
+      currency: 'USD',
+      subtotal: '2500.00',
+      vatAmount: '0',
+      total: '2500.00',
+      debitAccount: '6200',
+      creditAccount: '2000',
+      lineDescription: 'Domestic US cloud consulting invoice',
+    });
+
+    // 1. Roll-forward query reads real balances on 1100, 2000, and combined 2400 + 2500 in USD
+    const tb = await rt.query<TbSupportingRollForwardOut>(
+      'finance.tb_supporting.period',
+      { month: '2026-10', legalEntityId: entity },
+      { actor: asUser(owner), orgId },
+    );
+    expect(zTbSupportingRollForwardOut.safeParse(tb).success).toBe(true);
+    expect(tb.regime).toBe('us_gaap');
+    expect(tb.bookCurrency).toBe('USD');
+
+    const byCode = new Map(tb.accounts.map((a) => [a.accountCode, a]));
+    expect(byCode.get('131')?.displayAccountCode).toBe('1100');
+    expect(byCode.get('131')?.currentClosingNet).toBe('1250.5');
+    expect(byCode.get('331')?.displayAccountCode).toBe('2000');
+    expect(byCode.get('331')?.currentClosingNet).toBe('2500');
+    expect(byCode.get('341')?.displayAccountCode).toBe('2400/2500');
+    expect(byCode.get('341')?.priorClosingNet).toBe('4000');
+    expect(byCode.get('341')?.currentClosingNet).toBe('10500.25');
+    expect(byCode.get('341')?.deltaNet).toBe('6500.25');
+    expect(byCode.get('341')?.balanceChange).toBe('increased');
+
+    // 2. Preview must NOT trigger VN CIT import/threshold findings or VN HTKK XML missing-tax-code finding,
+    //    and MUST explicitly surface EXPENSE_EVIDENCE_NOT_EVALUATED (info) so Folder 04 is never a false all-clear
+    const preview = await rt.query<TaxAuditDossierPreviewOut>(
+      'finance.tax_audit_dossier.preview',
+      { scope: 'month', period: '2026-10', legalEntityId: entity },
+      { actor: asUser(owner), orgId },
+    );
+    expect(zTaxAuditDossierPreviewOut.safeParse(preview).success).toBe(true);
+    expect(preview.regime).toBe('us_gaap');
+    expect(preview.bookCurrency).toBe('USD');
+    expect(preview.periodStatuses[0]?.citFlaggedInvoiceCount).toBe(0);
+    expect(preview.periodStatuses[0]?.citIncompleteInvoiceCount).toBe(0);
+    expect(preview.missingSourceFindings.some((f) => f.code === 'CIT_EVIDENCE_INCOMPLETE')).toBe(false);
+    expect(preview.missingSourceFindings.some((f) => f.code === 'VAT_XML_SKIPPED_NO_TAX_CODE')).toBe(false);
+    expect(
+      preview.missingSourceFindings.some(
+        (f) =>
+          f.code === 'EXPENSE_EVIDENCE_NOT_EVALUATED' &&
+          f.folder === '04_CIT_Expense_Evidence' &&
+          f.severity === 'info',
+      ),
+    ).toBe(true);
+
+    // 3. Export produces valid Global Supporting Pack ZIP with USD headers, Account_2400-2500,
+    //    explicit not_evaluated Folder 04 status, and zero VN leakage
+    const exported = await rt.execute<TaxAuditDossierExportOut>(
+      'finance.tax_audit_dossier.export',
+      { scope: 'month', period: '2026-10', legalEntityId: entity },
+      { actor: asUser(owner), orgId },
+    );
+    expect(zTaxAuditDossierExportOut.safeParse(exported).success).toBe(true);
+    expect(exported.fileName).toBe('Ludy_SupportingPack_2026-10.zip');
+    expect(exported.regime).toBe('us_gaap');
+    expect(exported.bookCurrency).toBe('USD');
+    expect(
+      exported.missingSourceFindings.some((f) => f.code === 'EXPENSE_EVIDENCE_NOT_EVALUATED'),
+    ).toBe(true);
+
+    const zipBytes = Buffer.from(exported.contentBase64, 'base64');
+    const entries = parseDeterministicZip(zipBytes);
+    const entryMap = new Map(entries.map((e) => [e.path, Buffer.from(e.data).toString('utf8')]));
+    expect(entryMap.has('03_TB_Supporting_Docs/Account_1100/supporting_docs.csv')).toBe(true);
+    expect(entryMap.has('03_TB_Supporting_Docs/Account_2400-2500/rollforward.json')).toBe(true);
+    expect(entryMap.has('02_Bank_Reconciliation/bank_1010_reconciliation.csv')).toBe(true);
+    expect(entryMap.get('01_Invoices/00_Invoices_Register.csv')).toContain('(USD)');
+    expect(entryMap.get('01_Invoices/00_Invoices_Register.csv')).not.toContain('(VND)');
+    expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')).toContain('not_evaluated');
+    expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')).not.toContain('Estimated exposure');
+    expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')).not.toContain('TNDN');
+    expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')).not.toContain('import_goods');
+    expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence_summary.csv')).toContain('not_evaluated');
+    expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence_summary.csv')).not.toContain(
+      'Purchase invoices scanned',
+    );
+
+    const manifest = JSON.parse(entryMap.get('MANIFEST.sha256.json')!);
+    expect(manifest.regime).toBe('us_gaap');
+    expect(manifest.bookCurrency).toBe('USD');
+    const verified = verifyTaxAuditDossierManifest(zipBytes);
+    expect(verified.ok).toBe(true);
   });
 });
