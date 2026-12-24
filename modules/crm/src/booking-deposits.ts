@@ -19,6 +19,7 @@ import {
   zBookingDepositInfoQuery,
   zBookingDepositRemind,
   zBookingDepositResolveLate,
+  zBookingDepositReviewCredit,
   zBookingDepositSyncMatches,
   zId,
   zPublicBookingDepositVietQr,
@@ -75,10 +76,13 @@ async function queryFinanceDepositMatchesResilient(
 ): Promise<{
   ok: boolean;
   truncated: boolean;
+  truncatedBookingIds: Set<string>;
   matches: FinanceBookingDepositMatchItem[];
   reviewEntries: FinanceBookingDepositReviewEntry[];
 }> {
-  if (candidates.length === 0) return { ok: true, truncated: false, matches: [], reviewEntries: [] };
+  if (candidates.length === 0) {
+    return { ok: true, truncated: false, truncatedBookingIds: new Set(), matches: [], reviewEntries: [] };
+  }
   const initial = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
     bookings: [...candidates],
   });
@@ -86,17 +90,25 @@ async function queryFinanceDepositMatchesResilient(
     return {
       ok: true,
       truncated: false,
+      truncatedBookingIds: new Set(),
       matches: initial.value.matches,
       reviewEntries: initial.value.reviewEntries ?? [],
     };
   }
   if (initial.status !== 'ok') {
-    return { ok: false, truncated: true, matches: [], reviewEntries: [] };
+    return {
+      ok: false,
+      truncated: true,
+      truncatedBookingIds: new Set(candidates.map((c) => c.bookingId)),
+      matches: [],
+      reviewEntries: [],
+    };
   }
   if (candidates.length === 1) {
     return {
       ok: true,
       truncated: true,
+      truncatedBookingIds: new Set([candidates[0]!.bookingId]),
       matches: initial.value.matches,
       reviewEntries: initial.value.reviewEntries ?? [],
     };
@@ -106,15 +118,99 @@ async function queryFinanceDepositMatchesResilient(
   const chunkSize = candidates.length > SYNC_RETRY_CHUNK_SIZE ? SYNC_RETRY_CHUNK_SIZE : 1;
   const matches: FinanceBookingDepositMatchItem[] = [];
   const reviewEntries: FinanceBookingDepositReviewEntry[] = [];
+  const truncatedBookingIds = new Set<string>();
   let truncated = false;
   for (let i = 0; i < candidates.length; i += chunkSize) {
     const slice = candidates.slice(i, i + chunkSize);
     const sub = await queryFinanceDepositMatchesResilient(ctx, slice);
-    if (!sub.ok || sub.truncated) truncated = true;
+    if (!sub.ok || sub.truncated) {
+      truncated = true;
+      for (const id of sub.truncatedBookingIds) truncatedBookingIds.add(id);
+    }
     matches.push(...sub.matches);
     reviewEntries.push(...sub.reviewEntries);
   }
-  return { ok: true, truncated, matches, reviewEntries };
+  return { ok: true, truncated, truncatedBookingIds, matches, reviewEntries };
+}
+
+function parseRefundCredits(raw: unknown): BookingDepositReviewCredit[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: BookingDepositReviewCredit[] = [];
+  for (const item of raw) {
+    const parsed = zBookingDepositReviewCredit.safeParse(item);
+    if (parsed.success) out.push(parsed.data);
+  }
+  return out.length > 0 ? out : null;
+}
+
+// Fail-closed check whether a pending hold already has ANY non-dismissed payment signal (live Tingee paid/partial,
+// exact bank credit, or wrong-amount/duplicate/ambiguous bank transfer) so reminder/AI draft/mail never ask to pay twice (#12388).
+async function hasActiveDepositPaymentSignal(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'query'>,
+  row: {
+    id: string;
+    deposit_amount: string;
+    deposit_payment_code: string;
+    deposit_dismissed_source: string | null;
+    deposit_dismissed_ref_id: string | null;
+    created_at: Date | string;
+  },
+  legalEntityId: string,
+): Promise<boolean> {
+  const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
+    bookings: [
+      {
+        bookingId: row.id,
+        legalEntityId,
+        paymentCode: row.deposit_payment_code,
+        amount: money(row.deposit_amount).toFixed(0),
+        currency: 'VND',
+        createdOn: vietnamDayOf(row.created_at),
+      },
+    ],
+  });
+  if (lookup.status !== 'ok' || lookup.value.truncated === true) return true;
+  const nonDismissedMatches = lookup.value.matches.filter(
+    (m) =>
+      m.bookingId === row.id &&
+      !(row.deposit_dismissed_source === m.source && row.deposit_dismissed_ref_id === m.refId),
+  );
+  const nonDismissedReviews = (lookup.value.reviewEntries ?? []).filter(
+    (e) =>
+      e.bookingId === row.id &&
+      !(row.deposit_dismissed_source === e.source && row.deposit_dismissed_ref_id === e.refId),
+  );
+  const refIds = [...new Set([...nonDismissedMatches.map((m) => m.refId), ...nonDismissedReviews.map((e) => e.refId)])];
+  if (refIds.length === 0) return false;
+  const claimed = await ctx.trx
+    .selectFrom('ludy_crm.booking')
+    .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '<>', row.id)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', refIds)]),
+        eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', refIds)]),
+      ]),
+    )
+    .execute();
+  const claimedKeys = new Set<string>();
+  for (const c of claimed) {
+    if (
+      (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
+      c.deposit_proposed_source &&
+      c.deposit_proposed_ref_id
+    ) {
+      claimedKeys.add(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`);
+    }
+    if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
+      claimedKeys.add(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`);
+    }
+  }
+  return (
+    nonDismissedMatches.some((m) => !claimedKeys.has(`${m.source}:${m.refId}`)) ||
+    nonDismissedReviews.some((e) => !claimedKeys.has(`${e.source}:${e.refId}`))
+  );
 }
 
 const iso = (value: Date | string): string => new Date(value).toISOString();
@@ -216,8 +312,10 @@ async function loadBookingDepositInfo(
       'deposit_dismissed_ref_id',
       'deposit_paid_at',
       'deposit_paid_source',
+      'deposit_paid_ref_id',
       'deposit_paid_amount',
       'deposit_refund_marked_at',
+      'deposit_refund_credits',
       'deposit_reminded_at',
       'created_at',
     ])
@@ -243,7 +341,7 @@ async function loadBookingDepositInfo(
   ]);
 
   let financeInfo: FinanceBookingDepositVietQrInfoResult | null = null;
-  let reviewCredit: BookingDepositReviewCredit | null = null;
+  let reviewCredits: BookingDepositReviewCredit[] = [];
   const financeOn = await isFinanceActive(ctx);
   if (
     financeOn &&
@@ -265,11 +363,11 @@ async function loadBookingDepositInfo(
       financeInfo = lookup.value;
     }
 
-    // Detect partial Tingee payments or wrong-amount/duplicate/ambiguous bank transfers so staff gets a truthful
-    // cancel-and-refund path and double-payment QR/bankNote stays withheld (#12388).
+    // Detect partial Tingee payments, wrong-amount/duplicate/ambiguous bank transfers, OR a second transfer arriving
+    // while already proposed/paid so staff never misses money needing manual review or refund (#12388).
     if (
       row.deposit_payment_code !== null &&
-      (depositStatus === 'pending' || depositStatus === 'expired')
+      (depositStatus === 'pending' || depositStatus === 'proposed' || depositStatus === 'paid' || depositStatus === 'expired')
     ) {
       const matchLookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
         bookings: [
@@ -284,24 +382,50 @@ async function loadBookingDepositInfo(
         ],
       });
       if (matchLookup.status === 'ok') {
-        const activeReview = (matchLookup.value.reviewEntries ?? []).find(
-          (e) =>
-            e.bookingId === row.id &&
-            e.reason !== 'paid_collection' &&
-            !(row.deposit_dismissed_source === e.source && row.deposit_dismissed_ref_id === e.refId),
-        );
-        if (activeReview) {
-          reviewCredit = {
-            source: activeReview.source,
-            refId: activeReview.refId,
-            amount: money(activeReview.amount).toFixed(0),
-            reason: activeReview.reason,
-          };
+        const ownClaimedKeys = new Set<string>();
+        if (depositStatus === 'proposed' && row.deposit_proposed_source && row.deposit_proposed_ref_id) {
+          ownClaimedKeys.add(`${row.deposit_proposed_source}:${row.deposit_proposed_ref_id}`);
         }
+        if (depositStatus === 'paid' && row.deposit_paid_source && row.deposit_paid_ref_id) {
+          ownClaimedKeys.add(`${row.deposit_paid_source}:${row.deposit_paid_ref_id}`);
+        }
+        const seen = new Set<string>();
+        const found: BookingDepositReviewCredit[] = [];
+        for (const e of matchLookup.value.reviewEntries ?? []) {
+          if (e.bookingId !== row.id) continue;
+          const key = `${e.source}:${e.refId}`;
+          if (seen.has(key) || ownClaimedKeys.has(key)) continue;
+          if (row.deposit_dismissed_source === e.source && row.deposit_dismissed_ref_id === e.refId) continue;
+          if ((depositStatus === 'pending' || depositStatus === 'expired') && e.reason === 'paid_collection') continue;
+          seen.add(key);
+          found.push({
+            source: e.source,
+            refId: e.refId,
+            amount: money(e.amount).toFixed(0),
+            reason: e.reason,
+          });
+        }
+        // Also surface an extra exact match if already proposed/paid with a different ref (e.g. paid manually then bank arrived).
+        if (depositStatus === 'proposed' || depositStatus === 'paid') {
+          for (const m of matchLookup.value.matches) {
+            if (m.bookingId !== row.id) continue;
+            const key = `${m.source}:${m.refId}`;
+            if (seen.has(key) || ownClaimedKeys.has(key)) continue;
+            seen.add(key);
+            found.push({
+              source: m.source,
+              refId: m.refId,
+              amount: money(m.amount).toFixed(0),
+              reason: m.source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
+            });
+          }
+        }
+        reviewCredits = found;
       }
     }
   }
 
+  const reviewCredit = reviewCredits[0] ?? null;
   const hasPartialCollection = financeInfo?.hasPartialCollection ?? false;
   const withholdPay = !canShowPay || hasPartialCollection || reviewCredit !== null;
   const rawPc = financeInfo?.paymentCollection ?? null;
@@ -309,7 +433,7 @@ async function loadBookingDepositInfo(
     withholdPay && rawPc?.status === 'pending' ? null : rawPc;
 
   const vietQr =
-    reviewCredit !== null
+    reviewCredit !== null && depositStatus !== 'paid'
       ? null
       : buildLocalBookingDepositVietQr({
           bookingStatus: row.status,
@@ -322,6 +446,8 @@ async function loadBookingDepositInfo(
           nowMs,
           financeInfo,
         });
+
+  const refundCredits = parseRefundCredits(row.deposit_refund_credits);
 
   return {
     bookingId: row.id,
@@ -347,6 +473,8 @@ async function loadBookingDepositInfo(
     paymentCollection,
     hasPartialCollection,
     reviewCredit,
+    reviewCredits,
+    refundCredits,
   };
 }
 
@@ -407,6 +535,7 @@ export const bookingExpireDeposits = defineCommand({
 
     const protectedIds = new Set<string>();
     const proposedIds: string[] = [];
+    let anyTruncated = false;
 
     if (await isFinanceActive(ctx)) {
       const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
@@ -427,18 +556,16 @@ export const bookingExpireDeposits = defineCommand({
           ];
         });
         if (candidates.length > 0) {
-          const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
-            bookings: candidates,
-          });
-          // Fail closed if Finance lookup fails or hit its row-limit overflow so paid/partial holds are never released.
-          if (lookup.status !== 'ok' || lookup.value.truncated === true) {
-            ctx.audit({ expired: 0, bookingIds: [], truncated: true });
-            return { expired: 0, bookingIds: [], truncated: true };
+          // Use resilient per-chunk/per-booking lookup so one truncated/old hold never stalls expiry of newer unpaid holds (#12388).
+          const lookup = await queryFinanceDepositMatchesResilient(ctx, candidates);
+          if (!lookup.ok || lookup.truncated) {
+            anyTruncated = true;
+            for (const tid of lookup.truncatedBookingIds) protectedIds.add(tid);
           }
           const byId = new Map(due.map((r) => [r.id, r]));
-          const reviewEntries = lookup.value.reviewEntries ?? [];
+          const reviewEntries = lookup.reviewEntries;
           const matchRefIds = [
-            ...new Set([...lookup.value.matches.map((m) => m.refId), ...reviewEntries.map((e) => e.refId)]),
+            ...new Set([...lookup.matches.map((m) => m.refId), ...reviewEntries.map((e) => e.refId)]),
           ];
           const claimedRows =
             matchRefIds.length > 0
@@ -479,11 +606,7 @@ export const bookingExpireDeposits = defineCommand({
             if (existingOwner && existingOwner !== row.id) continue;
             protectedIds.add(row.id);
           }
-          if (lookup.value.reviewEntries === undefined) {
-            for (const cid of lookup.value.collectedBookingIds ?? []) protectedIds.add(cid);
-            for (const nid of lookup.value.needsReviewBookingIds ?? []) protectedIds.add(nid);
-          }
-          for (const match of lookup.value.matches) {
+          for (const match of lookup.matches) {
             const row = byId.get(match.bookingId);
             if (!row || row.deposit_amount === null) continue;
             if (!money(match.amount).equals(money(row.deposit_amount))) continue;
@@ -520,8 +643,20 @@ export const bookingExpireDeposits = defineCommand({
 
     const toExpire = due.filter((row) => !protectedIds.has(row.id));
     if (toExpire.length === 0) {
-      if (proposedIds.length > 0) ctx.audit({ expired: 0, bookingIds: [], proposed: proposedIds.length, proposedIds });
-      return { expired: 0, bookingIds: [], ...(proposedIds.length > 0 ? { proposed: proposedIds.length } : {}) };
+      if (proposedIds.length > 0 || anyTruncated) {
+        ctx.audit({
+          expired: 0,
+          bookingIds: [],
+          ...(proposedIds.length > 0 ? { proposed: proposedIds.length, proposedIds } : {}),
+          ...(anyTruncated ? { truncated: true } : {}),
+        });
+      }
+      return {
+        expired: 0,
+        bookingIds: [],
+        ...(proposedIds.length > 0 ? { proposed: proposedIds.length } : {}),
+        ...(anyTruncated ? { truncated: true } : {}),
+      };
     }
 
     const bookingIds: string[] = [];
@@ -603,7 +738,12 @@ export const bookingSyncDepositMatches = defineCommand({
         .where('b.org_id', '=', ctx.orgId)
         .where((eb) =>
           eb.or([
-            eb.and([eb('b.status', '=', 'awaiting_deposit'), eb('b.deposit_status', '=', 'pending')]),
+            eb.and([eb('b.status', '=', 'awaiting_deposit'), eb('b.deposit_status', 'in', ['pending', 'proposed'])]),
+            eb.and([
+              eb('b.status', '=', 'confirmed'),
+              eb('b.deposit_status', '=', 'paid'),
+              eb('b.deposit_paid_at', '>=', recentExpiredSince),
+            ]),
             eb.and([
               eb('b.status', '=', 'deposit_expired'),
               eb('b.deposit_status', '=', 'expired'),
@@ -696,6 +836,10 @@ export const bookingSyncDepositMatches = defineCommand({
                 'deposit_currency',
                 'deposit_payment_code',
                 'deposit_amount',
+                'deposit_proposed_source',
+                'deposit_proposed_ref_id',
+                'deposit_paid_source',
+                'deposit_paid_ref_id',
                 'deposit_dismissed_source',
                 'deposit_dismissed_ref_id',
               ])
@@ -790,12 +934,27 @@ export const bookingSyncDepositMatches = defineCommand({
             else lateReceivedBookingIds.push(locked.id);
           }
 
-          // Surface abnormal bank transfers (duplicate, wrong-amount, ambiguous) and partial Tingee collections
-          // across active, expired, and cancelled holds so staff never misses money needing manual review (#12388).
+          // Surface abnormal bank transfers (duplicate, wrong-amount, ambiguous), partial Tingee collections,
+          // and second transfers arriving while already proposed or paid so staff never misses duplicate money (#12388).
           for (const entry of lookup.reviewEntries) {
-            if (entry.reason === 'paid_collection') continue;
             const locked = lockedById.get(entry.bookingId);
             if (!locked || transitionedThisPage.has(locked.id)) continue;
+            const isSettledOrProposed = locked.deposit_status === 'proposed' || locked.deposit_status === 'paid';
+            if (!isSettledOrProposed && entry.reason === 'paid_collection') continue;
+            if (
+              locked.deposit_status === 'proposed' &&
+              locked.deposit_proposed_source === entry.source &&
+              locked.deposit_proposed_ref_id === entry.refId
+            ) {
+              continue;
+            }
+            if (
+              locked.deposit_status === 'paid' &&
+              locked.deposit_paid_source === entry.source &&
+              locked.deposit_paid_ref_id === entry.refId
+            ) {
+              continue;
+            }
             if (
               ctx.actor.type === 'system' &&
               locked.deposit_dismissed_source === entry.source &&
@@ -804,6 +963,24 @@ export const bookingSyncDepositMatches = defineCommand({
               continue;
             }
             const claimedBy = claimedByRef.get(`${entry.source}:${entry.refId}`);
+            if (claimedBy && claimedBy !== locked.id) continue;
+            needsReviewBookingIds.add(locked.id);
+          }
+          for (const match of lookup.matches) {
+            const locked = lockedById.get(match.bookingId);
+            if (!locked || transitionedThisPage.has(locked.id)) continue;
+            if (locked.deposit_status !== 'proposed' && locked.deposit_status !== 'paid') continue;
+            if (
+              (locked.deposit_status === 'proposed' &&
+                locked.deposit_proposed_source === match.source &&
+                locked.deposit_proposed_ref_id === match.refId) ||
+              (locked.deposit_status === 'paid' &&
+                locked.deposit_paid_source === match.source &&
+                locked.deposit_paid_ref_id === match.refId)
+            ) {
+              continue;
+            }
+            const claimedBy = claimedByRef.get(`${match.source}:${match.refId}`);
             if (claimedBy && claimedBy !== locked.id) continue;
             needsReviewBookingIds.add(locked.id);
           }
@@ -924,8 +1101,11 @@ export const bookingConfirmDeposit = defineCommand({
     });
 
     if (checkMeetInWorker) {
-      // Resolve host Google Calendar write-back readiness in system context (bypasses own_calendar_connection RLS).
+      // Schedule timeout fallback + reminders in the confirming transaction so exhausted deposit_meet_check retries
+      // still settle the Meet as failed and send confirmation mails cleanly; deposit_meet_prepare enables conference (#12388).
       await ctx.emit('crm.booking.deposit_meet_check', { booking_id: booking.id });
+      await ctx.emit('crm.booking.meeting_pending', { booking_id: booking.id });
+      await scheduled(ctx, booking.id, booking.starts_at);
     } else {
       if (held.length > 0) {
         await queueBookingMails(ctx, 'confirmed', { ...booking, revision: nextRevision }, type, held, false);
@@ -965,7 +1145,6 @@ export const bookingDepositMeetPrepare = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', booking.calendar_event_id)
         .execute();
-      await ctx.emit('crm.booking.meeting_pending', { booking_id: booking.id });
       await scheduled(ctx, booking.id, booking.starts_at);
       ctx.audit({ bookingId: booking.id, eventTypeId: type.id, meet: 'pending' });
       return { bookingId: booking.id, meetingState: 'pending' };
@@ -980,7 +1159,6 @@ export const bookingDepositMeetPrepare = defineCommand({
     if (held.length > 0) {
       await queueBookingMails(ctx, 'confirmed', booking, type, held, true);
     }
-    await scheduled(ctx, booking.id, booking.starts_at);
     ctx.audit({ bookingId: booking.id, eventTypeId: type.id, meet: 'failed' });
     return { bookingId: booking.id, meetingState: 'failed' };
   },
@@ -1131,6 +1309,8 @@ export const bookingResolveLateDeposit = defineCommand({
 
     if (checkMeetInWorker) {
       await ctx.emit('crm.booking.deposit_meet_check', { booking_id: booking.id });
+      await ctx.emit('crm.booking.meeting_pending', { booking_id: booking.id });
+      await scheduled(ctx, booking.id, booking.starts_at);
     } else {
       await queueBookingMails(ctx, 'confirmed', { ...booking, revision: nextRevision }, type, held, false);
       await scheduled(ctx, booking.id, booking.starts_at);
@@ -1141,9 +1321,10 @@ export const bookingResolveLateDeposit = defineCommand({
 
 // Strictly human-only cancel-and-mark-refund for a deposit hold that received a partial Tingee payment,
 // wrong-amount/duplicate/ambiguous bank credit, or staged payment staff wants to refund rather than confirm (#12388).
-// Reads the authoritative received amount and reference directly from Finance under the booking lock, cancels any active
-// held calendar events (freeing the slot immediately), records `deposit_status = 'refund_marked'` with the actual
-// received amount, and NEVER fabricates a full `paid` settlement or posts to Finance.
+// Reads ALL authoritative received credits directly from Finance under the booking lock, persists EVERY unclaimed
+// credit (source, refId, exact amount, reason) in `deposit_refund_credits` (never blindly summing Tingee + bank
+// settlement lines), cancels active calendar events, records `deposit_status = 'refund_marked'`, and NEVER
+// fabricates a full `paid` settlement or posts to Finance.
 export const bookingCancelDepositForRefund = defineCommand({
   name: 'crm.booking.cancel_deposit_for_refund',
   input: zBookingDepositCancelForRefund,
@@ -1174,20 +1355,30 @@ export const bookingCancelDepositForRefund = defineCommand({
       );
     }
 
-    let picked: { source: BookingDepositMatchSource; refId: string; amount: string; reason: string } | null = null;
+    const collectedCredits: BookingDepositReviewCredit[] = [];
+    const seenCreditKeys = new Set<string>();
+    const pushCredit = (c: BookingDepositReviewCredit) => {
+      const key = `${c.source}:${c.refId}`;
+      if (seenCreditKeys.has(key)) return;
+      seenCreditKeys.add(key);
+      collectedCredits.push(c);
+    };
+
     if (
       (booking.deposit_status === 'proposed' || booking.deposit_status === 'late_received') &&
       booking.deposit_proposed_source &&
       booking.deposit_proposed_ref_id &&
       booking.deposit_proposed_amount !== null
     ) {
-      picked = {
+      pushCredit({
         source: booking.deposit_proposed_source as BookingDepositMatchSource,
         refId: booking.deposit_proposed_ref_id,
-        amount: money(booking.deposit_proposed_amount).toFixed(),
-        reason: 'staged',
-      };
-    } else if (await isFinanceActive(ctx)) {
+        amount: money(booking.deposit_proposed_amount).toFixed(0),
+        reason: booking.deposit_proposed_source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
+      });
+    }
+
+    if (await isFinanceActive(ctx)) {
       const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
       if (legalEntityId) {
         const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
@@ -1238,39 +1429,40 @@ export const bookingCancelDepositForRefund = defineCommand({
             }
           }
           const reviews = allReviews.filter((e) => !claimedKeys.has(`${e.source}:${e.refId}`));
-          const preferred =
-            reviews.find((e) => e.reason === 'partial_collection') ??
-            reviews.find((e) => e.reason !== 'paid_collection') ??
-            reviews[0];
-          if (preferred) {
-            picked = {
-              source: preferred.source,
-              refId: preferred.refId,
-              amount: money(preferred.amount).toFixed(),
-              reason: preferred.reason,
-            };
-          } else {
-            const clean = allCleans.find((m) => !claimedKeys.has(`${m.source}:${m.refId}`));
-            if (clean) {
-              picked = {
-                source: clean.source,
-                refId: clean.refId,
-                amount: money(clean.amount).toFixed(),
-                reason: 'matched',
-              };
-            }
+          for (const e of reviews) {
+            pushCredit({
+              source: e.source,
+              refId: e.refId,
+              amount: money(e.amount).toFixed(0),
+              reason: e.reason,
+            });
+          }
+          for (const m of allCleans) {
+            if (claimedKeys.has(`${m.source}:${m.refId}`)) continue;
+            pushCredit({
+              source: m.source,
+              refId: m.refId,
+              amount: money(m.amount).toFixed(0),
+              reason: m.source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
+            });
           }
         }
       }
     }
 
-    if (!picked) {
+    if (collectedCredits.length === 0) {
       throw new DomainError(
         'BOOKING_DEPOSIT_LATE_MISSING',
         409,
         'Chưa ghi nhận khoản thanh toán hoặc tiền cọc lẻ nào để đánh dấu hoàn tiền cho lịch hẹn này',
       );
     }
+
+    const picked =
+      collectedCredits.find((c) => c.reason === 'partial_collection') ??
+      collectedCredits.find((c) => c.reason !== 'paid_collection') ??
+      collectedCredits[0]!;
+    const creditsJson = JSON.stringify(collectedCredits);
 
     const type = await eventTypeOf(ctx, booking.event_type_id);
     if (canCancelHold) {
@@ -1295,11 +1487,12 @@ export const bookingCancelDepositForRefund = defineCommand({
           deposit_proposed_at: ctx.now,
           deposit_proposed_source: picked.source,
           deposit_proposed_ref_id: picked.refId,
-          deposit_proposed_amount: picked.amount,
+          deposit_proposed_amount: money(picked.amount).toFixed(),
           deposit_dismissed_source: null,
           deposit_dismissed_ref_id: null,
           deposit_refund_marked_at: ctx.now,
           deposit_refund_marked_by: userId,
+          deposit_refund_credits: sql`${creditsJson}::jsonb`,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', booking.id)
@@ -1325,11 +1518,12 @@ export const bookingCancelDepositForRefund = defineCommand({
           deposit_proposed_at: booking.deposit_proposed_at ?? ctx.now,
           deposit_proposed_source: picked.source,
           deposit_proposed_ref_id: picked.refId,
-          deposit_proposed_amount: picked.amount,
+          deposit_proposed_amount: money(picked.amount).toFixed(),
           deposit_dismissed_source: null,
           deposit_dismissed_ref_id: null,
           deposit_refund_marked_at: ctx.now,
           deposit_refund_marked_by: userId,
+          deposit_refund_credits: sql`${creditsJson}::jsonb`,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', booking.id)
@@ -1353,6 +1547,7 @@ export const bookingCancelDepositForRefund = defineCommand({
       refId: picked.refId,
       receivedAmount: picked.amount,
       reason: picked.reason,
+      credits: collectedCredits,
     });
     return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
   },
@@ -1428,23 +1623,27 @@ export const bookingSendDepositReminder = defineCommand({
       throw new DomainError('BOOKING_DEPOSIT_REMINDER_ALREADY_SENT', 409, 'Lịch hẹn này đã được gửi email nhắc đặt cọc rồi');
     }
 
-    // Double-payment safety: refuse sending a payment reminder if Tingee already recorded a partial or paid collection.
+    // Double-payment safety: refuse sending a payment reminder if Finance already recorded ANY live Tingee
+    // paid/partial intent OR ANY bank credit (exact, wrong-amount, duplicate, or ambiguous) for this booking (#12388).
     const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
     if ((await isFinanceActive(ctx)) && legalEntityId) {
-      const lookup = await ctx.query<FinanceBookingDepositVietQrInfoResult>('finance.bank.booking_deposit_vietqr_info', {
-        bookingId: booking.id,
+      const hasSignal = await hasActiveDepositPaymentSignal(
+        ctx,
+        {
+          id: booking.id,
+          deposit_amount: booking.deposit_amount,
+          deposit_payment_code: booking.deposit_payment_code,
+          deposit_dismissed_source: booking.deposit_dismissed_source,
+          deposit_dismissed_ref_id: booking.deposit_dismissed_ref_id,
+          created_at: booking.created_at,
+        },
         legalEntityId,
-        paymentCode: booking.deposit_payment_code,
-        amount: money(booking.deposit_amount).toFixed(0),
-        currency: 'VND',
-        depositStatus: 'pending',
-        canShowPay: true,
-      });
-      if (lookup.status === 'ok' && (lookup.value.hasPartialCollection || lookup.value.paymentCollection?.status === 'paid')) {
+      );
+      if (hasSignal) {
         throw new DomainError(
           'BOOKING_DEPOSIT_NOT_PENDING',
           409,
-          'Lịch hẹn này đã ghi nhận khoản thu từ cổng thanh toán, hãy kiểm tra trước khi gửi nhắc đặt cọc',
+          'Lịch hẹn này đã ghi nhận giao dịch đặt cọc hoặc thanh toán một phần, hãy kiểm tra trước khi gửi nhắc đặt cọc',
         );
       }
     }
@@ -1565,6 +1764,9 @@ export const bookingDepositReminderSource = defineQuery({
         'b.deposit_currency',
         'b.deposit_payment_code',
         'b.deposit_expires_at',
+        'b.deposit_dismissed_source',
+        'b.deposit_dismissed_ref_id',
+        'b.created_at',
         'e.title',
         'e.slug',
       ])
@@ -1615,6 +1817,25 @@ export const bookingDepositReminderSource = defineQuery({
     const depositAmount = money(row.deposit_amount).toFixed(0);
     let hasVietQr = false;
     if ((await isFinanceActive(ctx)) && legalEntityId) {
+      const hasSignal = await hasActiveDepositPaymentSignal(
+        ctx,
+        {
+          id: row.id,
+          deposit_amount: row.deposit_amount,
+          deposit_payment_code: row.deposit_payment_code,
+          deposit_dismissed_source: row.deposit_dismissed_source,
+          deposit_dismissed_ref_id: row.deposit_dismissed_ref_id,
+          created_at: row.created_at,
+        },
+        legalEntityId,
+      );
+      if (hasSignal) {
+        throw new DomainError(
+          'BOOKING_DEPOSIT_NOT_PENDING',
+          409,
+          'Lịch hẹn này đã ghi nhận giao dịch đặt cọc hoặc thanh toán một phần, hãy kiểm tra trước khi nhắc đặt cọc',
+        );
+      }
       const lookup = await ctx.query<FinanceBookingDepositVietQrInfoResult>('finance.bank.booking_deposit_vietqr_info', {
         bookingId: row.id,
         legalEntityId,
@@ -1626,13 +1847,6 @@ export const bookingDepositReminderSource = defineQuery({
       });
       if (lookup.status === 'ok') {
         const info = lookup.value;
-        if (info.hasPartialCollection || info.paymentCollection?.status === 'paid') {
-          throw new DomainError(
-            'BOOKING_DEPOSIT_NOT_PENDING',
-            409,
-            'Lịch hẹn này đã ghi nhận khoản thu từ cổng thanh toán, hãy kiểm tra trước khi nhắc đặt cọc',
-          );
-        }
         const pcPending = info.paymentCollection?.status === 'pending' && Boolean(info.paymentCollection.qrData);
         const localQr =
           buildLocalBookingDepositVietQr({

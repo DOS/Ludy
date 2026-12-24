@@ -560,6 +560,8 @@ export const zBookingDepositInfo = z.strictObject({
   paymentCollection: zPublicPaymentCollectionView.nullable(),
   hasPartialCollection: z.boolean().optional(),
   reviewCredit: zBookingDepositReviewCredit.nullable().optional(),
+  reviewCredits: z.array(zBookingDepositReviewCredit).optional(),
+  refundCredits: z.array(zBookingDepositReviewCredit).nullable().optional(),
 });
 export type BookingDepositInfo = z.infer<typeof zBookingDepositInfo>;
 

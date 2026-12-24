@@ -613,20 +613,10 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
       </p>
     );
   } else if (b.status === 'cancelled') {
-    body =
-      b.deposit && (b.deposit.status === 'late_received' || b.deposit.status === 'refund_marked') ? (
-        <div className="space-y-3">
-          <p className="text-sm text-muted-foreground">{t('manage.isCancelled')}</p>
-          <PublicBookingDepositPanel bookingStatus={b.status} deposit={b.deposit} />
-        </div>
-      ) : (
-        <p className="text-sm text-muted-foreground">{t('manage.isCancelled')}</p>
-      );
+    body = <p className="text-sm text-muted-foreground">{t('manage.isCancelled')}</p>;
   } else if (b.status === 'deposit_expired') {
     body =
-      b.deposit && (b.deposit.status === 'late_received' || b.deposit.status === 'refund_marked') ? (
-        <PublicBookingDepositPanel bookingStatus={b.status} deposit={b.deposit} />
-      ) : (
+      b.deposit && (b.deposit.status === 'late_received' || b.deposit.status === 'refund_marked') ? null : (
         <p className="text-sm text-muted-foreground">{t('deposit.expiredMessage')}</p>
       );
   } else if (b.status === 'awaiting_deposit') {

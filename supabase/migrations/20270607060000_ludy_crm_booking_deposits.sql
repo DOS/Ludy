@@ -82,6 +82,7 @@ ALTER TABLE ludy_crm.booking
   ADD COLUMN IF NOT EXISTS deposit_paid_amount numeric(20,4),
   ADD COLUMN IF NOT EXISTS deposit_refund_marked_at timestamptz,
   ADD COLUMN IF NOT EXISTS deposit_refund_marked_by uuid REFERENCES ludy_kernel.user_account(id),
+  ADD COLUMN IF NOT EXISTS deposit_refund_credits jsonb,
   ADD COLUMN IF NOT EXISTS deposit_reminded_at timestamptz,
   ADD COLUMN IF NOT EXISTS deposit_reminded_by uuid;
 
@@ -206,6 +207,7 @@ GRANT UPDATE (
   deposit_paid_amount,
   deposit_refund_marked_at,
   deposit_refund_marked_by,
+  deposit_refund_credits,
   deposit_reminded_at,
   deposit_reminded_by
 ) ON ludy_crm.booking TO ludy_tenant;
@@ -269,7 +271,8 @@ BEGIN
      AND NEW.deposit_paid_ref_id IS NOT DISTINCT FROM OLD.deposit_paid_ref_id
      AND NEW.deposit_paid_amount IS NOT DISTINCT FROM OLD.deposit_paid_amount
      AND NEW.deposit_refund_marked_at IS NOT DISTINCT FROM OLD.deposit_refund_marked_at
-     AND NEW.deposit_refund_marked_by IS NOT DISTINCT FROM OLD.deposit_refund_marked_by THEN
+     AND NEW.deposit_refund_marked_by IS NOT DISTINCT FROM OLD.deposit_refund_marked_by
+     AND NEW.deposit_refund_credits IS NOT DISTINCT FROM OLD.deposit_refund_credits THEN
     RETURN NEW;
   END IF;
 
@@ -296,7 +299,8 @@ BEGIN
        OR NEW.deposit_paid_ref_id IS DISTINCT FROM OLD.deposit_paid_ref_id
        OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_paid_amount
        OR NEW.deposit_refund_marked_at IS DISTINCT FROM OLD.deposit_refund_marked_at
-       OR NEW.deposit_refund_marked_by IS DISTINCT FROM OLD.deposit_refund_marked_by THEN
+       OR NEW.deposit_refund_marked_by IS DISTINCT FROM OLD.deposit_refund_marked_by
+       OR NEW.deposit_refund_credits IS DISTINCT FROM OLD.deposit_refund_credits THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_IMMUTABLE'
         USING ERRCODE = '42501', DETAIL = 'confirmed booking deposit facts cannot be modified';
     END IF;
@@ -317,7 +321,8 @@ BEGIN
        OR NEW.deposit_paid_ref_id IS DISTINCT FROM OLD.deposit_paid_ref_id
        OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_paid_amount
        OR NEW.deposit_refund_marked_at IS DISTINCT FROM OLD.deposit_refund_marked_at
-       OR NEW.deposit_refund_marked_by IS DISTINCT FROM OLD.deposit_refund_marked_by THEN
+       OR NEW.deposit_refund_marked_by IS DISTINCT FROM OLD.deposit_refund_marked_by
+       OR NEW.deposit_refund_credits IS DISTINCT FROM OLD.deposit_refund_credits THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_IMMUTABLE'
         USING ERRCODE = '42501', DETAIL = 'refund-marked booking deposit facts cannot be modified';
     END IF;
@@ -509,6 +514,7 @@ BEGIN
        OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_paid_amount
        OR NEW.deposit_refund_marked_at IS DISTINCT FROM OLD.deposit_refund_marked_at
        OR NEW.deposit_refund_marked_by IS DISTINCT FROM OLD.deposit_refund_marked_by
+       OR NEW.deposit_refund_credits IS DISTINCT FROM OLD.deposit_refund_credits
        OR NEW.deposit_expired_at IS DISTINCT FROM OLD.deposit_expired_at THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
         USING ERRCODE = '42501', DETAIL = 'cancelling a pending deposit hold cannot mutate deposit settlement columns';
@@ -532,6 +538,7 @@ BEGIN
      AND NEW.deposit_paid_amount IS NOT DISTINCT FROM OLD.deposit_paid_amount
      AND NEW.deposit_refund_marked_at IS NOT DISTINCT FROM OLD.deposit_refund_marked_at
      AND NEW.deposit_refund_marked_by IS NOT DISTINCT FROM OLD.deposit_refund_marked_by
+     AND NEW.deposit_refund_credits IS NOT DISTINCT FROM OLD.deposit_refund_credits
      AND NEW.deposit_expired_at IS NOT DISTINCT FROM OLD.deposit_expired_at THEN
     RETURN NEW;
   END IF;
@@ -688,7 +695,21 @@ BEGIN
           AND i.reference_kind = 'deposit'
           AND (i.reference_id = v_bk.id::text OR (v_bk.deposit_payment_code IS NOT NULL AND i.reference_id = v_bk.deposit_payment_code))
           AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
+          AND NOT (v_bk.deposit_dismissed_source = 'payment_collection' AND v_bk.deposit_dismissed_ref_id = i.id)
       ) INTO v_has_partial;
+
+      IF NOT v_has_partial AND v_bk.deposit_payment_code IS NOT NULL THEN
+        SELECT EXISTS (
+          SELECT 1 FROM ludy_finance.bank_line bl
+          WHERE bl.org_id = v_org
+            AND (v_default_entity_id IS NULL OR bl.legal_entity_id = v_default_entity_id)
+            AND pg_catalog.left(bl.bank_account, 4) <> '1122'
+            AND bl.amount > 0
+            AND bl.value_date >= (v_bk.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+            AND pg_catalog.upper(COALESCE(bl.description, '') || ' ' || COALESCE(bl.bank_ref, '')) ~ ('(^|[^A-Z0-9])' || v_bk.deposit_payment_code || '([^A-Z0-9]|$)')
+            AND NOT (v_bk.deposit_dismissed_source = 'bank_feed' AND v_bk.deposit_dismissed_ref_id = bl.id)
+        ) INTO v_has_partial;
+      END IF;
     END IF;
 
     v_can_show_pay :=
@@ -876,7 +897,21 @@ BEGIN
           AND i.reference_kind = 'deposit'
           AND (i.reference_id = v_bk.id::text OR (v_bk.deposit_payment_code IS NOT NULL AND i.reference_id = v_bk.deposit_payment_code))
           AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
+          AND NOT (v_bk.deposit_dismissed_source = 'payment_collection' AND v_bk.deposit_dismissed_ref_id = i.id)
       ) INTO v_has_partial;
+
+      IF NOT v_has_partial AND v_bk.deposit_payment_code IS NOT NULL THEN
+        SELECT EXISTS (
+          SELECT 1 FROM ludy_finance.bank_line bl
+          WHERE bl.org_id = v_org
+            AND (v_default_entity_id IS NULL OR bl.legal_entity_id = v_default_entity_id)
+            AND pg_catalog.left(bl.bank_account, 4) <> '1122'
+            AND bl.amount > 0
+            AND bl.value_date >= (v_bk.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+            AND pg_catalog.upper(COALESCE(bl.description, '') || ' ' || COALESCE(bl.bank_ref, '')) ~ ('(^|[^A-Z0-9])' || v_bk.deposit_payment_code || '([^A-Z0-9]|$)')
+            AND NOT (v_bk.deposit_dismissed_source = 'bank_feed' AND v_bk.deposit_dismissed_ref_id = bl.id)
+        ) INTO v_has_partial;
+      END IF;
     END IF;
 
     v_can_show_pay :=

@@ -1083,7 +1083,55 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     expect(wrongRefunded.bookingStatus).toBe('cancelled');
     expect(wrongRefunded.depositStatus).toBe('refund_marked');
     expect(wrongRefunded.proposedAmount).toBe('180000');
+    expect(wrongRefunded.refundCredits).toHaveLength(1);
+    expect(wrongRefunded.refundCredits?.[0]?.refId).toBe(wrongLine);
     expect(wrongRefunded.paidAt).toBeNull();
+
+    //     - Wrong-amount / duplicate bank transfers ALSO withhold public VietQR + bankNote and refuse deposit reminders
+    //       even while the hold window is still active (reset expiry into the future so we test payment-signal refusal, not expiry)!
+    await admin((c) =>
+      c.query("UPDATE ludy_crm.booking SET deposit_expires_at = now() + interval '20 minutes' WHERE org_id = $1 AND id = $2", [
+        o.orgId,
+        bDupBank.bookingId,
+      ]),
+    );
+    const dupPublic = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: bDupBank.token });
+    expect(dupPublic?.deposit?.vietQr).toBeNull();
+    expect(dupPublic?.deposit?.bankNote).toBeNull();
+    expect(dupPublic?.deposit?.hasPartialCollection).toBe(true);
+    await expect(
+      rt.execute('crm.booking.send_deposit_reminder', { bookingId: bDupBank.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_DEPOSIT_NOT_PENDING' });
+
+    //     - Duplicate-refund persists BOTH duplicate bank credits (neither disappears) and records refund_marked immutably!
+    const dupRefunded = await rt.execute<BookingDepositInfo>(
+      'crm.booking.cancel_deposit_for_refund',
+      { bookingId: bDupBank.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(dupRefunded.bookingStatus).toBe('cancelled');
+    expect(dupRefunded.depositStatus).toBe('refund_marked');
+    expect(dupRefunded.paidAt).toBeNull();
+    expect(dupRefunded.refundCredits?.map((c) => c.refId).sort()).toEqual([dupLine1, dupLine2].sort());
+    expect(dupRefunded.refundCredits?.every((c) => c.amount === '250000')).toBe(true);
+
+    //     - Second transfer arriving while deposit is ALREADY proposed surfaces in reviewCredits on deposit_info & sync!
+    const secondOnProposed = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, secondOnProposed, o.legalEntityId, randomUUID(), `SECOND ${bBankSweep.paymentCode}`, `dedupe-${secondOnProposed}`],
+      ),
+    );
+    const proposedDupInfo = await rt.query<BookingDepositInfo>(
+      'crm.booking.deposit_info',
+      { bookingId: bBankSweep.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(proposedDupInfo.depositStatus).toBe('proposed');
+    expect(proposedDupInfo.reviewCredits?.some((c) => c.refId === secondOnProposed)).toBe(true);
 
     // 3e. Dismissed paid Tingee match -> excluded from collected lock so BOTH cancel AND expiry succeed cleanly.
     const bDismissTingeeCancel = await createHeldBooking(10, 'dismiss-tingee-cancel');

@@ -167,7 +167,9 @@ export function BookingDepositPanel({
   const isRefundMarked = depositStatus === 'refund_marked';
   const isExpired = depositStatus === 'expired' || (bookingStatus === 'deposit_expired' && !isLateReceived && !isRefundMarked);
   const hasPartialCollection = info?.hasPartialCollection === true;
-  const reviewCredit = info?.reviewCredit ?? null;
+  const reviewCredits = info?.reviewCredits ?? (info?.reviewCredit ? [info.reviewCredit] : []);
+  const reviewCredit = reviewCredits[0] ?? null;
+  const refundCredits = info?.refundCredits ?? null;
 
   const pc = info?.paymentCollection ?? null;
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
@@ -303,18 +305,26 @@ export function BookingDepositPanel({
         </>
       )}
 
-      {(reviewCredit || (isPending && hasPartialCollection)) && !isPaid && !isRefundMarked && (
+      {(reviewCredits.length > 0 || (isPending && hasPartialCollection)) && !isRefundMarked && (
         <div className="space-y-2 rounded-md border border-border bg-background p-3 text-xs" data-testid="booking-deposit-partial-note">
-          <p className="font-medium text-foreground">{t('deposit.reviewCreditTitle')}</p>
-          <p className="text-muted-foreground">
-            {reviewCredit
-              ? t('deposit.reviewCreditHint', {
-                  amount: formatMoney(reviewCredit.amount, locale, currency),
-                  code: paymentCode ?? '',
-                })
-              : t('deposit.partialCollectionNote')}
+          <p className="font-medium text-foreground">
+            {isPaid || isProposed ? t('deposit.reviewDuplicateTitle') : t('deposit.reviewCreditTitle')}
           </p>
-          {canEdit && (
+          {reviewCredits.length > 0 ? (
+            <ul className="space-y-1 text-muted-foreground">
+              {reviewCredits.map((credit) => (
+                <li key={`${credit.source}:${credit.refId}`} className="tabular-nums">
+                  {t('deposit.reviewCreditHint', {
+                    amount: formatMoney(credit.amount, locale, currency),
+                    code: paymentCode ?? '',
+                  })}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-muted-foreground">{t('deposit.partialCollectionNote')}</p>
+          )}
+          {canEdit && !isPaid && (
             <Button
               type="button"
               size="sm"
@@ -510,9 +520,16 @@ export function BookingDepositPanel({
       )}
 
       {isRefundMarked && (
-        <p className="text-xs text-muted-foreground" data-testid="booking-deposit-refund-marked">
-          {t('deposit.refundMarkedNote', { date: refundMarkedAt ? formatDateTime(refundMarkedAt, locale) : '' })}
-        </p>
+        <div className="space-y-1 text-xs text-muted-foreground" data-testid="booking-deposit-refund-marked">
+          <p>{t('deposit.refundMarkedNote', { date: refundMarkedAt ? formatDateTime(refundMarkedAt, locale) : '' })}</p>
+          {refundCredits && refundCredits.length > 0 && (
+            <p className="tabular-nums">
+              {t('deposit.refundCreditsList', {
+                items: refundCredits.map((c) => formatMoney(c.amount, locale, currency)).join(', '),
+              })}
+            </p>
+          )}
+        </div>
       )}
 
       {(isExpired || (bookingStatus === 'cancelled' && depositStatus === 'pending')) && (

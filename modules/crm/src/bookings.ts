@@ -647,6 +647,9 @@ export const bookingMailData = defineCommand({
         'deposit_currency',
         'deposit_payment_code',
         'deposit_expires_at',
+        'deposit_dismissed_source',
+        'deposit_dismissed_ref_id',
+        'created_at',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bookingId)
@@ -666,43 +669,43 @@ export const bookingMailData = defineCommand({
       new Date(booking.deposit_expires_at).getTime() > ctx.now.getTime()
     ) {
       depositPayable = true;
-      // Also fail closed if Finance already recorded a live Tingee paid or partial collection for this booking.
-      const refs = [input.bookingId, booking.deposit_payment_code];
-      const hasFinance = await ctx.trx
-        .selectFrom('ludy_kernel.org_module')
-        .select('module')
-        .where('org_id', '=', ctx.orgId)
-        .where('module', '=', 'finance')
-        .where('status', '=', 'active')
-        .executeTakeFirst();
-      if (hasFinance) {
-        const le = await ctx.trx
-          .selectFrom('ludy_kernel.legal_entity')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .orderBy('is_default', 'desc')
-          .orderBy('created_at', 'asc')
-          .limit(1)
-          .executeTakeFirst();
-        if (le) {
-          const info = await ctx.query<{ hasPartialCollection?: boolean; paymentCollection?: { status: string } | null }>(
-            'finance.bank.booking_deposit_vietqr_info',
-            {
-              bookingId: input.bookingId,
-              legalEntityId: le.id,
-              paymentCode: booking.deposit_payment_code,
-              amount: money(booking.deposit_amount).toFixed(0),
-              currency: 'VND',
-              depositStatus: 'pending',
-              canShowPay: true,
-            },
-          );
-          if (info.status === 'ok' && (info.value.hasPartialCollection || info.value.paymentCollection?.status === 'paid')) {
+      // Fail closed at mail send time if Finance already recorded ANY live Tingee paid/partial intent OR ANY
+      // bank credit (exact, wrong-amount, duplicate, or ambiguous) carrying this booking's code (#12388).
+      if (await isFinanceActive(ctx)) {
+        const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+        if (legalEntityId) {
+          const matchLookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
+            bookings: [
+              {
+                bookingId: input.bookingId,
+                legalEntityId,
+                paymentCode: booking.deposit_payment_code,
+                amount: money(booking.deposit_amount).toFixed(0),
+                currency: 'VND',
+                createdOn: vietnamDayOf(booking.created_at),
+              },
+            ],
+          });
+          if (matchLookup.status !== 'ok' || matchLookup.value.truncated === true) {
             depositPayable = false;
+          } else {
+            const hasSignal =
+              matchLookup.value.matches.some(
+                (m) =>
+                  m.bookingId === input.bookingId &&
+                  !(booking.deposit_dismissed_source === m.source && booking.deposit_dismissed_ref_id === m.refId),
+              ) ||
+              (matchLookup.value.reviewEntries ?? []).some(
+                (e) =>
+                  e.bookingId === input.bookingId &&
+                  !(booking.deposit_dismissed_source === e.source && booking.deposit_dismissed_ref_id === e.refId),
+              );
+            if (hasSignal) {
+              depositPayable = false;
+            }
           }
         }
       }
-      void refs;
     }
     return {
       // A mail of an earlier revision (sent after a move) carries no link: links of earlier revisions are dead.
