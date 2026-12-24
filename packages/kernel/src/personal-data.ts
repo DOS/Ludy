@@ -6677,6 +6677,56 @@ export const personalDataErase = defineCommand({
          WHERE cpl.org_id = ${ctx.orgId}::uuid
            AND cpl.revoked_at IS NULL
            AND cpl.party_id IN (SELECT id FROM cluster)`.execute(ctx.trx);
+      // Cross-channel attribution (#12390): scrub optional UTM/source_ref_id/referrer_host on attribution_touch rows
+      // belonging to erased person parties while preserving source_kind and structural keys for aggregate funnel counts.
+      await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', ${ctx.orgId}, true)`.execute(ctx.trx);
+      try {
+        const { rows: clearedAttributionTouches } = await sql<{ id: string }>`
+          UPDATE ludy_crm.attribution_touch t
+             SET source_ref_id = NULL,
+                 utm_source = NULL,
+                 utm_medium = NULL,
+                 utm_campaign = NULL,
+                 utm_content = NULL,
+                 referrer_host = NULL,
+                 updated_at = ${ctx.now}
+           WHERE t.org_id = ${ctx.orgId}::uuid
+             AND (
+               t.source_ref_id IS NOT NULL
+               OR t.utm_source IS NOT NULL
+               OR t.utm_medium IS NOT NULL
+               OR t.utm_campaign IS NOT NULL
+               OR t.utm_content IS NOT NULL
+               OR t.referrer_host IS NOT NULL
+             )
+             AND t.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                WHERE lp.org_id = t.org_id
+                  AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                  AND lp.kind = 'person'
+             )
+           RETURNING t.id`.execute(ctx.trx);
+        add('ludy_crm.attribution_touch.utm_source', clearedAttributionTouches.length);
+      } finally {
+        await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
+      }
+      // Cross-channel attribution (#12390): also scrub raw UTM/referrer JSON stored on conversations linked to erased person parties.
+      const { rows: clearedConversationAttribution } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.conversation c
+           SET attribution = NULL,
+               updated_at = ${ctx.now}
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND c.attribution IS NOT NULL
+           AND c.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = c.org_id
+                AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                AND lp.kind = 'person'
+           )
+         RETURNING c.id`.execute(ctx.trx);
+      add('ludy_kernel.conversation.attribution', clearedConversationAttribution.length);
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).
@@ -6700,6 +6750,15 @@ export const personalDataErase = defineCommand({
            AND payload IS NOT NULL
         RETURNING id`.execute(ctx.trx);
       add('ludy_kernel.mail_message.payload', clearedRebookMails.length);
+      // Clear optional UTM attribution snapshot on erased bookings (#12390).
+      const { rows: clearedBookingAttribution } = await sql<{ id: string }>`
+        UPDATE ludy_crm.booking
+           SET attribution = NULL
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ANY(${bookings.map((b) => b.id)}::uuid[])
+           AND attribution IS NOT NULL
+        RETURNING id`.execute(ctx.trx);
+      add('ludy_crm.booking.attribution', clearedBookingAttribution.length);
     }
     // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking, of its own record or of one of its contact points: the words go with
     // a forgotten contact too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).
@@ -10935,6 +10994,37 @@ export const personalDataErase = defineCommand({
       const { rows: erasedMatchingConvAttachments } = await sql<{ rows: number }>`
         SELECT ludy_kernel.personal_data_erase_conversation_attachments(NULL::uuid[], ${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
       add('ludy_kernel.conversation_attachment.file_name', Number(erasedMatchingConvAttachments[0]?.rows ?? 0));
+
+      // Cross-channel attribution (#12390): scrub raw UTM/referrer JSON on any conversation (including unlinked
+      // party_id IS NULL web-chat threads) whose attribution JSON, identity, or messages match the erased subject.
+      const convAttrJsonMatch = projectSavedViewFiltersMatch(probe, sql.ref('c.attribution'));
+      const convAttrIdentityMatch = sql<boolean>`EXISTS (
+        SELECT 1
+          FROM ludy_kernel.conversation_identity ci
+         WHERE ci.org_id = c.org_id
+           AND ci.id = c.identity_id
+           AND (
+             ${freeTextMatch(probe, sql.ref('ci.display_name'))}
+             OR ${match('email', 'ci.external_user_id') ?? never}
+             OR ${match('phone', 'ci.external_user_id') ?? never}
+           )
+      )`;
+      const convAttrMessageMatch = sql<boolean>`EXISTS (
+        SELECT 1
+          FROM ludy_kernel.conversation_message cm
+         WHERE cm.org_id = c.org_id
+           AND cm.conversation_id = c.id
+           AND ${freeTextMatch(probe, sql.ref('cm.body'))}
+      )`;
+      const { rows: clearedMatchedConvAttribution } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.conversation c
+           SET attribution = NULL,
+               updated_at = ${ctx.now}
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND c.attribution IS NOT NULL
+           AND (${convAttrJsonMatch} OR ${convAttrIdentityMatch} OR ${convAttrMessageMatch})
+         RETURNING c.id`.execute(ctx.trx);
+      add('ludy_kernel.conversation.attribution', clearedMatchedConvAttribution.length);
 
       // Wake-driven Dy pre-meeting brief drafts quoting the probe in summary, points, or facts (#9751): redact inside !shortNumber.
       const briefSummaryMatch = freeTextMatch(probe, sql.ref('pb.summary'));

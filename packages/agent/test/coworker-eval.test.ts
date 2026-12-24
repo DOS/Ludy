@@ -483,6 +483,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    attributionBrief: async () => ({
+      output: {
+        summary: 'Trong 30 ngay qua, ty le chuyen doi tong dat 20.0% tu cac kenh thu khach.',
+        takeaways: [
+          'Tiep tuc theo doi hieu qua tung nguon UTM trong ky 30 ngay.',
+          'Tap trung toi uu kenh mang lai ty le chuyen doi 20.0%.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     taskTitle: async () => ({
       output: { title: 'Gửi báo giá gói dịch vụ tháng cho khách' },
       usage: zeroUsage,

@@ -940,6 +940,9 @@ BEGIN
   END IF;
 
   PERFORM pg_catalog.set_config('ludy.org_purge', v_org::text, true);
+  DELETE FROM ludy_crm.attribution_touch t WHERE t.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_crm.attribution_touch', v_n);
   DELETE FROM ludy_email.campaign_link cl WHERE cl.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.campaign_link', v_n);
