@@ -183,6 +183,8 @@ export const SITE_LOGS_MESSAGES_VI = {
   'teamwork.siteLogs.queue.errorTooLarge': 'Ảnh vượt quá giới hạn tối đa 10 MB.',
   'teamwork.siteLogs.queue.errorEmpty': 'Tệp ảnh trống hoặc không đọc được.',
   'teamwork.siteLogs.queue.errorInvalidSource': 'Đường dẫn tệp ảnh trên thiết bị không hợp lệ.',
+  'teamwork.siteLogs.queue.errorIntegrityMismatch':
+    'Tệp ảnh trên thiết bị đã thay đổi so với lúc xếp hàng. Đã hủy tải lên để tránh gửi nhầm ảnh.',
   'teamwork.siteLogs.queue.errorPhotoLimit': 'Nhật ký đã đủ tối đa 20 ảnh.',
   'teamwork.siteLogs.queue.errorQueueFull': 'Hàng đợi ảnh ngoại tuyến đã đầy (tối đa 20 ảnh).',
   'teamwork.siteLogs.queue.errorForbidden': 'Bạn không có quyền tải ảnh lên nhật ký này.',
@@ -437,6 +439,8 @@ export const SITE_LOGS_MESSAGES_EN: Record<keyof typeof SITE_LOGS_MESSAGES_VI, s
   'teamwork.siteLogs.queue.errorTooLarge': 'Photo exceeds the 10 MB maximum limit.',
   'teamwork.siteLogs.queue.errorEmpty': 'Photo file is empty or unreadable.',
   'teamwork.siteLogs.queue.errorInvalidSource': 'Device photo URI is invalid.',
+  'teamwork.siteLogs.queue.errorIntegrityMismatch':
+    'Local photo file changed after it was queued. Upload was refused to prevent sending the wrong photo.',
   'teamwork.siteLogs.queue.errorPhotoLimit': 'This site log already has the maximum 20 photos.',
   'teamwork.siteLogs.queue.errorQueueFull': 'Offline photo queue is full (max 20 photos).',
   'teamwork.siteLogs.queue.errorForbidden': 'You do not have permission to upload photos to this log.',

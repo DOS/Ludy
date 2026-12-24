@@ -632,8 +632,8 @@ export const EXPORT_TABLES = {
   'sign.bulk_send': { from: 'ludy_sign.bulk_send', omit: [] },
   'sign.bulk_send_recipient': { from: 'ludy_sign.bulk_send_recipient', omit: [] },
   'sign.ca_signing_request': {
-    from: '(SELECT r.* FROM ludy_sign.ca_signing_request r WHERE ludy_sign.is_exportable_envelope_id(r.org_id, r.envelope_id))',
-    omit: ['idempotency_key'],
+    from: "(SELECT r.org_id, r.id, r.envelope_id, r.signer_id, r.ca_connection_id, r.provider, r.digest_sha256, CASE WHEN r.member_ca_connection_id IS NOT NULL THEN 'personal-ca' ELSE r.cert_ref END AS cert_ref, CASE WHEN r.member_ca_connection_id IS NOT NULL THEN NULL ELSE r.external_tx_id END AS external_tx_id, r.status, r.retry_safety, CASE WHEN r.member_ca_connection_id IS NOT NULL THEN NULL ELSE r.challenge_code END AS challenge_code, r.error_code, r.sub_filter, r.pades_file_id, r.pades_storage_key, r.pades_generation, r.pades_sha256, r.poll_attempts, r.next_poll_at, r.signed_at, r.created_by, r.created_at, r.updated_at FROM ludy_sign.ca_signing_request r WHERE ludy_sign.is_exportable_envelope_id(r.org_id, r.envelope_id))",
+    omit: [],
   },
   'sign.org_stamp': { from: 'ludy_sign.org_stamp', omit: [] },
   'sign.playbook_rule': { from: 'ludy_sign.playbook_rule', omit: [] },

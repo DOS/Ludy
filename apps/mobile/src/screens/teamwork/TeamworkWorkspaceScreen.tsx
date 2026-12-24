@@ -141,6 +141,10 @@ import {
   type ProjectBoqTarget,
 } from './ProjectBoqSheet.tsx';
 import {
+  ProjectSubcontractsSheet,
+  type ProjectSubcontractsTarget,
+} from './ProjectSubcontractsSheet.tsx';
+import {
   ProjectFieldOpsSheet,
   type ProjectFieldOpsTarget,
 } from './ProjectFieldOpsSheet.tsx';
@@ -389,6 +393,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [snagsWarrantyRefreshToken, setSnagsWarrantyRefreshToken] = useState(0);
   const [boqTarget, setBoqTarget] = useState<ProjectBoqTarget | null>(null);
   const [boqRefreshToken, setBoqRefreshToken] = useState(0);
+  const [subcontractsTarget, setSubcontractsTarget] =
+    useState<ProjectSubcontractsTarget | null>(null);
+  const [subcontractsRefreshToken, setSubcontractsRefreshToken] = useState(0);
   const [proofsTarget, setProofsTarget] = useState<ProjectProofsTarget | null>(null);
   const [proofsRefreshToken, setProofsRefreshToken] = useState(0);
   const [siteLogsTarget, setSiteLogsTarget] = useState<ProjectSiteLogsTarget | null>(null);
@@ -535,6 +542,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setFieldOpsTarget(null);
       setSnagsWarrantyTarget(null);
       setBoqTarget(null);
+      setSubcontractsTarget(null);
       setProofsTarget(null);
       setSiteLogsTarget(null);
       setTaskDetailData(null);
@@ -2109,6 +2117,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       if (boqTarget) {
         setBoqRefreshToken((v) => v + 1);
+      }
+      if (subcontractsTarget) {
+        setSubcontractsRefreshToken((v) => v + 1);
       }
       if (proofsTarget) {
         setProofsRefreshToken((v) => v + 1);
@@ -6942,6 +6953,29 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             onKernelError={(err) => void session.reportKernelError(err)}
             onBack={() => setBoqTarget(null)}
           />
+        ) : subcontractsTarget && subcontractsTarget.canManage ? (
+          <ProjectSubcontractsSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${subcontractsTarget.projectId}`}
+            client={client}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={subcontractsTarget.projectId}
+            projectName={subcontractsTarget.projectName}
+            projectStatus={subcontractsTarget.projectStatus}
+            canManage={subcontractsTarget.canManage}
+            locale={locale}
+            todayIso={todayIso}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={subcontractsRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setSubcontractsTarget(null)}
+          />
         ) : proofsTarget ? (
           <ProjectProofsSheet
             key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${proofsTarget.projectId}`}
@@ -7168,6 +7202,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setSelectedProjectId(projectId);
@@ -7178,6 +7213,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setSelectedProjectId(null);
@@ -7188,6 +7224,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSelectedTaskTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setFieldOpsTarget(target);
@@ -7196,6 +7233,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSelectedTaskTarget(null);
               setFieldOpsTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setSnagsWarrantyTarget(target);
@@ -7204,15 +7242,27 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSelectedTaskTarget(null);
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
+              setSubcontractsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(null);
               setBoqTarget(target);
+            }}
+            onOpenSubcontracts={(target) => {
+              if (!target.canManage) return;
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(null);
+              setSubcontractsTarget(target);
             }}
             onOpenProofs={(target) => {
               setSelectedTaskTarget(null);
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
               setSiteLogsTarget(null);
               setProofsTarget(target);
             }}
@@ -7221,6 +7271,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setSubcontractsTarget(null);
               setProofsTarget(null);
               setSiteLogsTarget(target);
             }}

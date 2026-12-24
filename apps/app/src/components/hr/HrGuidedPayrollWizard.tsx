@@ -402,6 +402,13 @@ export function HrGuidedPayrollWizard({
   const [sendEmails, setSendEmails] = useState(false);
   const [notifyChat, setNotifyChat] = useState(false);
   const [stepUpOpen, setStepUpOpen] = useState(false);
+  const stepUpCancelledRef = useRef(false);
+  useEffect(() => {
+    stepUpCancelledRef.current = false;
+    return () => {
+      stepUpCancelledRef.current = true;
+    };
+  }, []);
   const [approveConflictError, setApproveConflictError] = useState(false);
   const [retryPublishRunId, setRetryPublishRunId] = useState<string | null>(null);
   const [publishResult, setPublishResult] = useState<HrPayrollGuidedPublishPayslipsResult | null>(null);
@@ -729,6 +736,7 @@ export function HrGuidedPayrollWizard({
     onError: async (err, _vars, ctx) => {
       if (ctx?.token !== scopeTokenRef.current) return;
       if (isStepUpRequired(err)) {
+        stepUpCancelledRef.current = false;
         setStepUpOpen(true);
         return;
       }
@@ -800,6 +808,7 @@ export function HrGuidedPayrollWizard({
     setQuickInitial(null);
     setQuickInvalid(false);
     setAcceptFlags(false);
+    stepUpCancelledRef.current = true;
     setStepUpOpen(false);
     setApproveConflictError(false);
     setRetryPublishRunId(null);
@@ -2288,10 +2297,12 @@ export function HrGuidedPayrollWizard({
                     <StepUpPrompt
                       action={t('step3.approveStepUpAction', { month: data.month })}
                       onVerified={() => {
+                        if (stepUpCancelledRef.current) return;
                         setStepUpOpen(false);
                         handleApproveClick();
                       }}
                       onCancel={() => {
+                        stepUpCancelledRef.current = true;
                         setStepUpOpen(false);
                         approveMut.reset();
                       }}

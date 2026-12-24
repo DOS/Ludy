@@ -1359,6 +1359,17 @@ export async function uploadSingleSiteLogPhoto(
   }
 
   const sha256 = await computeBytesSha256Hex(deps.crypto, loaded.bytes);
+  const expectedSha256 = input.item.sha256?.trim().toLowerCase() ?? '';
+  if (expectedSha256 && sha256.toLowerCase() !== expectedSha256) {
+    return {
+      ok: false,
+      kind: 'permanent',
+      code: 'LOCAL_FILE_INTEGRITY_MISMATCH',
+      message: null,
+      retryAfterSeconds: null,
+      ambiguous: false,
+    };
+  }
   const uploadHeaderFilename = buildSiteLogUploadHeaderFilename(
     input.item.filename,
     loaded.mimeType,

@@ -71,6 +71,16 @@ const SYNC_RETRY_CHUNK_SIZE = 25;
 const LATE_MATCH_WINDOW_MS = 30 * 86_400_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+async function bookingDepositHasCollection(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  bookingId: string,
+): Promise<boolean | null> {
+  const { rows } = await sql<{ collected: boolean | null }>`
+    SELECT ludy_crm.booking_deposit_has_collection(${ctx.orgId}::uuid, ${bookingId}::uuid) AS collected
+  `.execute(ctx.trx);
+  return rows[0]?.collected ?? null;
+}
+
 async function queryFinanceDepositMatchesResilient(
   ctx: Pick<QueryContext, 'query'>,
   candidates: readonly FinanceBookingDepositMatchCandidate[],
@@ -615,6 +625,8 @@ async function loadBookingDepositInfo(
   let financeInfo: FinanceBookingDepositVietQrInfoResult | null = null;
   let reviewCredits: BookingDepositReviewCredit[] = [];
   let hasUnsyncedCredit = false;
+  let financeOffPartialCollection = false;
+  let financeOffUnknownCollection = false;
   const financeOn = await isFinanceActive(ctx);
   if (
     financeOn &&
@@ -771,12 +783,25 @@ async function loadBookingDepositInfo(
         }
       }
     }
+  } else if (
+    !financeOn &&
+    ctx.installed('finance') &&
+    row.status === 'awaiting_deposit' &&
+    depositStatus === 'pending' &&
+    row.deposit_currency === 'VND' &&
+    row.deposit_amount !== null
+  ) {
+    // Keep staff deposit panel consistent with public booking_status/booking_manage_view when Finance is off (#12537).
+    const collected = await bookingDepositHasCollection(ctx, row.id);
+    if (collected === true) financeOffPartialCollection = true;
+    else if (collected === null) financeOffUnknownCollection = true;
   }
 
   const abnormalReviewCredits = reviewCredits.filter((c) => c.reason !== 'manual_settlement_candidate');
   const reviewCredit = abnormalReviewCredits[0] ?? null;
-  const hasPartialCollection = financeInfo?.hasPartialCollection ?? false;
-  const withholdPay = !canShowPay || hasPartialCollection || reviewCredit !== null || hasUnsyncedCredit;
+  const hasPartialCollection = (financeInfo?.hasPartialCollection ?? false) || financeOffPartialCollection;
+  const withholdPay =
+    !canShowPay || hasPartialCollection || financeOffUnknownCollection || reviewCredit !== null || hasUnsyncedCredit;
   const rawPc = financeInfo?.paymentCollection ?? null;
   const paymentCollection: PublicPaymentCollectionView | null =
     withholdPay && rawPc?.status === 'pending' ? null : rawPc;
@@ -853,6 +878,7 @@ export const bookingExpireDeposits = defineCommand({
   sideEffect: 'external',
   access: 'system',
   handler: async (ctx): Promise<{ expired: number; bookingIds: string[]; proposed?: number; truncated?: boolean }> => {
+    const financeInstalled = ctx.installed('finance');
     const financeOn = await isFinanceActive(ctx);
     const legalEntityId = financeOn ? await resolveQuoteIssuerEntityId(ctx) : null;
 
@@ -981,6 +1007,33 @@ export const bookingExpireDeposits = defineCommand({
               await ctx.activity('kernel.party', row.party_id, 'crm.booking.deposit_proposed', 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã');
             }
             proposedIds.push(row.id);
+          }
+        }
+      } else if (financeInstalled) {
+        // When Finance is switched off for the org mid-hold (or no issuer entity resolved), ctx.query into Finance
+        // returns `not_installed`. Still protect bookings that already received a Tingee collection or bank-feed credit
+        // via the SECURITY INVOKER guard `ludy_crm.booking_deposit_has_collection` (#12537, #12388), failing closed on NULL.
+        const candidateIds = due
+          .filter(
+            (row) =>
+              row.deposit_currency === 'VND' &&
+              row.deposit_payment_code &&
+              row.deposit_amount !== null &&
+              money(row.deposit_amount).greaterThan(0),
+          )
+          .map((row) => row.id);
+        if (candidateIds.length > 0) {
+          const { rows } = await sql<{ id: string; collected: boolean | null }>`
+            SELECT u.id::text AS id, ludy_crm.booking_deposit_has_collection(${ctx.orgId}::uuid, u.id) AS collected
+            FROM pg_catalog.unnest(${candidateIds}::uuid[]) AS u(id)
+          `.execute(ctx.trx);
+          const seen = new Set<string>();
+          for (const r of rows) {
+            seen.add(r.id);
+            if (r.collected !== false) protectedIds.add(r.id);
+          }
+          for (const id of candidateIds) {
+            if (!seen.has(id)) protectedIds.add(id);
           }
         }
       }
@@ -2040,9 +2093,10 @@ export const bookingSendDepositReminder = defineCommand({
     }
 
     // Double-payment safety: refuse sending a payment reminder if Finance already recorded ANY live Tingee
-    // paid/partial intent OR ANY bank credit (exact, wrong-amount, duplicate, or ambiguous) for this booking (#12388).
+    // paid/partial intent OR ANY bank credit (exact, wrong-amount, duplicate, or ambiguous) for this booking (#12388, #12537).
     const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
-    if ((await isFinanceActive(ctx)) && legalEntityId) {
+    const financeOn = await isFinanceActive(ctx);
+    if (financeOn && legalEntityId) {
       const hasSignal = await hasActiveDepositPaymentSignal(
         ctx,
         {
@@ -2057,6 +2111,15 @@ export const bookingSendDepositReminder = defineCommand({
         legalEntityId,
       );
       if (hasSignal) {
+        throw new DomainError(
+          'BOOKING_DEPOSIT_NOT_PENDING',
+          409,
+          'Lịch hẹn này đã ghi nhận giao dịch đặt cọc hoặc thanh toán một phần, hãy kiểm tra trước khi gửi nhắc đặt cọc',
+        );
+      }
+    } else if (ctx.installed('finance')) {
+      const collected = await bookingDepositHasCollection(ctx, booking.id);
+      if (collected !== false) {
         throw new DomainError(
           'BOOKING_DEPOSIT_NOT_PENDING',
           409,
@@ -2234,7 +2297,8 @@ export const bookingDepositReminderSource = defineQuery({
     const aiBlocked = gateResult.rows[0]?.blocked === true;
     const depositAmount = money(row.deposit_amount).toFixed(0);
     let hasVietQr = false;
-    if ((await isFinanceActive(ctx)) && legalEntityId) {
+    const financeOn = await isFinanceActive(ctx);
+    if (financeOn && legalEntityId) {
       const hasSignal = await hasActiveDepositPaymentSignal(
         ctx,
         {
@@ -2287,6 +2351,15 @@ export const bookingDepositReminderSource = defineQuery({
             financeInfo: info,
           }) !== null;
         hasVietQr = pcPending || localQr;
+      }
+    } else if (ctx.installed('finance')) {
+      const collected = await bookingDepositHasCollection(ctx, row.id);
+      if (collected !== false) {
+        throw new DomainError(
+          'BOOKING_DEPOSIT_NOT_PENDING',
+          409,
+          'Lịch hẹn này đã ghi nhận giao dịch đặt cọc hoặc thanh toán một phần, hãy kiểm tra trước khi nhắc đặt cọc',
+        );
       }
     }
 

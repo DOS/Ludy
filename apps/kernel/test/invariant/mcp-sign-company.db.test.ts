@@ -772,6 +772,7 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     for (const closedTable of [
       'api_key',
       'ca_connection',
+      'member_ca_connection',
       'member_signature',
       'org_stamp',
       'signing_otp',
@@ -780,19 +781,6 @@ suite('eSign MCP company grant database and projection invariants (#4441)', () =
     ]) {
       expect(await visibleIds(companyCtx, closedTable), `company ${closedTable}`).toEqual([]);
       expect(await visibleIds(memberCtx, closedTable), `member ${closedTable}`).toEqual([]);
-    }
-
-    // Wave 43-CA Step 0 (#12482, #12483): pre-register upcoming MACHINERY table so dev's base suite
-    // enforces MCP isolation as soon as Step 1 creates it; Step 1 graduates it into the list above.
-    for (const pendingTable of ['member_ca_connection'] as const) {
-      const exists = await sqlAdmin<{ present: boolean }>(
-        `SELECT pg_catalog.to_regclass($1) IS NOT NULL AS present`,
-        [`ludy_sign.${pendingTable}`],
-      );
-      if (exists.rows[0]?.present) {
-        expect(await visibleIds(companyCtx, pendingTable), `company ${pendingTable}`).toEqual([]);
-        expect(await visibleIds(memberCtx, pendingTable), `member ${pendingTable}`).toEqual([]);
-      }
     }
 
     const companyEnvelopes = await visibleIds(companyCtx, 'envelope');

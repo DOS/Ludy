@@ -246,6 +246,13 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #12389 (Wave F3, graduated from Step 0 #12399): public Unified Customer Self-Service Hub routes gated via publicPageAllowedOrg / publicPageAllowed + SQL definers.
   '/api/customer-portal/view': { app: 'crm', gate: 'sql', why: '#12389 (Wave F3: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
   '/api/customer-portal/logo': { app: 'crm', gate: 'sql', why: '#12389 (Wave F3: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_link_logo gate org_app_on(crm) + entitlement -> opaque 404)' },
+  // #12504 (Wave G1, Step 0): public landing page mini-catalog checkout and promo preview routes, moving to sql in Step 1.
+  '/p/:slug/checkout': { app: 'social', gate: 'pending', why: '#12504 (Wave G1 Step 0: public landing page mini-catalog checkout; Step 1 gates via publicPageAllowed(social, crm) + ludy_social.landing_page_checkout -> opaque 404)' },
+  '/p/:slug/promo-check': { app: 'social', gate: 'pending', why: '#12504 (Wave G1 Step 0: public landing page mini-catalog promo preview; Step 1 gates via publicPageAllowed(social, crm) + ludy_social.landing_page_promo_preview -> opaque 404)' },
+  // #12508 (Wave G4, Step 0): public post-order/post-booking CSAT feedback link and Customer Hub feedback submission routes; Step 1 moves these 3 routes from 'pending' to 'sql'.
+  '/api/feedback/view': { app: 'crm', gate: 'pending', why: '#12508 (Wave G4 Step 0: ludy_crm.public_page_org(feedback_link) + runtime.appEntitled + feedback_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/feedback/submit': { app: 'crm', gate: 'pending', why: '#12508 (Wave G4 Step 0: ludy_crm.public_page_org(feedback_link) + runtime.appEntitled + feedback_link_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/customer-portal/feedback': { app: 'crm', gate: 'pending', why: '#12508 (Wave G4 Step 0: ludy_crm.public_page_org(customer_portal_link) + runtime.appEntitled + customer_portal_feedback_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

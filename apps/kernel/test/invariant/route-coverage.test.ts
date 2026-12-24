@@ -320,6 +320,16 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/p/:slug/checkout':
+    'public landing page self-service mini-catalog direct VietQR order checkout (#12504, Wave G1, Step 0): validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and publicPageAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement) -> uniform opaque 404, atomically validates item quantities and optional Wave F1 promo code via ludy_social.landing_page_checkout to create a pending Sales Order only (never auto-posting ledger/invoice/stock), and returns signed /-/order#<token> with Referrer-Policy: no-referrer and Cache-Control: no-store',
+  '/p/:slug/promo-check':
+    'public landing page self-service mini-catalog promo code preview (#12504, Wave G1, Step 0): validates slug before per-IP/per-slug rate limits and body cap, gates via publicPageAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement) -> uniform opaque 404, computes exact NUMERIC discount via ludy_social.landing_page_promo_preview with uniform anti-enumeration invalid response, and sets Cache-Control: no-store and Referrer-Policy: no-referrer',
+  '/api/feedback/view':
+    'public post-order and post-booking CSAT feedback link view (#12508, Wave G4 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), 1 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, no-store/no-referrer/noindex headers, and zero customer PII',
+  '/api/feedback/submit':
+    'public post-order and post-booking CSAT feedback submission (#12508, Wave G4 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), 4 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, single-submission idempotency, bounded comment/displayName, explicit public_consent opt-in, and writes exclusively via ludy_crm.feedback_link_submit',
+  '/api/customer-portal/feedback':
+    'public Unified Customer Self-Service Hub inline post-order and post-booking CSAT submission (#12508, Wave G4 Step 0): POST JSON with 43-char 256-bit customer portal capability token in body only (never URL), 4 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, single-submission idempotency per delivered order or attended booking of the canonical non-erased party, and writes exclusively via ludy_crm.customer_portal_feedback_submit',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
