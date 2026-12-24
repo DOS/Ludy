@@ -222,7 +222,13 @@ function hasExternalPhoneNumber(text: string): boolean {
   const normalized = sanitizeHermesDisplayLine(text)
     .normalize('NFKC')
     .replace(/[\u2010-\u2015\u2212]/g, '-')
-    .replace(/[()[\]]/g, ' ');
+    .replace(/[()[\]]/g, ' ')
+    // Strip valid HH:mm[:ss] times and YYYY-MM-DD / DD/MM/YYYY dates before phone scanning so
+    // Vietnamese date-times ("14:00 24/12/2026") and date ranges ("05/12 - 10/12/2026") are never
+    // mistaken for phone numbers.
+    .replace(/\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\b/g, ' ')
+    .replace(/\b(?:19|20)\d{2}[-./](?:0?[1-9]|1[0-2])[-./](?:0?[1-9]|[12]\d|3[01])\b/g, ' ')
+    .replace(/\b(?:0?[1-9]|[12]\d|3[01])[-./](?:0?[1-9]|1[0-2])[-./](?:19|20)\d{2}\b/g, ' ');
   let start = -1;
   let last = -1;
   let digits = 0;
@@ -648,7 +654,7 @@ export function buildPreMeetingBriefFromFacts(input: {
 
 function isOpenPublishedActionItem(item: MeetingActionItem): boolean {
   if (item.stage !== 'published') return false;
-  if (item.status === 'accepted' || item.status === 'dismissed') return false;
+  if (item.status === 'dismissed') return false;
   return sanitizeBriefOrFollowupLine(item.title).length > 0;
 }
 
@@ -779,7 +785,7 @@ export function buildOfflinePreMeetingBriefFromCache(input: {
       title,
       owner,
       dueDisplay,
-      assigned: false,
+      assigned: item.status === 'accepted',
     });
   }
   const openActions = allActions.slice(0, PRE_BRIEF_MAX_OPEN_ACTIONS);
@@ -885,7 +891,7 @@ export function buildPostMeetingQuickFollowup(input: {
     .filter((d) => d.length > 0 && !containsExternalContactDetail(d));
   const publishedOpenItemsAll = results.items.filter((item) => {
     if (item.stage !== 'published') return false;
-    if (item.status === 'accepted' || item.status === 'dismissed') return false;
+    if (item.status === 'dismissed') return false;
     if (Array.isArray(item.flags) && item.flags.includes('contact_in_title')) return false;
     if (containsExternalContactDetail(item.title)) return false;
     const cleaned = scrubExternalShareLine(item.title);
@@ -919,10 +925,7 @@ export function buildPostMeetingQuickFollowup(input: {
     ? ''
     : scrubExternalShareLine(input.title);
   const cleanTitle = rawTitleClean || preBriefText(locale, 'preBriefUntitled');
-  const cleanDate =
-    input.heldAtLabel && !containsExternalContactDetail(input.heldAtLabel)
-      ? scrubExternalShareLine(input.heldAtLabel)
-      : '';
+  const cleanDate = scrubExternalShareLine(input.heldAtLabel ?? '');
 
   const decisions = publishedDecisionsAll.slice(0, FOLLOWUP_MAX_DECISIONS);
   const omittedDecisions = publishedDecisionsAll.length - decisions.length;

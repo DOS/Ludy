@@ -693,7 +693,13 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
     expect(matched.decisions).toContain('Chốt giá 150 triệu');
     expect(matched.decisions.join(' ')).not.toContain('SECRET DRAFT');
     expect(matched.openActions.map((a) => a.title)).not.toContain('SECRET DRAFT ACTION ITEM');
-    expect(matched.openActions.map((a) => a.title)).not.toContain('Việc đã giao không cần lặp lại');
+    // Accepted action items are active tasks (not done), so they remain included with assigned: true
+    expect(matched.openActions).toContainEqual(
+      expect.objectContaining({
+        title: 'Việc đã giao không cần lặp lại',
+        assigned: true,
+      }),
+    );
 
     const unrelatedCustomer = buildOfflinePreMeetingBriefFromCache({
       snapshot,
@@ -1025,6 +1031,7 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
         summary: 'Liên hệ anh Hùng 0912 345 678 để xác nhận',
         decisions: [
           'Chốt giá 150.000.000 VND trước 24/12/2026',
+          'Họp lại lúc 14:00 24/12/2026 để chốt triển khai 05/12 - 10/12/2026',
           'Gọi hotline 0912 345 678 ngay hôm nay',
         ],
         tainted: false,
@@ -1067,11 +1074,28 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
         {
           id: '00000000-0000-4000-8000-000000000603',
           stage: 'published',
-          status: 'suggested',
+          status: 'accepted',
           title: 'Gửi hợp đồng bản mềm',
           who: '0987 654 321',
           whoUserId: null,
           when: 'gọi 0912/345/678',
+          whenDate: null,
+          tainted: false,
+          clean: true,
+          flags: [],
+          positions: [],
+          suggestion: null,
+          transcriptSeconds: null,
+          updatedAt: '2026-12-24T08:00:00.000Z',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000604',
+          stage: 'published',
+          status: 'dismissed',
+          title: 'Mục đã bỏ qua không được chia sẻ',
+          who: 'Minh',
+          whoUserId: null,
+          when: '',
           whenDate: null,
           tainted: false,
           clean: true,
@@ -1086,16 +1110,19 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
 
     const out = buildPostMeetingQuickFollowup({
       title: 'Họp triển khai',
-      heldAtLabel: '24/12/2026',
+      heldAtLabel: '14:00 24/12/2026',
       results: contactResults,
       locale: 'vi',
     });
     expect(out.status).toBe('ready');
     if (out.status !== 'ready') return;
-    expect(out.decisionsCount).toBe(1);
+    expect(out.decisionsCount).toBe(2);
     expect(out.openActionsCount).toBe(1);
+    expect(out.text).toContain('Thời gian: 14:00 24/12/2026');
     expect(out.text).toContain('Chốt giá 150.000.000 VND trước 24/12/2026');
+    expect(out.text).toContain('Họp lại lúc 14:00 24/12/2026 để chốt triển khai 05/12 - 10/12/2026');
     expect(out.text).toContain('- [ ] Gửi hợp đồng bản mềm');
+    expect(out.text).not.toContain('Mục đã bỏ qua không được chia sẻ');
     expect(out.text).not.toContain('0912 345 678');
     expect(out.text).not.toContain('0987 654 321');
     expect(out.text).not.toContain('0912/345/678');

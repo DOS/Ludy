@@ -1281,6 +1281,16 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setRecordPrefill(null);
         }}
         onRecordingUploaded={handleRecordingUploaded}
+        onScopeRevoked={(reason) => {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+          setRecordingOpen(false);
+          setRecordPrefill(null);
+          setBriefSheetEvent(null);
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
         onOpenMeeting={(meetingId) => {
           if (!isValidUuid(meetingId)) return;
           setRecordingOpen(false);

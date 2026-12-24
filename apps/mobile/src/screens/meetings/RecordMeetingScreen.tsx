@@ -126,6 +126,7 @@ export interface RecordMeetingScreenProps {
   onBack: () => void;
   onRecordingUploaded?: () => void;
   onOpenMeeting?: (meetingId: string) => void;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   recorderPort?: AudioRecorderPort;
   controller?: MeetingRecordingController;
   activeStore?: ActiveRecordingStore;
@@ -274,6 +275,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     onBack,
     onRecordingUploaded,
     onOpenMeeting,
+    onScopeRevoked,
   } = props;
   const recorder = props.recorderPort ?? deviceAudioRecorder;
   const ctrl = props.controller ?? meetingRecordingController;
@@ -2053,6 +2055,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               role={role}
               locale={locale}
               isReadOnly={isReadOnly}
+              onScopeRevoked={onScopeRevoked}
             />
           ) : null}
 

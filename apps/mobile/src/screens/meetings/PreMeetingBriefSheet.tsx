@@ -597,6 +597,7 @@ export interface PreRecordBriefCardProps {
   role: OrgRole;
   locale: Locale;
   isReadOnly: boolean;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
 
 export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
@@ -611,6 +612,7 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
     role,
     locale,
     isReadOnly,
+    onScopeRevoked,
   } = props;
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -626,6 +628,7 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
   const [model, setModel] = useState<PreMeetingBriefViewModel | null>(null);
   const [offlineFallback, setOfflineFallback] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  const [revoked, setRevoked] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
 
   const mountedRef = useRef(true);
@@ -636,6 +639,8 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
   partyNameRef.current = partyName;
   const meetingTitleRef = useRef(meetingTitle);
   meetingTitleRef.current = meetingTitle;
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  onScopeRevokedRef.current = onScopeRevoked;
   // Only re-run cache lookup on partyName resolution when no agendaId is linked; never re-trigger
   // live meetings.brief.facts or cache reads when the user types in the meeting title field.
   const partyOnlyNameKey = validAgendaId ? '' : (partyName ?? '');
@@ -670,6 +675,7 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
 
   useEffect(() => {
     seqRef.current += 1;
+    setRevoked(false);
     if (!active) {
       setLoading(false);
       setModel(null);
@@ -778,7 +784,9 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
             void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
           }
           setModel(null);
+          setRevoked(true);
           setLoading(false);
+          onScopeRevokedRef.current?.(outcome.reason);
           return;
         }
         setLoadError(true);
@@ -804,7 +812,7 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
     retryToken,
   ]);
 
-  if (!active) return null;
+  if (!active || revoked) return null;
 
   return (
     <View
