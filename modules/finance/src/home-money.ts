@@ -112,7 +112,8 @@ export async function financeHomeMoney(ctx: QueryContext, input: { asOf?: string
   const rows = await balances(ctx, entity, null, asOf, false, homeMoneyPrefixesFor(eff.regime), undefined, eff.regime)
     .orderBy('account_code')
     .execute();
-  const entries = asEntries(rows as BalanceRow[], asOf, entity, bookCurrency);
+  // VN buildHomeMoney -> buildB01 checks currency against its default 'VND', so only international entries carry bookCurrency.
+  const entries = asEntries(rows as BalanceRow[], asOf, entity, isInternationalRegime(eff.regime) ? bookCurrency : 'VND');
   const bankPrefix = bankAccountPrefixFor(eff.regime);
   const bankCodes = [...new Set(entries.flatMap((e) => e.lines.map((l) => l.accountCode)).filter((code) => code.startsWith(bankPrefix)))];
   const chart = await chartAccounts(ctx, bankCodes, { legalEntityId: entity, date: asOf });

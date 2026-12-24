@@ -165,13 +165,13 @@ async function stockValueAt(ctx: QueryContext, entity: string, quarter: LedgerPe
 }
 
 export async function financeQuarterSummary(ctx: QueryContext, input: { quarter: string; legalEntityId?: string | undefined }): Promise<FinanceQuarterSummary> {
-  const [entity, locale] = await Promise.all([
+  const [entity, locale, today] = await Promise.all([
     resolveLegalEntity(ctx, input.legalEntityId),
     orgLocale(ctx),
+    databaseToday(ctx.trx),
   ]);
   const bookCurrency = locale.baseCurrency;
   const isGlobal = locale.localizationPack === 'global';
-  const today = await databaseToday(ctx.trx);
   const period = ledgerPeriod(input.quarter);
   // Only a quarter that has ended is summed: a quarter in progress against whole quarters would read as a drop.
   if (!quarterEnded(period.to, today)) throw quarterNotEnded();
@@ -221,7 +221,13 @@ export async function financeQuarterSummary(ctx: QueryContext, input: { quarter:
 
   // The overdue read as at the quarter's last day: the reminders' loader with its overdue invoices, bounded like the cash forecast's read (one customer more than the bound tells whether it was hit).
   const seen = { documents: 0 };
-  const customers = await loadCustomers(ctx, entity, period.to, undefined, { customers: QUARTER_SUMMARY_PARTIES_MAX + 1, documents: QUARTER_SUMMARY_DOCUMENTS_MAX, entriesTo: period.to, seen });
+  const customers = await loadCustomers(ctx, entity, period.to, undefined, {
+    customers: QUARTER_SUMMARY_PARTIES_MAX + 1,
+    documents: QUARTER_SUMMARY_DOCUMENTS_MAX,
+    entriesTo: period.to,
+    seen,
+    accountPrefix: accountFor(eff.regime, 'accounts_receivable'),
+  });
   const truncated = customers.length > QUARTER_SUMMARY_PARTIES_MAX || seen.documents > QUARTER_SUMMARY_DOCUMENTS_MAX;
   const overdue = overdueSummary(customers.slice(0, QUARTER_SUMMARY_PARTIES_MAX).flatMap((c) => c.overdue));
 
