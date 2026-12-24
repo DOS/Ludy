@@ -1057,6 +1057,37 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectSubcontractAdvisor: async () => ({
+      output: {
+        summary:
+          'Rà soát 1 gói thầu phụ (1 đợt chờ duyệt) phát hiện 1 điểm nghiêm trọng và 2 cảnh báo trên SC-001 Đợt #2 cần xác minh trước khi duyệt.',
+        highlights: [
+          'SC-001 Đợt #2 vượt trần hợp đồng 5000000.00 VND và chưa gắn nhật ký công trường.',
+          'Mức giữ lại 0.00 thấp hơn mức hợp đồng 5.00% (1250000.00 VND).',
+        ],
+        clarificationChecklistDraft:
+          'Danh mục làm rõ SC-001 Đợt #2: đề nghị bổ sung nhật ký công trường, đối chiếu phần vượt 5000000.00 VND và xác nhận mức giữ lại 5.00%.',
+        proposals: [
+          {
+            kind: 'create_verification_task',
+            priority: 'high',
+            subcontractId: '01900000-0000-7000-8000-000000000951',
+            certificateId: '01900000-0000-7000-8000-000000000961',
+            title: 'Xác minh hồ sơ nghiệm thu SC-001 Đợt #2 trước khi duyệt',
+            description:
+              'Kiểm tra nhật ký công trường, phần vượt hợp đồng 5000000.00 VND và mức giữ lại 1250000.00 VND cho SC-001 Đợt #2.',
+            rationale: 'SC-001 Đợt #2 có 1 điểm nghiêm trọng cần xác minh trước khi quản lý quyết định.',
+            flagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
+          },
+        ],
+        verifiedFlagCodes: [
+          'OVER_CONTRACT_CLAIM',
+          'MISSING_SITE_LOG',
+          'RETENTION_BELOW_CONTRACT',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectImportAssist: async () => ({
       output: {
         summary:

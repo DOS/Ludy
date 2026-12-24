@@ -65,6 +65,13 @@ function vietnamTodayIso(): string {
   }).format(new Date());
 }
 
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
 function sha256Hex(seed: string): string {
   return createHash('sha256').update(seed).digest('hex');
 }
@@ -248,15 +255,17 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
       },
     );
 
-    // Create 2 Daily Site Logs: one draft (0 photos), one published (0 photos)
+    // Create 3 Daily Site Logs on distinct dates (unique per project+date): draft, published 0-photo, published with photo
     const today = vietnamTodayIso();
+    const dayMinus1 = shiftIsoDate(today, -1);
+    const dayMinus2 = shiftIsoDate(today, -2);
     const draftLog = await exec<ProjectSiteLogMutateResult>(
       orgId,
       owner.userId,
       'projects.site_log.create',
       {
         projectId: proj.projectId,
-        logDate: today,
+        logDate: dayMinus2,
         title: 'Nhat ky nhap cho dot 1',
         summary: 'Chua phat hanh',
         status: 'draft',
@@ -268,7 +277,7 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
       'projects.site_log.create',
       {
         projectId: proj.projectId,
-        logDate: today,
+        logDate: dayMinus1,
         title: 'Nhat ky da phat hanh nhung thieu anh',
         summary: 'Khong dinh kem anh hien truong',
         status: 'published',
@@ -449,7 +458,10 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
     );
 
     expect(source.projectName).not.toMatch(/owner@example\.com|0987654321/);
-    expect(source.packages[0]?.vendorName).not.toContain('0909888777');
+    expect(source.deterministicClarificationChecklist).not.toMatch(/owner@example\.com|0987654321/);
+    const pkg1Source = source.packages.find((p) => p.code === 'SC-001');
+    expect(pkg1Source).toBeDefined();
+    expect(pkg1Source?.vendorName).not.toContain('0909888777');
     expect(source.verifiedFlagCodes).toEqual(
       expect.arrayContaining([
         'OVER_CONTRACT_CLAIM',
@@ -495,25 +507,43 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
     // 3. Metered @Vy execution via withAiScope + fallback states (off, forbidden, paused, budget, busy)
     const meteredOps: string[] = [];
     const mockMeter: AiMeter = {
+      admit: async () => undefined,
       record: async (entry) => {
-        meteredOps.push(entry.operation);
+        meteredOps.push(entry.feature);
       },
     };
-    const fakeReader = new InboxReader(null, undefined, {
+    const testAiConfig = {
+      baseURL: 'http://127.0.0.1:1/v1',
+      apiKey: 'test-key',
+      model: 'test-model',
+      maxRetries: 0,
+    };
+    const fakeReader = new InboxReader(testAiConfig, {
       projectSubcontractAdvisor: async (input) =>
         metered('projects.subcontract_advisor', async () => ({
           output: {
-            summary: input.deterministicSummary,
-            highlights: input.deterministicHighlights.slice(0, 3),
-            clarificationChecklistDraft: input.deterministicClarificationChecklist,
+            summary:
+              `Rà soát ${input.stats.scannedPackageCount} gói thầu phụ (${input.stats.pendingCertCount} đợt chờ duyệt) phát hiện ${input.stats.criticalCount} điểm nghiêm trọng và ${input.stats.warnCount} cảnh báo cần xác minh trước khi duyệt.`,
+            highlights: [
+              `Ghi nhận ${input.stats.overContractCertCount} đợt vượt trần hợp đồng và ${input.stats.missingEvidenceCertCount} đợt thiếu bằng chứng hiện trường.`,
+              `Có ${input.stats.boqRiskCount} rủi ro dự toán BOQ cần xử lý trước khi ghi nhận chi phí.`,
+            ],
+            clarificationChecklistDraft:
+              `Danh mục làm rõ hồ sơ nghiệm thu ngày ${input.asOfDate}: đề nghị bổ sung nhật ký công trường cho ${input.stats.missingEvidenceCertCount} đợt và đối chiếu ${input.stats.criticalCount} điểm nghiêm trọng trước khi duyệt.`,
             proposals: input.deterministicProposals.map((p) => ({
               kind: p.kind,
               priority: p.priority,
               subcontractId: p.subcontractId,
               certificateId: p.certificateId,
-              title: p.title,
-              description: p.description,
-              rationale: p.rationale,
+              title:
+                p.certNo !== null
+                  ? `Xác minh hồ sơ nghiệm thu ${p.subcontractCode} #${p.certNo}`
+                  : `Kiểm tra phân bổ BOQ cho gói ${p.subcontractCode}`,
+              description:
+                p.certNo !== null
+                  ? `Kiểm tra nhật ký công trường, mức giữ lại và đối soát BOQ cho ${p.subcontractCode} #${p.certNo} trước khi quản lý quyết định.`
+                  : `Rà soát hạng mục BOQ của gói ${p.subcontractCode} trước khi duyệt nghiệm thu.`,
+              rationale: `Cần xác minh ${p.subcontractCode} trước khi người quản lý phê duyệt.`,
               flagCodes: p.flagCodes,
             })),
             verifiedFlagCodes: input.verifiedFlagCodes,
@@ -565,14 +595,14 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
       projectSubcontractAdvisorAi(fakeReader, new DraftBudget()),
       orgId,
       owner.userId,
-      { ...source, aiPaused: true },
+      { ...source, aiStopped: true },
       'vi',
       { meter: mockMeter },
     );
     expect(pausedRes.aiState).toBe('paused');
 
     // Budget exhausted fallback
-    const budgetReader = new InboxReader(null, undefined, {
+    const budgetReader = new InboxReader(testAiConfig, {
       projectSubcontractAdvisor: async () => {
         throw new AiBudgetExhaustedError('projects.subcontract_advisor', 100, 100);
       },
@@ -588,16 +618,22 @@ suite('Projects Wave 40B Slice 3: Metered @Vy Subcontract Payment Certificate Au
     expect(budgetRes.aiState).toBe('budget');
 
     // Busy (rate limit) fallback
-    const busyBudget = new DraftBudget(0, 60_000);
-    const busyRes = await prepareProjectSubcontractAdvisor(
-      projectSubcontractAdvisorAi(fakeReader, busyBudget),
-      orgId,
-      owner.userId,
-      source,
-      'vi',
-      { meter: mockMeter },
-    );
-    expect(busyRes.aiState).toBe('busy');
+    const busyBudget = new DraftBudget({ perUserPerMinute: 1 });
+    const heldSlot = busyBudget.take(orgId, owner.userId);
+    expect(heldSlot).toBeTruthy();
+    try {
+      const busyRes = await prepareProjectSubcontractAdvisor(
+        projectSubcontractAdvisorAi(fakeReader, busyBudget),
+        orgId,
+        owner.userId,
+        source,
+        'vi',
+        { meter: mockMeter },
+      );
+      expect(busyRes.aiState).toBe('busy');
+    } finally {
+      heldSlot?.();
+    }
 
     // 4. Apply proposal via Runtime.execute(): creates tainted=true task & NEVER mutates certs or expenses
     const expensesBefore = await withAdmin(async (c) => {

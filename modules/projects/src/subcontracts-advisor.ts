@@ -732,9 +732,9 @@ export const projectSubcontractAdvisorSource = defineQuery({
       const scale = currencyScale(currency);
       const claimedDec = money(row.claimed_amount).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
       const certifiedDec = money(row.certified_amount).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
-      const effectiveGrossDec = certifiedDec.greaterThan(ZERO) ? certifiedDec : claimedDec;
       const retentionPctDec = pkg ? money(pkg.retentionPercent) : ZERO;
-      const expectedRetDec = effectiveGrossDec
+      // Match computeSubcontractCertAmounts: expected retention is computed strictly from certifiedAmount
+      const expectedRetDec = certifiedDec
         .mul(retentionPctDec)
         .div(HUNDRED)
         .toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
@@ -1019,7 +1019,12 @@ export const projectSubcontractAdvisorSource = defineQuery({
       }
 
       // 2d. BOQ headroom exceeded
-      if (pkg.budgetLineId !== null && pkg.budgetLineStatus !== 'archived' && pkg.budgetLineRemaining !== null) {
+      if (
+        netPayableDec.greaterThan(ZERO) &&
+        pkg.budgetLineId !== null &&
+        pkg.budgetLineStatus !== 'archived' &&
+        pkg.budgetLineRemaining !== null
+      ) {
         const boqRemDec = money(pkg.budgetLineRemaining);
         const linePendingTotalDec = pendingNetByBoqLine.get(pkg.budgetLineId) ?? netPayableDec;
         if (netPayableDec.greaterThan(boqRemDec) || linePendingTotalDec.greaterThan(boqRemDec)) {
@@ -1157,7 +1162,7 @@ export const projectSubcontractAdvisorSource = defineQuery({
     const deterministicHighlights = buildDeterministicHighlights({ locale, stats });
     const deterministicClarificationChecklist = buildDeterministicClarificationChecklist({
       locale,
-      projectName: displayProjectName,
+      projectName: cleanProjectName,
       asOfDate,
       findings: boundedFindings,
     });

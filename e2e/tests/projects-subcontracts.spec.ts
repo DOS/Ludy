@@ -274,10 +274,9 @@ test('Wave 40B Slice 2 E2E: subcontractor work packages, BOQ & site-log linked c
   await expect(page.getByTestId('subcontracts-vy-human-approval-notice')).toBeVisible();
   await expect(page.getByTestId('subcontracts-vy-findings')).toContainText('SC-001');
   const firstApplyBtn = page.locator('[data-testid^="subcontracts-vy-apply-btn-"]').first();
-  if ((await firstApplyBtn.count()) > 0) {
-    await firstApplyBtn.click();
-    await expect(page.getByTestId('subcontracts-vy-action-notice')).toBeVisible({ timeout: 15_000 });
-  }
+  await expect(firstApplyBtn).toBeVisible();
+  await firstApplyBtn.click();
+  await expect(page.getByTestId('subcontracts-vy-action-notice')).toBeVisible({ timeout: 15_000 });
 
   await cert2Card.locator('[data-testid^="cert-decide-btn-"]').click();
   await waitOpacitySettled(decideDialog);

@@ -400,21 +400,15 @@ function buildAllowedSummaryInput(
 
   for (const pkg of packages.slice(0, PROJECT_SUBCONTRACT_ADVISOR_PROMPT_PACKAGES_CAP)) {
     addTrusted(pkg.code, 32);
-    addTrusted(pkg.title, 160);
-    addTrusted(pkg.vendorName, 160);
     if (pkg.budgetLineCode) addTrusted(pkg.budgetLineCode, 32);
-    if (pkg.budgetLineName) addTrusted(pkg.budgetLineName, 160);
     channels.push(
       pkg.code,
-      pkg.title,
-      pkg.vendorName,
       ...decimalVariants(pkg.contractAmount),
       ...decimalVariants(pkg.retentionPercent),
       ...decimalVariants(pkg.cumulativeCertified),
       ...decimalVariants(pkg.remainingBalance),
       ...decimalVariants(pkg.certifiedPercent),
       ...(pkg.budgetLineCode ? [pkg.budgetLineCode] : []),
-      ...(pkg.budgetLineName ? [pkg.budgetLineName] : []),
       ...decimalVariants(pkg.budgetLineRemaining),
     );
   }
@@ -434,14 +428,11 @@ function buildAllowedSummaryInput(
       ...(cert.periodFrom ? datePartsForAllowed(cert.periodFrom) : []),
       ...(cert.periodTo ? datePartsForAllowed(cert.periodTo) : []),
       ...(cert.siteLogDate ? datePartsForAllowed(cert.siteLogDate) : []),
-      ...(cert.siteLogTitle ? [cert.siteLogTitle] : []),
-      cert.workSummary,
-      cert.inspectionNotes,
     );
   }
 
   for (const f of deterministicFindings.slice(0, PROJECT_SUBCONTRACT_ADVISOR_FINDINGS_CAP)) {
-    channels.push(f.title, f.detail, ...decimalVariants(f.affectedAmount));
+    channels.push(...decimalVariants(f.affectedAmount));
   }
 
   const period = {
@@ -759,12 +750,19 @@ export function verifyProjectSubcontractAdvisorOutput(
     });
   }
 
-  // Ensure every critical finding target is covered by at least one proposal
-  const criticalFindings = input.deterministicFindings.filter((f) => f.severity === 'critical');
-  for (const cf of criticalFindings) {
+  // Ensure top critical finding targets (bounded by PROPOSALS_CAP) are covered by at least one proposal
+  const requiredCriticalTargets: Array<{ exactKey: string; pkgKey: string }> = [];
+  const seenCriticalKeys = new Set<string>();
+  for (const cf of input.deterministicFindings) {
+    if (cf.severity !== 'critical') continue;
     const exactKey = `${cf.subcontractId}:${cf.certificateId ?? 'pkg'}`;
-    const pkgKey = `${cf.subcontractId}:pkg`;
-    if (!coveredTargets.has(exactKey) && !coveredTargets.has(pkgKey)) {
+    if (seenCriticalKeys.has(exactKey)) continue;
+    seenCriticalKeys.add(exactKey);
+    requiredCriticalTargets.push({ exactKey, pkgKey: `${cf.subcontractId}:pkg` });
+    if (requiredCriticalTargets.length >= PROJECT_SUBCONTRACT_ADVISOR_PROPOSALS_CAP) break;
+  }
+  for (const target of requiredCriticalTargets) {
+    if (!coveredTargets.has(target.exactKey) && !coveredTargets.has(target.pkgKey)) {
       return null;
     }
   }
