@@ -1,0 +1,3085 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mobile Daily Site Logs, Offline Field Photo Queue & Click-Only @{gm} Weekly Progress Advisor Sheet
+// (Wave 40A Slice 1, issue #12379):
+// Offline-cached site logs list & detail with internal-only badges on blockers/safetyNotes,
+// create/edit/publish(expectedUpdatedAt)/unpublish/delete, PNG/JPEG/WebP <= 10 MiB offline photo queue
+// with reconnect/foreground auto-flush & 4xx stop, Before/After comparison + authenticated full-screen
+// preview (zero URL tokens), and click-only metered @{gm} weekly progress advisor with copyable
+// Client-Safe Update Draft and per-proposal one-tap human approval (hidden for viewer, read-only on archived).
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  AppState,
+  Clipboard,
+  Image,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Share,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { deviceCrypto } from '../../platform/crypto.ts';
+import {
+  deviceReceiptMedia,
+  type CapturedReceiptAsset,
+  type ReceiptMediaPort,
+} from '../../platform/media.ts';
+import { createSharePort, type SharePort } from '../../platform/share.ts';
+import {
+  t,
+  teamworkSiteLogPhotoController,
+  teamworkSiteLogsCache,
+} from '../../runtime.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  CheckboxRow,
+  ChoiceChip,
+  DangerButton,
+  PrimaryButton,
+  SecondaryButton,
+  SectionHeading,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import {
+  formatDateShort,
+  formatDateTimeShort,
+  type Locale,
+  type RandomBytesPort,
+} from '../approvals/format.ts';
+import { DEFAULT_COWORKERS } from '../approvals/model.ts';
+import type { TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
+import { resolveDeviceTimeZone, todayIsoInTimeZone } from './model.ts';
+import type { TeamworkQueueScope } from './offline-queue.ts';
+import type { CachedProjectStatus } from './projects-cache.ts';
+import { formatBytesShort } from './proofs-model.ts';
+import {
+  MAX_SITE_LOG_PHOTOS_PER_LOG,
+  SITE_LOG_PHOTO_KINDS,
+  type QueuedSiteLogPhotoItem,
+  type SiteLogPhotoUploadController,
+} from './site-log-photo-queue.ts';
+import {
+  computeSiteLogSummaryFromItems,
+  type CachedProjectSiteLogsSnapshot,
+  type CachedSiteLogDetailSnapshot,
+  type CachedSiteLogItem,
+  type CachedSiteLogPhotoItem,
+  type CachedSiteLogPhotoKind,
+  type CachedSiteLogWeather,
+  type TeamworkSiteLogsCache,
+} from './site-logs-cache.ts';
+import {
+  MAX_SITE_LOG_BLOCKERS_LEN,
+  MAX_SITE_LOG_SAFETY_NOTES_LEN,
+  MAX_SITE_LOG_SUMMARY_LEN,
+  MAX_SITE_LOG_TITLE_LEN,
+  MAX_SITE_LOG_WORK_COMPLETED_LEN,
+  SITE_LOG_ADVISOR_WINDOWS,
+  SITE_LOG_WEATHERS,
+  adviseProjectSiteLogsOnServer,
+  applyProjectSiteLogProposalOnServer,
+  buildSiteLogProposalIdempotencyActionKey,
+  buildSiteLogProposalSignature,
+  buildSiteLogUpdatePatch,
+  canApplySiteLogProposal,
+  canEditSiteLogItem,
+  canManageSiteLogs,
+  canShowSiteLogAdvisor,
+  canWriteSiteLogs,
+  classifySiteLogFatalAction,
+  createProjectSiteLogOnServer,
+  createSiteLogAdvisorRequestFence,
+  createSiteLogProjectGenerationFence,
+  createSiteLogsActionLock,
+  deleteProjectSiteLogOnServer,
+  deleteProjectSiteLogPhotoOnServer,
+  fetchProjectSiteLogPhotoPreviewOnServer,
+  filterProjectSiteLogs,
+  isProjectArchivedStatus,
+  loadProjectSiteLogDetailFromServer,
+  loadProjectSiteLogsFromServer,
+  pairBeforeAfterPhotos,
+  publishProjectSiteLogOnServer,
+  purgeSiteLogsCacheOnError,
+  sharedSiteLogsIdempotencyStore,
+  shouldRetainSiteLogIdempotencyKeyAfterError,
+  siteLogAdvisorFallbackLabelKey,
+  siteLogAdvisorFlagLabelKey,
+  siteLogAdvisorPriorityLabelKey,
+  siteLogAdvisorPriorityTone,
+  siteLogAdvisorProposalKindLabelKey,
+  siteLogPhotoKindLabelKey,
+  siteLogPhotoKindTone,
+  siteLogQueueErrorLabelKey,
+  siteLogStatusLabelKey,
+  siteLogStatusTone,
+  siteLogWeatherLabelKey,
+  siteLogWeatherTone,
+  updateProjectSiteLogOnServer,
+  updateProjectSiteLogPhotoOnServer,
+  validateSiteLogCrewCount,
+  validateSiteLogDate,
+  validateSiteLogText,
+  type ScopedSiteLogsIdempotencyStore,
+  type SiteLogAdvisorApiResult,
+  type SiteLogAdvisorTaskProposal,
+  type SiteLogAdvisorWindowDays,
+  type SiteLogFatalErrorSource,
+  type SiteLogPhotoPreviewData,
+  type SiteLogStatusFilter,
+  type SiteLogsActionOutcome,
+  type SiteLogsClient,
+} from './site-logs-model.ts';
+
+export interface ProjectSiteLogsTarget {
+  projectId: string;
+  projectName: string;
+  projectStatus: CachedProjectStatus;
+  canManage: boolean;
+  canWrite: boolean;
+}
+
+export interface ProjectSiteLogsSheetProps {
+  client: SiteLogsClient;
+  getAccessToken: () => Promise<string | null>;
+  serverUrl: string;
+  orgId: string | null;
+  orgSlug: string;
+  userId: string | null;
+  projectId: string;
+  projectName: string;
+  projectStatus: CachedProjectStatus;
+  canManageFallback: boolean;
+  canWriteFallback: boolean;
+  locale: Locale;
+  isOfflineOrReadOnly: boolean;
+  gmName?: string;
+  verifyingMfa?: boolean;
+  mfaFeedback?: string | null;
+  refreshToken?: number;
+  crypto?: RandomBytesPort;
+  cache?: TeamworkSiteLogsCache;
+  photoController?: SiteLogPhotoUploadController;
+  idempotencyStore?: ScopedSiteLogsIdempotencyStore;
+  mediaPort?: ReceiptMediaPort;
+  sharePort?: SharePort;
+  fetchFn?: typeof fetch;
+  isScopeStillActive?: () => boolean;
+  onVerifyMfa?: () => void;
+  onKernelError?: (error: unknown) => void;
+  onBack: () => void;
+}
+
+function mapEnqueueReasonToMessage(reason: string): string {
+  switch (reason) {
+    case 'unsupported_type':
+      return t('teamwork.siteLogs.queue.errorUnsupported');
+    case 'too_large':
+      return t('teamwork.siteLogs.queue.errorTooLarge');
+    case 'empty':
+      return t('teamwork.siteLogs.queue.errorEmpty');
+    case 'invalid_source':
+      return t('teamwork.siteLogs.queue.errorInvalidSource');
+    case 'photo_limit':
+      return t('teamwork.siteLogs.queue.errorPhotoLimit');
+    case 'queue_full':
+      return t('teamwork.siteLogs.queue.errorQueueFull');
+    default:
+      return t('teamwork.siteLogs.error.generic');
+  }
+}
+
+export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
+  const {
+    client,
+    getAccessToken,
+    serverUrl,
+    orgId,
+    orgSlug,
+    userId,
+    projectId,
+    projectName,
+    projectStatus,
+    canManageFallback,
+    canWriteFallback,
+    locale,
+    isOfflineOrReadOnly,
+    gmName = DEFAULT_COWORKERS.gm,
+    verifyingMfa = false,
+    mfaFeedback = null,
+    refreshToken = 0,
+    crypto = deviceCrypto,
+    cache = teamworkSiteLogsCache,
+    photoController = teamworkSiteLogPhotoController,
+    idempotencyStore = sharedSiteLogsIdempotencyStore,
+    mediaPort = deviceReceiptMedia,
+    sharePort: providedSharePort,
+    fetchFn,
+    isScopeStillActive,
+    onVerifyMfa,
+    onKernelError,
+    onBack,
+  } = props;
+
+  const palette = usePalette();
+  const fieldLabelStyle = useMemo(
+    () => [styles.meta, { color: palette.text, fontWeight: '600' as const }],
+    [palette.text],
+  );
+  const sharePort = useMemo(
+    () =>
+      providedSharePort ??
+      createSharePort({
+        setClipboardString: (text) => Clipboard.setString(text),
+        openShareSheet: (content) => Share.share(content),
+        dismissedAction: Share.dismissedAction,
+      }),
+    [providedSharePort],
+  );
+
+  // Hold parent callbacks in refs so re-renders never abort or re-trigger fetches.
+  const getAccessTokenRef = useRef(getAccessToken);
+  getAccessTokenRef.current = getAccessToken;
+  const onKernelErrorRef = useRef(onKernelError);
+  onKernelErrorRef.current = onKernelError;
+  const fetchFnRef = useRef(fetchFn);
+  fetchFnRef.current = fetchFn;
+  const isScopeStillActiveRef = useRef(isScopeStillActive);
+  isScopeStillActiveRef.current = isScopeStillActive;
+
+  const scopeKey = `${serverUrl}|${orgId ?? ''}|${orgSlug}|${userId ?? ''}|${projectId}`;
+  const generationFenceRef = useRef(createSiteLogProjectGenerationFence());
+  const activeGenTokenRef = useRef(generationFenceRef.current.bind(scopeKey, projectId));
+  const actionLockRef = useRef(createSiteLogsActionLock());
+  const advisorFenceRef = useRef(createSiteLogAdvisorRequestFence());
+  const listLoadSeqRef = useRef(0);
+  const detailLoadSeqRef = useRef(0);
+
+  const cacheScope = useMemo(
+    () => (orgId && userId ? { serverUrl, orgId, orgSlug, userId } : null),
+    [serverUrl, orgId, orgSlug, userId],
+  );
+  const queueScope = useMemo<TeamworkQueueScope | null>(
+    () => (orgId && userId ? { serverUrl, orgId, orgSlug, userId } : null),
+    [serverUrl, orgId, orgSlug, userId],
+  );
+
+  const isArchived = isProjectArchivedStatus(projectStatus);
+  const todayIso = useMemo(() => todayIsoInTimeZone(resolveDeviceTimeZone()), []);
+
+  // List state
+  const [snapshot, setSnapshot] = useState<CachedProjectSiteLogsSnapshot | null>(null);
+  const snapshotRef = useRef<CachedProjectSiteLogsSnapshot | null>(null);
+  snapshotRef.current = snapshot;
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [needsMfa, setNeedsMfa] = useState(false);
+  const [moduleDisabled, setModuleDisabled] = useState(false);
+  const [feedback, setFeedback] = useState<TeamworkFeedbackBanner | null>(null);
+  const [statusFilter, setStatusFilter] = useState<SiteLogStatusFilter>('all');
+  const [weatherFilter, setWeatherFilter] = useState<CachedSiteLogWeather | 'all'>('all');
+
+  // Create form state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createDate, setCreateDate] = useState(todayIso);
+  const [createTitle, setCreateTitle] = useState('');
+  const [createWeather, setCreateWeather] = useState<CachedSiteLogWeather>('sunny');
+  const [createCrew, setCreateCrew] = useState('0');
+  const [createSummary, setCreateSummary] = useState('');
+  const [createWorkCompleted, setCreateWorkCompleted] = useState('');
+  const [createBlockers, setCreateBlockers] = useState('');
+  const [createSafetyNotes, setCreateSafetyNotes] = useState('');
+  const [creating, setCreating] = useState(false);
+
+  // Detail state
+  const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
+  const selectedLogIdRef = useRef<string | null>(null);
+  selectedLogIdRef.current = selectedLogId;
+  const [detail, setDetail] = useState<CachedSiteLogDetailSnapshot | null>(null);
+  const [detailIsLive, setDetailIsLive] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  // Edit form state
+  const [editOpen, setEditOpen] = useState(false);
+  const [editBaseline, setEditBaseline] = useState<CachedSiteLogItem | null>(null);
+  const [editDate, setEditDate] = useState('');
+  const [editTitle, setEditTitle] = useState('');
+  const [editWeather, setEditWeather] = useState<CachedSiteLogWeather>('sunny');
+  const [editCrew, setEditCrew] = useState('0');
+  const [editSummary, setEditSummary] = useState('');
+  const [editWorkCompleted, setEditWorkCompleted] = useState('');
+  const [editBlockers, setEditBlockers] = useState('');
+  const [editSafetyNotes, setEditSafetyNotes] = useState('');
+  const [editPortalVisible, setEditPortalVisible] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Publish / delete state
+  const [publishPortalChecked, setPublishPortalChecked] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [deletingLog, setDeletingLog] = useState(false);
+
+  // Photo upload, gallery & offline queue state
+  const [queuedPhotos, setQueuedPhotos] = useState<QueuedSiteLogPhotoItem[]>([]);
+  const [drainingQueue, setDrainingQueue] = useState(false);
+  const [galleryMode, setGalleryMode] = useState<'all' | 'compare'>('all');
+  const [uploadPhotoKind, setUploadPhotoKind] = useState<CachedSiteLogPhotoKind>('progress');
+  const [uploadCaption, setUploadCaption] = useState('');
+  const [uploadPortalVisible, setUploadPortalVisible] = useState(false);
+  const [enqueuingPhoto, setEnqueuingPhoto] = useState(false);
+  const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
+  const [editPhotoCaption, setEditPhotoCaption] = useState('');
+  const [editPhotoKind, setEditPhotoKind] = useState<CachedSiteLogPhotoKind>('progress');
+  const [editPhotoPortal, setEditPhotoPortal] = useState(false);
+  const [savingPhotoEdit, setSavingPhotoEdit] = useState(false);
+  const [photoPreviews, setPhotoPreviews] = useState<
+    Record<string, { loading: boolean; error: boolean; data: SiteLogPhotoPreviewData | null }>
+  >({});
+  const [fullscreenPhoto, setFullscreenPhoto] = useState<CachedSiteLogPhotoItem | null>(null);
+
+  // Click-only @{gm} Weekly Field Progress Advisor state
+  const [advisorWindow, setAdvisorWindow] = useState<SiteLogAdvisorWindowDays>(7);
+  const [advisorLoading, setAdvisorLoading] = useState(false);
+  const [advisorError, setAdvisorError] = useState<string | null>(null);
+  const [advisorResult, setAdvisorResult] = useState<SiteLogAdvisorApiResult | null>(null);
+  const [appliedProposalSignatures, setAppliedProposalSignatures] = useState<string[]>([]);
+  const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
+
+  const isContextValid = useCallback(
+    (token: { scopeKey: string; projectId: string; runGeneration: number }): boolean => {
+      if (!generationFenceRef.current.isCurrent(token)) return false;
+      if (isScopeStillActiveRef.current && !isScopeStillActiveRef.current()) return false;
+      return true;
+    },
+    [],
+  );
+
+  const clearAllState = useCallback(() => {
+    setSnapshot(null);
+    setSelectedLogId(null);
+    setDetail(null);
+    setDetailIsLive(false);
+    setDetailError(null);
+    setCreateOpen(false);
+    setEditOpen(false);
+    setEditBaseline(null);
+    setFullscreenPhoto(null);
+    setPhotoPreviews({});
+    setAdvisorResult(null);
+    setAdvisorError(null);
+    setAppliedProposalSignatures([]);
+    setApplyingProposalId(null);
+    advisorFenceRef.current.invalidate();
+  }, []);
+
+  // Re-bind generation fence & reset state whenever project/org/user scope changes.
+  useEffect(() => {
+    activeGenTokenRef.current = generationFenceRef.current.bind(scopeKey, projectId);
+    clearAllState();
+    setErrorText(null);
+    setAccessDenied(false);
+    setNeedsMfa(false);
+    setModuleDisabled(false);
+    setFeedback(null);
+    setStatusFilter('all');
+    setWeatherFilter('all');
+    setGalleryMode('all');
+    setAdvisorWindow(7);
+    const fence = generationFenceRef.current;
+    const advFence = advisorFenceRef.current;
+    return () => {
+      fence.invalidate();
+      advFence.invalidate();
+    };
+  }, [scopeKey, projectId, clearAllState]);
+
+  const canManageEffective = useMemo(
+    () => (snapshot ? snapshot.canManage : canManageFallback),
+    [snapshot, canManageFallback],
+  );
+  const canWriteEffective = useMemo(
+    () => canWriteFallback || canManageEffective,
+    [canWriteFallback, canManageEffective],
+  );
+  const canCreateLog = canWriteSiteLogs(canWriteEffective, projectStatus) && !isOfflineOrReadOnly;
+  const showAdvisor = canShowSiteLogAdvisor(canWriteEffective, canManageEffective);
+  const canApplyProposalEffective = canApplySiteLogProposal(
+    canWriteEffective,
+    canManageEffective,
+    projectStatus,
+  );
+
+  const projectQueuedPhotos = useMemo(
+    () => queuedPhotos.filter((item) => item.projectId === projectId),
+    [queuedPhotos, projectId],
+  );
+  const activeLogQueuedPhotos = useMemo(
+    () =>
+      selectedLogId
+        ? projectQueuedPhotos.filter((item) => item.siteLogId === selectedLogId)
+        : [],
+    [projectQueuedPhotos, selectedLogId],
+  );
+
+  const applyFatalError = useCallback(
+    async (
+      outcome: Extract<SiteLogsActionOutcome<never>, { ok: false }>,
+      source: SiteLogFatalErrorSource,
+      token: { scopeKey: string; projectId: string; runGeneration: number },
+      siteLogId?: string | null,
+    ): Promise<boolean> => {
+      if (!isContextValid(token)) return true;
+
+      const action = classifySiteLogFatalAction(outcome, source);
+      if (action === 'none' || action === 'preview-only') {
+        return false;
+      }
+      if (action === 'mfa') {
+        clearAllState();
+        setNeedsMfa(true);
+        await purgeSiteLogsCacheOnError(
+          cache,
+          { serverUrl, orgId, orgSlug, userId },
+          projectId,
+          'mfa',
+        );
+        return true;
+      }
+      if (action === 'refresh-permissions') {
+        setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.forbidden') });
+        return true;
+      }
+      if (action === 'drop-log' && siteLogId) {
+        if (selectedLogIdRef.current === siteLogId) {
+          setSelectedLogId(null);
+          setDetail(null);
+          setDetailIsLive(false);
+          setEditOpen(false);
+        }
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextItems = prev.items.filter((it) => it.id !== siteLogId);
+          return {
+            ...prev,
+            items: nextItems,
+            summary: computeSiteLogSummaryFromItems(nextItems),
+          };
+        });
+        await purgeSiteLogsCacheOnError(
+          cache,
+          { serverUrl, orgId, orgSlug, userId },
+          projectId,
+          'not-found',
+          { code: outcome.code, siteLogId },
+        );
+        setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.queue.errorNotFound') });
+        return true;
+      }
+      if (action === 'drop-photo') {
+        setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.error.conflict') });
+        return true;
+      }
+
+      // action === 'clear-all'
+      clearAllState();
+      if (outcome.kind === 'module-disabled') {
+        setModuleDisabled(true);
+      } else if (outcome.kind === 'forbidden' || outcome.kind === 'not-found') {
+        setAccessDenied(true);
+        setErrorText(t('teamwork.siteLogs.error.forbidden'));
+      }
+      await purgeSiteLogsCacheOnError(
+        cache,
+        { serverUrl, orgId, orgSlug, userId },
+        projectId,
+        outcome.kind,
+        { code: outcome.code, siteLogId },
+      );
+      return true;
+    },
+    [cache, clearAllState, isContextValid, orgId, orgSlug, projectId, serverUrl, userId],
+  );
+
+  const loadList = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const token = activeGenTokenRef.current;
+      const seq = listLoadSeqRef.current + 1;
+      listLoadSeqRef.current = seq;
+      const startEpoch = cache.epoch();
+
+      if (!options?.silent) {
+        setLoading(true);
+      }
+      setErrorText(null);
+      setAccessDenied(false);
+      setNeedsMfa(false);
+      setModuleDisabled(false);
+
+      // Hydrate offline cache first so field engineers see cached logs immediately.
+      if (cacheScope) {
+        const cached = await cache.loadProject(cacheScope, projectId);
+        if (isContextValid(token) && seq === listLoadSeqRef.current && cached) {
+          setSnapshot((prev) => prev ?? cached);
+        }
+      }
+
+      if (isOfflineOrReadOnly) {
+        if (isContextValid(token) && seq === listLoadSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+        return;
+      }
+
+      const res = await loadProjectSiteLogsFromServer(
+        client,
+        { projectId, projectName },
+        (err) => onKernelErrorRef.current?.(err),
+      );
+      if (!isContextValid(token) || seq !== listLoadSeqRef.current) return;
+
+      if (!res.ok) {
+        const fatal = await applyFatalError(res, 'list', token);
+        if (!fatal && isContextValid(token) && seq === listLoadSeqRef.current) {
+          setErrorText(t('teamwork.siteLogs.loadError'));
+        }
+        if (isContextValid(token) && seq === listLoadSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+        return;
+      }
+
+      setSnapshot(res.value);
+      setErrorText(null);
+      setLoading(false);
+      setRefreshing(false);
+
+      if (cacheScope) {
+        await cache.saveProject(cacheScope, res.value, { expectedEpoch: startEpoch });
+      }
+    },
+    [
+      applyFatalError,
+      cache,
+      cacheScope,
+      client,
+      isContextValid,
+      isOfflineOrReadOnly,
+      projectId,
+      projectName,
+    ],
+  );
+
+  const loadDetail = useCallback(
+    async (siteLogId: string, options?: { silent?: boolean }) => {
+      const token = activeGenTokenRef.current;
+      const seq = detailLoadSeqRef.current + 1;
+      detailLoadSeqRef.current = seq;
+      const startEpoch = cache.epoch();
+
+      if (!options?.silent) {
+        setDetailLoading(true);
+      }
+      setDetailError(null);
+
+      // Show cached item immediately for snappy/offline UX.
+      const cachedItem = snapshotRef.current?.items.find((it) => it.id === siteLogId) ?? null;
+      if (cachedItem && isContextValid(token) && seq === detailLoadSeqRef.current) {
+        setDetail((prev) =>
+          prev && prev.siteLog.id === siteLogId
+            ? prev
+            : {
+                siteLog: cachedItem,
+                canEdit: canWriteEffective,
+                canManage: canManageEffective,
+                savedAt: snapshotRef.current?.savedAt ?? Date.now(),
+              },
+        );
+      }
+
+      if (isOfflineOrReadOnly) {
+        if (isContextValid(token) && seq === detailLoadSeqRef.current) {
+          setDetailIsLive(false);
+          setDetailLoading(false);
+        }
+        return;
+      }
+
+      const res = await loadProjectSiteLogDetailFromServer(
+        client,
+        { projectId, siteLogId },
+        (err) => onKernelErrorRef.current?.(err),
+      );
+      if (
+        !isContextValid(token) ||
+        seq !== detailLoadSeqRef.current ||
+        selectedLogIdRef.current !== siteLogId
+      ) {
+        return;
+      }
+
+      if (!res.ok) {
+        const fatal = await applyFatalError(res, 'detail', token, siteLogId);
+        if (!fatal && isContextValid(token) && seq === detailLoadSeqRef.current) {
+          setDetailError(t('teamwork.siteLogs.detailLoadError'));
+        }
+        if (isContextValid(token) && seq === detailLoadSeqRef.current) {
+          setDetailLoading(false);
+        }
+        return;
+      }
+
+      setDetail(res.value);
+      setDetailIsLive(true);
+      setDetailError(null);
+      setDetailLoading(false);
+
+      // Merge refreshed item into list snapshot.
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const exists = prev.items.some((it) => it.id === res.value.siteLog.id);
+        const nextItems = exists
+          ? prev.items.map((it) => (it.id === res.value.siteLog.id ? res.value.siteLog : it))
+          : [res.value.siteLog, ...prev.items];
+        return {
+          ...prev,
+          canManage: res.value.canManage,
+          items: nextItems,
+          summary: computeSiteLogSummaryFromItems(nextItems),
+        };
+      });
+
+      if (cacheScope) {
+        await cache.saveSiteLogDetail(cacheScope, projectId, res.value, {
+          expectedEpoch: startEpoch,
+        });
+      }
+    },
+    [
+      applyFatalError,
+      cache,
+      cacheScope,
+      canManageEffective,
+      canWriteEffective,
+      client,
+      isContextValid,
+      isOfflineOrReadOnly,
+      projectId,
+    ],
+  );
+
+  // Initial load & parent refreshToken sync
+  useEffect(() => {
+    void loadList();
+  }, [loadList, refreshToken]);
+
+  // Reload active detail when selectedLogId changes
+  useEffect(() => {
+    setEditOpen(false);
+    setEditBaseline(null);
+    setEditingPhotoId(null);
+    setFullscreenPhoto(null);
+    setGalleryMode('all');
+    setPublishPortalChecked(false);
+    if (!selectedLogId) {
+      setDetail(null);
+      setDetailIsLive(false);
+      setDetailError(null);
+      return;
+    }
+    void loadDetail(selectedLogId);
+  }, [selectedLogId, loadDetail]);
+
+  // Subscribe to offline field photo queue updates & uploaded events
+  useEffect(() => {
+    if (!queueScope) {
+      setQueuedPhotos([]);
+      return;
+    }
+    const token = activeGenTokenRef.current;
+    const refreshQueue = () => {
+      void photoController.load(queueScope).then((items) => {
+        if (isContextValid(token)) {
+          setQueuedPhotos(items);
+        }
+      });
+    };
+    refreshQueue();
+    const unsubQueue = photoController.subscribe(refreshQueue);
+    const unsubUploaded = photoController.subscribeUploaded((event) => {
+      if (!isContextValid(token) || event.projectId !== projectId) return;
+      setFeedback({ tone: 'info', text: t('teamwork.siteLogs.photos.uploadedSuccess') });
+      void loadList({ silent: true });
+      if (selectedLogIdRef.current === event.siteLogId) {
+        void loadDetail(event.siteLogId, { silent: true });
+      }
+    });
+    return () => {
+      unsubQueue();
+      unsubUploaded();
+    };
+  }, [isContextValid, loadDetail, loadList, photoController, projectId, queueScope]);
+
+  // Auto-flush offline photo queue when online/mounted or returning to foreground
+  const flushPhotoQueue = useCallback(
+    async (force: boolean) => {
+      if (!queueScope || isOfflineOrReadOnly || isArchived) return;
+      const token = activeGenTokenRef.current;
+      if (force) setDrainingQueue(true);
+      try {
+        const res = await photoController.drain(queueScope, {
+          force,
+          isOffline: isOfflineOrReadOnly,
+          isReadOnly: isOfflineOrReadOnly,
+        });
+        if (isContextValid(token)) {
+          setQueuedPhotos(res.items);
+        }
+      } finally {
+        if (force && isContextValid(token)) {
+          setDrainingQueue(false);
+        }
+      }
+    },
+    [isArchived, isContextValid, isOfflineOrReadOnly, photoController, queueScope],
+  );
+
+  useEffect(() => {
+    if (!isOfflineOrReadOnly && !isArchived && queueScope) {
+      void flushPhotoQueue(false);
+    }
+  }, [flushPhotoQueue, isArchived, isOfflineOrReadOnly, queueScope]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && !isOfflineOrReadOnly && !isArchived && queueScope) {
+        void flushPhotoQueue(false);
+      }
+    });
+    return () => sub.remove();
+  }, [flushPhotoQueue, isArchived, isOfflineOrReadOnly, queueScope]);
+
+  // Authenticated photo preview loader (Bearer + org header only, zero query tokens, abortable)
+  const activePhotos = useMemo(() => detail?.siteLog.photos ?? [], [detail?.siteLog.photos]);
+  const activePhotoIdsKey = useMemo(
+    () => activePhotos.map((p) => p.id).join(','),
+    [activePhotos],
+  );
+
+  useEffect(() => {
+    if (!selectedLogId || isOfflineOrReadOnly || activePhotos.length === 0) {
+      return;
+    }
+    const token = activeGenTokenRef.current;
+    const controller = new AbortController();
+
+    for (const photo of activePhotos) {
+      setPhotoPreviews((prev) => {
+        const cur = prev[photo.id];
+        if (cur && (cur.data || cur.loading)) return prev;
+        return {
+          ...prev,
+          [photo.id]: { loading: true, error: false, data: null },
+        };
+      });
+
+      void fetchProjectSiteLogPhotoPreviewOnServer(
+        {
+          serverUrl,
+          orgSlug,
+          photoId: photo.id,
+          signal: controller.signal,
+        },
+        {
+          fetchFn: fetchFnRef.current,
+          getAccessToken: () => getAccessTokenRef.current(),
+          onKernelError: (err) => onKernelErrorRef.current?.(err),
+        },
+      ).then((res) => {
+        if (controller.signal.aborted || !isContextValid(token)) return;
+        if (!res.ok) {
+          void applyFatalError(res, 'preview', token, selectedLogId);
+          setPhotoPreviews((prev) => ({
+            ...prev,
+            [photo.id]: { loading: false, error: true, data: null },
+          }));
+          return;
+        }
+        setPhotoPreviews((prev) => ({
+          ...prev,
+          [photo.id]: { loading: false, error: false, data: res.value },
+        }));
+      });
+    }
+
+    return () => {
+      controller.abort();
+    };
+  }, [
+    activePhotoIdsKey,
+    activePhotos,
+    applyFatalError,
+    isContextValid,
+    isOfflineOrReadOnly,
+    orgSlug,
+    selectedLogId,
+    serverUrl,
+  ]);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadList({ silent: true });
+    if (selectedLogIdRef.current) {
+      await loadDetail(selectedLogIdRef.current, { silent: true });
+    }
+    await flushPhotoQueue(false);
+    setRefreshing(false);
+  }, [flushPhotoQueue, loadDetail, loadList]);
+
+  // ============================================================================
+  // Site log CRUD & optimistic-concurrency publish/unpublish
+  // ============================================================================
+
+  const handleCreateSiteLog = useCallback(async () => {
+    if (!canCreateLog) {
+      setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.offlineWriteBlocked') });
+      return;
+    }
+    const validDate = validateSiteLogDate(createDate);
+    if (!validDate) {
+      setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.form.dateInvalid') });
+      return;
+    }
+    const titleCheck = validateSiteLogText(createTitle, MAX_SITE_LOG_TITLE_LEN, true);
+    if (!titleCheck.ok) {
+      setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.form.titleRequired') });
+      return;
+    }
+    const crew = validateSiteLogCrewCount(createCrew);
+    if (crew === null) {
+      setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.form.crewInvalid') });
+      return;
+    }
+
+    const token = activeGenTokenRef.current;
+    await actionLockRef.current.run(async () => {
+      setCreating(true);
+      setFeedback(null);
+      const actionKey = `create:${projectId}:${validDate}:${titleCheck.value}`;
+      const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
+      const startEpoch = cache.epoch();
+
+      const res = await createProjectSiteLogOnServer(
+        client,
+        {
+          projectId,
+          logDate: validDate,
+          title: titleCheck.value,
+          weather: createWeather,
+          crewCount: crew,
+          summary: createSummary,
+          workCompleted: createWorkCompleted,
+          blockers: createBlockers,
+          safetyNotes: createSafetyNotes,
+          status: 'draft',
+          portalVisible: false,
+          idempotencyKey,
+        },
+        (err) => onKernelErrorRef.current?.(err),
+      );
+
+      if (!isContextValid(token)) return;
+      setCreating(false);
+
+      if (!res.ok) {
+        if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
+          idempotencyStore.clearKey(scopeKey, actionKey);
+        }
+        const fatal = await applyFatalError(res, 'mutation', token);
+        if (!fatal && isContextValid(token)) {
+          const msg =
+            res.code === 'PROJECT_SITE_LOG_DATE_EXISTS'
+              ? t('teamwork.siteLogs.error.dateExists')
+              : res.code === 'PROJECT_ARCHIVED'
+                ? t('teamwork.siteLogs.error.archived')
+                : t('teamwork.siteLogs.error.generic');
+          setFeedback({ tone: 'danger', text: msg });
+        }
+        return;
+      }
+
+      idempotencyStore.clearKey(scopeKey, actionKey);
+      const created = res.value.siteLog;
+      setCreateOpen(false);
+      setCreateTitle('');
+      setCreateSummary('');
+      setCreateWorkCompleted('');
+      setCreateBlockers('');
+      setCreateSafetyNotes('');
+      setCreateCrew('0');
+
+      const nextSnapshot: CachedProjectSiteLogsSnapshot = {
+        projectId,
+        projectName,
+        savedAt: Date.now(),
+        canManage: canManageEffective,
+        summary: res.value.summary,
+        items: [created, ...(snapshotRef.current?.items ?? []).filter((it) => it.id !== created.id)],
+        truncated: snapshotRef.current?.truncated ?? false,
+      };
+      setSnapshot(nextSnapshot);
+      setSelectedLogId(created.id);
+      setDetail({
+        siteLog: created,
+        canEdit: true,
+        canManage: canManageEffective,
+        savedAt: Date.now(),
+      });
+      setDetailIsLive(true);
+      setFeedback({
+        tone: 'info',
+        text: t('teamwork.siteLogs.create.success', {
+          date: formatDateShort(created.logDate, locale),
+        }),
+      });
+
+      if (cacheScope) {
+        await cache.saveProject(cacheScope, nextSnapshot, { expectedEpoch: startEpoch });
+      }
+    });
+  }, [
+    applyFatalError,
+    cache,
+    cacheScope,
+    canCreateLog,
+    canManageEffective,
+    client,
+    createBlockers,
+    createCrew,
+    createDate,
+    createSafetyNotes,
+    createSummary,
+    createTitle,
+    createWeather,
+    createWorkCompleted,
+    crypto,
+    idempotencyStore,
+    isContextValid,
+    locale,
+    projectId,
+    projectName,
+    scopeKey,
+  ]);
+
+  const openEditForm = useCallback((log: CachedSiteLogItem) => {
+    setEditBaseline(log);
+    setEditDate(log.logDate);
+    setEditTitle(log.title);
+    setEditWeather(log.weather);
+    setEditCrew(String(log.crewCount));
+    setEditSummary(log.summary);
+    setEditWorkCompleted(log.workCompleted);
+    setEditBlockers(log.blockers);
+    setEditSafetyNotes(log.safetyNotes);
+    setEditPortalVisible(log.portalVisible);
+    setEditOpen(true);
+  }, []);
+
+  const handleSaveEdit = useCallback(async () => {
+    if (!editBaseline || !detail || isOfflineOrReadOnly || isArchived) return;
+    const validDate = validateSiteLogDate(editDate);
+    if (!validDate) {
+      setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.form.dateInvalid') });
+      return;
+    }
+    const titleCheck = validateSiteLogText(editTitle, MAX_SITE_LOG_TITLE_LEN, true);
+    if (!titleCheck.ok) {
+      setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.form.titleRequired') });
+      return;
+    }
+    const crew = validateSiteLogCrewCount(editCrew);
+    if (crew === null) {
+      setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.form.crewInvalid') });
+      return;
+    }
+
+    const { patch, hasChanges } = buildSiteLogUpdatePatch(
+      editBaseline,
+      {
+        logDate: validDate,
+        title: titleCheck.value,
+        weather: editWeather,
+        crewCount: crew,
+        summary: editSummary,
+        workCompleted: editWorkCompleted,
+        blockers: editBlockers,
+        safetyNotes: editSafetyNotes,
+        portalVisible: editPortalVisible,
+      },
+      detail.canManage,
+    );
+    if (!hasChanges) {
+      setFeedback({ tone: 'info', text: t('teamwork.siteLogs.edit.noChanges') });
+      setEditOpen(false);
+      return;
+    }
+
+    const token = activeGenTokenRef.current;
+    const targetLogId = editBaseline.id;
+    await actionLockRef.current.run(async () => {
+      setSavingEdit(true);
+      setFeedback(null);
+      const actionKey = `update:${targetLogId}:${editBaseline.updatedAt}`;
+      const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
+      const startEpoch = cache.epoch();
+
+      const res = await updateProjectSiteLogOnServer(
+        client,
+        {
+          projectId,
+          siteLogId: targetLogId,
+          ...patch,
+          idempotencyKey,
+        },
+        (err) => onKernelErrorRef.current?.(err),
+      );
+
+      if (!isContextValid(token)) return;
+      setSavingEdit(false);
+
+      if (!res.ok) {
+        if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
+          idempotencyStore.clearKey(scopeKey, actionKey);
+        }
+        const fatal = await applyFatalError(res, 'mutation', token, targetLogId);
+        if (!fatal && isContextValid(token)) {
+          const msg =
+            res.code === 'PROJECT_SITE_LOG_DATE_EXISTS'
+              ? t('teamwork.siteLogs.error.dateExists')
+              : res.code === 'PROJECT_ARCHIVED'
+                ? t('teamwork.siteLogs.error.archived')
+                : t('teamwork.siteLogs.error.generic');
+          setFeedback({ tone: 'danger', text: msg });
+        }
+        return;
+      }
+
+      idempotencyStore.clearKey(scopeKey, actionKey);
+      const updated = res.value.siteLog;
+      const nextDetail: CachedSiteLogDetailSnapshot = {
+        siteLog: updated,
+        canEdit: detail.canEdit,
+        canManage: detail.canManage,
+        savedAt: Date.now(),
+      };
+      setDetail(nextDetail);
+      setEditOpen(false);
+      setEditBaseline(null);
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              summary: res.value.summary,
+              items: prev.items.map((it) => (it.id === updated.id ? updated : it)),
+            }
+          : prev,
+      );
+      setFeedback({ tone: 'info', text: t('teamwork.siteLogs.edit.success') });
+
+      if (cacheScope) {
+        await cache.saveSiteLogDetail(cacheScope, projectId, nextDetail, {
+          expectedEpoch: startEpoch,
+          summary: res.value.summary,
+        });
+      }
+    });
+  }, [
+    applyFatalError,
+    cache,
+    cacheScope,
+    client,
+    crypto,
+    detail,
+    editBaseline,
+    editBlockers,
+    editCrew,
+    editDate,
+    editPortalVisible,
+    editSafetyNotes,
+    editSummary,
+    editTitle,
+    editWeather,
+    editWorkCompleted,
+    idempotencyStore,
+    isArchived,
+    isContextValid,
+    isOfflineOrReadOnly,
+    projectId,
+    scopeKey,
+  ]);
+
+  const handlePublishToggle = useCallback(
+    async (nextStatus: 'published' | 'draft') => {
+      if (!detail || !detailIsLive || isOfflineOrReadOnly || isArchived) return;
+      const targetLog = detail.siteLog;
+      const token = activeGenTokenRef.current;
+
+      await actionLockRef.current.run(async () => {
+        setPublishing(true);
+        setFeedback(null);
+        const actionKey = `publish:${targetLog.id}:${nextStatus}:${targetLog.updatedAt}`;
+        const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
+        const startEpoch = cache.epoch();
+
+        const res = await publishProjectSiteLogOnServer(
+          client,
+          {
+            projectId,
+            siteLogId: targetLog.id,
+            status: nextStatus,
+            portalVisible: nextStatus === 'published' ? publishPortalChecked : false,
+            expectedUpdatedAt: targetLog.updatedAt,
+            idempotencyKey,
+          },
+          (err) => onKernelErrorRef.current?.(err),
+        );
+
+        if (!isContextValid(token)) return;
+        setPublishing(false);
+
+        if (!res.ok) {
+          if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
+            idempotencyStore.clearKey(scopeKey, actionKey);
+          }
+          const fatal = await applyFatalError(res, 'mutation', token, targetLog.id);
+          if (!fatal && isContextValid(token)) {
+            if (res.kind === 'conflict' && res.code === 'CONFLICT') {
+              setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.publish.conflict') });
+              void loadDetail(targetLog.id, { silent: true });
+            } else if (res.code === 'PROJECT_ARCHIVED') {
+              setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.archived') });
+            } else {
+              setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.generic') });
+            }
+          }
+          return;
+        }
+
+        idempotencyStore.clearKey(scopeKey, actionKey);
+        const updated = res.value.siteLog;
+        const nextDetail: CachedSiteLogDetailSnapshot = {
+          siteLog: updated,
+          canEdit: detail.canEdit,
+          canManage: detail.canManage,
+          savedAt: Date.now(),
+        };
+        setDetail(nextDetail);
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                summary: res.value.summary,
+                items: prev.items.map((it) => (it.id === updated.id ? updated : it)),
+              }
+            : prev,
+        );
+        setFeedback({
+          tone: 'info',
+          text:
+            nextStatus === 'published'
+              ? t('teamwork.siteLogs.publish.success')
+              : t('teamwork.siteLogs.unpublish.success'),
+        });
+
+        if (cacheScope) {
+          await cache.saveSiteLogDetail(cacheScope, projectId, nextDetail, {
+            expectedEpoch: startEpoch,
+            summary: res.value.summary,
+          });
+        }
+      });
+    },
+    [
+      applyFatalError,
+      cache,
+      cacheScope,
+      client,
+      crypto,
+      detail,
+      detailIsLive,
+      idempotencyStore,
+      isArchived,
+      isContextValid,
+      isOfflineOrReadOnly,
+      loadDetail,
+      projectId,
+      publishPortalChecked,
+      scopeKey,
+    ],
+  );
+
+  const confirmDeleteSiteLog = useCallback(
+    (log: CachedSiteLogItem) => {
+      if (isOfflineOrReadOnly || isArchived) return;
+      Alert.alert(
+        t('teamwork.siteLogs.delete.confirmTitle', {
+          date: formatDateShort(log.logDate, locale),
+        }),
+        t('teamwork.siteLogs.delete.confirmBody'),
+        [
+          { text: t('teamwork.siteLogs.create.cancel'), style: 'cancel' },
+          {
+            text: t('teamwork.siteLogs.delete.confirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              const token = activeGenTokenRef.current;
+              void actionLockRef.current.run(async () => {
+                setDeletingLog(true);
+                const actionKey = `delete:${log.id}`;
+                const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
+                const res = await deleteProjectSiteLogOnServer(
+                  client,
+                  { projectId, siteLogId: log.id, idempotencyKey },
+                  (err) => onKernelErrorRef.current?.(err),
+                );
+                if (!isContextValid(token)) return;
+                setDeletingLog(false);
+
+                if (!res.ok) {
+                  if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
+                    idempotencyStore.clearKey(scopeKey, actionKey);
+                  }
+                  const fatal = await applyFatalError(res, 'mutation', token, log.id);
+                  if (!fatal && isContextValid(token)) {
+                    setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.generic') });
+                  }
+                  return;
+                }
+
+                idempotencyStore.clearKey(scopeKey, actionKey);
+                setSelectedLogId(null);
+                setDetail(null);
+                setDetailIsLive(false);
+                setSnapshot((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        summary: res.value.summary,
+                        items: prev.items.filter((it) => it.id !== log.id),
+                      }
+                    : prev,
+                );
+                setFeedback({ tone: 'info', text: t('teamwork.siteLogs.delete.success') });
+                if (cacheScope) {
+                  await cache.removeSiteLog(cacheScope, projectId, log.id, {
+                    summary: res.value.summary,
+                  });
+                }
+              });
+            },
+          },
+        ],
+      );
+    },
+    [
+      applyFatalError,
+      cache,
+      cacheScope,
+      client,
+      crypto,
+      idempotencyStore,
+      isArchived,
+      isContextValid,
+      isOfflineOrReadOnly,
+      locale,
+      projectId,
+      scopeKey,
+    ],
+  );
+
+  // ============================================================================
+  // Field Photo Queueing, Editing & Deleting
+  // ============================================================================
+
+  const handleCaptureOrPickPhoto = useCallback(
+    async (source: 'library' | 'camera') => {
+      if (!detail || !queueScope || isArchived) return;
+      const available =
+        source === 'camera' ? mediaPort.isCameraAvailable() : mediaPort.isLibraryAvailable();
+      if (!available) {
+        setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.photos.mediaUnavailable') });
+        return;
+      }
+
+      const existingCount = detail.siteLog.photos.length;
+      if (existingCount + activeLogQueuedPhotos.length >= MAX_SITE_LOG_PHOTOS_PER_LOG) {
+        setFeedback({
+          tone: 'warn',
+          text: t('teamwork.siteLogs.photos.limitReached', {
+            max: String(MAX_SITE_LOG_PHOTOS_PER_LOG),
+          }),
+        });
+        return;
+      }
+
+      const token = activeGenTokenRef.current;
+      setEnqueuingPhoto(true);
+      setFeedback(null);
+      try {
+        const picked =
+          source === 'camera'
+            ? await mediaPort.capturePhoto()
+            : await mediaPort.pickPhoto();
+        if (!isContextValid(token)) return;
+        if (picked.status === 'cancelled') return;
+        if (picked.status === 'permission-denied') {
+          setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.photos.permissionDenied') });
+          return;
+        }
+        if (picked.status === 'unavailable' || picked.status === 'error') {
+          setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.photos.mediaUnavailable') });
+          return;
+        }
+
+        const asset: CapturedReceiptAsset = picked.asset;
+        const queued = await photoController.enqueue(
+          queueScope,
+          {
+            projectId,
+            siteLogId: detail.siteLog.id,
+            photoKind: uploadPhotoKind,
+            caption: uploadCaption.trim(),
+            portalVisible: detail.canManage && uploadPortalVisible,
+            existingServerPhotoCount: existingCount,
+            asset,
+          },
+          {
+            isOffline: isOfflineOrReadOnly,
+            isReadOnly: isOfflineOrReadOnly,
+            autoDrain: !isOfflineOrReadOnly,
+          },
+        );
+        if (!isContextValid(token)) return;
+
+        if (!queued.ok) {
+          setFeedback({ tone: 'danger', text: mapEnqueueReasonToMessage(queued.reason) });
+          return;
+        }
+        setQueuedPhotos(queued.items);
+        setUploadCaption('');
+        setFeedback({ tone: 'info', text: t('teamwork.siteLogs.photos.queuedSuccess') });
+      } finally {
+        if (isContextValid(token)) {
+          setEnqueuingPhoto(false);
+        }
+      }
+    },
+    [
+      activeLogQueuedPhotos.length,
+      detail,
+      isArchived,
+      isContextValid,
+      isOfflineOrReadOnly,
+      mediaPort,
+      photoController,
+      projectId,
+      queueScope,
+      uploadCaption,
+      uploadPhotoKind,
+      uploadPortalVisible,
+    ],
+  );
+
+  const handleSavePhotoEdit = useCallback(async () => {
+    if (!detail || !editingPhotoId || isOfflineOrReadOnly || isArchived) return;
+    const token = activeGenTokenRef.current;
+    const logId = detail.siteLog.id;
+    const targetPhotoId = editingPhotoId;
+
+    await actionLockRef.current.run(async () => {
+      setSavingPhotoEdit(true);
+      const actionKey = `photo-update:${targetPhotoId}:${editPhotoKind}:${editPhotoCaption.trim()}:${editPhotoPortal}`;
+      const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
+      const res = await updateProjectSiteLogPhotoOnServer(
+        client,
+        {
+          projectId,
+          siteLogId: logId,
+          photoId: targetPhotoId,
+          photoKind: editPhotoKind,
+          caption: editPhotoCaption.trim(),
+          ...(detail.canManage ? { portalVisible: editPhotoPortal } : {}),
+          idempotencyKey,
+        },
+        (err) => onKernelErrorRef.current?.(err),
+      );
+      if (!isContextValid(token)) return;
+      setSavingPhotoEdit(false);
+
+      if (!res.ok) {
+        if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
+          idempotencyStore.clearKey(scopeKey, actionKey);
+        }
+        const fatal = await applyFatalError(res, 'mutation', token, logId);
+        if (!fatal && isContextValid(token)) {
+          setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.generic') });
+        }
+        return;
+      }
+
+      idempotencyStore.clearKey(scopeKey, actionKey);
+      setEditingPhotoId(null);
+      setFeedback({ tone: 'info', text: t('teamwork.siteLogs.photos.updateSuccess') });
+      void loadDetail(logId, { silent: true });
+    });
+  }, [
+    applyFatalError,
+    client,
+    crypto,
+    detail,
+    editPhotoCaption,
+    editPhotoKind,
+    editPhotoPortal,
+    editingPhotoId,
+    idempotencyStore,
+    isArchived,
+    isContextValid,
+    isOfflineOrReadOnly,
+    loadDetail,
+    projectId,
+    scopeKey,
+  ]);
+
+  const confirmDeletePhoto = useCallback(
+    (photo: CachedSiteLogPhotoItem) => {
+      if (!detail || isOfflineOrReadOnly || isArchived) return;
+      Alert.alert(
+        t('teamwork.siteLogs.photos.deleteConfirmTitle'),
+        t('teamwork.siteLogs.photos.deleteConfirmBody'),
+        [
+          { text: t('teamwork.siteLogs.create.cancel'), style: 'cancel' },
+          {
+            text: t('teamwork.siteLogs.photos.deletePhoto'),
+            style: 'destructive',
+            onPress: () => {
+              const token = activeGenTokenRef.current;
+              const logId = detail.siteLog.id;
+              void actionLockRef.current.run(async () => {
+                const actionKey = `photo-delete:${photo.id}`;
+                const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
+                const res = await deleteProjectSiteLogPhotoOnServer(
+                  client,
+                  { projectId, siteLogId: logId, photoId: photo.id, idempotencyKey },
+                  (err) => onKernelErrorRef.current?.(err),
+                );
+                if (!isContextValid(token)) return;
+                if (!res.ok) {
+                  if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
+                    idempotencyStore.clearKey(scopeKey, actionKey);
+                  }
+                  const fatal = await applyFatalError(res, 'mutation', token, logId);
+                  if (!fatal && isContextValid(token)) {
+                    setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.generic') });
+                  }
+                  return;
+                }
+                idempotencyStore.clearKey(scopeKey, actionKey);
+                if (fullscreenPhoto?.id === photo.id) setFullscreenPhoto(null);
+                setFeedback({ tone: 'info', text: t('teamwork.siteLogs.photos.deleteSuccess') });
+                void loadDetail(logId, { silent: true });
+              });
+            },
+          },
+        ],
+      );
+    },
+    [
+      applyFatalError,
+      client,
+      crypto,
+      detail,
+      fullscreenPhoto?.id,
+      idempotencyStore,
+      isArchived,
+      isContextValid,
+      isOfflineOrReadOnly,
+      loadDetail,
+      projectId,
+      scopeKey,
+    ],
+  );
+
+  // ============================================================================
+  // Click-Only @{gm} Weekly Field Progress Advisor (NEVER runs on mount)
+  // ============================================================================
+
+  const handleSelectAdvisorWindow = useCallback((nextWindow: SiteLogAdvisorWindowDays) => {
+    setAdvisorWindow(nextWindow);
+    setAdvisorError(null);
+    advisorFenceRef.current.invalidate();
+  }, []);
+
+  const handleRunVyAdvisor = useCallback(async () => {
+    if (!showAdvisor || isOfflineOrReadOnly || advisorLoading) return;
+    const token = activeGenTokenRef.current;
+    const advScope = {
+      orgId: orgId ?? orgSlug,
+      projectId,
+      windowDays: advisorWindow,
+    };
+    const seq = advisorFenceRef.current.begin(advScope);
+    setAdvisorLoading(true);
+    setAdvisorError(null);
+
+    const res = await adviseProjectSiteLogsOnServer(
+      client,
+      { projectId, windowDays: advisorWindow, locale },
+      (err) => onKernelErrorRef.current?.(err),
+    );
+    if (!isContextValid(token) || !advisorFenceRef.current.isCurrent(seq, advScope)) {
+      return;
+    }
+    setAdvisorLoading(false);
+
+    if (!res.ok) {
+      const fatal = await applyFatalError(res, 'advisor', token);
+      if (!fatal && isContextValid(token)) {
+        setAdvisorError(t('teamwork.siteLogs.advisor.error', { gm: gmName }));
+      }
+      return;
+    }
+
+    setAdvisorResult(res.value);
+    setAdvisorError(null);
+  }, [
+    advisorLoading,
+    advisorWindow,
+    applyFatalError,
+    client,
+    gmName,
+    isContextValid,
+    isOfflineOrReadOnly,
+    locale,
+    orgId,
+    orgSlug,
+    projectId,
+    showAdvisor,
+  ]);
+
+  const handleCopyClientDraft = useCallback(async () => {
+    if (!advisorResult?.clientUpdateDraft) return;
+    await sharePort.copy(advisorResult.clientUpdateDraft);
+    setFeedback({ tone: 'info', text: t('teamwork.siteLogs.advisor.copiedDraft') });
+  }, [advisorResult?.clientUpdateDraft, sharePort]);
+
+  const handleApplyProposal = useCallback(
+    async (proposal: SiteLogAdvisorTaskProposal) => {
+      if (!advisorResult || !canApplyProposalEffective || isOfflineOrReadOnly) return;
+      const sig = buildSiteLogProposalSignature(proposal);
+      if (appliedProposalSignatures.includes(sig)) return;
+
+      const token = activeGenTokenRef.current;
+      const expectedScope = {
+        orgId: orgId ?? orgSlug,
+        projectId: advisorResult.projectId,
+        windowDays: advisorResult.windowDays,
+      };
+      if (expectedScope.projectId !== projectId) {
+        setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.advisor.staleError', { gm: gmName }) });
+        return;
+      }
+
+      await actionLockRef.current.run(async () => {
+        setApplyingProposalId(proposal.id);
+        setFeedback(null);
+        const actionKey = buildSiteLogProposalIdempotencyActionKey(projectId, proposal);
+        const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
+
+        const res = await applyProjectSiteLogProposalOnServer(
+          client,
+          {
+            projectId,
+            proposal,
+            canApply: canApplyProposalEffective,
+            isArchived,
+            idempotencyKey,
+            isScopeCurrent: () => isContextValid(token),
+          },
+          (err) => onKernelErrorRef.current?.(err),
+        );
+
+        if (!isContextValid(token)) return;
+        setApplyingProposalId(null);
+
+        if (!res.ok) {
+          if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
+            idempotencyStore.clearKey(scopeKey, actionKey);
+          }
+          if (res.code === 'STALE_ADVISOR_SCOPE') {
+            setFeedback({
+              tone: 'warn',
+              text: t('teamwork.siteLogs.advisor.staleError', { gm: gmName }),
+            });
+            return;
+          }
+          const fatal = await applyFatalError(res, 'mutation', token);
+          if (!fatal && isContextValid(token)) {
+            setFeedback({
+              tone: 'danger',
+              text:
+                res.code === 'PROJECT_ARCHIVED'
+                  ? t('teamwork.siteLogs.error.archived')
+                  : t('teamwork.siteLogs.error.generic'),
+            });
+          }
+          return;
+        }
+
+        idempotencyStore.clearKey(scopeKey, actionKey);
+        setAppliedProposalSignatures((prev) => (prev.includes(sig) ? prev : [...prev, sig]));
+        setFeedback({ tone: 'info', text: t('teamwork.siteLogs.advisor.applySuccess') });
+        void loadList({ silent: true });
+      });
+    },
+    [
+      advisorResult,
+      appliedProposalSignatures,
+      applyFatalError,
+      canApplyProposalEffective,
+      client,
+      crypto,
+      gmName,
+      idempotencyStore,
+      isArchived,
+      isContextValid,
+      isOfflineOrReadOnly,
+      loadList,
+      orgId,
+      orgSlug,
+      projectId,
+      scopeKey,
+    ],
+  );
+
+  // ============================================================================
+  // Derived list & comparison views
+  // ============================================================================
+
+  const allItems = useMemo(() => snapshot?.items ?? [], [snapshot]);
+  const filteredItems = useMemo(
+    () => filterProjectSiteLogs(allItems, statusFilter, weatherFilter),
+    [allItems, statusFilter, weatherFilter],
+  );
+  const draftCount = useMemo(
+    () => allItems.filter((it) => it.status === 'draft').length,
+    [allItems],
+  );
+  const publishedCount = useMemo(
+    () => allItems.filter((it) => it.status === 'published').length,
+    [allItems],
+  );
+  const beforeAfterPairs = useMemo(() => pairBeforeAfterPhotos(activePhotos), [activePhotos]);
+
+  // ============================================================================
+  // Shared Queue Banner Renderer
+  // ============================================================================
+
+  function renderQueueBanner(items: readonly QueuedSiteLogPhotoItem[]) {
+    if (items.length === 0) return null;
+    const hasRetryable = items.some((i) => i.status === 'queued' || (i.status === 'failed' && i.retryable));
+    return (
+      <Banner tone="warn">
+        <View style={{ gap: 8 }}>
+          <View style={styles.row}>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {t('teamwork.siteLogs.queue.heading', { count: String(items.length) })}
+            </Text>
+          </View>
+          <Body tone="muted">{t('teamwork.siteLogs.queue.autoFlushHint')}</Body>
+
+          {items.map((item) => {
+            const statusText =
+              item.status === 'uploading'
+                ? t('teamwork.siteLogs.queue.statusUploading')
+                : item.status === 'failed'
+                  ? item.retryable
+                    ? t('teamwork.siteLogs.queue.statusFailedRetryable')
+                    : t('teamwork.siteLogs.queue.statusFailedPermanent')
+                  : t('teamwork.siteLogs.queue.statusQueued');
+            const statusTone =
+              item.status === 'failed'
+                ? item.retryable
+                  ? 'warn'
+                  : 'danger'
+                : 'info';
+            return (
+              <View
+                key={item.id}
+                style={[
+                  styles.card,
+                  { borderColor: palette.border, backgroundColor: palette.background },
+                ]}
+              >
+                <View style={styles.actionsRow}>
+                  <Badge
+                    label={t(siteLogPhotoKindLabelKey(item.photoKind))}
+                    tone={siteLogPhotoKindTone(item.photoKind)}
+                  />
+                  <Badge label={statusText} tone={statusTone} />
+                </View>
+                <Text style={[styles.meta, { color: palette.text }]}>
+                  {`${item.filename} · ${formatBytesShort(item.sizeBytes)}`}
+                </Text>
+                {item.lastErrorCode ? (
+                  <Body tone={item.retryable ? 'warning' : 'danger'}>
+                    {t(siteLogQueueErrorLabelKey(item.lastErrorCode))}
+                  </Body>
+                ) : null}
+                <View style={styles.actionsRow}>
+                  {item.status === 'failed' && item.retryable && queueScope && !isOfflineOrReadOnly ? (
+                    <SecondaryButton
+                      label={t('teamwork.siteLogs.queue.retryItem')}
+                      onPress={() => {
+                        void photoController
+                          .retryItem(queueScope, item.id, {
+                            isOffline: isOfflineOrReadOnly,
+                            isReadOnly: isOfflineOrReadOnly,
+                          })
+                          .then((nextItems) => setQueuedPhotos(nextItems));
+                      }}
+                    />
+                  ) : null}
+                  {queueScope ? (
+                    <SecondaryButton
+                      label={t('teamwork.siteLogs.queue.remove')}
+                      onPress={() => {
+                        void photoController
+                          .removeItem(queueScope, item.id)
+                          .then((nextItems) => setQueuedPhotos(nextItems));
+                      }}
+                    />
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
+
+          {hasRetryable && !isOfflineOrReadOnly && !isArchived ? (
+            <SecondaryButton
+              label={
+                drainingQueue
+                  ? t('teamwork.siteLogs.queue.retrying')
+                  : t('teamwork.siteLogs.queue.retryNow')
+              }
+              busy={drainingQueue}
+              onPress={() => void flushPhotoQueue(true)}
+            />
+          ) : null}
+        </View>
+      </Banner>
+    );
+  }
+
+  function renderPhotoThumbnail(photo: CachedSiteLogPhotoItem, height: number) {
+    const preview = photoPreviews[photo.id];
+    if (isOfflineOrReadOnly) {
+      return (
+        <View
+          style={{
+            height,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: palette.border,
+            backgroundColor: palette.background,
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 8,
+          }}
+        >
+          <Body tone="muted">{t('teamwork.siteLogs.photos.previewOffline')}</Body>
+        </View>
+      );
+    }
+    if (preview?.data) {
+      return (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={photo.caption || photo.filename}
+          onPress={() => setFullscreenPhoto(photo)}
+          style={{ minHeight: 48 }}
+        >
+          <Image
+            source={{ uri: preview.data.dataUri }}
+            resizeMode="cover"
+            style={{ width: '100%', height, borderRadius: 8 }}
+          />
+        </Pressable>
+      );
+    }
+    if (preview?.error) {
+      return (
+        <View
+          style={{
+            height,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: palette.border,
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 8,
+          }}
+        >
+          <Body tone="danger">{t('teamwork.siteLogs.photos.previewError')}</Body>
+        </View>
+      );
+    }
+    return (
+      <View
+        style={{
+          height,
+          borderRadius: 8,
+          borderWidth: 1,
+          borderColor: palette.border,
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 6,
+        }}
+      >
+        <ActivityIndicator />
+        <Text style={[styles.meta, { color: palette.muted }]}>
+          {t('teamwork.siteLogs.photos.loadingPreview')}
+        </Text>
+      </View>
+    );
+  }
+
+  // ============================================================================
+  // Render: MFA / Module-off / Access-denied states
+  // ============================================================================
+
+  if (moduleDisabled) {
+    return (
+      <ScrollView
+        style={[styles.scrollContainer, { backgroundColor: palette.background }]}
+        contentContainerStyle={styles.scrollContent}
+      >
+        <SecondaryButton label={t('teamwork.siteLogs.back')} onPress={onBack} />
+        <Banner tone="warn">
+          <Body tone="warning">{t('teamwork.siteLogs.moduleOff')}</Body>
+        </Banner>
+      </ScrollView>
+    );
+  }
+
+  if (needsMfa) {
+    return (
+      <ScrollView
+        style={[styles.scrollContainer, { backgroundColor: palette.background }]}
+        contentContainerStyle={styles.scrollContent}
+      >
+        <SecondaryButton label={t('teamwork.siteLogs.back')} onPress={onBack} />
+        <Banner tone="warn">
+          <SectionHeading>{t('teamwork.siteLogs.mfaTitle')}</SectionHeading>
+          <Body>{t('teamwork.siteLogs.mfaBody')}</Body>
+          {mfaFeedback ? <Body tone="danger">{mfaFeedback}</Body> : null}
+          {onVerifyMfa ? (
+            <PrimaryButton
+              label={t('teamwork.siteLogs.mfaButton')}
+              busy={verifyingMfa}
+              onPress={onVerifyMfa}
+            />
+          ) : null}
+        </Banner>
+      </ScrollView>
+    );
+  }
+
+  // ============================================================================
+  // Render: Detail View (when a site log is selected)
+  // ============================================================================
+
+  if (selectedLogId && detail) {
+    const log = detail.siteLog;
+    const canEditThisLog = canEditSiteLogItem(log, detail.canEdit, detail.canManage, projectStatus);
+    const canManageThisLog = canManageSiteLogs(detail.canManage, projectStatus);
+    const fullscreenPreview = fullscreenPhoto ? photoPreviews[fullscreenPhoto.id]?.data : null;
+
+    return (
+      <>
+        <ScrollView
+          style={[styles.scrollContainer, { backgroundColor: palette.background }]}
+          contentContainerStyle={styles.scrollContent}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />
+          }
+        >
+          <View style={styles.row}>
+            <SecondaryButton
+              label={t('teamwork.siteLogs.backToList')}
+              onPress={() => setSelectedLogId(null)}
+            />
+          </View>
+
+          {isArchived ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('teamwork.siteLogs.archivedBanner')}</Body>
+            </Banner>
+          ) : null}
+
+          {!canWriteEffective ? (
+            <Banner tone="info">
+              <Body tone="muted">{t('teamwork.siteLogs.viewerBanner')}</Body>
+            </Banner>
+          ) : null}
+
+          {isOfflineOrReadOnly ? (
+            <Banner tone="warn">
+              <Body tone="warning">
+                {t('teamwork.siteLogs.offlineBanner', {
+                  time: formatDateTimeShort(detail.savedAt, locale),
+                })}
+              </Body>
+            </Banner>
+          ) : null}
+
+          {feedback ? (
+            <Banner tone={feedback.tone}>
+              <Body
+                tone={
+                  feedback.tone === 'danger'
+                    ? 'danger'
+                    : feedback.tone === 'warn'
+                      ? 'warning'
+                      : 'normal'
+                }
+              >
+                {feedback.text}
+              </Body>
+            </Banner>
+          ) : null}
+
+          {detailError ? (
+            <Banner tone="danger">
+              <Body tone="danger">{detailError}</Body>
+              <SecondaryButton
+                label={t('teamwork.siteLogs.retry')}
+                onPress={() => void loadDetail(selectedLogId)}
+              />
+            </Banner>
+          ) : null}
+
+          <View
+            style={[
+              styles.card,
+              { borderColor: palette.border, backgroundColor: palette.surface },
+            ]}
+          >
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {formatDateShort(log.logDate, locale)}
+            </Text>
+            <Text style={[styles.title, { color: palette.text }]}>{log.title}</Text>
+            <View style={styles.actionsRow}>
+              <Badge label={t(siteLogStatusLabelKey(log.status))} tone={siteLogStatusTone(log.status)} />
+              <Badge
+                label={t(siteLogWeatherLabelKey(log.weather))}
+                tone={siteLogWeatherTone(log.weather)}
+              />
+              <Badge
+                label={t('teamwork.siteLogs.crewBadge', { count: String(log.crewCount) })}
+                tone="info"
+              />
+              {log.portalVisible ? (
+                <Badge label={t('teamwork.siteLogs.portalVisibleBadge')} tone="success" />
+              ) : null}
+            </View>
+
+            {canEditThisLog && !isOfflineOrReadOnly ? (
+              <View style={styles.actionsRow}>
+                <SecondaryButton
+                  label={t('teamwork.siteLogs.edit.open')}
+                  disabled={!detailIsLive || detailLoading}
+                  onPress={() => openEditForm(log)}
+                />
+                {canManageThisLog ? (
+                  <DangerButton
+                    label={t('teamwork.siteLogs.delete.button')}
+                    busy={deletingLog}
+                    disabled={!detailIsLive || detailLoading}
+                    onPress={() => confirmDeleteSiteLog(log)}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+
+          {/* Edit Form */}
+          {editOpen && editBaseline ? (
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.primary, backgroundColor: palette.surface },
+              ]}
+            >
+              <SectionHeading>{t('teamwork.siteLogs.edit.title')}</SectionHeading>
+
+              <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.dateLabel')}</Text>
+              <TextInput
+                value={editDate}
+                onChangeText={setEditDate}
+                placeholder={t('teamwork.siteLogs.form.datePlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+              />
+
+              <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.titleLabel')}</Text>
+              <TextInput
+                value={editTitle}
+                onChangeText={setEditTitle}
+                maxLength={MAX_SITE_LOG_TITLE_LEN}
+                placeholder={t('teamwork.siteLogs.form.titlePlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+              />
+
+              <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.weatherLabel')}</Text>
+              <View style={styles.actionsRow}>
+                {SITE_LOG_WEATHERS.map((w) => (
+                  <ChoiceChip
+                    key={w}
+                    label={t(siteLogWeatherLabelKey(w))}
+                    selected={editWeather === w}
+                    onPress={() => setEditWeather(w)}
+                  />
+                ))}
+              </View>
+
+              <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.crewLabel')}</Text>
+              <TextInput
+                value={editCrew}
+                onChangeText={setEditCrew}
+                keyboardType="number-pad"
+                placeholderTextColor={palette.muted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+              />
+
+              <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.summaryLabel')}</Text>
+              <TextInput
+                value={editSummary}
+                onChangeText={setEditSummary}
+                multiline
+                maxLength={MAX_SITE_LOG_SUMMARY_LEN}
+                placeholder={t('teamwork.siteLogs.form.summaryPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 72 }]}
+              />
+
+              <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.workCompletedLabel')}</Text>
+              <TextInput
+                value={editWorkCompleted}
+                onChangeText={setEditWorkCompleted}
+                multiline
+                maxLength={MAX_SITE_LOG_WORK_COMPLETED_LEN}
+                placeholder={t('teamwork.siteLogs.form.workCompletedPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 72 }]}
+              />
+
+              <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.blockersLabel')}</Text>
+              <TextInput
+                value={editBlockers}
+                onChangeText={setEditBlockers}
+                multiline
+                maxLength={MAX_SITE_LOG_BLOCKERS_LEN}
+                placeholder={t('teamwork.siteLogs.form.blockersPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 72 }]}
+              />
+
+              <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.safetyNotesLabel')}</Text>
+              <TextInput
+                value={editSafetyNotes}
+                onChangeText={setEditSafetyNotes}
+                multiline
+                maxLength={MAX_SITE_LOG_SAFETY_NOTES_LEN}
+                placeholder={t('teamwork.siteLogs.form.safetyNotesPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 72 }]}
+              />
+
+              {detail.canManage && log.status === 'published' ? (
+                <CheckboxRow
+                  label={t('teamwork.siteLogs.form.portalVisibleLabel')}
+                  checked={editPortalVisible}
+                  onToggle={() => setEditPortalVisible((v) => !v)}
+                />
+              ) : null}
+
+              <View style={styles.actionsRow}>
+                <PrimaryButton
+                  label={
+                    savingEdit
+                      ? t('teamwork.siteLogs.edit.submitting')
+                      : t('teamwork.siteLogs.edit.submit')
+                  }
+                  busy={savingEdit}
+                  onPress={() => void handleSaveEdit()}
+                />
+                <SecondaryButton
+                  label={t('teamwork.siteLogs.create.cancel')}
+                  disabled={savingEdit}
+                  onPress={() => setEditOpen(false)}
+                />
+              </View>
+            </View>
+          ) : null}
+
+          {/* Optimistic-Concurrency Publish / Unpublish Bar */}
+          {canManageThisLog && !isOfflineOrReadOnly ? (
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.border, backgroundColor: palette.surface },
+              ]}
+            >
+              {log.status === 'draft' ? (
+                <>
+                  <CheckboxRow
+                    label={t('teamwork.siteLogs.publish.portalCheckbox')}
+                    checked={publishPortalChecked}
+                    onToggle={() => setPublishPortalChecked((v) => !v)}
+                  />
+                  <PrimaryButton
+                    label={
+                      publishing
+                        ? t('teamwork.siteLogs.publish.publishing')
+                        : t('teamwork.siteLogs.publish.button')
+                    }
+                    busy={publishing}
+                    disabled={!detailIsLive || detailLoading}
+                    onPress={() => void handlePublishToggle('published')}
+                  />
+                </>
+              ) : (
+                <SecondaryButton
+                  label={
+                    publishing
+                      ? t('teamwork.siteLogs.unpublish.working')
+                      : t('teamwork.siteLogs.unpublish.button')
+                  }
+                  busy={publishing}
+                  disabled={!detailIsLive || detailLoading}
+                  onPress={() => void handlePublishToggle('draft')}
+                />
+              )}
+            </View>
+          ) : null}
+
+          {/* Structured Site Log Content */}
+          <View
+            style={[
+              styles.card,
+              { borderColor: palette.border, backgroundColor: palette.surface },
+            ]}
+          >
+            <SectionHeading>{t('teamwork.siteLogs.section.summary')}</SectionHeading>
+            <Body tone={log.summary ? 'normal' : 'muted'}>
+              {log.summary || t('teamwork.siteLogs.section.emptyField')}
+            </Body>
+
+            <SectionHeading>{t('teamwork.siteLogs.section.workCompleted')}</SectionHeading>
+            <Body tone={log.workCompleted ? 'normal' : 'muted'}>
+              {log.workCompleted || t('teamwork.siteLogs.section.emptyField')}
+            </Body>
+          </View>
+
+          {/* Strictly Internal-Only Blockers & Safety Notes */}
+          <View
+            style={[
+              styles.card,
+              { borderColor: palette.warning, backgroundColor: palette.surface },
+            ]}
+          >
+            <View style={styles.actionsRow}>
+              <Badge label={t('teamwork.siteLogs.internalOnlyBadge')} tone="warn" />
+            </View>
+            <Body tone="muted">{t('teamwork.siteLogs.section.internalNotice')}</Body>
+
+            <SectionHeading>{t('teamwork.siteLogs.section.blockers')}</SectionHeading>
+            <Body tone={log.blockers ? 'normal' : 'muted'}>
+              {log.blockers || t('teamwork.siteLogs.section.emptyField')}
+            </Body>
+
+            <SectionHeading>{t('teamwork.siteLogs.section.safetyNotes')}</SectionHeading>
+            <Body tone={log.safetyNotes ? 'normal' : 'muted'}>
+              {log.safetyNotes || t('teamwork.siteLogs.section.emptyField')}
+            </Body>
+          </View>
+
+          {/* Offline Field Photo Queue Banner for this log */}
+          {renderQueueBanner(activeLogQueuedPhotos)}
+
+          {/* Field Photo Uploader (supports offline queuing!) */}
+          {canEditThisLog ? (
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.border, backgroundColor: palette.surface },
+              ]}
+            >
+              <SectionHeading>{t('teamwork.siteLogs.photos.uploadHeading')}</SectionHeading>
+              <Body tone="muted">{t('teamwork.siteLogs.photos.exifNotice')}</Body>
+
+              <View style={styles.actionsRow}>
+                {SITE_LOG_PHOTO_KINDS.map((kind) => (
+                  <ChoiceChip
+                    key={kind}
+                    label={t(siteLogPhotoKindLabelKey(kind))}
+                    selected={uploadPhotoKind === kind}
+                    onPress={() => setUploadPhotoKind(kind)}
+                  />
+                ))}
+              </View>
+
+              <TextInput
+                value={uploadCaption}
+                onChangeText={setUploadCaption}
+                placeholder={t('teamwork.siteLogs.photos.captionPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+              />
+
+              {detail.canManage ? (
+                <CheckboxRow
+                  label={t('teamwork.siteLogs.photos.portalToggle')}
+                  checked={uploadPortalVisible}
+                  onToggle={() => setUploadPortalVisible((v) => !v)}
+                />
+              ) : null}
+
+              <View style={styles.actionsRow}>
+                <SecondaryButton
+                  label={t('teamwork.siteLogs.photos.pickPhoto')}
+                  busy={enqueuingPhoto}
+                  onPress={() => void handleCaptureOrPickPhoto('library')}
+                />
+                <SecondaryButton
+                  label={t('teamwork.siteLogs.photos.capturePhoto')}
+                  busy={enqueuingPhoto}
+                  onPress={() => void handleCaptureOrPickPhoto('camera')}
+                />
+              </View>
+            </View>
+          ) : null}
+
+          {/* Field Photos Gallery + Before/After Comparison Toggle */}
+          <View
+            style={[
+              styles.card,
+              { borderColor: palette.border, backgroundColor: palette.surface },
+            ]}
+          >
+            <SectionHeading>
+              {t('teamwork.siteLogs.photos.heading', {
+                count: String(activePhotos.length),
+                max: String(MAX_SITE_LOG_PHOTOS_PER_LOG),
+              })}
+            </SectionHeading>
+
+            <View style={styles.actionsRow}>
+              <ChoiceChip
+                label={t('teamwork.siteLogs.photos.viewAll')}
+                selected={galleryMode === 'all'}
+                onPress={() => setGalleryMode('all')}
+              />
+              <ChoiceChip
+                label={t('teamwork.siteLogs.photos.viewCompare')}
+                selected={galleryMode === 'compare'}
+                onPress={() => setGalleryMode('compare')}
+              />
+            </View>
+
+            {activePhotos.length === 0 ? (
+              <Body tone="muted">{t('teamwork.siteLogs.photos.empty')}</Body>
+            ) : galleryMode === 'compare' ? (
+              beforeAfterPairs.length === 0 ? (
+                <Body tone="muted">{t('teamwork.siteLogs.photos.compareEmpty')}</Body>
+              ) : (
+                beforeAfterPairs.map((pair) => (
+                  <View
+                    key={pair.index}
+                    style={[
+                      styles.card,
+                      { borderColor: palette.border, backgroundColor: palette.background },
+                    ]}
+                  >
+                    <Text style={[styles.cardTitle, { color: palette.text }]}>
+                      {t('teamwork.siteLogs.photos.comparePairTitle', {
+                        index: String(pair.index),
+                      })}
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                      <View style={{ flex: 1, gap: 6 }}>
+                        <Badge label={t('teamwork.siteLogs.photos.kind.before')} tone="info" />
+                        {pair.before ? (
+                          <>
+                            {renderPhotoThumbnail(pair.before, 140)}
+                            {pair.before.caption ? <Body>{pair.before.caption}</Body> : null}
+                          </>
+                        ) : (
+                          <Body tone="muted">{t('teamwork.siteLogs.photos.compareMissingBefore')}</Body>
+                        )}
+                      </View>
+                      <View style={{ flex: 1, gap: 6 }}>
+                        <Badge label={t('teamwork.siteLogs.photos.kind.after')} tone="success" />
+                        {pair.after ? (
+                          <>
+                            {renderPhotoThumbnail(pair.after, 140)}
+                            {pair.after.caption ? <Body>{pair.after.caption}</Body> : null}
+                          </>
+                        ) : (
+                          <Body tone="muted">{t('teamwork.siteLogs.photos.compareMissingAfter')}</Body>
+                        )}
+                      </View>
+                    </View>
+                  </View>
+                ))
+              )
+            ) : (
+              activePhotos.map((photo) => {
+                const isEditingThis = editingPhotoId === photo.id;
+                return (
+                  <View
+                    key={photo.id}
+                    style={[
+                      styles.card,
+                      { borderColor: palette.border, backgroundColor: palette.background },
+                    ]}
+                  >
+                    <View style={styles.actionsRow}>
+                      <Badge
+                        label={t(siteLogPhotoKindLabelKey(photo.photoKind))}
+                        tone={siteLogPhotoKindTone(photo.photoKind)}
+                      />
+                      {photo.portalVisible ? (
+                        <Badge label={t('teamwork.siteLogs.portalVisibleBadge')} tone="success" />
+                      ) : null}
+                    </View>
+
+                    {renderPhotoThumbnail(photo, 180)}
+
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {`${photo.filename} · ${formatBytesShort(photo.sizeBytes)}`}
+                    </Text>
+                    {photo.caption ? <Body>{photo.caption}</Body> : null}
+
+                    {isEditingThis ? (
+                      <View style={{ gap: 8 }}>
+                        <View style={styles.actionsRow}>
+                          {SITE_LOG_PHOTO_KINDS.map((kind) => (
+                            <ChoiceChip
+                              key={kind}
+                              label={t(siteLogPhotoKindLabelKey(kind))}
+                              selected={editPhotoKind === kind}
+                              onPress={() => setEditPhotoKind(kind)}
+                            />
+                          ))}
+                        </View>
+                        <TextInput
+                          value={editPhotoCaption}
+                          onChangeText={setEditPhotoCaption}
+                          placeholder={t('teamwork.siteLogs.photos.captionPlaceholder')}
+                          placeholderTextColor={palette.muted}
+                          style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+                        />
+                        {detail.canManage ? (
+                          <CheckboxRow
+                            label={t('teamwork.siteLogs.photos.portalToggle')}
+                            checked={editPhotoPortal}
+                            onToggle={() => setEditPhotoPortal((v) => !v)}
+                          />
+                        ) : null}
+                        <View style={styles.actionsRow}>
+                          <PrimaryButton
+                            label={t('teamwork.siteLogs.photos.savePhoto')}
+                            busy={savingPhotoEdit}
+                            onPress={() => void handleSavePhotoEdit()}
+                          />
+                          <SecondaryButton
+                            label={t('teamwork.siteLogs.create.cancel')}
+                            onPress={() => setEditingPhotoId(null)}
+                          />
+                        </View>
+                      </View>
+                    ) : canEditThisLog && !isOfflineOrReadOnly ? (
+                      <View style={styles.actionsRow}>
+                        <SecondaryButton
+                          label={t('teamwork.siteLogs.photos.editCaption')}
+                          onPress={() => {
+                            setEditingPhotoId(photo.id);
+                            setEditPhotoCaption(photo.caption);
+                            setEditPhotoKind(photo.photoKind);
+                            setEditPhotoPortal(photo.portalVisible);
+                          }}
+                        />
+                        <DangerButton
+                          label={t('teamwork.siteLogs.photos.deletePhoto')}
+                          onPress={() => confirmDeletePhoto(photo)}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })
+            )}
+          </View>
+        </ScrollView>
+
+        {/* Full-screen Authenticated Photo Preview Modal */}
+        <Modal
+          visible={fullscreenPhoto !== null}
+          animationType="fade"
+          onRequestClose={() => setFullscreenPhoto(null)}
+        >
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: palette.background,
+              padding: 16,
+              justifyContent: 'space-between',
+              gap: 12,
+            }}
+          >
+            <View style={styles.row}>
+              <SecondaryButton
+                label={t('teamwork.siteLogs.photos.fullscreenClose')}
+                onPress={() => setFullscreenPhoto(null)}
+              />
+              {fullscreenPhoto ? (
+                <Badge
+                  label={t(siteLogPhotoKindLabelKey(fullscreenPhoto.photoKind))}
+                  tone={siteLogPhotoKindTone(fullscreenPhoto.photoKind)}
+                />
+              ) : null}
+            </View>
+            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+              {fullscreenPreview ? (
+                <Image
+                  source={{ uri: fullscreenPreview.dataUri }}
+                  resizeMode="contain"
+                  style={{ width: '100%', height: '100%' }}
+                />
+              ) : (
+                <ActivityIndicator />
+              )}
+            </View>
+            {fullscreenPhoto ? (
+              <View style={{ gap: 4 }}>
+                {fullscreenPhoto.caption ? <Body>{fullscreenPhoto.caption}</Body> : null}
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('teamwork.siteLogs.photos.exifNotice')}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </Modal>
+      </>
+    );
+  }
+
+  // ============================================================================
+  // Render: List View + Click-Only @{gm} Weekly Progress Advisor
+  // ============================================================================
+
+  return (
+    <ScrollView
+      style={[styles.scrollContainer, { backgroundColor: palette.background }]}
+      contentContainerStyle={styles.scrollContent}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />
+      }
+    >
+      <View style={styles.row}>
+        <SecondaryButton label={t('teamwork.siteLogs.back')} onPress={onBack} />
+        {canCreateLog ? (
+          <PrimaryButton
+            label={t('teamwork.siteLogs.create.open')}
+            accessibilityLabel={t('teamwork.siteLogs.create.openA11y')}
+            onPress={() => setCreateOpen((prev) => !prev)}
+          />
+        ) : null}
+      </View>
+
+      <View style={{ gap: 4 }}>
+        <Text accessibilityRole="header" style={[styles.title, { color: palette.text }]}>
+          {t('teamwork.siteLogs.title')}
+        </Text>
+        <Text style={[styles.meta, { color: palette.muted }]}>{projectName}</Text>
+        <Body tone="muted">{t('teamwork.siteLogs.aiOffHint')}</Body>
+      </View>
+
+      {isArchived ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('teamwork.siteLogs.archivedBanner')}</Body>
+        </Banner>
+      ) : null}
+
+      {!canWriteEffective ? (
+        <Banner tone="info">
+          <Body tone="muted">{t('teamwork.siteLogs.viewerBanner')}</Body>
+        </Banner>
+      ) : null}
+
+      {isOfflineOrReadOnly && snapshot ? (
+        <Banner tone="warn">
+          <Body tone="warning">
+            {t('teamwork.siteLogs.offlineBanner', {
+              time: formatDateTimeShort(snapshot.savedAt, locale),
+            })}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {feedback ? (
+        <Banner tone={feedback.tone}>
+          <Body
+            tone={
+              feedback.tone === 'danger'
+                ? 'danger'
+                : feedback.tone === 'warn'
+                  ? 'warning'
+                  : 'normal'
+            }
+          >
+            {feedback.text}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {errorText ? (
+        <Banner tone="danger">
+          <Body tone="danger">{errorText}</Body>
+          {!accessDenied ? (
+            <SecondaryButton label={t('teamwork.siteLogs.retry')} onPress={() => void loadList()} />
+          ) : null}
+        </Banner>
+      ) : null}
+
+      {/* Project-level Offline Photo Queue Banner */}
+      {renderQueueBanner(projectQueuedPhotos)}
+
+      {/* Create Daily Site Log Form */}
+      {createOpen && canCreateLog ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: palette.primary, backgroundColor: palette.surface },
+          ]}
+        >
+          <SectionHeading>{t('teamwork.siteLogs.create.title')}</SectionHeading>
+
+          <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.dateLabel')}</Text>
+          <TextInput
+            value={createDate}
+            onChangeText={setCreateDate}
+            placeholder={t('teamwork.siteLogs.form.datePlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+          />
+
+          <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.titleLabel')}</Text>
+          <TextInput
+            value={createTitle}
+            onChangeText={setCreateTitle}
+            maxLength={MAX_SITE_LOG_TITLE_LEN}
+            placeholder={t('teamwork.siteLogs.form.titlePlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+          />
+
+          <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.weatherLabel')}</Text>
+          <View style={styles.actionsRow}>
+            {SITE_LOG_WEATHERS.map((w) => (
+              <ChoiceChip
+                key={w}
+                label={t(siteLogWeatherLabelKey(w))}
+                selected={createWeather === w}
+                onPress={() => setCreateWeather(w)}
+              />
+            ))}
+          </View>
+
+          <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.crewLabel')}</Text>
+          <TextInput
+            value={createCrew}
+            onChangeText={setCreateCrew}
+            keyboardType="number-pad"
+            placeholderTextColor={palette.muted}
+            style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+          />
+
+          <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.summaryLabel')}</Text>
+          <TextInput
+            value={createSummary}
+            onChangeText={setCreateSummary}
+            multiline
+            maxLength={MAX_SITE_LOG_SUMMARY_LEN}
+            placeholder={t('teamwork.siteLogs.form.summaryPlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 72 }]}
+          />
+
+          <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.workCompletedLabel')}</Text>
+          <TextInput
+            value={createWorkCompleted}
+            onChangeText={setCreateWorkCompleted}
+            multiline
+            maxLength={MAX_SITE_LOG_WORK_COMPLETED_LEN}
+            placeholder={t('teamwork.siteLogs.form.workCompletedPlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 72 }]}
+          />
+
+          <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.blockersLabel')}</Text>
+          <TextInput
+            value={createBlockers}
+            onChangeText={setCreateBlockers}
+            multiline
+            maxLength={MAX_SITE_LOG_BLOCKERS_LEN}
+            placeholder={t('teamwork.siteLogs.form.blockersPlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 72 }]}
+          />
+
+          <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.safetyNotesLabel')}</Text>
+          <TextInput
+            value={createSafetyNotes}
+            onChangeText={setCreateSafetyNotes}
+            multiline
+            maxLength={MAX_SITE_LOG_SAFETY_NOTES_LEN}
+            placeholder={t('teamwork.siteLogs.form.safetyNotesPlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 72 }]}
+          />
+
+          <View style={styles.actionsRow}>
+            <PrimaryButton
+              label={
+                creating
+                  ? t('teamwork.siteLogs.create.submitting')
+                  : t('teamwork.siteLogs.create.submit')
+              }
+              busy={creating}
+              onPress={() => void handleCreateSiteLog()}
+            />
+            <SecondaryButton
+              label={t('teamwork.siteLogs.create.cancel')}
+              disabled={creating}
+              onPress={() => setCreateOpen(false)}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {/* Summary Strip */}
+      {snapshot ? (
+        <View style={styles.actionsRow}>
+          <Badge
+            label={t('teamwork.siteLogs.summary.total', {
+              count: String(snapshot.summary.totalLogs),
+            })}
+            tone="info"
+          />
+          <Badge
+            label={t('teamwork.siteLogs.summary.published', {
+              count: String(snapshot.summary.publishedCount),
+            })}
+            tone="success"
+          />
+          <Badge
+            label={t('teamwork.siteLogs.summary.portal', {
+              count: String(snapshot.summary.portalVisibleCount),
+            })}
+            tone="info"
+          />
+          <Badge
+            label={t('teamwork.siteLogs.summary.photos', {
+              count: String(snapshot.summary.photoCount),
+            })}
+            tone="info"
+          />
+          {projectQueuedPhotos.length > 0 ? (
+            <Badge
+              label={t('teamwork.siteLogs.summary.queuedPhotos', {
+                count: String(projectQueuedPhotos.length),
+              })}
+              tone="warn"
+            />
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Filters */}
+      <View style={{ gap: 8 }}>
+        <View style={styles.actionsRow}>
+          <ChoiceChip
+            label={t('teamwork.siteLogs.filter.statusAll', { count: String(allItems.length) })}
+            selected={statusFilter === 'all'}
+            onPress={() => setStatusFilter('all')}
+          />
+          <ChoiceChip
+            label={t('teamwork.siteLogs.filter.draft', { count: String(draftCount) })}
+            selected={statusFilter === 'draft'}
+            onPress={() => setStatusFilter('draft')}
+          />
+          <ChoiceChip
+            label={t('teamwork.siteLogs.filter.published', { count: String(publishedCount) })}
+            selected={statusFilter === 'published'}
+            onPress={() => setStatusFilter('published')}
+          />
+        </View>
+        <View style={styles.actionsRow}>
+          <ChoiceChip
+            label={t('teamwork.siteLogs.filter.weatherAll')}
+            selected={weatherFilter === 'all'}
+            onPress={() => setWeatherFilter('all')}
+          />
+          {SITE_LOG_WEATHERS.map((w) => (
+            <ChoiceChip
+              key={w}
+              label={t(siteLogWeatherLabelKey(w))}
+              selected={weatherFilter === w}
+              onPress={() => setWeatherFilter(w)}
+            />
+          ))}
+        </View>
+      </View>
+
+      {/* Site Logs List */}
+      {loading && !snapshot ? (
+        <View style={{ paddingVertical: 24, alignItems: 'center' }}>
+          <ActivityIndicator />
+        </View>
+      ) : filteredItems.length === 0 ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: palette.border, backgroundColor: palette.surface },
+          ]}
+        >
+          <SectionHeading>
+            {allItems.length === 0
+              ? t('teamwork.siteLogs.emptyTitle')
+              : t('teamwork.siteLogs.emptyFilteredTitle')}
+          </SectionHeading>
+          <Body tone="muted">
+            {allItems.length === 0
+              ? t('teamwork.siteLogs.emptyBody')
+              : t('teamwork.siteLogs.emptyFilteredBody')}
+          </Body>
+        </View>
+      ) : (
+        filteredItems.map((log) => {
+          const queuedForThisLog = projectQueuedPhotos.filter((q) => q.siteLogId === log.id).length;
+          return (
+            <Pressable
+              key={log.id}
+              accessibilityRole="button"
+              accessibilityLabel={t('teamwork.siteLogs.openLogA11y', {
+                date: formatDateShort(log.logDate, locale),
+                title: log.title,
+              })}
+              onPress={() => setSelectedLogId(log.id)}
+              style={[
+                styles.card,
+                {
+                  minHeight: 48,
+                  borderColor: palette.border,
+                  backgroundColor: palette.surface,
+                },
+              ]}
+            >
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {formatDateShort(log.logDate, locale)}
+              </Text>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>{log.title}</Text>
+              <View style={styles.actionsRow}>
+                <Badge
+                  label={t(siteLogStatusLabelKey(log.status))}
+                  tone={siteLogStatusTone(log.status)}
+                />
+                <Badge
+                  label={t(siteLogWeatherLabelKey(log.weather))}
+                  tone={siteLogWeatherTone(log.weather)}
+                />
+                <Badge
+                  label={t('teamwork.siteLogs.crewBadge', { count: String(log.crewCount) })}
+                  tone="info"
+                />
+                <Badge
+                  label={t('teamwork.siteLogs.photoCountBadge', {
+                    count: String(log.photos.length),
+                  })}
+                  tone="info"
+                />
+                {log.portalVisible ? (
+                  <Badge label={t('teamwork.siteLogs.portalVisibleBadge')} tone="success" />
+                ) : null}
+                {queuedForThisLog > 0 ? (
+                  <Badge
+                    label={t('teamwork.siteLogs.queuedCountBadge', {
+                      count: String(queuedForThisLog),
+                    })}
+                    tone="warn"
+                  />
+                ) : null}
+              </View>
+              {log.summary ? (
+                <Text numberOfLines={2} style={[styles.body, { color: palette.text }]}>
+                  {log.summary}
+                </Text>
+              ) : null}
+              {log.blockers || log.safetyNotes ? (
+                <View style={styles.actionsRow}>
+                  <Badge label={t('teamwork.siteLogs.internalOnlyBadge')} tone="warn" />
+                </View>
+              ) : null}
+            </Pressable>
+          );
+        })
+      )}
+
+      {/* Click-Only @{gm} Weekly Field Progress Report & Blocker Escalation Advisor (hidden for viewer) */}
+      {showAdvisor ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: palette.border, backgroundColor: palette.surface },
+          ]}
+        >
+          <SectionHeading>{t('teamwork.siteLogs.advisor.heading', { gm: gmName })}</SectionHeading>
+          <Body tone="muted">{t('teamwork.siteLogs.advisor.lead', { gm: gmName })}</Body>
+
+          <View style={styles.actionsRow}>
+            {SITE_LOG_ADVISOR_WINDOWS.map((days) => (
+              <ChoiceChip
+                key={days}
+                label={t(
+                  days === 7
+                    ? 'teamwork.siteLogs.advisor.window7'
+                    : days === 14
+                      ? 'teamwork.siteLogs.advisor.window14'
+                      : 'teamwork.siteLogs.advisor.window30',
+                )}
+                selected={advisorWindow === days}
+                onPress={() => handleSelectAdvisorWindow(days)}
+              />
+            ))}
+          </View>
+
+          <PrimaryButton
+            label={
+              advisorLoading
+                ? t('teamwork.siteLogs.advisor.running', { gm: gmName })
+                : advisorResult
+                  ? t('teamwork.siteLogs.advisor.refresh', { gm: gmName })
+                  : t('teamwork.siteLogs.advisor.trigger', { gm: gmName })
+            }
+            accessibilityLabel={t('teamwork.siteLogs.advisor.triggerA11y', {
+              gm: gmName,
+              days: String(advisorWindow),
+            })}
+            busy={advisorLoading}
+            disabled={isOfflineOrReadOnly}
+            onPress={() => void handleRunVyAdvisor()}
+          />
+
+          {advisorError ? (
+            <Banner tone="danger">
+              <Body tone="danger">{advisorError}</Body>
+            </Banner>
+          ) : null}
+
+          {advisorResult ? (
+            <View style={{ gap: 10, paddingTop: 4 }}>
+              <View style={styles.actionsRow}>
+                <Badge
+                  label={
+                    advisorResult.mode === 'ai'
+                      ? t('teamwork.siteLogs.advisor.modeAi', { gm: gmName })
+                      : t('teamwork.siteLogs.advisor.modeDeterministic')
+                  }
+                  tone={advisorResult.mode === 'ai' ? 'info' : 'warn'}
+                />
+                {advisorResult.verifiedFlagCodes.map((code) => (
+                  <Badge
+                    key={code}
+                    label={t(siteLogAdvisorFlagLabelKey(code))}
+                    tone={
+                      code === 'BLOCKERS_REPORTED' || code === 'SAFETY_NOTES_REPORTED'
+                        ? 'danger'
+                        : 'warn'
+                    }
+                  />
+                ))}
+              </View>
+
+              {advisorResult.fallbackReason ? (
+                <Banner tone="warn">
+                  <Body tone="warning">
+                    {t(siteLogAdvisorFallbackLabelKey(advisorResult.fallbackReason))}
+                  </Body>
+                </Banner>
+              ) : advisorResult.notice ? (
+                <Banner tone="info">
+                  <Body tone="muted">{advisorResult.notice}</Body>
+                </Banner>
+              ) : null}
+
+              <Body tone="muted">{t('teamwork.siteLogs.advisor.taintedNotice', { gm: gmName })}</Body>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('teamwork.siteLogs.advisor.stats', {
+                  logs: String(advisorResult.stats.logCount),
+                  published: String(advisorResult.stats.publishedCount),
+                  crew: String(advisorResult.stats.avgCrewCount),
+                  photos: String(advisorResult.stats.photoCount),
+                })}
+              </Text>
+
+              <Body>{advisorResult.summary}</Body>
+
+              {advisorResult.highlights.length > 0 ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.advisor.highlightsHeading')}</Text>
+                  {advisorResult.highlights.map((line, idx) => (
+                    <Body key={idx}>{`• ${line}`}</Body>
+                  ))}
+                </View>
+              ) : null}
+
+              <View style={{ gap: 4 }}>
+                <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.advisor.workHeading')}</Text>
+                <Body>{advisorResult.workCompletedSummary}</Body>
+              </View>
+
+              <View style={{ gap: 4 }}>
+                <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.advisor.weatherCrewHeading')}</Text>
+                <Body>{advisorResult.weatherCrewImpact}</Body>
+              </View>
+
+              <View style={{ gap: 4 }}>
+                <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.advisor.photoEvidenceHeading')}</Text>
+                <Body>{advisorResult.photoEvidenceSummary}</Body>
+              </View>
+
+              {/* Copyable Client-Safe Update Draft */}
+              <View
+                style={[
+                  styles.card,
+                  { borderColor: palette.border, backgroundColor: palette.background },
+                ]}
+              >
+                <SectionHeading>{t('teamwork.siteLogs.advisor.clientDraftHeading')}</SectionHeading>
+                <View style={styles.actionsRow}>
+                  <Badge
+                    label={t('teamwork.siteLogs.advisor.clientDraftSafeBadge')}
+                    tone="success"
+                  />
+                </View>
+                <Body>{advisorResult.clientUpdateDraft}</Body>
+                <SecondaryButton
+                  label={t('teamwork.siteLogs.advisor.copyDraft')}
+                  onPress={() => void handleCopyClientDraft()}
+                />
+              </View>
+
+              {/* Escalation Task Proposals (per-proposal 1-tap human approval) */}
+              <SectionHeading>
+                {t('teamwork.siteLogs.advisor.proposalsHeading', {
+                  count: String(advisorResult.taskProposals.length),
+                })}
+              </SectionHeading>
+
+              {isArchived ? (
+                <Body tone="warning">{t('teamwork.siteLogs.advisor.archivedReadOnly')}</Body>
+              ) : null}
+
+              {advisorResult.taskProposals.length === 0 ? (
+                <Body tone="muted">{t('teamwork.siteLogs.advisor.proposalsEmpty')}</Body>
+              ) : (
+                advisorResult.taskProposals.map((proposal) => {
+                  const sig = buildSiteLogProposalSignature(proposal);
+                  const isApplied = appliedProposalSignatures.includes(sig);
+                  const isApplying = applyingProposalId === proposal.id;
+                  return (
+                    <View
+                      key={proposal.id}
+                      style={[
+                        styles.card,
+                        { borderColor: palette.border, backgroundColor: palette.background },
+                      ]}
+                    >
+                      <View style={styles.actionsRow}>
+                        <Badge
+                          label={t(siteLogAdvisorProposalKindLabelKey(proposal.kind))}
+                          tone={
+                            proposal.kind === 'safety' || proposal.kind === 'blocker'
+                              ? 'danger'
+                              : 'warn'
+                          }
+                        />
+                        <Badge
+                          label={t(siteLogAdvisorPriorityLabelKey(proposal.priority))}
+                          tone={siteLogAdvisorPriorityTone(proposal.priority)}
+                        />
+                        {isApplied ? (
+                          <Badge
+                            label={t('teamwork.siteLogs.advisor.appliedBadge')}
+                            tone="success"
+                          />
+                        ) : null}
+                      </View>
+                      <Text style={[styles.cardTitle, { color: palette.text }]}>
+                        {proposal.title}
+                      </Text>
+                      <Body>{proposal.description}</Body>
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {`${proposal.logDates.join(', ')} · ${proposal.rationale}`}
+                      </Text>
+                      <PrimaryButton
+                        label={
+                          isApplied
+                            ? t('teamwork.siteLogs.advisor.appliedBadge')
+                            : isApplying
+                              ? t('teamwork.siteLogs.advisor.applyingProposal')
+                              : t('teamwork.siteLogs.advisor.applyProposal')
+                        }
+                        busy={isApplying}
+                        disabled={
+                          isApplied ||
+                          !canApplyProposalEffective ||
+                          isOfflineOrReadOnly ||
+                          applyingProposalId !== null
+                        }
+                        onPress={() => void handleApplyProposal(proposal)}
+                      />
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </ScrollView>
+  );
+}

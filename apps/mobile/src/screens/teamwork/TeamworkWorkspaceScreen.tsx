@@ -19,6 +19,7 @@ import {
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
   teamworkProjectsCache,
+  teamworkSiteLogPhotoController,
   teamworkSopCache,
   teamworkTimeQueue,
 } from '../../runtime.ts';
@@ -150,6 +151,10 @@ import {
   ProjectProofsSheet,
   type ProjectProofsTarget,
 } from './ProjectProofsSheet.tsx';
+import {
+  ProjectSiteLogsSheet,
+  type ProjectSiteLogsTarget,
+} from './ProjectSiteLogsSheet.tsx';
 import type { EnqueueTaskPhotoControllerResult } from './task-photo-uploader.ts';
 import {
   appendChecklistStep,
@@ -383,6 +388,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [boqRefreshToken, setBoqRefreshToken] = useState(0);
   const [proofsTarget, setProofsTarget] = useState<ProjectProofsTarget | null>(null);
   const [proofsRefreshToken, setProofsRefreshToken] = useState(0);
+  const [siteLogsTarget, setSiteLogsTarget] = useState<ProjectSiteLogsTarget | null>(null);
+  const [siteLogsRefreshToken, setSiteLogsRefreshToken] = useState(0);
   const [taskDetailData, setTaskDetailData] = useState<TaskDetailData | null>(null);
   const [taskDetailLoading, setTaskDetailLoading] = useState(false);
   const [taskDetailRefreshing, setTaskDetailRefreshing] = useState(false);
@@ -524,6 +531,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setSnagsWarrantyTarget(null);
       setBoqTarget(null);
       setProofsTarget(null);
+      setSiteLogsTarget(null);
       setTaskDetailData(null);
       selectedTaskTargetRef.current = null;
       taskDetailDataRef.current = null;
@@ -1966,6 +1974,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       if (proofsTarget) {
         setProofsRefreshToken((v) => v + 1);
+      }
+      if (siteLogsTarget) {
+        setSiteLogsRefreshToken((v) => v + 1);
+      }
+      if (queueScope) {
+        void teamworkSiteLogPhotoController.drain(queueScope, {
+          force: true,
+          isOffline: isReadOnlyRef.current,
+          isReadOnly: isReadOnlyRef.current,
+        });
       }
       await Promise.all([
         myWorkQuery.refetch(),
@@ -6809,6 +6827,30 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             onKernelError={(err) => void session.reportKernelError(err)}
             onBack={() => setProofsTarget(null)}
           />
+        ) : siteLogsTarget ? (
+          <ProjectSiteLogsSheet
+            key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${siteLogsTarget.projectId}`}
+            client={client}
+            getAccessToken={() => session.accessToken()}
+            serverUrl={serverUrl}
+            orgId={effectiveOrgId}
+            orgSlug={orgSlug}
+            userId={userId}
+            projectId={siteLogsTarget.projectId}
+            projectName={siteLogsTarget.projectName}
+            projectStatus={siteLogsTarget.projectStatus}
+            canManageFallback={siteLogsTarget.canManage}
+            canWriteFallback={siteLogsTarget.canWrite}
+            locale={locale}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            refreshToken={siteLogsRefreshToken}
+            isScopeStillActive={isScopeStillActive}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            onKernelError={(err) => void session.reportKernelError(err)}
+            onBack={() => setSiteLogsTarget(null)}
+          />
         ) : fieldOpsTarget ? (
           <ProjectFieldOpsSheet
             key={`${serverUrl}|${effectiveOrgId ?? orgSlug}|${userId ?? ''}|${fieldOpsTarget.projectId}`}
@@ -6988,6 +7030,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setProofsTarget(null);
+              setSiteLogsTarget(null);
               setSelectedProjectId(projectId);
             }}
             onBackToProjectsList={() => {
@@ -6997,6 +7040,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setProofsTarget(null);
+              setSiteLogsTarget(null);
               setSelectedProjectId(null);
             }}
             onOpenApprovals={onOpenApprovals}
@@ -7006,6 +7050,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
               setProofsTarget(null);
+              setSiteLogsTarget(null);
               setFieldOpsTarget(target);
             }}
             onOpenSnagsWarranty={(target) => {
@@ -7013,6 +7058,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setBoqTarget(null);
               setProofsTarget(null);
+              setSiteLogsTarget(null);
               setSnagsWarrantyTarget(target);
             }}
             onOpenBoq={(target) => {
@@ -7020,6 +7066,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setProofsTarget(null);
+              setSiteLogsTarget(null);
               setBoqTarget(target);
             }}
             onOpenProofs={(target) => {
@@ -7027,7 +7074,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               setFieldOpsTarget(null);
               setSnagsWarrantyTarget(null);
               setBoqTarget(null);
+              setSiteLogsTarget(null);
               setProofsTarget(target);
+            }}
+            onOpenSiteLogs={(target) => {
+              setSelectedTaskTarget(null);
+              setFieldOpsTarget(null);
+              setSnagsWarrantyTarget(null);
+              setBoqTarget(null);
+              setProofsTarget(null);
+              setSiteLogsTarget(target);
             }}
             onOpenTaskDetail={handleOpenTaskDetail}
             onToggleTaskStatus={(projectId, task) =>
