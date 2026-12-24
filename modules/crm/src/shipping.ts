@@ -987,6 +987,15 @@ async function insertShipmentQuoteRow(
     }
   }
   const serviceTypeId = input.serviceTypeId ?? cfg.default_service_type_id;
+  let toDistrictId = 0;
+  let toWardCode = '0';
+  if (carrier === 'ghn') {
+    if (!input.toDistrictId || !input.toWardCode) {
+      throw new DomainError('VALIDATION', 422, 'GHN yêu cầu mã quận/huyện và mã phường/xã người nhận');
+    }
+    toDistrictId = input.toDistrictId;
+    toWardCode = input.toWardCode;
+  }
   const inserted = await ctx.trx
     .insertInto('ludy_crm.sales_order_shipment')
     .values({
@@ -1005,8 +1014,8 @@ async function insertShipmentQuoteRow(
       recipient_address: input.recipientAddress,
       // to_district_id / to_ward_code store GHN numeric/string location codes; GHTK uses to_province+to_district strings,
       // and Viettel Post uses province-level pricing (to_province/to_province_id) plus to_district in RECEIVER_ADDRESS.
-      to_district_id: carrier === 'ghn' ? (input.toDistrictId ?? 1) : 0,
-      to_ward_code: carrier === 'ghn' ? (input.toWardCode ?? '0') : '0',
+      to_district_id: toDistrictId,
+      to_ward_code: toWardCode,
       to_province: input.toProvince ?? null,
       to_district: input.toDistrict ?? null,
       to_province_id: input.toProvinceId ?? null,
@@ -1118,11 +1127,15 @@ export const orderShipmentCompareRequest = defineCommand({
     const skipped: OrderShipmentCompareResult['skipped'] = [];
 
     for (const cfg of candidates) {
+      let toDistrictId = 0;
+      let toWardCode = '0';
       if (cfg.carrier === 'ghn') {
         if (!input.toDistrictId || !input.toWardCode) {
           skipped.push({ carrier: 'ghn', reason: 'MISSING_GHN_ADDRESS' });
           continue;
         }
+        toDistrictId = input.toDistrictId;
+        toWardCode = input.toWardCode;
       } else if (cfg.carrier === 'ghtk') {
         if (!input.toProvince || !input.toDistrict) {
           skipped.push({ carrier: 'ghtk', reason: 'MISSING_GHTK_ADDRESS' });
@@ -1161,8 +1174,8 @@ export const orderShipmentCompareRequest = defineCommand({
           recipient_address: input.recipientAddress,
           // GHN numeric district IDs are not portable to GHTK or Viettel Post; store 0 for non-GHN rows
           // (Viettel Post quotes at province level using to_province/to_province_id and includes to_district in RECEIVER_ADDRESS).
-          to_district_id: cfg.carrier === 'ghn' ? (input.toDistrictId ?? 1) : 0,
-          to_ward_code: cfg.carrier === 'ghn' ? (input.toWardCode ?? '0') : '0',
+          to_district_id: toDistrictId,
+          to_ward_code: toWardCode,
           to_province: input.toProvince ?? null,
           to_district: input.toDistrict ?? null,
           to_province_id: input.toProvinceId ?? null,

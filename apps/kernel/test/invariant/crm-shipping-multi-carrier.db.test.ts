@@ -12,7 +12,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { computeShippingRecommendation } from '@ludy/agent';
+import { recommendShippingCarrier } from '@ludy/agent';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -196,7 +196,7 @@ suite('Multi-carrier shipping cross-org RLS and recommendShipment AI gate invari
         orderId: orderA,
         carrier: 'ghtk',
         recipientName: 'Khach Org A',
-        recipientPhone: '0901112223',
+        recipientPhone: '0901234567',
         recipientAddress: '12 Le Loi',
         toProvince: 'TP. Ho Chi Minh',
         toDistrict: 'Quan 1',
@@ -230,7 +230,7 @@ suite('Multi-carrier shipping cross-org RLS and recommendShipment AI gate invari
       {
         orderId,
         recipientName: 'Khach AI Gate',
-        recipientPhone: '0909888777',
+        recipientPhone: '0908888888',
         recipientAddress: '88 Tran Hung Dao',
         toProvince: 'TP. Ho Chi Minh',
         toDistrict: 'Quan 1',
@@ -254,7 +254,7 @@ suite('Multi-carrier shipping cross-org RLS and recommendShipment AI gate invari
       recommendShipping: async (candidates) => {
         aiCalls += 1;
         return {
-          recommendation: computeShippingRecommendation(candidates),
+          recommendation: recommendShippingCarrier(candidates),
           rationale: 'GHTK tiết kiệm 6.000đ so với GHN; bạn duyệt trước khi tạo vận đơn.',
           aiUsed: true,
           tainted: true,
