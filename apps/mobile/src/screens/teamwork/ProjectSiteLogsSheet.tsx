@@ -349,6 +349,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   >({});
   photoPreviewStateRef.current = photoPreviews;
   const wasOfflineRef = useRef(isOfflineOrReadOnly);
+  const [previewRetryNonce, setPreviewRetryNonce] = useState(0);
   const [fullscreenPhoto, setFullscreenPhoto] = useState<CachedSiteLogPhotoItem | null>(null);
 
   // Click-only @{gm} Weekly Field Progress Advisor state
@@ -743,13 +744,14 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
   // Auto-flush offline photo queue when online/mounted or returning to foreground
   const flushPhotoQueue = useCallback(
-    async (force: boolean) => {
+    async (force: boolean, includeRetryableFailed = false) => {
       if (!queueScope || isOfflineOrReadOnly || isArchived) return;
       const token = sheetController.getActiveToken();
       if (force) setDrainingQueue(true);
       try {
         const res = await photoController.drain(queueScope, {
           force,
+          includeRetryableFailed,
           isOffline: isOfflineOrReadOnly,
           isReadOnly: isOfflineOrReadOnly,
         });
@@ -762,7 +764,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         }
       }
     },
-    [isArchived, isContextValid, isOfflineOrReadOnly, photoController, queueScope],
+    [isArchived, isContextValid, isOfflineOrReadOnly, photoController, queueScope, sheetController],
   );
 
   useEffect(() => {
@@ -773,7 +775,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     const transitionedOnline = wasOfflineRef.current;
     wasOfflineRef.current = false;
     if (!isArchived && queueScope) {
-      void flushPhotoQueue(transitionedOnline);
+      void flushPhotoQueue(transitionedOnline, true);
     }
   }, [flushPhotoQueue, isArchived, isOfflineOrReadOnly, queueScope]);
 
@@ -799,7 +801,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active' && !isOfflineOrReadOnly && !isArchived && queueScope) {
-        void flushPhotoQueue(false);
+        void flushPhotoQueue(false, true);
       }
     });
     return () => sub.remove();
@@ -932,17 +934,20 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     isContextValid,
     isOfflineOrReadOnly,
     orgSlug,
+    previewRetryNonce,
     selectedLogId,
     serverUrl,
+    sheetController,
   ]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
+    setPreviewRetryNonce((n) => n + 1);
     await loadList({ silent: true });
     if (selectedLogIdRef.current) {
       await loadDetail(selectedLogIdRef.current, { silent: true });
     }
-    await flushPhotoQueue(false);
+    await flushPhotoQueue(false, true);
     setRefreshing(false);
   }, [flushPhotoQueue, loadDetail, loadList]);
 
@@ -1115,7 +1120,11 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   }, []);
 
   const handleSaveEdit = useCallback(async () => {
-    if (!editBaseline || !detail || isOfflineOrReadOnly || isArchived) return;
+    if (!editBaseline || !detail || isArchived) return;
+    if (isOfflineOrReadOnly) {
+      setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.offlineWriteBlocked') });
+      return;
+    }
     const validDate = validateSiteLogDate(editDate);
     if (!validDate) {
       setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.form.dateInvalid') });
@@ -1540,7 +1549,12 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
     await actionLock.run(async () => {
       setSavingPhotoEdit(true);
-      const actionKey = `photo-update:${targetPhotoId}:${editPhotoKind}:${editPhotoCaption.trim()}:${editPhotoPortal}`;
+      const photoPatch = {
+        photoKind: editPhotoKind,
+        caption: editPhotoCaption.trim(),
+        ...(detail.canManage ? { portalVisible: editPhotoPortal } : {}),
+      };
+      const actionKey = `photo-update:${targetPhotoId}:${detail.siteLog.updatedAt}:${hashSiteLogActionPayload(photoPatch)}`;
       const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
       const res = await updateProjectSiteLogPhotoOnServer(
         client,
@@ -1548,9 +1562,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
           projectId,
           siteLogId: logId,
           photoId: targetPhotoId,
-          photoKind: editPhotoKind,
-          caption: editPhotoCaption.trim(),
-          ...(detail.canManage ? { portalVisible: editPhotoPortal } : {}),
+          ...photoPatch,
           idempotencyKey,
         },
         (err) => onKernelErrorRef.current?.(err),
@@ -1984,10 +1996,17 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
             borderColor: palette.border,
             alignItems: 'center',
             justifyContent: 'center',
+            gap: 6,
             padding: 8,
           }}
         >
           <Body tone="danger">{t('teamwork.siteLogs.photos.previewError')}</Body>
+          {!isOfflineOrReadOnly ? (
+            <SecondaryButton
+              label={t('teamwork.siteLogs.queue.retryItem')}
+              onPress={() => setPreviewRetryNonce((n) => n + 1)}
+            />
+          ) : null}
         </View>
       );
     }
@@ -2287,6 +2306,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                       : t('teamwork.siteLogs.edit.submit')
                   }
                   busy={savingEdit}
+                  disabled={savingEdit || isOfflineOrReadOnly || isArchived}
                   onPress={() => void handleSaveEdit()}
                 />
                 <SecondaryButton

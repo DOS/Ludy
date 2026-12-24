@@ -993,7 +993,12 @@ export interface SiteLogPhotoUploadController {
   ): Promise<EnqueueSiteLogPhotoControllerResult>;
   drain(
     scope: TeamworkQueueScope,
-    options?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
+    options?: {
+      force?: boolean;
+      includeRetryableFailed?: boolean;
+      isOffline?: boolean;
+      isReadOnly?: boolean;
+    },
   ): Promise<SiteLogPhotoDrainResult>;
   retryItem(
     scope: TeamworkQueueScope,
@@ -1489,7 +1494,10 @@ export function createSiteLogPhotoUploadController(
   const listeners = new Set<() => void>();
   const uploadedListeners = new Set<(event: SiteLogPhotoUploadedEvent) => void>();
   const activeDrains = new Map<string, Promise<SiteLogPhotoDrainResult>>();
-  const pendingRedrain = new Map<string, { force: boolean; retryItemIds: Set<string> }>();
+  const pendingRedrain = new Map<
+    string,
+    { force: boolean; includeRetryableFailed: boolean; retryItemIds: Set<string> }
+  >();
 
   function emit(): void {
     for (const listener of listeners) listener();
@@ -1561,7 +1569,12 @@ export function createSiteLogPhotoUploadController(
 
   async function drainInternal(
     scope: TeamworkQueueScope,
-    initialOptions?: { force?: boolean; isOffline?: boolean; isReadOnly?: boolean },
+    initialOptions?: {
+      force?: boolean;
+      includeRetryableFailed?: boolean;
+      isOffline?: boolean;
+      isReadOnly?: boolean;
+    },
   ): Promise<SiteLogPhotoDrainResult> {
     const key = scopeKey(scope);
     const startEpoch = deps.store.epoch();
@@ -1597,6 +1610,7 @@ export function createSiteLogPhotoUploadController(
     let stoppedReason: SiteLogPhotoDrainResult['stoppedReason'] = 'completed';
     const attemptedIds = new Set<string>();
     let forcePass = initialOptions?.force === true;
+    let includeRetryableFailedPass = initialOptions?.includeRetryableFailed === true;
 
     for (let pass = 0; pass < MAX_DRAIN_PASSES; pass += 1) {
       pendingRedrain.delete(key);
@@ -1610,7 +1624,7 @@ export function createSiteLogPhotoUploadController(
         .filter((item) => {
           if (attemptedIds.has(item.id)) return false;
           if (item.status === 'failed') {
-            return forcePass && item.retryable;
+            return (forcePass || includeRetryableFailedPass) && item.retryable;
           }
           if (item.status !== 'queued') return false;
           if (forcePass) return true;
@@ -1629,7 +1643,11 @@ export function createSiteLogPhotoUploadController(
           scope,
           (current) => {
             const target = current.find((i) => i.id === itemId);
-            if (!target || (target.status !== 'queued' && !(forcePass && target.status === 'failed' && target.retryable))) {
+            if (
+              !target ||
+              (target.status !== 'queued' &&
+                !((forcePass || includeRetryableFailedPass) && target.status === 'failed' && target.retryable))
+            ) {
               return { items: current, write: false, result: null };
             }
             const nextItem: QueuedSiteLogPhotoItem = {
@@ -1733,7 +1751,10 @@ export function createSiteLogPhotoUploadController(
             }
 
             const nextAttempts = latest.attempts + 1;
-            const exhausted = nextAttempts >= MAX_SITE_LOG_PHOTO_AUTO_RETRIES;
+            const isConnectivityLoss =
+              outcome.code === 'NETWORK_ERROR' || outcome.code === 'NO_TOKEN';
+            const exhausted =
+              !isConnectivityLoss && nextAttempts >= MAX_SITE_LOG_PHOTO_AUTO_RETRIES;
             const backoffMs = computeSiteLogPhotoBackoffMs(nextAttempts, outcome.retryAfterSeconds);
             const transientItem: QueuedSiteLogPhotoItem = {
               ...latest,
@@ -1796,6 +1817,7 @@ export function createSiteLogPhotoUploadController(
         attemptedIds.delete(retryId);
       }
       forcePass = queuedRedrain.force;
+      includeRetryableFailedPass = queuedRedrain.includeRetryableFailed;
     }
 
     const finalItems = isActive(scope, startEpoch) ? await deps.store.load(scope) : [];
@@ -1813,6 +1835,7 @@ export function createSiteLogPhotoUploadController(
     scope: TeamworkQueueScope,
     options?: {
       force?: boolean;
+      includeRetryableFailed?: boolean;
       isOffline?: boolean;
       isReadOnly?: boolean;
       retryItemId?: string;
@@ -1826,6 +1849,9 @@ export function createSiteLogPhotoUploadController(
       if (options?.retryItemId) retryItemIds.add(options.retryItemId);
       pendingRedrain.set(key, {
         force: Boolean(prev?.force || options?.force),
+        includeRetryableFailed: Boolean(
+          prev?.includeRetryableFailed || options?.includeRetryableFailed,
+        ),
         retryItemIds,
       });
       return existing;
@@ -1837,6 +1863,7 @@ export function createSiteLogPhotoUploadController(
         pendingRedrain.delete(key);
         void scheduleDrain(scope, {
           force: queued.force,
+          includeRetryableFailed: queued.includeRetryableFailed,
           isOffline: options?.isOffline,
           isReadOnly: options?.isReadOnly,
         });

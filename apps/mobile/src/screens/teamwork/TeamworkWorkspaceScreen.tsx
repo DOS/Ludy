@@ -1833,6 +1833,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       void teamworkSiteLogPhotoController
         .drain(queueScope, {
           force: transitionedOnline,
+          includeRetryableFailed: true,
           isOffline: false,
           isReadOnly: false,
         })
@@ -2027,7 +2028,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         )
       ) {
         void teamworkSiteLogPhotoController
-          .drain(queueScope, { force: false, isOffline: false, isReadOnly: false })
+          .drain(queueScope, {
+            force: false,
+            includeRetryableFailed: true,
+            isOffline: false,
+            isReadOnly: false,
+          })
           .then((res) => {
             if (isScopeStillActive()) setQueuedSiteLogPhotos(res.items);
           });

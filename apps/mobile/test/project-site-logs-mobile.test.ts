@@ -2377,4 +2377,118 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     expect(drainRes.items).toHaveLength(0);
     expect(retryItems).toHaveLength(0);
   });
+
+  it('keeps connectivity-loss photos auto-queued beyond 5 network errors and auto-recovers retryable failed photos on foreground drain', async () => {
+    const kv = memoryStore();
+    const store = createTeamworkSiteLogPhotoQueue(kv);
+    const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
+    let nowMs = 1_760_000_000_000;
+    let mode: 'network-down' | '503' | 'ok' = 'network-down';
+
+    const controller = createSiteLogPhotoUploadController({
+      store,
+      crypto: counterCrypto(),
+      createClient: () => makePhotoUploadClient([]),
+      blobPort: makeBlobPort({
+        'file:///var/mobile/net.png': PNG_BYTES,
+        'file:///var/mobile/s503.jpg': JPEG_BYTES,
+      }),
+      fetchFn: async () => {
+        if (mode === 'network-down') {
+          throw new TypeError('Network request failed');
+        }
+        if (mode === '503') {
+          return new Response(JSON.stringify({ code: 'SERVICE_UNAVAILABLE' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ photo: makePhoto({ id: PHOTO_1_ID }) }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+      getAccessToken: async () => 'tok-live',
+      now: () => nowMs,
+    });
+
+    // 1. Connectivity-loss photo survives 6 consecutive NETWORK_ERRORs without exhausting to failed
+    await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'progress',
+        caption: 'Tunnel signal loss',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/net.png',
+          filename: 'net.png',
+          mimeType: 'image/png',
+          sizeBytes: PNG_BYTES.byteLength,
+          bytes: PNG_BYTES,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+
+    for (let i = 0; i < 6; i += 1) {
+      const res = await controller.drain(scope, { force: false });
+      expect(res.items).toHaveLength(1);
+      expect(res.items[0]?.status).toBe('queued');
+      expect(res.items[0]?.retryable).toBe(true);
+      expect(res.items[0]?.nextRetryAt).not.toBeNull();
+      // Advance past backoff window for next automatic pass
+      nowMs = (res.items[0]?.nextRetryAt ?? nowMs) + 1_000;
+    }
+
+    // Signal returns: an unforced foreground drain automatically uploads it!
+    mode = 'ok';
+    const recoveredNet = await controller.drain(scope, {
+      force: false,
+      includeRetryableFailed: true,
+    });
+    expect(recoveredNet.uploadedCount).toBe(1);
+    expect(recoveredNet.items).toHaveLength(0);
+
+    // 2. Non-network 503 photo exhausts after 5 attempts into failed+retryable, then recovers on
+    // unforced foreground drain with includeRetryableFailed: true without manual retry!
+    mode = '503';
+    await controller.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'after',
+        caption: 'Server 503 recovery',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/s503.jpg',
+          filename: 's503.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: JPEG_BYTES.byteLength,
+          bytes: JPEG_BYTES,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+
+    for (let i = 0; i < MAX_SITE_LOG_PHOTO_AUTO_RETRIES; i += 1) {
+      const res = await controller.drain(scope, { force: false });
+      nowMs = (res.items[0]?.nextRetryAt ?? nowMs) + 1_000;
+    }
+    const exhaustedItems = await controller.load(scope);
+    expect(exhaustedItems[0]?.status).toBe('failed');
+    expect(exhaustedItems[0]?.retryable).toBe(true);
+
+    mode = 'ok';
+    const fgDrain = await controller.drain(scope, {
+      force: false,
+      includeRetryableFailed: true,
+    });
+    expect(fgDrain.uploadedCount).toBe(1);
+    expect(fgDrain.items).toHaveLength(0);
+  });
 });
