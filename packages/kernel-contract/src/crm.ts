@@ -481,7 +481,7 @@ export const zBookingItem = z.strictObject({
       expiresAt: z.string().nullable(),
       expiredAt: z.string().nullable(),
       proposedAt: z.string().nullable(),
-      proposedSource: z.enum(BOOKING_DEPOSIT_MATCH_SOURCES).nullable(),
+      proposedSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
       proposedAmount: z.string().nullable(),
       paidAt: z.string().nullable(),
       paidSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
@@ -522,6 +522,7 @@ export const BOOKING_DEPOSIT_REVIEW_REASONS = [
   'wrong_amount',
   'duplicate_transfer',
   'ambiguous_transfer',
+  'manual_settlement_candidate',
 ] as const;
 export type BookingDepositReviewReason = (typeof BOOKING_DEPOSIT_REVIEW_REASONS)[number];
 
@@ -547,7 +548,7 @@ export const zBookingDepositInfo = z.strictObject({
   expiresAt: z.string().nullable(),
   expiredAt: z.string().nullable(),
   proposedAt: z.string().nullable(),
-  proposedSource: z.enum(BOOKING_DEPOSIT_MATCH_SOURCES).nullable(),
+  proposedSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
   proposedRefId: z.string().nullable(),
   proposedAmount: z.string().nullable(),
   paidAt: z.string().nullable(),
@@ -579,6 +580,7 @@ export type BookingDepositDismissInput = z.infer<typeof zBookingDepositDismiss>;
 export const zBookingDepositResolveLate = z.strictObject({
   bookingId: zId,
   action: z.enum(['rebook', 'mark_refund']),
+  mode: z.enum(['matched', 'manual']).default('matched'),
 });
 export type BookingDepositResolveLateInput = z.infer<typeof zBookingDepositResolveLate>;
 
@@ -657,6 +659,7 @@ export const zFinanceBookingDepositMatchItem = z.strictObject({
   refId: zId,
   amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
   matchedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD'),
+  pairedBankLineId: zId.optional(),
 });
 export type FinanceBookingDepositMatchItem = z.infer<typeof zFinanceBookingDepositMatchItem>;
 
@@ -666,6 +669,7 @@ export const zFinanceBookingDepositReviewEntry = z.strictObject({
   refId: zId,
   amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
   reason: z.enum(BOOKING_DEPOSIT_REVIEW_REASONS),
+  pairedBankLineId: zId.optional(),
 });
 export type FinanceBookingDepositReviewEntry = z.infer<typeof zFinanceBookingDepositReviewEntry>;
 

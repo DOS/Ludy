@@ -103,7 +103,7 @@ describe('booking deposit deterministic credit matching (#12388)', () => {
       { id: INTENT_1, legalEntityId: ENTITY_A, referenceKind: 'deposit', referenceId: BOOKING_1, amount: '200000', paidAmount: '200000', currency: 'VND', paidOn: '2026-12-20' },
     ];
     expect(matchBookingDepositCredits(bookings, lines, intents)).toEqual([
-      { bookingId: BOOKING_1, source: 'payment_collection', refId: INTENT_1, amount: '200000', matchedOn: '2026-12-20' },
+      { bookingId: BOOKING_1, source: 'payment_collection', refId: INTENT_1, amount: '200000', matchedOn: '2026-12-20', pairedBankLineId: LINE_1 },
     ]);
     // Partial paid intent never matches
     expect(

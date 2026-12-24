@@ -172,7 +172,10 @@ export function matchBookingDepositCredits(
       const intentMatch = intentMatches[0]!;
       const bankMatch = bankMatches[0]!;
       if (Math.abs(daysBetweenIsoDates(intentMatch.matchedOn, bankMatch.matchedOn)) <= 1) {
-        picked = intentMatch;
+        picked = {
+          ...intentMatch,
+          pairedBankLineId: bankMatch.refId,
+        };
       }
     }
     if (!picked) continue;
@@ -327,7 +330,14 @@ export const financeBookingDepositMatches = defineQuery({
 
     const matches = matchBookingDepositCredits(input.bookings, bankLines, paidIntents);
     const cleanMatchKeys = new Set(matches.map((m) => `${m.bookingId}:${m.source}:${m.refId}`));
-    const cleanMatchBookingIds = new Set(matches.map((m) => m.bookingId));
+    const pairedBankLineByIntentKey = new Map<string, string>();
+    const pairedBankLineKeys = new Set<string>();
+    for (const m of matches) {
+      if (m.source === 'payment_collection' && m.pairedBankLineId) {
+        pairedBankLineByIntentKey.set(`${m.bookingId}:${m.refId}`, m.pairedBankLineId);
+        pairedBankLineKeys.add(`${m.bookingId}:${m.pairedBankLineId}`);
+      }
+    }
 
     // Surface bank transfers carrying a candidate's exact deposit code that did NOT produce a clean match
     // (duplicate transfers, wrong/under/overpaid amounts, ambiguous or multi-code lines) so expiry/cancel fail closed.
@@ -340,17 +350,8 @@ export const financeBookingDepositMatches = defineQuery({
         if (line.valueDate < b.createdOn) continue;
         if (!codes.has(b.paymentCode.toUpperCase())) continue;
         if (cleanMatchKeys.has(`${b.bookingId}:bank_feed:${line.id}`)) continue;
-        // If this booking already cleanly matched via payment_collection and this bank line is the paired settlement
-        // (same exact amount, non-ambiguous, single code, within 1 day), do not flag it as a duplicate exception.
-        if (
-          cleanMatchBookingIds.has(b.bookingId) &&
-          !line.ambiguous &&
-          codes.size === 1 &&
-          money(line.amount).equals(money(b.amount))
-        ) {
-          const pcMatch = matches.find((m) => m.bookingId === b.bookingId && m.source === 'payment_collection');
-          if (pcMatch && Math.abs(daysBetweenIsoDates(pcMatch.matchedOn, line.valueDate)) <= 1) continue;
-        }
+        // If this bank line is the paired settlement of the booking's clean payment_collection match, do not flag it as a duplicate exception.
+        if (pairedBankLineKeys.has(`${b.bookingId}:${line.id}`)) continue;
         const reason: FinanceBookingDepositReviewEntry['reason'] =
           line.ambiguous || codes.size > 1
             ? 'ambiguous_transfer'
@@ -367,7 +368,11 @@ export const financeBookingDepositMatches = defineQuery({
       }
     }
 
-    const reviewEntries = [...tingeeReviewEntries, ...bankReviewEntries];
+    const enrichedTingeeReviews: FinanceBookingDepositReviewEntry[] = tingeeReviewEntries.map((entry) => {
+      const paired = pairedBankLineByIntentKey.get(`${entry.bookingId}:${entry.refId}`);
+      return paired ? { ...entry, pairedBankLineId: paired } : entry;
+    });
+    const reviewEntries = [...enrichedTingeeReviews, ...bankReviewEntries];
     const needsReviewBookingIds = [
       ...new Set(
         reviewEntries

@@ -119,7 +119,7 @@ ALTER TABLE ludy_crm.booking
 ALTER TABLE ludy_crm.booking DROP CONSTRAINT IF EXISTS booking_deposit_proposed_source_check;
 ALTER TABLE ludy_crm.booking
   ADD CONSTRAINT booking_deposit_proposed_source_check
-  CHECK (deposit_proposed_source IS NULL OR deposit_proposed_source IN ('bank_feed', 'payment_collection'));
+  CHECK (deposit_proposed_source IS NULL OR deposit_proposed_source IN ('bank_feed', 'payment_collection', 'manual'));
 
 ALTER TABLE ludy_crm.booking DROP CONSTRAINT IF EXISTS booking_deposit_proposed_amount_check;
 ALTER TABLE ludy_crm.booking
@@ -331,8 +331,11 @@ BEGIN
 
   -- Hard human-only invariant (#12388): NO actor (not system, agent, or MCP) can mark a booking deposit paid
   -- except a real human user session (`ctx_actor_type() = 'user'` with a non-null `ctx_user_id()`).
-  -- Allowed either from awaiting_deposit (pending/proposed) or human-approved late-payment rebook
-  -- (deposit_expired or cancelled + late_received).
+  -- Allowed from:
+  --   1. awaiting_deposit (pending/proposed),
+  --   2. human-approved late-payment rebook from matched Finance credit (deposit_expired or cancelled + late_received),
+  --   3. human-approved manual late-payment rebook when Finance is off / no bank feed / missing memo code
+  --      (deposit_expired + expired or cancelled + pending, strictly with deposit_paid_source = 'manual' and ref_id IS NULL).
   IF NEW.deposit_status = 'paid' AND OLD.deposit_status IS DISTINCT FROM 'paid' THEN
     IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_HUMAN_ONLY'
@@ -341,6 +344,18 @@ BEGIN
     IF NOT (
       (OLD.status = 'awaiting_deposit' AND OLD.deposit_status IN ('pending', 'proposed'))
       OR (OLD.status IN ('deposit_expired', 'cancelled') AND OLD.deposit_status = 'late_received')
+      OR (
+        OLD.status = 'deposit_expired'
+        AND OLD.deposit_status = 'expired'
+        AND NEW.deposit_paid_source = 'manual'
+        AND NEW.deposit_paid_ref_id IS NULL
+      )
+      OR (
+        OLD.status = 'cancelled'
+        AND OLD.deposit_status = 'pending'
+        AND NEW.deposit_paid_source = 'manual'
+        AND NEW.deposit_paid_ref_id IS NULL
+      )
     )
        OR NEW.status <> 'confirmed'
        OR NEW.deposit_paid_by IS DISTINCT FROM ludy_kernel.ctx_user_id()
@@ -348,7 +363,7 @@ BEGIN
        OR NEW.deposit_paid_source IS NULL
        OR NEW.deposit_paid_amount IS DISTINCT FROM OLD.deposit_amount THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
-        USING ERRCODE = '42501', DETAIL = 'confirming a booking deposit requires awaiting_deposit or late_received, confirming user, timestamp, source, and exact deposit amount';
+        USING ERRCODE = '42501', DETAIL = 'confirming a booking deposit requires awaiting_deposit, late_received, or manual late rebook with confirming user, timestamp, source, and exact deposit amount';
     END IF;
     RETURN NEW;
   END IF;
@@ -423,7 +438,8 @@ BEGIN
   --   1. Late payment on expired/cancelled hold (`late_received -> refund_marked`),
   --   2. Cancelling an awaiting_deposit hold that received partial/wrong-amount/duplicate money
   --      (`awaiting_deposit + pending/proposed -> cancelled + refund_marked`, storing actual received amount/ref),
-  --   3. Direct refund mark on an expired/cancelled hold after partial/wrong-amount/duplicate money arrived.
+  --   3. Direct refund mark on an expired/cancelled hold after partial/wrong-amount/duplicate money arrived OR
+  --      manual late refund declaration when Finance is off / missing memo code (`deposit_proposed_source = 'manual'`, ref_id IS NULL).
   -- NEVER writes deposit_paid_* columns so a false full-paid settlement is impossible.
   IF NEW.deposit_status = 'refund_marked' AND OLD.deposit_status IS DISTINCT FROM 'refund_marked' THEN
     IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
@@ -439,7 +455,17 @@ BEGIN
        OR NEW.deposit_refund_marked_by IS DISTINCT FROM ludy_kernel.ctx_user_id()
        OR NEW.deposit_proposed_at IS NULL
        OR NEW.deposit_proposed_source IS NULL
-       OR NEW.deposit_proposed_ref_id IS NULL
+       OR (
+         NEW.deposit_proposed_source = 'manual'
+         AND (
+           NEW.deposit_proposed_ref_id IS NOT NULL
+           OR NOT (OLD.status IN ('deposit_expired', 'cancelled') AND OLD.deposit_status IN ('expired', 'pending'))
+         )
+       )
+       OR (
+         NEW.deposit_proposed_source <> 'manual'
+         AND NEW.deposit_proposed_ref_id IS NULL
+       )
        OR NEW.deposit_proposed_amount IS NULL
        OR NEW.deposit_proposed_amount <= 0
        OR NEW.deposit_paid_at IS NOT NULL
@@ -447,7 +473,7 @@ BEGIN
        OR NEW.deposit_paid_source IS NOT NULL
        OR NEW.deposit_paid_amount IS NOT NULL THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
-        USING ERRCODE = '42501', DETAIL = 'marking a booking deposit for refund requires human actor, received amount/reference, and no paid settlement';
+        USING ERRCODE = '42501', DETAIL = 'marking a booking deposit for refund requires human actor, received amount/reference (or manual late refund), and no paid settlement';
     END IF;
     RETURN NEW;
   END IF;

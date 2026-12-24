@@ -1270,4 +1270,225 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     );
     expect(calEv.conference).toBe(true);
   });
+
+  it('supports Finance-off manual late resolution, deduplicates bank-first + Tingee-second pairs, tracks duplicate late/post-refund credits, and avoids false duplicate alarms on manual confirmation', async () => {
+    const o = await seedOrg('manual-paired-dup');
+    const from = new Date(Date.now() + 2 * 86_400_000);
+    const to = new Date(from.getTime() + 25 * 86_400_000);
+    const page = await bookingView(rt, o.orgSlug, o.depositType.slug, { from: from.toISOString(), to: to.toISOString() });
+    const distinctDaySlots: Array<{ start: string; end: string }> = [];
+    const seenDays = new Set<string>();
+    for (const s of page!.slots) {
+      const day = s.start.slice(0, 10);
+      if (!seenDays.has(day)) {
+        seenDays.add(day);
+        distinctDaySlots.push(s);
+      }
+    }
+    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(6);
+
+    async function createHeldBooking(slotIdx: number, tag: string) {
+      const slot = distinctDaySlots[slotIdx]!;
+      const req = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+        startsAt: slot.start,
+        name: `Guest ${tag}`,
+        email: `${tag}@example.com`,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      });
+      expect(req).not.toBeNull();
+      const row = await admin((c) =>
+        c
+          .query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND email = $2 ORDER BY created_at DESC LIMIT 1', [
+            o.orgId,
+            `${tag}@example.com`,
+          ])
+          .then((r) => r.rows[0]!),
+      );
+      await worker.execute('crm.booking.confirm', { bookingId: row.id }, { actor: SYSTEM, orgId: o.orgId });
+      const info = await rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: row.id }, { actor: asUser(o.owner), orgId: o.orgId });
+      return { bookingId: row.id, paymentCode: info.paymentCode!, slot };
+    }
+
+    // 1. Bank line staged FIRST, then paired Tingee intent becomes paid SECOND:
+    //    MUST treat both refs as ONE single payment in deposit_info, sync, AND cancel_deposit_for_refund.
+    const bPaired = await createHeldBooking(0, 'paired-order');
+    const pairedBankId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, pairedBankId, o.legalEntityId, randomUUID(), `PAIR ${bPaired.paymentCode}`, `dedupe-${pairedBankId}`],
+      ),
+    );
+    const syncBankFirst = await rt.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      { bookingId: bPaired.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(syncBankFirst.proposed).toBe(1);
+
+    // Paired live Tingee intent settles for the exact same payment.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 250000, 'VND', 'paid', 'Paired Tingee deposit', 'QR', 'https://pay.tingee.vn/pair', now())`,
+        [o.orgId, randomUUID(), o.legalEntityId, bPaired.bookingId],
+      ),
+    );
+    const pairedInfo = await rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: bPaired.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(pairedInfo.depositStatus).toBe('proposed');
+    expect(pairedInfo.reviewCredits ?? []).toHaveLength(0);
+
+    const pairedSync = await rt.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      { bookingId: bPaired.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(pairedSync.needsReviewBookingIds ?? []).not.toContain(bPaired.bookingId);
+
+    const pairedRefund = await rt.execute<BookingDepositInfo>(
+      'crm.booking.cancel_deposit_for_refund',
+      { bookingId: bPaired.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(pairedRefund.depositStatus).toBe('refund_marked');
+    expect(pairedRefund.refundCredits).toHaveLength(1);
+    expect(pairedRefund.refundCredits?.[0]?.amount).toBe('250000');
+
+    // 2. Duplicate late transfers on `late_received` AND extra transfer arriving AFTER `refund_marked`:
+    const bLateDup = await createHeldBooking(1, 'late-dup');
+    await admin((c) =>
+      c.query("UPDATE ludy_crm.booking SET deposit_expires_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = $2", [
+        o.orgId,
+        bLateDup.bookingId,
+      ]),
+    );
+    await worker.execute('crm.booking.expire_deposits', {}, { actor: SYSTEM, orgId: o.orgId });
+    const lateLine1 = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, lateLine1, o.legalEntityId, randomUUID(), `LATE1 ${bLateDup.paymentCode}`, `dedupe-${lateLine1}`],
+      ),
+    );
+    await rt.execute('crm.booking.sync_deposit_matches', { bookingId: bLateDup.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+
+    // Second transfer arrives while booking is `late_received`.
+    const lateLine2 = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, lateLine2, o.legalEntityId, randomUUID(), `LATE2 ${bLateDup.paymentCode}`, `dedupe-${lateLine2}`],
+      ),
+    );
+    const lateDupInfo = await rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: bLateDup.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(lateDupInfo.depositStatus).toBe('late_received');
+    expect(lateDupInfo.reviewCredits?.some((c) => c.refId === lateLine2)).toBe(true);
+
+    // resolve_late_deposit(mark_refund) MUST persist BOTH lateLine1 and lateLine2 in refundCredits!
+    const lateMarked = await rt.execute<BookingDepositInfo>(
+      'crm.booking.resolve_late_deposit',
+      { bookingId: bLateDup.bookingId, action: 'mark_refund' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(lateMarked.depositStatus).toBe('refund_marked');
+    expect(lateMarked.refundCredits?.map((c) => c.refId).sort()).toEqual([lateLine1, lateLine2].sort());
+
+    // Third transfer arrives AFTER refund_marked -> MUST still surface in deposit_info.reviewCredits AND sync.needsReviewBookingIds!
+    const lateLine3 = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 3, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, lateLine3, o.legalEntityId, randomUUID(), `LATE3 ${bLateDup.paymentCode}`, `dedupe-${lateLine3}`],
+      ),
+    );
+    const afterRefundInfo = await rt.query<BookingDepositInfo>(
+      'crm.booking.deposit_info',
+      { bookingId: bLateDup.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(afterRefundInfo.reviewCredits?.map((c) => c.refId)).toEqual([lateLine3]);
+    const afterRefundSync = await rt.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      { bookingId: bLateDup.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(afterRefundSync.needsReviewBookingIds).toContain(bLateDup.bookingId);
+
+    // 3. Manual confirmation (`paid_source = 'manual'`) followed by original single exact bank transfer:
+    //    MUST label it `manual_settlement_candidate` (NOT duplicate) and NOT flag in sync.needsReviewBookingIds.
+    const bManualPaid = await createHeldBooking(2, 'manual-paid');
+    await rt.execute('crm.booking.confirm_deposit', { bookingId: bManualPaid.bookingId, mode: 'manual' }, { actor: asUser(o.owner), orgId: o.orgId });
+    const manualSettleLine = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, manualSettleLine, o.legalEntityId, randomUUID(), `SETTLE ${bManualPaid.paymentCode}`, `dedupe-${manualSettleLine}`],
+      ),
+    );
+    const manualInfo = await rt.query<BookingDepositInfo>(
+      'crm.booking.deposit_info',
+      { bookingId: bManualPaid.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(manualInfo.reviewCredits).toHaveLength(1);
+    expect(manualInfo.reviewCredits?.[0]?.reason).toBe('manual_settlement_candidate');
+    expect(manualInfo.reviewCredit).toBeNull();
+    const manualSync = await rt.execute<BookingDepositSyncMatchesResult>(
+      'crm.booking.sync_deposit_matches',
+      { bookingId: bManualPaid.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(manualSync.needsReviewBookingIds ?? []).not.toContain(bManualPaid.bookingId);
+
+    // 4. Finance OFF manual late-payment path: expired holds can STILL be rebooked OR marked for refund manually by human staff!
+    const bFinOffRebook = await createHeldBooking(3, 'finoff-rebook');
+    const bFinOffRefund = await createHeldBooking(4, 'finoff-refund');
+    await admin((c) =>
+      c.query("UPDATE ludy_crm.booking SET deposit_expires_at = now() - interval '2 minutes' WHERE org_id = $1 AND id = ANY($2::uuid[])", [
+        o.orgId,
+        [bFinOffRebook.bookingId, bFinOffRefund.bookingId],
+      ]),
+    );
+    await rt.execute('kernel.org.set_app', { module: 'finance', enabled: false }, { actor: asUser(o.owner), orgId: o.orgId });
+    await worker.execute('crm.booking.expire_deposits', {}, { actor: SYSTEM, orgId: o.orgId });
+
+    // System actor still rejected on manual late resolution!
+    await expect(
+      worker.execute(
+        'crm.booking.resolve_late_deposit',
+        { bookingId: bFinOffRebook.bookingId, action: 'rebook', mode: 'manual' },
+        { actor: SYSTEM, orgId: o.orgId },
+      ),
+    ).rejects.toThrow();
+
+    const finOffRebooked = await rt.execute<BookingDepositInfo>(
+      'crm.booking.resolve_late_deposit',
+      { bookingId: bFinOffRebook.bookingId, action: 'rebook', mode: 'manual' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(finOffRebooked.bookingStatus).toBe('confirmed');
+    expect(finOffRebooked.depositStatus).toBe('paid');
+    expect(finOffRebooked.paidSource).toBe('manual');
+
+    const finOffRefunded = await rt.execute<BookingDepositInfo>(
+      'crm.booking.resolve_late_deposit',
+      { bookingId: bFinOffRefund.bookingId, action: 'mark_refund', mode: 'manual' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(finOffRefunded.bookingStatus).toBe('deposit_expired');
+    expect(finOffRefunded.depositStatus).toBe('refund_marked');
+    expect(finOffRefunded.proposedSource).toBe('manual');
+    expect(finOffRefunded.paidAt).toBeNull();
+  });
 });

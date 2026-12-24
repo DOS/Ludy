@@ -105,9 +105,9 @@ export function BookingDepositPanel({
   });
 
   const resolveLateMutation = useMutation({
-    mutationFn: (action: 'rebook' | 'mark_refund') =>
-      client.crm.bookings.resolveLateDeposit({ bookingId: booking.id, action }),
-    onSuccess: (_res, action) => {
+    mutationFn: ({ action, mode = 'matched' }: { action: 'rebook' | 'mark_refund'; mode?: 'matched' | 'manual' }) =>
+      client.crm.bookings.resolveLateDeposit({ bookingId: booking.id, action, mode }),
+    onSuccess: (_res, { action }) => {
       setStatusNote(action === 'rebook' ? t('deposit.lateRebooked') : t('deposit.lateRefundMarked'));
       refresh();
     },
@@ -167,7 +167,9 @@ export function BookingDepositPanel({
   const isRefundMarked = depositStatus === 'refund_marked';
   const isExpired = depositStatus === 'expired' || (bookingStatus === 'deposit_expired' && !isLateReceived && !isRefundMarked);
   const hasPartialCollection = info?.hasPartialCollection === true;
-  const reviewCredits = info?.reviewCredits ?? (info?.reviewCredit ? [info.reviewCredit] : []);
+  const allReviewCredits = info?.reviewCredits ?? (info?.reviewCredit ? [info.reviewCredit] : []);
+  const manualSettlementCredits = allReviewCredits.filter((c) => c.reason === 'manual_settlement_candidate');
+  const reviewCredits = allReviewCredits.filter((c) => c.reason !== 'manual_settlement_candidate');
   const reviewCredit = reviewCredits[0] ?? null;
   const refundCredits = info?.refundCredits ?? null;
 
@@ -305,10 +307,22 @@ export function BookingDepositPanel({
         </>
       )}
 
-      {(reviewCredits.length > 0 || (isPending && hasPartialCollection)) && !isRefundMarked && (
+      {manualSettlementCredits.length > 0 && isPaid && (
+        <div className="space-y-1 rounded-md border border-border bg-background p-2.5 text-xs" data-testid="booking-deposit-manual-settlement-note">
+          <p className="font-medium text-foreground">{t('deposit.manualSettlementTitle')}</p>
+          <p className="text-muted-foreground tabular-nums">
+            {t('deposit.manualSettlementHint', {
+              amount: formatMoney(manualSettlementCredits[0]!.amount, locale, currency),
+              code: paymentCode ?? '',
+            })}
+          </p>
+        </div>
+      )}
+
+      {(reviewCredits.length > 0 || (isPending && hasPartialCollection)) && (
         <div className="space-y-2 rounded-md border border-border bg-background p-3 text-xs" data-testid="booking-deposit-partial-note">
           <p className="font-medium text-foreground">
-            {isPaid || isProposed ? t('deposit.reviewDuplicateTitle') : t('deposit.reviewCreditTitle')}
+            {isPaid || isProposed || isLateReceived || isRefundMarked ? t('deposit.reviewDuplicateTitle') : t('deposit.reviewCreditTitle')}
           </p>
           {reviewCredits.length > 0 ? (
             <ul className="space-y-1 text-muted-foreground">
@@ -324,7 +338,7 @@ export function BookingDepositPanel({
           ) : (
             <p className="text-muted-foreground">{t('deposit.partialCollectionNote')}</p>
           )}
-          {canEdit && !isPaid && (
+          {canEdit && !isPaid && !isRefundMarked && (
             <Button
               type="button"
               size="sm"
@@ -498,7 +512,7 @@ export function BookingDepositPanel({
                 variant="default"
                 className={PHONE_TARGET}
                 loading={resolveLateMutation.isPending}
-                onClick={() => resolveLateMutation.mutate('rebook')}
+                onClick={() => resolveLateMutation.mutate({ action: 'rebook', mode: 'matched' })}
                 data-testid="booking-deposit-late-rebook"
               >
                 {t('deposit.rebookLateButton')}
@@ -509,7 +523,7 @@ export function BookingDepositPanel({
                 variant="outline"
                 className={PHONE_TARGET}
                 loading={resolveLateMutation.isPending}
-                onClick={() => resolveLateMutation.mutate('mark_refund')}
+                onClick={() => resolveLateMutation.mutate({ action: 'mark_refund', mode: 'matched' })}
                 data-testid="booking-deposit-late-refund"
               >
                 {t('deposit.markRefundButton')}
@@ -539,18 +553,46 @@ export function BookingDepositPanel({
               {t('deposit.expiredNote')}
             </p>
           )}
-          {canEdit && withFinance && paymentCode && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className={PHONE_TARGET}
-              loading={syncMutation.isPending}
-              onClick={() => syncMutation.mutate()}
-              data-testid="booking-deposit-sync-expired"
-            >
-              {t('deposit.checkBankMatch')}
-            </Button>
+          {canEdit && (
+            <div className="flex flex-wrap gap-2">
+              {withFinance && paymentCode && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  loading={syncMutation.isPending}
+                  onClick={() => syncMutation.mutate()}
+                  data-testid="booking-deposit-sync-expired"
+                >
+                  {t('deposit.checkBankMatch')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                loading={resolveLateMutation.isPending}
+                onClick={() => resolveLateMutation.mutate({ action: 'rebook', mode: 'manual' })}
+                data-testid="booking-deposit-manual-late-rebook"
+              >
+                {t('deposit.manualLateRebookButton')}
+              </Button>
+              {reviewCredits.length === 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  loading={resolveLateMutation.isPending}
+                  onClick={() => resolveLateMutation.mutate({ action: 'mark_refund', mode: 'manual' })}
+                  data-testid="booking-deposit-manual-late-refund"
+                >
+                  {t('deposit.manualLateRefundButton')}
+                </Button>
+              )}
+            </div>
           )}
         </div>
       )}

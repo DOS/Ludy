@@ -24,7 +24,6 @@ import {
   zId,
   zPublicBookingDepositVietQr,
   type BookingDepositInfo,
-  type BookingDepositMatchSource,
   type BookingDepositPaidSource,
   type BookingDepositRemindResult,
   type BookingDepositReviewCredit,
@@ -141,6 +140,174 @@ function parseRefundCredits(raw: unknown): BookingDepositReviewCredit[] | null {
     if (parsed.success) out.push(parsed.data);
   }
   return out.length > 0 ? out : null;
+}
+
+// Build bidirectional equivalence map between a paid Tingee intent and its paired bank-feed settlement line
+// returned by Finance so bank-first + Tingee-second (or vice versa) is ALWAYS treated as one single payment (#12388).
+function buildPairedCreditMap(
+  matches: readonly FinanceBookingDepositMatchItem[],
+  reviewEntries: readonly FinanceBookingDepositReviewEntry[],
+): Map<string, string> {
+  const paired = new Map<string, string>();
+  const link = (intentId: string, bankLineId: string) => {
+    const pcKey = `payment_collection:${intentId}`;
+    const bfKey = `bank_feed:${bankLineId}`;
+    paired.set(pcKey, bfKey);
+    paired.set(bfKey, pcKey);
+  };
+  for (const m of matches) {
+    if (m.source === 'payment_collection' && m.pairedBankLineId) link(m.refId, m.pairedBankLineId);
+  }
+  for (const e of reviewEntries) {
+    if (e.source === 'payment_collection' && e.pairedBankLineId) link(e.refId, e.pairedBankLineId);
+  }
+  return paired;
+}
+
+function expandKeysWithPaired(keys: Set<string>, paired: Map<string, string>): void {
+  const additions: string[] = [];
+  for (const key of keys) {
+    const mate = paired.get(key);
+    if (mate && !keys.has(mate)) additions.push(mate);
+  }
+  for (const mate of additions) keys.add(mate);
+}
+
+// Shared fail-closed Finance credit collector used by BOTH `cancel_deposit_for_refund` and `resolve_late_deposit(mark_refund)` (#12388).
+// - Queries Finance FIRST when active and throws retryable 409 `BOOKING_DEPOSIT_SYNC_INCOMPLETE` if the lookup fails or is truncated
+//   so an immutable `refund_marked` row can NEVER be committed with a partial credit list.
+// - Deduplicates paired Tingee + bank settlement refs into a single credit while preserving all distinct/duplicate transfers.
+async function collectAuthoritativeRefundCredits(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed' | 'appEnabled' | 'query'>,
+  booking: {
+    id: string;
+    deposit_status: string;
+    deposit_amount: string;
+    deposit_payment_code: string;
+    deposit_proposed_source: string | null;
+    deposit_proposed_ref_id: string | null;
+    deposit_proposed_amount: string | null;
+    created_at: Date | string;
+  },
+): Promise<BookingDepositReviewCredit[]> {
+  let financeMatches: FinanceBookingDepositMatchItem[] = [];
+  let financeReviews: FinanceBookingDepositReviewEntry[] = [];
+  if (await isFinanceActive(ctx)) {
+    const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+    if (legalEntityId) {
+      const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
+        bookings: [
+          {
+            bookingId: booking.id,
+            legalEntityId,
+            paymentCode: booking.deposit_payment_code,
+            amount: money(booking.deposit_amount).toFixed(0),
+            currency: 'VND',
+            createdOn: vietnamDayOf(booking.created_at),
+          },
+        ],
+      });
+      if (lookup.status !== 'ok' || lookup.value.truncated === true) {
+        throw new DomainError(
+          'BOOKING_DEPOSIT_SYNC_INCOMPLETE',
+          409,
+          'Không thể xác minh đầy đủ giao dịch đặt cọc từ Tài chính; vui lòng thử lại',
+        );
+      }
+      financeMatches = lookup.value.matches.filter((m) => m.bookingId === booking.id && money(m.amount).greaterThan(0));
+      financeReviews = (lookup.value.reviewEntries ?? []).filter(
+        (e) => e.bookingId === booking.id && money(e.amount).greaterThan(0),
+      );
+    }
+  }
+
+  const paired = buildPairedCreditMap(financeMatches, financeReviews);
+  const refIds = [...new Set([...financeReviews.map((e) => e.refId), ...financeMatches.map((m) => m.refId)])];
+  const claimedKeys = new Set<string>();
+  if (refIds.length > 0) {
+    const claimed = await ctx.trx
+      .selectFrom('ludy_crm.booking')
+      .select([
+        'id',
+        'deposit_status',
+        'deposit_proposed_source',
+        'deposit_proposed_ref_id',
+        'deposit_paid_source',
+        'deposit_paid_ref_id',
+        'deposit_refund_credits',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '<>', booking.id)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', refIds)]),
+          eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', refIds)]),
+        ]),
+      )
+      .execute();
+    for (const c of claimed) {
+      if (
+        (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
+        c.deposit_proposed_source &&
+        c.deposit_proposed_ref_id
+      ) {
+        claimedKeys.add(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`);
+      }
+      if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
+        claimedKeys.add(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`);
+      }
+      for (const rc of parseRefundCredits(c.deposit_refund_credits) ?? []) {
+        claimedKeys.add(`${rc.source}:${rc.refId}`);
+      }
+    }
+    expandKeysWithPaired(claimedKeys, paired);
+  }
+
+  const collectedCredits: BookingDepositReviewCredit[] = [];
+  const seenCreditKeys = new Set<string>();
+  const pushCredit = (c: BookingDepositReviewCredit) => {
+    const key = `${c.source}:${c.refId}`;
+    const mate = paired.get(key);
+    if (seenCreditKeys.has(key) || (mate !== undefined && seenCreditKeys.has(mate))) return;
+    seenCreditKeys.add(key);
+    if (mate !== undefined) seenCreditKeys.add(mate);
+    collectedCredits.push(c);
+  };
+
+  if (
+    (booking.deposit_status === 'proposed' || booking.deposit_status === 'late_received') &&
+    (booking.deposit_proposed_source === 'bank_feed' || booking.deposit_proposed_source === 'payment_collection') &&
+    booking.deposit_proposed_ref_id &&
+    booking.deposit_proposed_amount !== null
+  ) {
+    pushCredit({
+      source: booking.deposit_proposed_source,
+      refId: booking.deposit_proposed_ref_id,
+      amount: money(booking.deposit_proposed_amount).toFixed(0),
+      reason: booking.deposit_proposed_source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
+    });
+  }
+
+  for (const e of financeReviews) {
+    if (claimedKeys.has(`${e.source}:${e.refId}`)) continue;
+    pushCredit({
+      source: e.source,
+      refId: e.refId,
+      amount: money(e.amount).toFixed(0),
+      reason: e.reason,
+    });
+  }
+  for (const m of financeMatches) {
+    if (claimedKeys.has(`${m.source}:${m.refId}`)) continue;
+    pushCredit({
+      source: m.source,
+      refId: m.refId,
+      amount: money(m.amount).toFixed(0),
+      reason: m.source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
+    });
+  }
+
+  return collectedCredits;
 }
 
 // Fail-closed check whether a pending hold already has ANY non-dismissed payment signal (live Tingee paid/partial,
@@ -363,12 +530,9 @@ async function loadBookingDepositInfo(
       financeInfo = lookup.value;
     }
 
-    // Detect partial Tingee payments, wrong-amount/duplicate/ambiguous bank transfers, OR a second transfer arriving
-    // while already proposed/paid so staff never misses money needing manual review or refund (#12388).
-    if (
-      row.deposit_payment_code !== null &&
-      (depositStatus === 'pending' || depositStatus === 'proposed' || depositStatus === 'paid' || depositStatus === 'expired')
-    ) {
+    // Detect partial Tingee payments, wrong-amount/duplicate/ambiguous bank transfers, OR extra transfers arriving
+    // while proposed/paid/late_received/refund_marked so staff never misses money needing manual review or refund (#12388).
+    if (row.deposit_payment_code !== null) {
       const matchLookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
         bookings: [
           {
@@ -382,22 +546,62 @@ async function loadBookingDepositInfo(
         ],
       });
       if (matchLookup.status === 'ok') {
+        const bookingMatches = matchLookup.value.matches.filter((m) => m.bookingId === row.id);
+        const bookingReviews = (matchLookup.value.reviewEntries ?? []).filter((e) => e.bookingId === row.id);
+        const paired = buildPairedCreditMap(bookingMatches, bookingReviews);
         const ownClaimedKeys = new Set<string>();
-        if (depositStatus === 'proposed' && row.deposit_proposed_source && row.deposit_proposed_ref_id) {
+        if (
+          (depositStatus === 'proposed' || depositStatus === 'late_received' || depositStatus === 'refund_marked') &&
+          row.deposit_proposed_source &&
+          row.deposit_proposed_ref_id
+        ) {
           ownClaimedKeys.add(`${row.deposit_proposed_source}:${row.deposit_proposed_ref_id}`);
         }
         if (depositStatus === 'paid' && row.deposit_paid_source && row.deposit_paid_ref_id) {
           ownClaimedKeys.add(`${row.deposit_paid_source}:${row.deposit_paid_ref_id}`);
         }
+        if (depositStatus === 'refund_marked') {
+          for (const rc of parseRefundCredits(row.deposit_refund_credits) ?? []) {
+            ownClaimedKeys.add(`${rc.source}:${rc.refId}`);
+          }
+        }
+        expandKeysWithPaired(ownClaimedKeys, paired);
+
         const seen = new Set<string>();
+        const markSeen = (key: string) => {
+          seen.add(key);
+          const mate = paired.get(key);
+          if (mate) seen.add(mate);
+        };
+        const isSeenOrClaimed = (key: string): boolean => {
+          const mate = paired.get(key);
+          return seen.has(key) || ownClaimedKeys.has(key) || (mate !== undefined && (seen.has(mate) || ownClaimedKeys.has(mate)));
+        };
+
         const found: BookingDepositReviewCredit[] = [];
-        for (const e of matchLookup.value.reviewEntries ?? []) {
-          if (e.bookingId !== row.id) continue;
+        // When staff confirmed manually (`paid_source = 'manual'`, `paid_ref_id = null`), label the single clean exact
+        // credit as the probable settlement of that manual confirmation instead of warning it as a duplicate (#12388).
+        const isManualPaid = depositStatus === 'paid' && row.deposit_paid_source === 'manual' && row.deposit_paid_ref_id === null;
+        if (isManualPaid && bookingMatches.length === 1) {
+          const settlement = bookingMatches[0]!;
+          const key = `${settlement.source}:${settlement.refId}`;
+          if (!isSeenOrClaimed(key)) {
+            markSeen(key);
+            found.push({
+              source: settlement.source,
+              refId: settlement.refId,
+              amount: money(settlement.amount).toFixed(0),
+              reason: 'manual_settlement_candidate',
+            });
+          }
+        }
+
+        for (const e of bookingReviews) {
           const key = `${e.source}:${e.refId}`;
-          if (seen.has(key) || ownClaimedKeys.has(key)) continue;
+          if (isSeenOrClaimed(key)) continue;
           if (row.deposit_dismissed_source === e.source && row.deposit_dismissed_ref_id === e.refId) continue;
           if ((depositStatus === 'pending' || depositStatus === 'expired') && e.reason === 'paid_collection') continue;
-          seen.add(key);
+          markSeen(key);
           found.push({
             source: e.source,
             refId: e.refId,
@@ -405,13 +609,18 @@ async function loadBookingDepositInfo(
             reason: e.reason,
           });
         }
-        // Also surface an extra exact match if already proposed/paid with a different ref (e.g. paid manually then bank arrived).
-        if (depositStatus === 'proposed' || depositStatus === 'paid') {
-          for (const m of matchLookup.value.matches) {
-            if (m.bookingId !== row.id) continue;
+        // Surface an extra unclaimed exact match on already proposed/paid/late_received/refund_marked bookings.
+        if (
+          depositStatus === 'proposed' ||
+          depositStatus === 'paid' ||
+          depositStatus === 'late_received' ||
+          depositStatus === 'refund_marked'
+        ) {
+          for (const m of bookingMatches) {
             const key = `${m.source}:${m.refId}`;
-            if (seen.has(key) || ownClaimedKeys.has(key)) continue;
-            seen.add(key);
+            if (isSeenOrClaimed(key)) continue;
+            if (row.deposit_dismissed_source === m.source && row.deposit_dismissed_ref_id === m.refId) continue;
+            markSeen(key);
             found.push({
               source: m.source,
               refId: m.refId,
@@ -425,7 +634,8 @@ async function loadBookingDepositInfo(
     }
   }
 
-  const reviewCredit = reviewCredits[0] ?? null;
+  const abnormalReviewCredits = reviewCredits.filter((c) => c.reason !== 'manual_settlement_candidate');
+  const reviewCredit = abnormalReviewCredits[0] ?? null;
   const hasPartialCollection = financeInfo?.hasPartialCollection ?? false;
   const withholdPay = !canShowPay || hasPartialCollection || reviewCredit !== null;
   const rawPc = financeInfo?.paymentCollection ?? null;
@@ -459,7 +669,7 @@ async function loadBookingDepositInfo(
     expiresAt: row.deposit_expires_at ? iso(row.deposit_expires_at) : null,
     expiredAt: row.deposit_expired_at ? iso(row.deposit_expired_at) : null,
     proposedAt: row.deposit_proposed_at ? iso(row.deposit_proposed_at) : null,
-    proposedSource: (row.deposit_proposed_source as BookingDepositMatchSource | null) ?? null,
+    proposedSource: (row.deposit_proposed_source as BookingDepositPaidSource | null) ?? null,
     proposedRefId: row.deposit_proposed_ref_id,
     proposedAmount: row.deposit_proposed_amount !== null ? money(row.deposit_proposed_amount).toFixed(0) : null,
     paidAt: row.deposit_paid_at ? iso(row.deposit_paid_at) : null,
@@ -729,12 +939,19 @@ export const bookingSyncDepositMatches = defineCommand({
     const needsReviewBookingIds = new Set<string>();
     const recentExpiredSince = new Date(ctx.now.getTime() - LATE_MATCH_WINDOW_MS);
     const maxPages = input.bookingId || input.referenceId ? 1 : SYNC_PAGES_MAX;
-    let cursor: { createdAt: Date; id: string } | null = null;
+    let cursor: { createdAtText: string; id: string } | null = null;
 
     for (let page = 0; page < maxPages; page += 1) {
       let query = ctx.trx
         .selectFrom('ludy_crm.booking as b')
-        .select(['b.id', 'b.deposit_payment_code', 'b.deposit_amount', 'b.deposit_currency', 'b.created_at'])
+        .select([
+          'b.id',
+          'b.deposit_payment_code',
+          'b.deposit_amount',
+          'b.deposit_currency',
+          'b.created_at',
+          sql<string>`b.created_at::text`.as('created_at_text'),
+        ])
         .where('b.org_id', '=', ctx.orgId)
         .where((eb) =>
           eb.or([
@@ -753,6 +970,15 @@ export const bookingSyncDepositMatches = defineCommand({
               eb('b.status', '=', 'cancelled'),
               eb('b.deposit_status', '=', 'pending'),
               eb('b.cancelled_at', '>=', recentExpiredSince),
+            ]),
+            eb.and([
+              eb('b.status', 'in', ['deposit_expired', 'cancelled']),
+              eb('b.deposit_status', 'in', ['late_received', 'refund_marked']),
+              eb(
+                sql<boolean>`COALESCE(b.deposit_refund_marked_at, b.deposit_proposed_at, b.deposit_expired_at, b.cancelled_at) >= ${recentExpiredSince}`,
+                '=',
+                true,
+              ),
             ]),
           ]),
         )
@@ -790,7 +1016,7 @@ export const bookingSyncDepositMatches = defineCommand({
         }
       }
       if (cursor) {
-        query = query.where(sql<boolean>`(b.created_at, b.id) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`);
+        query = query.where(sql<boolean>`(b.created_at, b.id) < (${cursor.createdAtText}::timestamptz, ${cursor.id}::uuid)`);
       }
 
       const rows = await query.orderBy('b.created_at', 'desc').orderBy('b.id', 'desc').limit(SYNC_BOOKINGS_MAX).execute();
@@ -816,6 +1042,7 @@ export const bookingSyncDepositMatches = defineCommand({
       if (candidates.length > 0) {
         const lookup = await queryFinanceDepositMatchesResilient(ctx, candidates);
         if (!lookup.ok || lookup.truncated) truncated = true;
+        const paired = buildPairedCreditMap(lookup.matches, lookup.reviewEntries);
 
         const allCandidateIds = [
           ...new Set([...lookup.matches.map((m) => m.bookingId), ...lookup.reviewEntries.map((e) => e.bookingId)]),
@@ -840,6 +1067,7 @@ export const bookingSyncDepositMatches = defineCommand({
                 'deposit_proposed_ref_id',
                 'deposit_paid_source',
                 'deposit_paid_ref_id',
+                'deposit_refund_credits',
                 'deposit_dismissed_source',
                 'deposit_dismissed_ref_id',
               ])
@@ -851,7 +1079,15 @@ export const bookingSyncDepositMatches = defineCommand({
             allRefIds.length > 0
               ? ctx.trx
                   .selectFrom('ludy_crm.booking')
-                  .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
+                  .select([
+                    'id',
+                    'deposit_status',
+                    'deposit_proposed_source',
+                    'deposit_proposed_ref_id',
+                    'deposit_paid_source',
+                    'deposit_paid_ref_id',
+                    'deposit_refund_credits',
+                  ])
                   .where('org_id', '=', ctx.orgId)
                   .where((eb) =>
                     eb.or([
@@ -865,16 +1101,24 @@ export const bookingSyncDepositMatches = defineCommand({
 
           const lockedById = new Map(lockedRows.map((r) => [r.id, r]));
           const claimedByRef = new Map<string, string>();
+          const markClaimed = (key: string, ownerId: string) => {
+            claimedByRef.set(key, ownerId);
+            const mate = paired.get(key);
+            if (mate && !claimedByRef.has(mate)) claimedByRef.set(mate, ownerId);
+          };
           for (const c of claimedRows) {
             if (
               (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
               c.deposit_proposed_source &&
               c.deposit_proposed_ref_id
             ) {
-              claimedByRef.set(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
+              markClaimed(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
             }
             if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
-              claimedByRef.set(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`, c.id);
+              markClaimed(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`, c.id);
+            }
+            for (const rc of parseRefundCredits(c.deposit_refund_credits) ?? []) {
+              markClaimed(`${rc.source}:${rc.refId}`, c.id);
             }
           }
 
@@ -901,7 +1145,7 @@ export const bookingSyncDepositMatches = defineCommand({
             const refKey = `${match.source}:${match.refId}`;
             const claimedBy = claimedByRef.get(refKey);
             if (claimedBy && claimedBy !== locked.id) continue;
-            claimedByRef.set(refKey, locked.id);
+            markClaimed(refKey, locked.id);
 
             const nextDepositStatus = isPendingHold ? 'proposed' : 'late_received';
             await ctx.trx
@@ -934,27 +1178,60 @@ export const bookingSyncDepositMatches = defineCommand({
             else lateReceivedBookingIds.push(locked.id);
           }
 
+          // Precompute each locked booking's own claimed refs (expanded with paired settlement refs) +
+          // expected single settlement for manually confirmed bookings so paired/settled credits never raise false duplicate alerts.
+          const ownKeysByBooking = new Map<string, Set<string>>();
+          const manualExpectedByBooking = new Map<string, Set<string>>();
+          for (const locked of lockedRows) {
+            const own = new Set<string>();
+            if (
+              (locked.deposit_status === 'proposed' ||
+                locked.deposit_status === 'late_received' ||
+                locked.deposit_status === 'refund_marked') &&
+              locked.deposit_proposed_source &&
+              locked.deposit_proposed_ref_id
+            ) {
+              own.add(`${locked.deposit_proposed_source}:${locked.deposit_proposed_ref_id}`);
+            }
+            if (locked.deposit_status === 'paid' && locked.deposit_paid_source && locked.deposit_paid_ref_id) {
+              own.add(`${locked.deposit_paid_source}:${locked.deposit_paid_ref_id}`);
+            }
+            if (locked.deposit_status === 'refund_marked') {
+              for (const rc of parseRefundCredits(locked.deposit_refund_credits) ?? []) {
+                own.add(`${rc.source}:${rc.refId}`);
+              }
+            }
+            expandKeysWithPaired(own, paired);
+            ownKeysByBooking.set(locked.id, own);
+
+            if (
+              locked.deposit_status === 'paid' &&
+              locked.deposit_paid_source === 'manual' &&
+              locked.deposit_paid_ref_id === null
+            ) {
+              const bMatches = lookup.matches.filter((m) => m.bookingId === locked.id);
+              if (bMatches.length === 1) {
+                const expected = new Set<string>([`${bMatches[0]!.source}:${bMatches[0]!.refId}`]);
+                expandKeysWithPaired(expected, paired);
+                manualExpectedByBooking.set(locked.id, expected);
+              }
+            }
+          }
+
           // Surface abnormal bank transfers (duplicate, wrong-amount, ambiguous), partial Tingee collections,
-          // and second transfers arriving while already proposed or paid so staff never misses duplicate money (#12388).
+          // and extra transfers arriving while proposed, paid, late_received, or refund_marked (#12388).
           for (const entry of lookup.reviewEntries) {
             const locked = lockedById.get(entry.bookingId);
             if (!locked || transitionedThisPage.has(locked.id)) continue;
-            const isSettledOrProposed = locked.deposit_status === 'proposed' || locked.deposit_status === 'paid';
-            if (!isSettledOrProposed && entry.reason === 'paid_collection') continue;
-            if (
-              locked.deposit_status === 'proposed' &&
-              locked.deposit_proposed_source === entry.source &&
-              locked.deposit_proposed_ref_id === entry.refId
-            ) {
-              continue;
-            }
-            if (
-              locked.deposit_status === 'paid' &&
-              locked.deposit_paid_source === entry.source &&
-              locked.deposit_paid_ref_id === entry.refId
-            ) {
-              continue;
-            }
+            const isSettledOrStaged =
+              locked.deposit_status === 'proposed' ||
+              locked.deposit_status === 'paid' ||
+              locked.deposit_status === 'late_received' ||
+              locked.deposit_status === 'refund_marked';
+            if (!isSettledOrStaged && entry.reason === 'paid_collection') continue;
+            const entryKey = `${entry.source}:${entry.refId}`;
+            if (ownKeysByBooking.get(locked.id)?.has(entryKey)) continue;
+            if (manualExpectedByBooking.get(locked.id)?.has(entryKey)) continue;
             if (
               ctx.actor.type === 'system' &&
               locked.deposit_dismissed_source === entry.source &&
@@ -962,25 +1239,32 @@ export const bookingSyncDepositMatches = defineCommand({
             ) {
               continue;
             }
-            const claimedBy = claimedByRef.get(`${entry.source}:${entry.refId}`);
+            const claimedBy = claimedByRef.get(entryKey);
             if (claimedBy && claimedBy !== locked.id) continue;
             needsReviewBookingIds.add(locked.id);
           }
           for (const match of lookup.matches) {
             const locked = lockedById.get(match.bookingId);
             if (!locked || transitionedThisPage.has(locked.id)) continue;
-            if (locked.deposit_status !== 'proposed' && locked.deposit_status !== 'paid') continue;
             if (
-              (locked.deposit_status === 'proposed' &&
-                locked.deposit_proposed_source === match.source &&
-                locked.deposit_proposed_ref_id === match.refId) ||
-              (locked.deposit_status === 'paid' &&
-                locked.deposit_paid_source === match.source &&
-                locked.deposit_paid_ref_id === match.refId)
+              locked.deposit_status !== 'proposed' &&
+              locked.deposit_status !== 'paid' &&
+              locked.deposit_status !== 'late_received' &&
+              locked.deposit_status !== 'refund_marked'
             ) {
               continue;
             }
-            const claimedBy = claimedByRef.get(`${match.source}:${match.refId}`);
+            const matchKey = `${match.source}:${match.refId}`;
+            if (ownKeysByBooking.get(locked.id)?.has(matchKey)) continue;
+            if (manualExpectedByBooking.get(locked.id)?.has(matchKey)) continue;
+            if (
+              ctx.actor.type === 'system' &&
+              locked.deposit_dismissed_source === match.source &&
+              locked.deposit_dismissed_ref_id === match.refId
+            ) {
+              continue;
+            }
+            const claimedBy = claimedByRef.get(matchKey);
             if (claimedBy && claimedBy !== locked.id) continue;
             needsReviewBookingIds.add(locked.id);
           }
@@ -989,8 +1273,8 @@ export const bookingSyncDepositMatches = defineCommand({
 
       if (rows.length < SYNC_BOOKINGS_MAX) break;
       const last = rows[rows.length - 1];
-      if (!last?.created_at) break;
-      cursor = { createdAt: last.created_at, id: last.id };
+      if (!last?.created_at_text) break;
+      cursor = { createdAtText: last.created_at_text, id: last.id };
     }
 
     const reviewIds = [...needsReviewBookingIds];
@@ -1164,10 +1448,14 @@ export const bookingDepositMeetPrepare = defineCommand({
   },
 });
 
-// Strictly human-only resolution for a late deposit payment that arrived after hold expiry (`deposit_expired + late_received`, #12388).
+// Strictly human-only resolution for a late deposit payment that arrived after hold expiry or cancellation (#12388).
+// - `mode = 'matched'` (default): requires `deposit_status = 'late_received'` from a Finance match.
+// - `mode = 'manual'`: allows human staff when Finance is off, no bank feed is connected, or the transfer omitted
+//   the memo code (`deposit_expired + expired` or `cancelled + pending`), recording `source = 'manual'` and `ref_id = null`.
 // - `rebook`: verifies the original slot is still free for all hosts, re-activates held calendar events, confirms the booking + paid deposit,
 //   and resolves Google Meet in system context when applicable (or throws `BOOKING_TIME_TAKEN`/`BOOKING_TIME_UNAVAILABLE` if occupied).
-// - `mark_refund`: keeps `status = 'deposit_expired'` and marks `deposit_status = 'refund_marked'` for manual refund handling (never auto-posts to Finance).
+// - `mark_refund`: collects ALL authoritative Finance credits fail-closed via `collectAuthoritativeRefundCredits`, persists `deposit_refund_credits`,
+//   keeps status unchanged (`deposit_expired` or `cancelled`), and marks `deposit_status = 'refund_marked'` (never auto-posts to Finance).
 export const bookingResolveLateDeposit = defineCommand({
   name: 'crm.booking.resolve_late_deposit',
   input: zBookingDepositResolveLate,
@@ -1178,15 +1466,24 @@ export const bookingResolveLateDeposit = defineCommand({
   handler: async (ctx, input): Promise<BookingDepositInfo> => {
     const userId = assertDirectHuman(ctx.actor);
     const booking = await bookingOfCaller(ctx, input.bookingId);
-    if (
-      (booking.status !== 'deposit_expired' && booking.status !== 'cancelled') ||
-      booking.deposit_status !== 'late_received' ||
-      booking.deposit_amount === null ||
-      booking.deposit_currency !== 'VND' ||
-      booking.deposit_proposed_source === null ||
-      booking.deposit_proposed_amount === null ||
-      !money(booking.deposit_proposed_amount).equals(money(booking.deposit_amount))
-    ) {
+    const isMatchedLate =
+      (booking.status === 'deposit_expired' || booking.status === 'cancelled') &&
+      booking.deposit_status === 'late_received' &&
+      booking.deposit_amount !== null &&
+      booking.deposit_currency === 'VND' &&
+      booking.deposit_payment_code !== null &&
+      booking.deposit_proposed_source !== null &&
+      booking.deposit_proposed_amount !== null &&
+      money(booking.deposit_proposed_amount).equals(money(booking.deposit_amount));
+    const isManualLate =
+      input.mode === 'manual' &&
+      ((booking.status === 'deposit_expired' && booking.deposit_status === 'expired') ||
+        (booking.status === 'cancelled' && booking.deposit_status === 'pending')) &&
+      booking.deposit_amount !== null &&
+      booking.deposit_currency === 'VND' &&
+      booking.deposit_payment_code !== null;
+
+    if (!isMatchedLate && !isManualLate) {
       throw new DomainError(
         'BOOKING_DEPOSIT_LATE_MISSING',
         409,
@@ -1197,12 +1494,45 @@ export const bookingResolveLateDeposit = defineCommand({
     const type = await eventTypeOf(ctx, booking.event_type_id);
 
     if (input.action === 'mark_refund') {
+      const collectedCredits = await collectAuthoritativeRefundCredits(ctx, {
+        id: booking.id,
+        deposit_status: booking.deposit_status,
+        deposit_amount: booking.deposit_amount!,
+        deposit_payment_code: booking.deposit_payment_code!,
+        deposit_proposed_source: booking.deposit_proposed_source,
+        deposit_proposed_ref_id: booking.deposit_proposed_ref_id,
+        deposit_proposed_amount: booking.deposit_proposed_amount,
+        created_at: booking.created_at,
+      });
+
+      const picked =
+        collectedCredits.find((c) => c.reason === 'partial_collection') ??
+        collectedCredits.find((c) => c.reason !== 'paid_collection') ??
+        collectedCredits[0] ??
+        null;
+
+      if (isMatchedLate && collectedCredits.length === 0) {
+        throw new DomainError(
+          'BOOKING_DEPOSIT_LATE_MISSING',
+          409,
+          'Lịch hẹn này không có khoản đặt cọc đến muộn nào đang chờ xử lý',
+        );
+      }
+
+      const creditsJson = collectedCredits.length > 0 ? JSON.stringify(collectedCredits) : null;
       await ctx.trx
         .updateTable('ludy_crm.booking')
         .set({
           deposit_status: 'refund_marked',
+          deposit_proposed_at: booking.deposit_proposed_at ?? ctx.now,
+          deposit_proposed_source: picked ? picked.source : 'manual',
+          deposit_proposed_ref_id: picked ? picked.refId : null,
+          deposit_proposed_amount: picked ? money(picked.amount).toFixed() : money(booking.deposit_amount!).toFixed(),
+          deposit_dismissed_source: null,
+          deposit_dismissed_ref_id: null,
           deposit_refund_marked_at: ctx.now,
           deposit_refund_marked_by: userId,
+          deposit_refund_credits: creditsJson ? sql`${creditsJson}::jsonb` : null,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', booking.id)
@@ -1219,7 +1549,10 @@ export const bookingResolveLateDeposit = defineCommand({
         bookingId: booking.id,
         eventTypeId: type.id,
         action: 'mark_refund',
-        refId: booking.deposit_proposed_ref_id,
+        mode: isManualLate ? 'manual' : 'matched',
+        source: picked ? picked.source : 'manual',
+        refId: picked ? picked.refId : null,
+        credits: collectedCredits.map((c) => ({ source: c.source, refId: c.refId, amount: c.amount, reason: c.reason })),
       });
       return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
     }
@@ -1266,9 +1599,9 @@ export const bookingResolveLateDeposit = defineCommand({
     const wantsMeet = type.location_kind === 'google_meet';
     const checkMeetInWorker = wantsMeet && type.assignment === 'single' && held.length === 1 && booking.calendar_event_id !== null;
     const nextRevision = booking.revision + 1;
-    const paidSource = booking.deposit_proposed_source as BookingDepositPaidSource;
-    const paidRefId = booking.deposit_proposed_ref_id;
-    const paidAmount = money(booking.deposit_amount).toFixed();
+    const paidSource: BookingDepositPaidSource = isManualLate ? 'manual' : (booking.deposit_proposed_source as BookingDepositPaidSource);
+    const paidRefId = isManualLate ? null : booking.deposit_proposed_ref_id;
+    const paidAmount = money(booking.deposit_amount!).toFixed();
 
     await ctx.trx
       .updateTable('ludy_crm.booking')
@@ -1302,6 +1635,7 @@ export const bookingResolveLateDeposit = defineCommand({
       bookingId: booking.id,
       eventTypeId: type.id,
       action: 'rebook',
+      mode: isManualLate ? 'manual' : 'matched',
       source: paidSource,
       refId: paidRefId,
       ...(wantsMeet ? { meet: checkMeetInWorker ? 'pending' : 'failed' } : {}),
@@ -1321,10 +1655,9 @@ export const bookingResolveLateDeposit = defineCommand({
 
 // Strictly human-only cancel-and-mark-refund for a deposit hold that received a partial Tingee payment,
 // wrong-amount/duplicate/ambiguous bank credit, or staged payment staff wants to refund rather than confirm (#12388).
-// Reads ALL authoritative received credits directly from Finance under the booking lock, persists EVERY unclaimed
-// credit (source, refId, exact amount, reason) in `deposit_refund_credits` (never blindly summing Tingee + bank
-// settlement lines), cancels active calendar events, records `deposit_status = 'refund_marked'`, and NEVER
-// fabricates a full `paid` settlement or posts to Finance.
+// Reads ALL authoritative received credits directly from Finance fail-closed under the booking lock, persists EVERY unclaimed
+// credit (source, refId, exact amount, reason) in `deposit_refund_credits` (deduping paired Tingee + bank settlement lines),
+// cancels active calendar events, records `deposit_status = 'refund_marked'`, and NEVER fabricates a full `paid` settlement.
 export const bookingCancelDepositForRefund = defineCommand({
   name: 'crm.booking.cancel_deposit_for_refund',
   input: zBookingDepositCancelForRefund,
@@ -1355,100 +1688,16 @@ export const bookingCancelDepositForRefund = defineCommand({
       );
     }
 
-    const collectedCredits: BookingDepositReviewCredit[] = [];
-    const seenCreditKeys = new Set<string>();
-    const pushCredit = (c: BookingDepositReviewCredit) => {
-      const key = `${c.source}:${c.refId}`;
-      if (seenCreditKeys.has(key)) return;
-      seenCreditKeys.add(key);
-      collectedCredits.push(c);
-    };
-
-    if (
-      (booking.deposit_status === 'proposed' || booking.deposit_status === 'late_received') &&
-      booking.deposit_proposed_source &&
-      booking.deposit_proposed_ref_id &&
-      booking.deposit_proposed_amount !== null
-    ) {
-      pushCredit({
-        source: booking.deposit_proposed_source as BookingDepositMatchSource,
-        refId: booking.deposit_proposed_ref_id,
-        amount: money(booking.deposit_proposed_amount).toFixed(0),
-        reason: booking.deposit_proposed_source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
-      });
-    }
-
-    if (await isFinanceActive(ctx)) {
-      const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
-      if (legalEntityId) {
-        const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
-          bookings: [
-            {
-              bookingId: booking.id,
-              legalEntityId,
-              paymentCode: booking.deposit_payment_code,
-              amount: money(booking.deposit_amount).toFixed(0),
-              currency: 'VND',
-              createdOn: vietnamDayOf(booking.created_at),
-            },
-          ],
-        });
-        if (lookup.status === 'ok') {
-          const allReviews = (lookup.value.reviewEntries ?? []).filter(
-            (e) => e.bookingId === booking.id && money(e.amount).greaterThan(0),
-          );
-          const allCleans = lookup.value.matches.filter(
-            (m) => m.bookingId === booking.id && money(m.amount).greaterThan(0),
-          );
-          const refIds = [...new Set([...allReviews.map((e) => e.refId), ...allCleans.map((m) => m.refId)])];
-          const claimedKeys = new Set<string>();
-          if (refIds.length > 0) {
-            const claimed = await ctx.trx
-              .selectFrom('ludy_crm.booking')
-              .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '<>', booking.id)
-              .where((eb) =>
-                eb.or([
-                  eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', refIds)]),
-                  eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', refIds)]),
-                ]),
-              )
-              .execute();
-            for (const c of claimed) {
-              if (
-                (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
-                c.deposit_proposed_source &&
-                c.deposit_proposed_ref_id
-              ) {
-                claimedKeys.add(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`);
-              }
-              if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
-                claimedKeys.add(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`);
-              }
-            }
-          }
-          const reviews = allReviews.filter((e) => !claimedKeys.has(`${e.source}:${e.refId}`));
-          for (const e of reviews) {
-            pushCredit({
-              source: e.source,
-              refId: e.refId,
-              amount: money(e.amount).toFixed(0),
-              reason: e.reason,
-            });
-          }
-          for (const m of allCleans) {
-            if (claimedKeys.has(`${m.source}:${m.refId}`)) continue;
-            pushCredit({
-              source: m.source,
-              refId: m.refId,
-              amount: money(m.amount).toFixed(0),
-              reason: m.source === 'payment_collection' ? 'paid_collection' : 'duplicate_transfer',
-            });
-          }
-        }
-      }
-    }
+    const collectedCredits = await collectAuthoritativeRefundCredits(ctx, {
+      id: booking.id,
+      deposit_status: booking.deposit_status,
+      deposit_amount: booking.deposit_amount,
+      deposit_payment_code: booking.deposit_payment_code,
+      deposit_proposed_source: booking.deposit_proposed_source,
+      deposit_proposed_ref_id: booking.deposit_proposed_ref_id,
+      deposit_proposed_amount: booking.deposit_proposed_amount,
+      created_at: booking.created_at,
+    });
 
     if (collectedCredits.length === 0) {
       throw new DomainError(
