@@ -2601,6 +2601,7 @@ export const vi = {
         documents: 'Chứng từ & Chờ duyệt',
         bankCash: 'Ngân hàng & Tiền mặt',
         taxAssets: 'Thuế & Tài sản',
+        stockAssets: 'Kho & Tài sản',
         lock: 'Khóa sổ tháng',
       },
       items: {
@@ -2622,11 +2623,13 @@ export const vi = {
         },
         cash: {
           open: '{finance} thấy tiền mặt (111) âm ở {count, plural, other {# ngày}} trong tháng này, thường do phiếu thu ghi sau phiếu chi hoặc vốn góp, khoản vay của chủ chưa ghi',
+          openGlobal: '{finance} thấy tiền mặt (1000) âm ở {count, plural, other {# ngày}} trong tháng này; kiểm tra phiếu thu chi hoặc vốn chủ sở hữu',
           done: 'Tiền mặt không âm ngày nào trong tháng này',
           link: 'Mở Phiếu thu chi',
         },
         advances: {
           open: '{count, plural, other {# người còn khoản tạm ứng (141) chưa hoàn đến cuối tháng này}}',
+          openGlobal: '{count, plural, other {# người còn khoản tạm ứng (1130) chưa hoàn đến cuối tháng này}}',
           done: 'Không còn người nào giữ khoản tạm ứng chưa hoàn đến cuối tháng này',
           link: 'Xem Tạm ứng nhân viên',
         },
@@ -2652,6 +2655,7 @@ export const vi = {
         },
         opening_depreciation: {
           open: '{count, plural, other {# điểm cần kiểm tra: khấu hao lũy kế mang sang của tài sản cố định không khớp số dư đầu kỳ (tài khoản 214)}}',
+          openGlobal: '{count, plural, other {# mục cần kiểm tra: khấu hao lũy kế mang sang không khớp số dư đầu kỳ (tài khoản 1510)}}',
           done: 'Khấu hao lũy kế mang sang của tài sản cố định khớp số dư đầu kỳ',
           link: 'Mở Tài sản cố định',
         },
@@ -2665,7 +2669,9 @@ export const vi = {
     yearEnd: {
       title: 'Kết thúc năm',
       subtitle: 'Việc cần hoàn tất trước khi khóa sổ năm và nộp quyết toán.',
+      subtitleGlobal: 'Việc cần hoàn tất trước khi khóa sổ năm và lập báo cáo tài chính năm.',
       subtitleInfo: 'Những việc còn mở trước khi khóa sổ năm và nộp tờ khai của pháp nhân đang chọn. Mỗi trạng thái đọc thẳng từ sổ; mỗi hạn nộp lấy từ lịch thuế.',
+      subtitleGlobalInfo: 'Những việc còn mở trước khi khóa sổ năm tài chính và hoàn tất báo cáo tài chính năm của pháp nhân đang chọn. Mỗi trạng thái đọc thẳng từ sổ sách.',
       retry: 'Thử lại',
       year: { label: 'Năm', option: 'Năm {year}' },
       note: {
@@ -2686,8 +2692,11 @@ export const vi = {
       items: {
         balances: {
           open: '{count, plural, other {# số dư cần xem lại cuối năm (công nợ khách hàng, nhà cung cấp, doanh thu nhận trước hoặc tạm ứng)}}',
+          openGlobal: '{count, plural, other {# số dư cần xem lại cuối năm (Phải thu 1100, Phải trả 2000, doanh thu nhận trước 2300 hoặc tạm ứng 1130)}}',
           partyless: '{count, plural, other {# số dư tài khoản 131/331 chưa gắn đối tượng (xem dòng "Chưa gắn đối tượng" trong Sổ công nợ)}}',
+          partylessGlobal: '{count, plural, other {# số dư tài khoản 1100/2000 chưa gắn đối tượng (xem dòng "Chưa gắn đối tượng" trong Sổ công nợ)}}',
           partylessIncluded: 'Trong đó {count, plural, other {# số dư 131/331 chưa gắn đối tượng}}.',
+          partylessIncludedGlobal: 'Trong đó {count, plural, other {# số dư 1100/2000 chưa gắn đối tượng}}.',
           partylessLink: 'Mở Sổ công nợ (Chưa gắn đối tượng)',
           waiting: 'Số dư cần xem lại cuối năm',
           done: 'Không có số dư công nợ khách hàng, nhà cung cấp, doanh thu nhận trước hay tạm ứng nằm bất thường cuối năm',
@@ -2699,6 +2708,7 @@ export const vi = {
           waiting: 'Tháng cuối năm chưa khấu hao hoặc phân bổ; làm được khi tháng đó kết thúc',
           done: 'Mọi tháng trong năm đã khấu hao và phân bổ',
           unregistered: '{count, plural, other {# dòng hóa đơn mua ở tài khoản tài sản (211, 213, 242) chưa có trong sổ tài sản}}',
+          unregisteredGlobal: '{count, plural, other {# dòng hóa đơn mua ở tài khoản tài sản (1500, 1600, 1300) chưa có trong sổ tài sản}}',
           na: 'Chưa có tài sản cố định hay chi phí trả trước nào trong sổ đăng ký',
           link: 'Mở Tài sản cố định',
         },
@@ -2711,18 +2721,26 @@ export const vi = {
         },
         closing_entry: {
           open: 'Chưa lập bút toán kết chuyển cuối năm',
+          openGlobal: 'Chưa lập bút toán kết chuyển cuối năm (8900 / 3200)',
           waiting: 'Lập được bút toán kết chuyển cuối năm khi năm đã kết thúc',
+          waitingGlobal: 'Lập được bút toán kết chuyển cuối năm (8900 / 3200) khi năm tài chính đã kết thúc',
           done: 'Đã lập bút toán kết chuyển cuối năm',
+          doneGlobal: 'Đã lập bút toán kết chuyển cuối năm (8900 / 3200)',
           na: 'Pháp nhân này không có bút toán kết chuyển cuối năm',
           link: 'Mở Sổ sách',
           stale: '{finance} thấy có bút toán ghi vào năm này sau khi đã kết chuyển, nên kết chuyển không còn khớp sổ và lợi nhuận ở 4212 chưa đúng. Hãy đảo bút toán kết chuyển với ngày cuối năm (không phải ngày hôm nay), rồi kết chuyển lại.',
+          staleGlobal: '{finance} thấy có bút toán sau khi kết chuyển nên lợi nhuận 3200 (qua 8900) bị lệch. Hãy đảo bút toán ngày cuối năm rồi kết chuyển lại.',
           staleLink: 'Mở Bút toán để đảo và kết chuyển lại',
         },
         result_carried: {
           open: 'Chưa chuyển số dư tài khoản 4212 cuối năm sang 4211 đầu năm mới',
+          openGlobal: 'Chưa chuyển số dư tài khoản 3200 cuối năm sang 3100 đầu năm mới',
           waiting: 'Chuyển được số dư 4212 sang 4211 khi năm đã kết thúc và đã kết chuyển cuối năm',
+          waitingGlobal: 'Chuyển được số dư 3200 sang 3100 khi năm đã kết thúc và đã kết chuyển cuối năm',
           done: 'Đã chuyển số dư 4212 cuối năm sang 4211 đầu năm mới',
+          doneGlobal: 'Đã chuyển số dư 3200 cuối năm sang 3100 đầu năm mới',
           na: 'Không có số dư 4212 cần chuyển sang 4211',
+          naGlobal: 'Không có số dư 3200 cần chuyển sang 3100',
           link: 'Mở Sổ sách',
         },
         months_locked: {
@@ -2734,10 +2752,15 @@ export const vi = {
         },
         statements: {
           open: 'Chưa đánh dấu đã nộp báo cáo tài chính năm',
+          openGlobal: 'Báo cáo tài chính năm chưa được rà soát và hoàn tất',
           waiting: 'Nộp được báo cáo tài chính năm khi năm đã kết thúc',
+          waitingGlobal: 'Có thể hoàn tất báo cáo tài chính năm khi năm tài chính đã kết thúc',
           done: 'Đã đánh dấu nộp báo cáo tài chính năm',
+          doneGlobal: 'Đã đánh dấu hoàn tất báo cáo tài chính năm',
           na: 'Không có trong lịch thuế của pháp nhân này',
+          naGlobal: 'Không áp dụng cho pháp nhân này',
           link: 'Mở lịch thuế',
+          linkGlobal: 'Mở báo cáo tài chính',
         },
         cit: {
           open: 'Chưa đánh dấu đã nộp quyết toán thuế thu nhập doanh nghiệp năm',
@@ -2770,10 +2793,15 @@ export const vi = {
       },
       carryResult: {
         title: 'Đồng nghiệp AI {finance} đề xuất chuyển số dư 4212 năm {year} sang 4211',
+        titleGlobal: 'Đồng nghiệp AI {finance} đề xuất chuyển số dư 3200 năm {year} sang 3100',
         intro: 'Tạo phiếu kết chuyển số dư 4212 năm {year} sang 4211 để duyệt.',
+        introGlobal: 'Tạo phiếu kết chuyển số dư 3200 năm {year} sang 3100 để duyệt.',
         introInfo: 'Tạo một phiếu kế toán ngày đầu năm tài chính mới để kết chuyển toàn bộ số dư 4212 tại cuối năm {year} sang 4211. Bạn kiểm tra và duyệt trong Chứng từ chờ duyệt.',
+        introGlobalInfo: 'Tạo một phiếu kế toán ngày đầu năm tài chính mới để kết chuyển toàn bộ số dư 3200 tại cuối năm {year} sang 3100. Bạn kiểm tra và duyệt trong Chứng từ chờ duyệt.',
         submit: 'Tạo đề xuất chuyển sang 4211',
+        submitGlobal: 'Tạo đề xuất chuyển sang 3100',
         created: 'Đã tạo đề xuất chuyển số dư 4212 năm {year} sang 4211.',
+        createdGlobal: 'Đã tạo đề xuất chuyển số dư 3200 năm {year} sang 3100.',
         view: 'Xem trong Chứng từ chờ duyệt',
       },
     },
@@ -30053,6 +30081,7 @@ export const vi = {
   yearClosing: {
     title: 'Kết chuyển cuối năm',
     intro: '{brand} lập bút toán kết chuyển cuối năm (5-8 sang 911, 4212) chờ duyệt.',
+    introGlobal: '{brand} lập bút toán kết chuyển cuối năm (4000-8000 sang 8900, 3200) chờ duyệt.',
     year: 'Năm kết chuyển',
     submit: 'Lập bút toán kết chuyển',
     created: 'Đã tạo đề xuất kết chuyển năm {year}.',
@@ -66344,6 +66373,9 @@ export const vi = {
       openFilingRemindersAction: 'Nhắc lịch kê khai',
       checklistTitle: 'Danh mục chốt kỳ kế toán quốc tế',
       checklistSubtitle: 'Hoàn thành lần lượt từng bước trước khi khóa kỳ và xuất bộ báo cáo tài chính.',
+      closeToolsTitle: 'Công cụ chốt kỳ và báo cáo tài chính',
+      closeToolsSubtitle: 'Đánh giá tỷ giá (7050/7150), xem Bảng cân đối thử (1000-8999) và xuất {balanceSheet}, {incomeStatement}, {cashFlow} kỳ {period}.',
+      closeToolsSubtitleGeneric: 'Đánh giá tỷ giá (7050/7150), xem Bảng cân đối thử (1000-8999) và xuất bộ báo cáo tài chính kỳ {period}.',
       steps: {
         bank: {
           title: '1. Đối chiếu ngân hàng và tiền mặt',

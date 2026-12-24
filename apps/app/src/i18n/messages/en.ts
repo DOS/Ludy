@@ -2571,6 +2571,7 @@ export const en = {
         documents: 'Documents & Inbox',
         bankCash: 'Bank & Cash',
         taxAssets: 'Tax & Assets',
+        stockAssets: 'Stock & Assets',
         lock: 'Lock period',
       },
       items: {
@@ -2592,11 +2593,13 @@ export const en = {
         },
         cash: {
           open: '{finance} sees cash on hand (111) below zero on {count, plural, one {# day} other {# days}} of this month, usually because a receipt is recorded after the payment it funded, or money from the owner is not recorded',
+          openGlobal: '{finance} sees cash on hand (1000) below zero on {count, plural, one {# day} other {# days}} of this month, usually because a receipt is recorded after the payment it funded, or owner funding is not recorded',
           done: 'Cash on hand was not below zero on any day of this month',
           link: 'Open Vouchers',
         },
         advances: {
           open: '{count, plural, one {# person still has an open staff advance (141) at the end of this month} other {# people still have open staff advances (141) at the end of this month}}',
+          openGlobal: '{count, plural, one {# person still has an open staff advance (1130) at the end of this month} other {# people still have open staff advances (1130) at the end of this month}}',
           done: 'No person has an open staff advance at the end of this month',
           link: 'View Staff advances',
         },
@@ -2622,6 +2625,7 @@ export const en = {
         },
         opening_depreciation: {
           open: '{count, plural, one {# thing to check: the depreciation brought forward on fixed assets does not match the opening balances (account 214)} other {# things to check: the depreciation brought forward on fixed assets does not match the opening balances (account 214)}}',
+          openGlobal: '{count, plural, one {# thing to check: the depreciation brought forward on fixed assets does not match the opening balances (account 1510)} other {# things to check: the depreciation brought forward on fixed assets does not match the opening balances (account 1510)}}',
           done: 'The depreciation brought forward on fixed assets matches the opening balances',
           link: 'Open Fixed assets',
         },
@@ -2635,7 +2639,9 @@ export const en = {
     yearEnd: {
       title: 'Year-end checklist',
       subtitle: 'Open items before year-end close and annual filings.',
+      subtitleGlobal: 'Open items before year-end close and annual financial statements.',
       subtitleInfo: 'What is still open before the year can be closed and its returns filed, for the chosen legal entity. Each state is read from the books; each due date comes from the tax calendar.',
+      subtitleGlobalInfo: 'What is still open before the fiscal year can be closed and annual financial statements finalized, for the chosen legal entity. Each state is read directly from the books.',
       retry: 'Try again',
       year: { label: 'Year', option: 'Year {year}' },
       note: {
@@ -2656,8 +2662,11 @@ export const en = {
       items: {
         balances: {
           open: '{count, plural, one {# balance to look at at the year end (a customer, a supplier, revenue received in advance or an advance)} other {# balances to look at at the year end (customers, suppliers, revenue received in advance or advances)}}',
+          openGlobal: '{count, plural, one {# balance to review at year end (AR 1100, AP 2000, unearned revenue 2300, or advances 1130)} other {# balances to review at year end (AR 1100, AP 2000, unearned revenue 2300, or advances 1130)}}',
           partyless: '{count, plural, one {# balance on account 131/331 names no party (check the "No party" row in the Party ledger)} other {# balances on accounts 131/331 name no party (check the "No party" row in the Party ledger)}}',
+          partylessGlobal: '{count, plural, one {# balance on account 1100/2000 names no party (check the "No party" row in the Party ledger)} other {# balances on accounts 1100/2000 name no party (check the "No party" row in the Party ledger)}}',
           partylessIncluded: 'Includes {count, plural, one {# balance on 131/331 with no party} other {# balances on 131/331 with no party}}.',
+          partylessIncludedGlobal: 'Includes {count, plural, one {# balance on 1100/2000 with no party} other {# balances on 1100/2000 with no party}}.',
           partylessLink: 'Open Party ledger (No party)',
           waiting: 'Balances to look at at the year end',
           done: 'No customer, supplier, revenue-in-advance or advance balance sits on the unusual side at the year end',
@@ -2669,6 +2678,7 @@ export const en = {
           waiting: 'The last month of the year is not depreciated or allocated yet; it can be once it ends',
           done: 'Every month of the year is depreciated and allocated',
           unregistered: '{count, plural, one {# purchase line on an asset account (211, 213, 242) is not in the register} other {# purchase lines on an asset account (211, 213, 242) are not in the register}}',
+          unregisteredGlobal: '{count, plural, one {# purchase line on an asset account (1500, 1600, 1300) is not in the register} other {# purchase lines on an asset account (1500, 1600, 1300) are not in the register}}',
           na: 'No fixed asset or prepaid cost in the register',
           link: 'Open Fixed assets',
         },
@@ -2681,18 +2691,26 @@ export const en = {
         },
         closing_entry: {
           open: 'The year-closing entry is not made',
+          openGlobal: 'The year-closing entry (8900 / 3200) is not made',
           waiting: 'The year-closing entry can be made once the year has ended',
+          waitingGlobal: 'The year-closing entry (8900 / 3200) can be made once the fiscal year has ended',
           done: 'The year-closing entry is made',
+          doneGlobal: 'The year-closing entry (8900 / 3200) is made',
           na: 'This entity keeps no year-closing entry',
           link: 'Open Ledgers',
           stale: '{finance} sees an entry posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry dated on the last day of the year (not today), then close the year again.',
+          staleGlobal: '{finance} sees an entry posted into this year after the closing, so the closing no longer matches the books and the profit in 3200 (via 8900) is off. Reverse the closing entry dated on the last day of the fiscal year (not today), then close the year again.',
           staleLink: 'Open Journal to reverse and close again',
         },
         result_carried: {
           open: 'Prior year balance on account 4212 has not been carried to 4211 for the new year',
+          openGlobal: 'Prior year balance on account 3200 has not been carried to 3100 for the new year',
           waiting: 'Account 4212 can be carried to 4211 once the year has ended and is closed',
+          waitingGlobal: 'Account 3200 can be carried to 3100 once the year has ended and is closed',
           done: 'Prior year balance on account 4212 is carried to 4211 for the new year',
+          doneGlobal: 'Prior year balance on account 3200 is carried to 3100 for the new year',
           na: 'No closing balance on account 4212 to carry to 4211',
+          naGlobal: 'No closing balance on account 3200 to carry to 3100',
           link: 'Open Ledgers',
         },
         months_locked: {
@@ -2704,10 +2722,15 @@ export const en = {
         },
         statements: {
           open: 'The annual financial statements are not marked as filed',
+          openGlobal: 'Annual financial statements are ready to review and finalize',
           waiting: 'The annual financial statements can be filed once the year has ended',
+          waitingGlobal: 'Annual financial statements can be finalized once the fiscal year has ended',
           done: 'The annual financial statements are marked as filed',
+          doneGlobal: 'Annual financial statements are marked as finalized',
           na: 'Not on this entity tax calendar',
+          naGlobal: 'Not applicable for this entity',
           link: 'Open the tax calendar',
+          linkGlobal: 'Open financial statements',
         },
         cit: {
           open: 'The annual corporate income tax finalization is not marked as filed',
@@ -2740,10 +2763,15 @@ export const en = {
       },
       carryResult: {
         title: '{finance}, your AI coworker, proposes carrying the {year} balance of 4212 to 4211',
+        titleGlobal: '{finance}, your AI coworker, proposes carrying the {year} balance of 3200 to 3100',
         intro: 'Create voucher carrying {year} balance from 4212 to 4211 for approval.',
+        introGlobal: 'Create voucher carrying {year} balance from 3200 to 3100 for approval.',
         introInfo: 'Creates one general journal voucher dated the first day of the new fiscal year to carry the closing balance of account 4212 for {year} to 4211. Review and approve it in the Inbox.',
+        introGlobalInfo: 'Creates one general journal voucher dated the first day of the new fiscal year to carry the closing balance of account 3200 for {year} to 3100. Review and approve it in the Inbox.',
         submit: 'Propose carry to 4211',
+        submitGlobal: 'Propose carry to 3100',
         created: 'Created a proposal to carry the {year} balance of 4212 to 4211.',
+        createdGlobal: 'Created a proposal to carry the {year} balance of 3200 to 3100.',
         view: 'View in Inbox',
       },
     },
@@ -30026,6 +30054,7 @@ export const en = {
   yearClosing: {
     title: 'Year-end closing',
     intro: '{brand} drafts year-end closing entries (5-8 to 911, 4212) to approve.',
+    introGlobal: '{brand} drafts year-end closing entries (4000-8000 to 8900, 3200) to approve.',
     year: 'Year to close',
     submit: 'Propose the closing entry',
     created: 'Closing of {year} proposed.',
@@ -66311,6 +66340,9 @@ export const en = {
       openFilingRemindersAction: 'Filing reminders',
       checklistTitle: 'International period-close checklist',
       checklistSubtitle: 'Work through each step in order before locking the period and exporting financial statements.',
+      closeToolsTitle: 'Close tools & financial statements',
+      closeToolsSubtitle: 'Run FX revaluation (7050/7150), check Trial Balance (1000-8999), and export {balanceSheet}, {incomeStatement}, and {cashFlow} for {period}.',
+      closeToolsSubtitleGeneric: 'Run FX revaluation (7050/7150), check Trial Balance (1000-8999), and export Balance Sheet, Income Statement, and Statement of Cash Flows for {period}.',
       steps: {
         bank: {
           title: '1. Bank & cash reconciliation',
