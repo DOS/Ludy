@@ -769,6 +769,9 @@ export const zInboxItem = z.object({
   // stored value is not an id.
   legalEntityId: zId.nullable(),
   total: zMoney.nullable(),
+  // The currency `total` is in, as an invoice not converted to the book currency states it (#12347): one still waiting for
+  // its rate (#918) has its amounts in its own currency. Null: the org's book currency. Only kernel.inbox.list sets it.
+  currency: z.string().max(10).nullable().optional(),
   issueDate: zLocalDate.nullable(),
   failedChecks: z.number().int(),
   warnChecks: z.number().int(),

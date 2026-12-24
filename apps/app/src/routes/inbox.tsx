@@ -1,14 +1,15 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useMemo, useRef, useState, type DragEvent } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND } from '@ludy/kernel-contract';
+import { ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND, vietnamToday } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { CopyField } from '@ludy/ui/components/copy-field';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
+import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
@@ -23,15 +24,33 @@ import { ProposalBadges } from '../components/proposal-badges.tsx';
 import { ProposalDetail } from '../components/proposal-detail.tsx';
 import { ProposalGroups } from '../components/proposal-groups.tsx';
 import { StepUpPrompt, TwoFactorOffer } from '../components/two-factor.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, MoneyText, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import {
+  INBOX_CSV_COLUMNS,
+  INBOX_CSV_KINDS,
+  INBOX_KIND_FILTERS,
+  INBOX_LIST_LIMIT,
+  buildInboxCsv,
+  countInboxKinds,
+  downloadInboxCsv,
+  inboxCsvFilename,
+  inboxSearchTokens,
+  matchesInboxKind,
+  matchesInboxSearch,
+  summarizeInbox,
+  type InboxCsvColumn,
+  type InboxCsvKind,
+  type InboxExposure,
+  type InboxKindFilter,
+} from '../lib/inbox-csv.ts';
 import { listedEntity } from '../lib/legal-entity-choice.ts';
 import { cleanGroups } from '../lib/proposal-groups.ts';
 import { INBOX_SPLIT_UP, SM_UP, useMediaQuery } from '../lib/media.ts';
 import { browserCodec, needsShrink, preparePhotos } from '../lib/photo.ts';
 import { useReviewShortcuts } from '../lib/review-shortcuts.ts';
 import { getConfig } from '../lib/auth.ts';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { REVERSAL_KIND } from '../lib/reversal.ts';
 import { toast } from '../lib/toast.ts';
 import { VOUCHER_KIND } from '../lib/vouchers.ts';
@@ -80,6 +99,30 @@ interface BulkRun {
 
 // One proposal as the Inbox lists it.
 type InboxItem = Awaited<ReturnType<typeof client.inbox.list>>[number];
+
+const NO_ITEMS: readonly InboxItem[] = [];
+
+// One figure of the strip under the filters: how many proposals, and their value in each currency on its own.
+function ExposureFigure({ label, value, testId }: { label: string; value: InboxExposure; testId: string }) {
+  const f = useFormat();
+  return (
+    <div className="flex flex-wrap items-baseline gap-1.5">
+      <dt className="text-subtle-foreground">{label}:</dt>
+      <dd data-testid={testId} className="flex flex-wrap gap-x-1.5 font-medium text-foreground tabular-nums">
+        {value.totals.length === 0 ? (
+          <MoneyText>{f.money('0')}</MoneyText>
+        ) : (
+          value.totals.map(({ currency, total }, at) => (
+            <span key={currency} data-currency={currency}>
+              {at > 0 && '· '}
+              <MoneyText>{f.money(total, currency)}</MoneyText>
+            </span>
+          ))
+        )}
+      </dd>
+    </div>
+  );
+}
 
 function InboxBulkActionBar({
   chosenCount,
@@ -173,20 +216,35 @@ export function InboxPage() {
   // The "Chưa phân loại" filter (#2091) and deterministic 3-tier confidence triage filter (#8837).
   const [unclassifiedOnly, setUnclassifiedOnly] = useState(false);
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
-  const unclassifiedCount = countUnclassified(items.data ?? []);
-  const tierCounts = countByConfidenceTier(items.data ?? []);
+  // Search and the proposal-kind filter (#12347), on every tab.
+  const [searchQuery, setSearchQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<InboxKindFilter>('all');
+  const deferredQuery = useDeferredValue(searchQuery);
   // The filters are Finance's: with Finance off their buttons are gone, so they must not go on hiding the proposals of the other apps.
   const financeInstalled = installedModules().includes('finance');
   const unclassifiedFilter = tab === 'pending' && unclassifiedOnly && financeInstalled;
   const activeConfidenceFilter: ConfidenceFilter = tab === 'pending' && financeInstalled ? confidenceFilter : 'all';
-  const listed = useMemo(() => {
-    const base = items.data ?? [];
-    return base.filter((item) => {
-      if (unclassifiedFilter && !hasUnclassifiedLines(item)) return false;
-      if (activeConfidenceFilter !== 'all' && !matchesConfidenceFilter(item, activeConfidenceFilter)) return false;
-      return true;
-    });
-  }, [unclassifiedFilter, activeConfidenceFilter, items.data]);
+  const activeKindFilter: InboxKindFilter = financeInstalled ? kindFilter : 'all';
+  const loaded = items.data ?? NO_ITEMS;
+  const searched = useMemo(() => {
+    const tokens = financeInstalled ? inboxSearchTokens(deferredQuery) : [];
+    return loaded.filter((item) => matchesInboxSearch(item, tokens));
+  }, [loaded, deferredQuery, financeInstalled]);
+  // Each group of filters counts what the other filters leave, so a count is always what pressing its button shows.
+  const triageBase = useMemo(() => searched.filter((item) => matchesInboxKind(item, activeKindFilter)), [searched, activeKindFilter]);
+  const unclassifiedCount = countUnclassified(triageBase);
+  const tierCounts = countByConfidenceTier(triageBase);
+  const passesTriage = (item: InboxItem) =>
+    (!unclassifiedFilter || hasUnclassifiedLines(item)) && (activeConfidenceFilter === 'all' || matchesConfidenceFilter(item, activeConfidenceFilter));
+  const kindCounts = countInboxKinds(searched.filter(passesTriage));
+  const listed = useMemo(() => triageBase.filter(passesTriage), [triageBase, unclassifiedFilter, activeConfidenceFilter]);
+  const narrowed = financeInstalled && (deferredQuery.trim() !== '' || kindFilter !== 'all');
+  const clearFilters = () => {
+    setUnclassifiedOnly(false);
+    setConfidenceFilter('all');
+    setSearchQuery('');
+    setKindFilter('all');
+  };
 
   // One-line expiry note for the list: superseded proposals say they were replaced (#8317), while timed-out ones show days waited (#876).
   const expiredNote = (item: InboxItem): { text: string; tone: 'text-muted-foreground' | 'text-warning' } | null => {
@@ -260,6 +318,14 @@ export function InboxPage() {
   // Clean purchases grouped by vendor and learned rule (#2379), with the rules behind them of the entity chosen in the shell.
   const shellEntity = useChosenEntity();
   useModulesVersion(); // the apps of the org can change while this screen is open
+  // Another org or legal entity starts unfiltered, with nothing selected for approval.
+  useEffect(() => {
+    setUnclassifiedOnly(false);
+    setConfidenceFilter('all');
+    setSearchQuery('');
+    setKindFilter('all');
+    setSelected(new Set());
+  }, [slug, shellEntity.legalEntityId]);
   const groupsOn = bulkEnabled && installedModules().includes('finance');
   const groups = groupsOn ? cleanGroups(listed, REVERSAL_KIND) : [];
   const groupRules = useQuery({ ...orpc.accountRules.list.queryOptions({ input: { legalEntityId: shellEntity.legalEntityId } }), enabled: groupsOn && groups.length > 0 && shellEntity.ready, staleTime: 30_000 });
@@ -344,6 +410,37 @@ export function InboxPage() {
         item.kind === ADVANCE_REFUND_KIND ||
         item.kind === EXPENSE_CLAIM_KIND,
     )?.name ?? '';
+  // The figures and the CSV read the org of this address only: while a switch loads, the cached org and list can still be the previous one's.
+  const orgReady = !org.isPending && org.data?.slug === slug;
+  const bookCurrency = useOrgCurrency();
+  const summary = useMemo(() => summarizeInbox(listed, bookCurrency), [listed, bookCurrency]);
+  const canExport = orgReady && listed.length > 0;
+  function exportCsv() {
+    if (!canExport) return;
+    const csv = buildInboxCsv({
+      items: listed,
+      bookCurrency,
+      entityOf,
+      labels: {
+        headers: Object.fromEntries(INBOX_CSV_COLUMNS.map((column) => [column, t(`csv.headers.${column}`)])) as Record<InboxCsvColumn, string>,
+        kinds: Object.fromEntries(INBOX_CSV_KINDS.map((kind) => [kind, t(`csv.kinds.${kind}`)])) as Record<InboxCsvKind, string>,
+        confidence: { high: t('confidence.tiers.high'), medium: t('confidence.tiers.medium'), low: t('confidence.tiers.low') },
+        status: (item) => (item.voided ? t('voided') : t(`tabs.${tab}`)),
+        signature: (item) =>
+          item.signatureStatus === null ? null : item.signatureStatus === 'verified' ? t('csv.signatureVerified') : t('signatureUnverified'),
+        yes: t('csv.yes'),
+        no: t('csv.no'),
+      },
+    });
+    let saved = false;
+    try {
+      saved = downloadInboxCsv(inboxCsvFilename({ orgSlug: slug, tab, kind: activeKindFilter, todayIso: vietnamToday() }), csv);
+    } catch {
+      // Reported below, as a browser that cannot save the file is.
+    }
+    if (saved) toast(t('csv.exported', { count: listed.length }));
+    else toast(t('csv.failed'), 'error');
+  }
   // J and K (or N and P) move the focus through the list's proposals; Enter opens the focused one as any link does
   // (DESIGN.md §5.2, #1405). On xl screens, stepping also updates the inline split preview selection (#4520).
   const moveFocus = (step: 1 | -1) => {
@@ -623,13 +720,61 @@ export function InboxPage() {
               <p>{t('signatureAll', { count: listed.length })}</p>
             </CollapsibleAlertBar>
           )}
-          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled)) && (
+          {((bulkEnabled && selectable.length > 0) || financeInstalled) && (
             <div className="accounting-panel-reveal mb-3 overflow-hidden rounded-xl border border-border bg-card">
               <FilterBar
                 variant="embedded"
-                className="border-b-0"
+                className="border-b-0 [&_[data-slot=filter-bar-clear]]:min-h-11"
+                search={
+                  financeInstalled ? (
+                    <Input
+                      type="search"
+                      value={searchQuery}
+                      maxLength={200}
+                      aria-label={t('filter.searchLabel')}
+                      placeholder={t('filter.searchPlaceholder')}
+                      className="min-h-11 w-full sm:w-72"
+                      data-testid="inbox-search"
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                    />
+                  ) : undefined
+                }
+                actions={
+                  financeInstalled ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11"
+                      disabled={!canExport}
+                      aria-label={t('csv.exportAria', { count: listed.length })}
+                      data-testid="inbox-export-csv"
+                      onClick={exportCsv}
+                    >
+                      {t('csv.export')}
+                    </Button>
+                  ) : undefined
+                }
                 filters={
                   <>
+                    {financeInstalled && (
+                      <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('filter.kindLabel')} data-testid="inbox-kind-filters">
+                        {INBOX_KIND_FILTERS.map((kind) => (
+                          <Button
+                            key={kind}
+                            type="button"
+                            variant={kindFilter === kind ? 'secondary' : 'outline'}
+                            size="sm"
+                            className="min-h-11 tabular-nums"
+                            aria-pressed={kindFilter === kind}
+                            data-testid={`inbox-kind-${kind}`}
+                            onClick={() => setKindFilter(kind)}
+                          >
+                            {t(`filter.kinds.${kind}`, { count: kindCounts[kind] })}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
                     {bulkEnabled && selectable.length > 0 && (
                       <div className="flex flex-wrap items-center gap-2">
                         <Label className="min-h-11 font-normal text-muted-foreground">
@@ -668,7 +813,7 @@ export function InboxPage() {
                             setConfidenceFilter('all');
                           }}
                         >
-                          {t('filter.all', { count: items.data?.length ?? 0 })}
+                          {t('filter.all', { count: triageBase.length })}
                         </Button>
                         <Button
                           variant={confidenceFilter === 'high' ? 'secondary' : 'outline'}
@@ -715,19 +860,57 @@ export function InboxPage() {
                     )}
                   </>
                 }
-                hasActiveFilters={unclassifiedOnly || confidenceFilter !== 'all'}
-                onClearAll={() => {
-                  setUnclassifiedOnly(false);
-                  setConfidenceFilter('all');
-                }}
+                hasActiveFilters={unclassifiedFilter || activeConfidenceFilter !== 'all' || (financeInstalled && (searchQuery !== '' || kindFilter !== 'all'))}
+                onClearAll={clearFilters}
                 clearLabel={t('clearFilter')}
               />
+              {financeInstalled && orgReady && loaded.length > 0 && (
+                <div data-testid="inbox-summary" className="space-y-1 border-t border-border px-4 py-2.5 text-xs">
+                  <dl className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+                    <div className="flex items-baseline gap-1.5">
+                      <dt className="text-subtle-foreground">{t('summary.visible')}:</dt>
+                      <dd data-testid="inbox-summary-count" className="font-medium text-foreground tabular-nums">
+                        {t('summary.visibleValue', { shown: listed.length, total: loaded.length })}
+                      </dd>
+                    </div>
+                    <ExposureFigure
+                      label={tab === 'pending' ? t('summary.pendingTotal') : t('summary.visibleTotal')}
+                      value={summary.visible}
+                      testId="inbox-summary-total"
+                    />
+                    {tab === 'pending' && (
+                      <ExposureFigure label={t('summary.ready', { count: summary.ready.count })} value={summary.ready} testId="inbox-summary-ready" />
+                    )}
+                    <div className="flex items-baseline gap-1.5">
+                      <dt className="text-subtle-foreground">{t('summary.unverified')}:</dt>
+                      <dd
+                        data-testid="inbox-summary-unverified"
+                        className={cn('font-medium tabular-nums', summary.unverifiedSignatures > 0 ? 'text-warning' : 'text-foreground')}
+                      >
+                        {f.number(summary.unverifiedSignatures)}
+                      </dd>
+                    </div>
+                  </dl>
+                  {summary.visible.withoutAmount > 0 && (
+                    <p className="text-subtle-foreground">{t('summary.withoutAmount', { count: summary.visible.withoutAmount })}</p>
+                  )}
+                  {summary.visible.voided > 0 && <p className="text-subtle-foreground">{t('summary.voided', { count: summary.visible.voided })}</p>}
+                  {summary.visible.totals.length > 1 && <p className="text-subtle-foreground">{t('summary.currencies')}</p>}
+                  {loaded.length >= INBOX_LIST_LIMIT && (
+                    <p data-testid="inbox-summary-truncated" className="text-warning">
+                      {t('summary.truncated', { count: loaded.length })}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {excludedCount > 0 && <p className="mb-3 text-xs text-subtle-foreground">{t('bulk.excludedSummary', { count: excludedCount })}</p>}
           {!items.isLoading && !items.error && (
             <p className="sr-only" role="status" aria-live="polite" data-testid="inbox-live-status">
-              {unclassifiedFilter && activeConfidenceFilter === 'all'
+              {narrowed
+                ? t('summary.status', { shown: listed.length, total: loaded.length })
+                : unclassifiedFilter && activeConfidenceFilter === 'all'
                 ? t('filter.unclassified', { count: listed.length })
                 : !unclassifiedFilter && activeConfidenceFilter === 'high'
                   ? t('filter.confidenceHigh', { count: listed.length })
@@ -769,7 +952,9 @@ export function InboxPage() {
             <div className="accounting-panel-reveal">
               <Empty
                 title={
-                  unclassifiedFilter
+                  narrowed
+                    ? t('filter.noMatch')
+                    : unclassifiedFilter
                     ? t('filter.unclassifiedEmpty')
                     : activeConfidenceFilter !== 'all'
                       ? t('filter.confidenceEmpty')
@@ -777,7 +962,7 @@ export function InboxPage() {
                         ? t('emptyPending')
                         : t('emptyOther')
                 }
-                hint={tab === 'pending' && !unclassifiedFilter && activeConfidenceFilter === 'all' ? t('emptyPendingHint') : undefined}
+                hint={tab === 'pending' && !narrowed && !unclassifiedFilter && activeConfidenceFilter === 'all' ? t('emptyPendingHint') : undefined}
                 action={
                   tab === 'pending' && installedModules().includes('finance') ? (
                     <Link
@@ -852,7 +1037,7 @@ export function InboxPage() {
                               </div>
                             </TableCell>
                             <TableCell className="py-2 text-right align-top">
-                              <p className="font-medium text-foreground tabular-nums whitespace-nowrap">{f.money(item.total)}</p>
+                              <p className="font-medium text-foreground tabular-nums whitespace-nowrap">{f.money(item.total, item.currency ?? undefined)}</p>
                               <div className="mt-1.5 flex justify-end">
                                   <Button
                                     type="button"
@@ -931,7 +1116,7 @@ export function InboxPage() {
                       })()}
                     </TableCell>
                     <TableCell className="px-4 py-3 text-muted-foreground">{f.date(item.issueDate)}</TableCell>
-                    <TableCell className="px-4 py-3 text-right text-foreground tabular-nums">{f.money(item.total)}</TableCell>
+                    <TableCell className="px-4 py-3 text-right text-foreground tabular-nums">{f.money(item.total, item.currency ?? undefined)}</TableCell>
                     {showEntity && <TableCell className="px-4 py-3 text-muted-foreground">{entityOf(item)}</TableCell>}
                     <TableCell className="px-4 py-3">
                       <ProposalBadges item={item} hideSignature={allUnverified} />
@@ -958,7 +1143,7 @@ export function InboxPage() {
                         >
                           {proposalName(item)}
                         </Link>
-                        <span className="shrink-0 text-right text-foreground tabular-nums">{f.money(item.total)}</span>
+                        <span className="shrink-0 text-right text-foreground tabular-nums">{f.money(item.total, item.currency ?? undefined)}</span>
                       </div>
                       <p className="text-xs text-subtle-foreground">{item.title}</p>
                       <p className="text-xs text-muted-foreground">{f.date(item.issueDate)}</p>

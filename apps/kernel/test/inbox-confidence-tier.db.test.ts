@@ -362,4 +362,28 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
     expect(detail.confidenceReasons).toEqual(byId.get(penalizedId)?.confidenceReasons);
     expect(detail.confidenceReasons).toContain('rule_history_overridden');
   });
+
+  it('names the currency of an invoice still waiting for its rate, and the book currency once converted (#12347)', async () => {
+    const payload = (invoiceNumber: string, total: string) =>
+      makePurchasePayload({ legalEntityId: entityA1, extractionMethod: 'einvoice_xml', signatureStatus: 'verified', total, invoiceNumber });
+    const waiting = payload('FX-1', '120.50');
+    const converted = payload('FX-2', '3000000');
+    const add = (title: string, body: unknown) => insertProposal({ orgId: orgA, legalEntityId: entityA1, status: 'pending', title, payload: body });
+    const waitingId = await add('USD without a rate', { ...waiting, invoice: { ...waiting.invoice, currency: 'usd' } });
+    const convertedId = await add('USD at a rate', {
+      ...converted,
+      invoice: {
+        ...converted.invoice,
+        currency: 'USD',
+        foreign: { currency: 'USD', rate: '25000', source: 'entered', subtotal: '120', vatTotal: '0', total: '120' },
+      },
+    });
+    const listed = await rt.query<Array<{ id: string; total: string | null; currency?: string | null }>>(
+      'kernel.inbox.list',
+      { status: 'pending' },
+      { actor: asOwner(), orgId: orgA },
+    );
+    expect(listed.find((r) => r.id === waitingId)).toMatchObject({ total: '120.50', currency: 'USD' });
+    expect(listed.find((r) => r.id === convertedId)).toMatchObject({ total: '3000000', currency: null });
+  });
 });
