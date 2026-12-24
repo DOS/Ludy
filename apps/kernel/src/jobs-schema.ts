@@ -166,7 +166,7 @@ export const QUEUES = {
   conversationsReply: 'kernel-conversation-reply',
   // Created by the conversation drafts migration (20261119200000): Vy's draft of a reply to a customer's message, ids only in its data (#2310).
   conversationsDraft: 'kernel-conversation-draft',
-  // Created by the conversation FAQ auto-replies migration (20270606190000): Uy/Dy weekly repeated-question FAQ mining sweep (#12306, Wave E4).
+  // Created by the conversation FAQ auto-replies migration (20270606210000): Uy/Dy weekly repeated-question FAQ mining sweep (#12306, Wave E4).
   conversationFaqMine: 'kernel-conversation-faq-mine',
   // Created by the Zalo OA follower broadcast migration (20270517220000): sends one approved Zalo OA follower broadcast via channels.publishers.zalo_oa (#8182).
   zaloBroadcastSend: 'kernel-zalo-broadcast-send',
