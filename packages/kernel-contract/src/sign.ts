@@ -4275,6 +4275,10 @@ export const SIGN_CA_SUBFILTERS = ['ETSI.CAdES.detached', 'adbe.pkcs7.detached']
 export type SignCaSubFilter = (typeof SIGN_CA_SUBFILTERS)[number];
 export const zSignCaSubFilter = z.enum(SIGN_CA_SUBFILTERS);
 
+export const SIGN_CA_SCOPES = ['org', 'member'] as const;
+export type SignCaScope = (typeof SIGN_CA_SCOPES)[number];
+export const zSignCaScope = z.enum(SIGN_CA_SCOPES);
+
 export type SignCaConnectionRecord = {
     id: string;
     provider: (typeof SIGN_CA_PROVIDERS)[number];
@@ -4382,7 +4386,9 @@ export type SignCaSigningRequestRecord = {
     id: string;
     envelopeId: string;
     signerId: string | null;
-    caConnectionId: string;
+    caConnectionId: string | null;
+    memberCaConnectionId: string | null;
+    caScope: SignCaScope;
     provider: (typeof SIGN_CA_PROVIDERS)[number];
     digestSha256: string;
     certRef: string;
@@ -4405,7 +4411,9 @@ export const zSignCaSigningRequestRecord: z.ZodType<SignCaSigningRequestRecord, 
   id: zId,
   envelopeId: zId,
   signerId: zId.nullable(),
-  caConnectionId: zId,
+  caConnectionId: zId.nullable(),
+  memberCaConnectionId: zId.nullable(),
+  caScope: zSignCaScope,
   provider: zSignCaProvider,
   digestSha256: z.string(),
   certRef: z.string(),
@@ -4427,13 +4435,17 @@ export const zSignCaSigningRequestRecord: z.ZodType<SignCaSigningRequestRecord, 
 
 export type ZSignCaRequestInitiateInputShape = {
     envelopeId: string;
+    caScope?: SignCaScope | undefined;
     caConnectionId?: string | undefined;
+    memberCaConnectionId?: string | undefined;
     signerId?: string | undefined;
     idempotencyKey?: string | undefined;
   };
 export const zSignCaRequestInitiateInput: z.ZodType<ZSignCaRequestInitiateInputShape, ZSignCaRequestInitiateInputShape> = z.strictObject({
   envelopeId: zId,
+  caScope: zSignCaScope.optional(),
   caConnectionId: zId.optional(),
+  memberCaConnectionId: zId.optional(),
   signerId: zId.optional(),
   idempotencyKey: zId.optional(),
 });

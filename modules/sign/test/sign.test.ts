@@ -390,6 +390,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'field',
       'folder',
       'kyc_check',
+      'member_ca_connection',
       'member_signature',
       'messaging_delivery',
       'messaging_settings',

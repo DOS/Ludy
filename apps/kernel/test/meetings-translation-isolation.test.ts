@@ -499,6 +499,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_customer_portal.sql',
       // #12391 (Wave F5 customer loyalty tiers & repeat-buyer LTV): org_purge restates the full table list adding ludy_crm.party_loyalty and ludy_crm.loyalty_tier ahead of ludy_crm.party_profile, preserving the meetings translation policy intact.
       'ludy_crm_loyalty_tiers.sql',
+      // #12483 (eSign Wave 43-CA Step 1): org_purge restates the full table list adding ludy_sign.member_ca_connection after ludy_sign.ca_signing_request, preserving the meetings translation policy intact.
+      'ludy_sign_member_ca_connection.sql',
     ]);
   });
 });
