@@ -58,6 +58,7 @@ import {
   SITE_LOG_WEATHERS,
   adviseProjectSiteLogsOnServer,
   applyProjectSiteLogProposalOnServer,
+  buildSiteLogPhotoUpdatePatch,
   buildSiteLogProposalIdempotencyActionKey,
   buildSiteLogProposalSignature,
   buildSiteLogUpdatePatch,
@@ -2736,5 +2737,166 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
       pinnedTappedId: PHOTO_1_ID,
     });
     expect(tap1AgainPending).toEqual([PHOTO_1_ID]);
+  });
+
+  it('buildSiteLogPhotoUpdatePatch: kind-only edit on a photo with >300-char caption sends only photoKind', () => {
+    const longCaption = 'A'.repeat(420);
+    const baseline = {
+      photoKind: 'before' as const,
+      caption: longCaption,
+      portalVisible: true,
+    };
+
+    // Changing only kind omits caption and portalVisible so neither long captions nor portal
+    // visibility can be clobbered by stale values.
+    const kindOnly = buildSiteLogPhotoUpdatePatch(
+      baseline,
+      { photoKind: 'after', caption: longCaption, portalVisible: true },
+      true,
+    );
+    expect(kindOnly.hasChanges).toBe(true);
+    expect(kindOnly.patch).toEqual({ photoKind: 'after' });
+    expect('caption' in kindOnly.patch).toBe(false);
+    expect('portalVisible' in kindOnly.patch).toBe(false);
+
+    // No-op edit produces hasChanges = false
+    const noOp = buildSiteLogPhotoUpdatePatch(
+      baseline,
+      { photoKind: 'before', caption: `  ${longCaption}  `, portalVisible: true },
+      true,
+    );
+    expect(noOp.hasChanges).toBe(false);
+    expect(noOp.patch).toEqual({});
+
+    // Non-manager cannot emit portalVisible in patch
+    const memberEdit = buildSiteLogPhotoUpdatePatch(
+      baseline,
+      { photoKind: 'before', caption: longCaption, portalVisible: false },
+      false,
+    );
+    expect(memberEdit.hasChanges).toBe(false);
+    expect(memberEdit.patch).toEqual({});
+  });
+
+  it('photo queue memory budget & restart recovery: URI-backed files skip memory retention; URI-less deduplication restores lost memory bytes', async () => {
+    const kv = makeMemoryStore();
+    const store1 = createTeamworkSiteLogPhotoQueue(kv);
+    const scope = { serverUrl: SERVER_URL, orgId: ORG_1_ID, orgSlug: ORG_1_SLUG, userId: USER_1_ID };
+    const uriBytes = new Uint8Array([...PNG_BYTES, 0x41]);
+    const memOnlyBytes = new Uint8Array([...PNG_BYTES, 0x42]);
+
+    const controller1 = createSiteLogPhotoUploadController({
+      store: store1,
+      crypto: counterCrypto(),
+      createClient: () => makePhotoUploadClient([]),
+      blobPort: makeBlobPort({ 'file:///var/mobile/disk-backed.png': uriBytes }),
+      fetchFn: async () =>
+        new Response(JSON.stringify({ photo: makePhoto({ id: PHOTO_1_ID }) }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        }),
+      getAccessToken: async () => 'tok-live',
+    });
+
+    // 1. URI-backed asset MUST NOT pin raw bytes in memory
+    const uriQueued = await controller1.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'progress',
+        caption: 'Disk backed',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: 'file:///var/mobile/disk-backed.png',
+          filename: 'disk-backed.png',
+          mimeType: 'image/png',
+          sizeBytes: uriBytes.byteLength,
+          bytes: uriBytes,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(uriQueued.ok).toBe(true);
+    if (uriQueued.ok) {
+      expect(store1.getMemoryBytes(scope, uriQueued.item.id)).toBeNull();
+    }
+
+    // 2. URI-less asset retains bytes in memory
+    const memQueued = await controller1.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'before',
+        caption: 'Memory only',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: null,
+          filename: 'mem-only.png',
+          mimeType: 'image/png',
+          sizeBytes: memOnlyBytes.byteLength,
+          bytes: memOnlyBytes,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(memQueued.ok).toBe(true);
+    if (!memQueued.ok) throw new Error('expected memQueued ok');
+    expect(store1.getMemoryBytes(scope, memQueued.item.id)).not.toBeNull();
+
+    // 3. Simulate app restart (new queue instance over same Keychain KV -> memory bytes wiped)
+    const store2 = createTeamworkSiteLogPhotoQueue(kv);
+    expect(store2.getMemoryBytes(scope, memQueued.item.id)).toBeNull();
+
+    let uploadedCount = 0;
+    const controller2 = createSiteLogPhotoUploadController({
+      store: store2,
+      crypto: counterCrypto(),
+      createClient: () => makePhotoUploadClient([]),
+      blobPort: makeBlobPort({ 'file:///var/mobile/disk-backed.png': uriBytes }),
+      fetchFn: async () => {
+        uploadedCount += 1;
+        return new Response(
+          JSON.stringify({ photo: makePhoto({ id: uploadedCount === 1 ? PHOTO_1_ID : PHOTO_2_ID }) }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      },
+      getAccessToken: async () => 'tok-live',
+    });
+
+    // Re-capturing the same URI-less photo deduplicates AND restores memory bytes so drain succeeds!
+    const reCaptured = await controller2.enqueue(
+      scope,
+      {
+        projectId: PROJECT_1_ID,
+        siteLogId: LOG_1_ID,
+        photoKind: 'before',
+        caption: 'Memory only',
+        portalVisible: false,
+        existingServerPhotoCount: 0,
+        asset: {
+          uri: null,
+          filename: 'mem-only.png',
+          mimeType: 'image/png',
+          sizeBytes: memOnlyBytes.byteLength,
+          bytes: memOnlyBytes,
+        },
+      },
+      { isOffline: true, autoDrain: false },
+    );
+    expect(reCaptured.ok).toBe(true);
+    if (reCaptured.ok) {
+      expect(reCaptured.deduplicated).toBe(true);
+      expect(reCaptured.item.id).toBe(memQueued.item.id);
+      expect(store2.getMemoryBytes(scope, reCaptured.item.id)).not.toBeNull();
+    }
+
+    const drainRes = await controller2.drain(scope, { force: true });
+    expect(drainRes.stoppedReason).toBe('completed');
+    expect(drainRes.uploadedCount).toBe(2);
+    expect(drainRes.items).toHaveLength(0);
   });
 });

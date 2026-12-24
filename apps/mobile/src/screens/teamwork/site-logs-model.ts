@@ -263,6 +263,50 @@ export function buildSiteLogUpdatePatch(
   };
 }
 
+/**
+ * Computes a minimal photo-update patch comparing the user's draft against the live baseline photo
+ * captured when the edit form opened. Omitting unchanged fields prevents kind-only edits from
+ * overwriting captions (which may exceed the 300-char cache preview clip) or stale portal flags.
+ */
+export function buildSiteLogPhotoUpdatePatch(
+  baseline: Pick<CachedSiteLogPhotoItem, 'photoKind' | 'caption' | 'portalVisible'>,
+  draft: {
+    photoKind: CachedSiteLogPhotoKind;
+    caption: string;
+    portalVisible: boolean;
+  },
+  canManage: boolean,
+): {
+  patch: {
+    photoKind?: CachedSiteLogPhotoKind;
+    caption?: string;
+    portalVisible?: boolean;
+  };
+  hasChanges: boolean;
+} {
+  const patch: {
+    photoKind?: CachedSiteLogPhotoKind;
+    caption?: string;
+    portalVisible?: boolean;
+  } = {};
+
+  if (draft.photoKind !== baseline.photoKind) {
+    patch.photoKind = draft.photoKind;
+  }
+  const normCaption = draft.caption.trim();
+  if (normCaption !== baseline.caption) {
+    patch.caption = normCaption;
+  }
+  if (canManage && draft.portalVisible !== baseline.portalVisible) {
+    patch.portalVisible = draft.portalVisible;
+  }
+
+  return {
+    patch,
+    hasChanges: Object.keys(patch).length > 0,
+  };
+}
+
 // ============================================================================
 // Role & archived gating helpers
 // ============================================================================

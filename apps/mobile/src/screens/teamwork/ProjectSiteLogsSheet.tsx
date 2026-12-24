@@ -85,6 +85,7 @@ import {
   SITE_LOG_ADVISOR_WINDOWS,
   SITE_LOG_WEATHERS,
   adviseProjectSiteLogsOnServer,
+  buildSiteLogPhotoUpdatePatch,
   buildSiteLogProposalSignature,
   buildSiteLogUpdatePatch,
   canApplySiteLogProposal,
@@ -339,6 +340,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   const [uploadPortalVisible, setUploadPortalVisible] = useState(false);
   const [enqueuingPhoto, setEnqueuingPhoto] = useState(false);
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
+  const [editPhotoBaseline, setEditPhotoBaseline] = useState<CachedSiteLogPhotoItem | null>(null);
   const [editPhotoCaption, setEditPhotoCaption] = useState('');
   const [editPhotoKind, setEditPhotoKind] = useState<CachedSiteLogPhotoKind>('progress');
   const [editPhotoPortal, setEditPhotoPortal] = useState(false);
@@ -385,6 +387,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setDeletingLog(false);
     setEnqueuingPhoto(false);
     setEditingPhotoId(null);
+    setEditPhotoBaseline(null);
     setSavingPhotoEdit(false);
     setDrainingQueue(false);
     setFullscreenPhoto(null);
@@ -514,6 +517,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         if (resolution.photoId) {
           const droppedPhotoId = resolution.photoId;
           setEditingPhotoId((cur) => (cur === droppedPhotoId ? null : cur));
+          setEditPhotoBaseline((cur) => (cur?.id === droppedPhotoId ? null : cur));
           setFullscreenPhoto((cur) => (cur?.id === droppedPhotoId ? null : cur));
           setDetail((prev) => {
             if (!prev || (resolution.siteLogId && prev.siteLog.id !== resolution.siteLogId)) {
@@ -705,6 +709,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setEditOpen(false);
     setEditBaseline(null);
     setEditingPhotoId(null);
+    setEditPhotoBaseline(null);
     setFullscreenPhoto(null);
     setGalleryMode('all');
     setPublishPortalChecked(false);
@@ -1312,7 +1317,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
   const handlePublishToggle = useCallback(
     async (nextStatus: 'published' | 'draft') => {
-      if (!detail || !detailIsLive || isOfflineOrReadOnly || isArchived) return;
+      if (!detail || !detailIsLive || detailLoading || editOpen || isOfflineOrReadOnly || isArchived) {
+        return;
+      }
       const targetLog = detail.siteLog;
       const token = sheetController.getActiveToken();
 
@@ -1371,6 +1378,17 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
           savedAt: Date.now(),
         };
         setDetail(nextDetail);
+        setEditBaseline((cur) =>
+          cur && cur.id === updated.id
+            ? {
+                ...cur,
+                status: updated.status,
+                portalVisible: updated.portalVisible,
+                updatedAt: updated.updatedAt,
+              }
+            : cur,
+        );
+        setEditPortalVisible(updated.portalVisible);
         setSnapshot((prev) =>
           prev
             ? {
@@ -1404,6 +1422,8 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       crypto,
       detail,
       detailIsLive,
+      detailLoading,
+      editOpen,
       idempotencyStore,
       isArchived,
       isContextValid,
@@ -1596,18 +1616,38 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   );
 
   const handleSavePhotoEdit = useCallback(async () => {
-    if (!detail || !editingPhotoId || isOfflineOrReadOnly || isArchived) return;
+    if (
+      !detail ||
+      !detailIsLive ||
+      detailLoading ||
+      !editingPhotoId ||
+      !editPhotoBaseline ||
+      isOfflineOrReadOnly ||
+      isArchived
+    ) {
+      return;
+    }
+    const { patch: photoPatch, hasChanges } = buildSiteLogPhotoUpdatePatch(
+      editPhotoBaseline,
+      {
+        photoKind: editPhotoKind,
+        caption: editPhotoCaption,
+        portalVisible: editPhotoPortal,
+      },
+      detail.canManage,
+    );
+    if (!hasChanges) {
+      setEditingPhotoId(null);
+      setEditPhotoBaseline(null);
+      return;
+    }
+
     const token = sheetController.getActiveToken();
     const logId = detail.siteLog.id;
     const targetPhotoId = editingPhotoId;
 
     await actionLock.run(async () => {
       setSavingPhotoEdit(true);
-      const photoPatch = {
-        photoKind: editPhotoKind,
-        caption: editPhotoCaption.trim(),
-        ...(detail.canManage ? { portalVisible: editPhotoPortal } : {}),
-      };
       const actionKey = `photo-update:${targetPhotoId}:${detail.siteLog.updatedAt}:${hashSiteLogActionPayload(photoPatch)}`;
       const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
       const res = await updateProjectSiteLogPhotoOnServer(
@@ -1637,14 +1677,19 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
       idempotencyStore.clearKey(scopeKey, actionKey);
       setEditingPhotoId(null);
+      setEditPhotoBaseline(null);
       setFeedback({ tone: 'info', text: t('teamwork.siteLogs.photos.updateSuccess') });
       void loadDetail(logId, { silent: true });
     });
   }, [
+    actionLock,
     applyFatalError,
     client,
     crypto,
     detail,
+    detailIsLive,
+    detailLoading,
+    editPhotoBaseline,
     editPhotoCaption,
     editPhotoKind,
     editPhotoPortal,
@@ -1656,11 +1701,12 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     loadDetail,
     projectId,
     scopeKey,
+    sheetController,
   ]);
 
   const confirmDeletePhoto = useCallback(
     (photo: CachedSiteLogPhotoItem) => {
-      if (!detail || isOfflineOrReadOnly || isArchived) return;
+      if (!detail || !detailIsLive || detailLoading || isOfflineOrReadOnly || isArchived) return;
       Alert.alert(
         t('teamwork.siteLogs.photos.deleteConfirmTitle'),
         t('teamwork.siteLogs.photos.deleteConfirmBody'),
@@ -1706,6 +1752,8 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       client,
       crypto,
       detail,
+      detailIsLive,
+      detailLoading,
       fullscreenPhoto?.id,
       idempotencyStore,
       isArchived,
@@ -2432,7 +2480,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                         : t('teamwork.siteLogs.publish.button')
                     }
                     busy={publishing}
-                    disabled={!detailIsLive || detailLoading}
+                    disabled={!detailIsLive || detailLoading || editOpen}
                     onPress={() => void handlePublishToggle('published')}
                   />
                 </>
@@ -2444,7 +2492,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                       : t('teamwork.siteLogs.unpublish.button')
                   }
                   busy={publishing}
-                  disabled={!detailIsLive || detailLoading}
+                  disabled={!detailIsLive || detailLoading || editOpen}
                   onPress={() => void handlePublishToggle('draft')}
                 />
               )}
@@ -2683,11 +2731,15 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                           <PrimaryButton
                             label={t('teamwork.siteLogs.photos.savePhoto')}
                             busy={savingPhotoEdit}
+                            disabled={!detailIsLive || detailLoading}
                             onPress={() => void handleSavePhotoEdit()}
                           />
                           <SecondaryButton
                             label={t('teamwork.siteLogs.create.cancel')}
-                            onPress={() => setEditingPhotoId(null)}
+                            onPress={() => {
+                              setEditingPhotoId(null);
+                              setEditPhotoBaseline(null);
+                            }}
                           />
                         </View>
                       </View>
@@ -2695,8 +2747,11 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                       <View style={styles.actionsRow}>
                         <SecondaryButton
                           label={t('teamwork.siteLogs.photos.editCaption')}
+                          disabled={!detailIsLive || detailLoading}
                           onPress={() => {
+                            if (!detailIsLive || detailLoading) return;
                             setEditingPhotoId(photo.id);
+                            setEditPhotoBaseline(photo);
                             setEditPhotoCaption(photo.caption);
                             setEditPhotoKind(photo.photoKind);
                             setEditPhotoPortal(photo.portalVisible);
@@ -2704,6 +2759,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                         />
                         <DangerButton
                           label={t('teamwork.siteLogs.photos.deletePhoto')}
+                          disabled={!detailIsLive || detailLoading}
                           onPress={() => confirmDeletePhoto(photo)}
                         />
                       </View>

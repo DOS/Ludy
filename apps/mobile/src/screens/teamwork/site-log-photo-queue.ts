@@ -2032,7 +2032,20 @@ export function createSiteLogPhotoUploadController(
         return { ok: false, reason: stored.reason };
       }
 
-      if (resolvedBytes && !stored.deduplicated) {
+      // Only retain raw bytes in memory when no local URI exists; URI-backed files are read on demand
+      // during drain so queuing up to 20 x 10 MiB photos never pins hundreds of MiB in JS heap.
+      // When a capture deduplicates against an existing URI-less item whose in-memory bytes were lost
+      // (for example after an app restart), refresh the memory bytes so a subsequent drain can upload
+      // it, unless the existing item is permanently failed and cannot drain.
+      const canRetainInMemory =
+        stored.item.status !== 'failed' || stored.item.retryable;
+      if (
+        resolvedBytes &&
+        isActive(scope, startEpoch) &&
+        !stored.item.uri &&
+        canRetainInMemory &&
+        (!stored.deduplicated || !deps.store.getMemoryBytes(scope, stored.item.id))
+      ) {
         deps.store.putMemoryBytes(scope, stored.item.id, resolvedBytes);
       }
       emit();
