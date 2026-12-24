@@ -233,6 +233,9 @@ CREATE INDEX IF NOT EXISTS conversation_faq_hit_conv_sent_idx
 CREATE INDEX IF NOT EXISTS conversation_faq_hit_conv_rule_sent_idx
   ON ludy_kernel.conversation_faq_hit (org_id, conversation_id, rule_id, sent_at DESC);
 
+CREATE INDEX IF NOT EXISTS conversation_faq_hit_rule_fk_idx
+  ON ludy_kernel.conversation_faq_hit (org_id, rule_id);
+
 CREATE INDEX IF NOT EXISTS conversation_faq_hit_message_fk_idx
   ON ludy_kernel.conversation_faq_hit (org_id, message_id)
   WHERE message_id IS NOT NULL;

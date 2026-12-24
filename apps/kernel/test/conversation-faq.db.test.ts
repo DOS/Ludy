@@ -355,6 +355,13 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
       autoReplyRuleId: null,
     });
 
+    // Disable #6830 away auto-reply so we isolate FAQ humanSilenceMinutes suppression cleanly.
+    await rt.execute<ConversationAwayReply>(
+      'kernel.conversation.away_reply_set',
+      { enabled: false, text: 'Ngoài giờ làm việc, shop sẽ phản hồi sáng mai.', workDays: [] },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+
     // Platform-side human reply (direction='out', author_kind='system', is_auto_reply=false) suppresses FAQ auto-reply inside humanSilenceMinutes.
     await ingestWithAutoReplies(o.orgId, {
       connectionId: o.fb,
@@ -402,7 +409,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
         { actor: SYSTEM, orgId: o.orgId },
       );
     }
-    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [o.orgId]);
 
     // 1. Deterministic run with AI off (miner: null)
     const detRes = await runConversationFaqMiningForOrg({
@@ -481,7 +488,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
         { actor: SYSTEM, orgId: o.orgId },
       );
     }
-    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [o.orgId]);
     await rows(
       `INSERT INTO ludy_kernel.conversation_setting (org_id, auto_draft)
        VALUES ($1, false)
@@ -534,7 +541,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
         { actor: SYSTEM, orgId: o.orgId },
       );
     }
-    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [o.orgId]);
     const eraseMine = await runConversationFaqMiningForOrg({
       runtime: rt,
       orgId: o.orgId,
@@ -573,7 +580,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
         { actor: SYSTEM, orgId: o.orgId },
       );
     }
-    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [o.orgId]);
     const rmMine = await runConversationFaqMiningForOrg({
       runtime: rt,
       orgId: o.orgId,
@@ -625,7 +632,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
         { actor: SYSTEM, orgId: o.orgId },
       );
     }
-    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [o.orgId]);
     await rows('UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1', [o.orgId]);
 
     const raceRes = await runConversationFaqMiningForOrg({
@@ -684,7 +691,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
         { actor: SYSTEM, orgId: o.orgId },
       );
     }
-    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [o.orgId]);
     await rows('UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1', [o.orgId]);
     let sweepMinerCalls = 0;
     const skippedSweep = await sweepConversationFaqMining({

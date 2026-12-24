@@ -177,8 +177,9 @@ describe('which cards each tab of Settings holds', () => {
       ['#quote-settings', 'quotes', ['quote-settings']],
       ['#booking-event-types', 'bookings', ['working-hours', 'event-types']],
       ['#booking-settings', 'bookings', ['working-hours', 'event-types']],
-      ['#sales-process', 'sales', ['sales-process', 'engage-wake-rules', 'conversation-routing']],
-      ['#conversation-routing', 'sales', ['sales-process', 'engage-wake-rules', 'conversation-routing']],
+      ['#sales-process', 'sales', ['sales-process', 'engage-wake-rules', 'conversation-faq', 'conversation-routing']],
+      ['#conversation-faq', 'sales', ['sales-process', 'engage-wake-rules', 'conversation-faq', 'conversation-routing']],
+      ['#conversation-routing', 'sales', ['sales-process', 'engage-wake-rules', 'conversation-faq', 'conversation-routing']],
     ] as const) {
       loc.hash = hash;
       try {

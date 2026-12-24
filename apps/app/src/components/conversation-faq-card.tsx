@@ -33,6 +33,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
 import { activeOrg, activeOrgEpoch, isSameOrgEpoch } from './conversation-drafts.tsx';
@@ -578,14 +579,13 @@ export function ConversationFaqCard() {
               <label htmlFor="faq-rule-reply" className="block text-xs font-medium text-foreground">
                 {t('faq.replyTextLabel')}
               </label>
-              <textarea
+              <Textarea
                 id="faq-rule-reply"
                 rows={3}
                 maxLength={CONVERSATION_FAQ_REPLY_TEXT_MAX}
                 value={form.replyText}
                 placeholder={t('faq.replyTextPlaceholder')}
                 data-testid="conversation-faq-form-reply"
-                className="w-full rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 onChange={(e) =>
                   setForm((p) => ({
                     ...p,
@@ -829,8 +829,8 @@ export function ConversationFaqCard() {
         {mineNotice && (
           <p className="text-xs text-muted-foreground" role="status" data-testid="conversation-faq-mine-status">
             {t(`faq.mineStatus_${mineNotice.status}`, {
-              count: mineNotice.createdCount,
-              scanned: mineNotice.scannedMessages,
+              count: String(mineNotice.createdCount),
+              scanned: String(mineNotice.scannedMessages),
             })}
           </p>
         )}
@@ -864,7 +864,7 @@ export function ConversationFaqCard() {
                       {s.coworker === 'uy' ? t('faq.coworkerUy') : t('faq.coworkerDy')}
                     </Badge>
                     <Badge variant="secondary">
-                      {t('faq.sampleCount', { count: s.sampleCount })}
+                      {t('faq.sampleCount', { count: String(s.sampleCount) })}
                     </Badge>
                     <Badge variant="outline">
                       {s.source === 'ai' ? t('faq.sourceAi') : t('faq.sourceDeterministic')}
@@ -896,12 +896,12 @@ export function ConversationFaqCard() {
                       onChange={(e) => updateDraft({ keywordsText: e.target.value })}
                     />
                   </div>
-                  <textarea
+                  <Textarea
                     rows={2}
                     maxLength={CONVERSATION_FAQ_REPLY_TEXT_MAX}
                     value={draft.replyText}
                     aria-label={t('faq.replyTextLabel')}
-                    className="w-full rounded-md border border-border bg-card px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    className="min-h-14 text-xs"
                     onChange={(e) => updateDraft({ replyText: e.target.value })}
                   />
                   {hasUnfilledPlaceholder(draft.replyText) && (

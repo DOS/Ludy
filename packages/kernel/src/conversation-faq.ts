@@ -35,7 +35,6 @@ import {
   type ConversationFaqSettings,
   type ConversationFaqSuggestionCoworker,
   type ConversationFaqSuggestionList,
-  type ConversationFaqSuggestionSource,
   type ConversationFaqSuggestionStatus,
   type ConversationFaqSuggestionView,
   type ConversationFaqTemplateKey,
