@@ -1,0 +1,1292 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure TS models, RBAC gating, input builders, VN + Global decimal-safe preview formatters,
+// deterministic Ly fallback brief, salary-free staff projection, and error classification for
+// Stage 43 S43-4 Mobile Job & Pay Changes + Lifecycle Timeline (issue #12521).
+// Uses @ludy/client types only (zero workspace contract or l10n package imports).
+
+import type { LudyClient } from '@ludy/client';
+import type { MessageKey } from '../../i18n.ts';
+import type { Locale } from '../approvals/format.ts';
+import { readErrorCodeAndStatus } from '../approvals/model.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import {
+  formatHrMoney,
+  formatHrMoneyOrZero,
+  formatSignedHrMoneyDelta,
+  isGlobalHrPack,
+  resolveHrCurrency,
+  resolveHrLocalizationPack,
+} from './currency.ts';
+import {
+  classifyHrActionError,
+  formatDecimalString,
+  hrFailureMessageKey,
+  vietnamTodayDate,
+  type HrActionFailureReason,
+  type HrSelfProfile,
+} from './model.ts';
+
+export type HrJobPayChangePreviewInput = Parameters<LudyClient['hr']['jobPayChange']['preview']>[0];
+export type HrJobPayChangePreviewResult = Awaited<
+  ReturnType<LudyClient['hr']['jobPayChange']['preview']>
+>;
+export type HrJobPayChangeSnapshotFigure = HrJobPayChangePreviewResult['before'];
+export type HrJobPayChangeRiskFinding = HrJobPayChangePreviewResult['riskFindings'][number];
+
+export type HrJobPayChangeCreateInput = Parameters<LudyClient['hr']['jobPayChange']['create']>[0];
+export type HrJobPayChangeView = Awaited<ReturnType<LudyClient['hr']['jobPayChange']['create']>>;
+export type HrJobPayChangeApproveInput = Parameters<LudyClient['hr']['jobPayChange']['approve']>[0];
+export type HrJobPayChangeRejectInput = Parameters<LudyClient['hr']['jobPayChange']['reject']>[0];
+export type HrJobPayChangeCancelInput = Parameters<LudyClient['hr']['jobPayChange']['cancel']>[0];
+export type HrJobPayChangeApplyDueInput = Parameters<
+  LudyClient['hr']['jobPayChange']['applyDue']
+>[0];
+export type HrJobPayChangeApplyDueResult = Awaited<
+  ReturnType<LudyClient['hr']['jobPayChange']['applyDue']>
+>;
+export type HrJobPayChangeListInput = Parameters<LudyClient['hr']['jobPayChange']['list']>[0];
+export type HrJobPayChangeListResult = Awaited<
+  ReturnType<LudyClient['hr']['jobPayChange']['list']>
+>;
+export type HrJobPayChangeBriefAsk = Parameters<LudyClient['hr']['jobPayChange']['brief']>[0];
+export type HrJobPayChangeBriefResult = Awaited<
+  ReturnType<LudyClient['hr']['jobPayChange']['brief']>
+>;
+export type HrJobPayChangeCheck = HrJobPayChangeBriefResult['checks'][number];
+export type HrJobPayChangeBriefAiReason = HrJobPayChangeBriefResult['ai']['reason'];
+
+export type HrTimelineAsk = Parameters<LudyClient['hr']['timeline']['get']>[0];
+export type HrTimelineResult = Awaited<ReturnType<LudyClient['hr']['timeline']['get']>>;
+export type HrTimelineEvent = HrTimelineResult['events'][number];
+
+export type HrJobPayEmployeeListResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['employees']['list']>
+>;
+export type HrJobPayEmployeeSummary = HrJobPayEmployeeListResult[number];
+export type HrJobPayDepartmentListResult = Awaited<
+  ReturnType<LudyClient['hr']['departments']['list']>
+>;
+export type HrJobPayDepartmentOption = HrJobPayDepartmentListResult[number];
+export type HrJobPayWorkLocationListResult = Awaited<
+  ReturnType<LudyClient['hr']['workLocations']['list']>
+>;
+export type HrJobPayWorkLocationOption = HrJobPayWorkLocationListResult['locations'][number];
+
+export const HR_JOB_PAY_CHANGE_KINDS = [
+  'raise',
+  'promotion',
+  'transfer',
+  'title_change',
+  'manager_change',
+  'location_change',
+  'pay_adjustment',
+  'probation_conversion',
+] as const;
+export type HrJobPayChangeKind = (typeof HR_JOB_PAY_CHANGE_KINDS)[number];
+
+export const HR_JOB_PAY_CHANGE_STATUSES = [
+  'pending_approval',
+  'scheduled',
+  'applied',
+  'cancelled',
+  'rejected',
+] as const;
+export type HrJobPayChangeStatus = (typeof HR_JOB_PAY_CHANGE_STATUSES)[number];
+
+export const HR_JOB_PAY_CHANGE_QUEUE_FILTERS = [
+  'all',
+  ...HR_JOB_PAY_CHANGE_STATUSES,
+] as const;
+export type HrJobPayChangeQueueFilter = (typeof HR_JOB_PAY_CHANGE_QUEUE_FILTERS)[number];
+
+export const HR_JOB_PAY_CHANGE_PAY_BASES = ['monthly', 'hourly', 'piece_rate'] as const;
+export type HrJobPayChangePayBasis = (typeof HR_JOB_PAY_CHANGE_PAY_BASES)[number];
+
+export const HR_JOB_PAY_CHANGE_RISK_CODES = [
+  'below_regional_min_wage',
+  'locked_payroll_month_conflict',
+  'extreme_pay_delta',
+  'mid_month_effective_proration',
+  'pay_reduction',
+] as const;
+export type HrJobPayChangeRiskCode = (typeof HR_JOB_PAY_CHANGE_RISK_CODES)[number];
+
+export const HR_JOB_PAY_CHANGE_CHECK_CODES = [
+  'mid_month_effective_date',
+  'vn_bhxh_ceiling_or_min_wage',
+  'probation_or_contract_conflict',
+  'reporting_hierarchy_risk',
+  'large_compensation_delta',
+] as const;
+export type HrJobPayChangeCheckCode = (typeof HR_JOB_PAY_CHANGE_CHECK_CODES)[number];
+
+export const HR_JOB_PAY_CHANGE_BRIEF_AI_REASONS = [
+  'ok',
+  'off',
+  'budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+  'not_requested',
+] as const;
+
+export const HR_TIMELINE_EVENT_KINDS = [
+  'employment_started',
+  'probation_reviewed',
+  'addendum_issued',
+  'job_pay_change',
+  'recognition_discipline',
+  'offboarding',
+] as const;
+export type HrTimelineEventKind = (typeof HR_TIMELINE_EVENT_KINDS)[number];
+
+export const HR_TIMELINE_FILTER_CATEGORIES = [
+  'all',
+  'employment_started',
+  'probation_reviewed',
+  'job_pay_change',
+  'addendum_issued',
+  'recognition_discipline',
+  'offboarding',
+] as const;
+export type HrTimelineFilterCategory = (typeof HR_TIMELINE_FILTER_CATEGORIES)[number];
+
+export const HR_JOB_PAY_JOB_TITLE_MAX = 160;
+export const HR_JOB_PAY_REASON_CODE_MAX = 64;
+export const HR_JOB_PAY_NOTE_MAX = 1000;
+export const HR_JOB_PAY_ADDENDUM_NUMBER_MAX = 80;
+export const HR_JOB_PAY_ADDENDUM_SUMMARY_MAX = 2000;
+export const HR_JOB_PAY_LIST_DEFAULT_LIMIT = 100;
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const STAGE43_MONEY_RE = /^\d{1,16}(\.\d{1,4})?$/;
+
+/**
+ * Strictly gates Stage 43 Job & Pay Change creation, preview, approval, cancellation,
+ * and salary-visible lifecycle timelines to organization owners and admins.
+ */
+export function canManageJobPayChanges(role: OrgRole): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+export function isValidLocalIsoDate(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  const match = ISO_DATE_RE.exec(trimmed);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+/**
+ * Computes the 1-tap "1st of next month" effective-date preset (`YYYY-MM-01`)
+ * from `referenceIsoDate` (defaults to today in Vietnam time).
+ */
+export function firstOfNextMonthIso(referenceIsoDate?: string): string {
+  const base =
+    referenceIsoDate && isValidLocalIsoDate(referenceIsoDate)
+      ? referenceIsoDate.trim()
+      : vietnamTodayDate();
+  const year = Number(base.slice(0, 4));
+  const month = Number(base.slice(5, 7));
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  return `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-01`;
+}
+
+export function resolvePayrollEffectiveMonth(effectiveOn: string): {
+  payrollEffectiveMonth: string;
+  isMidMonth: boolean;
+} {
+  const trimmed = effectiveOn.trim();
+  if (!isValidLocalIsoDate(trimmed)) {
+    return { payrollEffectiveMonth: '', isMidMonth: false };
+  }
+  return {
+    payrollEffectiveMonth: trimmed.slice(0, 7),
+    isMidMonth: trimmed.slice(8, 10) !== '01',
+  };
+}
+
+/**
+ * Normalizes a non-negative decimal string (up to 16 integer digits and 4 decimal places)
+ * for Stage 43 `zHrStage43Money`. Returns `null` when empty or invalid.
+ */
+export function normalizeStage43MoneyInput(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\s+/g, '');
+  if (!trimmed) return null;
+  if (!STAGE43_MONEY_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function formatJobPayMoney(
+  raw: string | null | undefined,
+  currency: string | null | undefined,
+  locale: Locale,
+): string {
+  return formatHrMoneyOrZero(raw, resolveHrCurrency(currency), locale);
+}
+
+export function formatJobPayOptionalMoney(
+  raw: string | null | undefined,
+  currency: string | null | undefined,
+  locale: Locale,
+): string | null {
+  if (raw === null || raw === undefined || raw.trim() === '') return null;
+  const formatted = formatHrMoney(raw, resolveHrCurrency(currency), locale);
+  return formatted || null;
+}
+
+export function formatJobPaySignedDelta(
+  raw: string | null | undefined,
+  currency: string | null | undefined,
+  locale: Locale,
+): string {
+  return formatSignedHrMoneyDelta(raw, resolveHrCurrency(currency), locale);
+}
+
+export function formatJobPayDeltaPct(
+  raw: string | null | undefined,
+  locale: Locale,
+): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const isNegative = trimmed.startsWith('-');
+  const unsigned = isNegative || trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
+  const formatted = formatDecimalString(unsigned, locale);
+  if (!formatted) return null;
+  if (/^0([.,]0+)?$/.test(formatted)) return '0%';
+  return `${isNegative ? '-' : '+'}${formatted}%`;
+}
+
+export interface JobPayPreviewComparisonRow {
+  id:
+    | 'gross'
+    | 'employeeDeductions'
+    | 'taxWithholding'
+    | 'net'
+    | 'employerStatutoryCost'
+    | 'totalEmployerCost';
+  labelKey: MessageKey;
+  before: string;
+  after: string;
+  delta: string;
+  currency: string;
+  isGlobal: boolean;
+}
+
+/**
+ * Builds VN + Global adaptive Before/After comparison rows from `hr.jobPayChange.preview`
+ * using BigInt decimal-string `formatHrMoney` / `formatSignedHrMoneyDelta`.
+ * Guarantees zero VN statutory labels (`BHXH`/`BHYT`/`BHTN`/`TNCN`) or hardcoded `VND`
+ * when `localizationPack === 'global'`.
+ */
+export function buildBeforeAfterComparisonRows(
+  preview: HrJobPayChangePreviewResult,
+  locale: Locale,
+  orgBaseCurrency?: string | null,
+): JobPayPreviewComparisonRow[] {
+  const pack = resolveHrLocalizationPack(preview.localizationPack);
+  const global = isGlobalHrPack(pack);
+  const currency = resolveHrCurrency(preview.currency, orgBaseCurrency);
+
+  return [
+    {
+      id: 'gross',
+      labelKey: 'hr.jobPay.preview.row.gross',
+      before: formatJobPayMoney(preview.before.gross, currency, locale),
+      after: formatJobPayMoney(preview.after.gross, currency, locale),
+      delta: formatJobPaySignedDelta(preview.deltas.gross, currency, locale),
+      currency,
+      isGlobal: global,
+    },
+    {
+      id: 'employeeDeductions',
+      labelKey: global
+        ? 'hr.jobPay.preview.row.employeeDeductionsGlobal'
+        : 'hr.jobPay.preview.row.employeeDeductionsVn',
+      before: formatJobPayMoney(preview.before.employeeDeductions, currency, locale),
+      after: formatJobPayMoney(preview.after.employeeDeductions, currency, locale),
+      delta: formatJobPaySignedDelta(preview.deltas.employeeDeductions, currency, locale),
+      currency,
+      isGlobal: global,
+    },
+    {
+      id: 'taxWithholding',
+      labelKey: global ? 'hr.jobPay.preview.row.taxGlobal' : 'hr.jobPay.preview.row.taxVn',
+      before: formatJobPayMoney(preview.before.taxWithholding, currency, locale),
+      after: formatJobPayMoney(preview.after.taxWithholding, currency, locale),
+      delta: formatJobPaySignedDelta(preview.deltas.taxWithholding, currency, locale),
+      currency,
+      isGlobal: global,
+    },
+    {
+      id: 'net',
+      labelKey: 'hr.jobPay.preview.row.net',
+      before: formatJobPayMoney(preview.before.net, currency, locale),
+      after: formatJobPayMoney(preview.after.net, currency, locale),
+      delta: formatJobPaySignedDelta(preview.deltas.net, currency, locale),
+      currency,
+      isGlobal: global,
+    },
+    {
+      id: 'employerStatutoryCost',
+      labelKey: global
+        ? 'hr.jobPay.preview.row.employerStatutoryGlobal'
+        : 'hr.jobPay.preview.row.employerStatutoryVn',
+      before: formatJobPayMoney(preview.before.employerStatutoryCost, currency, locale),
+      after: formatJobPayMoney(preview.after.employerStatutoryCost, currency, locale),
+      delta: formatJobPaySignedDelta(preview.deltas.employerStatutoryCost, currency, locale),
+      currency,
+      isGlobal: global,
+    },
+    {
+      id: 'totalEmployerCost',
+      labelKey: 'hr.jobPay.preview.row.totalEmployerCost',
+      before: formatJobPayMoney(preview.before.totalEmployerCost, currency, locale),
+      after: formatJobPayMoney(preview.after.totalEmployerCost, currency, locale),
+      delta: formatJobPaySignedDelta(preview.deltas.totalEmployerCost, currency, locale),
+      currency,
+      isGlobal: global,
+    },
+  ];
+}
+
+export interface JobPayChangeDraftForm {
+  employeeId: string;
+  changeKind: HrJobPayChangeKind;
+  effectiveOn: string;
+  newJobTitle: string;
+  newDepartmentId: string;
+  newHomeLocationId: string;
+  newManagerEmployeeId: string;
+  newPayBasis: HrJobPayChangePayBasis | '';
+  newBaseWage: string;
+  newHourlyRate: string;
+  newPieceRate: string;
+  reasonCode: string;
+  note: string;
+  createAddendumDraft: boolean;
+  addendumNumber: string;
+  addendumSummary: string;
+}
+
+export function createEmptyJobPayChangeDraft(
+  employeeId = '',
+  effectiveOn = firstOfNextMonthIso(),
+): JobPayChangeDraftForm {
+  return {
+    employeeId,
+    changeKind: 'raise',
+    effectiveOn,
+    newJobTitle: '',
+    newDepartmentId: '',
+    newHomeLocationId: '',
+    newManagerEmployeeId: '',
+    newPayBasis: '',
+    newBaseWage: '',
+    newHourlyRate: '',
+    newPieceRate: '',
+    reasonCode: '',
+    note: '',
+    createAddendumDraft: false,
+    addendumNumber: '',
+    addendumSummary: '',
+  };
+}
+
+export type JobPayChangeFailureReason =
+  | HrActionFailureReason
+  | 'self-approval'
+  | 'manager-cycle'
+  | 'locked-payroll'
+  | 'not-pending'
+  | 'terminal-status'
+  | 'no-delta'
+  | 'amount-precision'
+  | 'rate-required'
+  | 'employment-conflict'
+  | 'addendum-synced'
+  | 'rate-limited'
+  | 'reject-note-required'
+  | 'validation';
+
+export function classifyJobPayChangeError(error: unknown): {
+  reason: JobPayChangeFailureReason;
+  code: string | null;
+  status: number | null;
+  message: string;
+} {
+  const base = classifyHrActionError(error);
+  if (
+    base.reason === 'kernel-step-up' ||
+    base.reason === 'auth' ||
+    base.reason === 'module-disabled'
+  ) {
+    return {
+      reason: base.reason,
+      code: base.code,
+      status: base.status,
+      message: base.message,
+    };
+  }
+  const { code, status, message } = readErrorCodeAndStatus(error);
+  if (
+    code === 'HR_SELF_APPROVAL_FORBIDDEN' ||
+    code === 'SELF_APPROVAL_FORBIDDEN' ||
+    code === 'HR_STAGE6B_SELF_APPROVAL' ||
+    code === 'HR_LIFECYCLE_CHANGE_SELF_APPROVAL' ||
+    /tự duyệt|self-approv/i.test(message)
+  ) {
+    return { reason: 'self-approval', code, status, message };
+  }
+  if (code === 'HR_MANAGER_CYCLE_DETECTED') {
+    return { reason: 'manager-cycle', code, status, message };
+  }
+  if (
+    code === 'HR_PAYROLL_MONTH_LOCKED' ||
+    code === 'HR_LIFECYCLE_CHANGE_CLOSED' ||
+    code === 'HR_PAYROLL_RUN_LOCKED'
+  ) {
+    return { reason: 'locked-payroll', code, status, message };
+  }
+  if (code === 'HR_LIFECYCLE_CHANGE_NOT_PENDING') {
+    return { reason: 'not-pending', code, status, message };
+  }
+  if (code === 'HR_LIFECYCLE_CHANGE_TERMINAL') {
+    return { reason: 'terminal-status', code, status, message };
+  }
+  if (code === 'HR_LIFECYCLE_CHANGE_NO_DELTA') {
+    return { reason: 'no-delta', code, status, message };
+  }
+  if (code === 'HR_LIFECYCLE_CHANGE_AMOUNT_PRECISION') {
+    return { reason: 'amount-precision', code, status, message };
+  }
+  if (code === 'HR_LIFECYCLE_CHANGE_RATE_REQUIRED') {
+    return { reason: 'rate-required', code, status, message };
+  }
+  if (code === 'HR_LIFECYCLE_CHANGE_EMPLOYMENT_CONFLICT') {
+    return { reason: 'employment-conflict', code, status, message };
+  }
+  if (code === 'HR_LIFECYCLE_CHANGE_ADDENDUM_SYNCED') {
+    return { reason: 'addendum-synced', code, status, message };
+  }
+  if (
+    code === 'HR_LIFECYCLE_CHANGE_NOT_FOUND' ||
+    code === 'HR_EMPLOYEE_NOT_FOUND' ||
+    code === 'HR_EMPLOYMENT_NOT_FOUND' ||
+    code === 'HR_MANAGER_NOT_FOUND' ||
+    code === 'HR_DEPARTMENT_NOT_FOUND'
+  ) {
+    return { reason: 'not-found', code, status, message };
+  }
+  if (code === 'RATE_LIMITED' || status === 429) {
+    return { reason: 'rate-limited', code, status, message };
+  }
+  if (code === 'VALIDATION' || status === 422 || status === 400) {
+    return { reason: 'validation', code, status, message };
+  }
+  return {
+    reason: base.reason,
+    code: base.code,
+    status: base.status,
+    message: base.message,
+  };
+}
+
+export function jobPayChangeFailureMessageKey(reason: JobPayChangeFailureReason): MessageKey {
+  switch (reason) {
+    case 'forbidden':
+      return 'hr.jobPay.forbidden';
+    case 'offline':
+      return 'hr.jobPay.offlineNotice';
+    case 'self-approval':
+      return 'hr.jobPay.error.selfApproval';
+    case 'manager-cycle':
+      return 'hr.jobPay.error.managerCycle';
+    case 'locked-payroll':
+      return 'hr.jobPay.error.lockedPayroll';
+    case 'not-pending':
+      return 'hr.jobPay.error.notPending';
+    case 'terminal-status':
+      return 'hr.jobPay.error.terminalStatus';
+    case 'no-delta':
+      return 'hr.jobPay.error.noDelta';
+    case 'amount-precision':
+      return 'hr.jobPay.error.amountPrecision';
+    case 'rate-required':
+      return 'hr.jobPay.error.rateRequired';
+    case 'employment-conflict':
+      return 'hr.jobPay.error.employmentConflict';
+    case 'addendum-synced':
+      return 'hr.jobPay.error.addendumSynced';
+    case 'rate-limited':
+      return 'hr.jobPay.error.rateLimited';
+    case 'not-found':
+      return 'hr.jobPay.error.notFound';
+    case 'reject-note-required':
+      return 'hr.jobPay.error.rejectNoteRequired';
+    case 'validation':
+      return 'hr.jobPay.error.validation';
+    case 'refused':
+      return 'hr.jobPay.error.generic';
+    default:
+      return hrFailureMessageKey(reason);
+  }
+}
+
+function cleanTrimmedText(raw: string | null | undefined, max: number): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, max);
+}
+
+function cleanOptionalId(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function buildJobPayChangePreviewInput(
+  draft: JobPayChangeDraftForm,
+):
+  | { ok: true; payload: HrJobPayChangePreviewInput }
+  | { ok: false; reason: 'validation' | 'no-delta' } {
+  const employeeId = cleanOptionalId(draft.employeeId);
+  const effectiveOn = draft.effectiveOn.trim();
+  if (!employeeId || !isValidLocalIsoDate(effectiveOn)) {
+    return { ok: false, reason: 'validation' };
+  }
+
+  const newJobTitle = cleanTrimmedText(draft.newJobTitle, HR_JOB_PAY_JOB_TITLE_MAX);
+  const newDepartmentId = cleanOptionalId(draft.newDepartmentId);
+  const newHomeLocationId = cleanOptionalId(draft.newHomeLocationId);
+  const newManagerEmployeeId = cleanOptionalId(draft.newManagerEmployeeId);
+  const newPayBasis =
+    draft.newPayBasis === 'monthly' ||
+    draft.newPayBasis === 'hourly' ||
+    draft.newPayBasis === 'piece_rate'
+      ? draft.newPayBasis
+      : undefined;
+
+  let newBaseWage: string | undefined;
+  if (draft.newBaseWage.trim().length > 0) {
+    const parsed = normalizeStage43MoneyInput(draft.newBaseWage);
+    if (!parsed) return { ok: false, reason: 'validation' };
+    newBaseWage = parsed;
+  }
+
+  let newHourlyRate: string | undefined;
+  if (draft.newHourlyRate.trim().length > 0) {
+    const parsed = normalizeStage43MoneyInput(draft.newHourlyRate);
+    if (!parsed) return { ok: false, reason: 'validation' };
+    newHourlyRate = parsed;
+  }
+
+  let newPieceRate: string | undefined;
+  if (draft.newPieceRate.trim().length > 0) {
+    const parsed = normalizeStage43MoneyInput(draft.newPieceRate);
+    if (!parsed) return { ok: false, reason: 'validation' };
+    newPieceRate = parsed;
+  }
+
+  const hasAnyDelta = Boolean(
+    newJobTitle ||
+      newDepartmentId ||
+      newHomeLocationId ||
+      newManagerEmployeeId ||
+      newPayBasis ||
+      newBaseWage ||
+      newHourlyRate ||
+      newPieceRate,
+  );
+  if (!hasAnyDelta) {
+    return { ok: false, reason: 'no-delta' };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      employeeId,
+      changeKind: draft.changeKind,
+      effectiveOn,
+      ...(newJobTitle ? { newJobTitle } : {}),
+      ...(newDepartmentId ? { newDepartmentId } : {}),
+      ...(newHomeLocationId ? { newHomeLocationId } : {}),
+      ...(newManagerEmployeeId ? { newManagerEmployeeId } : {}),
+      ...(newPayBasis ? { newPayBasis } : {}),
+      ...(newBaseWage ? { newBaseWage } : {}),
+      ...(newHourlyRate ? { newHourlyRate } : {}),
+      ...(newPieceRate ? { newPieceRate } : {}),
+    },
+  };
+}
+
+export function buildJobPayChangeCreateInput(
+  draft: JobPayChangeDraftForm,
+):
+  | { ok: true; payload: HrJobPayChangeCreateInput }
+  | { ok: false; reason: 'validation' | 'no-delta' } {
+  const base = buildJobPayChangePreviewInput(draft);
+  if (!base.ok) return base;
+
+  const reasonCode = cleanTrimmedText(draft.reasonCode, HR_JOB_PAY_REASON_CODE_MAX);
+  const note = cleanTrimmedText(draft.note, HR_JOB_PAY_NOTE_MAX);
+  const addendumNumber = cleanTrimmedText(draft.addendumNumber, HR_JOB_PAY_ADDENDUM_NUMBER_MAX);
+  const addendumSummary = cleanTrimmedText(draft.addendumSummary, HR_JOB_PAY_ADDENDUM_SUMMARY_MAX);
+
+  return {
+    ok: true,
+    payload: {
+      ...base.payload,
+      ...(reasonCode ? { reasonCode } : {}),
+      ...(note ? { note } : {}),
+      ...(draft.createAddendumDraft ? { createAddendumDraft: true } : {}),
+      ...(draft.createAddendumDraft && addendumNumber ? { addendumNumber } : {}),
+      ...(draft.createAddendumDraft && addendumSummary ? { addendumSummary } : {}),
+    },
+  };
+}
+
+export function buildJobPayChangeApproveInput(params: {
+  changeId: string;
+  decisionNote?: string | null;
+}): { ok: true; payload: HrJobPayChangeApproveInput } | { ok: false; reason: 'validation' } {
+  const changeId = cleanOptionalId(params.changeId);
+  if (!changeId) return { ok: false, reason: 'validation' };
+  const decisionNote = cleanTrimmedText(params.decisionNote, HR_JOB_PAY_NOTE_MAX);
+  return {
+    ok: true,
+    payload: {
+      changeId,
+      ...(decisionNote ? { decisionNote } : {}),
+    },
+  };
+}
+
+export function buildJobPayChangeRejectInput(params: {
+  changeId: string;
+  decisionNote: string;
+}):
+  | { ok: true; payload: HrJobPayChangeRejectInput }
+  | { ok: false; reason: 'validation' | 'reject-note-required' } {
+  const changeId = cleanOptionalId(params.changeId);
+  if (!changeId) return { ok: false, reason: 'validation' };
+  const decisionNote = cleanTrimmedText(params.decisionNote, HR_JOB_PAY_NOTE_MAX);
+  if (!decisionNote) return { ok: false, reason: 'reject-note-required' };
+  return {
+    ok: true,
+    payload: {
+      changeId,
+      decisionNote,
+    },
+  };
+}
+
+export function buildJobPayChangeCancelInput(params: {
+  changeId: string;
+  decisionNote?: string | null;
+}): { ok: true; payload: HrJobPayChangeCancelInput } | { ok: false; reason: 'validation' } {
+  const changeId = cleanOptionalId(params.changeId);
+  if (!changeId) return { ok: false, reason: 'validation' };
+  const decisionNote = cleanTrimmedText(params.decisionNote, HR_JOB_PAY_NOTE_MAX);
+  return {
+    ok: true,
+    payload: {
+      changeId,
+      ...(decisionNote ? { decisionNote } : {}),
+    },
+  };
+}
+
+export function buildJobPayChangeApplyDueInput(params?: {
+  asOfDate?: string | null;
+  employeeId?: string | null;
+  legalEntityId?: string | null;
+  changeId?: string | null;
+}): HrJobPayChangeApplyDueInput {
+  const asOfDate =
+    params?.asOfDate && isValidLocalIsoDate(params.asOfDate) ? params.asOfDate.trim() : undefined;
+  const employeeId = cleanOptionalId(params?.employeeId);
+  const legalEntityId = cleanOptionalId(params?.legalEntityId);
+  const changeId = cleanOptionalId(params?.changeId);
+  return {
+    ...(asOfDate ? { asOfDate } : {}),
+    ...(employeeId ? { employeeId } : {}),
+    ...(legalEntityId ? { legalEntityId } : {}),
+    ...(changeId ? { changeId } : {}),
+  };
+}
+
+export function buildJobPayChangeListInput(params?: {
+  employeeId?: string | null;
+  legalEntityId?: string | null;
+  status?: HrJobPayChangeStatus | null;
+  limit?: number | null;
+}): HrJobPayChangeListInput {
+  const employeeId = cleanOptionalId(params?.employeeId);
+  const legalEntityId = cleanOptionalId(params?.legalEntityId);
+  const status = params?.status ?? undefined;
+  const rawLimit = params?.limit;
+  const limit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(200, Math.trunc(rawLimit)))
+      : HR_JOB_PAY_LIST_DEFAULT_LIMIT;
+
+  return {
+    ...(employeeId ? { employeeId } : {}),
+    ...(legalEntityId ? { legalEntityId } : {}),
+    ...(status ? { status } : {}),
+    limit,
+  };
+}
+
+export function buildJobPayChangeBriefInput(params: {
+  changeId?: string | null;
+  draft?: HrJobPayChangePreviewInput | null;
+  lang: Locale;
+  checksOnly?: boolean;
+}): { ok: true; payload: HrJobPayChangeBriefAsk } | { ok: false; reason: 'validation' } {
+  const cleanId = cleanOptionalId(params.changeId);
+  const hasId = Boolean(cleanId);
+  const hasDraft = Boolean(params.draft);
+  if (hasId === hasDraft) {
+    return { ok: false, reason: 'validation' };
+  }
+  const lang: 'vi' | 'en' = params.lang === 'en' ? 'en' : 'vi';
+  return {
+    ok: true,
+    payload: {
+      ...(cleanId ? { changeId: cleanId } : {}),
+      ...(params.draft ? { draft: params.draft } : {}),
+      lang,
+      ...(params.checksOnly !== undefined ? { checksOnly: params.checksOnly } : {}),
+    },
+  };
+}
+
+export function buildEmployeeTimelineInput(params: {
+  employeeId: string;
+  includeSalary: boolean;
+}): { ok: true; payload: HrTimelineAsk } | { ok: false; reason: 'validation' } {
+  const employeeId = cleanOptionalId(params.employeeId);
+  if (!employeeId) return { ok: false, reason: 'validation' };
+  return {
+    ok: true,
+    payload: {
+      employeeId,
+      includeSalary: params.includeSalary,
+    },
+  };
+}
+
+/**
+ * 100% deterministic Ly brief fallback built solely from preview/check figures when
+ * AI is off, over budget, rate-limited, refused, or temporarily unavailable.
+ */
+export function buildDeterministicJobPayChangeBrief(
+  preview: HrJobPayChangePreviewResult,
+  locale: Locale,
+  reason: Exclude<HrJobPayChangeBriefAiReason, 'ok'> = 'off',
+): HrJobPayChangeBriefResult {
+  const vi = locale === 'vi';
+  const currency = resolveHrCurrency(preview.currency);
+  const beforeGross = formatJobPayMoney(preview.before.gross, currency, locale);
+  const afterGross = formatJobPayMoney(preview.after.gross, currency, locale);
+  const employerDelta = formatJobPaySignedDelta(
+    preview.deltas.totalEmployerCost,
+    currency,
+    locale,
+  );
+
+  const checks: HrJobPayChangeCheck[] = [
+    {
+      code: 'mid_month_effective_date',
+      severity: preview.isMidMonth ? 'warn' : 'info',
+      count: preview.isMidMonth ? 1 : 0,
+      llmCost: 0,
+      aliases: [],
+      summaryVi: preview.isMidMonth
+        ? `Ngày hiệu lực ${preview.effectiveOn} rơi vào giữa tháng (${preview.payrollEffectiveMonth}), bảng lương sẽ tính tỷ lệ ngày.`
+        : `Ngày hiệu lực ${preview.effectiveOn} trùng đầu tháng (${preview.payrollEffectiveMonth}), không cần tách tỷ lệ giữa tháng.`,
+      summaryEn: preview.isMidMonth
+        ? `Effective date ${preview.effectiveOn} falls mid-month (${preview.payrollEffectiveMonth}); payroll will pro-rate the month.`
+        : `Effective date ${preview.effectiveOn} starts on the 1st of ${preview.payrollEffectiveMonth} with no mid-month split.`,
+    },
+    {
+      code: 'vn_bhxh_ceiling_or_min_wage',
+      severity: preview.riskFindings.some((f) => f.code === 'below_regional_min_wage')
+        ? 'block'
+        : 'info',
+      count: preview.riskFindings.filter((f) => f.code === 'below_regional_min_wage').length,
+      llmCost: 0,
+      aliases: [],
+      summaryVi: preview.riskFindings.some((f) => f.code === 'below_regional_min_wage')
+        ? 'Phát hiện mức lương mới thấp hơn mức lương tối thiểu vùng.'
+        : 'Không ghi nhận cảnh báo trần BHXH hoặc mức lương tối thiểu vùng.',
+      summaryEn: preview.riskFindings.some((f) => f.code === 'below_regional_min_wage')
+        ? 'New wage is below the applicable regional minimum wage.'
+        : 'No statutory insurance ceiling or minimum-wage violation flagged.',
+    },
+    {
+      code: 'probation_or_contract_conflict',
+      severity: preview.riskFindings.some((f) => f.code === 'locked_payroll_month_conflict')
+        ? 'block'
+        : 'info',
+      count: preview.riskFindings.filter((f) => f.code === 'locked_payroll_month_conflict').length,
+      llmCost: 0,
+      aliases: [],
+      summaryVi: preview.riskFindings.some((f) => f.code === 'locked_payroll_month_conflict')
+        ? 'Kỳ lương áp dụng đang bị khóa hoặc đã chốt duyệt.'
+        : 'Không có xung đột kỳ lương khóa hoặc điều khoản hợp đồng.',
+      summaryEn: preview.riskFindings.some((f) => f.code === 'locked_payroll_month_conflict')
+        ? 'Target payroll month is locked or already approved.'
+        : 'No locked payroll month or contract conflict flagged.',
+    },
+    {
+      code: 'reporting_hierarchy_risk',
+      severity: 'info',
+      count: 0,
+      llmCost: 0,
+      aliases: [],
+      summaryVi: 'Cây báo cáo quản lý chưa ghi nhận vòng lặp.',
+      summaryEn: 'No reporting hierarchy cycle flagged.',
+    },
+    {
+      code: 'large_compensation_delta',
+      severity: preview.riskFindings.some(
+        (f) => f.code === 'extreme_pay_delta' || f.code === 'pay_reduction',
+      )
+        ? 'warn'
+        : 'info',
+      count: preview.riskFindings.filter(
+        (f) => f.code === 'extreme_pay_delta' || f.code === 'pay_reduction',
+      ).length,
+      llmCost: 0,
+      aliases: [],
+      summaryVi: preview.riskFindings.some(
+        (f) => f.code === 'extreme_pay_delta' || f.code === 'pay_reduction',
+      )
+        ? 'Biến động lương lớn hoặc giảm lương cần kiểm tra kỹ trước khi phê duyệt.'
+        : 'Mức biến động lương nằm trong ngưỡng thông thường.',
+      summaryEn: preview.riskFindings.some(
+        (f) => f.code === 'extreme_pay_delta' || f.code === 'pay_reduction',
+      )
+        ? 'Large compensation jump or pay reduction detected; review carefully before approving.'
+        : 'Compensation delta is within standard range.',
+    },
+  ];
+
+  const summary = vi
+    ? `Thay đổi hiệu lực ngày ${preview.effectiveOn} (kỳ lương ${preview.payrollEffectiveMonth}): Gross ${beforeGross} -> ${afterGross}, chênh lệch chi phí doanh nghiệp ${employerDelta}.`
+    : `Change effective ${preview.effectiveOn} (payroll ${preview.payrollEffectiveMonth}): Gross ${beforeGross} -> ${afterGross}, employer cost delta ${employerDelta}.`;
+
+  const highlights = checks
+    .filter((c) => c.severity !== 'info')
+    .map((c) => (vi ? c.summaryVi : c.summaryEn));
+
+  const nextActions = [
+    vi
+      ? 'Kiểm tra lại ngày hiệu lực, mức lương và phụ lục hợp đồng trước khi xác nhận duyệt bằng MFA.'
+      : 'Verify the effective date, pay terms, and optional contract addendum before MFA approval.',
+  ];
+
+  return {
+    changeId: null,
+    localizationPack: preview.localizationPack,
+    currency,
+    effectiveOn: preview.effectiveOn,
+    payrollEffectiveMonth: preview.payrollEffectiveMonth,
+    checks,
+    summary,
+    highlights,
+    nextActions,
+    ai: {
+      ok: false,
+      reason,
+    },
+    tainted: true,
+    humanApprovalRequired: true,
+  };
+}
+
+export function isSelfApprovalBlockedForChange(
+  change: Pick<HrJobPayChangeView, 'createdBy' | 'employeeId'>,
+  userId: string | null,
+  selfEmployeeId: string | null,
+): boolean {
+  if (userId && change.createdBy && change.createdBy === userId) return true;
+  if (selfEmployeeId && change.employeeId === selfEmployeeId) return true;
+  return false;
+}
+
+export function filterJobPayChanges(
+  items: readonly HrJobPayChangeView[],
+  filter: HrJobPayChangeQueueFilter,
+): HrJobPayChangeView[] {
+  if (filter === 'all') return [...items];
+  return items.filter((item) => item.status === filter);
+}
+
+export function countJobPayChangesByStatus(
+  items: readonly HrJobPayChangeView[],
+): Record<HrJobPayChangeQueueFilter, number> {
+  const counts: Record<HrJobPayChangeQueueFilter, number> = {
+    all: items.length,
+    pending_approval: 0,
+    scheduled: 0,
+    applied: 0,
+    cancelled: 0,
+    rejected: 0,
+  };
+  for (const item of items) {
+    counts[item.status] += 1;
+  }
+  return counts;
+}
+
+export function extractUpcomingScheduledChanges(
+  items: readonly HrJobPayChangeView[],
+  employeeId?: string | null,
+): HrJobPayChangeView[] {
+  const cleanEmp = employeeId?.trim() || null;
+  return items
+    .filter((item) => item.status === 'scheduled' && (!cleanEmp || item.employeeId === cleanEmp))
+    .sort((a, b) => a.effectiveOn.localeCompare(b.effectiveOn));
+}
+
+export function filterTimelineEvents(
+  events: readonly HrTimelineEvent[],
+  category: HrTimelineFilterCategory,
+): HrTimelineEvent[] {
+  if (category === 'all') return [...events];
+  return events.filter((event) => event.kind === category);
+}
+
+// ---------------------------------------------------------------------------
+// Strictly salary-free projections for staff views (never expose pay figures
+// outside biometric HrPayslipsView)
+// ---------------------------------------------------------------------------
+
+export interface SalaryFreeTimelineEvent {
+  id: string;
+  kind: HrTimelineEventKind;
+  occurredOn: string;
+  title: string;
+  subtitle: string | null;
+  status: string;
+  refId: string;
+  metadata: {
+    contractType?: string | null;
+    previousTitle?: string | null;
+    newTitle?: string | null;
+    addendumNumber?: string | null;
+    esignStatus?: string | null;
+    changeKind?: string | null;
+    reasonCode?: string | null;
+    entryKind?: string | null;
+    disciplineForm?: string | null;
+    decision?: string | null;
+    extendedUntil?: string | null;
+  };
+}
+
+const PAY_SENSITIVE_SUBTITLE_RE =
+  /₫|\b(VND|USD|EUR|GBP|SGD|JPY|KRW|AUD|CAD|KWD|BHD|CLF|THB|CNY|HKD|AED)\b|\b(lương|salary|wage|hourly|piece_rate|gross|net)\b/i;
+
+const PAY_ONLY_CHANGE_KINDS = new Set<string>(['raise', 'pay_adjustment']);
+
+/**
+ * Defense-in-depth projection that strips ALL salary/pay fields (`baseWage`, `previousPayRate`,
+ * `newPayRate`, `currency`) and drops pay-only change events so non-payslip views can never
+ * leak compensation figures.
+ */
+export function projectSalaryFreeTimelineEvents(
+  events: readonly HrTimelineEvent[],
+): SalaryFreeTimelineEvent[] {
+  const safe: SalaryFreeTimelineEvent[] = [];
+  for (const ev of events) {
+    const changeKind = ev.metadata.changeKind ?? null;
+    const hasTitleDelta = Boolean(ev.metadata.newTitle && ev.metadata.newTitle !== ev.metadata.previousTitle);
+    if (
+      ev.kind === 'job_pay_change' &&
+      changeKind !== null &&
+      PAY_ONLY_CHANGE_KINDS.has(changeKind) &&
+      !hasTitleDelta
+    ) {
+      continue;
+    }
+
+    const safeSubtitle =
+      ev.subtitle && !PAY_SENSITIVE_SUBTITLE_RE.test(ev.subtitle) ? ev.subtitle : null;
+
+    safe.push({
+      id: ev.id,
+      kind: ev.kind,
+      occurredOn: ev.occurredOn,
+      title: ev.title,
+      subtitle: safeSubtitle,
+      status: ev.status,
+      refId: ev.refId,
+      metadata: {
+        ...(ev.metadata.contractType !== undefined ? { contractType: ev.metadata.contractType } : {}),
+        ...(ev.metadata.previousTitle !== undefined ? { previousTitle: ev.metadata.previousTitle } : {}),
+        ...(ev.metadata.newTitle !== undefined ? { newTitle: ev.metadata.newTitle } : {}),
+        ...(ev.metadata.addendumNumber !== undefined ? { addendumNumber: ev.metadata.addendumNumber } : {}),
+        ...(ev.metadata.esignStatus !== undefined ? { esignStatus: ev.metadata.esignStatus } : {}),
+        ...(ev.metadata.changeKind !== undefined ? { changeKind: ev.metadata.changeKind } : {}),
+        ...(ev.metadata.reasonCode !== undefined ? { reasonCode: ev.metadata.reasonCode } : {}),
+        ...(ev.metadata.entryKind !== undefined ? { entryKind: ev.metadata.entryKind } : {}),
+        ...(ev.metadata.disciplineForm !== undefined ? { disciplineForm: ev.metadata.disciplineForm } : {}),
+        ...(ev.metadata.decision !== undefined ? { decision: ev.metadata.decision } : {}),
+        ...(ev.metadata.extendedUntil !== undefined ? { extendedUntil: ev.metadata.extendedUntil } : {}),
+      },
+    });
+  }
+  return safe;
+}
+
+export interface SalaryFreeStaffMilestone {
+  id: string;
+  kind: 'hire' | 'current_role' | 'ended';
+  date: string | null;
+  labelKey: MessageKey;
+  detail: string | null;
+  secondaryDetail: string | null;
+}
+
+export type StaffMilestoneProfileInput = Pick<
+  HrSelfProfile,
+  | 'linked'
+  | 'status'
+  | 'hireDate'
+  | 'endedOn'
+  | 'jobTitle'
+  | 'departmentName'
+  | 'departmentManagerName'
+  | 'legalEntityName'
+>;
+
+/**
+ * Projects strictly salary-free job & org milestones for staff views (`HrPeopleDocsView` /
+ * `HrSelfGrowthView`) directly from `HrSelfProfile` (zero pay fields, zero admin RPC calls).
+ */
+export function projectSalaryFreeStaffMilestones(
+  profile: StaffMilestoneProfileInput,
+): SalaryFreeStaffMilestone[] {
+  if (!profile.linked) return [];
+  const milestones: SalaryFreeStaffMilestone[] = [];
+
+  if (profile.hireDate && isValidLocalIsoDate(profile.hireDate)) {
+    milestones.push({
+      id: `hire:${profile.hireDate}`,
+      kind: 'hire',
+      date: profile.hireDate,
+      labelKey: 'hr.jobPay.staffMilestones.hired',
+      detail: profile.legalEntityName ?? null,
+      secondaryDetail: null,
+    });
+  }
+
+  const roleParts = [profile.jobTitle, profile.departmentName].filter(
+    (part): part is string => Boolean(part && part.trim().length > 0),
+  );
+  if (roleParts.length > 0 || profile.departmentManagerName) {
+    milestones.push({
+      id: 'current-role',
+      kind: 'current_role',
+      date: null,
+      labelKey: 'hr.jobPay.staffMilestones.currentRole',
+      detail: roleParts.length > 0 ? roleParts.join(' · ') : null,
+      secondaryDetail: profile.departmentManagerName ?? null,
+    });
+  }
+
+  if (profile.status === 'ended' && profile.endedOn && isValidLocalIsoDate(profile.endedOn)) {
+    milestones.push({
+      id: `ended:${profile.endedOn}`,
+      kind: 'ended',
+      date: profile.endedOn,
+      labelKey: 'hr.jobPay.staffMilestones.ended',
+      detail: null,
+      secondaryDetail: null,
+    });
+  }
+
+  return milestones;
+}
+
+// ---------------------------------------------------------------------------
+// Label & tone helpers
+// ---------------------------------------------------------------------------
+
+export function jobPayChangeKindMessageKey(kind: HrJobPayChangeKind): MessageKey {
+  switch (kind) {
+    case 'raise':
+      return 'hr.jobPay.kind.raise';
+    case 'promotion':
+      return 'hr.jobPay.kind.promotion';
+    case 'transfer':
+      return 'hr.jobPay.kind.transfer';
+    case 'title_change':
+      return 'hr.jobPay.kind.title_change';
+    case 'manager_change':
+      return 'hr.jobPay.kind.manager_change';
+    case 'location_change':
+      return 'hr.jobPay.kind.location_change';
+    case 'pay_adjustment':
+      return 'hr.jobPay.kind.pay_adjustment';
+    case 'probation_conversion':
+      return 'hr.jobPay.kind.probation_conversion';
+  }
+}
+
+export function jobPayChangeStatusMessageKey(status: HrJobPayChangeStatus): MessageKey {
+  switch (status) {
+    case 'pending_approval':
+      return 'hr.jobPay.status.pending_approval';
+    case 'scheduled':
+      return 'hr.jobPay.status.scheduled';
+    case 'applied':
+      return 'hr.jobPay.status.applied';
+    case 'cancelled':
+      return 'hr.jobPay.status.cancelled';
+    case 'rejected':
+      return 'hr.jobPay.status.rejected';
+  }
+}
+
+export function jobPayChangeStatusTone(
+  status: HrJobPayChangeStatus,
+): 'info' | 'warn' | 'danger' | 'success' {
+  switch (status) {
+    case 'pending_approval':
+      return 'warn';
+    case 'scheduled':
+      return 'info';
+    case 'applied':
+      return 'success';
+    case 'cancelled':
+      return 'info';
+    case 'rejected':
+      return 'danger';
+  }
+}
+
+export function jobPayQueueFilterMessageKey(filter: HrJobPayChangeQueueFilter): MessageKey {
+  switch (filter) {
+    case 'all':
+      return 'hr.jobPay.queue.all';
+    case 'pending_approval':
+      return 'hr.jobPay.queue.pending_approval';
+    case 'scheduled':
+      return 'hr.jobPay.queue.scheduled';
+    case 'applied':
+      return 'hr.jobPay.queue.applied';
+    case 'cancelled':
+      return 'hr.jobPay.queue.cancelled';
+    case 'rejected':
+      return 'hr.jobPay.queue.rejected';
+  }
+}
+
+export function jobPayBasisMessageKey(basis: HrJobPayChangePayBasis): MessageKey {
+  switch (basis) {
+    case 'monthly':
+      return 'hr.jobPay.payBasis.monthly';
+    case 'hourly':
+      return 'hr.jobPay.payBasis.hourly';
+    case 'piece_rate':
+      return 'hr.jobPay.payBasis.piece_rate';
+  }
+}
+
+export function jobPayCheckCodeMessageKey(code: HrJobPayChangeCheckCode): MessageKey {
+  switch (code) {
+    case 'mid_month_effective_date':
+      return 'hr.jobPay.ly.check.mid_month_effective_date';
+    case 'vn_bhxh_ceiling_or_min_wage':
+      return 'hr.jobPay.ly.check.vn_bhxh_ceiling_or_min_wage';
+    case 'probation_or_contract_conflict':
+      return 'hr.jobPay.ly.check.probation_or_contract_conflict';
+    case 'reporting_hierarchy_risk':
+      return 'hr.jobPay.ly.check.reporting_hierarchy_risk';
+    case 'large_compensation_delta':
+      return 'hr.jobPay.ly.check.large_compensation_delta';
+  }
+}
+
+export function jobPayCheckSeverityTone(
+  severity: HrJobPayChangeCheck['severity'],
+): 'info' | 'warn' | 'danger' {
+  if (severity === 'block') return 'danger';
+  if (severity === 'warn') return 'warn';
+  return 'info';
+}
+
+export function jobPayCheckSeverityMessageKey(
+  severity: HrJobPayChangeCheck['severity'],
+): MessageKey {
+  switch (severity) {
+    case 'block':
+      return 'hr.jobPay.ly.severity.block';
+    case 'warn':
+      return 'hr.jobPay.ly.severity.warn';
+    case 'info':
+      return 'hr.jobPay.ly.severity.info';
+  }
+}
+
+export function jobPayBriefAiReasonMessageKey(reason: HrJobPayChangeBriefAiReason): MessageKey {
+  switch (reason) {
+    case 'ok':
+      return 'hr.jobPay.ly.aiState.ok';
+    case 'not_requested':
+      return 'hr.jobPay.ly.aiState.not_requested';
+    case 'off':
+      return 'hr.jobPay.ly.aiState.off';
+    case 'budget':
+      return 'hr.jobPay.ly.aiState.budget';
+    case 'rate_limited':
+      return 'hr.jobPay.ly.aiState.rate_limited';
+    case 'refused':
+      return 'hr.jobPay.ly.aiState.refused';
+    case 'unavailable':
+      return 'hr.jobPay.ly.aiState.unavailable';
+  }
+}
+
+export function jobPayBriefAiReasonTone(reason: HrJobPayChangeBriefAiReason): 'info' | 'warn' {
+  if (reason === 'ok' || reason === 'not_requested' || reason === 'off') return 'info';
+  return 'warn';
+}
+
+export function timelineFilterCategoryMessageKey(category: HrTimelineFilterCategory): MessageKey {
+  switch (category) {
+    case 'all':
+      return 'hr.jobPay.timeline.filter.all';
+    case 'employment_started':
+      return 'hr.jobPay.timeline.filter.employment_started';
+    case 'probation_reviewed':
+      return 'hr.jobPay.timeline.filter.probation_reviewed';
+    case 'job_pay_change':
+      return 'hr.jobPay.timeline.filter.job_pay_change';
+    case 'addendum_issued':
+      return 'hr.jobPay.timeline.filter.addendum_issued';
+    case 'recognition_discipline':
+      return 'hr.jobPay.timeline.filter.recognition_discipline';
+    case 'offboarding':
+      return 'hr.jobPay.timeline.filter.offboarding';
+  }
+}

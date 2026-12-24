@@ -122,6 +122,7 @@ export interface HrOpsPulseSectionProps {
   headerContent?: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
   onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
   onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
@@ -139,6 +140,7 @@ interface ActionFeedCardProps {
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusKioskOffline?: (options: { filterHighSkew: boolean }) => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
   onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
 }
 
@@ -150,6 +152,7 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
     onNavigateHrTab,
     onFocusKioskOffline,
     onFocusSelfOnboarding,
+    onFocusJobPayChange,
     onOpenGuidedPayroll,
   } = props;
   const palette = usePalette();
@@ -216,6 +219,13 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
         <SecondaryButton
           label={t(navTarget.buttonLabelKey)}
           onPress={() => onFocusSelfOnboarding({ filter: navTarget.onboardingFilter })}
+        />
+      ) : navTarget.kind === 'in-app-section' &&
+        navTarget.section === 'job-pay-change' &&
+        onFocusJobPayChange ? (
+        <SecondaryButton
+          label={t(navTarget.buttonLabelKey)}
+          onPress={() => onFocusJobPayChange({ filter: navTarget.changeFilter })}
         />
       ) : navTarget.kind === 'in-app-section' &&
         navTarget.section === 'payroll-close' &&
@@ -313,6 +323,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     headerContent,
     onNavigateHrTab,
     onFocusSelfOnboarding,
+    onFocusJobPayChange,
     onOpenGuidedPayroll,
     onRefresh,
     onScopeRevoked,
@@ -1023,6 +1034,14 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     [onFocusSelfOnboarding],
   );
 
+  const handleFocusJobPayChange = useCallback(
+    (options: { filter: 'pending_approval' | 'scheduled' }) => {
+      onFocusJobPayChange?.(options);
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    },
+    [onFocusJobPayChange],
+  );
+
   const handleKioskOfflineDecided = useCallback(() => {
     void actionFeedQuery.refetch();
   }, [actionFeedQuery.refetch]);
@@ -1036,6 +1055,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         onNavigateHrTab={onNavigateHrTab}
         onFocusKioskOffline={handleFocusKioskOffline}
         onFocusSelfOnboarding={onFocusSelfOnboarding ? handleFocusSelfOnboarding : undefined}
+        onFocusJobPayChange={onFocusJobPayChange ? handleFocusJobPayChange : undefined}
         onOpenGuidedPayroll={onOpenGuidedPayroll}
       />
     ),
@@ -1046,6 +1066,8 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       handleFocusKioskOffline,
       onFocusSelfOnboarding,
       handleFocusSelfOnboarding,
+      onFocusJobPayChange,
+      handleFocusJobPayChange,
       onOpenGuidedPayroll,
     ],
   );

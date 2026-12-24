@@ -298,7 +298,17 @@ export const HR_GUIDED_PAYROLL_WATCH_IDS = [
   'hr-guided-payroll-payslips-unpublished',
 ] as const;
 export type HrGuidedPayrollWatchId = (typeof HR_GUIDED_PAYROLL_WATCH_IDS)[number];
-export type HrActionFeedDisplayItemId = HrActionFeedItemId | HrGuidedPayrollWatchId;
+
+export const HR_JOB_PAY_CHANGE_WATCH_IDS = [
+  'hr-job-pay-change-pending-approval',
+  'hr-job-pay-change-scheduled-due',
+] as const;
+export type HrJobPayChangeWatchId = (typeof HR_JOB_PAY_CHANGE_WATCH_IDS)[number];
+
+export type HrActionFeedDisplayItemId =
+  | HrActionFeedItemId
+  | HrGuidedPayrollWatchId
+  | HrJobPayChangeWatchId;
 
 export function actionFeedItemTitleKey(id: HrActionFeedDisplayItemId): MessageKey {
   switch (id) {
@@ -374,6 +384,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedDisplayItemId): MessageKe
       return 'hr.ops.feed.items.hr-guided-payroll-ready-to-review';
     case 'hr-guided-payroll-payslips-unpublished':
       return 'hr.ops.feed.items.hr-guided-payroll-payslips-unpublished';
+    case 'hr-job-pay-change-pending-approval':
+      return 'hr.ops.feed.items.hr-job-pay-change-pending-approval';
+    case 'hr-job-pay-change-scheduled-due':
+      return 'hr.ops.feed.items.hr-job-pay-change-scheduled-due';
   }
 }
 
@@ -502,6 +516,12 @@ export type ActionFeedNavigationTarget =
       runId: string | null;
       buttonLabelKey: MessageKey;
     }
+  | {
+      kind: 'in-app-section';
+      section: 'job-pay-change';
+      changeFilter: 'pending_approval' | 'scheduled';
+      buttonLabelKey: MessageKey;
+    }
   | { kind: 'web-only'; guidanceKey: MessageKey };
 
 const GUIDED_PAYROLL_UUID_RE =
@@ -555,6 +575,22 @@ export function resolveActionFeedNavigation(
   },
   options: { canOpenTeam: boolean },
 ): ActionFeedNavigationTarget {
+  if (item.id === 'hr-job-pay-change-pending-approval') {
+    return {
+      kind: 'in-app-section',
+      section: 'job-pay-change',
+      changeFilter: 'pending_approval',
+      buttonLabelKey: 'hr.ops.feed.actions.openJobPayChangePending',
+    };
+  }
+  if (item.id === 'hr-job-pay-change-scheduled-due') {
+    return {
+      kind: 'in-app-section',
+      section: 'job-pay-change',
+      changeFilter: 'scheduled',
+      buttonLabelKey: 'hr.ops.feed.actions.openJobPayChangeScheduled',
+    };
+  }
   if (item.id === 'hr-guided-payroll-ready-to-review') {
     return {
       kind: 'in-app-section',

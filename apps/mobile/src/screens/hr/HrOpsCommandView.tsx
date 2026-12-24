@@ -17,8 +17,10 @@ import {
   purgeBudgetForecastQueries,
 } from './budget-forecast-model.ts';
 import { purgeCommissionApprovalQueries } from './commission-model.ts';
+import { purgeJobPayChangeQueriesForTrigger } from './hr-query-cache.ts';
 import { HrBudgetForecastCard } from './HrBudgetForecastCard.tsx';
 import { HrCommissionApprovalSection } from './HrCommissionApprovalSection.tsx';
+import { HrJobPayChangeSection } from './HrJobPayChangeSection.tsx';
 import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
 import { HrOpsSelfOnboardingSection } from './HrOpsSelfOnboardingSection.tsx';
 import { HrPayrollCloseSection } from './HrPayrollCloseSection.tsx';
@@ -56,6 +58,7 @@ export interface HrOpsSectionRenderProps {
   headerContent: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
   onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
   initialGuidedStep?: 1 | 2 | 3 | null;
   initialGuidedRunId?: string | null;
@@ -115,6 +118,7 @@ export interface HrOpsCommandViewProps {
   sections?: HrOpsSectionMap;
   onNavigateHrTab?: (tab: 'team') => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
   onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
   initialGuidedStep?: 1 | 2 | 3 | null;
   initialGuidedRunId?: string | null;
@@ -141,6 +145,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     sections,
     onNavigateHrTab,
     onFocusSelfOnboarding: onFocusSelfOnboardingProp,
+    onFocusJobPayChange: onFocusJobPayChangeProp,
     onRefresh: onRefreshProp,
     onScopeRevoked,
   } = props;
@@ -167,6 +172,10 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     'payroll_blocking' | 'pending_review' | null
   >(null);
   const [selfOnboardingFocusSignal, setSelfOnboardingFocusSignal] = useState(0);
+  const [jobPayChangeFocusFilter, setJobPayChangeFocusFilter] = useState<
+    'pending_approval' | 'scheduled' | null
+  >(null);
+  const [jobPayChangeFocusSignal, setJobPayChangeFocusSignal] = useState(0);
   const [guidedPayrollFocus, setGuidedPayrollFocus] = useState<{
     step: 1 | 2 | 3;
     runId: string | null;
@@ -177,6 +186,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   useEffect(() => {
     setSelectedPill(resolvedInitialPill);
     setSelfOnboardingFocusFilter(null);
+    setJobPayChangeFocusFilter(null);
     setGuidedPayrollFocus(null);
   }, [serverUrl, orgSlug, userId, resolvedInitialPill]);
 
@@ -189,6 +199,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
       purgeSelfOnboardingQueries(qc);
+      purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
     }
   }, [canAccessOps, isActiveTab, qc]);
 
@@ -210,6 +221,21 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     [activePill, qc, onFocusSelfOnboardingProp],
   );
 
+  const handleFocusJobPayChange = useCallback(
+    (options: { filter: 'pending_approval' | 'scheduled' }) => {
+      if (activePill === 'payroll-close') {
+        purgePayrollCloseQueries(qc);
+        purgeGlobalPayrollQueries(qc);
+        purgeGuidedPayrollQueries(qc);
+      }
+      setSelectedPill('pulse');
+      setJobPayChangeFocusFilter(options.filter);
+      setJobPayChangeFocusSignal((prev) => prev + 1);
+      onFocusJobPayChangeProp?.(options);
+    },
+    [activePill, qc, onFocusJobPayChangeProp],
+  );
+
   const handleOpenGuidedPayroll = useCallback(
     (options: { step: 1 | 2 | 3; runId: string | null }) => {
       if (activePill === 'pulse') {
@@ -218,6 +244,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
         purgeStaffExpenseApprovalQueries(qc);
         purgeCommissionApprovalQueries(qc);
         purgeSelfOnboardingQueries(qc);
+        purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
       }
       setGuidedPayrollFocus((prev) => ({
         step: options.step,
@@ -251,12 +278,14 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   function handleSelectPill(next: HrOpsPill) {
     setGuidedPayrollFocus(null);
     setSelfOnboardingFocusFilter(null);
+    setJobPayChangeFocusFilter(null);
     if (activePill === 'pulse' && next !== 'pulse') {
       purgeOpsBranchCostQueries(qc);
       purgeBudgetForecastQueries(qc);
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
       purgeSelfOnboardingQueries(qc);
+      purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
     }
     if (activePill === 'payroll-close' && next !== 'payroll-close') {
       purgePayrollCloseQueries(qc);
@@ -308,6 +337,25 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
             isReadOnly={isReadOnly}
             focusedFilter={selfOnboardingFocusFilter}
             focusSignal={selfOnboardingFocusSignal}
+            onScopeRevoked={onScopeRevoked}
+            onDecided={() => {
+              void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+            }}
+          />
+          <HrJobPayChangeSection
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            selfEmployeeId={selfEmployeeId}
+            role={role}
+            locale={locale}
+            baseCurrency={baseCurrency}
+            localizationPack={localizationPack}
+            isActive={isActiveTab && activePill === 'pulse'}
+            isReadOnly={isReadOnly}
+            focusedFilter={jobPayChangeFocusFilter}
+            focusSignal={jobPayChangeFocusSignal}
+            refreshSignal={pulseRefreshSignal}
             onScopeRevoked={onScopeRevoked}
             onDecided={() => {
               void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
@@ -385,6 +433,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     headerContent: opsHeaderContent,
     onNavigateHrTab,
     onFocusSelfOnboarding: handleFocusSelfOnboarding,
+    onFocusJobPayChange: handleFocusJobPayChange,
     onOpenGuidedPayroll: handleOpenGuidedPayroll,
     initialGuidedStep: guidedPayrollFocus?.step ?? null,
     initialGuidedRunId: guidedPayrollFocus?.runId ?? null,

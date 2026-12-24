@@ -1,0 +1,1979 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Owner/Admin Mobile Job & Pay Changes, Live Before/After Preview (VN + Global),
+// Inline Ly 5 Deterministic Risk Checks + Optional Task-Framed Brief, 1-Tap MFA Approve/Reject,
+// Scheduled Cancel/Apply Due, and Employee Lifecycle Timeline (Stage 43 S43-4, issue #12521).
+// Uses @ludy/client types only, shared minHeight: 48 primitives, strict #1210 Vy-only compliance,
+// gcTime: 0, and 5-trigger sensitive cache purge.
+
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, ScrollView, Text, TextInput, View } from 'react-native';
+import { clientFor, session, t } from '../../runtime.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  CheckboxRow,
+  ChoiceChip,
+  DangerButton,
+  PrimaryButton,
+  SecondaryButton,
+  SectionHeading,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import { formatDateShort, type Locale } from '../approvals/format.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  isGlobalHrPack,
+  resolveHrCurrency,
+  resolveHrLocalizationPack,
+  type HrLocalizationPack,
+} from './currency.ts';
+import {
+  HR_JOB_PAY_CHANGE_GC_TIME_MS,
+  hrJobPayChangeDepartmentsQueryKey,
+  hrJobPayChangeEmployeesQueryKey,
+  hrJobPayChangeListQueryKey,
+  hrJobPayChangeLocationsQueryKey,
+  purgeJobPayChangeQueriesForTrigger,
+  type JobPayChangeCachePurgeTrigger,
+} from './hr-query-cache.ts';
+import { HrEmployeeTimelineSheet } from './HrEmployeeTimelineSheet.tsx';
+import {
+  applyDueJobPayChanges,
+  approveJobPayChange,
+  cancelJobPayChange,
+  createJobPayChange,
+  loadJobPayChangeDepartments,
+  loadJobPayChangeEmployees,
+  loadJobPayChangeLocations,
+  loadJobPayChanges,
+  previewJobPayChange,
+  rejectJobPayChange,
+  requestJobPayChangeBrief,
+} from './job-pay-change-actions.ts';
+import {
+  buildBeforeAfterComparisonRows,
+  buildDeterministicJobPayChangeBrief,
+  buildJobPayChangePreviewInput,
+  canManageJobPayChanges,
+  countJobPayChangesByStatus,
+  createEmptyJobPayChangeDraft,
+  filterJobPayChanges,
+  firstOfNextMonthIso,
+  formatJobPayDeltaPct,
+  formatJobPayOptionalMoney,
+  formatJobPaySignedDelta,
+  HR_JOB_PAY_ADDENDUM_NUMBER_MAX,
+  HR_JOB_PAY_ADDENDUM_SUMMARY_MAX,
+  HR_JOB_PAY_CHANGE_KINDS,
+  HR_JOB_PAY_CHANGE_PAY_BASES,
+  HR_JOB_PAY_CHANGE_QUEUE_FILTERS,
+  HR_JOB_PAY_JOB_TITLE_MAX,
+  HR_JOB_PAY_NOTE_MAX,
+  HR_JOB_PAY_REASON_CODE_MAX,
+  isSelfApprovalBlockedForChange,
+  jobPayBasisMessageKey,
+  jobPayBriefAiReasonMessageKey,
+  jobPayBriefAiReasonTone,
+  jobPayChangeFailureMessageKey,
+  jobPayChangeKindMessageKey,
+  jobPayChangeStatusMessageKey,
+  jobPayChangeStatusTone,
+  jobPayCheckCodeMessageKey,
+  jobPayCheckSeverityMessageKey,
+  jobPayCheckSeverityTone,
+  jobPayQueueFilterMessageKey,
+  type HrJobPayChangeBriefResult,
+  type HrJobPayChangeListResult,
+  type HrJobPayChangePreviewResult,
+  type HrJobPayChangeQueueFilter,
+  type HrJobPayChangeView,
+  type HrJobPayDepartmentListResult,
+  type HrJobPayEmployeeListResult,
+  type HrJobPayWorkLocationListResult,
+  type JobPayChangeDraftForm,
+  type JobPayChangeFailureReason,
+} from './job-pay-change-model.ts';
+import { vietnamTodayDate } from './model.ts';
+
+export interface HrJobPayChangeSectionProps {
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+  selfEmployeeId?: string | null;
+  role: OrgRole;
+  locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
+  isActive: boolean;
+  isReadOnly: boolean;
+  focusedFilter?: 'pending_approval' | 'scheduled' | null;
+  focusSignal?: number;
+  refreshSignal?: number;
+  onDecided?: () => void;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
+}
+
+export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
+  const {
+    serverUrl,
+    orgSlug,
+    userId,
+    selfEmployeeId = null,
+    role,
+    locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
+    isActive,
+    isReadOnly,
+    focusedFilter = null,
+    focusSignal = 0,
+    refreshSignal = 0,
+    onDecided,
+    onScopeRevoked,
+  } = props;
+
+  const palette = usePalette();
+  const qc = useQueryClient();
+  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+
+  const canManage = canManageJobPayChanges(role);
+  const currency = resolveHrCurrency(baseCurrency);
+  const resolvedPack = resolveHrLocalizationPack(localizationPack);
+  const todayIso = vietnamTodayDate();
+
+  const [queueFilter, setQueueFilter] = useState<HrJobPayChangeQueueFilter>(
+    focusedFilter ?? 'pending_approval',
+  );
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
+  const [employeeSearch, setEmployeeSearch] = useState('');
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [draft, setDraft] = useState<JobPayChangeDraftForm>(() =>
+    createEmptyJobPayChangeDraft('', firstOfNextMonthIso(todayIso)),
+  );
+
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewResult, setPreviewResult] = useState<HrJobPayChangePreviewResult | null>(null);
+  const [draftBriefBusy, setDraftBriefBusy] = useState(false);
+  const [draftBrief, setDraftBrief] = useState<HrJobPayChangeBriefResult | null>(null);
+
+  const [submittingCreate, setSubmittingCreate] = useState(false);
+  const [busyChangeId, setBusyChangeId] = useState<string | null>(null);
+  const [rejectingChangeId, setRejectingChangeId] = useState<string | null>(null);
+  const [rejectNote, setRejectNote] = useState('');
+  const [savedBriefs, setSavedBriefs] = useState<Record<string, HrJobPayChangeBriefResult>>({});
+  const [briefLoadingChangeId, setBriefLoadingChangeId] = useState<string | null>(null);
+
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [needsMfa, setNeedsMfa] = useState(false);
+  const [verifyingMfa, setVerifyingMfa] = useState(false);
+  const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  const requestEpochRef = useRef(0);
+  const revokedNotifiedRef = useRef<string | null>(null);
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const scopeRef = useRef(currentScope);
+  scopeRef.current = currentScope;
+
+  const isTenantScopeCurrent = useCallback((): boolean => {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (!userId || bound === null || bound === userId)
+    );
+  }, [serverUrl, orgSlug, userId]);
+
+  const isRequestFresh = useCallback(
+    (expectedEpoch: number, expectedScope: string): boolean =>
+      mountedRef.current &&
+      requestEpochRef.current === expectedEpoch &&
+      scopeRef.current === expectedScope &&
+      isTenantScopeCurrent(),
+    [isTenantScopeCurrent],
+  );
+
+  const notifyScopeRevokedOnce = useCallback(
+    (reason: 'module-disabled' | 'auth') => {
+      const token = `${scopeRef.current}:${reason}`;
+      if (revokedNotifiedRef.current === token) return;
+      revokedNotifiedRef.current = token;
+      onScopeRevoked?.(reason);
+    },
+    [onScopeRevoked],
+  );
+
+  const wipeVolatileStateAndPurge = useCallback(
+    (trigger: JobPayChangeCachePurgeTrigger) => {
+      requestEpochRef.current += 1;
+      purgeJobPayChangeQueriesForTrigger(qc, trigger);
+      setPreviewBusy(false);
+      setPreviewResult(null);
+      setDraftBriefBusy(false);
+      setDraftBrief(null);
+      setSubmittingCreate(false);
+      setBusyChangeId(null);
+      setRejectingChangeId(null);
+      setRejectNote('');
+      setSavedBriefs({});
+      setBriefLoadingChangeId(null);
+      setMfaFeedback(null);
+      setNeedsMfa(false);
+      setTimelineOpen(false);
+      if (trigger === 'org-switch' || trigger === 'session-inactive' || trigger === 'lock') {
+        setSelectedEmployeeId('');
+        setEmployeeSearch('');
+        setFormOpen(false);
+        setDraft(createEmptyJobPayChangeDraft('', firstOfNextMonthIso(vietnamTodayDate())));
+        setActionSuccess(null);
+        setActionError(null);
+      }
+    },
+    [qc],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestEpochRef.current += 1;
+      purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
+    };
+  }, [qc]);
+
+  // Trigger 1: org-switch
+  useEffect(() => {
+    revokedNotifiedRef.current = null;
+    wipeVolatileStateAndPurge('org-switch');
+  }, [serverUrl, orgSlug, userId, wipeVolatileStateAndPurge]);
+
+  // Trigger 2: tab-leave (or unauthorized)
+  useEffect(() => {
+    if (!isActive || !canManage) {
+      wipeVolatileStateAndPurge('tab-leave');
+    }
+  }, [isActive, canManage, wipeVolatileStateAndPurge]);
+
+  // Trigger 3: app-background
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background' || nextState === 'inactive') {
+        wipeVolatileStateAndPurge('app-background');
+      }
+    });
+    return () => subscription.remove();
+  }, [wipeVolatileStateAndPurge]);
+
+  // Trigger 4 & 5: lock / session-inactive
+  useEffect(() => {
+    return session.subscribe(() => {
+      const cur = session.state();
+      if (cur.status === 'locked') {
+        wipeVolatileStateAndPurge('lock');
+        return;
+      }
+      if (!isTenantScopeCurrent()) {
+        wipeVolatileStateAndPurge('session-inactive');
+      }
+    });
+  }, [isTenantScopeCurrent, wipeVolatileStateAndPurge]);
+
+  useEffect(() => {
+    if (focusedFilter) {
+      setQueueFilter(focusedFilter);
+    }
+  }, [focusedFilter, focusSignal]);
+
+  const changesQuery = useQuery<
+    HrJobPayChangeListResult,
+    Error & { reason?: JobPayChangeFailureReason }
+  >({
+    queryKey: hrJobPayChangeListQueryKey(serverUrl, orgSlug, userId, 'all'),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadJobPayChanges(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        role,
+      );
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          notifyScopeRevokedOnce(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActive && canManage,
+    retry: false,
+    staleTime: 0,
+    gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS,
+  });
+
+  const employeesQuery = useQuery<
+    HrJobPayEmployeeListResult,
+    Error & { reason?: JobPayChangeFailureReason }
+  >({
+    queryKey: hrJobPayChangeEmployeesQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadJobPayChangeEmployees(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        role,
+      );
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          notifyScopeRevokedOnce(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActive && canManage,
+    retry: false,
+    staleTime: 0,
+    gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS,
+  });
+
+  const departmentsQuery = useQuery<
+    HrJobPayDepartmentListResult,
+    Error & { reason?: JobPayChangeFailureReason }
+  >({
+    queryKey: hrJobPayChangeDepartmentsQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadJobPayChangeDepartments(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        role,
+      );
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActive && canManage && formOpen,
+    retry: false,
+    staleTime: 0,
+    gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS,
+  });
+
+  const locationsQuery = useQuery<
+    HrJobPayWorkLocationListResult,
+    Error & { reason?: JobPayChangeFailureReason }
+  >({
+    queryKey: hrJobPayChangeLocationsQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadJobPayChangeLocations(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        role,
+      );
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActive && canManage && formOpen,
+    retry: false,
+    staleTime: 0,
+    gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS,
+  });
+
+  useEffect(() => {
+    if (refreshSignal > 0 && !isReadOnly && isActive && canManage) {
+      void changesQuery.refetch();
+      void employeesQuery.refetch();
+    }
+  }, [refreshSignal, isReadOnly, isActive, canManage, changesQuery, employeesQuery]);
+
+  const employees = employeesQuery.data ?? [];
+  const departments = departmentsQuery.data ?? [];
+  const locations = locationsQuery.data?.locations ?? [];
+  const allChanges = changesQuery.data?.items ?? [];
+
+  const employeeNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const emp of employees) {
+      map.set(emp.id, emp.displayName);
+    }
+    return map;
+  }, [employees]);
+
+  const departmentNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const dept of departments) {
+      map.set(dept.id, dept.name);
+    }
+    return map;
+  }, [departments]);
+
+  const locationNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const loc of locations) {
+      map.set(loc.id, loc.name);
+    }
+    return map;
+  }, [locations]);
+
+  const filteredEmployees = useMemo(() => {
+    const query = employeeSearch.trim().toLowerCase();
+    if (!query) return employees.slice(0, 20);
+    return employees.filter((emp) => emp.displayName.toLowerCase().includes(query)).slice(0, 20);
+  }, [employees, employeeSearch]);
+
+  const selectedEmployee = useMemo(
+    () => employees.find((emp) => emp.id === selectedEmployeeId) ?? null,
+    [employees, selectedEmployeeId],
+  );
+
+  const queueCounts = useMemo(() => countJobPayChangesByStatus(allChanges), [allChanges]);
+  const visibleChanges = useMemo(
+    () => filterJobPayChanges(allChanges, queueFilter),
+    [allChanges, queueFilter],
+  );
+
+  const handleSelectEmployee = useCallback(
+    (employeeId: string) => {
+      setSelectedEmployeeId(employeeId);
+      setDraft((prev) => ({ ...prev, employeeId }));
+      setPreviewResult(null);
+      setDraftBrief(null);
+      setActionError(null);
+      setActionSuccess(null);
+    },
+    [],
+  );
+
+  const updateDraft = useCallback((patch: Partial<JobPayChangeDraftForm>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+    setPreviewResult(null);
+    setDraftBrief(null);
+  }, []);
+
+  const handleRefresh = useCallback(() => {
+    if (isReadOnly || !canManage) return;
+    setActionError(null);
+    setActionSuccess(null);
+    void changesQuery.refetch();
+    void employeesQuery.refetch();
+  }, [isReadOnly, canManage, changesQuery, employeesQuery]);
+
+  const handleVerifyMfa = useCallback(async () => {
+    if (isReadOnly || verifyingMfa) return;
+    const epoch = requestEpochRef.current;
+    const scope = scopeRef.current;
+    setVerifyingMfa(true);
+    setMfaFeedback(null);
+    try {
+      const mfa = await session.stepUpMfa();
+      if (!isRequestFresh(epoch, scope)) return;
+      if (!mfa.ok) {
+        setMfaFeedback(
+          mfa.reason === 'cancelled'
+            ? t('stepUp.mfaCancelled')
+            : mfa.reason === 'account-mismatch'
+              ? t('stepUp.accountMismatch')
+              : t('stepUp.mfaFailed'),
+        );
+        return;
+      }
+      setNeedsMfa(false);
+      setActionError(null);
+      void changesQuery.refetch();
+      void employeesQuery.refetch();
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === epoch) {
+        setVerifyingMfa(false);
+      }
+    }
+  }, [isReadOnly, verifyingMfa, isRequestFresh, changesQuery, employeesQuery]);
+
+  const handlePreviewDraft = useCallback(async () => {
+    if (isReadOnly || previewBusy) return;
+    const epoch = requestEpochRef.current;
+    const scope = scopeRef.current;
+    setPreviewBusy(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const outcome = await previewJobPayChange(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        draft,
+        role,
+      );
+      if (!isRequestFresh(epoch, scope)) return;
+      if (!outcome.ok) {
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfa(true);
+        } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          notifyScopeRevokedOnce(outcome.reason);
+        }
+        setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
+        return;
+      }
+      setPreviewResult(outcome.value);
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === epoch) {
+        setPreviewBusy(false);
+      }
+    }
+  }, [isReadOnly, previewBusy, client, draft, role, isRequestFresh, notifyScopeRevokedOnce]);
+
+  const handleRunDraftBrief = useCallback(
+    async (checksOnly: boolean) => {
+      if (isReadOnly || draftBriefBusy) return;
+      const built = buildJobPayChangePreviewInput(draft);
+      if (!built.ok) {
+        setActionError(t(jobPayChangeFailureMessageKey(built.reason)));
+        return;
+      }
+      const epoch = requestEpochRef.current;
+      const scope = scopeRef.current;
+      setDraftBriefBusy(true);
+      setActionError(null);
+      try {
+        const outcome = await requestJobPayChangeBrief(
+          {
+            client,
+            isOffline: isReadOnly,
+            onKernelError: (err) => void session.reportKernelError(err),
+          },
+          { draft: built.payload, lang: locale, checksOnly },
+          role,
+        );
+        if (!isRequestFresh(epoch, scope)) return;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setNeedsMfa(true);
+            setActionError(t('stepUp.kernelMfaPrompt'));
+            return;
+          }
+          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            notifyScopeRevokedOnce(outcome.reason);
+          }
+          if (previewResult) {
+            const fallbackReason =
+              outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable';
+            setDraftBrief(buildDeterministicJobPayChangeBrief(previewResult, locale, fallbackReason));
+            return;
+          }
+          setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
+          return;
+        }
+        setDraftBrief(outcome.value);
+      } finally {
+        if (mountedRef.current && requestEpochRef.current === epoch) {
+          setDraftBriefBusy(false);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      draftBriefBusy,
+      draft,
+      client,
+      locale,
+      role,
+      isRequestFresh,
+      notifyScopeRevokedOnce,
+      previewResult,
+    ],
+  );
+
+  const handleRunSavedChangeBrief = useCallback(
+    async (change: HrJobPayChangeView, checksOnly: boolean) => {
+      if (isReadOnly || briefLoadingChangeId !== null) return;
+      const epoch = requestEpochRef.current;
+      const scope = scopeRef.current;
+      setBriefLoadingChangeId(change.id);
+      setActionError(null);
+      try {
+        const outcome = await requestJobPayChangeBrief(
+          {
+            client,
+            isOffline: isReadOnly,
+            onKernelError: (err) => void session.reportKernelError(err),
+          },
+          { changeId: change.id, lang: locale, checksOnly },
+          role,
+        );
+        if (!isRequestFresh(epoch, scope)) return;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setNeedsMfa(true);
+          } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            notifyScopeRevokedOnce(outcome.reason);
+          }
+          setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
+          return;
+        }
+        setSavedBriefs((prev) => ({ ...prev, [change.id]: outcome.value }));
+      } finally {
+        if (mountedRef.current && requestEpochRef.current === epoch) {
+          setBriefLoadingChangeId(null);
+        }
+      }
+    },
+    [isReadOnly, briefLoadingChangeId, client, locale, role, isRequestFresh, notifyScopeRevokedOnce],
+  );
+
+  const handleSubmitCreate = useCallback(async () => {
+    if (isReadOnly || submittingCreate) return;
+    const epoch = requestEpochRef.current;
+    const scope = scopeRef.current;
+    setSubmittingCreate(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const outcome = await createJobPayChange(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        draft,
+        role,
+      );
+      if (!isRequestFresh(epoch, scope)) return;
+      if (!outcome.ok) {
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfa(true);
+        } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          notifyScopeRevokedOnce(outcome.reason);
+        }
+        setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
+        return;
+      }
+      setActionSuccess(t('hr.jobPay.form.createdSuccess'));
+      setFormOpen(false);
+      setPreviewResult(null);
+      setDraftBrief(null);
+      setDraft(createEmptyJobPayChangeDraft(selectedEmployeeId, firstOfNextMonthIso(todayIso)));
+      setQueueFilter('pending_approval');
+      void changesQuery.refetch();
+      onDecided?.();
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === epoch) {
+        setSubmittingCreate(false);
+      }
+    }
+  }, [
+    isReadOnly,
+    submittingCreate,
+    client,
+    draft,
+    role,
+    isRequestFresh,
+    notifyScopeRevokedOnce,
+    selectedEmployeeId,
+    todayIso,
+    changesQuery,
+    onDecided,
+  ]);
+
+  const handleApproveChange = useCallback(
+    async (change: HrJobPayChangeView) => {
+      if (isReadOnly || busyChangeId !== null) return;
+      const epoch = requestEpochRef.current;
+      const scope = scopeRef.current;
+      setBusyChangeId(change.id);
+      setActionError(null);
+      setActionSuccess(null);
+      setMfaFeedback(null);
+      try {
+        let outcome = await approveJobPayChange(
+          {
+            client,
+            isOffline: isReadOnly,
+            onKernelError: (err) => void session.reportKernelError(err),
+          },
+          { changeId: change.id },
+          role,
+        );
+        if (!isRequestFresh(epoch, scope)) return;
+
+        if (!outcome.ok && outcome.reason === 'kernel-step-up') {
+          const mfa = await session.stepUpMfa();
+          if (!isRequestFresh(epoch, scope)) return;
+          if (!mfa.ok) {
+            setNeedsMfa(true);
+            setMfaFeedback(
+              mfa.reason === 'cancelled'
+                ? t('stepUp.mfaCancelled')
+                : mfa.reason === 'account-mismatch'
+                  ? t('stepUp.accountMismatch')
+                  : t('stepUp.mfaFailed'),
+            );
+            return;
+          }
+          outcome = await approveJobPayChange(
+            {
+              client,
+              isOffline: isReadOnly,
+              onKernelError: (err) => void session.reportKernelError(err),
+            },
+            { changeId: change.id },
+            role,
+          );
+          if (!isRequestFresh(epoch, scope)) return;
+        }
+
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setNeedsMfa(true);
+          } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            notifyScopeRevokedOnce(outcome.reason);
+          }
+          setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
+          return;
+        }
+        setNeedsMfa(false);
+        setActionSuccess(t('hr.jobPay.actions.approvedSuccess'));
+        void changesQuery.refetch();
+        onDecided?.();
+      } finally {
+        if (mountedRef.current && requestEpochRef.current === epoch) {
+          setBusyChangeId(null);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      busyChangeId,
+      client,
+      role,
+      isRequestFresh,
+      notifyScopeRevokedOnce,
+      changesQuery,
+      onDecided,
+    ],
+  );
+
+  const handleConfirmReject = useCallback(
+    async (change: HrJobPayChangeView) => {
+      if (isReadOnly || busyChangeId !== null) return;
+      const epoch = requestEpochRef.current;
+      const scope = scopeRef.current;
+      setBusyChangeId(change.id);
+      setActionError(null);
+      setActionSuccess(null);
+      try {
+        const outcome = await rejectJobPayChange(
+          {
+            client,
+            isOffline: isReadOnly,
+            onKernelError: (err) => void session.reportKernelError(err),
+          },
+          { changeId: change.id, decisionNote: rejectNote },
+          role,
+        );
+        if (!isRequestFresh(epoch, scope)) return;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setNeedsMfa(true);
+          } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            notifyScopeRevokedOnce(outcome.reason);
+          }
+          setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
+          return;
+        }
+        setRejectingChangeId(null);
+        setRejectNote('');
+        setActionSuccess(t('hr.jobPay.actions.rejectedSuccess'));
+        void changesQuery.refetch();
+        onDecided?.();
+      } finally {
+        if (mountedRef.current && requestEpochRef.current === epoch) {
+          setBusyChangeId(null);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      busyChangeId,
+      client,
+      rejectNote,
+      role,
+      isRequestFresh,
+      notifyScopeRevokedOnce,
+      changesQuery,
+      onDecided,
+    ],
+  );
+
+  const handleCancelScheduled = useCallback(
+    async (change: HrJobPayChangeView) => {
+      if (isReadOnly || busyChangeId !== null) return;
+      const epoch = requestEpochRef.current;
+      const scope = scopeRef.current;
+      setBusyChangeId(change.id);
+      setActionError(null);
+      setActionSuccess(null);
+      try {
+        const outcome = await cancelJobPayChange(
+          {
+            client,
+            isOffline: isReadOnly,
+            onKernelError: (err) => void session.reportKernelError(err),
+          },
+          { changeId: change.id },
+          role,
+        );
+        if (!isRequestFresh(epoch, scope)) return;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setNeedsMfa(true);
+          } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            notifyScopeRevokedOnce(outcome.reason);
+          }
+          setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
+          return;
+        }
+        setActionSuccess(t('hr.jobPay.actions.cancelledSuccess'));
+        void changesQuery.refetch();
+        onDecided?.();
+      } finally {
+        if (mountedRef.current && requestEpochRef.current === epoch) {
+          setBusyChangeId(null);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      busyChangeId,
+      client,
+      role,
+      isRequestFresh,
+      notifyScopeRevokedOnce,
+      changesQuery,
+      onDecided,
+    ],
+  );
+
+  const handleApplyDueScheduled = useCallback(
+    async (change: HrJobPayChangeView) => {
+      if (isReadOnly || busyChangeId !== null) return;
+      const epoch = requestEpochRef.current;
+      const scope = scopeRef.current;
+      setBusyChangeId(change.id);
+      setActionError(null);
+      setActionSuccess(null);
+      try {
+        const outcome = await applyDueJobPayChanges(
+          {
+            client,
+            isOffline: isReadOnly,
+            onKernelError: (err) => void session.reportKernelError(err),
+          },
+          role,
+          { changeId: change.id },
+        );
+        if (!isRequestFresh(epoch, scope)) return;
+        if (!outcome.ok) {
+          if (outcome.reason === 'kernel-step-up') {
+            setNeedsMfa(true);
+          } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            notifyScopeRevokedOnce(outcome.reason);
+          }
+          setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
+          return;
+        }
+        if (outcome.value.appliedCount > 0) {
+          setActionSuccess(
+            t('hr.jobPay.actions.appliedSuccess', {
+              count: String(outcome.value.appliedCount),
+            }),
+          );
+        } else {
+          setActionError(
+            t('hr.jobPay.actions.appliedSkipped', {
+              count: String(outcome.value.skippedConflictCount),
+            }),
+          );
+        }
+        void changesQuery.refetch();
+        onDecided?.();
+      } finally {
+        if (mountedRef.current && requestEpochRef.current === epoch) {
+          setBusyChangeId(null);
+        }
+      }
+    },
+    [
+      isReadOnly,
+      busyChangeId,
+      client,
+      role,
+      isRequestFresh,
+      notifyScopeRevokedOnce,
+      changesQuery,
+      onDecided,
+    ],
+  );
+
+  if (!canManage) {
+    return null;
+  }
+
+  const isStaleListError =
+    changesQuery.isError && changesQuery.error.message === 'stale-session';
+  const listErrorReason =
+    changesQuery.isError && !isStaleListError ? (changesQuery.error.reason ?? 'refused') : null;
+
+  const renderBriefCard = (brief: HrJobPayChangeBriefResult) => (
+    <View
+      accessibilityLiveRegion="polite"
+      style={[
+        styles.card,
+        { borderColor: palette.primary, backgroundColor: palette.background, gap: 8 },
+      ]}
+    >
+      <View style={styles.row}>
+        <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+          {t('hr.jobPay.ly.title')}
+        </Text>
+        <Badge
+          tone={jobPayBriefAiReasonTone(brief.ai.reason)}
+          label={t(jobPayBriefAiReasonMessageKey(brief.ai.reason))}
+        />
+      </View>
+
+      <View style={styles.actionsRow}>
+        <Badge tone="info" label={t('hr.jobPay.ly.zeroCostBadge')} />
+        {brief.ai.ok ? <Badge tone="warn" label={t('hr.jobPay.ly.taintedBadge')} /> : null}
+      </View>
+
+      <Text style={[styles.meta, { color: palette.muted }]}>
+        {t('hr.jobPay.ly.humanApprovalNotice')}
+      </Text>
+
+      <Body>{brief.summary}</Body>
+
+      <View style={{ gap: 6 }}>
+        {brief.checks.map((check) => (
+          <View
+            key={check.code}
+            style={[
+              styles.card,
+              { borderColor: palette.border, backgroundColor: palette.surface, gap: 4 },
+            ]}
+          >
+            <View style={styles.row}>
+              <Text style={[styles.body, { color: palette.text, fontWeight: '600', flex: 1 }]}>
+                {t(jobPayCheckCodeMessageKey(check.code))}
+              </Text>
+              <Badge
+                tone={jobPayCheckSeverityTone(check.severity)}
+                label={t(jobPayCheckSeverityMessageKey(check.severity))}
+              />
+            </View>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {locale === 'vi' ? check.summaryVi : check.summaryEn}
+            </Text>
+          </View>
+        ))}
+      </View>
+
+      {brief.highlights.length > 0 ? (
+        <View style={{ gap: 4 }}>
+          <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+            {t('hr.jobPay.ly.highlightsTitle')}
+          </Text>
+          {brief.highlights.map((line, idx) => (
+            <Text key={`hl:${idx}`} style={[styles.body, { color: palette.text }]}>
+              {`• ${line}`}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+
+      {brief.nextActions.length > 0 ? (
+        <View style={{ gap: 4 }}>
+          <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+            {t('hr.jobPay.ly.nextActionsTitle')}
+          </Text>
+          {brief.nextActions.map((line, idx) => (
+            <Text key={`act:${idx}`} style={[styles.body, { color: palette.text }]}>
+              {`• ${line}`}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+
+  const previewRows = previewResult
+    ? buildBeforeAfterComparisonRows(previewResult, locale, currency)
+    : [];
+  const previewDeltaPct = previewResult
+    ? formatJobPayDeltaPct(previewResult.payDeltaPct, locale)
+    : null;
+
+  return (
+    <View
+      style={[
+        styles.card,
+        { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+      ]}
+    >
+      <View style={styles.row}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <SectionHeading>{t('hr.jobPay.title')}</SectionHeading>
+          <Body tone="muted">{t('hr.jobPay.subtitle')}</Body>
+        </View>
+        <SecondaryButton
+          label={t('hr.jobPay.refresh')}
+          disabled={isReadOnly || changesQuery.isFetching}
+          onPress={handleRefresh}
+        />
+      </View>
+
+      <View style={styles.actionsRow}>
+        <Badge
+          tone="info"
+          label={
+            isGlobalHrPack(resolvedPack)
+              ? t('hr.jobPay.preview.packGlobal', { currency })
+              : t('hr.jobPay.preview.packVn', { currency })
+          }
+        />
+        <PrimaryButton
+          label={formOpen ? t('hr.jobPay.form.closeBtn') : t('hr.jobPay.form.openBtn')}
+          disabled={isReadOnly}
+          onPress={() => {
+            setFormOpen((prev) => !prev);
+            setActionError(null);
+            setActionSuccess(null);
+          }}
+        />
+      </View>
+
+      {isReadOnly ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('hr.jobPay.offlineNotice')}</Body>
+        </Banner>
+      ) : null}
+
+      {actionSuccess ? (
+        <Banner tone="info">
+          <Body>{actionSuccess}</Body>
+        </Banner>
+      ) : null}
+
+      {needsMfa || listErrorReason === 'kernel-step-up' ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('stepUp.kernelMfaPrompt')}</Body>
+          {mfaFeedback ? <Body tone="danger">{mfaFeedback}</Body> : null}
+          <PrimaryButton
+            label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+            busy={verifyingMfa}
+            disabled={isReadOnly}
+            onPress={() => void handleVerifyMfa()}
+          />
+        </Banner>
+      ) : null}
+
+      {actionError ? (
+        <Banner tone="danger">
+          <Body tone="danger">{actionError}</Body>
+        </Banner>
+      ) : null}
+
+      {/* Employee Selector + Timeline Trigger */}
+      <View
+        style={[
+          styles.card,
+          { borderColor: palette.border, backgroundColor: palette.background, gap: 8 },
+        ]}
+      >
+        <Text style={[styles.cardTitle, { color: palette.text }]}>
+          {t('hr.jobPay.employeePicker.title')}
+        </Text>
+
+        <TextInput
+          accessibilityLabel={t('hr.jobPay.employeePicker.searchLabel')}
+          value={employeeSearch}
+          onChangeText={setEmployeeSearch}
+          placeholder={t('hr.jobPay.employeePicker.searchPlaceholder')}
+          placeholderTextColor={palette.muted}
+          style={[
+            styles.input,
+            {
+              borderColor: palette.border,
+              color: palette.text,
+              backgroundColor: palette.surface,
+            },
+          ]}
+        />
+
+        {filteredEmployees.length === 0 ? (
+          <Body tone="muted">{t('hr.jobPay.employeePicker.empty')}</Body>
+        ) : (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ flexGrow: 0 }}
+            contentContainerStyle={styles.actionsRow}
+          >
+            {filteredEmployees.map((emp) => (
+              <ChoiceChip
+                key={emp.id}
+                label={emp.displayName}
+                selected={selectedEmployeeId === emp.id}
+                onPress={() => handleSelectEmployee(emp.id)}
+              />
+            ))}
+          </ScrollView>
+        )}
+
+        {selectedEmployee ? (
+          <View style={styles.actionsRow}>
+            <SecondaryButton
+              label={
+                timelineOpen
+                  ? t('hr.jobPay.employeePicker.hideTimeline')
+                  : t('hr.jobPay.employeePicker.openTimeline')
+              }
+              expanded={timelineOpen}
+              disabled={isReadOnly}
+              onPress={() => setTimelineOpen((prev) => !prev)}
+            />
+          </View>
+        ) : null}
+      </View>
+
+      {timelineOpen && selectedEmployee ? (
+        <HrEmployeeTimelineSheet
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          baseCurrency={currency}
+          employeeId={selectedEmployee.id}
+          employeeName={selectedEmployee.displayName}
+          allowSalary={canManage}
+          isActive={isActive && timelineOpen}
+          isReadOnly={isReadOnly}
+          upcomingScheduledChanges={allChanges}
+          busyChangeId={busyChangeId}
+          onCancelScheduled={(change) => void handleCancelScheduled(change)}
+          onApplyDueScheduled={(change) => void handleApplyDueScheduled(change)}
+          onClose={() => setTimelineOpen(false)}
+          onScopeRevoked={notifyScopeRevokedOnce}
+        />
+      ) : null}
+
+      {/* 1-Tap Job & Pay Change Creation Form */}
+      {formOpen ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: palette.primary, backgroundColor: palette.background, gap: 10 },
+          ]}
+        >
+          <SectionHeading>{t('hr.jobPay.form.title')}</SectionHeading>
+
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('hr.jobPay.form.kindLabel')}
+          </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ flexGrow: 0 }}
+            contentContainerStyle={styles.actionsRow}
+          >
+            {HR_JOB_PAY_CHANGE_KINDS.map((kind) => (
+              <ChoiceChip
+                key={kind}
+                label={t(jobPayChangeKindMessageKey(kind))}
+                selected={draft.changeKind === kind}
+                onPress={() => updateDraft({ changeKind: kind })}
+              />
+            ))}
+          </ScrollView>
+
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('hr.jobPay.form.effectiveOnLabel')}
+          </Text>
+          <View style={styles.actionsRow}>
+            <ChoiceChip
+              label={t('hr.jobPay.form.presetToday')}
+              selected={draft.effectiveOn === todayIso}
+              onPress={() => updateDraft({ effectiveOn: todayIso })}
+            />
+            <ChoiceChip
+              label={t('hr.jobPay.form.presetFirstNextMonth')}
+              selected={draft.effectiveOn === firstOfNextMonthIso(todayIso)}
+              onPress={() => updateDraft({ effectiveOn: firstOfNextMonthIso(todayIso) })}
+            />
+          </View>
+          <TextInput
+            accessibilityLabel={t('hr.jobPay.form.effectiveOnLabel')}
+            value={draft.effectiveOn}
+            onChangeText={(next) => updateDraft({ effectiveOn: next })}
+            placeholder={t('hr.jobPay.form.effectiveOnPlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[
+              styles.input,
+              {
+                borderColor: palette.border,
+                color: palette.text,
+                backgroundColor: palette.surface,
+              },
+            ]}
+          />
+
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('hr.jobPay.form.newJobTitleLabel')}
+          </Text>
+          <TextInput
+            accessibilityLabel={t('hr.jobPay.form.newJobTitleLabel')}
+            value={draft.newJobTitle}
+            onChangeText={(next) => updateDraft({ newJobTitle: next })}
+            maxLength={HR_JOB_PAY_JOB_TITLE_MAX}
+            placeholder={t('hr.jobPay.form.newJobTitlePlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[
+              styles.input,
+              {
+                borderColor: palette.border,
+                color: palette.text,
+                backgroundColor: palette.surface,
+              },
+            ]}
+          />
+
+          {departments.length > 0 ? (
+            <View style={{ gap: 6 }}>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('hr.jobPay.form.departmentLabel')}
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ flexGrow: 0 }}
+                contentContainerStyle={styles.actionsRow}
+              >
+                <ChoiceChip
+                  label={t('hr.jobPay.form.keepCurrent')}
+                  selected={draft.newDepartmentId === ''}
+                  onPress={() => updateDraft({ newDepartmentId: '' })}
+                />
+                {departments.map((dept) => (
+                  <ChoiceChip
+                    key={dept.id}
+                    label={dept.name}
+                    selected={draft.newDepartmentId === dept.id}
+                    onPress={() => updateDraft({ newDepartmentId: dept.id })}
+                  />
+                ))}
+              </ScrollView>
+            </View>
+          ) : null}
+
+          {locations.length > 0 ? (
+            <View style={{ gap: 6 }}>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('hr.jobPay.form.locationLabel')}
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ flexGrow: 0 }}
+                contentContainerStyle={styles.actionsRow}
+              >
+                <ChoiceChip
+                  label={t('hr.jobPay.form.keepCurrent')}
+                  selected={draft.newHomeLocationId === ''}
+                  onPress={() => updateDraft({ newHomeLocationId: '' })}
+                />
+                {locations.map((loc) => (
+                  <ChoiceChip
+                    key={loc.id}
+                    label={loc.name}
+                    selected={draft.newHomeLocationId === loc.id}
+                    onPress={() => updateDraft({ newHomeLocationId: loc.id })}
+                  />
+                ))}
+              </ScrollView>
+            </View>
+          ) : null}
+
+          {employees.length > 1 ? (
+            <View style={{ gap: 6 }}>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('hr.jobPay.form.managerLabel')}
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ flexGrow: 0 }}
+                contentContainerStyle={styles.actionsRow}
+              >
+                <ChoiceChip
+                  label={t('hr.jobPay.form.keepCurrent')}
+                  selected={draft.newManagerEmployeeId === ''}
+                  onPress={() => updateDraft({ newManagerEmployeeId: '' })}
+                />
+                {employees
+                  .filter((emp) => emp.id !== draft.employeeId)
+                  .slice(0, 15)
+                  .map((emp) => (
+                    <ChoiceChip
+                      key={emp.id}
+                      label={emp.displayName}
+                      selected={draft.newManagerEmployeeId === emp.id}
+                      onPress={() => updateDraft({ newManagerEmployeeId: emp.id })}
+                    />
+                  ))}
+              </ScrollView>
+            </View>
+          ) : null}
+
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('hr.jobPay.form.payBasisLabel')}
+          </Text>
+          <View style={styles.actionsRow}>
+            <ChoiceChip
+              label={t('hr.jobPay.form.keepCurrent')}
+              selected={draft.newPayBasis === ''}
+              onPress={() => updateDraft({ newPayBasis: '' })}
+            />
+            {HR_JOB_PAY_CHANGE_PAY_BASES.map((basis) => (
+              <ChoiceChip
+                key={basis}
+                label={t(jobPayBasisMessageKey(basis))}
+                selected={draft.newPayBasis === basis}
+                onPress={() => updateDraft({ newPayBasis: basis })}
+              />
+            ))}
+          </View>
+
+          {draft.newPayBasis === '' || draft.newPayBasis === 'monthly' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('hr.jobPay.form.newBaseWageLabel', { currency })}
+              </Text>
+              <TextInput
+                accessibilityLabel={t('hr.jobPay.form.newBaseWageLabel', { currency })}
+                value={draft.newBaseWage}
+                onChangeText={(next) => updateDraft({ newBaseWage: next })}
+                keyboardType="decimal-pad"
+                placeholder={t('hr.jobPay.form.amountPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[
+                  styles.input,
+                  {
+                    borderColor: palette.border,
+                    color: palette.text,
+                    backgroundColor: palette.surface,
+                  },
+                ]}
+              />
+            </View>
+          ) : null}
+
+          {draft.newPayBasis === 'hourly' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('hr.jobPay.form.newHourlyRateLabel', { currency })}
+              </Text>
+              <TextInput
+                accessibilityLabel={t('hr.jobPay.form.newHourlyRateLabel', { currency })}
+                value={draft.newHourlyRate}
+                onChangeText={(next) => updateDraft({ newHourlyRate: next })}
+                keyboardType="decimal-pad"
+                placeholder={t('hr.jobPay.form.amountPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[
+                  styles.input,
+                  {
+                    borderColor: palette.border,
+                    color: palette.text,
+                    backgroundColor: palette.surface,
+                  },
+                ]}
+              />
+            </View>
+          ) : null}
+
+          {draft.newPayBasis === 'piece_rate' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {t('hr.jobPay.form.newPieceRateLabel', { currency })}
+              </Text>
+              <TextInput
+                accessibilityLabel={t('hr.jobPay.form.newPieceRateLabel', { currency })}
+                value={draft.newPieceRate}
+                onChangeText={(next) => updateDraft({ newPieceRate: next })}
+                keyboardType="decimal-pad"
+                placeholder={t('hr.jobPay.form.amountPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[
+                  styles.input,
+                  {
+                    borderColor: palette.border,
+                    color: palette.text,
+                    backgroundColor: palette.surface,
+                  },
+                ]}
+              />
+            </View>
+          ) : null}
+
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('hr.jobPay.form.reasonCodeLabel')}
+          </Text>
+          <TextInput
+            accessibilityLabel={t('hr.jobPay.form.reasonCodeLabel')}
+            value={draft.reasonCode}
+            onChangeText={(next) => updateDraft({ reasonCode: next })}
+            maxLength={HR_JOB_PAY_REASON_CODE_MAX}
+            placeholder={t('hr.jobPay.form.reasonCodePlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[
+              styles.input,
+              {
+                borderColor: palette.border,
+                color: palette.text,
+                backgroundColor: palette.surface,
+              },
+            ]}
+          />
+
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('hr.jobPay.form.noteLabel')}
+          </Text>
+          <TextInput
+            accessibilityLabel={t('hr.jobPay.form.noteLabel')}
+            value={draft.note}
+            onChangeText={(next) => updateDraft({ note: next })}
+            maxLength={HR_JOB_PAY_NOTE_MAX}
+            placeholder={t('hr.jobPay.form.notePlaceholder')}
+            placeholderTextColor={palette.muted}
+            style={[
+              styles.input,
+              {
+                borderColor: palette.border,
+                color: palette.text,
+                backgroundColor: palette.surface,
+              },
+            ]}
+          />
+
+          <CheckboxRow
+            label={t('hr.jobPay.form.createAddendumToggle')}
+            checked={draft.createAddendumDraft}
+            disabled={isReadOnly}
+            onToggle={() => updateDraft({ createAddendumDraft: !draft.createAddendumDraft })}
+          />
+
+          {draft.createAddendumDraft ? (
+            <View style={{ gap: 6 }}>
+              <TextInput
+                accessibilityLabel={t('hr.jobPay.form.addendumNumberLabel')}
+                value={draft.addendumNumber}
+                onChangeText={(next) => updateDraft({ addendumNumber: next })}
+                maxLength={HR_JOB_PAY_ADDENDUM_NUMBER_MAX}
+                placeholder={t('hr.jobPay.form.addendumNumberPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[
+                  styles.input,
+                  {
+                    borderColor: palette.border,
+                    color: palette.text,
+                    backgroundColor: palette.surface,
+                  },
+                ]}
+              />
+              <TextInput
+                accessibilityLabel={t('hr.jobPay.form.addendumSummaryLabel')}
+                value={draft.addendumSummary}
+                onChangeText={(next) => updateDraft({ addendumSummary: next })}
+                maxLength={HR_JOB_PAY_ADDENDUM_SUMMARY_MAX}
+                placeholder={t('hr.jobPay.form.addendumSummaryPlaceholder')}
+                placeholderTextColor={palette.muted}
+                style={[
+                  styles.input,
+                  {
+                    borderColor: palette.border,
+                    color: palette.text,
+                    backgroundColor: palette.surface,
+                  },
+                ]}
+              />
+            </View>
+          ) : null}
+
+          <View style={styles.actionsRow}>
+            <SecondaryButton
+              label={
+                previewBusy
+                  ? t('hr.jobPay.form.previewing')
+                  : t('hr.jobPay.form.previewBtn')
+              }
+              busy={previewBusy}
+              disabled={isReadOnly || previewBusy}
+              onPress={() => void handlePreviewDraft()}
+            />
+            <SecondaryButton
+              label={t('hr.jobPay.ly.runChecksBtn')}
+              busy={draftBriefBusy}
+              disabled={isReadOnly || draftBriefBusy}
+              onPress={() => void handleRunDraftBrief(true)}
+            />
+            <SecondaryButton
+              label={
+                draftBriefBusy
+                  ? t('hr.jobPay.ly.running')
+                  : t('hr.jobPay.ly.runBriefBtn')
+              }
+              busy={draftBriefBusy}
+              disabled={isReadOnly || draftBriefBusy}
+              onPress={() => void handleRunDraftBrief(false)}
+            />
+          </View>
+
+          {previewResult ? (
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.border, backgroundColor: palette.surface, gap: 8 },
+              ]}
+            >
+              <View style={styles.row}>
+                <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                  {t('hr.jobPay.preview.title')}
+                </Text>
+                <Badge
+                  tone="info"
+                  label={
+                    isGlobalHrPack(previewResult.localizationPack)
+                      ? t('hr.jobPay.preview.packGlobal', {
+                          currency: resolveHrCurrency(previewResult.currency, currency),
+                        })
+                      : t('hr.jobPay.preview.packVn', {
+                          currency: resolveHrCurrency(previewResult.currency, currency),
+                        })
+                  }
+                />
+              </View>
+
+              <View style={styles.actionsRow}>
+                <Badge
+                  tone="info"
+                  label={t('hr.jobPay.preview.effectiveMonth', {
+                    month: previewResult.payrollEffectiveMonth,
+                  })}
+                />
+                {previewResult.isMidMonth ? (
+                  <Badge tone="warn" label={t('hr.jobPay.preview.midMonthBadge')} />
+                ) : null}
+                {previewResult.requiresStepUpMfa ? (
+                  <Badge tone="warn" label={t('hr.jobPay.preview.mfaRequiredBadge')} />
+                ) : null}
+                {previewDeltaPct ? (
+                  <Badge
+                    tone="info"
+                    label={t('hr.jobPay.preview.payDeltaPct', { pct: previewDeltaPct })}
+                  />
+                ) : null}
+              </View>
+
+              {previewResult.isMidMonth ? (
+                <Text style={[styles.meta, { color: palette.warning }]}>
+                  {t('hr.jobPay.preview.midMonthDelta', {
+                    amount: formatJobPaySignedDelta(
+                      previewResult.midMonthProRataDelta,
+                      previewResult.currency,
+                      locale,
+                    ),
+                  })}
+                </Text>
+              ) : null}
+
+              {previewRows.map((row) => (
+                <View key={row.id} style={{ gap: 2 }}>
+                  <Text style={[styles.meta, { color: palette.muted }]}>{t(row.labelKey)}</Text>
+                  <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
+                    {t('hr.jobPay.preview.beforeAfterLine', {
+                      before: row.before,
+                      after: row.after,
+                      delta: row.delta,
+                    })}
+                  </Text>
+                </View>
+              ))}
+
+              {previewResult.riskFindings.length > 0 ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                    {t('hr.jobPay.preview.risksHeading')}
+                  </Text>
+                  {previewResult.riskFindings.map((finding, idx) => (
+                    <Banner
+                      key={`${finding.code}:${idx}`}
+                      tone={
+                        finding.severity === 'blocking'
+                          ? 'danger'
+                          : finding.severity === 'warning'
+                            ? 'warn'
+                            : 'info'
+                      }
+                    >
+                      <Body
+                        tone={
+                          finding.severity === 'blocking'
+                            ? 'danger'
+                            : finding.severity === 'warning'
+                              ? 'warning'
+                              : 'normal'
+                        }
+                      >
+                        {finding.detail}
+                      </Body>
+                    </Banner>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
+          {draftBrief ? renderBriefCard(draftBrief) : null}
+
+          <PrimaryButton
+            label={
+              submittingCreate
+                ? t('hr.jobPay.form.submitting')
+                : t('hr.jobPay.form.submitBtn')
+            }
+            busy={submittingCreate}
+            disabled={isReadOnly || submittingCreate}
+            onPress={() => void handleSubmitCreate()}
+          />
+        </View>
+      ) : null}
+
+      {/* Status Filter Queue */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        accessibilityRole="tablist"
+        accessibilityLabel={t('hr.jobPay.queue.filterA11y')}
+        style={{ flexGrow: 0 }}
+        contentContainerStyle={styles.actionsRow}
+      >
+        {HR_JOB_PAY_CHANGE_QUEUE_FILTERS.map((filter) => (
+          <ChoiceChip
+            key={filter}
+            accessibilityRole="tab"
+            label={t(jobPayQueueFilterMessageKey(filter), {
+              count: String(queueCounts[filter]),
+            })}
+            selected={queueFilter === filter}
+            onPress={() => setQueueFilter(filter)}
+          />
+        ))}
+      </ScrollView>
+
+      {changesQuery.isPending ? (
+        <View style={{ paddingVertical: 16, alignItems: 'center', gap: 8 }}>
+          <ActivityIndicator accessibilityLabel={t('hr.jobPay.loading')} />
+          <Body tone="muted">{t('hr.jobPay.loading')}</Body>
+        </View>
+      ) : listErrorReason && listErrorReason !== 'kernel-step-up' ? (
+        <Banner tone="danger">
+          <Body tone="danger">{t(jobPayChangeFailureMessageKey(listErrorReason))}</Body>
+          <SecondaryButton label={t('home.retry')} onPress={handleRefresh} />
+        </Banner>
+      ) : visibleChanges.length === 0 ? (
+        <Body tone="muted">{t('hr.jobPay.queue.empty')}</Body>
+      ) : (
+        <View style={{ gap: 10 }}>
+          {visibleChanges.map((item) => {
+            const empName = employeeNameById.get(item.employeeId) ?? item.employeeId.slice(0, 8);
+            const itemCurrency = resolveHrCurrency(item.currency, currency);
+            const effectiveBasis = item.newPayBasis ?? item.previousPayBasis ?? 'monthly';
+            const beforePay = formatJobPayOptionalMoney(
+              item.previousBaseWage ?? item.previousHourlyRate ?? item.previousPieceRate,
+              itemCurrency,
+              locale,
+            );
+            const afterPay = formatJobPayOptionalMoney(
+              item.newBaseWage ?? item.newHourlyRate ?? item.newPieceRate,
+              itemCurrency,
+              locale,
+            );
+            const selfBlocked = isSelfApprovalBlockedForChange(item, userId, selfEmployeeId);
+            const isBusy = busyChangeId === item.id;
+            const isBriefBusy = briefLoadingChangeId === item.id;
+            const isRejectOpen = rejectingChangeId === item.id;
+            const isDue = item.status === 'scheduled' && item.effectiveOn <= todayIso;
+            const savedBrief = savedBriefs[item.id] ?? null;
+
+            return (
+              <View
+                key={item.id}
+                style={[
+                  styles.card,
+                  {
+                    borderColor:
+                      item.status === 'pending_approval' ? palette.warning : palette.border,
+                    backgroundColor: palette.background,
+                    gap: 8,
+                  },
+                ]}
+              >
+                <View style={styles.row}>
+                  <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                    {`${empName} · ${t(jobPayChangeKindMessageKey(item.changeKind))}`}
+                  </Text>
+                  <Badge
+                    tone={jobPayChangeStatusTone(item.status)}
+                    label={t(jobPayChangeStatusMessageKey(item.status))}
+                  />
+                </View>
+
+                <View style={styles.actionsRow}>
+                  <Badge
+                    tone="info"
+                    label={t('hr.jobPay.queue.effectiveOn', {
+                      date: formatDateShort(item.effectiveOn, locale),
+                    })}
+                  />
+                  {item.contractAddendumId ? (
+                    <Badge tone="info" label={t('hr.jobPay.queue.addendumLinked')} />
+                  ) : null}
+                </View>
+
+                {item.newJobTitle ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.jobPay.queue.jobTitleLine', {
+                      before: item.previousJobTitle ?? t('hr.jobPay.queue.unassigned'),
+                      after: item.newJobTitle,
+                    })}
+                  </Text>
+                ) : null}
+
+                {item.newDepartmentId ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.jobPay.queue.departmentLine', {
+                      before:
+                        (item.previousDepartmentId
+                          ? departmentNameById.get(item.previousDepartmentId)
+                          : null) ?? t('hr.jobPay.queue.unassigned'),
+                      after:
+                        departmentNameById.get(item.newDepartmentId) ??
+                        item.newDepartmentId.slice(0, 8),
+                    })}
+                  </Text>
+                ) : null}
+
+                {item.newHomeLocationId ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.jobPay.queue.locationLine', {
+                      before:
+                        (item.previousHomeLocationId
+                          ? locationNameById.get(item.previousHomeLocationId)
+                          : null) ?? t('hr.jobPay.queue.unassigned'),
+                      after:
+                        locationNameById.get(item.newHomeLocationId) ??
+                        item.newHomeLocationId.slice(0, 8),
+                    })}
+                  </Text>
+                ) : null}
+
+                {item.newManagerEmployeeId ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.jobPay.queue.managerLine', {
+                      before:
+                        (item.previousManagerEmployeeId
+                          ? employeeNameById.get(item.previousManagerEmployeeId)
+                          : null) ?? t('hr.jobPay.queue.unassigned'),
+                      after:
+                        employeeNameById.get(item.newManagerEmployeeId) ??
+                        item.newManagerEmployeeId.slice(0, 8),
+                    })}
+                  </Text>
+                ) : null}
+
+                {afterPay ? (
+                  <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
+                    {t('hr.jobPay.queue.payChangeLine', {
+                      basis: t(jobPayBasisMessageKey(effectiveBasis)),
+                      before: beforePay ?? t('hr.jobPay.queue.unassigned'),
+                      after: afterPay,
+                    })}
+                  </Text>
+                ) : null}
+
+                {item.decisionNote ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.jobPay.queue.decisionNote', { note: item.decisionNote })}
+                  </Text>
+                ) : null}
+
+                <View style={styles.actionsRow}>
+                  <SecondaryButton
+                    label={t('hr.jobPay.ly.runChecksBtn')}
+                    busy={isBriefBusy}
+                    disabled={isReadOnly || briefLoadingChangeId !== null}
+                    onPress={() => void handleRunSavedChangeBrief(item, true)}
+                  />
+                  <SecondaryButton
+                    label={
+                      isBriefBusy
+                        ? t('hr.jobPay.ly.running')
+                        : t('hr.jobPay.ly.runBriefBtn')
+                    }
+                    busy={isBriefBusy}
+                    disabled={isReadOnly || briefLoadingChangeId !== null}
+                    onPress={() => void handleRunSavedChangeBrief(item, false)}
+                  />
+                </View>
+
+                {savedBrief ? renderBriefCard(savedBrief) : null}
+
+                {item.status === 'pending_approval' ? (
+                  <View style={{ gap: 8 }}>
+                    {selfBlocked ? (
+                      <Text style={[styles.meta, { color: palette.warning }]}>
+                        {t('hr.jobPay.queue.selfApproveBlocked')}
+                      </Text>
+                    ) : null}
+                    <View style={styles.actionsRow}>
+                      <PrimaryButton
+                        label={
+                          isBusy
+                            ? t('hr.jobPay.actions.approving')
+                            : t('hr.jobPay.actions.approveMfa')
+                        }
+                        busy={isBusy}
+                        disabled={isReadOnly || busyChangeId !== null || selfBlocked}
+                        onPress={() => void handleApproveChange(item)}
+                      />
+                      <DangerButton
+                        label={t('hr.jobPay.actions.rejectToggle')}
+                        disabled={isReadOnly || busyChangeId !== null}
+                        onPress={() => {
+                          setRejectingChangeId((cur) => (cur === item.id ? null : item.id));
+                          setRejectNote('');
+                        }}
+                      />
+                    </View>
+
+                    {isRejectOpen ? (
+                      <View style={{ gap: 6 }}>
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.jobPay.actions.rejectNoteLabel')}
+                        </Text>
+                        <TextInput
+                          accessibilityLabel={t('hr.jobPay.actions.rejectNoteLabel')}
+                          value={rejectNote}
+                          onChangeText={setRejectNote}
+                          maxLength={HR_JOB_PAY_NOTE_MAX}
+                          placeholder={t('hr.jobPay.actions.rejectNotePlaceholder')}
+                          placeholderTextColor={palette.muted}
+                          style={[
+                            styles.input,
+                            {
+                              borderColor: palette.border,
+                              color: palette.text,
+                              backgroundColor: palette.surface,
+                            },
+                          ]}
+                        />
+                        <DangerButton
+                          label={
+                            isBusy
+                              ? t('hr.jobPay.actions.rejecting')
+                              : t('hr.jobPay.actions.rejectConfirm')
+                          }
+                          busy={isBusy}
+                          disabled={isReadOnly || busyChangeId !== null}
+                          onPress={() => void handleConfirmReject(item)}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {item.status === 'scheduled' ? (
+                  <View style={styles.actionsRow}>
+                    {isDue ? (
+                      <PrimaryButton
+                        label={
+                          isBusy
+                            ? t('hr.jobPay.actions.applying')
+                            : t('hr.jobPay.actions.applyDue')
+                        }
+                        busy={isBusy}
+                        disabled={isReadOnly || busyChangeId !== null}
+                        onPress={() => void handleApplyDueScheduled(item)}
+                      />
+                    ) : null}
+                    <DangerButton
+                      label={
+                        isBusy
+                          ? t('hr.jobPay.actions.cancelling')
+                          : t('hr.jobPay.actions.cancelScheduled')
+                      }
+                      busy={isBusy}
+                      disabled={isReadOnly || busyChangeId !== null}
+                      onPress={() => void handleCancelScheduled(item)}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+}
