@@ -525,6 +525,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    referralMessage: async () => ({
+      output: {
+        lead: 'Dạ em cảm ơn anh/chị đã giới thiệu bạn bè ủng hộ bên em ạ.',
+        closing: 'Anh/chị cứ nhắn em ngay khi cần hỗ trợ sử dụng voucher nhé.',
+      },
+      usage: zeroUsage,
+    }),
+    referralCampaign: async () => ({
+      output: {
+        subject: 'Mời bạn bè trải nghiệm và nhận quà cảm ơn',
+        lead: 'Cảm ơn anh/chị đã đồng hành và tin tưởng lựa chọn sản phẩm của bên em.',
+        closing: 'Anh/chị có thể phản hồi tin nhắn này nếu cần hỗ trợ thêm nhé.',
+      },
+      usage: zeroUsage,
+    }),
     projectWeeklyStatus: async () => ({
       output: {
         sentences: [

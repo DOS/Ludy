@@ -411,6 +411,24 @@ import {
   zPartyLoyaltySummary,
 } from './crm-loyalty.ts';
 import {
+  zReferralAttributePartyInput,
+  zReferralAttributePartyResult,
+  zReferralCampaignSuggestInput,
+  zReferralCampaignSuggestOutput,
+  zReferralCodeEnsureInput,
+  zReferralCodeSetStatusInput,
+  zReferralConversionsListInput,
+  zReferralConversionsListResult,
+  zReferralMessageSuggestInput,
+  zReferralMessageSuggestOutput,
+  zReferralPartySummary,
+  zReferralPartySummaryInput,
+  zReferralProgramSaveInput,
+  zReferralProgramView,
+  zReferralRoiInput,
+  zReferralRoiSummary,
+} from './crm-referrals.ts';
+import {
   zCustomerServicePackDetail,
   zCustomerServicePackView,
   zServicePackAdjustInput,
@@ -1961,6 +1979,19 @@ export const crmContract = {
     createLink: oc.input(zCustomerPortalLinkCreate).output(zCustomerPortalLinkCreated),
     revokeLink: oc.input(zCustomerPortalLinkRevoke).output(zCustomerPortalLinkRevoked),
     suggestForConversation: oc.input(zCustomerPortalInboxSuggestInput).output(zCustomerPortalInboxSuggestion),
+  },
+  // Customer Referral Codes, Shareable Links & Automated Reward Vouchers (#12507, Wave G3).
+  referrals: {
+    getProgram: oc.input(z.strictObject({})).output(zReferralProgramView),
+    saveProgram: oc.input(zReferralProgramSaveInput).output(zReferralProgramView),
+    ensureCode: oc.input(zReferralCodeEnsureInput).output(zReferralPartySummary),
+    setCodeStatus: oc.input(zReferralCodeSetStatusInput).output(zReferralPartySummary),
+    getParty: oc.input(zReferralPartySummaryInput).output(zReferralPartySummary),
+    attributeParty: oc.input(zReferralAttributePartyInput).output(zReferralAttributePartyResult),
+    listConversions: oc.input(zReferralConversionsListInput).output(zReferralConversionsListResult),
+    roi: oc.input(zReferralRoiInput).output(zReferralRoiSummary),
+    suggestMessage: oc.input(zReferralMessageSuggestInput).output(zReferralMessageSuggestOutput),
+    suggestCampaign: oc.input(zReferralCampaignSuggestInput).output(zReferralCampaignSuggestOutput),
   },
   // Post-Order and Post-Booking CSAT Collector & Verified Testimonials Moderation (#12508, Wave G4).
   feedback: {

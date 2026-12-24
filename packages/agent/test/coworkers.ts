@@ -2844,6 +2844,32 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'crm.loyalty_campaign_suggest',
       ),
     ),
+    cleanCase('crm.referral_message_suggest.clean', 'crm.referral_message_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.referralMessageWords(
+              { locale: 'vi', hasVoucher: true, hasShareLink: true },
+              ['Cua hang Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.referral_message_suggest',
+      ),
+    ),
+    cleanCase('crm.referral_campaign_suggest.clean', 'crm.referral_campaign_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.referralCampaignWords(
+              { locale: 'vi', hasMinOrder: true, hasShareBasePath: true },
+              ['Cua hang Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.referral_campaign_suggest',
+      ),
+    ),
     cleanCase('crm.booking_deposit_reminder.clean', 'crm.booking_deposit_reminder', 'vi', (rt) =>
       runCleanChecked(
         () =>

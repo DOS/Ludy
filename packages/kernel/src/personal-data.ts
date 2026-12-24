@@ -6981,6 +6981,67 @@ export const personalDataErase = defineCommand({
          WHERE cpl.org_id = ${ctx.orgId}::uuid
            AND cpl.revoked_at IS NULL
            AND cpl.party_id IN (SELECT id FROM cluster)`.execute(ctx.trx);
+      // Customer referral codes & unredeemed personal reward vouchers (#12507, Wave G3):
+      // revoke active/paused referral codes and archive unredeemed personal reward vouchers across the erased merge cluster.
+      await sql`
+        WITH RECURSIVE up_chain(id, duplicate_of, depth) AS (
+          SELECT p.id, p.duplicate_of, 1
+            FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${linkedPartyIds}::uuid[])
+             AND (p.kind = 'person' OR p.erased_at IS NOT NULL)
+          UNION
+          SELECT p.id, p.duplicate_of, u.depth + 1
+            FROM up_chain u
+            JOIN ludy_kernel.party p
+              ON p.org_id = ${ctx.orgId}::uuid AND p.id = u.duplicate_of
+           WHERE u.depth < 10
+        ),
+        cluster(id, depth) AS (
+          SELECT id, 1 FROM up_chain
+          UNION
+          SELECT p.id, c.depth + 1
+            FROM cluster c
+            JOIN ludy_kernel.party p
+              ON p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of = c.id
+           WHERE c.depth < 10
+        )
+        UPDATE ludy_crm.customer_referral_code crc
+           SET status = 'revoked',
+               updated_at = ${ctx.now}
+         WHERE crc.org_id = ${ctx.orgId}::uuid
+           AND crc.status <> 'revoked'
+           AND crc.party_id IN (SELECT id FROM cluster)`.execute(ctx.trx);
+      await sql`
+        WITH RECURSIVE up_chain(id, duplicate_of, depth) AS (
+          SELECT p.id, p.duplicate_of, 1
+            FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${linkedPartyIds}::uuid[])
+             AND (p.kind = 'person' OR p.erased_at IS NOT NULL)
+          UNION
+          SELECT p.id, p.duplicate_of, u.depth + 1
+            FROM up_chain u
+            JOIN ludy_kernel.party p
+              ON p.org_id = ${ctx.orgId}::uuid AND p.id = u.duplicate_of
+           WHERE u.depth < 10
+        ),
+        cluster(id, depth) AS (
+          SELECT id, 1 FROM up_chain
+          UNION
+          SELECT p.id, c.depth + 1
+            FROM cluster c
+            JOIN ludy_kernel.party p
+              ON p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of = c.id
+           WHERE c.depth < 10
+        )
+        UPDATE ludy_crm.promo_code pc
+           SET status = 'archived',
+               updated_at = ${ctx.now}
+         WHERE pc.org_id = ${ctx.orgId}::uuid
+           AND pc.status <> 'archived'
+           AND pc.redemption_count = 0
+           AND pc.restricted_party_id IN (SELECT id FROM cluster)`.execute(ctx.trx);
       // Cross-channel attribution (#12390): scrub optional UTM/source_ref_id/referrer_host on attribution_touch rows
       // belonging to erased person parties while preserving source_kind and structural keys for aggregate funnel counts.
       await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', ${ctx.orgId}, true)`.execute(ctx.trx);

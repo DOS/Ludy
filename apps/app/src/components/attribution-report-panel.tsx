@@ -367,6 +367,63 @@ export function AttributionReportPanel({ slug }: { slug: string }) {
         </>
       )}
 
+      {/* Referral ROI breakdown (#12507, Wave G3) */}
+      {report?.referralRoi &&
+        (report.referralRoi.activeCodes > 0 ||
+          report.referralRoi.rewardedConversions > 0 ||
+          report.referralRoi.cappedConversions > 0 ||
+          sourceFilter === 'referral') && (
+          <Card className="block space-y-3 p-4" data-testid="attribution-referral-roi-card">
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-semibold text-foreground">{t('referralRoi.title')}</h3>
+              <p className="text-xs text-subtle-foreground">{t('referralRoi.subtitle')}</p>
+            </div>
+            <StatStrip columns={4}>
+              <StatCard label={t('referralRoi.activeCodes')} value={f.number(report.referralRoi.activeCodes)} />
+              <StatCard
+                label={t('referralRoi.rewarded')}
+                value={f.number(report.referralRoi.rewardedConversions)}
+                hint={t('referralRoi.vouchersHint', {
+                  issued: f.number(report.referralRoi.vouchersIssued),
+                  redeemed: f.number(report.referralRoi.vouchersRedeemed),
+                })}
+              />
+              <StatCard
+                label={t('referralRoi.referredRevenue')}
+                value={
+                  report.referralRoi.byCurrency.length === 0 ? (
+                    t('dash')
+                  ) : (
+                    <div className="space-y-0.5">
+                      {report.referralRoi.byCurrency.map((item) => (
+                        <div key={item.currency}>
+                          <MoneyText>{f.money(item.referredRevenue, item.currency)}</MoneyText>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                }
+              />
+              <StatCard
+                label={t('referralRoi.roiMultiple')}
+                value={
+                  report.referralRoi.byCurrency.length === 0 ? (
+                    t('dash')
+                  ) : (
+                    <div className="space-y-0.5">
+                      {report.referralRoi.byCurrency.map((item) => (
+                        <div key={item.currency}>
+                          {item.roiMultiple ? `${item.roiMultiple}x (${item.currency})` : t('dash')}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                }
+              />
+            </StatStrip>
+          </Card>
+        )}
+
       {/* Marketing coworker Monthly Channel-Mix Brief (read-only analysis card; zero coworker chat buttons) */}
       <Card className="block space-y-3 p-4" data-testid="attribution-uy-brief-card">
         <div className="flex flex-wrap items-start justify-between gap-3">

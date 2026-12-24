@@ -3,6 +3,7 @@
 // shared source kinds, touch roles, strict UTM/referrer sanitizers (max 120 chars, zero HTML, zero control chars),
 // formula-safe CSV serialization, and Zod schemas for report queries and Uy monthly brief results.
 import { z } from 'zod';
+import { sanitizeReferralCode, zReferralRoiSummary } from './crm-referrals.ts';
 import { zId } from './schemas.ts';
 
 export const ATTRIBUTION_SOURCE_KINDS = [
@@ -13,6 +14,7 @@ export const ATTRIBUTION_SOURCE_KINDS = [
   'booking',
   'meta_ads',
   'social_inbox',
+  'referral',
   'direct',
 ] as const;
 export type AttributionSourceKind = (typeof ATTRIBUTION_SOURCE_KINDS)[number];
@@ -204,17 +206,19 @@ export function mergePublicUtm(primary: PublicUtmFields, fallback: PublicUtmFiel
 }
 
 /**
- * Serializes sanitized UTM fields for the transaction-local `ludy.public_utm` SQL GUC.
- * Returns an empty string when no UTM or referrer host is present.
+ * Serializes sanitized UTM fields (and optional validated referral code) for the transaction-local `ludy.public_utm` SQL GUC.
+ * Returns an empty string when no UTM, referrer host, or referral code is present.
  */
-export function serializePublicUtmGuc(utm: PublicUtmFields): string {
-  if (!hasAnyPublicUtm(utm)) return '';
+export function serializePublicUtmGuc(utm: PublicUtmFields, referralCode?: string | null): string {
+  const safeRef = sanitizeReferralCode(referralCode);
+  if (!hasAnyPublicUtm(utm) && !safeRef) return '';
   return JSON.stringify({
     utm_source: utm.utmSource,
     utm_medium: utm.utmMedium,
     utm_campaign: utm.utmCampaign,
     utm_content: utm.utmContent,
     referrer_host: utm.referrerHost,
+    ...(safeRef ? { referral_code: safeRef } : {}),
   });
 }
 
@@ -317,6 +321,7 @@ export const zAttributionReport = z.strictObject({
   }),
   rows: z.array(zAttributionChannelRow),
   truncated: z.boolean(),
+  referralRoi: zReferralRoiSummary.optional(),
 });
 export type AttributionReport = z.infer<typeof zAttributionReport>;
 

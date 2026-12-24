@@ -41,6 +41,7 @@ import {
   zEngageWakeCrmCsatLow,
   zEngageWakeCrmDueBack,
   zEngageWakeCrmLoyalty,
+  zEngageWakeCrmReferralRewards,
   zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
@@ -63,6 +64,7 @@ import {
   type EngageWakeCrmCsatLow,
   type EngageWakeCrmDueBack,
   type EngageWakeCrmLoyalty,
+  type EngageWakeCrmReferralRewards,
   type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
@@ -266,6 +268,29 @@ export function crmLoyaltyItems(read: EngageWakeCrmLoyalty): LineWakeItem[] {
           remaining,
           currency: currencyWord(n.currency),
           as_of: n.asOf,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+// Customer referral reward voucher issued wake rule (crm.wake.referral_rewards, #12507, Wave G3): zero-PII ids, decimal reward value, currency word, and Vietnam day only.
+export function crmReferralRewardItems(read: EngageWakeCrmReferralRewards): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const r of read.items) {
+    const rewardValue = wakeAmount(r.rewardValue);
+    if (rewardValue !== null) {
+      out.push({
+        type: 'engage.referral_reward_earned',
+        key: `engage_referral_reward_earned:${r.conversionId}:${r.rewardedOn}`,
+        data: {
+          conversion_id: r.conversionId,
+          referrer_party_id: r.referrerPartyId,
+          promo_code_id: r.promoCodeId,
+          reward_value: rewardValue,
+          currency: currencyWord(r.currency),
+          rewarded_on: r.rewardedOn,
         },
       });
     }
@@ -588,7 +613,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.csat_low_received', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.csat_low_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -902,6 +927,49 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           tracker,
         );
         if (referrals) out.push(...crmReferralItems(referrals));
+        // Customer referral reward voucher earned (#12507, Wave G3): zero-PII ids, reward value, currency word, and Vietnam day only.
+        // Post-filter referrerPartyIds through SYSTEM-only `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const referralRewards = await readPages<EngageWakeCrmReferralRewards>(
+          runtime,
+          'crm.wake.referral_rewards',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.referral_rewards', grant, zEngageWakeCrmReferralRewards, raw, tracker),
+          (pages) => ({
+            items: pages.flatMap((p) => p.items),
+          }),
+          (p) => p.hasMore === true || p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (referralRewards && referralRewards.items.length > 0) {
+          const uniqueReferrerIds = [...new Set(referralRewards.items.map((r) => r.referrerPartyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniqueReferrerIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniqueReferrerIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(
+              `[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping referral reward wake items`,
+            );
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(
+              ...crmReferralRewardItems({
+                items: referralRewards.items.filter((r) => !suppressed.has(r.referrerPartyId)),
+              }),
+            );
+          }
+        }
         // Zalo ZNS sends settled as unknown (#8428): ids and Vietnam settled day only; wakes Dy so the owner can verify by hand.
         const znsUnknown = await readPages<EngageWakeCrmZnsUnknown>(
           runtime,

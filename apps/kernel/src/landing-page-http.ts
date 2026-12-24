@@ -16,6 +16,7 @@ import {
   LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
   LANDING_PAGE_SLUG,
   WEB_CHAT_WIDGET_KEY,
+  sanitizeReferralCode,
   zPublicVerifiedTestimonial,
   type LandingPageAccent,
   type LandingPageFaq,
@@ -81,6 +82,8 @@ const zLandingSubmitBody = z.strictObject({
   company: zOptionalClean(160),
   note: zOptionalClean(2000),
   promoCode: zOptionalClean(32),
+  referralCode: zOptionalClean(32),
+  ref: zOptionalClean(32),
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(LANDING_PAGE_CONSENT_VERSION),
   emailMarketingConsent: z.union([z.boolean(), z.literal('on'), z.literal('true'), z.literal('1'), z.literal('false'), z.literal('0'), z.literal('')]).optional(),
@@ -114,6 +117,8 @@ const zLandingCheckoutBody = z.strictObject({
   shippingAddress: zOptionalClean(400),
   note: zOptionalClean(500),
   promoCode: zOptionalClean(32),
+  referralCode: zOptionalClean(32),
+  ref: zOptionalClean(32),
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(LANDING_PAGE_CONSENT_VERSION),
   utm_source: zOptionalClean(120),
@@ -226,6 +231,7 @@ export interface LandingPageRenderState {
   readonly promoPreview?: LandingPagePromoPreviewResult | null | undefined;
   readonly utms?: LandingPageUtms | undefined;
   readonly referrerHost?: string | null | undefined;
+  readonly referralCode?: string | null | undefined;
   readonly turnstileSiteKey?: string | null | undefined;
 }
 
@@ -480,6 +486,7 @@ export async function landingPageSubmit(
     company: clean.company,
     note: clean.note,
     promoCode: rawPromoCode,
+    referralCode: sanitizeReferralCode(r.referralCode ?? r.ref),
     consentVersion: r.consentVersion,
     emailMarketingConsent: wantsEmailOptIn,
     utmSource: sanitizeUtmToken(r.utmSource || r.utm_source),
@@ -644,6 +651,7 @@ export async function landingPageCheckout(
     shippingAddress,
     note,
     promoCode: rawPromoCode,
+    referralCode: sanitizeReferralCode(r.referralCode ?? r.ref),
     consentVersion: r.consentVersion,
     utmSource: sanitizeUtmToken(r.utmSource || r.utm_source),
     utmMedium: sanitizeUtmToken(r.utmMedium || r.utm_medium),
@@ -900,6 +908,10 @@ ${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` 
   const hiddenReferrer = state.referrerHost
     ? `<input type="hidden" name="referrerHost" value="${escapeHtml(state.referrerHost.slice(0, 253))}">`
     : '';
+  const sanitizedRef = sanitizeReferralCode(state.referralCode);
+  const hiddenReferralCode = sanitizedRef
+    ? `<input type="hidden" name="referralCode" value="${escapeHtml(sanitizedRef)}">`
+    : '';
 
   const promoCodeFieldHtml = view.allowPromoCode
     ? `<div class="field"><label for="lp-promo-code">Mã ưu đãi (tùy chọn)</label><input id="lp-promo-code" name="promoCode" type="text" maxlength="32" autocomplete="off" value="${escapeHtml((values.promoCode ?? '').slice(0, 32))}"></div>`
@@ -978,6 +990,7 @@ ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` :
 <input type="hidden" name="consentVersion" value="${escapeHtml(LANDING_PAGE_CONSENT_VERSION)}">
 ${hiddenUtms}
 ${hiddenReferrer}
+${hiddenReferralCode}
 ${catalogListHtml}
 ${
   view.allowPromoCode
@@ -1013,6 +1026,7 @@ ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` :
 <input type="hidden" name="consentVersion" value="${escapeHtml(LANDING_PAGE_CONSENT_VERSION)}">
 ${hiddenUtms}
 ${hiddenReferrer}
+${hiddenReferralCode}
 ${renderField('name', 'Họ và tên', 'text', 120, 'name', values.name)}
 ${renderField('phone', 'Số điện thoại', 'tel', 30, 'tel', values.phone)}
 ${renderField('email', 'Email', 'email', 254, 'email', values.email)}

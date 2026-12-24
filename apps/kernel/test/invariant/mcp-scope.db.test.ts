@@ -155,6 +155,9 @@ const REACHABLE = [
   // Customer loyalty tier & repeat-buyer LTV status read (`ludy_crm_loyalty_status`) and zero-PII loyalty tier upgrade / near-tier wake read (`crm.wake.loyalty`) for Dy (#12391; graduated from CRM_READS in Step 1, step 0 was #12405): owner/admin company grants holding `ludy.read` only; zero customer PII (never returns names, emails, phones, addresses, or manual override reasons), `tainted: true`. Pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
   'crm.mcp.loyalty_status:ludy.read',
   'crm.wake.loyalty:ludy.read',
+  // Customer referral status read (`ludy_crm_referral_status`) and zero-PII referral reward-earned wake read (`crm.wake.referral_rewards`) for Dy (#12507; graduated from CRM_READS in Step 1, step 0 was #12529): owner/admin company grants holding `ludy.read` only; zero customer PII, `tainted: true`. Pinned in test/invariant/crm-referral-rewards.db.test.ts.
+  'crm.mcp.referral_status:ludy.read',
+  'crm.wake.referral_rewards:ludy.read',
   // Zero-PII wake read for pending or unpaid self-service landing-page Sales Orders with Wave F5 VIP tier badge (`crm.wake.self_service_orders`, #12504; graduated from CRM_READS in Step 1, step 0 was #12533): owner/admin company grants holding `ludy.read` only; returns ids, status, dates, decimal amounts, currency, and VIP tier slug only (never buyer name, phone, email, or address). Pinned in test/invariant/landing-page-catalog.db.test.ts.
   'crm.wake.self_service_orders:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
@@ -325,9 +328,7 @@ const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
-  // #12507 (Wave G3, Step 0): zero-PII customer referral code / earned single-use reward voucher status read (`crm.mcp.referral_status`) and deterministic reward-earned wake read (`crm.wake.referral_rewards`) for Dy; owner/admin company grants holding `ludy.read` only, `tainted: true`.
-  'crm.mcp.referral_status:ludy.read',
-  'crm.wake.referral_rewards:ludy.read',
+  // #12507 (Wave G3, graduated from Step 0 #12529): crm.mcp.referral_status and crm.wake.referral_rewards moved to REACHABLE.
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
