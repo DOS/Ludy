@@ -213,12 +213,14 @@ function CountForm({
 function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWrite: boolean; slug: string }) {
   const t = useTranslations('stock.counts');
   const f = useFormat();
-  const [account, setAccount] = useState<SurplusAccount>('711');
+  const [picked, setAccount] = useState<SurplusAccount>('711');
   const today = vietnamToday();
   const chart = useChartSuffix(slug, count.legalEntityId, today < count.countDate ? count.countDate : today);
+  // A Global chart has no 3388 (the server refuses it), also when it was picked before the regime was read.
+  const account: SurplusAccount = chart === 'Global' && picked === '3388' ? '711' : picked;
+  const parties = useQuery({ ...orpc.parties.list.queryOptions({ input: { all: true } }), enabled: account === '331' });
   const [partyId, setPartyId] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
-  const parties = useQuery({ ...orpc.parties.list.queryOptions({ input: { all: true } }), enabled: account === '331' });
   const { locale } = useLocaleSetting();
   const waiting = count.status === 'confirmed' && !isZero(count.surplus) && !count.surplusVoucherId && !count.surplusProposalId;
   // The facts (items, total, supplier hint, manual-entry flag) come from the books and the coworker's words are an extra: with AI off, busy or refused the screen shows its own line. Kept for a while.
@@ -309,7 +311,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
                   }} data-testid="stock-surplus-account">
                   {SURPLUS_ACCOUNTS.filter((a) => chart === '' || a !== '3388').map((a) => (
                     <NativeSelectOption key={a} value={a}>
-                      {t(`surplusAccount${chart}${a}`)}
+                      {a === '3388' ? t('surplusAccount3388') : t(`surplusAccount${chart}${a}`)}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
