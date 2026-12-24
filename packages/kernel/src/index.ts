@@ -35,6 +35,7 @@ export * from './agents.ts';
 export * from './channels.ts';
 export * from './conversations.ts';
 export * from './conversation-faq.ts';
+export * from './web-chat.ts';
 export * from './conversation-routing.ts';
 export * from './conversations-away-reply.ts';
 export * from './timeline.ts';

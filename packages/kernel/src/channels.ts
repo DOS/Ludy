@@ -425,6 +425,27 @@ export const channelDisconnect = defineCommand({
       const erased = await eraseConnectionConversations(ctx, input.connectionId);
       ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
     }
+    // Website live chat widget (#12307): disconnecting an active/non-revoked web_chat channel disables the public widget immediately
+    // and invalidates visitor sessions attached to this connection so a later reconnect never desyncs client seq cursors across a new conversation,
+    // while repeated disconnect of an already-revoked row stays idempotent.
+    if (row.provider === 'web_chat' && row.status !== 'revoked') {
+      await ctx.trx
+        .updateTable('ludy_kernel.web_chat_widget')
+        .set({ enabled: false, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('enabled', '=', true)
+        .execute();
+      const convRows = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', input.connectionId)
+        .execute();
+      if (convRows.length > 0) {
+        const ids = convRows.map((r) => r.id);
+        await sql`SELECT ludy_kernel.web_chat_sessions_erase_for_conversations(${ids}::uuid[])`.execute(ctx.trx);
+      }
+    }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
 });
@@ -515,6 +536,27 @@ export const channelRevokeByPlatform = defineCommand({
     if (row.provider === 'tiktok_shop') {
       const erased = await eraseConnectionConversations(ctx, input.connectionId);
       ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
+    }
+    // Website live chat widget (#12307): disconnecting an active/non-revoked web_chat channel disables the public widget immediately
+    // and invalidates visitor sessions attached to this connection so a later reconnect never desyncs client seq cursors across a new conversation,
+    // while repeated disconnect of an already-revoked row stays idempotent.
+    if (row.provider === 'web_chat' && row.status !== 'revoked') {
+      await ctx.trx
+        .updateTable('ludy_kernel.web_chat_widget')
+        .set({ enabled: false, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('enabled', '=', true)
+        .execute();
+      const convRows = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', input.connectionId)
+        .execute();
+      if (convRows.length > 0) {
+        const ids = convRows.map((r) => r.id);
+        await sql`SELECT ludy_kernel.web_chat_sessions_erase_for_conversations(${ids}::uuid[])`.execute(ctx.trx);
+      }
     }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
@@ -932,6 +974,7 @@ export const channelsList = defineQuery({
       .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'whatsapp')
       .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'bio_inquiry')
       .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'landing_page')
+      .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'web_chat')
       .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'tiktok_shop');
     if (!input.includeRevoked) q = q.where('status', '<>', 'revoked');
     const rows = await q.orderBy(sql`status = 'revoked'`).orderBy('connected_at', 'desc').limit(500).execute();

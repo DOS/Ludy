@@ -36,6 +36,7 @@ export const zBioSave = z.strictObject({
   showPosts: z.boolean(),
   published: z.boolean(),
   inquiryEnabled: z.boolean().optional(),
+  webChatEnabled: z.boolean().optional(),
 });
 
 function requireUser(ctx: CommandContext): string {
@@ -62,6 +63,16 @@ export const bioSave = defineCommand({
         .executeTakeFirst();
       if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.content_type)) throw new DomainError('MEDIA_NOT_FOUND', 404, 'Không tìm thấy ảnh này trong thư viện');
     }
+    // One page per org: saves are taken one at a time, and a second save changes the page the first made.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_social.bio_page:${ctx.orgId}`}))`.execute(ctx.trx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_social.bio_page')
+      .select(['id', 'web_chat_enabled'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('created_at')
+      .orderBy('id')
+      .executeTakeFirst();
+    const webChatEnabled = input.webChatEnabled ?? existing?.web_chat_enabled ?? true;
     const values = {
       slug: input.slug,
       title: input.title,
@@ -71,11 +82,9 @@ export const bioSave = defineCommand({
       show_posts: input.showPosts,
       published: input.published,
       inquiry_enabled: input.inquiryEnabled ?? false,
+      web_chat_enabled: webChatEnabled,
       updated_at: ctx.now,
     };
-    // One page per org: saves are taken one at a time, and a second save changes the page the first made.
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_social.bio_page:${ctx.orgId}`}))`.execute(ctx.trx);
-    const existing = await ctx.trx.selectFrom('ludy_social.bio_page').select('id').where('org_id', '=', ctx.orgId).orderBy('created_at').orderBy('id').executeTakeFirst();
     const write = existing
       ? ctx.trx.updateTable('ludy_social.bio_page').set(values).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).returning('id')
       : ctx.trx.insertInto('ludy_social.bio_page').values({ org_id: ctx.orgId, ...values, created_by: userId, created_at: ctx.now }).returning('id');
@@ -85,7 +94,7 @@ export const bioSave = defineCommand({
         if ((error as { constraint?: string }).constraint === 'bio_page_slug_uq') throw new DomainError('BIO_SLUG_TAKEN', 409, 'Địa chỉ này đã có trang khác dùng', { slug: input.slug });
         throw error;
       });
-    ctx.audit({ page_id: row.id, slug: input.slug, published: input.published, inquiry_enabled: input.inquiryEnabled ?? false });
+    ctx.audit({ page_id: row.id, slug: input.slug, published: input.published, inquiry_enabled: input.inquiryEnabled ?? false, web_chat_enabled: webChatEnabled });
     return { pageId: row.id, slug: input.slug };
   },
 });
@@ -100,6 +109,7 @@ export interface BioPage {
   showPosts: boolean;
   published: boolean;
   inquiryEnabled: boolean;
+  webChatEnabled: boolean;
   updatedAt: string;
   // Clicks of the last 30 days, by button:<index> or post:<id>.
   clicks: Record<string, number>;
@@ -112,7 +122,7 @@ export const bioGet = defineQuery({
   handler: async (ctx): Promise<BioPage | null> => {
     const page = await ctx.trx
       .selectFrom('ludy_social.bio_page')
-      .select(['id', 'slug', 'title', 'about', 'avatar_file_id', 'buttons', 'show_posts', 'published', 'inquiry_enabled', 'updated_at'])
+      .select(['id', 'slug', 'title', 'about', 'avatar_file_id', 'buttons', 'show_posts', 'published', 'inquiry_enabled', 'web_chat_enabled', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .orderBy('created_at')
       .orderBy('id')
@@ -133,6 +143,7 @@ export const bioGet = defineQuery({
       showPosts: page.show_posts,
       published: page.published,
       inquiryEnabled: page.inquiry_enabled,
+      webChatEnabled: page.web_chat_enabled,
       updatedAt: page.updated_at.toISOString(),
       clicks: Object.fromEntries(rows.map((r) => [r.target, Number(r.clicks)])),
     };

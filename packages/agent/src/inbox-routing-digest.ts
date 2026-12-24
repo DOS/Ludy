@@ -34,6 +34,7 @@ const CONVERSATION_ROUTING_PROVIDERS = [
   'email',
   'bio_inquiry',
   'landing_page',
+  'web_chat',
 ] as const;
 const CONVERSATION_ROUTING_ASSIGN_MODES = ['member', 'round_robin'] as const;
 const CONVERSATION_ROUTING_FALLBACK_MODES = ['unassigned', 'round_robin'] as const;

@@ -92,6 +92,7 @@ export const EXPORT_TABLES = {
   // Vy's drafts that are still in play (a live draft's text, the lengths of the ones a person used) and the org's saved replies (#2310).
   'kernel.conversation_draft': { from: 'ludy_kernel.conversation_draft', omit: [] },
   'kernel.saved_reply': { from: 'ludy_kernel.saved_reply', omit: [] },
+  'kernel.web_chat_widget': { from: 'ludy_kernel.web_chat_widget', omit: [] },
   'kernel.conversation_note': { from: 'ludy_kernel.conversation_note', omit: [] },
   // Zalo OA share-info Decree 13 consent records (#8183): exported with conversation history, deleted on contact erasure and org purge.
   'kernel.contact_share_consent': { from: 'ludy_kernel.contact_share_consent', omit: [] },

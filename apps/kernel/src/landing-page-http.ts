@@ -10,6 +10,7 @@ import {
   LANDING_PAGE_DEFAULT_FORM_FIELDS,
   LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
   LANDING_PAGE_SLUG,
+  WEB_CHAT_WIDGET_KEY,
   type LandingPageAccent,
   type LandingPageFaq,
   type LandingPageFormFields,
@@ -102,6 +103,7 @@ export interface LandingPagePublicView {
   formFields: LandingPageFormFields;
   emailOptInEnabled: boolean;
   emailConsentLabel: string | null;
+  webChatWidgetKey?: string | null;
 }
 
 export interface LandingPageUtms {
@@ -135,7 +137,10 @@ export function isValidLandingSlug(slug: string): boolean {
   return LANDING_PAGE_SLUG.test(slug);
 }
 
-export function landingPageCsp(turnstile: boolean): string {
+export function landingPageCsp(turnstile: boolean, withWebChat = false): string {
+  const scriptSources: string[] = [];
+  if (withWebChat) scriptSources.push("'self'");
+  if (turnstile) scriptSources.push('https://challenges.cloudflare.com');
   return [
     "default-src 'none'",
     "img-src 'self'",
@@ -143,7 +148,9 @@ export function landingPageCsp(turnstile: boolean): string {
     "base-uri 'none'",
     "form-action 'self'",
     "frame-ancestors 'none'",
-    ...(turnstile ? ['script-src https://challenges.cloudflare.com', 'frame-src https://challenges.cloudflare.com'] : []),
+    ...(scriptSources.length > 0 ? [`script-src ${scriptSources.join(' ')}`] : []),
+    ...(withWebChat ? ["connect-src 'self'"] : []),
+    ...(turnstile ? ['frame-src https://challenges.cloudflare.com'] : []),
   ].join('; ');
 }
 
@@ -486,6 +493,10 @@ ${view.offerNote ? `<p class="offer-note">${escapeHtml(view.offerNote)}</p>` : '
     : '';
 
   const thankYouText = view.thankYouMessage || 'Cảm ơn bạn đã đăng ký. Đội ngũ của chúng tôi sẽ liên hệ lại sớm nhất.';
+  const webChatScript =
+    view.webChatWidgetKey && WEB_CHAT_WIDGET_KEY.test(view.webChatWidgetKey)
+      ? `<script src="/api/web-chat/widget.js" data-widget="${escapeHtml(view.webChatWidgetKey)}" data-source="landing_page" data-slug="${escapeHtml(slug)}" defer></script>`
+      : '';
 
   return `<!doctype html>
 <html lang="vi">
@@ -576,6 +587,7 @@ ${turnstileWidget}
 </div>
 <footer>${escapeHtml(brand)}</footer>
 </main>
+${webChatScript}
 </body>
 </html>`;
 }

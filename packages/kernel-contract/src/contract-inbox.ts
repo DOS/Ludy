@@ -184,6 +184,7 @@ import {
   zSavedReplyUpdate,
 } from './conversations.ts';
 import { zEngageWakeRules, zEngageWakeRulesView } from './engage-wake.ts';
+import { zWebChatWidgetRotateKey, zWebChatWidgetSave, zWebChatWidgetView } from './web-chat.ts';
 import {
   zZaloBroadcastConfigSet,
   zZaloBroadcastConfigView,
@@ -621,6 +622,10 @@ export const inboxContractParts = {
     mineFaqSuggestions: oc.input(zConversationFaqMineInput).output(zConversationFaqMineResult),
     approveFaqSuggestion: oc.input(zConversationFaqSuggestionApprove).output(zConversationFaqRuleView),
     dismissFaqSuggestion: oc.input(zConversationFaqSuggestionDismiss).output(z.strictObject({ id: zId })),
+    // Website live chat widget (#12307, Wave E5): zero-setup embed for /p/<slug>, /b/<slug>, and allowed external origins.
+    webChatWidget: oc.input(z.strictObject({})).output(zWebChatWidgetView),
+    saveWebChatWidget: oc.input(zWebChatWidgetSave).output(zWebChatWidgetView),
+    rotateWebChatWidgetKey: oc.input(zWebChatWidgetRotateKey).output(zWebChatWidgetView),
   },
   // Every role (#673): parties by name or tax code, documents by series, number or party, journal entries by
   // description or amount. Vietnamese marks and case are ignored, and each word matches the start of a word.

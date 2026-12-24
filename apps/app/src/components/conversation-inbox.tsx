@@ -89,7 +89,14 @@ export function isConversationAccessDenied(error: unknown): boolean {
 // The explanation is a visible line (`explain`), not a hover title that touch and keyboard readers never get.
 export function UnverifiedMark({ explain = false, kind = 'email', provider }: { explain?: boolean; kind?: ConversationKind; provider?: string }) {
   const t = useTranslations('conversations');
-  const hintKey = kind === 'email' ? 'unverifiedHint' : provider === 'bio_inquiry' ? 'unverifiedBioHint' : 'unverifiedOtherHint';
+  const hintKey =
+    kind === 'email'
+      ? 'unverifiedHint'
+      : provider === 'bio_inquiry'
+        ? 'unverifiedBioHint'
+        : provider === 'web_chat'
+          ? 'unverifiedWebChatHint'
+          : 'unverifiedOtherHint';
   return (
     <>
       <span className="shrink-0 rounded border border-border px-1 text-xs leading-4 text-muted-foreground" data-testid="unverified-sender">
