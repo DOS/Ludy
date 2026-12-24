@@ -209,8 +209,7 @@ const PENDING_TABLES = new Set<string>([
   // #12304 (Wave E2, graduated from Step 0 #12317): ludy_crm.retainer and ludy_crm.retainer_cycle graduated to active RLS checks.
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link graduated to active RLS checks.
   // #12390 (Wave F4, graduated from Step 0 #12398): ludy_crm.attribution_touch graduated to active RLS checks.
-  // #12389 (Wave F3 Step 0): unified customer self-service hub capability-token link table (SHA-256 hash only, apply_tenant_rls, column-level GRANT UPDATE (revoked_at, revoked_by)).
-  'ludy_crm.customer_portal_link',
+  // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link graduated to active RLS checks.
   // #12391 (Wave F5, Step 0): org loyalty tiers and per-party repeat-buyer LTV & tier projection (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
   'ludy_crm.loyalty_tier',
   'ludy_crm.party_loyalty',

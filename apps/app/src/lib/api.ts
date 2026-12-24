@@ -25,6 +25,7 @@ import {
   retryWhileBusy,
 } from './errors.ts';
 import { apiFetch, getCurrentOrg, orgHeaders, setCurrentOrg } from './http-fetch.ts';
+import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { isNetworkFailure } from './network-error.ts';
 import { createSessionErrorHandler, rememberOrgLeft, requestHeaders, takeOrgLeft } from './org-access.ts';
 
@@ -64,6 +65,7 @@ const onError = createSessionErrorHandler({
   leaveOrg: (slug) => {
     const me = queryClient.getQueryData<{ orgs: Array<{ slug: string; name: string }> }>(orpc.me.get.queryKey());
     rememberOrgLeft(sessionStore(), { name: me?.orgs.find((o) => o.slug === slug)?.name ?? slug });
+    clearCustomerPortalLinks();
     setCurrentOrg(null);
     queryClient.clear();
     window.location.assign('/');

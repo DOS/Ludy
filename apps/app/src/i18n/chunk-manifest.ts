@@ -93,9 +93,9 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
     },
   },
 
-  // Public quote and sales order tracking/payment pages (/-/quote, /-/order).
+  // Public quote, sales order tracking/payment, and unified customer hub pages (/-/quote, /-/order, /-/customer).
   'public-quote': {
-    namespaces: ['quoteDocument', 'orderDocument'],
+    namespaces: ['quoteDocument', 'orderDocument', 'customerPortal'],
   },
 
   // Small public token pages (/-/b, /-/invite, /-/minutes, /-/doc-upload, /-/balance-confirm, /-/note, /-/wiki, /careers, /-/interview, /-/preboard, /kiosk).
@@ -387,7 +387,9 @@ function isPathOrPrefix(pathname: string, prefix: string): boolean {
 export function initialChunksForPath(pathname: string): readonly LocaleChunkId[] {
   const p = pathname || '/';
   if (isPathOrPrefix(p, '/-/sign')) return ['public-core', 'public-sign'];
-  if (isPathOrPrefix(p, '/-/quote') || isPathOrPrefix(p, '/-/order')) return ['public-core', 'public-quote'];
+  if (isPathOrPrefix(p, '/-/quote') || isPathOrPrefix(p, '/-/order') || isPathOrPrefix(p, '/-/customer')) {
+    return ['public-core', 'public-quote'];
+  }
   if (isPathOrPrefix(p, '/-/review') || isPathOrPrefix(p, '/-/report')) return ['public-core', 'social'];
   if (
     isPathOrPrefix(p, '/-/b') ||
