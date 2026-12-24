@@ -76,6 +76,7 @@ const KIND_KEYS = [
   "crm_whatsapp_template_send",
   "crm_order_shipment_create",
   "crm_sales_order_create_direct",
+  "crm_sales_order_confirm",
   "crm_sales_order_deliver",
   "crm_sales_order_cancel",
   "crm_order_payment_link_send",

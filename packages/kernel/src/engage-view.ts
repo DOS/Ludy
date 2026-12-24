@@ -114,6 +114,7 @@ export async function engageAboutOf(
       return whatsappTemplateSendAbout(trx, orgId, p, query);
     case 'crm.sales_order.deliver_approved':
     case 'crm.sales_order.cancel_approved':
+    case 'crm.sales_order.confirm_approved':
       return salesOrderAbout(trx, orgId, p);
     case 'crm.sales_order.send_payment_link_approved':
       return salesOrderSendPaymentLinkAbout(trx, orgId, p);

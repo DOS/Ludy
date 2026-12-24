@@ -2,11 +2,11 @@
 -- Approval policy, MCP proposal catalog, PDPL erasure, and zero-PII wake registration for
 -- Prepaid Service Package Renewal Outreach (Issue #12506, Wave G2):
 --   1. Restates `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from
---      `20270607130000_ludy_kernel_approval_policy_booking_deposits.sql`, adding
+--      `20270607200000_ludy_kernel_approval_policy_self_service_order.sql`, adding
 --      `'crm.service_pack.send_renewal_approved'` as an Engage twin (owner or admin, four-eyes with
 --      one-person path P10, fresh second factor P11, live: queues one grounded service pack renewal
 --      email via `crm.service_pack.send_renewal` and optional draft renewal quote as the approver).
---      Kept equal to `packages/kernel/src/approval.ts` (`APPROVAL_POLICY_VERSION = 46`) by
+--      Kept equal to `packages/kernel/src/approval.ts` (`APPROVAL_POLICY_VERSION = 47`) by
 --      `proposal-approve-gate.db.test.ts`.
 --   2. Registers `'crm.service_pack.send_renewal_approved'` in `ludy_kernel.mcp_proposal_command`
 --      (`ludy.engage.write`, `crm.service_pack_renewal_send`, `ADR-0051`).
@@ -31,6 +31,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
            p_command IN ('kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                          'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.party.fill_contact_approved', 'kernel.zalo.broadcast_send_approved',
                          'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.sales_order.create_direct_approved', 'crm.sales_order.send_payment_link_approved',
+                         'crm.sales_order.confirm_approved',
                          'crm.event_type.create_approved',
                          'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                          'crm.booking.rebook_invite_approved', 'crm.booking.send_deposit_reminder_approved', 'crm.booking.zns_remind_approved',
@@ -58,6 +59,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                        'kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                        'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.party.fill_contact_approved', 'kernel.zalo.broadcast_send_approved',
                        'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.sales_order.create_direct_approved', 'crm.sales_order.send_payment_link_approved',
+                       'crm.sales_order.confirm_approved',
                        'crm.event_type.create_approved',
                        'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                        'crm.booking.rebook_invite_approved', 'crm.booking.send_deposit_reminder_approved', 'crm.booking.zns_remind_approved',
@@ -76,7 +78,7 @@ INSERT INTO ludy_kernel.mcp_proposal_command (command, scope, kind, adr) VALUES
   ('crm.service_pack.send_renewal_approved', 'ludy.engage.write', 'crm.service_pack_renewal_send', 'ADR-0051')
 ON CONFLICT (command) DO UPDATE SET scope = EXCLUDED.scope, kind = EXCLUDED.kind, adr = EXCLUDED.adr;
 
--- Restate ludy_kernel.engage_proposal_erase_gone() whole from 20270607130000_ludy_kernel_approval_policy_booking_deposits.sql,
+-- Restate ludy_kernel.engage_proposal_erase_gone() whole from 20270607200000_ludy_kernel_approval_policy_self_service_order.sql,
 -- adding 'crm.service_pack.send_renewal_approved' so PDPL erasure of a pack or party blanks payloads
 -- and rejects pending service pack renewal proposals.
 -- migration-lint: cross-module #12506 restate engage_proposal_erase_gone adding crm.service_pack.send_renewal_approved across ludy_crm.customer_service_pack
@@ -184,7 +186,7 @@ BEGIN
                      )
                    ELSE false
                  END
-                 WHEN p.command = 'crm.sales_order.send_payment_link_approved'
+                 WHEN p.command IN ('crm.sales_order.send_payment_link_approved', 'crm.sales_order.confirm_approved')
                       AND pg_catalog.lower(p.payload ->> 'orderId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                       AND NOT EXISTS (
                         SELECT 1
@@ -233,6 +235,7 @@ BEGIN
         'crm.quote.accept_approved',
         'crm.sales_order.create_direct_approved',
         'crm.sales_order.send_payment_link_approved',
+        'crm.sales_order.confirm_approved',
         'crm.booking.create_approved',
         'crm.booking.rebook_invite_approved',
         'crm.booking.send_deposit_reminder_approved',
@@ -433,7 +436,7 @@ BEGIN
                     AND pt.erased_at IS NULL
                 )
                 ELSE false END
-        OR CASE WHEN p.command IN ('crm.whatsapp.template_send_approved', 'crm.sales_order.send_payment_link_approved')
+        OR CASE WHEN p.command IN ('crm.whatsapp.template_send_approved', 'crm.sales_order.send_payment_link_approved', 'crm.sales_order.confirm_approved')
                      AND pg_catalog.lower(p.payload ->> 'orderId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                 THEN NOT EXISTS (
                   SELECT 1
@@ -469,7 +472,7 @@ BEGIN
         decided_by = CASE WHEN p.status = 'pending' THEN NULL ELSE p.decided_by END,
         decision_note = CASE
           WHEN p.status = 'pending' THEN CASE
-            WHEN o.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'crm.custom_field.fill_approved', 'crm.retainer.renewal_approve', 'crm.service_pack.send_renewal_approved') THEN 'party erased'
+            WHEN o.command IN ('crm.booking.create_approved', 'email.contact.invite_approved', 'crm.custom_field.fill_approved', 'crm.retainer.renewal_approve', 'crm.sales_order.confirm_approved', 'crm.service_pack.send_renewal_approved') THEN 'party erased'
             WHEN o.command = 'kernel.party.fill_contact_approved' THEN CASE WHEN o.party_gone THEN 'party erased' ELSE 'conversation erased' END
             WHEN o.command IN ('crm.booking.rebook_invite_approved', 'crm.booking.send_deposit_reminder_approved') THEN 'booking erased'
             WHEN o.command = 'crm.whatsapp.template_send_approved' THEN 'party erased'

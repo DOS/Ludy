@@ -41,6 +41,7 @@ const TOOLS: Record<string, string> = {
   ludy_sales_order_create_direct: 'crm.sales_order.create_direct_approved',
   ludy_sales_order_deliver: 'crm.sales_order.deliver_approved',
   ludy_sales_order_cancel: 'crm.sales_order.cancel_approved',
+  ludy_sales_order_confirm: 'crm.sales_order.confirm_approved',
   ludy_order_send_payment_link: 'crm.sales_order.send_payment_link_approved',
   ludy_crm_service_pack_send_renewal: 'crm.service_pack.send_renewal_approved',
   ludy_crm_custom_field_fill_propose: 'crm.custom_field.fill_approved',
@@ -106,6 +107,7 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_sales_order_create_direct')).toBe('crm');
     expect(module('ludy_sales_order_deliver')).toBe('crm');
     expect(module('ludy_sales_order_cancel')).toBe('crm');
+    expect(module('ludy_sales_order_confirm')).toBe('crm');
     expect(module('ludy_crm_custom_field_fill_propose')).toBe('crm');
     expect(module('ludy_order_zns_notify')).toBe('crm');
     expect(module('ludy_whatsapp_template_send')).toBe('crm');

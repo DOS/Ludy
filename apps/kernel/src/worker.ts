@@ -7337,7 +7337,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (ads) await runAdsDeletions({ runtime: deps.runtime, workerDb: deps.workerDb });
       // The notices the webhook parked (#2303): stored under their connections' orgs, then deleted. Nothing is waiting where
       // no connection has a platform that sends them.
-      const intake = await runConversationIntake({ workerDb: deps.workerDb, runtime: deps.runtime, businessLookup });
+      const intake = await runConversationIntake({
+        workerDb: deps.workerDb,
+        runtime: deps.runtime,
+        businessLookup,
+        wakeEnabled: Boolean(wakeBroker && wakeBroker.id !== 'none'),
+      });
       if (deps.nativePush && intake.stored > 0) void nativePushSweep();
       // Meta's data deletion requests that name conversations (CV6, #2305), the same callback as the Ads one above.
       await runConversationDeletions({ runtime: deps.runtime, workerDb: deps.workerDb });

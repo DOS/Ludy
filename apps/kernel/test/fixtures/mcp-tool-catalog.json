@@ -899,7 +899,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "b6a07251d8464f40708c33871ce483fc3fe1d299913045f2f2becbb77aa2dc47"
+      "outputSchemaSha256": "52b91ec705397d01ededfdbc6c76e79ba7f92bbaced8044d8de03e0d6075e813"
     },
     {
       "name": "ludy_sales_orders_list",
@@ -920,8 +920,8 @@
         "status"
       ],
       "required": [],
-      "inputSchemaSha256": "c699b99642e5ec4b7fa1f3711f86ffb5da87621cda29f8b9e660334761de5cd9",
-      "outputSchemaSha256": "4e498f7c7f2702c045c75b5ba059afb6a2bb24b3550b086207362575574ce7fe"
+      "inputSchemaSha256": "e4969987f9beea03ea110d19db87125f3e9a86bc5598d504d1b492ef2000a380",
+      "outputSchemaSha256": "a8a5ec3abe3541b8ba5a42476eba3cb2d15b856988593373c7b5584df0778b6b"
     },
     {
       "name": "ludy_sales_week_summary",
@@ -3639,7 +3639,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "b6a07251d8464f40708c33871ce483fc3fe1d299913045f2f2becbb77aa2dc47"
+      "outputSchemaSha256": "52b91ec705397d01ededfdbc6c76e79ba7f92bbaced8044d8de03e0d6075e813"
     },
     {
       "name": "ludy_sales_order_cancel",
@@ -3662,6 +3662,27 @@
         "version"
       ],
       "inputSchemaSha256": "f0e4dec79f8ae91af234747d956c9c8d6f3c0d4fdaffacdaa6c13e4d873690e6",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_sales_order_confirm",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "orderId",
+        "version"
+      ],
+      "required": [
+        "orderId",
+        "version"
+      ],
+      "inputSchemaSha256": "f3b9b1e8c1a295067062e34bb6360b376eb32b439aa2841a3be714ba0bd55d83",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
@@ -3739,8 +3760,8 @@
         "status"
       ],
       "required": [],
-      "inputSchemaSha256": "c699b99642e5ec4b7fa1f3711f86ffb5da87621cda29f8b9e660334761de5cd9",
-      "outputSchemaSha256": "4e498f7c7f2702c045c75b5ba059afb6a2bb24b3550b086207362575574ce7fe"
+      "inputSchemaSha256": "e4969987f9beea03ea110d19db87125f3e9a86bc5598d504d1b492ef2000a380",
+      "outputSchemaSha256": "a8a5ec3abe3541b8ba5a42476eba3cb2d15b856988593373c7b5584df0778b6b"
     },
     {
       "name": "ludy_sales_week_summary",
@@ -4553,7 +4574,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "b6a07251d8464f40708c33871ce483fc3fe1d299913045f2f2becbb77aa2dc47"
+      "outputSchemaSha256": "52b91ec705397d01ededfdbc6c76e79ba7f92bbaced8044d8de03e0d6075e813"
     },
     {
       "name": "ludy_sales_orders_list",
@@ -4574,8 +4595,8 @@
         "status"
       ],
       "required": [],
-      "inputSchemaSha256": "c699b99642e5ec4b7fa1f3711f86ffb5da87621cda29f8b9e660334761de5cd9",
-      "outputSchemaSha256": "4e498f7c7f2702c045c75b5ba059afb6a2bb24b3550b086207362575574ce7fe"
+      "inputSchemaSha256": "e4969987f9beea03ea110d19db87125f3e9a86bc5598d504d1b492ef2000a380",
+      "outputSchemaSha256": "a8a5ec3abe3541b8ba5a42476eba3cb2d15b856988593373c7b5584df0778b6b"
     },
     {
       "name": "ludy_sales_week_summary",
@@ -4973,7 +4994,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "b6a07251d8464f40708c33871ce483fc3fe1d299913045f2f2becbb77aa2dc47"
+      "outputSchemaSha256": "52b91ec705397d01ededfdbc6c76e79ba7f92bbaced8044d8de03e0d6075e813"
     },
     {
       "name": "ludy_sales_orders_list",
@@ -4994,8 +5015,8 @@
         "status"
       ],
       "required": [],
-      "inputSchemaSha256": "c699b99642e5ec4b7fa1f3711f86ffb5da87621cda29f8b9e660334761de5cd9",
-      "outputSchemaSha256": "4e498f7c7f2702c045c75b5ba059afb6a2bb24b3550b086207362575574ce7fe"
+      "inputSchemaSha256": "e4969987f9beea03ea110d19db87125f3e9a86bc5598d504d1b492ef2000a380",
+      "outputSchemaSha256": "a8a5ec3abe3541b8ba5a42476eba3cb2d15b856988593373c7b5584df0778b6b"
     },
     {
       "name": "ludy_sales_week_summary",

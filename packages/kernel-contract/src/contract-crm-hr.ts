@@ -450,6 +450,7 @@ import {
   zQuoteDecline,
   zSalesOrder,
   zSalesOrderCancel,
+  zSalesOrderConfirm,
   zSalesOrderCommissionFactsQuery,
   zSalesOrderCommissionFactsResult,
   zSalesOrderCreateDirectRpc,
@@ -551,6 +552,33 @@ import {
   zQuoteApplyPromo,
   zQuoteRemovePromo,
 } from './crm-promo-codes.ts';
+import {
+  zItemBundleCreate,
+  zItemBundleDetail,
+  zItemBundleExpandInput,
+  zItemBundleExpandResult,
+  zItemBundleListQuery,
+  zItemBundleListResult,
+  zItemBundleRef,
+  zItemBundleSetStatus,
+  zItemBundleSummary,
+  zItemBundleUpdate,
+  zPartyPriceListSet,
+  zPartyPriceListSetResult,
+  zPriceListCreate,
+  zPriceListDetail,
+  zPriceListItem,
+  zPriceListItemDelete,
+  zPriceListItemUpsert,
+  zPriceListListQuery,
+  zPriceListListResult,
+  zPriceListRef,
+  zPriceListResolveForPartyInput,
+  zPriceListResolveForPartyResult,
+  zPriceListSetStatus,
+  zPriceListSummary,
+  zPriceListUpdate,
+} from './crm-price-lists.ts';
 import {
   zBoard,
   zBoardQuery,
@@ -1811,6 +1839,7 @@ export const crmContract = {
     commissionFacts: oc
       .input(zSalesOrderCommissionFactsQuery)
       .output(zSalesOrderCommissionFactsResult),
+    confirm: oc.input(zSalesOrderConfirm).output(zSalesOrderSummary),
     cancel: oc.input(zSalesOrderCancel).output(zSalesOrderSummary),
     // A person marks a goods line delivered, or takes the mark back (#2697, #11937, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
     deliver: oc.input(zSalesOrderDeliver.extend({ idempotencyKey: z.uuid().optional() })).output(zSalesOrderDeliveryChanged),
@@ -1909,6 +1938,26 @@ export const crmContract = {
     setStatus: oc.input(zPromoCodeSetStatus).output(zPromoCodeSummary),
     preview: oc.input(zPromoCodePreviewInput).output(zPromoCodePreviewResult),
     draftCopy: oc.input(zPromoCopyDraftInput).output(zPromoCopyDraftOutput),
+  },
+  // Customer-Group & Loyalty-Tier Price Lists and Multi-Line Combo Bundles (#12509, Wave G5).
+  priceLists: {
+    list: oc.input(zPriceListListQuery).output(zPriceListListResult),
+    get: oc.input(zPriceListRef).output(zPriceListDetail),
+    create: oc.input(zPriceListCreate).output(zPriceListSummary),
+    update: oc.input(zPriceListUpdate).output(zPriceListSummary),
+    setStatus: oc.input(zPriceListSetStatus).output(zPriceListSummary),
+    upsertItem: oc.input(zPriceListItemUpsert).output(zPriceListItem),
+    deleteItem: oc.input(zPriceListItemDelete).output(z.strictObject({ deleted: z.boolean() })),
+    setPartyPriceList: oc.input(zPartyPriceListSet).output(zPartyPriceListSetResult),
+    resolveForParty: oc.input(zPriceListResolveForPartyInput).output(zPriceListResolveForPartyResult),
+  },
+  bundles: {
+    list: oc.input(zItemBundleListQuery).output(zItemBundleListResult),
+    get: oc.input(zItemBundleRef).output(zItemBundleDetail),
+    create: oc.input(zItemBundleCreate).output(zItemBundleDetail),
+    update: oc.input(zItemBundleUpdate).output(zItemBundleDetail),
+    setStatus: oc.input(zItemBundleSetStatus).output(zItemBundleSummary),
+    expand: oc.input(zItemBundleExpandInput).output(zItemBundleExpandResult),
   },
 };
 

@@ -64,6 +64,8 @@ export interface LudyCrmSchema {
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.item_bundle': CrmItemBundleTable;
+  'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
@@ -74,6 +76,8 @@ export interface LudyCrmSchema {
   'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
+  'ludy_crm.price_list': CrmPriceListTable;
+  'ludy_crm.price_list_item': CrmPriceListItemTable;
   'ludy_crm.promo_code': CrmPromoCodeTable;
   'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;
@@ -630,6 +634,7 @@ export interface LudySocialSchema {
   'ludy_social.idea_label': SocialIdeaLabelTable;
   'ludy_social.label': SocialLabelTable;
   'ludy_social.landing_page': SocialLandingPageTable;
+  'ludy_social.landing_page_catalog_item': SocialLandingPageCatalogItemTable;
   'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
   'ludy_social.listening_item': SocialListeningItemTable;
@@ -1604,6 +1609,41 @@ export interface CrmImportRowTable {
   custom_fields: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
+/** ludy_crm.item_bundle_line */
+export interface CrmItemBundleLineTable {
+  org_id: string;
+  id: Generated<string>;
+  bundle_id: string;
+  line_no: number;
+  stock_item_id: string | null;
+  quote_preset_id: string | null;
+  description: string;
+  unit: string | null;
+  quantity: Generated<string>;
+  unit_price: string;
+  vat_rate: Generated<string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.item_bundle */
+export interface CrmItemBundleTable {
+  org_id: string;
+  id: Generated<string>;
+  code: string;
+  name: string;
+  description: string | null;
+  currency: Generated<string>;
+  pricing_mode: Generated<string>;
+  bundle_price: string | null;
+  discount_percent: string | null;
+  status: Generated<string>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.loyalty_tier */
 export interface CrmLoyaltyTierTable {
   org_id: string;
@@ -1619,6 +1659,7 @@ export interface CrmLoyaltyTierTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  price_list_id: string | null;
 }
 
 /** ludy_crm.order_zns_template */
@@ -1689,6 +1730,7 @@ export interface CrmPartyProfileTable {
   tags: Generated<string[]>;
   archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   archived_by: string | null;
+  price_list_id: string | null;
 }
 
 /** ludy_crm.party_whatsapp_consent */
@@ -1767,6 +1809,44 @@ export interface CrmPreMeetingBriefTable {
   decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   expires_at: ColumnType<Date, Date | string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.price_list_item */
+export interface CrmPriceListItemTable {
+  org_id: string;
+  id: Generated<string>;
+  price_list_id: string;
+  target_kind: string;
+  stock_item_id: string | null;
+  quote_preset_id: string | null;
+  item_key: string;
+  item_label: string;
+  unit: string | null;
+  min_quantity: Generated<string>;
+  pricing_mode: string;
+  fixed_unit_price: string | null;
+  discount_percent: string | null;
+  floor_unit_price: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.price_list */
+export interface CrmPriceListTable {
+  org_id: string;
+  id: Generated<string>;
+  code: string;
+  name: string;
+  description: string | null;
+  currency: Generated<string>;
+  default_discount_percent: Generated<string>;
+  status: Generated<string>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
@@ -2128,7 +2208,7 @@ export interface CrmSalesOrderTable {
   vat_amount: ColumnType<string, string | undefined, NotGranted>;
   total: ColumnType<string, string | undefined, NotGranted>;
   accepted_via: ColumnType<string | null, string | null, NotGranted>;
-  confirmed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  confirmed_at: ColumnType<Date, Date | string | undefined, Date | string>;
   cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   cancel_reason: string | null;
   version: Generated<number>;
@@ -2155,6 +2235,7 @@ export interface CrmSalesOrderTable {
   promo_code_id: ColumnType<string | null, string | null, NotGranted>;
   promo_code: ColumnType<string | null, string | null, NotGranted>;
   promo_discount_amount: ColumnType<string, string | undefined, NotGranted>;
+  landing_page_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.sales_target */
@@ -11670,6 +11751,29 @@ export interface SocialLabelTable {
   utm_medium: string | null;
 }
 
+/** ludy_social.landing_page_catalog_item */
+export interface SocialLandingPageCatalogItemTable {
+  org_id: string;
+  id: Generated<string>;
+  page_id: string;
+  sort_order: Generated<number>;
+  source_kind: string;
+  source_id: string | null;
+  display_title: string;
+  description: string | null;
+  unit: string | null;
+  media_file_id: string | null;
+  unit_price: string;
+  currency: Generated<string>;
+  vat_rate: Generated<string>;
+  max_qty: Generated<number>;
+  active: Generated<boolean>;
+  created_by: string;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_social.landing_page_submission */
 export interface SocialLandingPageSubmissionTable {
   org_id: string;
@@ -11693,6 +11797,8 @@ export interface SocialLandingPageSubmissionTable {
   referrer_host: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   promo_code_id: string | null;
+  submission_kind: Generated<string>;
+  sales_order_id: string | null;
 }
 
 /** ludy_social.landing_page */
@@ -11729,6 +11835,8 @@ export interface SocialLandingPageTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   web_chat_enabled: Generated<boolean>;
   allow_promo_code: Generated<boolean>;
+  catalog_enabled: Generated<boolean>;
+  checkout_cta_label: string | null;
 }
 
 /** ludy_social.link_preview */

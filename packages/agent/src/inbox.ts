@@ -3703,7 +3703,7 @@ export class InboxReader {
    * for the org's AI cost limit. */
   async overviewSentence(facts: OverviewFacts, onUsage?: (usage: AiUsage) => void): Promise<OverviewSentenceResult> {
     if (overviewQuiet(facts)) return { kind: 'none', code: 'QUIET' };
-    const { output, usage } = await this.generateOverview({ system: overviewInstructions(facts.language), prompt: overviewPrompt(facts) });
+    const { output, usage } = await this.generateOverview({ system: overviewInstructions(facts.language, facts.currency, facts.regime), prompt: overviewPrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkOverviewSentence(facts, output);
   }
@@ -3721,7 +3721,7 @@ export class InboxReader {
   /** Ly's 1-page month-end executive summary (#7930, Wave 64b): aggregate counts, risk score, ratios, and closed codes only (zero PII). */
   async monthEndSummary(facts: MonthEndSummaryFacts, onUsage?: (usage: AiUsage) => void): Promise<MonthEndSummaryResult> {
     const { output, usage } = await this.generateMonthEndSummary({
-      system: monthEndSummaryInstructions(facts.language),
+      system: monthEndSummaryInstructions(facts.language, facts.regime),
       prompt: monthEndSummaryPrompt(facts),
     });
     if (usage) onUsage?.(usage);
@@ -3770,7 +3770,7 @@ export class InboxReader {
    * advice about money, or a promise (cash-forecast.ts). onUsage gets the tokens the call used, for the org's AI cost limit. */
   async cashForecastSentence(facts: CashForecastFacts, onUsage?: (usage: AiUsage) => void): Promise<CashForecastSentenceResult> {
     if (cashForecastQuiet(facts)) return { kind: 'none', code: 'QUIET' };
-    const { output, usage } = await this.generateCashForecast({ system: cashForecastInstructions(facts.language), prompt: cashForecastPrompt(facts) });
+    const { output, usage } = await this.generateCashForecast({ system: cashForecastInstructions(facts.language, facts.currency, facts.regime), prompt: cashForecastPrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkCashForecastSentence(facts, output);
   }
@@ -3816,7 +3816,7 @@ export class InboxReader {
    * it states a number the facts do not hold, a link, claims a step was done, advises an account, sets an account number against the wrong meaning, or is empty or too long (stock-surplus-note.ts). onUsage
    * gets the tokens the call used. */
   async stockSurplusNote(facts: StockSurplusFacts, onUsage?: (usage: AiUsage) => void): Promise<StockSurplusResult> {
-    const { output, usage } = await this.generateStockSurplus({ system: stockSurplusInstructions(facts.language), prompt: stockSurplusPrompt(facts) });
+    const { output, usage } = await this.generateStockSurplus({ system: stockSurplusInstructions(facts.language, facts.currency, facts.regime), prompt: stockSurplusPrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkStockSurplusNote(facts, output);
   }
@@ -3949,7 +3949,7 @@ export class InboxReader {
   /** The finance coworker's one sentence on a bank line the matcher could not settle (#4219), from the date, amount, direction and candidate count only, or why there is none: refused when it states a figure the
    * facts do not hold, a link, advice, a pick of one candidate, or says something was matched, posted, approved or paid (bank-candidates-line.ts). Metered under finance.bank_match_explain. */
   async bankCandidatesLineSentence(facts: BankCandidatesLineFacts, onUsage?: (usage: AiUsage) => void): Promise<BankCandidatesLineResult> {
-    const { output, usage } = await this.generateBankCandidatesLine({ system: bankCandidatesLineInstructions(facts.language), prompt: bankCandidatesLinePrompt(facts) });
+    const { output, usage } = await this.generateBankCandidatesLine({ system: bankCandidatesLineInstructions(facts.language, facts.currency), prompt: bankCandidatesLinePrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkBankCandidatesLineSentence(facts, output);
   }

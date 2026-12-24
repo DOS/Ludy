@@ -4,9 +4,9 @@
 // pick, if the line's words name one. Reads only: it writes nothing, makes no voucher and is not a command. The model call, when there is one, runs in the kernel's RPC outside any transaction and can only choose one
 // of these options (apps/kernel finance-bank-line-account-ai.ts); a person still enters the voucher, and approving it runs finance.voucher.record as before.
 //
-// A line is eligible when it is open (no pending proposal, no posted voucher), its amount is whole dong, and the matcher found no party (no suggested party and no candidate): a line with a party is a settlement
-// of 131 or 331, which the voucher form already proposes. The entity's books must be TT133 or TT99; any other regime has no list and nothing is offered. The options never include a party account, a cash or bank
-// account, an inactive account or an org's own sub-account (the lists name shared chart codes only).
+// A line is eligible when it is open (no pending proposal, no posted voucher), its amount fits the org's book-currency minor units, and the matcher found no party (no suggested party and no candidate): a line
+// with a party is a settlement of AR/AP (131/331 or 1100/2000), which the voucher form already proposes. The entity's books must be a supported bank-line regime (TT133, TT99, US GAAP, UK GAAP, IFRS for SMEs);
+// any other regime has no list and nothing is offered. The options never include a party account, a cash or bank account, an inactive account or an org's own sub-account (the lists name shared chart codes only).
 import { z } from 'zod';
 import { zId, type BankAccountSuggestRead } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -16,13 +16,12 @@ import {
   bankLineAccountCodes,
   bankLineKeywordAccount,
   evaluateBankAccountSuggestionConfidence,
-  type BankLineRegime,
 } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
-import { learnedAccount } from './bank-account-rules.ts';
+import { bankLineRegimeFor, learnedAccount } from './bank-account-rules.ts';
 import { bankLineStates, findBankLine, lineMatchFor, readParties } from './bank-match.ts';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
-import { booksOn, isTt133Books } from './books.ts';
+import { booksOn } from './books.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -46,7 +45,7 @@ export const bankAccountSuggestion = defineQuery({
     const { made } = await lineMatchFor(ctx, line, state, await readParties(ctx), false);
     if (made.suggested !== null || made.candidates.length > 0) return NOTHING;
     const books = await booksOn(ctx, line.legalEntityId, line.date);
-    const regime: BankLineRegime | null = isTt133Books(books) ? 'tt133' : books.regime === 'tt99' ? 'tt99' : null;
+    const regime = bankLineRegimeFor(books);
     if (regime === null) return NOTHING;
     const codes = bankLineAccountCodes(regime, direction);
     const chart = await chartAccounts(ctx, codes, { legalEntityId: line.legalEntityId, date: line.date });

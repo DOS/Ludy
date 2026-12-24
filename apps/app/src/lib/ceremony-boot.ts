@@ -6,6 +6,7 @@ import { AUTH_STORAGE_KEY, accessToken, auth, getConfig, settleCallback } from '
 import { clearRecentItems } from './palette-recents.ts';
 import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { clearAllMeetingHubSavedViews } from './meeting-hub-views.ts';
+import { clearAllMeetingPlaybooks } from './meeting-playbooks.ts';
 import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
 import { stopAndSave } from './recording-controller.ts';
@@ -42,6 +43,7 @@ function defaultSignedOutCleanup(): void {
   clearCustomerPortalLinks();
   clearRecentItems();
   clearAllMeetingHubSavedViews();
+  clearAllMeetingPlaybooks();
   clearShellChromeCache();
   clearAllCreatedDocxWarnings();
   // Nor are this browser's push notices (#1238); the session is gone, so only the browser's subscription ends.

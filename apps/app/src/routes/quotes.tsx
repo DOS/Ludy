@@ -272,6 +272,15 @@ export function QuotesPage() {
         </div>
         {canEdit && (
           <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/$slug/deals"
+              params={{ slug }}
+              search={{ tab: 'pricing' }}
+              className={`inline-flex items-center justify-center rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground hover:bg-accent hover:text-accent-foreground ${PHONE_TARGET}`}
+              data-testid="quotes-workspace-pricing-link"
+            >
+              {t('bundles.manageLink')}
+            </Link>
             <Button
               type="button"
               size="sm"

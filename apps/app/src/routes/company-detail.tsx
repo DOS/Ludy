@@ -34,6 +34,7 @@ import {
 import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
 import { LoyaltyTierBadge, PartyLoyaltyCard } from '../components/loyalty-badge.tsx';
 import { PartyServicePacksCard } from '../components/party-service-packs-card.tsx';
+import { PartyPriceListCard } from '../components/party-price-list-card.tsx';
 import { EditParty } from '../components/party-edit.tsx';
 import {
   PartyDetailWorkspace,
@@ -494,6 +495,13 @@ export function CompanyDetailPage() {
             partyId={company.id}
             partyName={company.name}
             canEdit={canEdit}
+            canManage={canManage}
+          />
+
+          <PartyPriceListCard
+            key={`pricelist-${company.id}`}
+            partyId={company.id}
+            initialPriceListId={company.profile?.priceListId ?? null}
             canManage={canManage}
           />
 

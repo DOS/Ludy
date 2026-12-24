@@ -18,6 +18,7 @@ import {
   zBaseCurrency,
   type ChatOrderSuggested,
   type DirectOrderLineInput,
+  type ItemBundleExpandResult,
   type PromoCodePreviewResult,
   type QuoteStockCatalogItem,
   type SalesOrderSourceChannel,
@@ -38,6 +39,7 @@ import { DeliveryPanel } from './deal-orders.tsx';
 import { OrderPaymentPanel } from './order-payment-panel.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
 import { ProposalSurface } from './proposal-surface.tsx';
+import { ComboBundlePicker } from './combo-bundle-picker.tsx';
 import { financeModuleInstalled, useOrderInvoiceDraft } from './quote-sign-handoff.tsx';
 import { buildStockLineDraft, computeLineStockWarning, QuoteStockPicker } from './quote-stock-picker.tsx';
 import { ErrorText, Field, MoneyText } from './ui.tsx';
@@ -58,6 +60,13 @@ type DirectLineDraft = {
   stockSku: string | null;
   stockOnHand: string | null;
   stockWarning: 'out_of_stock' | 'low_stock' | null;
+  floorUnitPrice?: string | null;
+  // Undiscounted catalog unit price, pre-rule price, and origin so qty-break re-resolution restores pre-rule price when qty drops below break and never compounds discounts.
+  baseUnitPrice?: string | null;
+  initialUnitPrice?: string;
+  priceAppliedByRule?: boolean;
+  priceOrigin?: 'catalog' | 'manual' | 'bundle';
+  lastResolvedQty?: string | null;
 };
 
 type CreateDirectBody = {
@@ -217,6 +226,8 @@ function InboxOrderItem({
   const { locale } = useLocaleSetting();
   const [panel, setPanel] = useState<InboxOrderActionPanel>(null);
   const confirmed = order.status === 'confirmed';
+  const pendingConfirmation = order.status === 'pending_confirmation';
+  const activeOrder = confirmed || pendingConfirmation;
   const channelLabel = sourceChannelBadgeLabel(tOrders, order.sourceChannel);
   const toggle = (next: Exclude<InboxOrderActionPanel, null>) => {
     setPanel((cur) => (cur === next ? null : next));
@@ -227,14 +238,16 @@ function InboxOrderItem({
         <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1">
             <span className="font-semibold text-foreground">{order.number}</span>
-            <Badge variant={confirmed ? 'success' : 'destructive'}>{tOrders(`status.${order.status}`)}</Badge>
+            <Badge variant={confirmed ? 'success' : pendingConfirmation ? 'warning' : 'destructive'}>
+              {tOrders(`status.${order.status}`)}
+            </Badge>
             {channelLabel && <Badge variant="outline">{channelLabel}</Badge>}
-            {confirmed && order.paymentStatus === 'paid' && (
+            {activeOrder && order.paymentStatus === 'paid' && (
               <Badge variant="success" data-testid="inbox-order-payment-paid">
                 {tOrders('paymentLink.paidBadge')}
               </Badge>
             )}
-            {confirmed && order.paymentStatus === 'proposed' && (
+            {activeOrder && order.paymentStatus === 'proposed' && (
               <Badge variant="warning" data-testid="inbox-order-payment-proposed">
                 {tOrders('paymentLink.proposedBadge')}
               </Badge>
@@ -341,6 +354,17 @@ export function InboxDirectOrderSection({
   const orders = ordersQuery.data?.items ?? [];
 
   const [formOpen, setFormOpen] = useState(false);
+  const partyPriceListQuery = useQuery({
+    ...orpc.crm.priceLists.resolveForParty.queryOptions({
+      input: { partyId: partyId ?? '', currency: orgCurrency },
+    }),
+    enabled: !paused && formOpen && partyId !== null,
+    retry: false,
+    staleTime: 30_000,
+  });
+  const activePriceList = partyPriceListQuery.data?.activePriceList ?? null;
+  const hasActivePriceList = activePriceList !== null && activePriceList.source !== 'default';
+  const definitelyNoPriceList = partyPriceListQuery.isSuccess && !hasActivePriceList;
   const [stockPickerOpen, setStockPickerOpen] = useState(false);
   const [buyerName, setBuyerName] = useState(defaultBuyerName);
   const [buyerPhone, setBuyerPhone] = useState('');
@@ -514,11 +538,147 @@ export function InboxDirectOrderSection({
     setValidationError(null);
   };
 
+  const resolveSeqRef = useRef(new Map<number, number>());
+  const [pendingResolveCount, setPendingResolveCount] = useState(0);
+  const [resolvingSubmit, setResolvingSubmit] = useState(false);
+  const activeCurrencyRef = useRef(orgCurrency);
+  activeCurrencyRef.current = orgCurrency;
+  const activePartyRef = useRef(partyId);
+  activePartyRef.current = partyId;
+  const activeConversationRef = useRef(conversationId);
+  activeConversationRef.current = conversationId;
+
+  const applyResolvedPriceForLine = (
+    lineKey: number,
+    req: {
+      stockItemId?: string | null;
+      description?: string | null;
+      unit?: string | null;
+      quantity: string;
+      baseUnitPrice?: string | null;
+    },
+    overwritePrice: boolean,
+  ) => {
+    if (!partyId || definitelyNoPriceList) return;
+    const qtyClean = parseQuantityInput(req.quantity);
+    if (!qtyClean) return;
+    const baseClean = req.baseUnitPrice ? parseUnitPriceInput(req.baseUnitPrice, orgMinorUnits) : null;
+    const reqCurrency = orgCurrency;
+    const reqPartyId = partyId;
+    const reqConversationId = conversationId;
+    const reqSeq = (resolveSeqRef.current.get(lineKey) ?? 0) + 1;
+    resolveSeqRef.current.set(lineKey, reqSeq);
+    setPendingResolveCount((c) => c + 1);
+    void client.crm.priceLists
+      .resolveForParty({
+        partyId: reqPartyId,
+        currency: reqCurrency,
+        lines: [
+          {
+            stockItemId: req.stockItemId ?? null,
+            description: req.description ?? null,
+            unit: req.unit ?? null,
+            quantity: qtyClean,
+            baseUnitPrice: baseClean,
+          },
+        ],
+      })
+      .then((res) => {
+        if (
+          resolveSeqRef.current.get(lineKey) !== reqSeq ||
+          activeCurrencyRef.current !== reqCurrency ||
+          activePartyRef.current !== reqPartyId ||
+          activeConversationRef.current !== reqConversationId
+        ) {
+          return;
+        }
+        const hit = res.resolvedLines[0];
+        if (!hit) return;
+        setLines((prev) =>
+          prev.map((row) => {
+            if (row.key !== lineKey) return row;
+            if (row.priceOrigin !== 'catalog' || parseQuantityInput(row.quantity) !== qtyClean) return row;
+            const nextFloor = hit.floorUnitPrice ?? null;
+            if (overwritePrice && hit.resolvedUnitPrice !== null && hit.appliedRule !== 'none') {
+              return {
+                ...row,
+                unitPrice: hit.resolvedUnitPrice,
+                systemUnitPrice: hit.resolvedUnitPrice,
+                priceAppliedByRule: true,
+                floorUnitPrice: nextFloor,
+                lastResolvedQty: qtyClean,
+              };
+            }
+            if (overwritePrice && row.priceAppliedByRule) {
+              return {
+                ...row,
+                unitPrice: row.initialUnitPrice ?? '',
+                systemUnitPrice: row.initialUnitPrice ?? '',
+                priceAppliedByRule: false,
+                floorUnitPrice: nextFloor,
+                lastResolvedQty: qtyClean,
+              };
+            }
+            return { ...row, floorUnitPrice: nextFloor, lastResolvedQty: qtyClean };
+          }),
+        );
+      })
+      .catch(() => {
+        // Non-blocking price preview lookup.
+      })
+      .finally(() => {
+        setPendingResolveCount((c) => Math.max(0, c - 1));
+      });
+  };
+
+  const insertExpandedBundle = (expanded: ItemBundleExpandResult) => {
+    if (expanded.currency.trim().toUpperCase() !== activeCurrencyRef.current.trim().toUpperCase()) return;
+    linesTouchedRef.current = true;
+    const nextRows: DirectLineDraft[] = expanded.lines.map((l) => ({
+      key: nextDraftKey++,
+      description: l.description,
+      unit: l.unit ?? '',
+      quantity: l.quantity,
+      unitPrice: l.unitPrice,
+      systemUnitPrice: l.unitPrice,
+      vatRate: l.vatRate,
+      stockItemId: l.stockItemId,
+      stockSku: null,
+      stockOnHand: null,
+      stockWarning: null,
+      floorUnitPrice: l.floorUnitPrice,
+      baseUnitPrice: null,
+      priceOrigin: 'bundle',
+      lastResolvedQty: l.quantity,
+    }));
+    setLines((prev) => {
+      const onlyBlank = prev.length === 1 && prev[0]!.description.trim() === '' && prev[0]!.unitPrice.trim() === '';
+      if (onlyBlank) return nextRows.slice(0, QUOTE_LINES_MAX);
+      return [...prev, ...nextRows].slice(0, QUOTE_LINES_MAX);
+    });
+    setValidationError(null);
+  };
+
+  const expandSuggestedBundleMutation = useMutation({
+    mutationFn: (bundleId: string) =>
+      client.crm.bundles.expand({
+        bundleId,
+        ...(partyId ? { partyId } : {}),
+        currency: orgCurrency,
+      }),
+    onSuccess: (expanded) => {
+      insertExpandedBundle(expanded);
+      setSuggestionApplied(true);
+    },
+    onError: (err) => setSuggestError(err),
+  });
+
   const insertStockItem = (item: QuoteStockCatalogItem) => {
     linesTouchedRef.current = true;
     const built = buildStockLineDraft(item, orgCurrency, defaultVat);
+    const newKey = nextDraftKey++;
     const nextRow: DirectLineDraft = {
-      key: nextDraftKey++,
+      key: newKey,
       description: built.description,
       unit: built.unit ?? '',
       quantity: built.quantity,
@@ -529,6 +689,13 @@ export function InboxDirectOrderSection({
       stockSku: built.stockSku,
       stockOnHand: built.stockOnHand ?? null,
       stockWarning: built.stockWarning,
+      floorUnitPrice: null,
+      // Never use lastSoldPrice as a percentage base (it may already be discounted); only fixed price-list rules override stock lines.
+      baseUnitPrice: null,
+      initialUnitPrice: built.unitPrice,
+      priceAppliedByRule: false,
+      priceOrigin: 'catalog',
+      lastResolvedQty: null,
     };
     setLines((prev) => {
       const onlyBlank = prev.length === 1 && prev[0]!.description.trim() === '' && prev[0]!.unitPrice.trim() === '';
@@ -537,6 +704,17 @@ export function InboxDirectOrderSection({
       return [...prev, nextRow];
     });
     setValidationError(null);
+    applyResolvedPriceForLine(
+      newKey,
+      {
+        stockItemId: built.stockItemId,
+        description: built.description,
+        unit: built.unit || null,
+        quantity: built.quantity,
+        baseUnitPrice: null,
+      },
+      true,
+    );
   };
 
   const applySuggestion = () => {
@@ -564,6 +742,10 @@ export function InboxDirectOrderSection({
           stockSku: l.stockSku ?? null,
           stockOnHand: l.stockOnHand ?? null,
           stockWarning: l.stockWarning ?? null,
+          floorUnitPrice: l.floorUnitPrice ?? null,
+          baseUnitPrice: null,
+          priceOrigin: 'manual',
+          lastResolvedQty: l.quantity,
         })),
       );
     }
@@ -575,15 +757,105 @@ export function InboxDirectOrderSection({
     setValidationError(null);
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const flushUnresolvedCatalogLines = async (): Promise<
+    { ok: true; lines: DirectLineDraft[]; priceChanged: boolean } | { ok: false; error: unknown }
+  > => {
+    if (!partyId || definitelyNoPriceList) return { ok: true, lines, priceChanged: false };
+    const dirtyEntries: Array<{ row: DirectLineDraft; qtyClean: string; baseClean: string | null }> = [];
+    for (const row of lines) {
+      if (row.priceOrigin !== 'catalog') continue;
+      const qtyClean = parseQuantityInput(row.quantity);
+      if (!qtyClean || qtyClean === (row.lastResolvedQty ?? '')) continue;
+      const baseClean = row.baseUnitPrice ? parseUnitPriceInput(row.baseUnitPrice, orgMinorUnits) : null;
+      dirtyEntries.push({ row, qtyClean, baseClean });
+    }
+    if (dirtyEntries.length === 0) return { ok: true, lines, priceChanged: false };
+    const reqCurrency = orgCurrency;
+    const reqPartyId = partyId;
+    const reqConversationId = conversationId;
+    setResolvingSubmit(true);
+    try {
+      const res = await client.crm.priceLists.resolveForParty({
+        partyId: reqPartyId,
+        currency: reqCurrency,
+        lines: dirtyEntries.map(({ row, qtyClean, baseClean }) => ({
+          lineKey: String(row.key),
+          stockItemId: row.stockItemId ?? null,
+          description: row.description || null,
+          unit: row.unit.trim() || null,
+          quantity: qtyClean,
+          baseUnitPrice: baseClean,
+        })),
+      });
+      if (
+        activeCurrencyRef.current !== reqCurrency ||
+        activePartyRef.current !== reqPartyId ||
+        activeConversationRef.current !== reqConversationId
+      ) {
+        return { ok: false, error: new Error('Conversation or currency changed during price resolution') };
+      }
+      const hitsByKey = new Map(res.resolvedLines.map((h) => [h.lineKey, h]));
+      const qtyByKey = new Map(dirtyEntries.map((d) => [String(d.row.key), d.qtyClean]));
+      let priceChanged = false;
+      const updated = lines.map((row) => {
+        const hit = hitsByKey.get(String(row.key));
+        const qtyClean = qtyByKey.get(String(row.key));
+        if (!hit || !qtyClean || row.priceOrigin !== 'catalog') return row;
+        const nextFloor = hit.floorUnitPrice ?? null;
+        if (hit.resolvedUnitPrice !== null && hit.appliedRule !== 'none') {
+          if (hit.resolvedUnitPrice !== row.unitPrice) priceChanged = true;
+          return {
+            ...row,
+            unitPrice: hit.resolvedUnitPrice,
+            systemUnitPrice: hit.resolvedUnitPrice,
+            priceAppliedByRule: true,
+            floorUnitPrice: nextFloor,
+            lastResolvedQty: qtyClean,
+          };
+        }
+        if (row.priceAppliedByRule) {
+          const restoredPrice = row.initialUnitPrice ?? '';
+          if (restoredPrice !== row.unitPrice) priceChanged = true;
+          return {
+            ...row,
+            unitPrice: restoredPrice,
+            systemUnitPrice: restoredPrice,
+            priceAppliedByRule: false,
+            floorUnitPrice: nextFloor,
+            lastResolvedQty: qtyClean,
+          };
+        }
+        return { ...row, floorUnitPrice: nextFloor, lastResolvedQty: qtyClean };
+      });
+      setLines(updated);
+      return { ok: true, lines: updated, priceChanged };
+    } catch (err) {
+      return { ok: false, error: err };
+    } finally {
+      setResolvingSubmit(false);
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (pendingResolveCount > 0 || resolvingSubmit) return;
     const cleanedName = buyerName.trim();
     if (!partyId && cleanedName === '') {
       setValidationError(t('buyerNameRequired'));
       return;
     }
+    const flushed = await flushUnresolvedCatalogLines();
+    if (!flushed.ok) {
+      setValidationError(errorMessage(flushed.error));
+      return;
+    }
+    if (flushed.priceChanged) {
+      setValidationError(t('priceUpdatedReview'));
+      return;
+    }
+    const effectiveLines = flushed.lines;
     const prepared: DirectOrderLineInput[] = [];
-    for (const line of lines) {
+    for (const line of effectiveLines) {
       const desc = line.description.trim();
       const qty = parseQuantityInput(line.quantity);
       const price = resolveLineUnitPrice(line, orgMinorUnits);
@@ -681,7 +953,21 @@ export function InboxDirectOrderSection({
             onSubmit={handleSubmit}
           >
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <h4 className="text-xs font-semibold text-foreground">{t('formTitle')}</h4>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h4 className="text-xs font-semibold text-foreground">{t('formTitle')}</h4>
+                {hasActivePriceList && activePriceList && (
+                  <Badge variant="secondary" data-testid="inbox-order-price-list-badge">
+                    {activePriceList.source === 'loyalty_tier_price_list'
+                      ? t('priceListLoyaltyBadge', {
+                          name: activePriceList.priceListName ?? activePriceList.priceListCode ?? '',
+                          tier: activePriceList.loyaltyTierName ?? '',
+                        })
+                      : t('priceListContactBadge', {
+                          name: activePriceList.priceListName ?? activePriceList.priceListCode ?? '',
+                        })}
+                  </Badge>
+                )}
+              </div>
               <Button
                 type="button"
                 size="sm"
@@ -721,6 +1007,53 @@ export function InboxDirectOrderSection({
                 <p className="text-xs text-foreground" role="status" data-testid="inbox-order-suggest-state" data-state={suggestion.ai}>
                   {t(`suggest.state.${suggestion.ai}`)}
                 </p>
+              )}
+              {suggestion?.appliedPriceList && suggestion.appliedPriceList.source !== 'default' && (
+                <div className="flex flex-wrap items-center gap-1" data-testid="inbox-order-suggest-price-list">
+                  <Badge variant="secondary">
+                    {suggestion.appliedPriceList.source === 'loyalty_tier_price_list'
+                      ? t('priceListLoyaltyBadge', {
+                          name: suggestion.appliedPriceList.priceListName ?? suggestion.appliedPriceList.priceListCode ?? '',
+                          tier: suggestion.appliedPriceList.loyaltyTierName ?? '',
+                        })
+                      : t('priceListContactBadge', {
+                          name: suggestion.appliedPriceList.priceListName ?? suggestion.appliedPriceList.priceListCode ?? '',
+                        })}
+                  </Badge>
+                </div>
+              )}
+              {suggestion?.suggestedBundles && suggestion.suggestedBundles.length > 0 && (
+                <div className="space-y-1" data-testid="inbox-order-suggest-bundles">
+                  <p className="text-xs font-medium text-foreground">{t('suggest.bundlesTitle')}</p>
+                  <ul className="space-y-1">
+                    {suggestion.suggestedBundles.map((b) => (
+                      <li
+                        key={b.bundleId}
+                        className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-border/70 bg-background p-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-foreground">{b.name}</span>{' '}
+                          <Badge variant="outline">{b.code}</Badge>
+                          <p className="text-muted-foreground tabular-nums">
+                            {formatMoney(b.estimatedTotal, locale, b.currency)}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={TOUCH_BUTTON}
+                          loading={expandSuggestedBundleMutation.isPending}
+                          disabled={lines.length + b.lineCount > QUOTE_LINES_MAX}
+                          onClick={() => expandSuggestedBundleMutation.mutate(b.bundleId)}
+                          data-testid={`inbox-order-insert-bundle-${b.code}`}
+                        >
+                          {t('suggest.insertBundle')}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
               {suggestion?.suggestedPromo && (
                 <div className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-border/70 bg-background p-2 text-xs" data-testid="inbox-order-suggested-promo">
@@ -794,6 +1127,13 @@ export function InboxDirectOrderSection({
                               ? `${formatMoney(line.unitPrice, locale, orgCurrency)}${line.priceFrom ? ` (${t(`suggest.priceFrom.${line.priceFrom}`)})` : ''}`
                               : t('suggest.priceEmpty')}
                           </p>
+                          {line.belowFloor && line.floorUnitPrice && (
+                            <Badge variant="warning" className="mt-1" data-testid="inbox-order-suggest-below-floor">
+                              {t('belowFloorWarning', {
+                                floor: formatMoney(line.floorUnitPrice, locale, orgCurrency),
+                              })}
+                            </Badge>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -892,6 +1232,14 @@ export function InboxDirectOrderSection({
               </div>
             )}
 
+            <ComboBundlePicker
+              compact
+              partyId={partyId}
+              currency={orgCurrency}
+              room={QUOTE_LINES_MAX - lines.length}
+              onInsert={insertExpandedBundle}
+            />
+
             <div className="space-y-2" data-testid="inbox-order-lines">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-foreground">{t('linesTitle')}</span>
@@ -944,6 +1292,25 @@ export function InboxDirectOrderSection({
                       inputMode="decimal"
                       value={line.quantity}
                       onChange={(e) => updateLine(line.key, { quantity: e.target.value })}
+                      onBlur={() => {
+                        if (
+                          !definitelyNoPriceList &&
+                          line.priceOrigin === 'catalog' &&
+                          parseQuantityInput(line.quantity) !== (line.lastResolvedQty ?? '')
+                        ) {
+                          applyResolvedPriceForLine(
+                            line.key,
+                            {
+                              stockItemId: line.stockItemId,
+                              description: line.description,
+                              unit: line.unit.trim() || null,
+                              quantity: line.quantity,
+                              baseUnitPrice: line.baseUnitPrice ?? null,
+                            },
+                            true,
+                          );
+                        }
+                      }}
                       data-testid={`inbox-order-line-qty-${index}`}
                     />
                     <Input
@@ -961,7 +1328,7 @@ export function InboxDirectOrderSection({
                       placeholder={t('linePricePlaceholder', { currency: orgCurrency })}
                       inputMode="decimal"
                       value={line.unitPrice}
-                      onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })}
+                      onChange={(e) => updateLine(line.key, { unitPrice: e.target.value, priceOrigin: 'manual', priceAppliedByRule: false })}
                       data-testid={`inbox-order-line-price-${index}`}
                     />
                     <NativeSelect
@@ -980,6 +1347,21 @@ export function InboxDirectOrderSection({
                       ))}
                     </NativeSelect>
                   </div>
+                  {line.floorUnitPrice && (() => {
+                    const parsedPrice = resolveLineUnitPrice(line, orgMinorUnits);
+                    if (!parsedPrice) return null;
+                    if (!new Decimal(parsedPrice).lessThan(new Decimal(line.floorUnitPrice))) return null;
+                    return (
+                      <Badge
+                        variant="warning"
+                        data-testid={`inbox-order-line-below-floor-${index}`}
+                      >
+                        {t('belowFloorWarning', {
+                          floor: formatMoney(line.floorUnitPrice, locale, orgCurrency),
+                        })}
+                      </Badge>
+                    );
+                  })()}
                   {(() => {
                     const effectiveWarning =
                       line.stockOnHand !== null
@@ -1071,7 +1453,7 @@ export function InboxDirectOrderSection({
               type="submit"
               size="sm"
               className={`w-full ${TOUCH_BUTTON}`}
-              loading={createMutation.isPending}
+              loading={createMutation.isPending || pendingResolveCount > 0 || resolvingSubmit}
               data-testid="inbox-order-submit"
             >
               {t('submit')}

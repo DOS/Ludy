@@ -3,6 +3,7 @@
 // quantity is a decimal string, never a number; the totals are computed by the command from the lines (the rule of @ludy/l10n-vn, the one an e-invoice draft
 // uses), never taken from the caller.
 import { z } from 'zod';
+import { zResolvedPartyPriceListInfo, zSuggestedBundle } from './crm-price-lists.ts';
 import type { PublicPaymentCollectionView } from './payment-collection.ts';
 import { zBaseCurrency, zId, zLocalizationPack, type LocalizationPack } from './schemas.ts';
 
@@ -499,7 +500,7 @@ export type QuotePublicDeclinedEventPayload = z.infer<typeof zQuotePublicDecline
 // it does with AI off. A line's price is empty when no source holds one; priceFrom says where a price came from.
 export const QUOTE_SUGGEST_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused', 'words_off', 'no_text'] as const;
 export type QuoteSuggestState = (typeof QUOTE_SUGGEST_STATES)[number];
-export const QUOTE_PRICE_FROM = ['earlier', 'preset', 'message', 'deal'] as const;
+export const QUOTE_PRICE_FROM = ['earlier', 'preset', 'message', 'deal', 'price_list'] as const;
 export const QUOTE_STOCK_WARNING_KINDS = ['out_of_stock', 'low_stock'] as const;
 export type QuoteStockWarningKind = (typeof QUOTE_STOCK_WARNING_KINDS)[number];
 export const QUOTE_STOCK_CATALOG_PAGE_SIZE = 25;
@@ -519,8 +520,17 @@ export const zQuoteSuggestedLine = z.strictObject({
   stockOnHand: z.string().nullable().optional(),
   stockWarning: z.enum(QUOTE_STOCK_WARNING_KINDS).nullable().optional(),
   stockProvisional: z.boolean().optional(),
+  // Deterministic Customer Price List / Loyalty Tier & floor-price check (#12509, Wave G5).
+  floorUnitPrice: z.string().nullable().optional(),
+  belowFloor: z.boolean().optional(),
+  matchedMinQuantity: z.string().nullable().optional(),
 });
-export const zQuoteSuggested = z.strictObject({ ai: z.enum(QUOTE_SUGGEST_STATES), lines: z.array(zQuoteSuggestedLine) });
+export const zQuoteSuggested = z.strictObject({
+  ai: z.enum(QUOTE_SUGGEST_STATES),
+  lines: z.array(zQuoteSuggestedLine),
+  appliedPriceList: zResolvedPartyPriceListInfo.nullable().optional(),
+  suggestedBundles: z.array(zSuggestedBundle).optional(),
+});
 export type QuoteSuggested = z.infer<typeof zQuoteSuggested>;
 
 // Bounded read-only Finance stock catalog lookup for CRM Quote Editor (#11934, docs/plan/crm-quotes.md sections 2, 4.2, 5, 10).
@@ -611,6 +621,7 @@ export type QuotePresetArchive = z.infer<typeof zQuotePresetArchive>;
 
 export const zQuotePresetListQuery = z.strictObject({
   includeArchived: z.boolean().optional(),
+  ids: z.array(zId).max(200).optional(),
   q: z.string().trim().max(100).optional(),
   limit: z.number().int().min(1).max(200).optional(),
   offset: z.number().int().min(0).max(10000).optional(),

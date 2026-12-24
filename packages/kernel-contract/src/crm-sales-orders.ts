@@ -3,6 +3,8 @@
 // frozen sales order; the order is handed to Kế toán as facts (`SalesOrderHandoff`) that a person turns into an e-invoice draft with Kế toán's own command. Every amount and
 // quantity is a decimal string, never a number. No agent holds a command of this file.
 import { z } from 'zod';
+import { zPartyLoyaltyCompact } from './crm-loyalty.ts';
+import { zResolvedPartyPriceListInfo, zSuggestedBundle } from './crm-price-lists.ts';
 import {
   zChatOrderSuggestedPromo,
   zPromoCodeValue,
@@ -29,9 +31,9 @@ import { zPublicPaymentCollectionView, type PublicPaymentCollectionView } from '
 import { zBaseCurrency, zId, type LocalizationPack } from './schemas.ts';
 
 // The sets are the product's: the CHECK constraints of ludy_crm.sales_order say the same (packages/db/test/check-unions.db.test.ts compares them).
-export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
+export const SALES_ORDER_STATUSES = ['pending_confirmation', 'confirmed', 'cancelled'] as const;
 export type SalesOrderStatus = (typeof SALES_ORDER_STATUSES)[number];
-// Source channel of a direct chat-commerce sales order (#12121): closed union of Inbox conversation providers.
+// Source channel of a direct chat-commerce or self-service landing-page sales order (#12121, #12504).
 export const SALES_ORDER_SOURCE_CHANNELS = [
   'zalo_oa',
   'facebook_page',
@@ -45,6 +47,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'email',
   'bio_inquiry',
   'web_chat',
+  'landing_page',
   'sandbox',
 ] as const;
 export type SalesOrderSourceChannel = (typeof SALES_ORDER_SOURCE_CHANNELS)[number];
@@ -120,6 +123,8 @@ export const zQuoteDecided = z.strictObject({ quoteId: z.string(), status: z.enu
 export type QuoteDecided = z.infer<typeof zQuoteDecided>;
 
 export const zSalesOrderRef = z.strictObject({ orderId: zId });
+export const zSalesOrderConfirm = z.strictObject({ orderId: zId, version: z.number().int().min(1) });
+export type SalesOrderConfirm = z.infer<typeof zSalesOrderConfirm>;
 export const zSalesOrderCancel = z.strictObject({ orderId: zId, version: z.number().int().min(1), reason: z.string().trim().min(1).max(SALES_ORDER_REASON_MAX) });
 // A person marks a goods line of a confirmed order delivered (full remaining quantity by default, or a positive partial quantity up to remaining; today in Vietnam's calendar
 // by default, not before the order's day, never after today) or takes back a specific delivery (a reversing row, never a deletion) and may re-deliver up to remaining quantity (#2697, #11937, ADR-0050 point 4).
@@ -189,7 +194,9 @@ export const zSalesOrderSummary = z.strictObject({
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).nullable().optional(),
   acceptedEnvelopeId: z.string().nullable().optional(),
   conversationId: z.string().nullable().optional(),
+  landingPageId: z.string().nullable().optional(),
   sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).nullable().optional(),
+  partyLoyalty: zPartyLoyaltyCompact.nullable().optional(),
   paymentCode: z.string().nullable().optional(),
   paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES).optional(),
   paymentProposedAt: z.string().nullable().optional(),
@@ -350,7 +357,7 @@ export type SalesOrderCreateDirectProposal = z.infer<typeof zSalesOrderCreateDir
 
 // Dy's tainted order draft extracted from recent inbound customer messages in an Inbox conversation (#12121):
 // read-only, metered under crm.chat_order_suggest, never writes to the database; human reviews and submits.
-export const CHAT_ORDER_PRICE_FROM = ['earlier', 'preset', 'message', 'catalog'] as const;
+export const CHAT_ORDER_PRICE_FROM = ['earlier', 'preset', 'message', 'catalog', 'price_list'] as const;
 export type ChatOrderPriceFrom = (typeof CHAT_ORDER_PRICE_FROM)[number];
 
 export const zChatOrderSuggestInput = z.strictObject({
@@ -371,6 +378,9 @@ export const zChatOrderSuggestedLine = z.strictObject({
   stockOnHand: z.string().nullable().optional(),
   stockWarning: z.enum(QUOTE_STOCK_WARNING_KINDS).nullable().optional(),
   stockProvisional: z.boolean().optional(),
+  floorUnitPrice: z.string().nullable().optional(),
+  belowFloor: z.boolean().optional(),
+  matchedMinQuantity: z.string().nullable().optional(),
 });
 export type ChatOrderSuggestedLine = z.infer<typeof zChatOrderSuggestedLine>;
 
@@ -383,6 +393,8 @@ export const zChatOrderSuggested = z.strictObject({
   citedMessageId: z.string().nullable(),
   lines: z.array(zChatOrderSuggestedLine),
   suggestedPromo: zChatOrderSuggestedPromo.nullable().optional(),
+  appliedPriceList: zResolvedPartyPriceListInfo.nullable().optional(),
+  suggestedBundles: z.array(zSuggestedBundle).optional(),
 });
 export type ChatOrderSuggested = z.infer<typeof zChatOrderSuggested>;
 
@@ -479,6 +491,7 @@ export const zSalesOrderCommissionFact = z.strictObject({
   createdBy: z.uuid().nullable(),
   orderDate: z.string(),
   status: z.enum(SALES_ORDER_STATUSES),
+  sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).nullable().optional(),
   currency: z.string().optional(),
   subtotal: z.string(),
   vatAmount: z.string(),

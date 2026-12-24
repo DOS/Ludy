@@ -328,8 +328,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 43 (#12304, Wave E2, graduated from Step 0 #12317): the worker-raised proposal command for Dy's recurring retainer renewal quote and check-in (`crm.retainer.renewal_approve`).
     // 44 (#12303, Wave E1, graduated from Step 0 #12323): the proposal-only twin for Dy to propose sending a Sales Order payment/tracking link reminder in Inbox (`crm.sales_order.send_payment_link_approved`).
     // 45 (#12388, Wave F2, graduated from Step 0 #12401): the proposal-only twin for Dy to propose sending a booking deposit payment reminder (`crm.booking.send_deposit_reminder_approved`).
-    // 46 (#12506, Wave G2, graduated from Step 0 #12528): the proposal-only twin for Dy to propose sending a prepaid service package renewal reminder/offer (`crm.service_pack.send_renewal_approved`).
-    // 46/47 (#12504, Wave G1, Step 0): conditional pin for `crm.sales_order.confirm_approved` until Wave G1 Step 1 merges.
+    // 46 (#12504, Wave G1, graduated from Step 0 #12533): the proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order (`crm.sales_order.confirm_approved`).
+    // 47 (#12506, Wave G2, graduated from Step 0 #12528): the proposal-only twin for Dy to propose sending a prepaid service package renewal reminder/offer (`crm.service_pack.send_renewal_approved`).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -350,9 +350,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.retainer.renewal_approve')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.send_payment_link_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.booking.send_deposit_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.confirm_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved')).toBe(true);
-    const hasSalesOrderConfirmProposal = registeredPolicies.some((p) => p.command === 'crm.sales_order.confirm_approved');
-    const expectedPolicyVersion = 46 + Number(hasSalesOrderConfirmProposal);
+    const expectedPolicyVersion = 47;
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

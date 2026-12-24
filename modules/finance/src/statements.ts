@@ -1177,10 +1177,22 @@ export async function comparedStatements(ctx: QueryContext, periodText: string, 
       lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime, bookCurrency),
       previous: comparedPeriod(plan?.previous ?? null, sums.previous, legalEntityId, regime, bookCurrency),
     };
+    const variance = buildStatementsVariance({
+      regime,
+      bookCurrency,
+      b01Lines: body.b01.lines,
+      b01StartOfYearAmounts: comparison.startOfYear?.amounts ?? null,
+      b02Lines: body.b02.lines,
+      b02LastYearAmounts: comparison.lastYear?.amounts ?? null,
+      b02PreviousAmounts: comparison.previous?.amounts ?? null,
+      b03Lines: body.b03?.lines,
+      b03LastYearAmounts: body.b03?.lastYear?.amounts ?? null,
+    });
     return {
       ...body,
       ...(unit ? { unit } : {}),
       comparison,
+      variance,
     };
   }
   const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId, bookCurrency), legalEntityId, start, bookCurrency, setup!);
@@ -1191,6 +1203,7 @@ export async function comparedStatements(ctx: QueryContext, periodText: string, 
   };
   const variance = buildStatementsVariance({
     regime,
+    bookCurrency,
     b01Lines: body.b01.lines,
     b01StartOfYearAmounts: comparison.startOfYear?.amounts ?? null,
     b02Lines: body.b02.lines,
