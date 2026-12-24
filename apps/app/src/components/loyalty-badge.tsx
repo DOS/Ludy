@@ -442,7 +442,7 @@ export function PartyLoyaltyCard({
                 loading={overrideMutation.isPending}
                 data-testid="party-loyalty-override-save"
               >
-                {tCommon('save')}
+                {t('saveAction')}
               </Button>
             </DialogFooter>
           </form>

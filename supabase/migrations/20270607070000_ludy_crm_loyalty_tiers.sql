@@ -99,6 +99,68 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ludy_crm.party_loyalty TO ludy_tenant;
 -- ============================================================================
 -- 2b. Idempotent backfill for existing confirmed sales orders (tier_upgraded_at = NULL)
 -- ============================================================================
+-- Seed default loyalty_tier rows for pre-upgrade orgs that already have confirmed orders in base_currency
+-- (only when the org has no loyalty_tier rows yet) so backfilled party_loyalty rows and crm.wake.loyalty
+-- near-tier signals immediately have real loyalty_tier UUIDs without touching brand-new empty orgs.
+-- migration-lint: cross-module #12391 reads ludy_kernel.tenant to seed default ludy_crm.loyalty_tier rows for pre-upgrade orgs with confirmed sales orders
+INSERT INTO ludy_crm.loyalty_tier (
+  org_id,
+  id,
+  code,
+  name,
+  min_spend,
+  currency,
+  window_mode,
+  accent_color,
+  position,
+  created_by,
+  created_at,
+  updated_by,
+  updated_at
+)
+SELECT
+  o.org_id,
+  pg_catalog.gen_random_uuid(),
+  d.code,
+  d.name,
+  d.min_spend,
+  o.base_currency,
+  'rolling_12m',
+  d.accent_color,
+  d.position,
+  NULL,
+  now(),
+  NULL,
+  now()
+FROM (
+  SELECT DISTINCT so.org_id, t.base_currency
+  FROM ludy_crm.sales_order so
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = so.org_id
+  WHERE so.status = 'confirmed'
+    AND so.cancelled_at IS NULL
+    AND so.currency = t.base_currency
+    AND NOT EXISTS (
+      SELECT 1 FROM ludy_crm.loyalty_tier existing WHERE existing.org_id = so.org_id
+    )
+) o
+CROSS JOIN LATERAL (
+  SELECT *
+  FROM (
+    VALUES
+      ('VND', 'member', 'Thành viên', 0::numeric(20,4), 'slate', 0),
+      ('VND', 'silver', 'Bạc', 5000000::numeric(20,4), 'sky', 1),
+      ('VND', 'gold', 'Vàng', 20000000::numeric(20,4), 'amber', 2),
+      ('VND', 'vip', 'VIP', 50000000::numeric(20,4), 'violet', 3),
+      ('OTHER', 'member', 'Member', 0::numeric(20,4), 'slate', 0),
+      ('OTHER', 'silver', 'Silver', 200::numeric(20,4), 'sky', 1),
+      ('OTHER', 'gold', 'Gold', 800::numeric(20,4), 'amber', 2),
+      ('OTHER', 'vip', 'VIP', 2000::numeric(20,4), 'violet', 3)
+  ) AS defs(bucket, code, name, min_spend, accent_color, position)
+  WHERE defs.bucket = CASE WHEN pg_catalog.upper(o.base_currency) = 'VND' THEN 'VND' ELSE 'OTHER' END
+) d
+ON CONFLICT (org_id, code) DO NOTHING;
+
 -- migration-lint: cross-module #12391 reads ludy_kernel.tenant and ludy_kernel.party to backfill initial ludy_crm.party_loyalty rollups for pre-existing confirmed sales orders
 INSERT INTO ludy_crm.party_loyalty (
   org_id,
@@ -132,11 +194,11 @@ SELECT
   agg.order_count,
   agg.window_order_count,
   agg.last_order_at,
-  NULL,
+  lt.id,
   agg.tier_code,
   NULL,
   NULL,
-  NULL,
+  lt.id,
   agg.tier_code,
   NULL,
   NULL,
@@ -180,6 +242,9 @@ FROM (
     AND so.currency = t.base_currency
   GROUP BY so.org_id, COALESCE(p.duplicate_of, so.party_id), t.base_currency
 ) agg
+LEFT JOIN ludy_crm.loyalty_tier lt
+  ON lt.org_id = agg.org_id
+ AND lt.code = agg.tier_code
 ON CONFLICT (org_id, party_id) DO NOTHING;
 
 -- ============================================================================
@@ -197,7 +262,7 @@ ON CONFLICT (type) DO NOTHING;
 -- 4. Restate ludy_kernel.org_purge(integer) whole to include party_loyalty
 --    and loyalty_tier ahead of party_profile and party (#12391).
 -- ============================================================================
--- migration-lint: cross-module #12391 org_purge restates the full cross-module table list from 20270607050000_ludy_kernel_web_chat_widget.sql to delete ludy_crm.party_loyalty and ludy_crm.loyalty_tier ahead of party_profile
+-- migration-lint: cross-module #12391 org_purge restates the full cross-module table list from 20270607060000_ludy_projects_subcontracts.sql to delete ludy_crm.party_loyalty and ludy_crm.loyalty_tier ahead of party_profile
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -264,6 +329,7 @@ DECLARE
     'ludy_finance.ad_invoice_posting', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
+    'ludy_projects.project_subcontract_cert', 'ludy_projects.project_subcontract',
     'ludy_projects.project_site_log_photo', 'ludy_projects.project_site_log',
     'ludy_projects.project_deliverable_proof_pin', 'ludy_projects.project_deliverable_proof_revision', 'ludy_projects.project_deliverable_proof',
     'ludy_projects.project_snag', 'ludy_projects.project_warranty',

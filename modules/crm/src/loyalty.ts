@@ -708,6 +708,7 @@ export async function recomputePartyLoyaltyInTrx(
     prevEffectiveCode = resolveLoyaltyTierProgress(tiers, prevQualifying, manualTier?.code ?? null).effectiveTier.code;
   }
   const prevMin = minSpends.get(prevEffectiveCode) ?? baseMin;
+  const storedPrevMin = minSpends.get(existing?.effective_tier_code ?? baseCode) ?? baseMin;
   const newMin = minSpends.get(resolved.effectiveTier.code) ?? baseMin;
 
   let previousTierCode = existing?.previous_tier_code ?? null;
@@ -722,8 +723,9 @@ export async function recomputePartyLoyaltyInTrx(
       previousTierCode = null;
       tierUpgradedAt = null;
     }
-  } else if (newMin.lt(prevMin)) {
-    // Clear prior upgrade marker on downgrade (e.g. cancelled order or cleared override) so stale upgrade wakes never fire.
+  } else if (newMin.lt(prevMin) || newMin.lt(storedPrevMin)) {
+    // Clear prior upgrade marker on downgrade (e.g. cancelled order, lapsed rolling window, or cleared override)
+    // so stale upgrade wakes never fire under a lower effective tier.
     previousTierCode = null;
     tierUpgradedAt = null;
   }
@@ -1689,11 +1691,14 @@ export const loyaltySuggestMessageSource = defineQuery({
     ]);
 
     const hasPositiveGap = summary.amountToNextTier !== null && money(summary.amountToNextTier).gt(0);
+    const upgradedAtMs = summary.tierUpgradedAt !== null ? Date.parse(summary.tierUpgradedAt) : Number.NaN;
+    const hasRecentUpgrade =
+      Number.isFinite(upgradedAtMs) && upgradedAtMs >= Date.now() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS;
     const inferredKind: LoyaltyMessageKind =
       input.kind ??
       (summary.nextTierName !== null && hasPositiveGap && summary.progressPct >= 75
         ? 'near_tier'
-        : summary.tierUpgradedAt !== null
+        : hasRecentUpgrade
           ? 'tier_upgrade'
           : 'vip_thanks');
 
@@ -1751,10 +1756,13 @@ export const loyaltySuggestCampaignSource = defineQuery({
       `.execute(ctx.trx),
     ]);
 
+    const hasExplicitTiers = Boolean(input.loyaltyTiers && input.loyaltyTiers.length > 0);
+    const hasAnyOtherFilter = input.minLtv !== undefined || input.repeatBuyer !== undefined;
     const nonBaseTiers = config.tiers.length > 1 ? config.tiers.slice(1) : config.tiers;
-    const tiersFilter =
-      input.loyaltyTiers && input.loyaltyTiers.length > 0
-        ? [...new Set(input.loyaltyTiers)]
+    const tiersFilter: string[] | null = hasExplicitTiers
+      ? [...new Set(input.loyaltyTiers!)]
+      : hasAnyOtherFilter
+        ? null
         : nonBaseTiers.slice(-2).map((t) => t.code);
     const minLtv = input.minLtv !== undefined ? money(input.minLtv).toFixed(4) : null;
     const repeatBuyer = input.repeatBuyer ?? null;
@@ -1800,15 +1808,16 @@ export const loyaltySuggestCampaignSource = defineQuery({
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.duplicate_of IS NULL
         AND p.erased_at IS NULL
-        AND ${effectiveTierExpr} = ANY(${tiersFilter}::text[])
+        ${tiersFilter !== null ? sql`AND ${effectiveTierExpr} = ANY(${tiersFilter}::text[])` : sql``}
         ${minLtv !== null ? sql`AND COALESCE(oa.ltv_total, 0::numeric(28,4)) >= ${minLtv}::numeric(28,4)` : sql``}
         ${repeatBuyer === true ? sql`AND COALESCE(oa.order_count, 0) >= ${LOYALTY_REPEAT_BUYER_MIN_ORDERS}` : sql``}
         ${repeatBuyer === false ? sql`AND COALESCE(oa.order_count, 0) < ${LOYALTY_REPEAT_BUYER_MIN_ORDERS}` : sql``}
     `.execute(ctx.trx);
 
-    const tierLabels = tiersFilter
-      .map((code) => config.tiers.find((t) => t.code === code)?.name ?? code)
-      .slice(0, 5);
+    const tierLabels =
+      tiersFilter !== null
+        ? tiersFilter.map((code) => config.tiers.find((t) => t.code === code)?.name ?? code).slice(0, 5)
+        : [];
 
     return {
       matchedCount: Number(countRes.rows[0]?.cnt ?? '0'),

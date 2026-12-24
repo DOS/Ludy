@@ -21142,6 +21142,7 @@ export const vi = {
       overrideReasonLabel: 'Lý do (không bắt buộc)',
       overrideReasonPlaceholder: 'Ví dụ: Khách đối tác chiến lược hoặc khách giới thiệu nhiều đơn',
       overrideSaved: 'Đã cập nhật hạng khách hàng.',
+      saveAction: 'Lưu',
       settings: {
         sectionTitle: 'Hạng khách hàng thân thiết & LTV',
         title: 'Hạng khách hàng thân thiết (Loyalty Tiers)',
@@ -21165,7 +21166,9 @@ export const vi = {
           rose: 'Đỏ hồng',
         },
         removeTierAria: 'Xóa hạng {name}',
+        removeAction: 'Xóa',
         addTierAction: 'Thêm hạng',
+        saveAction: 'Lưu thay đổi',
         savedToast: 'Đã lưu cấu hình hạng khách hàng và cập nhật toàn bộ liên hệ.',
         recomputedToast: 'Đã tính lại hạng thân thiết cho {count} khách hàng.',
         nameRequiredError: 'Mỗi hạng cần có tên hiển thị.',

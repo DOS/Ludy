@@ -48,7 +48,6 @@ function slugifyTierCode(name: string, index: number): string {
 
 export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
   const t = useTranslations('contacts.loyalty.settings');
-  const tCommon = useTranslations('common');
   const windowId = useId();
 
   const tiersQuery = useQuery({
@@ -276,7 +275,7 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
                   onClick={() => removeRow(idx)}
                   aria-label={t('removeTierAria', { name: row.name || row.code })}
                 >
-                  {tCommon('delete')}
+                  {t('removeAction')}
                 </Button>
               )}
             </div>
@@ -306,7 +305,7 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
               disabled={!dirty && !tiersQuery.data?.isDefault}
               data-testid="loyalty-save-tiers-btn"
             >
-              {tCommon('save')}
+              {t('saveAction')}
             </Button>
           </div>
         )}

@@ -21113,6 +21113,7 @@ export const en = {
       overrideReasonLabel: 'Reason (optional)',
       overrideReasonPlaceholder: 'For example: Strategic partner or key referral customer',
       overrideSaved: 'Updated customer loyalty tier.',
+      saveAction: 'Save',
       settings: {
         sectionTitle: 'Loyalty Tiers & LTV',
         title: 'Customer Loyalty Tiers',
@@ -21136,7 +21137,9 @@ export const en = {
           rose: 'Rose',
         },
         removeTierAria: 'Remove tier {name}',
+        removeAction: 'Remove',
         addTierAction: 'Add tier',
+        saveAction: 'Save changes',
         savedToast: 'Saved loyalty tier thresholds and refreshed contacts.',
         recomputedToast: 'Recalculated loyalty tiers for {count} contacts.',
         nameRequiredError: 'Each loyalty tier requires a display name.',

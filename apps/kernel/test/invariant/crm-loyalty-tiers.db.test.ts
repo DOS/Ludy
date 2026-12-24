@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AiBudgetExhaustedError } from '@ludy/agent';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -634,6 +635,23 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     await admin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE id = $1', [orgKsId, orgA.owner]));
 
     // 2c. Module kill switch (`crm` blocks both; `email` blocks Uy campaign).
+    const crmKsId = await admin((c) =>
+      c
+        .query<{ id: string }>(
+          `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by) VALUES ($1, 'module', 'crm', 'crm ai off', $2) RETURNING id`,
+          [orgA.orgId, orgA.owner],
+        )
+        .then((r) => r.rows[0]!.id),
+    );
+    const msgCrmOff = await suggestLoyaltyMessageForParty(rt, ai, orgA.orgId, asUser(orgA.owner), { partyId: buyerA, locale: 'vi' });
+    const campCrmOff = await suggestLoyaltyCampaignForOrg(rt, ai, orgA.orgId, asUser(orgA.owner), { loyaltyTiers: ['silver'], locale: 'vi' });
+    expect(msgCrmOff.ai).toBe('off');
+    expect(msgCrmOff.tainted).toBe(false);
+    expect(campCrmOff.ai).toBe('off');
+    expect(campCrmOff.tainted).toBe(false);
+    expect(llmCalls).toBe(0);
+    await admin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE id = $1', [crmKsId, orgA.owner]));
+
     const emailKsId = await admin((c) =>
       c
         .query<{ id: string }>(
@@ -671,7 +689,9 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(campUsed.tainted).toBe(true);
     expect(llmCalls).toBe(2);
 
-    // 2f. DraftBudget rate-limit exhaustion returns 'busy' deterministic fallback with 0 extra LLM calls.
+    // 2f. DraftBudget rate-limit exhaustion returns 'busy' deterministic fallback with 0 extra LLM calls;
+    //     AiBudgetExhaustedError returns 'budget' deterministic fallback; minLtv-only campaign suggestion does not
+    //     falsely restrict to top-2 tiers.
     const tightAi = loyaltyAi(fakeReader, new DraftBudget({ perUserPerMinute: 1 }));
     const firstTight = await suggestLoyaltyMessageForParty(rt, tightAi, orgA.orgId, asUser(orgA.owner), { partyId: buyerA, locale: 'vi' });
     expect(firstTight.ai).toBe('used');
@@ -681,6 +701,31 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(secondTight.tainted).toBe(false);
     expect(secondTight.message).toContain('Bạc');
     expect(llmCalls).toBe(3);
+
+    const budgetExhaustedAi = loyaltyAi(
+      {
+        loyaltyMessageWords: async () => {
+          throw new AiBudgetExhaustedError('org', null);
+        },
+        loyaltyCampaignWords: async () => {
+          throw new AiBudgetExhaustedError('org', null);
+        },
+      },
+      new DraftBudget({ perUserPerMinute: 5 }),
+    );
+    const msgBudget = await suggestLoyaltyMessageForParty(rt, budgetExhaustedAi, orgA.orgId, asUser(orgA.owner), { partyId: buyerA, locale: 'vi' });
+    expect(msgBudget.ai).toBe('budget');
+    expect(msgBudget.tainted).toBe(false);
+    expect(msgBudget.message).toContain('Bạc');
+    const campBudgetMinLtvOnly = await suggestLoyaltyCampaignForOrg(rt, budgetExhaustedAi, orgA.orgId, asUser(orgA.owner), {
+      minLtv: '10000000',
+      locale: 'vi',
+    });
+    expect(campBudgetMinLtvOnly.ai).toBe('budget');
+    expect(campBudgetMinLtvOnly.tainted).toBe(false);
+    expect(campBudgetMinLtvOnly.matchedCount).toBeGreaterThanOrEqual(1);
+    expect(campBudgetMinLtvOnly.tierLabels).toEqual([]);
+    expect(campBudgetMinLtvOnly.body).not.toContain('hạng VIP');
 
     // 3. PDPL find & erase redact manual_override_reason cleanly.
     const found = await rt.execute<{ matches: Array<{ column: string }> }>(
@@ -858,15 +903,23 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     //    - member is refused 403 when passing adoptDuplicatePartyId to crm.loyalty.recompute
     //    - admin adopting a merged duplicate moves manual_tier_id (without copying PII reason) and clears duplicate's manual_tier_id
     //    - erasing keeper clears manual_override_reason on a merged duplicate that lacks the keeper's email.
-    const mergeKeep = await createParty(rt, orgB.orgId, orgB.owner, {
-      kind: 'person',
-      name: 'Merge Keeper B',
-      email: 'merge-keeper-b-12391@example.com',
-    });
-    const mergeDup = await createParty(rt, orgB.orgId, orgB.owner, {
-      kind: 'person',
-      name: 'Merge Dup B',
-    });
+    const { partyId: mergeKeep } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      {
+        kind: 'person',
+        name: 'Merge Keeper B',
+        email: 'merge-keeper-b-12391@example.com',
+      },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    const { partyId: mergeDup } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      {
+        kind: 'person',
+        name: 'Merge Dup B',
+      },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
     await rt.execute(
       'crm.loyalty.override.set',
       { partyId: mergeDup, tierCode: 'vip', reason: 'Confidential VIP note on duplicate only' },

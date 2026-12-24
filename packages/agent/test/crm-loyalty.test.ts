@@ -188,5 +188,13 @@ describe('crm-loyalty wording guards and deterministic parity (#12391)', () => {
     expect(enCamp.body).toContain('Gold, VIP');
     expect(enCamp.body).toContain('800');
     expect(enCamp.body).toContain('Acme Studio');
+
+    // Empty tierLabels (e.g. minLtv-only or repeatBuyer-only segment) uses neutral audience copy instead of VIP.
+    const viRepeatOnly = buildFallbackLoyaltyCampaign({ ...SAMPLE_CAMPAIGN_VI, tierLabels: [], repeatBuyer: true });
+    expect(viRepeatOnly.body).toContain('Khách hàng mua lại');
+    expect(viRepeatOnly.body).not.toContain('hạng VIP');
+    const enLtvOnly = buildFallbackLoyaltyCampaign({ ...SAMPLE_CAMPAIGN_EN, tierLabels: [], repeatBuyer: null });
+    expect(enLtvOnly.body).toContain('Selected customers');
+    expect(enLtvOnly.body).not.toContain('VIP members');
   });
 });
