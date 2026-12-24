@@ -58,7 +58,7 @@ export const esignVi = {
         lead: 'Khách mở link Zalo hoặc quét mã QR là ký ngay trên điện thoại, có bảo vệ mã PIN.',
         points: [
           'Hẹn giờ gửi theo giờ hành chính Việt Nam, đổi lịch hoặc gửi bù nhanh theo nhóm',
-          'Báo ngay khi khách đã xem, tự nhắc ký qua Zalo và gia hạn link sắp hết hạn',
+          'Báo ngay khi khách đã xem, nhắc ký qua Zalo 1 chạm và gia hạn link sắp hết hạn',
         ],
       },
       {

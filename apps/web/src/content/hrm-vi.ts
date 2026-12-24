@@ -73,7 +73,7 @@ export const hrmVi = {
         points: [
           'Phễu 6 bước từ Ứng tuyển đến Đã nhận; thêm nhanh ứng viên mà không bắt buộc tạo vị trí trước',
           'Gợi ý giờ phỏng vấn còn trống và ghi lịch không để lộ họ tên hay số điện thoại ứng viên trên tiêu đề',
-          'Bấm Nhận việc 1 chạm để mở ngay hồ sơ và hợp đồng; xóa sạch dữ liệu ứng viên khi kết thúc tuyển dụng',
+          'Bấm Nhận việc 1 chạm để mở ngay hồ sơ và hợp đồng; chủ công ty xóa sạch được dữ liệu ứng viên sau khi xong đợt tuyển',
         ],
       },
       {
