@@ -68,6 +68,7 @@ const rpcState = vi.hoisted(() => ({
   toastCalls: [] as Array<{ message: unknown; kind: string | undefined }>,
   createError: null as unknown,
   publishError: null as unknown,
+  deleteError: null as unknown,
   queryHandler: null as ((path: string, input: unknown) => Promise<unknown>) | null,
 }));
 
@@ -224,6 +225,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (fullPath === 'projects.siteLogs.delete') {
                   rpcState.deleteCalls.push(input);
+                  if (rpcState.deleteError) throw rpcState.deleteError;
                   return {
                     projectId: String(input.projectId ?? PROJECT_ID),
                     siteLogId: String(input.siteLogId ?? LOG_1_ID),
@@ -757,6 +759,7 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
     rpcState.toastCalls = [];
     rpcState.createError = null;
     rpcState.publishError = null;
+    rpcState.deleteError = null;
     rpcState.queryHandler = null;
     createdUrls = [];
     revokedUrls = [];
@@ -1017,7 +1020,49 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
     });
     expect(container.querySelector('[data-testid="site-log-photo-lightbox"]')).not.toBeNull();
 
-    // 5. Delete log confirmation dialog
+    // 5. Edit log: background prop update while dialog is open must NOT cause untouched fields to overwrite
+    await act(async () => {
+      container.querySelector('[data-testid="site-log-edit-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="site-log-form-dialog"]')).not.toBeNull();
+    // Simulate another user modifying workCompleted, blockers, and portalVisible via background refetch while dialog stays open
+    const concurrentlyEditedLog1 = sampleSiteLogItem({
+      ...log1,
+      workCompleted: 'Updated by teammate B',
+      blockers: 'Teammate B blocker',
+      portalVisible: false,
+      updatedAt: '2026-12-23T12:30:00Z',
+    });
+    currentItems = [log2, concurrentlyEditedLog1];
+    await act(async () => {
+      await rpcState.queryClient.invalidateQueries();
+      await flushAsync();
+    });
+    await waitForAct(() => container.innerHTML.includes('Updated by teammate B'));
+    const editTitleInput = container.querySelector('[data-testid="site-log-form-title"]');
+    expect(editTitleInput).not.toBeNull();
+    await act(async () => {
+      setInputValue(editTitleInput!, 'Tiêu đề đã sửa bởi người A');
+      editTitleInput!.closest('form')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(rpcState.updateCalls).toHaveLength(1);
+    expect(rpcState.updateCalls[0]?.title).toBe('Tiêu đề đã sửa bởi người A');
+    expect(rpcState.updateCalls[0]?.workCompleted).toBeUndefined();
+    expect(rpcState.updateCalls[0]?.blockers).toBeUndefined();
+    expect(rpcState.updateCalls[0]?.safetyNotes).toBeUndefined();
+    expect(rpcState.updateCalls[0]?.portalVisible).toBeUndefined();
+
+    // 6. Delete log confirmation dialog (shows inline error on failure, then succeeds)
     await act(async () => {
       container.querySelector('[data-testid="site-log-delete-btn"]')!.dispatchEvent({
         type: 'click',
@@ -1027,6 +1072,7 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
       await flushAsync();
     });
     expect(container.querySelector('[data-testid="site-log-delete-dialog"]')).not.toBeNull();
+    rpcState.deleteError = { code: 'INTERNAL_SERVER_ERROR', status: 500, message: 'Delete failed' };
     await act(async () => {
       container.querySelector('[data-testid="site-log-delete-confirm-btn"]')!.dispatchEvent({
         type: 'click',
@@ -1035,9 +1081,19 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
       });
       await flushAsync();
     });
-    expect(rpcState.deleteCalls).toHaveLength(1);
+    expect(container.querySelector('[data-testid="site-log-delete-error"]')).not.toBeNull();
+    rpcState.deleteError = null;
+    await act(async () => {
+      container.querySelector('[data-testid="site-log-delete-confirm-btn"]')!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    expect(rpcState.deleteCalls).toHaveLength(2);
 
-    // 6. Unmount revokes every created object URL
+    // 7. Unmount revokes every created object URL
     await act(async () => {
       root.unmount();
       await flushAsync();
@@ -1214,6 +1270,40 @@ describe('Wave 39B Slice 2 (#12337): ProjectPortalSiteLogs & PublicPortalView', 
 
     await waitForAct(() => onOtpRequired.mock.calls.length > 0);
     expect(onOtpRequired).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.unmount();
+      await flushAsync();
+    });
+  });
+
+  it('scopes a single-photo 404 to that photo without locking the whole portal section in an invalid-link error', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const onInvalidLink = vi.fn();
+
+    const root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectPortalSiteLogs
+            siteLogs={[samplePortalSiteLog()]}
+            token={PORTAL_TOKEN}
+            onInvalidLink={onInvalidLink}
+            doFetch={asFetch(
+              async () =>
+                new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404 }),
+            )}
+          />,
+        ),
+      );
+    });
+
+    await waitForAct(() => onInvalidLink.mock.calls.length > 0);
+    expect(onInvalidLink).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="portal-site-logs-error"]')).toBeNull();
 
     await act(async () => {
       root.unmount();

@@ -192,15 +192,18 @@ function SiteLogFormDialog({
   const [dateExistsError, setDateExistsError] = useState(false);
 
   const initializedKeyRef = useRef<string | null>(null);
+  const initialLogSnapshotRef = useRef<ProjectSiteLogItem | null>(null);
 
   useEffect(() => {
     if (!open) {
       initializedKeyRef.current = null;
+      initialLogSnapshotRef.current = null;
       return;
     }
     const initKey = `${mode}:${siteLog?.id ?? 'new'}`;
     if (initializedKeyRef.current === initKey) return;
     initializedKeyRef.current = initKey;
+    initialLogSnapshotRef.current = mode === 'edit' && siteLog ? { ...siteLog } : null;
     setLogDate(siteLog?.logDate ?? vietnamToday(new Date()));
     setTitle(siteLog?.title ?? '');
     setWeather(siteLog?.weather ?? 'sunny');
@@ -296,24 +299,32 @@ function SiteLogFormDialog({
         idempotencyKey: crypto.randomUUID(),
       });
     } else if (siteLog) {
+      const baseline = initialLogSnapshotRef.current ?? siteLog;
       const trimmedSummary = summary.trim();
       const trimmedWork = workCompleted.trim();
       const trimmedBlockers = blockers.trim();
       const trimmedSafety = safetyNotes.trim();
+      const patch = {
+        ...(trimmedDate !== baseline.logDate ? { logDate: trimmedDate } : {}),
+        ...(trimmedTitle !== baseline.title ? { title: trimmedTitle } : {}),
+        ...(weather !== baseline.weather ? { weather } : {}),
+        ...(parsedCrew !== baseline.crewCount ? { crewCount: parsedCrew } : {}),
+        ...(trimmedSummary !== baseline.summary ? { summary: trimmedSummary } : {}),
+        ...(trimmedWork !== baseline.workCompleted ? { workCompleted: trimmedWork } : {}),
+        ...(trimmedBlockers !== baseline.blockers ? { blockers: trimmedBlockers } : {}),
+        ...(trimmedSafety !== baseline.safetyNotes ? { safetyNotes: trimmedSafety } : {}),
+        ...(canTogglePortalInDialog && portalVisible !== baseline.portalVisible
+          ? { portalVisible }
+          : {}),
+      };
+      if (Object.keys(patch).length === 0) {
+        onOpenChange(false);
+        return;
+      }
       updateMutation.mutate({
         projectId,
         siteLogId: siteLog.id,
-        ...(trimmedDate !== siteLog.logDate ? { logDate: trimmedDate } : {}),
-        ...(trimmedTitle !== siteLog.title ? { title: trimmedTitle } : {}),
-        ...(weather !== siteLog.weather ? { weather } : {}),
-        ...(parsedCrew !== siteLog.crewCount ? { crewCount: parsedCrew } : {}),
-        ...(trimmedSummary !== siteLog.summary ? { summary: trimmedSummary } : {}),
-        ...(trimmedWork !== siteLog.workCompleted ? { workCompleted: trimmedWork } : {}),
-        ...(trimmedBlockers !== siteLog.blockers ? { blockers: trimmedBlockers } : {}),
-        ...(trimmedSafety !== siteLog.safetyNotes ? { safetyNotes: trimmedSafety } : {}),
-        ...(canTogglePortalInDialog && portalVisible !== siteLog.portalVisible
-          ? { portalVisible }
-          : {}),
+        ...patch,
         idempotencyKey: crypto.randomUUID(),
       });
     }
@@ -553,14 +564,17 @@ function SiteLogPhotoEditDialog({
   const [formError, setFormError] = useState<string | null>(null);
 
   const initializedPhotoIdRef = useRef<string | null>(null);
+  const initialPhotoSnapshotRef = useRef<ProjectSiteLogPhotoItem | null>(null);
 
   useEffect(() => {
     if (!open || !photo) {
       initializedPhotoIdRef.current = null;
+      initialPhotoSnapshotRef.current = null;
       return;
     }
     if (initializedPhotoIdRef.current === photo.id) return;
     initializedPhotoIdRef.current = photo.id;
+    initialPhotoSnapshotRef.current = { ...photo };
     setPhotoKind(photo.photoKind);
     setCaption(photo.caption);
     setPortalVisible(photo.portalVisible);
@@ -584,13 +598,22 @@ function SiteLogPhotoEditDialog({
     e.preventDefault();
     if (!photo) return;
     setFormError(null);
+    const baseline = initialPhotoSnapshotRef.current ?? photo;
+    const trimmedCaption = caption.trim();
+    const patch = {
+      ...(photoKind !== baseline.photoKind ? { photoKind } : {}),
+      ...(trimmedCaption !== baseline.caption ? { caption: trimmedCaption } : {}),
+      ...(canManage && portalVisible !== baseline.portalVisible ? { portalVisible } : {}),
+    };
+    if (Object.keys(patch).length === 0) {
+      onOpenChange(false);
+      return;
+    }
     updatePhotoMutation.mutate({
       projectId,
       siteLogId,
       photoId: photo.id,
-      photoKind,
-      caption: caption.trim(),
-      ...(canManage ? { portalVisible } : {}),
+      ...patch,
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -723,8 +746,11 @@ export function ProjectSiteLogsPanel({
   const [formDialogOpen, setFormDialogOpen] = useState(false);
   const [formDialogMode, setFormDialogMode] = useState<'create' | 'edit'>('create');
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const selectedLogIdRef = useRef(selectedLogId);
+  selectedLogIdRef.current = selectedLogId;
 
   // Photo upload & manager state
   const [photoKindFilter, setPhotoKindFilter] = useState<'all' | ProjectSiteLogPhotoKind>('all');
@@ -1004,13 +1030,14 @@ export function ProjectSiteLogsPanel({
     orpc.projects.siteLogs.delete.mutationOptions({
       onSuccess: () => {
         setDeleteDialogOpen(false);
+        setDeleteError(null);
         setActionError(null);
         toast(t('toasts.deleted'), 'success');
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.list.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
       },
       onError: (err) => {
-        setActionError(errorMessage(err));
+        setDeleteError(errorMessage(err));
       },
     }),
   );
@@ -1118,12 +1145,13 @@ export function ProjectSiteLogsPanel({
       return;
     }
 
+    const targetLogId = activeLog.id;
     setUploadBusy(true);
     setUploadError(null);
     try {
       await uploadProjectSiteLogPhoto({
         projectId,
-        siteLogId: activeLog.id,
+        siteLogId: targetLogId,
         file: uploadFile,
         photoKind: uploadPhotoKind,
         caption: uploadCaption.trim(),
@@ -1133,19 +1161,23 @@ export function ProjectSiteLogsPanel({
         doApiFetch,
       });
       if (!mountedRef.current) return;
-      setUploadFile(null);
-      setUploadCaption('');
-      setUploadPortalVisible(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      if (selectedLogIdRef.current === targetLogId) {
+        setUploadFile(null);
+        setUploadCaption('');
+        setUploadPortalVisible(false);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      }
       toast(t('toasts.photoUploaded'), 'success');
       void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
     } catch (err) {
       if (!mountedRef.current) return;
-      if (extractErrorCode(err) === 'PROJECT_SITE_LOG_PHOTO_LIMIT') {
-        setUploadError(t('errors.photoLimitReached'));
-      } else {
-        setUploadError(errorMessage(err));
+      if (selectedLogIdRef.current === targetLogId) {
+        if (extractErrorCode(err) === 'PROJECT_SITE_LOG_PHOTO_LIMIT') {
+          setUploadError(t('errors.photoLimitReached'));
+        } else {
+          setUploadError(errorMessage(err));
+        }
       }
     } finally {
       if (mountedRef.current) setUploadBusy(false);
@@ -1577,7 +1609,10 @@ export function ProjectSiteLogsPanel({
                           size="sm"
                           variant="outline"
                           className="min-h-11 text-destructive hover:text-destructive"
-                          onClick={() => setDeleteDialogOpen(true)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteDialogOpen(true);
+                          }}
                           data-testid="site-log-delete-btn"
                         >
                           <ProjectIcon name="trash" />
@@ -2096,7 +2131,13 @@ export function ProjectSiteLogsPanel({
       />
 
       {/* Delete Site Log Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      <Dialog
+        open={deleteDialogOpen}
+        onOpenChange={(open) => {
+          setDeleteDialogOpen(open);
+          if (open) setDeleteError(null);
+        }}
+      >
         <DialogContent closeLabel={tc('close')} className="sm:max-w-md" data-testid="site-log-delete-dialog">
           <DialogHeader>
             <DialogTitle>{t('dialogs.deleteTitle')}</DialogTitle>
@@ -2107,6 +2148,11 @@ export function ProjectSiteLogsPanel({
               })}
             </DialogDescription>
           </DialogHeader>
+          {deleteError && (
+            <div data-testid="site-log-delete-error">
+              <ErrorText>{deleteError}</ErrorText>
+            </div>
+          )}
           <DialogFooter>
             <Button
               type="button"

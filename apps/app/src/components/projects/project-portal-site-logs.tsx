@@ -235,11 +235,11 @@ export function ProjectPortalSiteLogs({
               onOtpRequiredRef.current?.();
             }
           } else if (result.kind === 'invalidLink') {
-            const msg = tRef.current('errors.invalidLink');
-            setSectionError(msg);
+            // The kernel returns 404 both for a missing single photo blob and an invalid link.
+            // Keep the error scoped to this photo and let onInvalidLink refetch decide portal validity.
             setPhotoStateById((prev) => ({
               ...prev,
-              [photoId]: { url: null, loading: false, error: msg },
+              [photoId]: { url: null, loading: false, error: tRef.current('errors.loadFailed') },
             }));
             if (!invalidSignaled) {
               invalidSignaled = true;
