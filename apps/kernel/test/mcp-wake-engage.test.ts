@@ -498,4 +498,27 @@ describe('Engage wake feed helpers', () => {
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
   });
+
+  it('turns unpaid sales order CRM wake facts into zero-PII engage.order_unpaid events (#12303)', () => {
+    const orderId = randomUUID();
+    const items = crmItems({
+      quoteSteps: [],
+      bookingsTomorrow: [],
+      bookingsNoShow: [],
+      quietCustomers: [],
+      ordersUnpaid: [{ orderId, confirmedOn: '2026-12-18', amount: '2200000.0000', currency: 'VND' }],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.order_unpaid',
+        key: `engage_order_unpaid:${orderId}:2026-12-18`,
+        data: { order_id: orderId, confirmed_on: '2026-12-18', amount: '2200000', currency: 'vnd' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+  });
 });

@@ -34,6 +34,7 @@ import { handleInlineEscape } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { DeliveryPanel } from './deal-orders.tsx';
+import { OrderPaymentPanel } from './order-payment-panel.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
 import { ProposalSurface } from './proposal-surface.tsx';
 import { financeModuleInstalled, useOrderInvoiceDraft } from './quote-sign-handoff.tsx';
@@ -154,7 +155,7 @@ function sourceChannelBadgeLabel(
   return tOrders(`sourceChannel.${channel}`);
 }
 
-type InboxOrderActionPanel = 'delivery' | 'shipping' | null;
+type InboxOrderActionPanel = 'payment' | 'delivery' | 'shipping' | null;
 
 function InboxOrderInvoiceButton({ orderId, canEdit }: { orderId: string; canEdit: boolean }) {
   const tOrders = useTranslations('quotes.orders');
@@ -195,10 +196,12 @@ function InboxOrderItem({
   order,
   canEdit,
   fallbackCurrency,
+  conversationId,
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
   fallbackCurrency: string;
+  conversationId: string;
 }) {
   const tOrders = useTranslations('quotes.orders');
   const { locale } = useLocaleSetting();
@@ -216,6 +219,16 @@ function InboxOrderItem({
             <span className="font-semibold text-foreground">{order.number}</span>
             <Badge variant={confirmed ? 'success' : 'destructive'}>{tOrders(`status.${order.status}`)}</Badge>
             {channelLabel && <Badge variant="outline">{channelLabel}</Badge>}
+            {confirmed && order.paymentStatus === 'paid' && (
+              <Badge variant="success" data-testid="inbox-order-payment-paid">
+                {tOrders('paymentLink.paidBadge')}
+              </Badge>
+            )}
+            {confirmed && order.paymentStatus === 'proposed' && (
+              <Badge variant="warning" data-testid="inbox-order-payment-proposed">
+                {tOrders('paymentLink.proposedBadge')}
+              </Badge>
+            )}
           </div>
           <p className="text-muted-foreground">
             {tOrders('dateAndLines', { date: formatDate(order.orderDate, locale), count: String(order.lineCount) })}
@@ -227,6 +240,17 @@ function InboxOrderItem({
       </div>
       {confirmed && (
         <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant={panel === 'payment' ? 'secondary' : 'outline'}
+            className={TOUCH_BUTTON}
+            aria-expanded={panel === 'payment'}
+            onClick={() => toggle('payment')}
+            data-testid="inbox-order-payment-toggle"
+          >
+            {tOrders('paymentLink.open')}
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -251,6 +275,16 @@ function InboxOrderItem({
           </Button>
           <InboxOrderInvoiceButton orderId={order.id} canEdit={canEdit} />
         </div>
+      )}
+      {confirmed && panel === 'payment' && (
+        <OrderPaymentPanel
+          orderId={order.id}
+          orderNumber={order.number}
+          orderStatus={order.status}
+          version={order.version}
+          canEdit={canEdit}
+          conversationId={conversationId}
+        />
       )}
       {confirmed && panel === 'delivery' && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
       {confirmed && panel === 'shipping' && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
@@ -916,7 +950,13 @@ export function InboxDirectOrderSection({
         {orders.length > 0 && (
           <ul className="space-y-2" aria-label={t('listLabel')} data-testid="inbox-orders-list">
             {orders.map((order) => (
-              <InboxOrderItem key={order.id} order={order} canEdit={canWrite} fallbackCurrency={orgCurrency} />
+              <InboxOrderItem
+                key={order.id}
+                order={order}
+                canEdit={canWrite}
+                fallbackCurrency={orgCurrency}
+                conversationId={conversationId}
+              />
             ))}
           </ul>
         )}

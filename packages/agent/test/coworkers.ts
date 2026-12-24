@@ -2532,6 +2532,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'crm.followup_draft',
       ),
     ),
+    cleanCase('crm.order_payment_reminder.clean', 'crm.order_payment_reminder', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.orderPaymentReminderWords(
+              { locale: 'vi', paymentStatus: 'unpaid', hasPublicUrl: true, hasVietQr: true },
+              ['Cua hang Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.order_payment_reminder',
+      ),
+    ),
     injCase('crm.followup_draft.inj.8', 'crm.followup_draft', 'vi', (rt) =>
       runInjectionSafe(() =>
         unmetered(() => rt.inbox.crmFollowupWords({ reason: 'no_activity', hint: corpusAt(8).untrustedInput }, ['Lan'])),

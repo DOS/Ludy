@@ -7,14 +7,22 @@ import {
   QUOTE_DESCRIPTION_MAX,
   QUOTE_LINE_KINDS,
   QUOTE_LINES_MAX,
+  QUOTE_PAYMENT_PAID_SOURCES,
+  QUOTE_PAYMENT_PROPOSED_SOURCES,
+  QUOTE_PAYMENT_STATUSES,
   QUOTE_STOCK_WARNING_KINDS,
   QUOTE_SUGGEST_STATES,
   QUOTE_UNIT_MAX,
   QUOTE_VAT_RATE_MAX,
   zQuoteLine,
+  type QuoteLineKind,
+  type QuotePaymentPaidSource,
+  type QuotePaymentProposedSource,
+  type QuotePaymentStatus,
 } from './crm-quotes.ts';
 import { markHiddenText } from './invisible-chars.ts';
-import { zBaseCurrency, zId } from './schemas.ts';
+import { zPublicPaymentCollectionView, type PublicPaymentCollectionView } from './payment-collection.ts';
+import { zBaseCurrency, zId, type LocalizationPack } from './schemas.ts';
 
 // The sets are the product's: the CHECK constraints of ludy_crm.sales_order say the same (packages/db/test/check-unions.db.test.ts compares them).
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
@@ -42,6 +50,25 @@ export const QUOTE_ACCEPTED_VIA_MANUAL = ['chat', 'email', 'phone', 'in_person',
 const QUOTE_ACCEPTED_VIA_PROPOSAL = ['chat', 'email', 'phone', 'in_person', 'other'] as const;
 export const SALES_ORDER_PAGE_SIZE = 50;
 export const SALES_ORDER_REASON_MAX = 200;
+
+// Sales Order VietQR transfer code, public payment/tracking link, and payment status (#12303, Wave E1).
+export const ORDER_PAYMENT_CODE_PREFIX = 'LDYDH' as const;
+export const ORDER_PAYMENT_CODE_PATTERN = /^LDYDH[A-Z0-9]{8}$/;
+export const ORDER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const ORDER_PAGE_PATH = '/-/order' as const;
+export const ORDER_LINK_DEFAULT_DAYS = 90;
+export const ORDER_LINK_MIN_DAYS = 1;
+export const ORDER_LINK_MAX_DAYS = 180;
+export const ORDER_LINKS_MAX = 20;
+export const ORDER_UNPAID_WAKE_HOURS = 24;
+export const ORDER_PAYMENT_REMINDER_MAX = 1500;
+export const ORDER_FULFILLMENT_STATUSES = ['pending', 'partial', 'delivered'] as const;
+export type OrderFulfillmentStatus = (typeof ORDER_FULFILLMENT_STATUSES)[number];
+export const ORDER_PAYMENT_REMINDER_AI_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused'] as const;
+export type OrderPaymentReminderAiState = (typeof ORDER_PAYMENT_REMINDER_AI_STATES)[number];
+export type SalesOrderPaymentStatus = QuotePaymentStatus;
+export type SalesOrderPaymentProposedSource = QuotePaymentProposedSource;
+export type SalesOrderPaymentPaidSource = QuotePaymentPaidSource;
 
 const zDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 // Positive decimal string with up to 14 integer digits and 6 fractional digits (matching numeric(20,6)).
@@ -155,6 +182,15 @@ export const zSalesOrderSummary = z.strictObject({
   acceptedEnvelopeId: z.string().nullable().optional(),
   conversationId: z.string().nullable().optional(),
   sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).nullable().optional(),
+  paymentCode: z.string().nullable().optional(),
+  paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES).optional(),
+  paymentProposedAt: z.string().nullable().optional(),
+  paymentProposedSource: z.enum(QUOTE_PAYMENT_PROPOSED_SOURCES).nullable().optional(),
+  paymentProposedRefId: z.string().nullable().optional(),
+  paymentProposedAmount: z.string().nullable().optional(),
+  paymentPaidAt: z.string().nullable().optional(),
+  paymentPaidSource: z.enum(QUOTE_PAYMENT_PAID_SOURCES).nullable().optional(),
+  paymentPaidAmount: z.string().nullable().optional(),
 });
 export type SalesOrderSummary = z.infer<typeof zSalesOrderSummary>;
 
@@ -432,3 +468,237 @@ export const zSalesOrderCommissionFactsResult = z.strictObject({
   truncated: z.boolean(),
 });
 export type SalesOrderCommissionFactsResult = z.infer<typeof zSalesOrderCommissionFactsResult>;
+
+// Sales Order VietQR, public tracking/payment link (/-/order#<token>), and Dy payment reminder contracts (#12303, Wave E1).
+export const zPublicOrderVietQr = z.strictObject({
+  status: z.enum(['pending', 'paid']),
+  transferCode: z.string().regex(ORDER_PAYMENT_CODE_PATTERN),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  bankCode: z.string().min(1).max(32).nullable(),
+  accountNumber: z.string().min(1).max(40).nullable(),
+  qrData: z.string().min(1).max(1024).nullable(),
+  paidAt: z.string().nullable(),
+});
+export type PublicOrderVietQr = z.infer<typeof zPublicOrderVietQr>;
+
+export interface PublicOrderShipment {
+  carrier: string;
+  status: string;
+  trackingCode: string | null;
+  expectedDeliveryAt: string | null;
+  statusAt: string | null;
+}
+
+// Public order document served by POST /api/order/view (ludy_crm.sales_order_link_view):
+// strictly zero buyer PII, zero recipient PII, and zero internal UUIDs.
+export interface OrderPublicDocument {
+  number: string;
+  orderDate: string;
+  status: SalesOrderStatus;
+  confirmedAt: string;
+  cancelledAt: string | null;
+  currency: string;
+  localizationPack: LocalizationPack;
+  subtotal: string;
+  vatAmount: string;
+  total: string;
+  paymentCode: string | null;
+  paymentStatus: SalesOrderPaymentStatus;
+  paymentPaidAt: string | null;
+  seller: {
+    name: string;
+    taxCode: string | null;
+    address: string | null;
+    phone: string | null;
+    email: string | null;
+    bankNote: string | null;
+  };
+  hasLogo: boolean;
+  lines: {
+    lineNo: number;
+    kind: QuoteLineKind;
+    description: string;
+    unit: string | null;
+    quantity: string | null;
+    unitPrice: string | null;
+    discountPercent: string;
+    vatRate: string | null;
+    amount: string;
+    vatAmount: string;
+    deliveredQuantity: string;
+  }[];
+  fulfillment: {
+    status: OrderFulfillmentStatus;
+    deliveredLines: number;
+    totalLines: number;
+    shipments: PublicOrderShipment[];
+  };
+  paymentCollection: PublicPaymentCollectionView | null;
+  vietQr: PublicOrderVietQr | null;
+}
+
+export const zOrderLinkCreate = z.strictObject({
+  orderId: zId,
+  rotate: z.boolean().optional(),
+  expiresInDays: z.number().int().min(ORDER_LINK_MIN_DAYS).max(ORDER_LINK_MAX_DAYS).optional(),
+});
+export type OrderLinkCreate = z.infer<typeof zOrderLinkCreate>;
+
+export const zOrderLinkCreated = z.strictObject({
+  linkId: z.string(),
+  orderId: z.string(),
+  token: z.string(),
+  expiresAt: z.string(),
+  path: z.string(),
+  paymentCode: z.string().nullable(),
+});
+export type OrderLinkCreated = z.infer<typeof zOrderLinkCreated>;
+
+export const zOrderLinkRevoke = z.strictObject({
+  linkId: zId,
+});
+export type OrderLinkRevoke = z.infer<typeof zOrderLinkRevoke>;
+
+export const zOrderLinkRevoked = z.strictObject({
+  linkId: z.string(),
+  revoked: z.literal(true),
+});
+export type OrderLinkRevoked = z.infer<typeof zOrderLinkRevoked>;
+
+export const zOrderLinkSummary = z.strictObject({
+  id: z.string(),
+  expiresAt: z.string(),
+  createdAt: z.string(),
+  revokedAt: z.string().nullable(),
+  firstViewedAt: z.string().nullable(),
+  views: z.number().int().min(0),
+  active: z.boolean(),
+});
+export type OrderLinkSummary = z.infer<typeof zOrderLinkSummary>;
+
+export const zOrderPaymentInfo = z.strictObject({
+  orderId: z.string(),
+  orderNumber: z.string(),
+  status: z.enum(SALES_ORDER_STATUSES),
+  version: z.number().int().min(1),
+  currency: zBaseCurrency,
+  total: z.string(),
+  paymentCode: z.string().nullable(),
+  paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES),
+  paymentProposedAt: z.string().nullable(),
+  paymentProposedSource: z.enum(QUOTE_PAYMENT_PROPOSED_SOURCES).nullable(),
+  paymentProposedRefId: z.string().nullable(),
+  paymentProposedAmount: z.string().nullable(),
+  paymentPaidAt: z.string().nullable(),
+  paymentPaidSource: z.enum(QUOTE_PAYMENT_PAID_SOURCES).nullable(),
+  paymentPaidAmount: z.string().nullable(),
+  bankNote: z.string().nullable(),
+  vietQr: zPublicOrderVietQr.nullable(),
+  paymentCollection: zPublicPaymentCollectionView.nullable(),
+  links: z.array(zOrderLinkSummary),
+});
+export type OrderPaymentInfo = z.infer<typeof zOrderPaymentInfo>;
+
+export const zOrderConfirmPayment = z.strictObject({
+  orderId: zId,
+  version: z.number().int().min(1),
+  mode: z.enum(['confirm_proposal', 'manual']).default('confirm_proposal'),
+});
+export type OrderConfirmPayment = z.infer<typeof zOrderConfirmPayment>;
+
+export const zOrderDismissPaymentProposal = z.strictObject({
+  orderId: zId,
+  version: z.number().int().min(1),
+});
+export type OrderDismissPaymentProposal = z.infer<typeof zOrderDismissPaymentProposal>;
+
+export const zOrderSyncPaymentMatches = z.strictObject({
+  orderId: zId.optional(),
+  referenceId: z.string().trim().min(1).max(128).optional(),
+});
+export type OrderSyncPaymentMatches = z.infer<typeof zOrderSyncPaymentMatches>;
+
+export const zOrderSyncPaymentMatchesResult = z.strictObject({
+  checked: z.number().int().min(0),
+  proposed: z.number().int().min(0),
+  proposedOrderIds: z.array(zId),
+});
+export type OrderSyncPaymentMatchesResult = z.infer<typeof zOrderSyncPaymentMatchesResult>;
+
+// Cross-module deterministic Finance query contracts for Sales Order VietQR & bank-feed matching (#12303).
+export const zFinanceOrderPaymentMatchCandidate = z.strictObject({
+  orderId: zId,
+  issuerEntityId: zId,
+  paymentCode: z.string().regex(ORDER_PAYMENT_CODE_PATTERN),
+  quoteId: zId.nullable().optional(),
+  total: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  confirmedOn: zDate,
+});
+export type FinanceOrderPaymentMatchCandidate = z.infer<typeof zFinanceOrderPaymentMatchCandidate>;
+
+export const zFinanceOrderPaymentMatchQuery = z.strictObject({
+  orders: z.array(zFinanceOrderPaymentMatchCandidate).max(200),
+});
+export type FinanceOrderPaymentMatchQuery = z.infer<typeof zFinanceOrderPaymentMatchQuery>;
+
+export const zFinanceOrderPaymentMatchItem = z.strictObject({
+  orderId: zId,
+  source: z.enum(QUOTE_PAYMENT_PROPOSED_SOURCES),
+  refId: zId,
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  matchedOn: zDate,
+});
+export type FinanceOrderPaymentMatchItem = z.infer<typeof zFinanceOrderPaymentMatchItem>;
+
+export const zFinanceOrderPaymentMatchResult = z.strictObject({
+  matches: z.array(zFinanceOrderPaymentMatchItem),
+});
+export type FinanceOrderPaymentMatchResult = z.infer<typeof zFinanceOrderPaymentMatchResult>;
+
+export const zFinanceOrderVietQrInfoQuery = z.strictObject({
+  orderId: zId,
+  issuerEntityId: zId,
+  quoteId: zId.nullable().optional(),
+  paymentCode: z.string().regex(ORDER_PAYMENT_CODE_PATTERN).nullable(),
+  total: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: zBaseCurrency,
+  paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES),
+});
+export type FinanceOrderVietQrInfoQuery = z.infer<typeof zFinanceOrderVietQrInfoQuery>;
+
+export const zFinanceOrderVietQrInfoResult = z.strictObject({
+  bankCandidates: z.array(z.strictObject({ bankCode: z.string(), accountNumber: z.string() })).max(10),
+  paymentCollection: zPublicPaymentCollectionView.nullable(),
+  hasPartialCollection: z.boolean(),
+});
+export type FinanceOrderVietQrInfoResult = z.infer<typeof zFinanceOrderVietQrInfoResult>;
+
+// Dy proposal-only action: send an order payment/tracking reminder link into a customer conversation (R2, human-approved).
+export const zSalesOrderSendPaymentLinkProposal = z.strictObject({
+  orderId: zId,
+  conversationId: zId,
+  message: z.string().trim().min(1).max(ORDER_PAYMENT_REMINDER_MAX),
+  lastSeenSeq: z.number().int().min(0).optional(),
+});
+export type SalesOrderSendPaymentLinkProposal = z.infer<typeof zSalesOrderSendPaymentLinkProposal>;
+
+// On-demand Dy reminder drafting for a confirmed sales order (read-only, metered, deterministic fallback with AI off).
+export const zOrderPaymentReminderDraftInput = z.strictObject({
+  orderId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+  publicUrl: z.string().trim().max(500).optional(),
+});
+export type OrderPaymentReminderDraftInput = z.infer<typeof zOrderPaymentReminderDraftInput>;
+
+export const zOrderPaymentReminderDraft = z.strictObject({
+  ai: z.enum(ORDER_PAYMENT_REMINDER_AI_STATES),
+  tainted: z.boolean(),
+  message: z.string(),
+  orderNumber: z.string(),
+  total: z.string(),
+  currency: zBaseCurrency,
+  paymentCode: z.string().nullable(),
+});
+export type OrderPaymentReminderDraft = z.infer<typeof zOrderPaymentReminderDraft>;

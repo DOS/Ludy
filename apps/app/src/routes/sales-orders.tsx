@@ -27,6 +27,8 @@ import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '
 import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { client } from '../lib/api.ts';
+import { copyTextToClipboard } from '../lib/sign-hash.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
@@ -207,6 +209,9 @@ export function SalesOrdersPage() {
   const urlQuery = routeSearch?.q ?? '';
   const [statusFilter, setStatusFilter] = useState<SalesOrderStatus | ''>(() => urlStatus);
   const [search, setSearch] = useState(() => urlQuery);
+  const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
+  const [copyingOrderId, setCopyingOrderId] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<{ orderId: string; message: string } | null>(null);
   const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
     slug: string;
     items: readonly SalesOrderSummary[];
@@ -598,12 +603,59 @@ export function SalesOrdersPage() {
                     </Link>
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.status')} className="text-sm">
-                    <Badge
-                      variant={order.status === 'confirmed' ? 'success' : 'outline'}
-                      data-testid="order-workspace-status"
-                    >
-                      {t(`orders.status.${order.status}`)}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={order.status === 'confirmed' ? 'success' : 'outline'}
+                        data-testid="order-workspace-status"
+                      >
+                        {t(`orders.status.${order.status}`)}
+                      </Badge>
+                      {order.status === 'confirmed' && order.paymentStatus === 'paid' && (
+                        <Badge variant="success" data-testid="order-workspace-payment-paid">
+                          {t('orders.paymentLink.paidBadge')}
+                        </Badge>
+                      )}
+                      {order.status === 'confirmed' && order.paymentStatus === 'proposed' && (
+                        <Badge variant="warning" data-testid="order-workspace-payment-proposed">
+                          {t('orders.paymentLink.proposedBadge')}
+                        </Badge>
+                      )}
+                      {order.status === 'confirmed' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          loading={copyingOrderId === order.id}
+                          disabled={copyingOrderId === order.id}
+                          onClick={async () => {
+                            setCopyingOrderId(order.id);
+                            setCopyError(null);
+                            try {
+                              const created = await client.crm.salesOrders.createLink({ orderId: order.id });
+                              const ok = await copyTextToClipboard(`${window.location.origin}${created.path}`);
+                              if (ok) {
+                                setCopiedOrderId(order.id);
+                              } else {
+                                setCopyError({ orderId: order.id, message: t('orders.paymentLink.copyFailed') });
+                              }
+                            } catch {
+                              setCopyError({ orderId: order.id, message: t('orders.paymentLink.copyFailed') });
+                            } finally {
+                              setCopyingOrderId(null);
+                            }
+                          }}
+                          data-testid="order-workspace-copy-link"
+                        >
+                          {copiedOrderId === order.id ? t('orders.paymentLink.copiedShort') : t('orders.paymentLink.copyLinkShort')}
+                        </Button>
+                      )}
+                    </div>
+                    {copyError?.orderId === order.id && copyingOrderId !== order.id && (
+                      <p className="mt-1 text-xs text-destructive" role="alert">
+                        {copyError.message}
+                      </p>
+                    )}
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.orderDate')} className="text-sm tabular-nums">
                     {formatDate(order.orderDate, locale)}

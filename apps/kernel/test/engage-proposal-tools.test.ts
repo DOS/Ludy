@@ -40,6 +40,7 @@ const TOOLS: Record<string, string> = {
   ludy_sales_order_create_direct: 'crm.sales_order.create_direct_approved',
   ludy_sales_order_deliver: 'crm.sales_order.deliver_approved',
   ludy_sales_order_cancel: 'crm.sales_order.cancel_approved',
+  ludy_order_send_payment_link: 'crm.sales_order.send_payment_link_approved',
   ludy_crm_custom_field_fill_propose: 'crm.custom_field.fill_approved',
   ludy_post_submit: 'social.post.submit_approved',
   ludy_variant_schedule: 'social.variant.schedule_approved',
@@ -62,9 +63,9 @@ const ADS_TOOLS = Object.entries(TOOLS).filter(([, c]) => c.startsWith('ads.')).
 const names = (actor: UserActor) => listed(actor).map((t) => t.name).filter((n) => n in TOOLS);
 
 describe('the Engage proposal tools (#3863)', () => {
-  it('has one tool for each of the 37 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
+  it('has one tool for each of the 38 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
     expect(Object.values(TOOLS).sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(Object.values(TOOLS)).toHaveLength(37);
+    expect(Object.values(TOOLS)).toHaveLength(38);
     for (const raised of ['ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend']) expect(Object.values(TOOLS).join(' ')).not.toContain(raised);
   });
 
@@ -79,7 +80,7 @@ describe('the Engage proposal tools (#3863)', () => {
 
   it('makes each a write descriptor under its twin\'s scope, with a strict argument schema, a module where the app can be switched off, and a description that says it only asks', () => {
     const all = listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((t) => t.name in TOOLS);
-    expect(all.length).toBe(37);
+    expect(all.length).toBe(38);
     for (const tool of all) {
       const twin = ENGAGE_PROPOSALS.find((p) => p.command === TOOLS[tool.name]);
       expect(tool.writeScope, tool.name).toBe(twin?.scope);
@@ -406,6 +407,40 @@ describe('the Chat Commerce direct sales order proposal tool (#12121)', () => {
   it('is offered only to company grants with ludy.engage.write', () => {
     for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
       expect(listed(actor).some((t) => t.name === 'ludy_sales_order_create_direct')).toBe(false);
+    }
+  });
+});
+
+describe('the Sales Order payment link proposal tool (#12303)', () => {
+  const orderId = '00000000-0000-4000-8000-000000000031';
+  const convId = '00000000-0000-4000-8000-000000000032';
+  const validArgs = {
+    orderId,
+    conversationId: convId,
+    message: 'Dạ em gửi anh/chị đường dẫn xem đơn hàng và thanh toán VietQR ạ.',
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_order_send_payment_link');
+
+  it('requires orderId, conversationId, and message; refuses unknown keys and hands crm.sales_order.send_payment_link_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.module).toBe('crm');
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    for (const bad of [
+      { ...validArgs, orderId: 'not-a-uuid' },
+      { ...validArgs, conversationId: undefined },
+      { ...validArgs, message: '' },
+      { ...validArgs, token: 'smuggled' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.sales_order.send_payment_link_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_order_send_payment_link')).toBe(false);
     }
   });
 });

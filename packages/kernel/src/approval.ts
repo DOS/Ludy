@@ -194,7 +194,7 @@ export function liveApprovalCommands(): string[] {
 // 40: return-only TK 141 employee advance cash refund (finance.advance_request.refund_approve, #11438) was given its approval policy (LEDGER).
 // 41: the proposal-only twin that creates a direct sales order from an Inbox conversation after human confirmation (crm.sales_order.create_direct_approved, #12121, in ENGAGE_PROPOSALS) was given its approval policy.
 // 42: the proposal-only twin that fills CRM custom fields on a Contact, Company, or Deal after human confirmation (crm.custom_field.fill_approved, #12122, in ENGAGE_PROPOSALS) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 42;
+export const APPROVAL_POLICY_VERSION = 43;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

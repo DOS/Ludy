@@ -240,9 +240,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/web-chat/sessions': { app: 'social', gate: 'pending', why: '#12307 (Wave E5 Step 0: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_session_create gate org_app_on + entitlement -> opaque 404)' },
   '/api/web-chat/messages': { app: 'social', gate: 'pending', why: '#12307 (Wave E5 Step 0: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_message_enqueue / web_chat_messages_poll gate org_app_on + entitlement -> opaque 404)' },
   '/api/web-chat/read': { app: 'social', gate: 'pending', why: '#12307 (Wave E5 Step 0: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_session_mark_read gate org_app_on + entitlement -> opaque 404)' },
-  // #12303 (Wave E1, Step 0): public Sales Order tracking and payment routes gated via publicPageAllowed + SQL definers in Step 1.
-  '/api/order/view': { app: 'crm', gate: 'pending', why: '#12303 (Wave E1 Step 0: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_view gate org_app_on(crm) + entitlement -> opaque 404 in Step 1)' },
-  '/api/order/logo': { app: 'crm', gate: 'pending', why: '#12303 (Wave E1 Step 0: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_logo gate org_app_on(crm) + entitlement -> opaque 404 in Step 1)' },
+  // #12303 (Wave E1, graduated from Step 0 #12323): public Sales Order tracking and payment routes gated via publicPageAllowed + SQL definers.
+  '/api/order/view': { app: 'crm', gate: 'sql', why: '#12303 (Wave E1: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
+  '/api/order/logo': { app: 'crm', gate: 'sql', why: '#12303 (Wave E1: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_logo gate org_app_on(crm) + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

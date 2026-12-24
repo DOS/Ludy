@@ -4339,7 +4339,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (done.stored > 0 || done.dropped) console.log(`[mcp-wake-dossier] ${job.data.eventId.slice(0, 8)} stored ${done.stored}, handed over ${done.handedOver}${done.dropped ? ', dropped (older than 24 hours or dossier missing)' : ''}`);
       return;
     }
-    // Payment-collection webhook for a CRM quote (#6822): stages deterministic `proposed` match (never `paid`), works with AI off.
+    // Payment-collection webhook for a CRM quote (#6822) or sales order (#12303):
+    // stages deterministic `proposed` match (never `paid`), works with AI off.
     if (job.data.type === PAYMENT_COLLECTION_RECEIVED_EVENT) {
       if (!deps.runtime.installed('crm')) return;
       const rawRef = (job.data as { referenceId?: unknown }).referenceId;
@@ -4349,6 +4350,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           'crm.quote.sync_payment_matches',
           referenceId ? { referenceId } : {},
           { actor: { type: 'system', component: 'crm.quote_payment_sync' }, orgId: job.data.orgId },
+        );
+      } catch (error) {
+        if (moduleOffOf(error) === null) throw error;
+      }
+      try {
+        await deps.runtime.execute(
+          'crm.sales_order.sync_payment_matches',
+          referenceId ? { referenceId } : {},
+          { actor: { type: 'system', component: 'crm.order_payment_sync' }, orgId: job.data.orgId },
         );
       } catch (error) {
         if (moduleOffOf(error) === null) throw error;

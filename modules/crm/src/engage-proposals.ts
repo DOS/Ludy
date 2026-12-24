@@ -12,6 +12,7 @@ import {
   zCrmCustomFieldFillProposal,
   zQuoteAcceptProposal,
   zSalesOrderCreateDirectProposal,
+  zSalesOrderSendPaymentLinkProposal,
   type DirectOrderLineInput,
   type StockItem,
 } from '@ludy/kernel-contract';
@@ -25,6 +26,7 @@ import { whatsappTemplateSend } from './whatsapp-templates.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
+import { createSalesOrderLinkInTx } from './order-payments.ts';
 import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
 
 export const quoteSendApproved = defineCommand({
@@ -569,10 +571,122 @@ export const customFieldFillApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy sending an order tracking/payment link reminder into a customer's conversation (#12303, Wave E1):
+// Dy proposes the order, target conversation, and reminder copy via `ludy_order_send_payment_link`; a human approves in the Inbox.
+// At approval time: verifies the order is confirmed & unpaid, verifies the conversation belongs to the order's customer with a
+// person-confirmed link (`party_linked_by = 'person'`), mints a fresh active link (`crm.sales_order.link_create`), appends the
+// server-constructed public URL to the message, and sends via `kernel.conversation.reply`.
+// NEVER returns the raw token or customer text in proposal.result (non-sensitive IDs only).
+function buildPublicOrderUrl(path: string): string {
+  const rawBase = process.env.PUBLIC_URL?.trim();
+  if (rawBase) {
+    try {
+      const parsed = new URL(rawBase);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        const origin = rawBase.replace(/\/+$/, '');
+        return `${origin}${path}`;
+      }
+    } catch {
+      // Fall back to relative path when PUBLIC_URL is invalid.
+    }
+  }
+  return path;
+}
+
+export const salesOrderSendPaymentLinkApproved = defineCommand({
+  name: 'crm.sales_order.send_payment_link_approved',
+  input: zApprovedCall(zSalesOrderSendPaymentLinkProposal),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.order_payment_link_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    if (input.payload.message.includes('\u0000')) {
+      throw new DomainError('VALIDATION', 400, 'Nội dung tin nhắn nhắc thanh toán không hợp lệ');
+    }
+    const { rows } = await sql<{
+      order_id: string | null;
+      order_status: string | null;
+      order_payment_status: string | null;
+      order_party_id: string | null;
+      conv_id: string | null;
+      conv_party_id: string | null;
+      conv_linked_by: string | null;
+      conv_last_seq: number | null;
+    }>`
+      SELECT o.id AS order_id,
+             o.status AS order_status,
+             o.payment_status AS order_payment_status,
+             o.party_id AS order_party_id,
+             c.id AS conv_id,
+             c.party_id AS conv_party_id,
+             c.party_linked_by AS conv_linked_by,
+             c.last_seq AS conv_last_seq
+      FROM ludy_crm.sales_order o
+      LEFT JOIN ludy_kernel.conversation c
+        ON c.org_id = o.org_id AND c.id = ${input.payload.conversationId}::uuid
+      WHERE o.org_id = ${ctx.orgId}::uuid AND o.id = ${input.payload.orderId}::uuid
+      LIMIT 1`.execute(ctx.trx);
+    const row = rows[0];
+    if (!row?.order_id) {
+      throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
+    }
+    if (row.order_status !== 'confirmed') {
+      throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ gửi liên kết thanh toán cho đơn hàng đang xác nhận');
+    }
+    if (row.order_payment_status === 'paid') {
+      throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng này đã được xác nhận thanh toán nên không gửi nhắc thanh toán nữa');
+    }
+    if (!row.conv_id || row.conv_last_seq === null) {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện để gửi liên kết thanh toán');
+    }
+    if (!row.order_party_id || !row.conv_party_id || row.order_party_id !== row.conv_party_id) {
+      throw new DomainError('CONVERSATION_PARTY_MISMATCH', 422, 'Cuộc trò chuyện này không thuộc về khách hàng của đơn hàng');
+    }
+    if (row.conv_linked_by !== 'person') {
+      throw new DomainError(
+        'CONVERSATION_PARTY_UNVERIFIED',
+        422,
+        'Cuộc trò chuyện này do ứng dụng AI liên kết với khách, chưa có người xác nhận: hãy xác nhận liên kết trong Hộp thư trước khi gửi liên kết thanh toán',
+      );
+    }
+
+    const link = await createSalesOrderLinkInTx(ctx, {
+      orderId: input.payload.orderId,
+    });
+    const orderUrl = buildPublicOrderUrl(link.path);
+    const body = `${input.payload.message.trim()}\n${orderUrl}`;
+    const reply = await ctx.run<{ messageId: string; seq: number }>('kernel.conversation.reply', {
+      conversationId: input.payload.conversationId,
+      body,
+      lastSeenSeq: input.payload.lastSeenSeq ?? row.conv_last_seq,
+    });
+    ctx.audit({
+      approved_command: 'crm.sales_order.send_payment_link_approved',
+      orderId: input.payload.orderId,
+      conversationId: input.payload.conversationId,
+      linkId: link.linkId,
+      messageId: reply.messageId,
+    });
+    // Strictly non-sensitive IDs only: never persist the raw capability token or message text in proposal.result.
+    return {
+      orderId: input.payload.orderId,
+      conversationId: input.payload.conversationId,
+      linkId: link.linkId,
+      messageId: reply.messageId,
+      seq: reply.seq,
+    };
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
   salesOrderCreateDirectApproved,
+  salesOrderSendPaymentLinkApproved,
   eventTypeCreateApproved,
   bookingCreateApproved,
   bookingMoveApproved,

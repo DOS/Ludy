@@ -10,6 +10,7 @@ import {
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_ROWS_MAX,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
+  ORDER_UNPAID_WAKE_HOURS,
   vietnamToday,
   zEngageWakeCrm,
   zEngageWakeCrmDueBack,
@@ -140,6 +141,21 @@ export const crmWakeFacts = defineQuery({
       ORDER BY q.valid_until DESC, q.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 
+    const unpaidOrderBefore = new Date(now.getTime() - ORDER_UNPAID_WAKE_HOURS * 3_600_000);
+    const unpaidOrders = await sql<{ order_id: string; confirmed_on: string; amount: string; currency: string }>`
+      SELECT o.id AS order_id,
+             (o.confirmed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS confirmed_on,
+             pg_catalog.trim_scale(o.total)::text AS amount,
+             o.currency
+      FROM ludy_crm.sales_order o
+      WHERE o.org_id = ${ctx.orgId}::uuid
+        AND o.status = 'confirmed'
+        AND o.payment_status = 'unpaid'
+        AND o.confirmed_at <= ${unpaidOrderBefore}::timestamptz
+        AND o.confirmed_at >= ${raisedSince}::timestamptz
+      ORDER BY o.confirmed_at DESC, o.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
     // Held to the contract before it leaves: ids, days, channel enum and an amount; never names, titles or messages.
     return zEngageWakeCrm.parse({
       quoteSteps: steps.rows.map((r) => ({ stepId: r.step_id, dealId: r.deal_id, sinceOn: r.since_on, dealAmount: r.amount, currency: r.currency })),
@@ -163,6 +179,12 @@ export const crmWakeFacts = defineQuery({
         quoteId: r.quote_id,
         dealId: r.deal_id,
         validUntil: r.valid_until,
+        amount: r.amount,
+        currency: r.currency,
+      })),
+      ordersUnpaid: unpaidOrders.rows.map((r) => ({
+        orderId: r.order_id,
+        confirmedOn: r.confirmed_on,
         amount: r.amount,
         currency: r.currency,
       })),

@@ -82,7 +82,7 @@ function toIntentView(row: {
   id: string;
   legal_entity_id: string;
   provider: 'tingee' | 'sandbox';
-  reference_kind: 'invoice' | 'quote' | 'deposit' | 'manual';
+  reference_kind: 'invoice' | 'quote' | 'sales_order' | 'deposit' | 'manual';
   reference_id: string;
   party_id: string | null;
   amount: string;

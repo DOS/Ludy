@@ -217,6 +217,18 @@ export const zEngageWakeCrm = z.strictObject({
     )
     .max(ENGAGE_WAKE_ROWS_MAX)
     .optional(),
+  // Confirmed unpaid sales orders confirmed > 24h ago within the 7-day lookback (#12303): ids, Vietnam day, decimal amount, currency (zero PII).
+  ordersUnpaid: z
+    .array(
+      z.strictObject({
+        orderId: zId,
+        confirmedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
 });
 export type EngageWakeCrm = z.infer<typeof zEngageWakeCrm>;
 export const zEngageWakeCrmInput = z.strictObject({
@@ -470,6 +482,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.channel_broken', scope: 'ludy.engage.write' },
   { type: 'engage.shipment_update', scope: 'ludy.engage.write' },
   { type: 'engage.order_unshipped', scope: 'ludy.engage.write' },
+  { type: 'engage.order_unpaid', scope: 'ludy.engage.write' },
   { type: 'engage.lead_new', scope: 'ludy.engage.write' },
   { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
   { type: 'engage.contact_shared', scope: 'ludy.engage.write' },

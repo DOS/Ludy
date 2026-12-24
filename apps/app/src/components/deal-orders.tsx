@@ -19,6 +19,7 @@ import { NativeSelect } from '@ludy/ui/components/native-select';
 import { refreshQuoteQueries } from './quote-send.tsx';
 import { canDecideQuote, financeModuleInstalled, signEnvelopePollMs, useOrderInvoiceDraft, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { OrderSignHandoff } from './order-sign-handoff.tsx';
+import { OrderPaymentPanel } from './order-payment-panel.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
 import { OrderZnsPanel } from './order-zns-card.tsx';
 import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
@@ -693,7 +694,7 @@ function InvoiceLines({ orderId, held }: { orderId: string; held: ReadonlyMap<nu
   );
 }
 
-type OrderActivePanel = 'invoice' | 'delivery' | 'shipping' | 'zns' | 'cancel' | null;
+type OrderActivePanel = 'invoice' | 'payment' | 'delivery' | 'shipping' | 'zns' | 'cancel' | null;
 
 function OrderRow({
   order,
@@ -746,6 +747,7 @@ function OrderRow({
     setActivePanel((current) => (current === panel ? null : panel));
   };
   const showInvoicePanel = activePanel === 'invoice' && hasInvoiceTab;
+  const showPaymentPanel = activePanel === 'payment' && confirmed;
   const showDeliveryPanel = activePanel === 'delivery' && confirmed;
   const showShippingPanel = activePanel === 'shipping' && confirmed;
   const showZnsPanel = znsVisible && activePanel === 'zns' && confirmed;
@@ -760,6 +762,16 @@ function OrderRow({
             {!order.quoteNumber && order.sourceChannel && (
               <Badge variant="outline" data-testid="order-source-channel">
                 {t(`sourceChannel.${order.sourceChannel}`)}
+              </Badge>
+            )}
+            {confirmed && order.paymentStatus === 'paid' && (
+              <Badge variant="success" data-testid="order-row-payment-paid">
+                {t('paymentLink.paidBadge')}
+              </Badge>
+            )}
+            {confirmed && order.paymentStatus === 'proposed' && (
+              <Badge variant="warning" data-testid="order-row-payment-proposed">
+                {t('paymentLink.proposedBadge')}
               </Badge>
             )}
             {confirmed && settlement && <OrderSettlementChip settlement={settlement} />}
@@ -856,6 +868,17 @@ function OrderRow({
           <Button
             type="button"
             size="sm"
+            variant={showPaymentPanel ? 'secondary' : 'outline'}
+            className={PHONE_TARGET}
+            onClick={() => togglePanel('payment')}
+            aria-expanded={showPaymentPanel}
+            data-testid="order-payment-open"
+          >
+            {t('paymentLink.open')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             variant={showDeliveryPanel ? 'secondary' : 'outline'}
             className={PHONE_TARGET}
             onClick={() => togglePanel('delivery')}
@@ -925,6 +948,16 @@ function OrderRow({
           {held !== undefined && <InvoiceLines orderId={order.id} held={held} />}
           {canEdit && <InvoiceNote orderId={order.id} draft={draft} />}
         </section>
+      )}
+      {showPaymentPanel && (
+        <OrderPaymentPanel
+          orderId={order.id}
+          orderNumber={order.number}
+          orderStatus={order.status}
+          version={order.version}
+          canEdit={canEdit}
+          conversationId={order.conversationId}
+        />
       )}
       {showDeliveryPanel && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
       {showShippingPanel && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}

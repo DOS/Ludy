@@ -189,6 +189,8 @@ export const AI_FEATURES = {
   'crm.quote_suggest': 'crm',
   // Dy's tainted direct sales-order draft extracted from an Inbox chat conversation (Wave D1, #12121): read-only, grounded in customer words, earlier lines, presets, and active stock catalog; human reviews and submits.
   'crm.chat_order_suggest': 'crm',
+  // Dy's payment reminder lead-in and closing for an unpaid confirmed sales order (Wave E1, #12303): told no figures, transfer codes, links, or names; exact order facts are composed by code with deterministic AI-off fallback.
+  'crm.order_payment_reminder': 'crm',
   // The sales coworker's lead-in and closing of a follow-up message about a quiet deal or an unanswered quote (#3101): told none of the facts (the name, the quote, the total, the link and the days are
   // composed by code), and its words are refused when they hold a figure, a link or a name; a person reads, edits and sends the message.
   'crm.followup_draft': 'crm',
