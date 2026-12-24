@@ -157,7 +157,7 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
         quoteId: draft.id,
         version: draft.version,
         validUntil: '2031-12-31',
-        lines: [{ kind: 'item', description: 'Gói 10 buổi Pilates', unit: 'gói', quantity: '1', unitPrice: '4800000', vatRate: 'none' }],
+        lines: [{ kind: 'item', description: 'Gói 10 buổi Pilates', unit: 'gói', quantity: '1', unitPrice: '4800000', vatRate: '0%' }],
       },
       { actor, orgId },
     );

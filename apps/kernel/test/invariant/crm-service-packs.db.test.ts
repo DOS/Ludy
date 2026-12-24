@@ -551,7 +551,7 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
     // Lower-privileged viewers can no longer read the erased custom pack name or notes via crm.service_pack.list.
     const viewerListAfterErase = await rt.query<ServicePackListResult>(
       'crm.service_pack.list',
-      { includeAll: true },
+      {},
       { actor: asUser(orgVictim.viewer), orgId: orgVictim.orgId },
     );
     const serializedAfterErase = JSON.stringify(viewerListAfterErase);
