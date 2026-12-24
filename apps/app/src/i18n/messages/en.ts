@@ -57706,6 +57706,18 @@ export const en = {
       downloadAttachment: 'Download',
       eventsHeading: 'Audit timeline',
       inPersonHostBadge: 'In-person',
+      timelineFilterLabel: 'Filter audit timeline',
+      timelineCategories: {
+        all: 'All',
+        signing_otp: 'Signing & OTP',
+        comments_revisions: 'Comments & revisions',
+        payment_seal: 'Payment & seal',
+      },
+      copyTimelineSummary: 'Copy Clean Audit Timeline',
+      timelineSummaryCopied: 'Audit timeline summary copied.',
+      timelineSummaryCopyFailed: 'Could not copy to clipboard. Please try again or check browser permissions.',
+      timelineCategoryEmpty: 'No events in this category.',
+      timelineResetFilter: 'Show all events',
       events: {
         signer_auto_reminded: 'Automatic cadence reminder sent',
         reminder_schedule_updated: 'Auto-reminder schedule updated',

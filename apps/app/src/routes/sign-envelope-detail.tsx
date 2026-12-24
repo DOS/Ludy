@@ -72,6 +72,7 @@ import { InstallmentScheduleCard } from '../components/sign/installment-schedule
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
+import { SignAuditTimelinePanel } from '../components/sign/SignAuditTimelinePanel.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
   SignerPanel,
@@ -5272,57 +5273,14 @@ export function SignEnvelopeDetailPage() {
                 ) : null}
 
                 {eventsQuery.data?.events.length ? (
-                  <div className="space-y-1.5 border-t pt-2">
-                    <p className="font-medium text-foreground">{t('evidence.eventsHeading')}</p>
-                    <ul className="max-h-60 space-y-1.5 overflow-y-auto">
-                      {eventsQuery.data.events.map((ev) => {
-                        const payloadKind =
-                          ev.payload && typeof ev.payload === 'object'
-                            ? (ev.payload as { kind?: unknown }).kind
-                            : (ev as { detail?: { kind?: unknown } }).detail?.kind;
-                        const isExpiryExtended =
-                          ev.eventType === 'reminder_schedule_updated' && payloadKind === 'expiry_extended';
-                        const eventLabel = isExpiryExtended
-                          ? t('evidence.events.expiryExtended')
-                          : ev.eventType === 'signer_auto_reminded' ||
-                              ev.eventType === 'reminder_schedule_updated' ||
-                              ev.eventType === 'signer_reminded' ||
-                              ev.eventType === 'send_scheduled' ||
-                              ev.eventType === 'send_schedule_cancelled' ||
-                              ev.eventType === 'scheduled_send_failed'
-                            ? t(`evidence.events.${ev.eventType}`)
-                            : ev.eventType;
-                        return (
-                          <li key={ev.id} className="rounded border bg-card px-2 py-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className="text-xs font-medium text-foreground [overflow-wrap:anywhere]"
-                                  data-testid={
-                                    isExpiryExtended
-                                      ? 'sign-event-label-expiry_extended'
-                                      : `sign-event-label-${ev.eventType}`
-                                  }
-                                >
-                                  {eventLabel}
-                                </span>
-                                {ev.hostUserId ? (
-                                  <Badge variant="outline" className="text-xs">
-                                    {t('evidence.inPersonHostBadge')}
-                                  </Badge>
-                                ) : null}
-                              </div>
-                              <span className="text-xs text-muted-foreground">#{ev.seq}</span>
-                            </div>
-                            <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                              <span className="truncate">{ev.actorLabel ?? ev.actorType}</span>
-                              <span>{f.dateTime(ev.occurredAt)}</span>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
+                  <SignAuditTimelinePanel
+                    envelopeTitle={envelope.title}
+                    envelopeStatus={envelope.status}
+                    certificateCode={envelope.certificateCode}
+                    sealedSha256={envelope.sealedSha256}
+                    events={eventsQuery.data.events}
+                    formatTimestamp={(iso) => f.dateTime(iso)}
+                  />
                 ) : null}
               </CardContent>
             </Card>
