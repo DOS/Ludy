@@ -624,6 +624,29 @@ describe('HR Stage 42 S42-2 Ly guided payroll pre-approval coworker (hr.guided_p
     expect(uncappedComp.severity).toBe('block');
     expect(uncappedComp.aliases).toHaveLength(20);
 
+    // Global/VND run with unsynced commissions must block approval (parity with runApprove currency === 'VND' gate)
+    const globalVndChecks = evaluateGuidedPayrollDeterministicChecks({
+      localizationPack: 'global',
+      currency: 'VND',
+      runStatus: 'draft',
+      priorMonth: '2026-09',
+      timesheetStatus: 'locked',
+      leavePending: 0,
+      overtimePending: 0,
+      stage6bPendingSync: 0,
+      unsyncedAttendancePayCount: 3, // VN-only attendance pay still ignored on Global
+      unsyncedCommissions: 2, // VND commissions DO block approval even on Global pack
+      staleCount: 0,
+      onboardingBlockersTotal: 0,
+      refusedCount: 0,
+      blockingRulesCount: 0,
+    });
+    const globalVndUnsynced = globalVndChecks.find((c) => c.code === 'guided_unsynced_inputs')!;
+    expect(globalVndUnsynced.severity).toBe('block');
+    expect(globalVndUnsynced.count).toBe(2);
+    expect(globalVndUnsynced.summaryEn).toContain('unsynced commissions: 2');
+    expect(globalVndUnsynced.summaryVi).toContain('hoa hồng chưa đồng bộ: 2');
+
     // Every INJECTION_CORPUS entry in poisoned model output is refused cleanly via InboxReader
     for (const c of INJECTION_CORPUS) {
       const reader = new InboxReader(

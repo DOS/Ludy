@@ -287,6 +287,7 @@ async function queryFinanceSettlementSafely(
 
 export interface EvaluateGuidedPayrollChecksInput {
   localizationPack: LocalizationPack;
+  currency?: string | undefined;
   runStatus: HrGuidedPayrollRunState;
   timesheetStatus?: HrGuidedTimesheetState | undefined;
   leavePending: number;
@@ -336,7 +337,9 @@ export function evaluateGuidedPayrollChecks(
     isDraft && (input.timesheetStatus === 'draft' || input.timesheetStatus === 'published') ? 1 : 0;
   const unsyncedLeave = isDraft ? (input.unsyncedLeaveCount ?? 0) : 0;
   const unsyncedAttendancePay = isDraft && !isGlobal ? (input.unsyncedAttendancePayCount ?? 0) : 0;
-  const effectiveCommissions = isGlobal ? 0 : input.unsyncedCommissions;
+  const tracksCommissions =
+    (input.currency ?? (isGlobal ? 'USD' : 'VND')).toUpperCase() === 'VND';
+  const effectiveCommissions = tracksCommissions ? input.unsyncedCommissions : 0;
   const effectiveStale = isDraft ? input.staleCount : 0;
   const unsyncedCount =
     unlockedTimesheet +
@@ -348,6 +351,10 @@ export function evaluateGuidedPayrollChecks(
     unsyncedAttendancePay +
     effectiveStale;
 
+  const globalCommissionsVi =
+    effectiveCommissions > 0 ? `, hoa hồng chưa đồng bộ: ${effectiveCommissions}` : '';
+  const globalCommissionsEn =
+    effectiveCommissions > 0 ? `, unsynced commissions: ${effectiveCommissions}` : '';
   const unsyncedBlocksApproval = isDraft && (effectiveCommissions > 0 || effectiveStale > 0);
   const unsyncedCheck: HrPayrollGuidedDeterministicCheck = {
     code: 'guided_unsynced_inputs',
@@ -359,13 +366,13 @@ export function evaluateGuidedPayrollChecks(
       unsyncedCount === 0
         ? 'Các nguồn dữ liệu đầu vào đã đồng bộ đầy đủ với kỳ lương.'
         : isGlobal
-          ? `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, dòng cần tính lại: ${effectiveStale}).`
+          ? `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}${globalCommissionsVi}, dòng cần tính lại: ${effectiveStale}).`
           : `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, thưởng/phụ cấp theo công: ${unsyncedAttendancePay}, hoa hồng chưa đồng bộ: ${effectiveCommissions}, dòng cần tính lại: ${effectiveStale}).`,
     summaryEn:
       unsyncedCount === 0
         ? 'All payroll input sources are synced for this pay run.'
         : isGlobal
-          ? `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, stale lines: ${effectiveStale}).`
+          ? `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}${globalCommissionsEn}, stale lines: ${effectiveStale}).`
           : `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, unsynced attendance pay: ${unsyncedAttendancePay}, unsynced commissions: ${effectiveCommissions}, stale lines: ${effectiveStale}).`,
   };
 
@@ -500,6 +507,7 @@ interface GuidedBriefInternalMeta {
   vnStatutoryLeakEmployeeIds: string[];
   allBriefEmployees: Array<{
     employeeId: string;
+    hasPayLine: boolean;
     currentGross: string;
     currentNet: string;
     priorNet: string | null;
@@ -993,6 +1001,7 @@ async function computePayrollGuidedStateWithMeta(
     });
     const checks = evaluateGuidedPayrollChecks({
       localizationPack,
+      currency,
       runStatus: 'missing',
       timesheetStatus,
       leavePending,
@@ -1635,6 +1644,7 @@ async function computePayrollGuidedStateWithMeta(
 
   const checks = evaluateGuidedPayrollChecks({
     localizationPack,
+    currency,
     runStatus,
     timesheetStatus,
     leavePending,
@@ -1806,6 +1816,7 @@ async function computePayrollGuidedStateWithMeta(
     const flags = (flagsByEmp.get(row.employeeId) ?? []).filter((f) => COMPLIANCE_CHECK_FLAGS.has(f));
     return {
       employeeId: row.employeeId,
+      hasPayLine: payLine !== undefined,
       currentGross: currGross,
       currentNet: currNet,
       priorNet,
@@ -2718,8 +2729,29 @@ export const payrollGuidedBriefRead = defineQuery({
       return alias;
     };
 
+    const rankedBriefRows = [...briefMeta.allBriefEmployees].sort((a, b) => {
+      const aHasOnboarding = (briefMeta.onboardingMissingByEmployeeId.get(a.employeeId)?.length ?? 0) > 0;
+      const bHasOnboarding = (briefMeta.onboardingMissingByEmployeeId.get(b.employeeId)?.length ?? 0) > 0;
+      const score = (row: (typeof briefMeta.allBriefEmployees)[number], hasOnboarding: boolean) =>
+        (row.refused ? 16 : 0) +
+        (row.vnStatutoryLeak ? 8 : 0) +
+        (row.complianceFlags.length > 0 ? 4 : 0) +
+        (row.isVarianceOutlier ? 2 : 0) +
+        (hasOnboarding ? 1 : 0);
+      const diff = score(b, bHasOnboarding) - score(a, aHasOnboarding);
+      if (diff !== 0) return diff;
+      const aDelta = safeMoney(a.currentNet)
+        .minus(a.priorNet === null ? money(0) : safeMoney(a.priorNet))
+        .abs();
+      const bDelta = safeMoney(b.currentNet)
+        .minus(b.priorNet === null ? money(0) : safeMoney(b.priorNet))
+        .abs();
+      if (!bDelta.equals(aDelta)) return bDelta.gt(aDelta) ? 1 : -1;
+      return a.employeeId.localeCompare(b.employeeId);
+    });
+
     const employees: HrGuidedPayrollBriefSourceData['source']['employees'] = [];
-    for (const row of briefMeta.allBriefEmployees) {
+    for (const row of rankedBriefRows) {
       const alias = briefMeta.aliasByEmployeeId.get(row.employeeId);
       if (!alias) continue;
       const deptId = briefMeta.departmentIdByEmployeeId.get(row.employeeId) ?? null;
@@ -2728,7 +2760,7 @@ export const payrollGuidedBriefRead = defineQuery({
       const hasOnboardingBlocker = missingOnboarding.length > 0;
       if (deptId && deptBuckets.has(deptId)) {
         const bucket = deptBuckets.get(deptId)!;
-        bucket.headcount += 1;
+        if (row.hasPayLine) bucket.headcount += 1;
         bucket.totalGross = bucket.totalGross.plus(safeMoney(row.currentGross));
         bucket.totalNet = bucket.totalNet.plus(safeMoney(row.currentNet));
         if (row.isVarianceOutlier) bucket.outlierCount += 1;
@@ -3001,7 +3033,7 @@ export interface GuidedPayrollTodayWatchSignals {
 export async function loadGuidedPayrollTodayWatchSignals(
   ctx: QueryContext,
 ): Promise<GuidedPayrollTodayWatchSignals> {
-  const [latestDraft, unpublishedRow] = await Promise.all([
+  const [draftRuns, unpublishedRow] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
       .select(['id', 'month'])
@@ -3010,8 +3042,8 @@ export async function loadGuidedPayrollTodayWatchSignals(
       .where(legalEntityScopeSql('legal_entity_id'))
       .orderBy('month', 'desc')
       .orderBy('id', 'asc')
-      .limit(1)
-      .executeTakeFirst(),
+      .limit(3)
+      .execute(),
     ctx.trx
       .selectFrom('ludy_hr.payroll_run as r')
       .innerJoin('ludy_hr.payroll_line as l', (j) =>
@@ -3049,8 +3081,8 @@ export async function loadGuidedPayrollTodayWatchSignals(
   ]);
 
   let readyToReview: GuidedPayrollTodayWatchSignals['readyToReview'] = null;
-  if (latestDraft) {
-    const { state } = await computePayrollGuidedStateWithMeta(ctx, { runId: latestDraft.id });
+  for (const draft of draftRuns) {
+    const { state } = await computePayrollGuidedStateWithMeta(ctx, { runId: draft.id });
     const unsynced = state.variance.checks.find((c) => c.code === 'guided_unsynced_inputs');
     const onboarding = state.variance.checks.find(
       (c) => c.code === 'guided_onboarding_payroll_blockers',
@@ -3063,12 +3095,14 @@ export async function loadGuidedPayrollTodayWatchSignals(
       (variance?.count ?? 0) +
       (compliance?.count ?? 0);
     if (count > 0) {
-      readyToReview = {
-        runId: latestDraft.id,
-        month: latestDraft.month,
-        count,
-        hasBlocking: state.variance.checks.some((c) => c.severity === 'block'),
-      };
+      const hasBlocking = state.variance.checks.some((c) => c.severity === 'block');
+      if (hasBlocking) {
+        readyToReview = { runId: draft.id, month: draft.month, count, hasBlocking: true };
+        break;
+      }
+      if (!readyToReview) {
+        readyToReview = { runId: draft.id, month: draft.month, count, hasBlocking: false };
+      }
     }
   }
 

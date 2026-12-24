@@ -325,7 +325,8 @@ export function evaluateGuidedPayrollDeterministicChecks(
   const unsyncedLeave = isDraft ? Math.max(0, input.unsyncedLeaveCount ?? 0) : 0;
   const unsyncedAttendancePay =
     isDraft && !isGlobal ? Math.max(0, input.unsyncedAttendancePayCount ?? 0) : 0;
-  const unsyncedCommissions = isGlobal ? 0 : Math.max(0, input.unsyncedCommissions);
+  const tracksCommissions = input.currency.toUpperCase() === 'VND';
+  const unsyncedCommissions = tracksCommissions ? Math.max(0, input.unsyncedCommissions) : 0;
   const effectiveStale = isDraft ? Math.max(0, input.staleCount) : 0;
   const unsyncedCount =
     unlockedTimesheet +
@@ -337,6 +338,10 @@ export function evaluateGuidedPayrollDeterministicChecks(
     unsyncedCommissions +
     effectiveStale;
 
+  const globalCommissionsVi =
+    unsyncedCommissions > 0 ? `, hoa hồng chưa đồng bộ: ${unsyncedCommissions}` : '';
+  const globalCommissionsEn =
+    unsyncedCommissions > 0 ? `, unsynced commissions: ${unsyncedCommissions}` : '';
   const unsyncedBlocksApproval = isDraft && (unsyncedCommissions > 0 || effectiveStale > 0);
   const unsyncedCheck: HrGuidedPayrollDeterministicCheck = {
     code: 'guided_unsynced_inputs',
@@ -348,13 +353,13 @@ export function evaluateGuidedPayrollDeterministicChecks(
       unsyncedCount === 0
         ? 'Các nguồn dữ liệu đầu vào đã đồng bộ đầy đủ với kỳ lương.'
         : isGlobal
-          ? `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, dòng cần tính lại: ${effectiveStale}).`
+          ? `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}${globalCommissionsVi}, dòng cần tính lại: ${effectiveStale}).`
           : `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (chấm công chưa khóa: ${unlockedTimesheet}, nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, thưởng/phụ cấp theo công: ${unsyncedAttendancePay}, hoa hồng chưa đồng bộ: ${unsyncedCommissions}, dòng cần tính lại: ${effectiveStale}).`,
     summaryEn:
       unsyncedCount === 0
         ? 'All payroll input sources are synced for this pay run.'
         : isGlobal
-          ? `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, stale lines: ${effectiveStale}).`
+          ? `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}${globalCommissionsEn}, stale lines: ${effectiveStale}).`
           : `${unsyncedCount} pending or unsynced payroll input item(s) remain (unlocked timesheet: ${unlockedTimesheet}, pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, unsynced attendance pay: ${unsyncedAttendancePay}, unsynced commissions: ${unsyncedCommissions}, stale lines: ${effectiveStale}).`,
   };
 
@@ -835,7 +840,8 @@ export function buildGuidedPayrollBriefPrompt(
     unsyncedLeaveCount,
     overtimePending,
     stage6bPendingSync,
-    ...(s.localizationPack === 'vn' ? { unsyncedAttendancePayCount, unsyncedCommissions } : {}),
+    ...(s.localizationPack === 'vn' ? { unsyncedAttendancePayCount } : {}),
+    ...(s.localizationPack === 'vn' || currency === 'VND' ? { unsyncedCommissions } : {}),
     staleCount,
     refusedCount,
     blockingRulesCount,
