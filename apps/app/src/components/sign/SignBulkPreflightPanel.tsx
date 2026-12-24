@@ -385,7 +385,9 @@ export function SignBulkPreflightPanel({
                       #{row.rowIndex}
                     </TableCell>
                     <TableCell className="text-xs">
-                      <div className="font-medium text-foreground">{row.name || '-'}</div>
+                      <div className="font-medium text-foreground [overflow-wrap:anywhere]">
+                        {row.name || '-'}
+                      </div>
                       <div className="text-muted-foreground [overflow-wrap:anywhere]">
                         {row.email || '-'}
                       </div>

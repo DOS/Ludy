@@ -378,7 +378,11 @@ export function SignTemplateHealthCallout({
         </div>
         <ul className="list-disc space-y-1 pl-4 text-xs text-foreground">
           {health.issues.map((issue) => (
-            <li key={issue.code} data-testid={`sign-tpl-health-issue-${issue.code}`}>
+            <li
+              key={issue.code}
+              className="[overflow-wrap:anywhere]"
+              data-testid={`sign-tpl-health-issue-${issue.code}`}
+            >
               {detailTextForIssue(issue, t)}
             </li>
           ))}
