@@ -7,6 +7,8 @@ import {
   EMAIL_SIGNUP_EMBED_ORIGINS_MAX,
   normalizeEmailEmbedOrigin,
   normalizeEmailSignupRedirectUrl,
+  sanitizePublicUtmPayload,
+  serializePublicUtmGuc,
   type EmailSignupAccentPreset,
   type PublicUtmFields,
 } from '@ludy/kernel-contract';
@@ -217,6 +219,7 @@ export async function emailSignupFormSubmit(
   const cleanName = sanitizeContactText(opts.name, 200);
   const cleanPhone = sanitizeOptionalPhone(opts.phone);
   const cleanCompany = sanitizeContactText(opts.company, 120) ?? '';
+  const utmGuc = serializePublicUtmGuc(sanitizePublicUtmPayload(opts.utm ?? null));
   const expectedVerConfig =
     opts.expectedFormVersion === undefined || opts.expectedFormVersion === null
       ? ''
@@ -228,7 +231,8 @@ export async function emailSignupFormSubmit(
         WITH _cfg AS MATERIALIZED (
           SELECT pg_catalog.set_config('ludy_email.expected_form_version', ${expectedVerConfig}, true) AS _v,
                  pg_catalog.set_config('ludy_email.signup_phone', ${cleanPhone}, true) AS _p,
-                 pg_catalog.set_config('ludy_email.signup_company', ${cleanCompany}, true) AS _c
+                 pg_catalog.set_config('ludy_email.signup_company', ${cleanCompany}, true) AS _c,
+                 pg_catalog.set_config('ludy.public_utm', ${utmGuc}, true) AS _u
         )
         SELECT ludy_email.signup_form_submit(
           ${opts.slug},
@@ -311,27 +315,6 @@ export async function emailSignupFormSubmit(
       )
       .catch((err: unknown) => {
         console.error('[email.welcome] enqueue failed on signup submit', err instanceof Error ? err.message : String(err));
-      });
-  }
-
-  if (result.partyId && result.recordAttribution && runtime.installed('crm') && (await runtime.appOn(result.orgId, 'crm', { fresh: true }))) {
-    await runtime
-      .execute(
-        'crm.attribution.record',
-        {
-          partyId: result.partyId,
-          sourceKind: 'email_campaign',
-          sourceRefId: `form:${opts.slug}`,
-          ...(opts.utm?.utmSource ? { utmSource: opts.utm.utmSource } : {}),
-          ...(opts.utm?.utmMedium ? { utmMedium: opts.utm.utmMedium } : {}),
-          ...(opts.utm?.utmCampaign ? { utmCampaign: opts.utm.utmCampaign } : {}),
-          ...(opts.utm?.utmContent ? { utmContent: opts.utm.utmContent } : {}),
-          ...(opts.utm?.referrerHost ? { referrerHost: opts.utm.referrerHost } : {}),
-        },
-        { actor: { type: 'system', component: 'email.signup' }, orgId: result.orgId },
-      )
-      .catch((err: unknown) => {
-        console.error('[crm.attribution] record failed on email signup submit', err instanceof Error ? err.message : String(err));
       });
   }
 
