@@ -1161,6 +1161,15 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
       siteLogTitle: 'Nhật ký nền móng cũ',
       siteLogPhotoCount: 4,
     });
+    rpcState.queryHandler = async (path) => {
+      if (path === 'projects.subcontracts.list') return sampleListResult();
+      if (path === 'projects.subcontracts.get') {
+        return sampleDetailResult(sampleSubcontract(), [certWithOlderLog]);
+      }
+      if (path === 'projects.budgetLines.list') return { lines: [sampleBudgetLine()] };
+      if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
+      return {};
+    };
 
     await act(async () => {
       root.render(
@@ -1182,7 +1191,12 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
       );
     });
 
-    await waitForAct(() => findTestId(`cert-edit-btn-${CERT_1_ID}`) !== null);
+    await waitForAct(
+      () =>
+        findTestId(`cert-edit-btn-${CERT_1_ID}`) !== null &&
+        rpcState.queryCalls.some((c) => c.path === 'projects.subcontracts.get') &&
+        rpcState.queryClient.isFetching() === 0,
+    );
     await act(async () => {
       clickFakeNode(findTestId(`cert-edit-btn-${CERT_1_ID}`)!);
     });

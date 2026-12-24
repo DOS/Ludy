@@ -1228,7 +1228,7 @@ function SubcontractCertDecideDialog({
 
     if (waitingReload && cert.status !== 'draft' && cert.status !== 'submitted') {
       setWaitingReload(false);
-      toast(t('errors.certStale'), 'info');
+      toast(t('errors.certStale'), 'error');
       onOpenChange(false);
       return;
     }
