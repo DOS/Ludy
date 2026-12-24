@@ -30,6 +30,11 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  previewReferralCodeDiscount,
+  resolveCanonicalParty,
+  resolveRefereePromoForReferralCode,
+} from './referrals.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -349,13 +354,14 @@ export async function reservePromoCode(
     subtotal: string;
     vatAmount: string;
     excludeQuoteId?: string | null | undefined;
+    userId?: string | null | undefined;
   },
 ): Promise<{ promoCodeId: string; code: string; discountAmount: string; total: string }> {
   const normalized = normalizePromoCode(params.code);
   if (!CRM_PROMO_CODE_RE.test(normalized)) {
     throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi này');
   }
-  const promo = await ctx.trx
+  let promo = await ctx.trx
     .selectFrom('ludy_crm.promo_code')
     .selectAll()
     .where('org_id', '=', ctx.orgId)
@@ -363,7 +369,34 @@ export async function reservePromoCode(
     .forNoKeyUpdate()
     .executeTakeFirst();
   if (!promo) {
+    const refereePromo = await resolveRefereePromoForReferralCode(ctx, {
+      code: normalized,
+      partyId: params.partyId,
+      currency: params.currency,
+      subtotal: params.subtotal,
+      userId: params.userId,
+    });
+    if (refereePromo) {
+      promo = await ctx.trx
+        .selectFrom('ludy_crm.promo_code')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('code', '=', refereePromo.promoCode)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+    }
+  }
+  if (!promo) {
     throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi này');
+  }
+  if (promo.restricted_party_id !== null) {
+    const [allowedParty, callerParty] = await Promise.all([
+      resolveCanonicalParty(ctx, promo.restricted_party_id),
+      resolveCanonicalParty(ctx, params.partyId),
+    ]);
+    if (!allowedParty.exists || !callerParty.exists || allowedParty.canonicalId !== callerParty.canonicalId) {
+      throw new DomainError('PROMO_PARTY_RESTRICTED', 403, 'Mã thưởng này chỉ áp dụng riêng cho khách hàng được tặng');
+    }
   }
   const expiredReleased = await releaseExpiredQuoteRedemptions(ctx, promo.id);
   const currentRedemptionCount = Math.max(0, promo.redemption_count - expiredReleased);
@@ -1049,6 +1082,26 @@ export const promoCodePreview = defineQuery({
       .where('code', '=', input.code)
       .executeTakeFirst();
     if (!promo) {
+      const refPreview = await previewReferralCodeDiscount(ctx, {
+        code: input.code,
+        partyId: input.partyId,
+        currency: input.currency,
+        subtotal: sub,
+        vatAmount: input.vatAmount ? money(input.vatAmount).toFixed() : '0',
+      });
+      if (refPreview) {
+        return {
+          valid: refPreview.valid,
+          reason: refPreview.reason,
+          promoCodeId: null,
+          code: refPreview.code,
+          name: refPreview.name,
+          discountKind: refPreview.discountKind,
+          discountValue: refPreview.discountValue,
+          discountAmount: refPreview.discountAmount,
+          netSubtotal: refPreview.netSubtotal,
+        };
+      }
       return {
         valid: false,
         reason: 'Không tìm thấy mã ưu đãi này',
@@ -1060,6 +1113,29 @@ export const promoCodePreview = defineQuery({
         discountAmount: '0',
         netSubtotal: sub,
       };
+    }
+    if (promo.restricted_party_id !== null) {
+      let allowed = false;
+      if (input.partyId) {
+        const [allowedParty, callerParty] = await Promise.all([
+          resolveCanonicalParty(ctx, promo.restricted_party_id),
+          resolveCanonicalParty(ctx, input.partyId),
+        ]);
+        allowed = allowedParty.exists && callerParty.exists && allowedParty.canonicalId === callerParty.canonicalId;
+      }
+      if (!allowed) {
+        return {
+          valid: false,
+          reason: 'Mã thưởng này chỉ áp dụng riêng cho khách hàng được tặng',
+          promoCodeId: promo.id,
+          code: promo.code,
+          name: promo.name,
+          discountKind: promo.discount_kind as CrmPromoDiscountKind,
+          discountValue: money(promo.discount_value).toFixed(),
+          discountAmount: '0',
+          netSubtotal: sub,
+        };
+      }
     }
     const now = new Date();
     const [partyActiveUses, expiredQuoteHolds] = await Promise.all([

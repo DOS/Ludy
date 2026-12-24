@@ -103,7 +103,7 @@ type ShipmentStatusKey = (typeof SHIPMENT_STATUS_KEYS)[number];
 const SHIPMENT_STATUS_SET = new Set<string>(SHIPMENT_STATUS_KEYS);
 const isShipmentStatusKey = (status: string): status is ShipmentStatusKey => SHIPMENT_STATUS_SET.has(status);
 
-type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'bookings';
+type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'bookings' | 'referrals';
 
 export function CustomerPortalPage() {
   const token = useSyncExternalStore(subscribeToHash, customerPortalTokenOfHash, customerPortalTokenOfHash);
@@ -332,7 +332,14 @@ function CustomerPortalView({ token }: { token: string | null }) {
 
   const handleCopy = async (
     value: string,
-    labelKey: 'copiedAccount' | 'copiedAmount' | 'copiedCode' | 'copiedTracking',
+    labelKey:
+      | 'copiedAccount'
+      | 'copiedAmount'
+      | 'copiedCode'
+      | 'copiedTracking'
+      | 'copiedReferralCode'
+      | 'copiedReferralLink'
+      | 'copiedVoucherCode',
   ) => {
     const ok = await copyTextToClipboard(value);
     setCopyStatus(ok ? t(`copy.${labelKey}`) : t('copy.failed'));
@@ -378,7 +385,13 @@ function CustomerPortalView({ token }: { token: string | null }) {
   const phoneDial = hub.seller.phone ? dialOf(hub.seller.phone) : null;
   const phoneZalo = hub.seller.phone ? zaloOf(hub.seller.phone) : null;
   const sellerMail = hub.seller.email ? mailOf(hub.seller.email) : null;
-  const totalCount = hub.orders.length + hub.quotes.length + hub.retainers.length + hub.bookings.length;
+  const hasReferral = Boolean(hub.referral);
+  const totalCount =
+    hub.orders.length +
+    hub.quotes.length +
+    hub.retainers.length +
+    hub.bookings.length +
+    (hub.referral ? hub.referral.earnedVouchers.length : 0);
 
   const tabs: Array<{ id: HubSection; label: string; count: number }> = [
     { id: 'all', label: t('tabs.all'), count: totalCount },
@@ -386,6 +399,9 @@ function CustomerPortalView({ token }: { token: string | null }) {
     { id: 'quotes', label: t('tabs.quotes'), count: hub.quotes.length },
     { id: 'retainers', label: t('tabs.retainers'), count: hub.retainers.length },
     { id: 'bookings', label: t('tabs.bookings'), count: hub.bookings.length },
+    ...(hub.referral
+      ? [{ id: 'referrals' as const, label: t('tabs.referrals'), count: hub.referral.earnedVouchers.length }]
+      : []),
   ];
 
   const showSection = (id: Exclude<HubSection, 'all'>): boolean => section === 'all' || section === id;
@@ -472,9 +488,127 @@ function CustomerPortalView({ token }: { token: string | null }) {
         </p>
       )}
 
-      {totalCount === 0 && (
+      {totalCount === 0 && !hasReferral && (
         <section className="rounded-xl border border-border bg-card p-6 text-center" data-testid="customer-portal-empty">
           <p className="text-sm text-muted-foreground">{t('empty')}</p>
+        </section>
+      )}
+
+      {hub.referral && showSection('referrals') && (
+        <section
+          aria-labelledby="portal-referrals-heading"
+          className="space-y-3 rounded-xl border border-border bg-card p-4"
+          data-testid="customer-portal-referrals-section"
+        >
+          <div className="space-y-1">
+            <h2 id="portal-referrals-heading" className="text-sm font-semibold text-foreground">
+              {t('referral.title')}
+            </h2>
+            <p className="text-xs text-muted-foreground">{t('referral.subtitle')}</p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+            <div className="space-y-0.5">
+              <p className="text-xs text-muted-foreground">{t('referral.yourCodeLabel')}</p>
+              <p className="font-mono text-sm font-semibold text-foreground" data-testid="customer-portal-referral-code">
+                {hub.referral.code}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                data-testid="customer-portal-copy-referral-code"
+                onClick={() => void handleCopy(hub.referral!.code, 'copiedReferralCode')}
+              >
+                {t('referral.copyCode')}
+              </Button>
+              {hub.referral.sharePath && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  className={PHONE_TARGET}
+                  data-testid="customer-portal-copy-referral-link"
+                  onClick={() => {
+                    const sharePath = hub.referral!.sharePath!;
+                    const fullUrl =
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}${sharePath.startsWith('/') ? sharePath : `/${sharePath}`}`
+                        : sharePath;
+                    void handleCopy(fullUrl, 'copiedReferralLink');
+                  }}
+                >
+                  {t('referral.copyLink')}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <dl className="grid grid-cols-3 gap-2 text-xs">
+            <div className="rounded-lg border border-border/60 p-2.5">
+              <dt className="text-muted-foreground">{t('referral.successfulLabel')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground">
+                {f.number(hub.referral.totalSuccessfulReferrals)}
+              </dd>
+            </div>
+            <div className="rounded-lg border border-border/60 p-2.5">
+              <dt className="text-muted-foreground">{t('referral.pendingLabel')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground">
+                {f.number(hub.referral.pendingReferrals)}
+              </dd>
+            </div>
+            <div className="rounded-lg border border-border/60 p-2.5">
+              <dt className="text-muted-foreground">{t('referral.monthlyCapLabel')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground">
+                {`${f.number(hub.referral.rewardsEarnedThisMonth)}/${f.number(hub.referral.monthlyRewardCap)}`}
+              </dd>
+            </div>
+          </dl>
+
+          {hub.referral.earnedVouchers.length > 0 && (
+            <div className="space-y-2 border-t border-border/60 pt-3" data-testid="customer-portal-referral-vouchers">
+              <h3 className="text-xs font-semibold text-foreground">{t('referral.vouchersHeading')}</h3>
+              <ul className="space-y-2">
+                {hub.referral.earnedVouchers.map((voucher) => (
+                  <li
+                    key={voucher.code}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 px-3 py-2 text-xs"
+                    data-testid="customer-portal-referral-voucher"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-semibold text-foreground">{voucher.code}</span>
+                        <Badge variant={voucher.status === 'available' ? 'success' : 'secondary'}>
+                          {t(`referral.voucherStatus.${voucher.status}`)}
+                        </Badge>
+                      </div>
+                      <p className="text-muted-foreground tabular-nums">
+                        {voucher.discountKind === 'percent'
+                          ? `${voucher.discountValue}%`
+                          : f.money(voucher.discountValue, voucher.currency || 'VND')}
+                        {voucher.expiresAt ? ` · ${t('referral.expiresOn', { date: f.date(voucher.expiresAt) })}` : ''}
+                      </p>
+                    </div>
+                    {voucher.status === 'available' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={PHONE_TARGET}
+                        aria-label={t('referral.copyVoucherAria', { code: voucher.code })}
+                        onClick={() => void handleCopy(voucher.code, 'copiedVoucherCode')}
+                      >
+                        {t('copy.action')}
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
       )}
 

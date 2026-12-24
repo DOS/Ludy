@@ -49,6 +49,8 @@ import { crmCustomFieldFilterResolver } from './custom-fields.ts';
 import type { Database, MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
+import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
 import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
 import { closeNextSteps } from './next-steps.ts';
@@ -610,7 +612,7 @@ export const dealMove = defineCommand({
     const before = await ctx.trx
       .selectFrom('ludy_crm.deal as d')
       .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
-      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.closed_at', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
+      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.amount', 'd.currency', 'd.closed_at', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.dealId)
       .forUpdate('d')
@@ -695,6 +697,27 @@ export const dealMove = defineCommand({
     }
     if (firstReferralWon && before.referred_by_party_id !== null) {
       await ctx.activity('kernel.party', before.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
+    }
+    if (!sameClosedKind && stage.kind === 'won' && before.amount !== null && money(before.amount).gt(0)) {
+      const linkedOrder = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('deal_id', '=', input.dealId)
+        .where('status', '=', 'confirmed')
+        .limit(1)
+        .executeTakeFirst();
+      if (!linkedOrder) {
+        await evaluateAndIssueReferralRewardInTrx(ctx, {
+          sourceKind: 'deal',
+          dealId: input.dealId,
+          partyId: before.party_id,
+          amount: money(before.amount).toFixed(),
+          currency: before.currency,
+          referredByPartyId: before.referred_by_party_id,
+          userId,
+        });
+      }
     }
     return loadView(ctx, input.dealId);
   },

@@ -501,6 +501,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_loyalty_tiers.sql',
       // #12483 (eSign Wave 43-CA Step 1): org_purge restates the full table list adding ludy_sign.member_ca_connection after ludy_sign.ca_signing_request, preserving the meetings translation policy intact.
       'ludy_sign_member_ca_connection.sql',
+      // #12507 (Wave G3 customer referral codes & automated reward vouchers): org_purge restates the full table list adding ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program ahead of ludy_crm.promo_redemption, preserving the meetings translation policy intact.
+      'ludy_crm_referral_rewards.sql',
     ]);
   });
 });

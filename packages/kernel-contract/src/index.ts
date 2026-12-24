@@ -106,6 +106,7 @@ export * from './crm-dy-bundles.ts';
 export * from './crm-enrichment.ts';
 export * from './crm-followup.ts';
 export * from './crm-loyalty.ts';
+export * from './crm-referrals.ts';
 export * from './crm-booking-prep.ts';
 export * from './crm-meeting-brief.ts';
 export * from './crm-meeting-facts.ts';

@@ -22,6 +22,7 @@ import { CrmCustomFieldsSection } from '../components/crm-custom-fields-section.
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
 import { ContactPortalCard } from '../components/contact-portal-card.tsx';
+import { PartyReferralCard } from '../components/party-referral-card.tsx';
 import { ContactLifecycleBadges, ContactLifecycleEditor } from '../components/contact-lifecycle.tsx';
 import { ContactProfileSuggestions } from '../components/contact-profile-suggestions.tsx';
 import {
@@ -584,6 +585,13 @@ export function ContactDetailPage() {
             slug={slug}
             partyId={contact.id}
             canEdit={canEdit}
+          />
+
+          <PartyReferralCard
+            key={`referral-${contact.id}`}
+            partyId={contact.id}
+            canEdit={canEdit}
+            canManage={canManage}
           />
 
           <Card className="p-4">

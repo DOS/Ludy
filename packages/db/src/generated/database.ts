@@ -51,6 +51,7 @@ export interface LudyCrmSchema {
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.customer_portal_link': CrmCustomerPortalLinkTable;
+  'ludy_crm.customer_referral_code': CrmCustomerReferralCodeTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -80,6 +81,8 @@ export interface LudyCrmSchema {
   'ludy_crm.quote_link': CrmQuoteLinkTable;
   'ludy_crm.quote_preset': CrmQuotePresetTable;
   'ludy_crm.quote_setting': CrmQuoteSettingTable;
+  'ludy_crm.referral_conversion': CrmReferralConversionTable;
+  'ludy_crm.referral_program': CrmReferralProgramTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
   'ludy_crm.retainer': CrmRetainerTable;
   'ludy_crm.retainer_cycle': CrmRetainerCycleTable;
@@ -1326,6 +1329,19 @@ export interface CrmCustomerPortalLinkTable {
   views: ColumnType<number, number | undefined, NotGranted>;
 }
 
+/** ludy_crm.customer_referral_code */
+export interface CrmCustomerReferralCodeTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  code: string;
+  status: Generated<string>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.deal_next_step */
 export interface CrmDealNextStepTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1762,6 +1778,7 @@ export interface CrmPromoCodeTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  restricted_party_id: string | null;
 }
 
 /** ludy_crm.promo_redemption */
@@ -1924,6 +1941,54 @@ export interface CrmQuoteTable {
   promo_code_id: string | null;
   promo_code: string | null;
   promo_discount_amount: Generated<string>;
+}
+
+/** ludy_crm.referral_conversion */
+export interface CrmReferralConversionTable {
+  org_id: string;
+  id: Generated<string>;
+  referral_code_id: string;
+  referrer_party_id: string;
+  referee_party_id: string;
+  source_kind: Generated<string>;
+  source_ref_id: string | null;
+  deal_id: string | null;
+  sales_order_id: string | null;
+  qualifying_amount: Generated<string>;
+  currency: Generated<string>;
+  status: Generated<string>;
+  rejection_reason: string | null;
+  reward_promo_code_id: string | null;
+  reward_issued_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  reward_month: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.referral_program */
+export interface CrmReferralProgramTable {
+  org_id: string;
+  id: Generated<string>;
+  enabled: Generated<boolean>;
+  currency: Generated<string>;
+  referee_discount_kind: Generated<string>;
+  referee_discount_value: Generated<string>;
+  referee_max_discount_amount: string | null;
+  referrer_reward_kind: Generated<string>;
+  referrer_reward_value: Generated<string>;
+  referrer_max_discount_amount: string | null;
+  min_order_amount: Generated<string>;
+  monthly_reward_cap_per_referrer: Generated<number>;
+  voucher_validity_days: Generated<number>;
+  share_target_kind: Generated<string>;
+  share_target_slug: string | null;
+  version: Generated<number>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.rep_style_profile */

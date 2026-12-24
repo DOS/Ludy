@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { recomputePartyLoyaltyInTrx } from './loyalty.ts';
+import { revokeReferralRewardOnOrderCancelInTrx } from './referrals.ts';
 import {
   CRM_QUOTE_PUBLIC_DECLINED_EVENT,
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
@@ -1708,6 +1709,7 @@ export const salesOrderCancel = defineCommand({
       .execute();
     ctx.audit({ orderId: order.id, dealId: order.deal_id, partyId: order.party_id });
     await ctx.activity('kernel.party', order.party_id, 'order.cancelled', 'Hủy một đơn hàng');
+    await revokeReferralRewardOnOrderCancelInTrx(ctx, { salesOrderId: order.id, userId });
     await recomputePartyLoyaltyInTrx(ctx, order.party_id, { userId });
     const row = await base(ctx).where('o.id', '=', order.id).executeTakeFirstOrThrow();
     return summary(row);

@@ -17,6 +17,7 @@ export * from './conversation.ts';
 export * from './inbox-faq-mining.ts';
 export * from './crm-custom-fields.ts';
 export * from './crm-loyalty.ts';
+export * from './crm-referral.ts';
 export * from './inbox-routing-digest.ts';
 export * from './email.ts';
 export * from './email-reply-opt-out.ts';

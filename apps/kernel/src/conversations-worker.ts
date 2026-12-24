@@ -39,6 +39,7 @@ import {
   WEB_CHAT_PROVIDER,
   conversationAttachmentMaxBytes,
   sanitizePublicUtmPayload,
+  sanitizeReferralCode,
   zConversationBioInquiryIngest,
   zConversationLandingPageLeadIngest,
   zConversationWebChatIngest,
@@ -68,7 +69,10 @@ import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, media
 import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
-const zBioInquiryNotice = zConversationBioInquiryIngest.extend({ orgId: zId });
+const zBioInquiryNotice = zConversationBioInquiryIngest.extend({
+  orgId: zId,
+  referralCode: z.string().trim().max(32).nullable().optional(),
+});
 const zWebChatNotice = zConversationWebChatIngest.extend({ orgId: zId });
 const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
   orgId: zId,
@@ -76,6 +80,7 @@ const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
   stageId: zId.nullable().optional(),
   emailSequenceId: zId.nullable().optional(),
   emailConsentTextVersion: z.string().trim().min(1).max(64).nullable().optional(),
+  referralCode: z.string().trim().max(32).nullable().optional(),
 });
 
 // A notice is claimed for this long; a worker that dies holding it lets it go to the next claim.
@@ -315,7 +320,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
         continue;
       }
-      const { orgId, ...inquiry } = parsedBio.data;
+      const { orgId, referralCode: bioReferralCode, ...inquiry } = parsedBio.data;
       try {
         const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null; partyId?: string | null }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
         if (done.conversationId && deps.runtime.installed('social')) {
@@ -341,6 +346,24 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
           } catch (error) {
             const code = error instanceof DomainError ? error.code : 'ATTRIBUTION_ERROR';
             log(`bio inquiry attribution record failed (${code})`);
+          }
+          const cleanBioRef = sanitizeReferralCode(bioReferralCode);
+          if (cleanBioRef) {
+            try {
+              await deps.runtime.execute(
+                'crm.referral.attribute_party',
+                {
+                  refereePartyId: done.partyId,
+                  referralCode: cleanBioRef,
+                  sourceKind: 'bio_page',
+                  sourceRefId: inquiry.pageId,
+                },
+                { actor: SYSTEM, orgId },
+              );
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
+              log(`bio inquiry referral attribution failed (${code})`);
+            }
           }
         }
         out.stored += done.stored;
@@ -446,7 +469,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
         continue;
       }
-      const { orgId, pipelineId, stageId, emailSequenceId, emailConsentTextVersion, ...leadInput } = parsedLp.data;
+      const { orgId, pipelineId, stageId, emailSequenceId, emailConsentTextVersion, referralCode: lpReferralCode, ...leadInput } = parsedLp.data;
       let failed = false;
       let crmFailedPermanent = false;
       try {
@@ -499,6 +522,25 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               crmFailedPermanent = true;
             } else {
               failed = true;
+            }
+          }
+          const cleanLpRef = sanitizeReferralCode(lpReferralCode);
+          if (cleanLpRef) {
+            try {
+              await deps.runtime.execute(
+                'crm.referral.attribute_party',
+                {
+                  refereePartyId: done.partyId,
+                  referralCode: cleanLpRef,
+                  sourceKind: 'landing_page',
+                  sourceRefId: leadInput.slug,
+                  dealId,
+                },
+                { actor: SYSTEM, orgId },
+              );
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
+              log(`landing page referral attribution failed (${code})`);
             }
           }
         }

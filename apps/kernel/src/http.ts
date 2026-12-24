@@ -43,9 +43,11 @@ import {
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DIRECT_PAGE_PATH,
+  extractReferralCodeFromUrl,
   extractUtmFromUrl,
   mergePublicUtm,
   sanitizePublicUtmPayload,
+  sanitizeReferralCode,
   SIGN_PAGE_PATH,
   SIGN_PUBLIC_HUB_PAGE_PREFIX,
   SOCIAL_IMAGE_TYPES,
@@ -8265,10 +8267,11 @@ export function createHttpApp(deps: HttpDeps) {
         const view = await bioView(runtime, slug);
         if (!view) return notFound(c);
         const pageUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
+        const bioRef = sanitizeReferralCode(c.req.query('ref'));
         const inquiryState =
           c.req.query('inquiry') === 'sent'
-            ? { status: 'sent' as const, utm: pageUtm }
-            : { utm: pageUtm };
+            ? { status: 'sent' as const, utm: pageUtm, referralCode: bioRef }
+            : { utm: pageUtm, referralCode: bioRef };
         return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryState), 200, {
           'content-security-policy': bioPageCsp(Boolean(view.webChatWidgetKey)),
           'cache-control': 'no-store',
@@ -8363,6 +8366,10 @@ export function createHttpApp(deps: HttpDeps) {
         });
         const bioFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'), new URL(c.req.url).hostname);
         const safeBioUtm = mergePublicUtm(sanitizePublicUtmPayload(rawPayload), bioFallbackUtm);
+        const bioFallbackRef =
+          sanitizeReferralCode(c.req.query('ref')) ?? extractReferralCodeFromUrl(c.req.header('referer'));
+        const safeBioRef =
+          sanitizeReferralCode(rawPayload?.referralCode ?? rawPayload?.ref) ?? bioFallbackRef;
         if (!rl.allowed) {
           const message = rl.challenge
             ? 'Bạn gửi nhiều yêu cầu liên tiếp. Vui lòng hoàn thành bước xác minh bên dưới để tiếp tục.'
@@ -8373,7 +8380,7 @@ export function createHttpApp(deps: HttpDeps) {
           return formError(
             c,
             canRenderPage
-              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge, utm: safeBioUtm })
+              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge, utm: safeBioUtm, referralCode: safeBioRef })
               : null,
             message,
             {
@@ -8387,7 +8394,7 @@ export function createHttpApp(deps: HttpDeps) {
           );
         }
         try {
-          const result = await bioInquirySubmit(runtime, slug, inquiryPayload, bioFallbackUtm);
+          const result = await bioInquirySubmit(runtime, slug, inquiryPayload, bioFallbackUtm, bioFallbackRef);
           if (!result) {
             rl.refundNotStored();
             return notFound(c);
@@ -8554,11 +8561,13 @@ export function createHttpApp(deps: HttpDeps) {
         };
         const submitted = c.req.query('submitted') === '1';
         const referrerHost = extractReferrerHost(c.req.header('referer'));
+        const referralCode = sanitizeReferralCode(c.req.query('ref'));
         return c.html(
           renderLandingPage(slug, view, config.BRAND_NAME, {
             submitted,
             utms,
             referrerHost,
+            referralCode,
             turnstileSiteKey: landingTurnstileSiteKey,
           }),
           200,
@@ -8630,6 +8639,14 @@ export function createHttpApp(deps: HttpDeps) {
         if (typeof payloadObj.referrerHost !== 'string' || !payloadObj.referrerHost.trim()) {
           const headerRefHost = extractReferrerHost(c.req.header('referer'));
           if (headerRefHost) payloadObj.referrerHost = headerRefHost;
+        }
+        if (
+          (typeof payloadObj.referralCode !== 'string' || !payloadObj.referralCode.trim()) &&
+          (typeof payloadObj.ref !== 'string' || !payloadObj.ref.trim())
+        ) {
+          const headerRefCode =
+            sanitizeReferralCode(c.req.query('ref')) ?? extractReferralCodeFromUrl(c.req.header('referer'));
+          if (headerRefCode) payloadObj.referralCode = headerRefCode;
         }
         const safeValues: LandingPageRenderValues = {
           ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),

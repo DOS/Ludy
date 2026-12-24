@@ -12,6 +12,7 @@ import {
   WEB_CHAT_WIDGET_KEY,
   mergePublicUtm,
   sanitizePublicUtmPayload,
+  sanitizeReferralCode,
   serializePublicUtmGuc,
   zPublicUtmInputShape,
   type PublicUtmFields,
@@ -74,6 +75,8 @@ const zBioInquiryBody = z.strictObject({
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(BIO_INQUIRY_CONSENT_VERSION),
   website: z.string().max(200).optional(),
+  referralCode: z.string().trim().max(32).optional(),
+  ref: z.string().trim().max(32).optional(),
   ...zPublicUtmInputShape,
 });
 
@@ -101,6 +104,7 @@ export interface BioInquiryRenderState {
   readonly values?: BioInquiryFormValues | undefined;
   readonly challenge?: EdgeChallengePrompt | null | undefined;
   readonly utm?: PublicUtmFields | undefined;
+  readonly referralCode?: string | null | undefined;
 }
 
 export type BioImageSize = 'full' | 'thumb';
@@ -192,6 +196,7 @@ export async function bioInquirySubmit(
   slug: string,
   body: unknown,
   fallbackUtm?: PublicUtmFields | null,
+  fallbackReferralCode?: string | null,
 ): Promise<{ accepted: boolean; inquiryId: string | null } | null> {
   if (!SLUG.test(slug)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'bio' }, slug))) return null;
@@ -206,7 +211,8 @@ export async function bioInquirySubmit(
   }
   const r = parsed.data;
   const mergedUtm = mergePublicUtm(sanitizePublicUtmPayload(r), fallbackUtm ?? sanitizePublicUtmPayload(null));
-  const utmGuc = serializePublicUtmGuc(mergedUtm);
+  const referralCode = sanitizeReferralCode(r.referralCode ?? r.ref ?? fallbackReferralCode);
+  const utmGuc = serializePublicUtmGuc(mergedUtm, referralCode);
   const id = await runtime.orgless(async (db) => {
     try {
       const { rows } = await sql<{ id: string | null }>`
@@ -270,6 +276,10 @@ export function renderBioPage(
         .filter(Boolean)
         .join('\n')
     : '';
+  const sanitizedBioRef = sanitizeReferralCode(state.referralCode);
+  const bioRefHiddenInput = sanitizedBioRef
+    ? `<input type="hidden" name="referralCode" value="${escapeHtml(sanitizedBioRef)}">`
+    : '';
   const inquirySection = view.inquiryEnabled
     ? `<section class="inquiry" aria-labelledby="inquiry-heading">
 <h2 id="inquiry-heading">Gửi tin nhắn</h2>
@@ -279,6 +289,7 @@ ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` :
 <div class="hp" aria-hidden="true"><label for="inq-website">Website</label><input id="inq-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
 <input type="hidden" name="consentVersion" value="${escapeHtml(BIO_INQUIRY_CONSENT_VERSION)}">
 ${utmHiddenInputs}
+${bioRefHiddenInput}
 <div class="field"><label for="inq-name">Họ và tên</label><input id="inq-name" name="name" type="text" maxlength="100" required autocomplete="name" value="${escapeHtml(safeName)}"></div>
 <div class="field"><label for="inq-phone">Số điện thoại</label><input id="inq-phone" name="phone" type="tel" maxlength="30" required autocomplete="tel" value="${escapeHtml(safePhone)}"></div>
 <div class="field"><label for="inq-message">Nội dung cần tư vấn</label><textarea id="inq-message" name="message" rows="3" maxlength="2000" required>${escapeHtml(safeMessage)}</textarea></div>

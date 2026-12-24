@@ -46,6 +46,7 @@ import type { MemberRole } from '@ludy/db';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadOrder, orderNotFound } from './sales-orders.ts';
+import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -675,6 +676,7 @@ export const salesOrderConfirmPayment = defineCommand({
         'deal_id',
         'party_id',
         'status',
+        'currency',
         'total',
         'version',
         'payment_status',
@@ -747,6 +749,15 @@ export const salesOrderConfirmPayment = defineCommand({
       'order.payment_confirmed',
       paidSource === 'manual' ? 'Xác nhận thủ công đã thanh toán đơn hàng' : 'Xác nhận đề xuất đã thanh toán đơn hàng',
     );
+    await evaluateAndIssueReferralRewardInTrx(ctx, {
+      sourceKind: 'sales_order',
+      salesOrderId: order.id,
+      dealId: order.deal_id,
+      partyId: order.party_id,
+      amount: paidAmount,
+      currency: order.currency,
+      userId,
+    });
     return loadOrder(ctx, order.id);
   },
 });

@@ -208,6 +208,10 @@ export const AI_FEATURES = {
   'crm.loyalty_message_suggest': 'crm',
   // Uy's VIP / repeat-buyer retention email campaign draft wording (#12391, Wave F5): subject, preheader, lead-in, and closing only, told zero PII, figures, tier labels, or links; 100% deterministic AI-off fallback.
   'crm.loyalty_campaign_suggest': 'crm',
+  // Dy's customer referral thank-you / reward voucher / invite wording (#12507, Wave G3): lead-in and closing only, told zero PII, codes, figures, or links; 100% deterministic AI-off fallback.
+  'crm.referral_message_suggest': 'crm',
+  // Uy's VIP referral-invite campaign draft wording (#12507, Wave G3): subject, preheader, lead-in, and closing only, told zero PII, codes, figures, or links; 100% deterministic AI-off fallback.
+  'crm.referral_campaign_suggest': 'crm',
   // The sales coworker's brief before a booking linked to a deal (#3115): a short summary and 2 to 3 points to raise, written from the deal, its latest sent quote and the customer's latest words that the member may read. Every figure, date and name in it must be one of the facts' own, or the brief is refused and the person reads the facts list alone; nothing is stored or sent.
   'crm.meeting_brief': 'crm',
   // Dy's pre-meeting brief from PM1 contact facts and optionally the company's public homepage (#4992, PM2): a short summary, 2 to 3 points to raise, and up to 2 verbatim website quotes. Refused whole when ungrounded or carrying links, handles or invented names/figures; nothing from the page is stored beyond what the draft quotes.

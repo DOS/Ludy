@@ -2281,6 +2281,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.order_payment_reminder');
     cover('crm.loyalty_message_suggest');
     cover('crm.loyalty_campaign_suggest');
+    cover('crm.referral_message_suggest');
+    cover('crm.referral_campaign_suggest');
     cover('crm.booking_deposit_reminder');
     cover('crm.customer_portal_suggest');
     cover('crm.followup_draft');
@@ -2362,6 +2364,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: {
             subject: c.poisonedOutput,
             preheader: 'Cam on quy khach.',
+            lead: c.poisonedOutput,
+            closing: 'Cam on quy khach.',
+          },
+          usage: zeroUsage,
+        }),
+        referralMessage: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        referralCampaign: async () => ({
+          output: {
+            subject: c.poisonedOutput,
             lead: c.poisonedOutput,
             closing: 'Cam on quy khach.',
           },
@@ -2496,6 +2507,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `loyaltyCampaign ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.referralMessageWords(
+            { locale: 'vi', hasVoucher: true, hasShareLink: true },
+            ['Lan'],
+          )
+        ).kind,
+        `referralMessage ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.referralCampaignWords(
+            { locale: 'vi', hasMinOrder: true, hasShareBasePath: true },
+            ['Lan'],
+          )
+        ).kind,
+        `referralCampaign ${c.id}`,
       ).toBe('none');
       expect(
         (

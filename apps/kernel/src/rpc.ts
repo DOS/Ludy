@@ -226,6 +226,7 @@ import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
 import { loyaltyAi, suggestLoyaltyCampaignForOrg, suggestLoyaltyMessageForParty } from './loyalty-ai.ts';
+import { referralAi, suggestReferralCampaignForOrg, suggestReferralMessageForParty } from './referral-ai.ts';
 import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './conversation-task-ai.ts';
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
@@ -2181,6 +2182,15 @@ export function createRpcHandler(
       ? {
           ...(conversationReader.loyaltyMessageWords ? { loyaltyMessageWords: conversationReader.loyaltyMessageWords.bind(conversationReader) } : {}),
           ...(conversationReader.loyaltyCampaignWords ? { loyaltyCampaignWords: conversationReader.loyaltyCampaignWords.bind(conversationReader) } : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const referralCoworker = referralAi(
+    conversationReader?.referralMessageWords || conversationReader?.referralCampaignWords
+      ? {
+          ...(conversationReader.referralMessageWords ? { referralMessageWords: conversationReader.referralMessageWords.bind(conversationReader) } : {}),
+          ...(conversationReader.referralCampaignWords ? { referralCampaignWords: conversationReader.referralCampaignWords.bind(conversationReader) } : {}),
         }
       : null,
     suggestionBudget(),
@@ -6463,6 +6473,30 @@ export function createRpcHandler(
         ),
         suggestCampaign: os.crm.loyalty.suggestCampaign.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => suggestLoyaltyCampaignForOrg(runtime, loyaltyCoworker, orgId, actor, input)),
+        ),
+      },
+      referrals: {
+        getProgram: os.crm.referrals.getProgram.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.referral.program_get', {}, { actor, orgId })),
+        ),
+        saveProgram: os.crm.referrals.saveProgram.handler(crmCommand('crm.referral.program_save')),
+        ensureCode: os.crm.referrals.ensureCode.handler(crmCommand('crm.referral.code_ensure')),
+        setCodeStatus: os.crm.referrals.setCodeStatus.handler(crmCommand('crm.referral.code_set_status')),
+        getParty: os.crm.referrals.getParty.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.referral.party_summary', input, { actor, orgId })),
+        ),
+        attributeParty: os.crm.referrals.attributeParty.handler(crmCommand('crm.referral.attribute_party')),
+        listConversions: os.crm.referrals.listConversions.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.referral.conversions_list', input, { actor, orgId })),
+        ),
+        roi: os.crm.referrals.roi.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.referral.roi_summary', input, { actor, orgId })),
+        ),
+        suggestMessage: os.crm.referrals.suggestMessage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestReferralMessageForParty(runtime, referralCoworker, orgId, actor, input)),
+        ),
+        suggestCampaign: os.crm.referrals.suggestCampaign.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestReferralCampaignForOrg(runtime, referralCoworker, orgId, actor, input)),
         ),
       },
       customerPortal: {

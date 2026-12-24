@@ -32,6 +32,7 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'crm.wake.review_asks',
   'crm.wake.due_back',
   'crm.wake.referrals',
+  'crm.wake.referral_rewards',
   'crm.wake.zns_unknown',
   'crm.wake.loyalty',
   'email.mcp.campaigns',
@@ -422,6 +423,22 @@ export const zEngageWakeCrmLoyalty = z.strictObject({
 });
 export type EngageWakeCrmLoyalty = z.infer<typeof zEngageWakeCrmLoyalty>;
 
+// crm.wake.referral_rewards (#12507, Wave G3): ids, decimal reward value, currency, and Vietnam calendar day only for
+// `engage.referral_reward_earned`. Never returns customer names, emails, phones, or free-text notes. Company grants alone.
+const zEngageWakeCrmReferralRewardItem = z.strictObject({
+  conversionId: zId,
+  referrerPartyId: zId,
+  promoCodeId: zId,
+  rewardValue: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  rewardedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmReferralRewards = z.strictObject({
+  items: z.array(zEngageWakeCrmReferralRewardItem).max(ENGAGE_WAKE_ROWS_MAX),
+  hasMore: z.boolean().optional(),
+});
+export type EngageWakeCrmReferralRewards = z.infer<typeof zEngageWakeCrmReferralRewards>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -541,6 +558,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.contact_shared', scope: 'ludy.engage.write' },
   { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
   { type: 'engage.referral_won', scope: 'ludy.engage.write' },
+  { type: 'engage.referral_reward_earned', scope: 'ludy.engage.write' },
   { type: 'engage.zns_send_unknown', scope: 'ludy.engage.write' },
   { type: 'engage.customer_tier_upgraded', scope: 'ludy.engage.write' },
   { type: 'engage.customer_near_tier', scope: 'ludy.engage.write' },

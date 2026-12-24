@@ -155,6 +155,9 @@ const REACHABLE = [
   // Customer loyalty tier & repeat-buyer LTV status read (`ludy_crm_loyalty_status`) and zero-PII loyalty tier upgrade / near-tier wake read (`crm.wake.loyalty`) for Dy (#12391; graduated from CRM_READS in Step 1, step 0 was #12405): owner/admin company grants holding `ludy.read` only; zero customer PII (never returns names, emails, phones, addresses, or manual override reasons), `tainted: true`. Pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
   'crm.mcp.loyalty_status:ludy.read',
   'crm.wake.loyalty:ludy.read',
+  // Customer referral status read (`ludy_crm_referral_status`) and zero-PII referral reward-earned wake read (`crm.wake.referral_rewards`) for Dy (#12507; graduated from CRM_READS in Step 1, step 0 was #12529): owner/admin company grants holding `ludy.read` only; zero customer PII, `tainted: true`. Pinned in test/invariant/crm-referral-rewards.db.test.ts.
+  'crm.mcp.referral_status:ludy.read',
+  'crm.wake.referral_rewards:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -316,9 +319,7 @@ const CRM_READS: readonly string[] = [
   'crm.mcp.dossier_get:ludy.read',
   // #12504 (Wave G1, Step 0): zero-PII wake read for pending or unpaid self-service landing-page Sales Orders with Wave F5 VIP tier badge (ids, status, dates, decimal amounts, currency, tier slug only; owner/admin company grants alone).
   'crm.wake.self_service_orders:ludy.read',
-  // #12507 (Wave G3, Step 0): zero-PII customer referral code / earned single-use reward voucher status read (`crm.mcp.referral_status`) and deterministic reward-earned wake read (`crm.wake.referral_rewards`) for Dy; owner/admin company grants holding `ludy.read` only, `tainted: true`.
-  'crm.mcp.referral_status:ludy.read',
-  'crm.wake.referral_rewards:ludy.read',
+  // #12507 (Wave G3, graduated from Step 0 #12529): crm.mcp.referral_status and crm.wake.referral_rewards moved to REACHABLE.
   // #12508 (Wave G4, Step 0): zero-PII CSAT feedback/testimonials MCP read (`crm.mcp.feedback_list`) and zero-PII 1-3 star low-CSAT wake read (`crm.wake.csat_low`) gated strictly to owner/admin company grants holding `ludy.read`.
   'crm.mcp.feedback_list:ludy.read',
   'crm.wake.csat_low:ludy.read',
