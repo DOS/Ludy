@@ -434,7 +434,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
         website: 'https://bot.spam',
         items: [{ itemId: activeItem.id, quantity: 1 }],
         buyerName: 'Spam Bot',
-        phone: '0900001122',
+        phone: '0901234567',
         consent: true,
         consentVersion: LANDING_PAGE_CONSENT_VERSION,
       }),
