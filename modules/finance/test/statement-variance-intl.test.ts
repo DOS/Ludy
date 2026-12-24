@@ -307,7 +307,7 @@ describe('international semantic line key mover categories and top-mover ranking
     };
     const bytes = await buildInternationalStatementsWorkbook(statements, 'Global SME Ltd');
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(Buffer.from(bytes));
+    await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
     const bs = wb.getWorksheet('Statement of Financial Position');
     expect(bs).toBeDefined();
     const isSheet = wb.getWorksheet('Comprehensive Income');
