@@ -99,8 +99,8 @@ export function SubcontractAdvisorCard(props: SubcontractAdvisorCardProps) {
   );
   const sharePort = providedSharePort ?? defaultSharePort;
 
-  const selectedSubcontractId = selectedDetail?.subcontract.id ?? null;
-  const selectedSubcontractCode = selectedDetail?.subcontract.code ?? null;
+  const selectedSubcontractId = selectedDetail?.subcontract?.id ?? null;
+  const selectedSubcontractCode = selectedDetail?.subcontract?.code ?? null;
 
   const [advisorScope, setAdvisorScope] = useState<SubcontractAdvisorScope>('all');
   const [result, setResult] = useState<SubcontractAdvisorApiResult | null>(null);

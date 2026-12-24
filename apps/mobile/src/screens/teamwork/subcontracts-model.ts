@@ -178,10 +178,6 @@ export function shouldRetainSubcontractIdempotencyKeyAfterError(
 // Exact Scaled-BigInt Decimal Financial Math (ZERO JS float arithmetic)
 // ---------------------------------------------------------------------------
 
-export function subcontractCurrencyScale(currency: SubcontractCurrency): 0 | 2 {
-  return currency === 'VND' ? 0 : 2;
-}
-
 export function resolveSubcontractProjectCurrency(
   projectCurrency: string | null | undefined,
 ): SubcontractCurrency | null {
@@ -1095,8 +1091,10 @@ export function subcontractAdvisorFlagLabelKey(code: SubcontractAdvisorFlagCode)
       return 'teamwork.subcontracts.vy.flag.BOQ_HEADROOM_EXCEEDED';
     case 'STALE_SUBMITTED_CERT':
       return 'teamwork.subcontracts.vy.flag.STALE_SUBMITTED_CERT';
-    default:
+    case 'INCOMPLETE_CERT_PERIOD':
       return 'teamwork.subcontracts.vy.flag.INCOMPLETE_CERT_PERIOD';
+    default:
+      return 'teamwork.subcontracts.error.generic';
   }
 }
 
@@ -1582,7 +1580,7 @@ export async function loadSubcontractSiteLogsOnServer(params: {
       id: log.id,
       logDate: log.logDate,
       title: log.title,
-      photoCount: log.photos.length,
+      photoCount: log.photos?.length ?? 0,
     }));
   } catch {
     return [];

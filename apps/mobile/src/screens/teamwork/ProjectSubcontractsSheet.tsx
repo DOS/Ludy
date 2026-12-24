@@ -467,6 +467,13 @@ export function ProjectSubcontractsSheet(props: ProjectSubcontractsSheetProps) {
     setSelectedId(null);
     setSelectedDetail(null);
     setExpandedSiteLogCertId(null);
+    setBoqLines([]);
+    setSiteLogs([]);
+    setPeriodSiteLogs([]);
+    setListError(null);
+    setDetailError(null);
+    setFeedback(null);
+    setNeedsMfa(false);
     setPkgModalOpen(false);
     setCertModalOpen(false);
     setDecideCertId(null);
@@ -544,6 +551,12 @@ export function ProjectSubcontractsSheet(props: ProjectSubcontractsSheetProps) {
       setDecideStaleConflict(false);
       return;
     }
+    if (selectedDetail && !loadingDetail && !decidingCert) {
+      setDecideWaitingReload(false);
+      setDecideCertId(null);
+      setFeedback({ tone: 'warn', text: t('teamwork.subcontracts.error.staleCert') });
+      return;
+    }
     const subcontract = selectedDetail?.subcontract ?? null;
     const action = shouldReinitDecideCertSnapshot({
       open: Boolean(decideCertId),
@@ -578,6 +591,7 @@ export function ProjectSubcontractsSheet(props: ProjectSubcontractsSheetProps) {
     decideCertId,
     decidingCert,
     selectedDetail,
+    loadingDetail,
     decideSnapshot,
     decideWaitingReload,
     canMutate,
