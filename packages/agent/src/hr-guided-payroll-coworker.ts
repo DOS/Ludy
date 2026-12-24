@@ -411,7 +411,12 @@ export function evaluateGuidedPayrollDeterministicChecks(
     ? dedupeAliases([input.vnStatutoryLeakAliases, rowVnLeakAliases])
     : [];
   const vnLeakCount = isGlobal ? Math.max(input.vnStatutoryLeakTotal ?? 0, vnLeakAliases.length) : 0;
-  const nonRefusedVnLeakAliases = vnLeakAliases.filter((a) => !refusedAliasSet.has(a));
+  const nonRefusedVnLeakAliases = isGlobal
+    ? dedupeAliases([
+        (input.vnStatutoryLeakAliases ?? []).filter((a) => !refusedAliasSet.has(a)),
+        rowVnLeakAliases.filter((a) => !refusedAliasSet.has(a)),
+      ])
+    : [];
   const overlappedRefusedInVnLeak = new Set(
     [...(input.vnStatutoryLeakAliases ?? []), ...rowVnLeakAliases].filter((a) =>
       refusedAliasSet.has(a),

@@ -763,7 +763,7 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     const o = await setupOrg('s42-12461');
 
     // Complete employee with normal wage
-    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+    const empNormal = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
       displayName: 'Le Thi Normal 12461',
       birthDate: '1993-04-12',
@@ -803,6 +803,12 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
         region: 'I',
       },
     });
+
+    if (!empNormal.employeeId || !empRefused.employeeId) {
+      throw new Error('Expected employeeId for both test employees');
+    }
+    const normalEmployeeId = empNormal.employeeId;
+    const refusedEmployeeId = empRefused.employeeId;
 
     const syncRes = await o.exec<HrPayrollGuidedSyncAllResult>(
       o.owner,
@@ -877,28 +883,32 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
 
     // 2. Non-auth unexpected audit error degrades gracefully and logs ONLY `orgId` and `runId` (zero payroll amounts or PII).
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const degradedBrief = await generateHrGuidedPayrollBrief(
-      hrGuidedPayrollAi(null, new DraftBudget()),
-      {
-        ...basePorts,
-        record: async () => {
-          throw new Error('transient db write error: 18000000 Le Thi Normal 12461');
+    let degradedBrief: Awaited<ReturnType<typeof generateHrGuidedPayrollBrief>>;
+    try {
+      degradedBrief = await generateHrGuidedPayrollBrief(
+        hrGuidedPayrollAi(null, new DraftBudget()),
+        {
+          ...basePorts,
+          record: async () => {
+            throw new Error('transient db write error: 18000000 Le Thi Normal 12461');
+          },
         },
-      },
-      rt,
-      o.orgId,
-      asMfa(o.owner),
-      { runId: syncRes.runId, lang: 'en' },
-    );
-    expect(degradedBrief.runId).toBe(syncRes.runId);
-    expect(degradedBrief.ai).toEqual({ ok: false, reason: 'off' });
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    const [logPrefix, logPayload] = errorSpy.mock.calls[0]!;
-    expect(logPrefix).toBe('[hr-guided-payroll-ai] audit write failed');
-    expect(logPayload).toEqual({ orgId: o.orgId, runId: syncRes.runId });
-    expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('18000000');
-    expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('Le Thi Normal');
-    errorSpy.mockRestore();
+        rt,
+        o.orgId,
+        asMfa(o.owner),
+        { runId: syncRes.runId, lang: 'en' },
+      );
+      expect(degradedBrief.runId).toBe(syncRes.runId);
+      expect(degradedBrief.ai).toEqual({ ok: false, reason: 'off' });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const [logPrefix, logPayload] = errorSpy.mock.calls[0]!;
+      expect(logPrefix).toBe('[hr-guided-payroll-ai] audit write failed');
+      expect(logPayload).toEqual({ orgId: o.orgId, runId: syncRes.runId });
+      expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('18000000');
+      expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('Le Thi Normal');
+    } finally {
+      errorSpy.mockRestore();
+    }
 
     // 3. Refused employee is counted ONCE (not twice) across backend `hr.payroll.guided.state`,
     //    coworker `generateHrGuidedPayrollBrief`, and direct `evaluateGuidedPayrollChecks`.
@@ -935,13 +945,13 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
       staleCount: 0,
       onboardingBlockersTotal: 0,
       onboardingBlockerEmployeeIds: [],
-      varianceOutlierEmployeeIds: [empRefused.employeeId],
+      varianceOutlierEmployeeIds: [refusedEmployeeId],
       refusedCount: 1,
-      refusedEmployeeIds: [empRefused.employeeId],
+      refusedEmployeeIds: [refusedEmployeeId],
       blockingRulesCount: 0,
-      complianceFlaggedEmployeeIds: [empRefused.employeeId],
+      complianceFlaggedEmployeeIds: [refusedEmployeeId],
       vnStatutoryLeakEmployeeIds: [],
-      aliasByEmployeeId: new Map([[empRefused.employeeId, 'E1']]),
+      aliasByEmployeeId: new Map([[refusedEmployeeId, 'E1']]),
     });
     expect(directChecks.find((c) => c.code === 'guided_compliance_blockers')).toMatchObject({
       severity: 'block',
@@ -965,14 +975,17 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
       await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
 
       const trackedTrx = new Proxy(trx, {
-        get(target, prop, receiver) {
+        get(target, prop) {
           if (prop === 'selectFrom') {
             return (table: unknown) => {
-              if (typeof table === 'string') queriedTables.push(table);
+              if (typeof table === 'string') {
+                queriedTables.push(table.split(/\s+/)[0]!);
+              }
               return target.selectFrom(table as Parameters<typeof target.selectFrom>[0]);
             };
           }
-          return Reflect.get(target, prop, receiver);
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
         },
       });
       const watchCtx = {
@@ -1000,7 +1013,7 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     expect(crossModuleQueries).toEqual([]);
     expect(queriedTables).not.toContain('ludy_hr.payslip_email_delivery');
     expect(queriedTables).not.toContain('ludy_hr.chat_delivery');
-    expect(queriedTables).not.toContain('ludy_hr.payroll_dependent');
+    expect(queriedTables).not.toContain('ludy_hr.payslip_receipt');
     expect(queriedTables).not.toContain('ludy_hr.global_deduction_rule');
     expect(queriedTables).not.toContain('ludy_hr.department');
     expect(queriedTables).not.toContain('ludy_hr.recurring_allowance');
@@ -1011,5 +1024,62 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     expect(readyWatch).toBeDefined();
     expect(readyWatch!.count).toBe(expectedTotalCount);
     expect(readyWatch!.severity).toBe('block');
+
+    // 5. Non-structural staleness parity: adding a dependent after `sync_all` on a PIT-taxable VN employee
+    //    marks the line stale in `hr.today` (matching `hr.payroll.guided.state` without per-employee `figuresOf`).
+    await o.exec(o.owner, 'hr.payroll.dependent.add', {
+      employeeId: normalEmployeeId,
+      displayName: 'Le Be Phu Thuoc 12461',
+      relation: 'child',
+      registeredOn: '2026-01-01',
+    });
+    const stateAfterDep = await o.query<HrPayrollGuidedStateResult>(
+      o.owner,
+      'hr.payroll.guided.state',
+      { runId: syncRes.runId },
+    );
+    expect(stateAfterDep.finalize.staleCount).toBe(1);
+    const expectedCountAfterDep = stateAfterDep.variance.checks.reduce(
+      (sum, c) => sum + c.count,
+      0,
+    );
+    const todayAfterDep = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const watchAfterDep = todayAfterDep.find((i) => i.id === 'hr-guided-payroll-ready-to-review');
+    expect(watchAfterDep?.count).toBe(expectedCountAfterDep);
+    expect(watchAfterDep?.severity).toBe('block');
+
+    // 6. VN attendance-pay parity: creating an active attendance bonus policy + attendance log
+    //    surfaces the exact `unsyncedAttendancePayCount` in `hr.today` (matching `hr.payroll.guided.state`).
+    await o.exec(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
+      legalEntityId: o.legalEntityId,
+      name: 'Chuyen can 12461',
+      bonusAmount: '500000',
+      maxLateCount: 5,
+      maxEarlyLeaveCount: 5,
+      maxUnpaidLeaveDays: '5',
+      minWorkedDays: '1',
+      allowMissingCheckout: false,
+      effectiveFrom: '2026-01-01',
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_hr.attendance_log
+         (org_id, legal_entity_id, employee_id, work_date, checked_in_at, checked_out_at, check_in_method, worked_minutes, status)
+       VALUES ($1, $2, $3, '2026-10-05', '2026-10-05T08:00:00Z', '2026-10-05T17:00:00Z', 'web', 480, 'present')`,
+      [o.orgId, o.legalEntityId, normalEmployeeId],
+    );
+    const stateAfterAtt = await o.query<HrPayrollGuidedStateResult>(
+      o.owner,
+      'hr.payroll.guided.state',
+      { runId: syncRes.runId },
+    );
+    expect(stateAfterAtt.inputs.unsyncedAttendancePayCount).toBeGreaterThan(0);
+    const expectedCountAfterAtt = stateAfterAtt.variance.checks.reduce(
+      (sum, c) => sum + c.count,
+      0,
+    );
+    const todayAfterAtt = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
+    const watchAfterAtt = todayAfterAtt.find((i) => i.id === 'hr-guided-payroll-ready-to-review');
+    expect(watchAfterAtt?.count).toBe(expectedCountAfterAtt);
+    expect(watchAfterAtt?.severity).toBe('block');
   });
 });
