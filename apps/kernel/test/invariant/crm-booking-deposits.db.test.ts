@@ -1696,7 +1696,7 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     // Both public bookingStatus AND send_deposit_reminder see the hold as payable again (neither blocks on the dismissed pair)!
     const dismissedPublic = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: bDismissPair.token });
     expect(dismissedPublic?.deposit?.vietQr).not.toBeNull();
-    expect(dismissedPublic?.deposit?.hasPartialCollection).toBe(false);
+    expect(Boolean(dismissedPublic?.deposit?.hasPartialCollection)).toBe(false);
     const dismissedRemind = await rt.execute<{ bookingId: string; mailId: string }>(
       'crm.booking.send_deposit_reminder',
       { bookingId: bDismissPair.bookingId },

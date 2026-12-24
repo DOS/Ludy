@@ -1849,7 +1849,6 @@ export const bookingCancelDepositForRefund = defineCommand({
       }
     }
 
-    const { reason: pickedCreditKind } = picked;
     ctx.audit({
       bookingId: booking.id,
       eventTypeId: type.id,
@@ -1857,7 +1856,6 @@ export const bookingCancelDepositForRefund = defineCommand({
       source: picked.source,
       refId: picked.refId,
       receivedAmount: picked.amount,
-      creditKind: pickedCreditKind,
       credits: toAuditRefundCredits(collectedCredits),
     });
     return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
