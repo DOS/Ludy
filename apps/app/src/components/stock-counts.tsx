@@ -33,6 +33,12 @@ const decimalOf = (value: string, locale: string) => (locale.startsWith('vi') ? 
 const STATUS_VARIANT = { draft: 'secondary', confirmed: 'success', cancelled: 'outline' } as const;
 
 // Makes a draft count: the day, the norm for a shortage, and what was counted of each item (an item left empty is not counted).
+// Display only: the payload keeps the contract's codes and the server maps them to the entity's chart (stock-surplus.ts). Fails closed to the Vietnam labels until the org of this address is read.
+function useChartSuffix(slug: string): '' | 'Global' {
+  const org = useQuery(orpc.org.get.queryOptions());
+  return org.data?.slug === slug && isGlobalPack(org.data) ? 'Global' : '';
+}
+
 function CountForm({
   legalEntityId,
   warehouses,
@@ -46,6 +52,8 @@ function CountForm({
 }) {
   const t = useTranslations('stock.counts');
   const tw = useTranslations('stock.warehouses');
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const chart = useChartSuffix(slug);
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const [date, setDate] = useState(() => vietnamToday());
@@ -130,7 +138,7 @@ function CountForm({
             <Input id="stock-count-note" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
           </div>
         </div>
-        <p className="max-w-3xl text-xs text-subtle-foreground">{t('normHint')}</p>
+        <p className="max-w-3xl text-xs text-subtle-foreground">{t(`normHint${chart}`)}</p>
         {preview.isPending && validDate ? (
           <TableSkeleton columns={5} />
         ) : preview.error ? (
@@ -197,9 +205,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
   const t = useTranslations('stock.counts');
   const f = useFormat();
   const [account, setAccount] = useState<SurplusAccount>('711');
-  // Display only: the payload keeps the contract's codes and the server maps them to the entity's chart (stock-surplus.ts). Fail closed to the Vietnam labels until the org of this address is read.
-  const org = useQuery(orpc.org.get.queryOptions());
-  const chart = org.data?.slug === slug && isGlobalPack(org.data) ? 'Global' : '';
+  const chart = useChartSuffix(slug);
   const [partyId, setPartyId] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const parties = useQuery({ ...orpc.parties.list.queryOptions({ input: { all: true } }), enabled: account === '331' });
@@ -291,7 +297,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
                     setAccount(e.target.value as SurplusAccount);
                     setIdempotencyKey(crypto.randomUUID());
                   }} data-testid="stock-surplus-account">
-                  {SURPLUS_ACCOUNTS.map((a) => (
+                  {SURPLUS_ACCOUNTS.filter((a) => chart === '' || a !== '3388').map((a) => (
                     <NativeSelectOption key={a} value={a}>
                       {t(`surplusAccount${chart}${a}`)}
                     </NativeSelectOption>
@@ -477,6 +483,7 @@ export function StockCounts({
 }) {
   const t = useTranslations('stock.counts');
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const chart = useChartSuffix(slug);
   const [making, setMaking] = useState(false);
   const counts = useQuery({ ...orpc.stock.counts.list.queryOptions({ input: { legalEntityId } }), enabled: ready });
   return (
@@ -486,10 +493,10 @@ export function StockCounts({
           <div className="flex items-center gap-1.5">
             <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
             <InfoPopover label={t('title')} side="bottom" align="start">
-              {t('hintInfo')}
+              {t(`hintInfo${chart}`)}
             </InfoPopover>
           </div>
-          <p className="max-w-3xl text-sm text-subtle-foreground">{t('hint')}</p>
+          <p className="max-w-3xl text-sm text-subtle-foreground">{t(`hint${chart}`)}</p>
         </div>
         {canWrite && !making && (
           <Button variant="outline" onClick={() => setMaking(true)} data-testid="stock-count-new">

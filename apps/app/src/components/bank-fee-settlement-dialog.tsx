@@ -45,8 +45,12 @@ const GLOBAL_FEE_ACCOUNT_ROOTS: readonly string[] = ['6300', '6200', '7100'];
 const underRoot = (code: string, root: string): boolean => code === root || code.startsWith(`${root}.`);
 
 /** The server suggests a code of the legal entity's own chart, so it tells which half of the allowlist applies. */
+function isGlobalFeeAccount(code: string): boolean {
+  return GLOBAL_FEE_ACCOUNT_ROOTS.some((root) => underRoot(code, root));
+}
+
 function isAllowedFeeAccountCode(code: string, suggestedCode: string): boolean {
-  const global = GLOBAL_FEE_ACCOUNT_ROOTS.some((root) => underRoot(suggestedCode, root));
+  const global = isGlobalFeeAccount(suggestedCode);
   return ALLOWED_BANK_FEE_ACCOUNT_ROOTS.some((root) => GLOBAL_FEE_ACCOUNT_ROOTS.includes(root) === global && underRoot(code, root));
 }
 
@@ -233,6 +237,7 @@ export function BankFeeSettlementDialog({
   );
 
   const invoiceRef = activeCandidate ? formatInvoiceRef(activeCandidate.invoiceSeries, activeCandidate.invoiceNumber) : '';
+  const hintChart = activeCandidate && isGlobalFeeAccount(activeCandidate.suggestedFeeAccount) ? 'Global' : '';
   const formula = activeCandidate
     ? activeCandidate.direction === 'ar_net_of_fee'
       ? t('formulaAr', {
@@ -335,7 +340,7 @@ export function BankFeeSettlementDialog({
                   {t('feeAccountLabel')}
                 </label>
                 <p id={hintId} className="text-xs text-subtle-foreground">
-                  {activeCandidate.feeAccountSource === 'learned' ? t('feeAccountHintLearned') : t('feeAccountHintDefault')}
+                  {activeCandidate.feeAccountSource === 'learned' ? t(`feeAccountHintLearned${hintChart}`) : t(`feeAccountHintDefault${hintChart}`)}
                 </p>
                 <NativeSelect
                   id={selectId}

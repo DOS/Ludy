@@ -76,8 +76,8 @@ describe('book currency and chart parity of the accounting cards (#12515)', () =
   });
 
   it.each([
-    ['global', 'USD', ['(7200)', '(2150)', '(2000)', 'account 2150'], ['(711)', '3381']],
-    ['vn', 'VND', ['(711)', '(3388)', '(331)', 'account 3381'], ['(7200)', '2150']],
+    ['global', 'USD', ['(4900)', '(2000)', 'account 2390', '5000/1120/2390'], ['(711)', '3381', 'value="3388"']],
+    ['vn', 'VND', ['(711)', '(3388)', '(331)', 'account 3381', '632/1381/3381'], ['(4900)', '2390']],
   ])('labels the count surplus by the %s chart', (pack, currency, shown, hidden) => {
     cache.current.setQueryData(['org', 'get'], { slug: 'acme', localizationPack: pack, baseCurrency: currency });
     cache.current.setQueryData(['stock', 'counts', 'list'], [count]);
@@ -92,7 +92,7 @@ describe('book currency and chart parity of the accounting cards (#12515)', () =
     cache.current.setQueryData(['stock', 'counts', 'list'], [count]);
     const html = render(<StockCounts legalEntityId={undefined} ready canWrite />, 'VND');
     expect(html).toContain('(711)');
-    expect(html).not.toContain('(7200)');
+    expect(html).not.toContain('(4900)');
   });
 
   it('writes a payroll candidate in the book currency and a signed deposit in its own currency', () => {
