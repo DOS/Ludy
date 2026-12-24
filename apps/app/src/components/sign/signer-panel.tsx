@@ -37,12 +37,27 @@ export interface AddSignerFormInput {
   passcodeHint?: string;
 }
 
+export type SignerDirectorySource = 'past' | 'crm' | 'team';
+
+export const SIGNER_WORKSPACE_MEMBER_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
+export type SignerWorkspaceMemberRole = (typeof SIGNER_WORKSPACE_MEMBER_ROLES)[number];
+
+export function isSignerWorkspaceMemberRole(value: string | null | undefined): value is SignerWorkspaceMemberRole {
+  return (
+    value === 'owner' ||
+    value === 'admin' ||
+    value === 'member' ||
+    value === 'viewer'
+  );
+}
+
 export interface SignerDirectoryOption {
   key: string;
   name: string;
   email: string | null;
   phone: string | null;
-  source: 'past' | 'crm';
+  source: SignerDirectorySource;
+  memberRole?: string | null | undefined;
 }
 
 export interface SignerCrmContactLike {
@@ -51,22 +66,74 @@ export interface SignerCrmContactLike {
   phone?: string | null | undefined;
 }
 
+export interface SignerTeamMemberLike {
+  userId?: string | null | undefined;
+  displayName?: string | null | undefined;
+  email?: string | null | undefined;
+  role?: string | null | undefined;
+}
+
 export function mergeSignerDirectoryOptions(
   pastSigners: readonly Pick<SignSignerDirectoryItem, 'name' | 'email' | 'phone'>[],
   crmContacts: readonly SignerCrmContactLike[] = [],
+  teamMembers: readonly SignerTeamMemberLike[] = [],
 ): SignerDirectoryOption[] {
-  const seen = new Set<string>();
+  const seenComposite = new Set<string>();
+  const indexByEmail = new Map<string, number>();
   const out: SignerDirectoryOption[] = [];
 
-  const add = (nameRaw: string | null | undefined, emailRaw: string | null | undefined, phoneRaw: string | null | undefined, source: 'past' | 'crm') => {
-    const name = nameRaw?.trim() ?? '';
-    if (!name) return;
+  const add = (
+    nameRaw: string | null | undefined,
+    emailRaw: string | null | undefined,
+    phoneRaw: string | null | undefined,
+    source: SignerDirectorySource,
+    memberRoleRaw?: string | null | undefined,
+  ) => {
     const email = emailRaw?.trim() || null;
+    const name = nameRaw?.trim() || (source === 'team' ? (email ?? '') : '');
+    if (!name) return;
     const phone = phoneRaw?.trim() || null;
-    const dedupeKey = `${(email ?? '').toLowerCase()}|${phone ?? ''}|${name.toLowerCase()}`;
-    if (seen.has(dedupeKey)) return;
-    seen.add(dedupeKey);
-    out.push({ key: `${source}:${dedupeKey}`, name, email, phone, source });
+    const memberRole = memberRoleRaw?.trim().toLowerCase() || null;
+    const emailKey = email ? email.toLowerCase() : null;
+    const dedupeKey = `${emailKey ?? ''}|${phone ?? ''}|${name.toLowerCase()}`;
+
+    const existingIdx = emailKey ? indexByEmail.get(emailKey) : undefined;
+    if (existingIdx !== undefined) {
+      const existing = out[existingIdx];
+      if (existing) {
+        const mergedPhone = existing.phone ?? phone;
+        const upgradeToTeam = source === 'team' && existing.source !== 'team';
+        if (mergedPhone !== existing.phone || upgradeToTeam) {
+          out[existingIdx] = {
+            ...existing,
+            phone: mergedPhone,
+            ...(upgradeToTeam
+              ? {
+                  key: `team:${dedupeKey}`,
+                  source: 'team',
+                  ...(memberRole ? { memberRole } : {}),
+                }
+              : {}),
+          };
+        }
+      }
+      return;
+    }
+
+    if (seenComposite.has(dedupeKey)) return;
+    seenComposite.add(dedupeKey);
+    const nextIdx = out.length;
+    if (emailKey) {
+      indexByEmail.set(emailKey, nextIdx);
+    }
+    out.push({
+      key: `${source}:${dedupeKey}`,
+      name,
+      email,
+      phone,
+      source,
+      ...(memberRole ? { memberRole } : {}),
+    });
   };
 
   for (const item of pastSigners) {
@@ -74,6 +141,9 @@ export function mergeSignerDirectoryOptions(
   }
   for (const contact of crmContacts) {
     add(contact.name, contact.email, contact.phone, 'crm');
+  }
+  for (const member of teamMembers) {
+    add(member.displayName, member.email, null, 'team', member.role);
   }
   return out;
 }
@@ -178,7 +248,8 @@ export function SignerPanel({
         (opt) =>
           opt.name.toLowerCase().includes(term) ||
           (opt.email?.toLowerCase().includes(term) ?? false) ||
-          (opt.phone?.toLowerCase().includes(term) ?? false),
+          (opt.phone?.toLowerCase().includes(term) ?? false) ||
+          (opt.memberRole?.toLowerCase().includes(term) ?? false),
       )
       .slice(0, 20);
   }, [directoryOptions, directorySearch]);
@@ -588,7 +659,7 @@ export function SignerPanel({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="h-7 px-2 text-xs max-sm:min-h-11"
+                  className="h-7 px-2 text-xs max-md:min-h-11"
                   onClick={() => setDirectoryOpen((prev) => !prev)}
                   aria-expanded={directoryOpen}
                   data-testid="signer-directory-toggle"
@@ -600,6 +671,9 @@ export function SignerPanel({
             {directoryOpen && directoryOptions && directoryOptions.length > 0 ? (
               <div
                 className="space-y-2 rounded-md border bg-muted/30 p-2"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setDirectoryOpen(false);
+                }}
                 data-testid="signer-directory-panel"
               >
                 <Input
@@ -607,44 +681,73 @@ export function SignerPanel({
                   onChange={(e) => setDirectorySearch(e.target.value)}
                   placeholder={t('signer.directorySearchPlaceholder')}
                   aria-label={t('signer.directoryPickLabel')}
-                  className="h-8 text-xs"
+                  className="h-8 text-xs max-md:min-h-11"
                   data-testid="signer-directory-search"
                 />
                 {filteredDirectoryOptions.length === 0 ? (
                   <p className="px-1 py-1 text-xs text-muted-foreground">{t('signer.directoryEmpty')}</p>
                 ) : (
                   <ul className="max-h-44 space-y-1 overflow-y-auto" role="listbox" aria-label={t('signer.directoryPickLabel')}>
-                    {filteredDirectoryOptions.map((option, optIdx) => (
-                      <li key={option.key} role="none">
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={false}
-                          className="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                          onClick={() => {
-                            setName(option.name);
-                            setEmail(option.email ?? '');
-                            setPhone(option.phone ?? '');
-                            setFormError(null);
-                            setDirectoryOpen(false);
-                            setDirectorySearch('');
-                          }}
-                          data-testid={`signer-directory-option-${optIdx}`}
-                        >
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium text-foreground">{option.name}</span>
-                            {option.email || option.phone ? (
-                              <span className="block truncate text-xs text-muted-foreground">
-                                {[option.email, option.phone].filter(Boolean).join(' · ')}
-                              </span>
-                            ) : null}
-                          </span>
-                          <Badge variant="outline" className="shrink-0 text-xs">
-                            {option.source === 'crm' ? t('signer.directorySourceCrm') : t('signer.directorySourcePast')}
-                          </Badge>
-                        </button>
-                      </li>
-                    ))}
+                    {filteredDirectoryOptions.map((option, optIdx) => {
+                      const memberRoleLabel =
+                        option.source === 'team' && isSignerWorkspaceMemberRole(option.memberRole)
+                          ? t(`signer.directoryMemberRoles.${option.memberRole}`)
+                          : null;
+                      return (
+                        <li key={option.key} role="none">
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={false}
+                            className="flex w-full items-start justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                            onClick={() => {
+                              setName(option.name);
+                              setEmail(option.email ?? '');
+                              setPhone(option.phone ?? '');
+                              setFormError(null);
+                              setDirectoryOpen(false);
+                              setDirectorySearch('');
+                            }}
+                            data-testid={`signer-directory-option-${optIdx}`}
+                          >
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate font-medium text-foreground">{option.name}</span>
+                              {option.email || option.phone ? (
+                                <span className="block truncate text-xs text-muted-foreground">
+                                  {[option.email, option.phone].filter(Boolean).join(' · ')}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                              {option.source === 'team' ? (
+                                <Badge
+                                  variant="secondary"
+                                  className="shrink-0 text-xs"
+                                  data-testid={`signer-directory-source-team-${optIdx}`}
+                                >
+                                  {t('signer.directorySourceTeam')}
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="shrink-0 text-xs">
+                                  {option.source === 'crm'
+                                    ? t('signer.directorySourceCrm')
+                                    : t('signer.directorySourcePast')}
+                                </Badge>
+                              )}
+                              {memberRoleLabel ? (
+                                <Badge
+                                  variant="outline"
+                                  className="shrink-0 text-xs"
+                                  data-testid={`signer-directory-role-${optIdx}`}
+                                >
+                                  {memberRoleLabel}
+                                </Badge>
+                              ) : null}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>

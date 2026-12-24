@@ -1204,9 +1204,10 @@ export function SignEnvelopeDetailPage() {
         ? mergeSignerDirectoryOptions(
             signerDirectoryQuery.data?.items ?? [],
             (crmContactsForDirectoryQuery.data?.items ?? []) as readonly SignerCrmContactLike[],
+            orgQuery.data?.slug === slug ? (orgQuery.data.members ?? []) : [],
           )
         : [],
-    [hasWriterRole, signerDirectoryQuery.data, crmContactsForDirectoryQuery.data],
+    [hasWriterRole, slug, signerDirectoryQuery.data, crmContactsForDirectoryQuery.data, orgQuery.data],
   );
 
   const duplicateEnvelopeMutation = useMutation({
