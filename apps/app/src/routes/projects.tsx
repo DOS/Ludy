@@ -5033,6 +5033,7 @@ export function ProjectDetailView({
             projectStatus={project.status}
             canWrite={project.canWrite}
             canManage={project.canManage}
+            currentUserId={currentUserId}
             onOpenPortalTab={() => handleViewChange('portal')}
           />
         </Suspense>

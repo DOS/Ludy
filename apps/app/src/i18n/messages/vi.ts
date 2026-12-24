@@ -39066,6 +39066,7 @@ export const vi = {
         aria: 'Danh sách nhật ký công trường theo ngày',
         crewCount: '{count} nhân sự',
         photoCount: '{count} ảnh',
+        limitNotice: 'Đang hiển thị {limit} nhật ký gần nhất. Lọc theo khoảng ngày để xem các nhật ký cũ hơn.',
       },
       detail: {
         metaLine: '{crew} nhân sự · Ghi nhận bởi {author}',
@@ -39132,6 +39133,7 @@ export const vi = {
         openLightboxAria: 'Mở xem phóng to ảnh {name}',
         loadingPreview: 'Đang tải ảnh...',
         previewFailed: 'Không thể hiển thị ảnh xem trước.',
+        retryBtn: 'Tải lại ảnh',
         hideFromPortalBtn: 'Ẩn khỏi cổng',
         showOnPortalBtn: 'Hiện trên cổng',
         deletePhotoAria: 'Xóa ảnh {name}',
@@ -39168,6 +39170,7 @@ export const vi = {
         photoUnsupported: 'Chỉ chấp nhận tệp ảnh PNG, JPEG hoặc WebP an toàn.',
         photoRequired: 'Vui lòng chọn một tệp ảnh trước khi tải lên.',
         photoLimitReached: 'Mỗi nhật ký công trường chỉ hỗ trợ tối đa 20 ảnh.',
+        uploadFailedOtherLog: 'Tải ảnh lên nhật ký "{title}" thất bại: {reason}',
       },
     },
     snagsWarranty: {

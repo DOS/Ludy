@@ -39041,6 +39041,7 @@ export const en = {
         aria: 'Chronological daily site logs list',
         crewCount: '{count} crew',
         photoCount: '{count} photos',
+        limitNotice: 'Showing the latest {limit} logs. Narrow the date range to view older entries.',
       },
       detail: {
         metaLine: '{crew} crew · Logged by {author}',
@@ -39107,6 +39108,7 @@ export const en = {
         openLightboxAria: 'Open full preview for {name}',
         loadingPreview: 'Loading preview...',
         previewFailed: 'Could not render photo preview.',
+        retryBtn: 'Retry photo',
         hideFromPortalBtn: 'Hide from portal',
         showOnPortalBtn: 'Show on portal',
         deletePhotoAria: 'Delete photo {name}',
@@ -39143,6 +39145,7 @@ export const en = {
         photoUnsupported: 'Only safe PNG, JPEG, or WebP image files are supported.',
         photoRequired: 'Please choose an image file before uploading.',
         photoLimitReached: 'Each site log supports up to 20 photos.',
+        uploadFailedOtherLog: 'Photo upload failed for "{title}": {reason}',
       },
     },
     snagsWarranty: {

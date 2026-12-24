@@ -43,6 +43,7 @@ export interface ProjectPortalSiteLogsProps {
 
 const DEFAULT_EXPANDED_LOGS = 3;
 const MAX_CONCURRENT_PORTAL_PHOTO_FETCHES = 3;
+const PORTAL_RATE_LIMIT_RETRY_DELAYS_MS = [500, 1200] as const;
 
 interface PortalPhotoEntry {
   url: string | null;
@@ -68,7 +69,6 @@ export function ProjectPortalSiteLogs({
     Record<string, 'all' | ProjectSiteLogPhotoKind>
   >({});
   const [photoStateById, setPhotoStateById] = useState<Record<string, PortalPhotoEntry>>({});
-  const [retryTickByPhotoId, setRetryTickByPhotoId] = useState<Record<string, number>>({});
   const [sectionError, setSectionError] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{
     logId: string;
@@ -76,7 +76,20 @@ export function ProjectPortalSiteLogs({
   } | null>(null);
 
   const objectUrlMapRef = useRef<Map<string, string>>(new Map());
+  const inFlightRef = useRef<Map<string, AbortController>>(new Map());
+  const queueRef = useRef<string[]>([]);
+  const retryTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const rateLimitAttemptsRef = useRef<Map<string, number>>(new Map());
+  const terminalErrorIdsRef = useRef<Set<string>>(new Set());
+  const visibleSetRef = useRef<Set<string>>(new Set());
+  const generationRef = useRef(0);
+  const otpSignaledGenRef = useRef(-1);
+  const invalidSignaledGenRef = useRef(-1);
   const mountedRef = useRef(true);
+  const tokenRef = useRef(token.trim());
+  tokenRef.current = token.trim();
+  const doFetchRef = useRef(doFetch);
+  doFetchRef.current = doFetch;
   const onOtpRequiredRef = useRef(onOtpRequired);
   onOtpRequiredRef.current = onOtpRequired;
   const onInvalidLinkRef = useRef(onInvalidLink);
@@ -93,30 +106,206 @@ export function ProjectPortalSiteLogs({
     [f],
   );
 
-  // Revoke all object URLs cleanly on unmount
-  useEffect(() => {
-    mountedRef.current = true;
-    const urlMap = objectUrlMapRef.current;
-    return () => {
-      mountedRef.current = false;
-      for (const url of urlMap.values()) {
-        URL.revokeObjectURL(url);
-      }
-      urlMap.clear();
-    };
-  }, []);
-
-  // Reset & revoke all object URLs whenever portal token changes
-  useEffect(() => {
+  const abortAndResetAllFetches = useCallback(() => {
+    generationRef.current += 1;
+    for (const controller of inFlightRef.current.values()) {
+      controller.abort();
+    }
+    inFlightRef.current.clear();
+    queueRef.current = [];
+    for (const timer of retryTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    retryTimersRef.current.clear();
+    rateLimitAttemptsRef.current.clear();
+    terminalErrorIdsRef.current.clear();
     for (const url of objectUrlMapRef.current.values()) {
       URL.revokeObjectURL(url);
     }
     objectUrlMapRef.current.clear();
+  }, []);
+
+  const pumpQueueRef = useRef<() => void>(() => undefined);
+  pumpQueueRef.current = () => {
+    const trimmedToken = tokenRef.current;
+    if (!trimmedToken || !mountedRef.current) return;
+    const generation = generationRef.current;
+
+    while (
+      inFlightRef.current.size < MAX_CONCURRENT_PORTAL_PHOTO_FETCHES &&
+      queueRef.current.length > 0
+    ) {
+      const photoId = queueRef.current.shift();
+      if (!photoId) break;
+      if (
+        !visibleSetRef.current.has(photoId) ||
+        objectUrlMapRef.current.has(photoId) ||
+        inFlightRef.current.has(photoId)
+      ) {
+        continue;
+      }
+
+      const controller = new AbortController();
+      inFlightRef.current.set(photoId, controller);
+
+      void (async () => {
+        try {
+          const result = await portalSiteLogPhoto(
+            {
+              token: trimmedToken,
+              photoId,
+              signal: controller.signal,
+            },
+            doFetchRef.current,
+          );
+          if (
+            generation !== generationRef.current ||
+            !mountedRef.current ||
+            controller.signal.aborted ||
+            !visibleSetRef.current.has(photoId)
+          ) {
+            return;
+          }
+
+          if (result.kind === 'ok') {
+            rateLimitAttemptsRef.current.delete(photoId);
+            terminalErrorIdsRef.current.delete(photoId);
+            const objectUrl = URL.createObjectURL(result.blob);
+            const prevUrl = objectUrlMapRef.current.get(photoId);
+            if (prevUrl) URL.revokeObjectURL(prevUrl);
+            objectUrlMapRef.current.set(photoId, objectUrl);
+            setPhotoStateById((prev) => ({
+              ...prev,
+              [photoId]: { url: objectUrl, loading: false, error: null },
+            }));
+          } else if (result.kind === 'otpRequired') {
+            terminalErrorIdsRef.current.add(photoId);
+            const msg = tRef.current('errors.otpRequired');
+            setSectionError(msg);
+            setPhotoStateById((prev) => ({
+              ...prev,
+              [photoId]: { url: null, loading: false, error: msg },
+            }));
+            if (otpSignaledGenRef.current !== generation) {
+              otpSignaledGenRef.current = generation;
+              onOtpRequiredRef.current?.();
+            }
+          } else if (result.kind === 'invalidLink') {
+            terminalErrorIdsRef.current.add(photoId);
+            // The kernel returns 404 both for a missing single photo blob and an invalid link.
+            // Keep the error scoped to this photo and let onInvalidLink refetch decide portal validity.
+            setPhotoStateById((prev) => ({
+              ...prev,
+              [photoId]: { url: null, loading: false, error: tRef.current('errors.loadFailed') },
+            }));
+            if (invalidSignaledGenRef.current !== generation) {
+              invalidSignaledGenRef.current = generation;
+              onInvalidLinkRef.current?.();
+            }
+          } else if (result.kind === 'rateLimited') {
+            const attempt = rateLimitAttemptsRef.current.get(photoId) ?? 0;
+            const retryDelay = PORTAL_RATE_LIMIT_RETRY_DELAYS_MS[attempt];
+            if (retryDelay !== undefined) {
+              rateLimitAttemptsRef.current.set(photoId, attempt + 1);
+              const existingTimer = retryTimersRef.current.get(photoId);
+              if (existingTimer) clearTimeout(existingTimer);
+              const timer = setTimeout(() => {
+                retryTimersRef.current.delete(photoId);
+                if (
+                  generation !== generationRef.current ||
+                  !mountedRef.current ||
+                  !visibleSetRef.current.has(photoId)
+                ) {
+                  return;
+                }
+                if (
+                  !objectUrlMapRef.current.has(photoId) &&
+                  !inFlightRef.current.has(photoId) &&
+                  !queueRef.current.includes(photoId)
+                ) {
+                  queueRef.current.push(photoId);
+                  pumpQueueRef.current();
+                }
+              }, retryDelay);
+              retryTimersRef.current.set(photoId, timer);
+            } else {
+              terminalErrorIdsRef.current.add(photoId);
+              setPhotoStateById((prev) => ({
+                ...prev,
+                [photoId]: {
+                  url: null,
+                  loading: false,
+                  error: tRef.current('errors.rateLimited'),
+                },
+              }));
+            }
+          } else if (result.kind === 'unsupportedType') {
+            terminalErrorIdsRef.current.add(photoId);
+            setPhotoStateById((prev) => ({
+              ...prev,
+              [photoId]: {
+                url: null,
+                loading: false,
+                error: tRef.current('errors.unsupportedType'),
+              },
+            }));
+          } else {
+            terminalErrorIdsRef.current.add(photoId);
+            setPhotoStateById((prev) => ({
+              ...prev,
+              [photoId]: {
+                url: null,
+                loading: false,
+                error: tRef.current('errors.loadFailed'),
+              },
+            }));
+          }
+        } catch {
+          if (
+            generation !== generationRef.current ||
+            !mountedRef.current ||
+            controller.signal.aborted ||
+            !visibleSetRef.current.has(photoId)
+          ) {
+            return;
+          }
+          terminalErrorIdsRef.current.add(photoId);
+          setPhotoStateById((prev) => ({
+            ...prev,
+            [photoId]: {
+              url: null,
+              loading: false,
+              error: tRef.current('errors.loadFailed'),
+            },
+          }));
+        } finally {
+          if (inFlightRef.current.get(photoId) === controller) {
+            inFlightRef.current.delete(photoId);
+          }
+          if (generation === generationRef.current && mountedRef.current) {
+            pumpQueueRef.current();
+          }
+        }
+      })();
+    }
+  };
+
+  // Revoke all object URLs & cancel in-flight fetches cleanly on unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortAndResetAllFetches();
+    };
+  }, [abortAndResetAllFetches]);
+
+  // Reset & revoke all object URLs whenever portal token or fetch impl changes
+  useEffect(() => {
+    abortAndResetAllFetches();
     setPhotoStateById({});
-    setRetryTickByPhotoId({});
     setSectionError(null);
     setLightbox(null);
-  }, [token]);
+  }, [token, doFetch, abortAndResetAllFetches]);
 
   // Keep expandedLogIds synced when siteLogs arrive/change
   const logIdsKey = siteLogs.map((l) => l.id).join(',');
@@ -149,21 +338,41 @@ export function ProjectPortalSiteLogs({
   }, [siteLogs, expandedLogIds]);
 
   const visiblePhotoIdsKey = visiblePhotoIds.join(',');
-  const retryTicksKey = Object.entries(retryTickByPhotoId)
-    .map(([k, v]) => `${k}:${v}`)
-    .sort()
-    .join(',');
 
-  // Bounded-concurrency POST-only photo fetch for visible photos + cleanup
+  // Persistent bounded-concurrency POST-only photo queue across expand/collapse & manual retries:
+  // only aborts fetches for photos that left the visible set so still-visible in-flight slots
+  // are never churned against the server's per-IP concurrency cap.
   useEffect(() => {
     const trimmedToken = token.trim();
     const visibleSet = new Set(visiblePhotoIds);
+    visibleSetRef.current = visibleSet;
 
-    // Revoke object URLs for photos no longer visible
+    // Abort only in-flight requests and pending retry timers for photos that are no longer visible
+    for (const [photoId, controller] of inFlightRef.current.entries()) {
+      if (!visibleSet.has(photoId)) {
+        controller.abort();
+        inFlightRef.current.delete(photoId);
+      }
+    }
+    for (const [photoId, timer] of retryTimersRef.current.entries()) {
+      if (!visibleSet.has(photoId)) {
+        clearTimeout(timer);
+        retryTimersRef.current.delete(photoId);
+      }
+    }
+    queueRef.current = queueRef.current.filter((photoId) => visibleSet.has(photoId));
+
+    // Revoke object URLs and clear transient error markers for photos no longer visible
     for (const [photoId, url] of objectUrlMapRef.current.entries()) {
       if (!visibleSet.has(photoId)) {
         URL.revokeObjectURL(url);
         objectUrlMapRef.current.delete(photoId);
+      }
+    }
+    for (const photoId of Array.from(terminalErrorIdsRef.current)) {
+      if (!visibleSet.has(photoId)) {
+        terminalErrorIdsRef.current.delete(photoId);
+        rateLimitAttemptsRef.current.delete(photoId);
       }
     }
 
@@ -172,13 +381,28 @@ export function ProjectPortalSiteLogs({
       return;
     }
 
-    // Compute fetch list synchronously BEFORE setState so React 19 deferred/batched updaters never skip fetches
-    const toFetch = visiblePhotoIds.filter((photoId) => !objectUrlMapRef.current.has(photoId));
+    // Enqueue only visible photos not already cached, in-flight, queued, retrying, or failed
+    const newlyQueued = new Set<string>();
+    for (const photoId of visiblePhotoIds) {
+      if (
+        !objectUrlMapRef.current.has(photoId) &&
+        !inFlightRef.current.has(photoId) &&
+        !retryTimersRef.current.has(photoId) &&
+        !terminalErrorIdsRef.current.has(photoId) &&
+        !queueRef.current.includes(photoId)
+      ) {
+        queueRef.current.push(photoId);
+        newlyQueued.add(photoId);
+      }
+    }
+
     setPhotoStateById((prev) => {
       const next: Record<string, PortalPhotoEntry> = {};
       for (const photoId of visiblePhotoIds) {
         const cachedUrl = objectUrlMapRef.current.get(photoId);
         if (cachedUrl && prev[photoId]?.url === cachedUrl) {
+          next[photoId] = prev[photoId]!;
+        } else if (prev[photoId] && !newlyQueued.has(photoId)) {
           next[photoId] = prev[photoId]!;
         } else {
           next[photoId] = { url: null, loading: true, error: null };
@@ -187,117 +411,8 @@ export function ProjectPortalSiteLogs({
       return next;
     });
 
-    if (toFetch.length === 0) return;
-
-    const controller = new AbortController();
-    let cancelled = false;
-
-    let cursor = 0;
-    let otpSignaled = false;
-    let invalidSignaled = false;
-
-    const worker = async () => {
-      while (!cancelled && cursor < toFetch.length) {
-        const idx = cursor;
-        cursor += 1;
-        const photoId = toFetch[idx];
-        if (!photoId) return;
-
-        try {
-          const result = await portalSiteLogPhoto(
-            {
-              token: trimmedToken,
-              photoId,
-              signal: controller.signal,
-            },
-            doFetch,
-          );
-          if (cancelled || !mountedRef.current) return;
-
-          if (result.kind === 'ok') {
-            const objectUrl = URL.createObjectURL(result.blob);
-            const prevUrl = objectUrlMapRef.current.get(photoId);
-            if (prevUrl) URL.revokeObjectURL(prevUrl);
-            objectUrlMapRef.current.set(photoId, objectUrl);
-            setPhotoStateById((prev) => ({
-              ...prev,
-              [photoId]: { url: objectUrl, loading: false, error: null },
-            }));
-          } else if (result.kind === 'otpRequired') {
-            const msg = tRef.current('errors.otpRequired');
-            setSectionError(msg);
-            setPhotoStateById((prev) => ({
-              ...prev,
-              [photoId]: { url: null, loading: false, error: msg },
-            }));
-            if (!otpSignaled) {
-              otpSignaled = true;
-              onOtpRequiredRef.current?.();
-            }
-          } else if (result.kind === 'invalidLink') {
-            // The kernel returns 404 both for a missing single photo blob and an invalid link.
-            // Keep the error scoped to this photo and let onInvalidLink refetch decide portal validity.
-            setPhotoStateById((prev) => ({
-              ...prev,
-              [photoId]: { url: null, loading: false, error: tRef.current('errors.loadFailed') },
-            }));
-            if (!invalidSignaled) {
-              invalidSignaled = true;
-              onInvalidLinkRef.current?.();
-            }
-          } else if (result.kind === 'rateLimited') {
-            setPhotoStateById((prev) => ({
-              ...prev,
-              [photoId]: {
-                url: null,
-                loading: false,
-                error: tRef.current('errors.rateLimited'),
-              },
-            }));
-          } else if (result.kind === 'unsupportedType') {
-            setPhotoStateById((prev) => ({
-              ...prev,
-              [photoId]: {
-                url: null,
-                loading: false,
-                error: tRef.current('errors.unsupportedType'),
-              },
-            }));
-          } else {
-            setPhotoStateById((prev) => ({
-              ...prev,
-              [photoId]: {
-                url: null,
-                loading: false,
-                error: tRef.current('errors.loadFailed'),
-              },
-            }));
-          }
-        } catch {
-          if (cancelled || !mountedRef.current) return;
-          setPhotoStateById((prev) => ({
-            ...prev,
-            [photoId]: {
-              url: null,
-              loading: false,
-              error: tRef.current('errors.loadFailed'),
-            },
-          }));
-        }
-      }
-    };
-
-    const workers = Array.from(
-      { length: Math.min(MAX_CONCURRENT_PORTAL_PHOTO_FETCHES, toFetch.length) },
-      () => worker(),
-    );
-    void Promise.all(workers);
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [token, visiblePhotoIdsKey, retryTicksKey, doFetch]);
+    pumpQueueRef.current();
+  }, [token, visiblePhotoIdsKey, doFetch]);
 
   if (siteLogs.length === 0) return null;
 
@@ -311,10 +426,24 @@ export function ProjectPortalSiteLogs({
 
   const retryPhoto = (photoId: string) => {
     setSectionError(null);
-    setRetryTickByPhotoId((prev) => ({
+    terminalErrorIdsRef.current.delete(photoId);
+    rateLimitAttemptsRef.current.delete(photoId);
+    const existingTimer = retryTimersRef.current.get(photoId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      retryTimersRef.current.delete(photoId);
+    }
+    if (!visibleSetRef.current.has(photoId) || objectUrlMapRef.current.has(photoId)) {
+      return;
+    }
+    if (!inFlightRef.current.has(photoId) && !queueRef.current.includes(photoId)) {
+      queueRef.current.push(photoId);
+    }
+    setPhotoStateById((prev) => ({
       ...prev,
-      [photoId]: (prev[photoId] ?? 0) + 1,
+      [photoId]: { url: null, loading: true, error: null },
     }));
+    pumpQueueRef.current();
   };
 
   return (

@@ -93,6 +93,7 @@ export interface ProjectSiteLogsPanelProps {
   projectStatus: ProjectStatus;
   canWrite: boolean;
   canManage: boolean;
+  currentUserId?: string | undefined;
   onOpenPortalTab?: (() => void) | undefined;
   advisorSlot?: ReactNode | ((ctx: ProjectSiteLogsAdvisorContext) => ReactNode) | undefined;
   initialListData?: ProjectSiteLogListResult | undefined;
@@ -712,6 +713,7 @@ export function ProjectSiteLogsPanel({
   projectStatus,
   canWrite,
   canManage,
+  currentUserId,
   onOpenPortalTab,
   advisorSlot,
   initialListData,
@@ -772,6 +774,7 @@ export function ProjectSiteLogsPanel({
   const [photoBlobMap, setPhotoBlobMap] = useState<
     Record<string, { url: string | null; blob: Blob | null; loading: boolean; error: boolean }>
   >({});
+  const [photoRetryTickById, setPhotoRetryTickById] = useState<Record<string, number>>({});
   const objectUrlMapRef = useRef<Map<string, string>>(new Map());
   const mountedRef = useRef(true);
 
@@ -837,6 +840,9 @@ export function ProjectSiteLogsPanel({
       }
       pendingSelectedIdRef.current = null;
     }
+    if (listQuery.data === undefined) {
+      return;
+    }
     if (listItems.length === 0) {
       if (selectedLogId !== '') setSelectedLogId('');
       return;
@@ -899,6 +905,7 @@ export function ProjectSiteLogsPanel({
     setLightboxPhotoId(null);
     setCompareBeforeIdx(0);
     setCompareAfterIdx(0);
+    setPhotoRetryTickById({});
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, [selectedLogId]);
 
@@ -916,10 +923,22 @@ export function ProjectSiteLogsPanel({
     }
     objectUrlMapRef.current.clear();
     setPhotoBlobMap({});
+    setPhotoRetryTickById({});
   }, [slug]);
 
   // Fetch authenticated photo blobs for the active log with bounded concurrency + full URL revocation
   const activePhotoIdsKey = (activeLog?.photos ?? []).map((p) => p.id).join(',');
+  const photoRetryKey = Object.entries(photoRetryTickById)
+    .map(([k, v]) => `${k}:${v}`)
+    .sort()
+    .join(',');
+
+  const retryPhotoPreview = useCallback((photoId: string) => {
+    setPhotoRetryTickById((prev) => ({
+      ...prev,
+      [photoId]: (prev[photoId] ?? 0) + 1,
+    }));
+  }, []);
 
   useEffect(() => {
     const photos = activeLog?.photos ?? [];
@@ -1001,7 +1020,7 @@ export function ProjectSiteLogsPanel({
       cancelled = true;
       controller.abort();
     };
-  }, [activePhotoIdsKey, slug, doApiFetch]);
+  }, [activePhotoIdsKey, photoRetryKey, slug, doApiFetch]);
 
   // Mutations
   const publishMutation = useMutation(
@@ -1016,7 +1035,11 @@ export function ProjectSiteLogsPanel({
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.list.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
       },
-      onError: (err) => {
+      onError: (err, variables) => {
+        if (variables.siteLogId !== selectedLogIdRef.current) {
+          toast(isConflictError(err) ? t('errors.publishConflict') : errorMessage(err), 'error');
+          return;
+        }
         if (isConflictError(err)) {
           setConflictError(t('errors.publishConflict'));
           return;
@@ -1062,8 +1085,12 @@ export function ProjectSiteLogsPanel({
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.list.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
       },
-      onError: (err) => {
-        setUploadError(errorMessage(err));
+      onError: (err, variables) => {
+        if (variables.siteLogId === selectedLogIdRef.current) {
+          setUploadError(errorMessage(err));
+        } else {
+          toast(errorMessage(err), 'error');
+        }
       },
     }),
   );
@@ -1075,8 +1102,12 @@ export function ProjectSiteLogsPanel({
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.list.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
       },
-      onError: (err) => {
-        setUploadError(errorMessage(err));
+      onError: (err, variables) => {
+        if (variables.siteLogId === selectedLogIdRef.current) {
+          setUploadError(errorMessage(err));
+        } else {
+          toast(errorMessage(err), 'error');
+        }
       },
     }),
   );
@@ -1146,6 +1177,7 @@ export function ProjectSiteLogsPanel({
     }
 
     const targetLogId = activeLog.id;
+    const targetLogTitle = activeLog.title;
     setUploadBusy(true);
     setUploadError(null);
     try {
@@ -1172,12 +1204,20 @@ export function ProjectSiteLogsPanel({
       void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
     } catch (err) {
       if (!mountedRef.current) return;
+      const reason =
+        extractErrorCode(err) === 'PROJECT_SITE_LOG_PHOTO_LIMIT'
+          ? t('errors.photoLimitReached')
+          : errorMessage(err);
       if (selectedLogIdRef.current === targetLogId) {
-        if (extractErrorCode(err) === 'PROJECT_SITE_LOG_PHOTO_LIMIT') {
-          setUploadError(t('errors.photoLimitReached'));
-        } else {
-          setUploadError(errorMessage(err));
-        }
+        setUploadError(reason);
+      } else {
+        toast(
+          t('errors.uploadFailedOtherLog', {
+            title: targetLogTitle,
+            reason,
+          }),
+          'error',
+        );
       }
     } finally {
       if (mountedRef.current) setUploadBusy(false);
@@ -1377,15 +1417,27 @@ export function ProjectSiteLogsPanel({
             </div>
           </div>
 
-          {(dateRangeInvalid || hasActiveFilters) && (
+          {(dateRangeInvalid ||
+            hasActiveFilters ||
+            listItems.length >= PROJECT_SITE_LOG_LIST_LIMIT_MAX) && (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              {dateRangeInvalid ? (
-                <ErrorText>{t('errors.dateRangeInvalid')}</ErrorText>
-              ) : (
-                <span className="text-xs text-muted-foreground">
-                  {t('filters.showingCount', { count: String(listItems.length) })}
-                </span>
-              )}
+              <div className="space-y-0.5">
+                {dateRangeInvalid ? (
+                  <ErrorText>{t('errors.dateRangeInvalid')}</ErrorText>
+                ) : hasActiveFilters ? (
+                  <span className="text-xs text-muted-foreground">
+                    {t('filters.showingCount', { count: String(listItems.length) })}
+                  </span>
+                ) : null}
+                {listItems.length >= PROJECT_SITE_LOG_LIST_LIMIT_MAX && (
+                  <p
+                    className="text-xs text-muted-foreground"
+                    data-testid="site-logs-limit-notice"
+                  >
+                    {t('list.limitNotice', { limit: String(PROJECT_SITE_LOG_LIST_LIMIT_MAX) })}
+                  </p>
+                )}
+              </div>
               {hasActiveFilters && (
                 <Button
                   type="button"
@@ -1985,6 +2037,21 @@ export function ProjectSiteLogsPanel({
                               )}
                             </button>
 
+                            {blobEntry?.error && (
+                              <div className="border-t border-border bg-muted/20 px-3 py-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  className="min-h-11 w-full text-xs"
+                                  onClick={() => retryPhotoPreview(photo.id)}
+                                  data-testid={`site-log-photo-retry-btn-${photo.id}`}
+                                >
+                                  {t('photos.retryBtn')}
+                                </Button>
+                              </div>
+                            )}
+
                             <div className="flex flex-1 flex-col gap-2 p-3">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge variant={siteLogPhotoKindBadgeVariant(photo.photoKind)}>
@@ -2008,9 +2075,15 @@ export function ProjectSiteLogsPanel({
                                 {photo.filename} · {formatFileSize(photo.sizeBytes, locale)}
                               </p>
 
-                              {canEditActiveLog && (canManageActiveLog || !photo.portalVisible) && (
+                              {canEditActiveLog && (canManageActiveLog || !photo.portalVisible) && (() => {
+                                const canDeletePhoto =
+                                  canManageActiveLog ||
+                                  (!photo.portalVisible &&
+                                    Boolean(currentUserId) &&
+                                    photo.uploadedBy === currentUserId);
+                                return (
                                 <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1">
-                                  {confirmingDelete ? (
+                                  {confirmingDelete && canDeletePhoto ? (
                                     <>
                                       <Button
                                         type="button"
@@ -2077,23 +2150,26 @@ export function ProjectSiteLogsPanel({
                                             : t('photos.showOnPortalBtn')}
                                         </Button>
                                       )}
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="ghost"
-                                        className="min-h-11 text-destructive hover:text-destructive"
-                                        aria-label={t('photos.deletePhotoAria', {
-                                          name: photo.filename,
-                                        })}
-                                        onClick={() => setConfirmDeletePhotoId(photo.id)}
-                                        data-testid={`site-log-photo-delete-btn-${photo.id}`}
-                                      >
-                                        <ProjectIcon name="trash" />
-                                      </Button>
+                                      {canDeletePhoto && (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          className="min-h-11 text-destructive hover:text-destructive"
+                                          aria-label={t('photos.deletePhotoAria', {
+                                            name: photo.filename,
+                                          })}
+                                          onClick={() => setConfirmDeletePhotoId(photo.id)}
+                                          data-testid={`site-log-photo-delete-btn-${photo.id}`}
+                                        >
+                                          <ProjectIcon name="trash" />
+                                        </Button>
+                                      )}
                                     </>
                                   )}
                                 </div>
-                              )}
+                                );
+                              })()}
                             </div>
                           </div>
                         );

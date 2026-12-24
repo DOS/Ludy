@@ -1130,6 +1130,204 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
     expect(html).toContain('data-testid="site-log-photo-cap-banner"');
     expect(html).not.toContain('data-testid="site-log-photo-upload-form"');
   });
+
+  it('toasts upload failure naming the original log when user switches logs mid-upload', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const log1 = sampleSiteLogItem({
+      id: LOG_1_ID,
+      title: 'Nhật ký tầng 1 ban đầu',
+      status: 'draft',
+      portalVisible: false,
+      photos: [],
+    });
+    const log2 = sampleSiteLogItem({
+      id: LOG_2_ID,
+      logDate: '2026-12-24',
+      title: 'Nhật ký tầng 2 mới',
+      status: 'draft',
+      portalVisible: false,
+      photos: [],
+    });
+    const items = [log1, log2];
+    rpcState.queryHandler = async (path, input) => {
+      if (path === 'projects.siteLogs.list') return sampleListResult(items, true);
+      if (path === 'projects.siteLogs.get') {
+        const reqId = (input as { siteLogId?: string } | undefined)?.siteLogId;
+        const found = items.find((item) => item.id === reqId) ?? items[0]!;
+        return sampleDetailResult({ siteLog: found });
+      }
+      return {};
+    };
+
+    let rejectUpload: ((err: Error) => void) | null = null;
+    const doApiFetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && path.includes('/photos')) {
+        return new Promise<Response>((_resolve, reject) => {
+          rejectUpload = reject;
+        });
+      }
+      return new Response(new Blob(['img'], { type: 'image/png' }), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    });
+
+    const root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectSiteLogsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Biệt thự Thảo Điền"
+            projectStatus="active"
+            canWrite={true}
+            canManage={true}
+            currentUserId={USER_1_ID}
+            initialListData={sampleListResult(items, true)}
+            initialDetailData={sampleDetailResult({ siteLog: log1 })}
+            doApiFetch={doApiFetch}
+          />,
+        ),
+      );
+    });
+
+    const fileInput = container.querySelector('[data-testid="site-log-photo-file-input"]');
+    expect(fileInput).not.toBeNull();
+    await act(async () => {
+      (fileInput as unknown as { files: File[] }).files = [
+        new File(['png-bytes'], 'site-fail.png', { type: 'image/png' }),
+      ];
+      fileInput!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+
+    // Submit upload on log1 (stays pending while we switch to log2)
+    await act(async () => {
+      container.querySelector('[data-testid="site-log-photo-upload-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await waitForAct(() => rejectUpload !== null);
+
+    // Switch to log2 before upload rejects
+    await act(async () => {
+      container.querySelector(`[data-testid="site-log-card-${LOG_2_ID}"]`)!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+
+    // Reject log1's in-flight upload
+    await act(async () => {
+      rejectUpload!(new Error('Network timeout'));
+      await flushAsync();
+    });
+
+    const errorToast = rpcState.toastCalls.find((call) => call.kind === 'error');
+    expect(errorToast).toBeDefined();
+    expect(String(errorToast?.message)).toContain('Nhật ký tầng 1 ban đầu');
+    expect(String(errorToast?.message)).toContain('Network timeout');
+    expect(container.textContent).not.toContain('Network timeout');
+
+    await act(async () => {
+      root.unmount();
+      await flushAsync();
+    });
+  });
+
+  it('hides photo delete button for non-managers on photos uploaded by other users and allows retrying failed internal photo previews', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const otherUserId = '01900000-0000-7000-8000-000000039999';
+    const ownPhoto = samplePhotoItem({
+      id: PHOTO_BEFORE_ID,
+      portalVisible: false,
+      uploadedBy: USER_1_ID,
+    });
+    const otherPhoto = samplePhotoItem({
+      id: PHOTO_AFTER_ID,
+      portalVisible: false,
+      uploadedBy: otherUserId,
+    });
+    const draftLog = sampleSiteLogItem({
+      status: 'draft',
+      portalVisible: false,
+      photos: [ownPhoto, otherPhoto],
+    });
+
+    let ownAttempts = 0;
+    const doApiFetch = vi.fn(async (path: string) => {
+      if (path.includes(PHOTO_BEFORE_ID)) {
+        ownAttempts += 1;
+        if (ownAttempts === 1) {
+          return new Response('', { status: 500 });
+        }
+      }
+      return new Response(new Blob(['img'], { type: 'image/png' }), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    });
+
+    const root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectSiteLogsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Biệt thự Thảo Điền"
+            projectStatus="active"
+            canWrite={true}
+            canManage={false}
+            currentUserId={USER_1_ID}
+            initialListData={sampleListResult([draftLog], false)}
+            initialDetailData={sampleDetailResult({
+              siteLog: draftLog,
+              canEdit: true,
+              canManage: false,
+            })}
+            doApiFetch={doApiFetch}
+          />,
+        ),
+      );
+    });
+
+    // Own draft photo has delete button; other user's draft photo does NOT
+    expect(container.querySelector(`[data-testid="site-log-photo-delete-btn-${PHOTO_BEFORE_ID}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-testid="site-log-photo-delete-btn-${PHOTO_AFTER_ID}"]`)).toBeNull();
+
+    // Failed internal preview exposes retry button and recovers on click
+    await waitForAct(
+      () => container.querySelector(`[data-testid="site-log-photo-retry-btn-${PHOTO_BEFORE_ID}"]`) !== null,
+    );
+    await act(async () => {
+      container.querySelector(`[data-testid="site-log-photo-retry-btn-${PHOTO_BEFORE_ID}"]`)!.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsync();
+    });
+    await waitForAct(() => ownAttempts >= 2 && container.querySelector(`[data-testid="site-log-photo-retry-btn-${PHOTO_BEFORE_ID}"]`) === null);
+    expect(ownAttempts).toBeGreaterThanOrEqual(2);
+
+    await act(async () => {
+      root.unmount();
+      await flushAsync();
+    });
+  });
 });
 
 describe('Wave 39B Slice 2 (#12337): ProjectPortalSiteLogs & PublicPortalView', () => {
