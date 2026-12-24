@@ -351,14 +351,17 @@ export function clientUpdateDraftLeaksInternalNotes(
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
 
-  if (internalEntries.length === 0) {
-    return CLIENT_DRAFT_INTERNAL_KEYWORD_RE.test(clientUpdateDraft);
-  }
-
   const publicCorpusRaw = [
     input.projectName,
     ...sharedLogs.flatMap((log) => [log.title, log.summary, log.workCompleted]),
   ].join(' ');
+
+  if (internalEntries.length === 0) {
+    return (
+      CLIENT_DRAFT_INTERNAL_KEYWORD_RE.test(clientUpdateDraft) &&
+      !CLIENT_DRAFT_INTERNAL_KEYWORD_RE.test(publicCorpusRaw)
+    );
+  }
   const publicFolded = foldForMatch(publicCorpusRaw);
   const publicTokenSet = new Set(tokenizeFolded(publicCorpusRaw));
 
@@ -661,7 +664,7 @@ export function projectSiteLogAdvisorInstructions(locale: 'vi' | 'en'): string {
     '3. Every taskProposal MUST reference ONLY valid siteLogIds from the provided site logs allowlist (1 to 10 unique IDs per proposal, max 8 proposals, no invented IDs). Use kind in [blocker, safety, weather_delay, follow_up] and priority in [high, medium, low].',
     '4. If logCount is 0, taskProposals MUST be an empty array []. Every log with non-empty INTERNAL_ONLY_blockers MUST be covered by a kind=blocker proposal, and every log with non-empty INTERNAL_ONLY_safetyNotes MUST be covered by a kind=safety proposal (group multiple logs into one proposal up to 10 siteLogIds if needed).',
     '5. NEVER claim you already published site logs, updated the client portal, created tasks, or sent emails/messages. Every task proposal requires explicit human approval.',
-    '6. Plain text only: no markdown headings/bullets/bold, no URLs or emails or phones or tax codes or bank accounts or UUIDs in prose, no em/en dashes, no written number words (use digits from the prompt only), and never call yourself an assistant or trợ lý.',
+    '6. Plain text only: no markdown headings/bullets/bold, no URLs or emails or phones or tax codes or bank accounts or UUIDs in prose, no [redacted-*] placeholder markers in clientUpdateDraft, no em/en dashes, no written number words (use digits from the prompt only), and never call yourself an assistant or trợ lý.',
   ].join('\n');
 }
 
@@ -749,6 +752,7 @@ export function verifyProjectSiteLogAdvisorOutput(
   }
 
   const verifiedProposals: ProjectSiteLogAdvisorTaskProposalAgent[] = [];
+  const seenProposalKeys = new Set<string>();
   const coveredBlockerLogIds = new Set<string>();
   const coveredSafetyLogIds = new Set<string>();
 
@@ -800,6 +804,10 @@ export function verifyProjectSiteLogAdvisorOutput(
         if (l.safetyNotes.trim().length > 0) coveredSafetyLogIds.add(l.id);
       }
     }
+
+    const proposalKey = `${raw.kind}:${resolvedLogs.map((l) => l.id).join(',')}:${cleanTitle.toLowerCase()}`;
+    if (seenProposalKeys.has(proposalKey)) return null;
+    seenProposalKeys.add(proposalKey);
 
     verifiedProposals.push({
       id: `proposal-${i + 1}`,
@@ -862,7 +870,10 @@ export function verifyProjectSiteLogAdvisorOutput(
     return null;
   }
 
-  // 5. CRITICAL: Strict client-safe draft isolation guard
+  // 5. CRITICAL: Strict client-safe draft isolation guard (also reject raw [redacted-*] markers)
+  if (/\[redacted-[a-z]+\]/i.test(cleanClientDraft)) {
+    return null;
+  }
   if (clientUpdateDraftLeaksInternalNotes(cleanClientDraft, input)) {
     return null;
   }

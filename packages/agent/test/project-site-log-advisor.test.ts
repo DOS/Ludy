@@ -309,6 +309,12 @@ describe('projectSiteLogAdvisor (@Vy Wave 39B S3 #12367)', () => {
     const enDraft =
       'Field progress update for Office Renovation Q1 (2026-12-18 to 2026-12-24): completed 80m2 ceiling framing on floor 2 with 2 portal photos.';
     expect(clientUpdateDraftLeaksInternalNotes(enDraft, enInput)).toBe(false);
+
+    // Rejects raw [redacted-*] placeholder tokens inside clientUpdateDraft
+    const redactedDraft = makeValidModelOutput();
+    redactedDraft.clientUpdateDraft =
+      'Cập nhật tiến độ từ 2026-12-18 đến 2026-12-24 tại [redacted-name]: hoàn thành 80m2 khung xương trần tầng 2.';
+    expect(verifyProjectSiteLogAdvisorOutput(redactedDraft, viInput)).toBeNull();
   });
 
   it('refuses AI output with invented siteLogIds, flag mismatch, partial escalation coverage, or clean-log misattribution', () => {

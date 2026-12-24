@@ -82,7 +82,10 @@ function newIdempotencyKey(): string {
 }
 
 function proposalSignature(proposal: ProjectSiteLogAdvisorTaskProposal): string {
-  return `${proposal.kind}:${[...proposal.siteLogIds].sort().join(',')}`;
+  const sortedIds = [...proposal.siteLogIds].sort().join(',');
+  const normTitle = proposal.title.trim().replace(/\s+/g, ' ').toLowerCase();
+  const normDesc = proposal.description.trim().replace(/\s+/g, ' ').toLowerCase();
+  return `${proposal.kind}:${sortedIds}:${normTitle}:${normDesc}`;
 }
 
 export function ProjectSiteLogVyCard({
@@ -213,6 +216,7 @@ export function ProjectSiteLogVyCard({
     },
     onMutate: (proposal) => {
       setApplyingProposalId(proposal.id);
+      setActionNotice(null);
       setActionError(null);
       return {
         orgId: captureCurrentOrg(),

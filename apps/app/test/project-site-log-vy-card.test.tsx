@@ -501,4 +501,86 @@ describe('ProjectSiteLogVyCard (#12367, Wave 39B Slice 3)', () => {
       }
     }
   });
+
+  it('tracks two distinct same-kind proposals citing the same siteLogId independently with distinct idempotency keys', async () => {
+    harness.installScopedDom();
+    const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+    globalThis.document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+
+    const dualBlockerResult = makeAdvisorResult({
+      taskProposals: [
+        {
+          id: 'proposal-1',
+          title: 'Xử lý chậm giao gạch lát tầng 2',
+          description: 'Liên hệ nhà cung cấp gạch lát.',
+          kind: 'blocker',
+          priority: 'high',
+          siteLogIds: [LOG_1],
+          logDates: ['2026-12-22'],
+          rationale: 'Chậm vật tư gạch lát.',
+        },
+        {
+          id: 'proposal-2',
+          title: 'Xử lý sự cố mất điện tạm thời tầng 2',
+          description: 'Kiểm tra nguồn cấp điện thi công.',
+          kind: 'blocker',
+          priority: 'high',
+          siteLogIds: [LOG_1],
+          logDates: ['2026-12-22'],
+          rationale: 'Gián đoạn điện thi công.',
+        },
+      ],
+    });
+
+    const appliedKeys: string[] = [];
+    state.mutationHandlers.set('projects.siteLogs.applyProposal', async (input) => {
+      const payload = input as { idempotencyKey?: string; siteLogIds?: string[] };
+      if (payload.idempotencyKey) appliedKeys.push(payload.idempotencyKey);
+      return {
+        taskId: `99999999-9999-4999-8999-9999999999${String(appliedKeys.length).padStart(2, '0')}`,
+        siteLogIds: payload.siteLogIds ?? [],
+        tainted: true,
+      };
+    });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProjectSiteLogVyCard
+              projectId={PROJECT_A}
+              canUse
+              initialResult={dualBlockerResult}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Apply proposal-1 -> ONLY proposal-1 becomes applied/disabled; proposal-2 stays enabled
+    await act(async () => {
+      clickNode(findByTestId(container, 'site-log-vy-apply-btn-proposal-1')!);
+    });
+    await waitForAct(
+      () => findByTestId(container, 'site-log-vy-applied-badge-proposal-1') !== null,
+    );
+    expect(findByTestId(container, 'site-log-vy-apply-btn-proposal-1')?.disabled).toBe(true);
+    expect(findByTestId(container, 'site-log-vy-applied-badge-proposal-2')).toBeNull();
+    expect(findByTestId(container, 'site-log-vy-apply-btn-proposal-2')?.disabled).toBe(false);
+
+    // Apply proposal-2 -> uses a DIFFERENT idempotency key and succeeds independently
+    await act(async () => {
+      clickNode(findByTestId(container, 'site-log-vy-apply-btn-proposal-2')!);
+    });
+    await waitForAct(
+      () => findByTestId(container, 'site-log-vy-applied-badge-proposal-2') !== null,
+    );
+    expect(appliedKeys).toHaveLength(2);
+    expect(appliedKeys[0]).not.toBe(appliedKeys[1]);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });
