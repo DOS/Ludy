@@ -977,4 +977,168 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     expect(unsyncedAfterReimb.count).toBe(0);
     expect(stateReimbOverride.recommendedStep).toBe(2);
   }, 60_000);
+
+  it('preserves zero unpaid leave from timekeeping import and attendance rollup, and flags unsynced VN attendance pay before sync_all', async () => {
+    const o = await setupOrg('vn-att-imp');
+    const empImport = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Le Thi ImportZero',
+      birthDate: '1994-05-12',
+      phone: '0909333444',
+      address: '30 Pasteur, Q1, HCMC',
+      emergencyContact: 'Le Van Ba - 0909000444',
+      identityNumber: '079092000333',
+      taxCode: '8000003333',
+      insuranceNumber: '7900003333',
+      bankCode: 'VCB',
+      accountNumber: '190033334444',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '15000000',
+        region: 'I',
+      },
+    });
+    const empRollup = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      legalEntityId: o.legalEntityId,
+      displayName: 'Hoang Van RollupZero',
+      birthDate: '1993-08-20',
+      phone: '0909444555',
+      address: '40 Hai Ba Trung, Q1, HCMC',
+      emergencyContact: 'Hoang Thi Me - 0909000555',
+      identityNumber: '079092000444',
+      taxCode: '8000004444',
+      insuranceNumber: '7900004444',
+      bankCode: 'TCB',
+      accountNumber: '190044445555',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        baseWage: '16000000',
+        region: 'I',
+      },
+    });
+
+    // 1. Active attendance bonus policy + 1 completed attendance log for empRollup in 2026-11
+    //    (workingDays: '1' so 1 completed log yields 0 unpaid days on rollup AND qualifies for bonus).
+    await o.exec(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
+      legalEntityId: o.legalEntityId,
+      name: 'Chuyen can S42',
+      bonusAmount: '500000',
+      maxLateCount: 5,
+      maxEarlyLeaveCount: 5,
+      maxUnpaidLeaveDays: '5',
+      minWorkedDays: '1',
+      allowMissingCheckout: false,
+      effectiveFrom: '2026-01-01',
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_hr.attendance_log
+         (org_id, legal_entity_id, employee_id, work_date, checked_in_at, checked_out_at, check_in_method, worked_minutes, status)
+       VALUES ($1, $2, $3, '2026-11-02', '2026-11-02T01:00:00Z', '2026-11-02T10:00:00Z', 'web', 480, 'present')`,
+      [o.orgId, o.legalEntityId, empRollup.employeeId],
+    );
+
+    const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
+      month: '2026-11',
+      legalEntityId: o.legalEntityId,
+      workingDays: '1',
+    });
+
+    // 2. Before sync_all: run.open did NOT apply attendance pay; guided.state MUST flag unsynced attendance pay and recommend Step 1.
+    const stateBeforeAttSync = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { runId: run.runId },
+    );
+    expect(stateBeforeAttSync.recommendedStep).toBe(1);
+    const unsyncedAttCheck = stateBeforeAttSync.variance.checks.find(
+      (c) => c.code === 'guided_unsynced_inputs',
+    )!;
+    expect(unsyncedAttCheck.count).toBeGreaterThanOrEqual(1);
+
+    // Sync via guided.sync_all -> applies attendance bonus and clears unsynced attendance pay.
+    await o.exec<HrPayrollGuidedSyncAllResult>(o.owner, 'hr.payroll.guided.sync_all', {
+      runId: run.runId,
+    });
+    const stateAfterAttSync = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { runId: run.runId },
+    );
+    expect(
+      stateAfterAttSync.variance.checks.find((c) => c.code === 'guided_unsynced_inputs')!.count,
+    ).toBe(0);
+    expect(stateAfterAttSync.recommendedStep).toBe(3);
+
+    // 3. Seed 2 unpaid leave days in ledger for BOTH employees, sync them, then override to '0' via
+    //    (a) hr.payroll.run.import_timekeeping for empImport and (b) hr.attendance.rollup_to_payroll for empRollup.
+    await o.exec(o.owner, 'hr.payroll.leave.set', {
+      employeeId: empImport.employeeId,
+      month: '2026-11',
+      kind: 'unpaid_leave',
+      days: '2',
+      approved: true,
+    });
+    await o.exec(o.owner, 'hr.payroll.leave.set', {
+      employeeId: empRollup.employeeId,
+      month: '2026-11',
+      kind: 'unpaid_leave',
+      days: '2',
+      approved: true,
+    });
+    await o.exec<HrPayrollGuidedSyncAllResult>(o.owner, 'hr.payroll.guided.sync_all', {
+      runId: run.runId,
+    });
+
+    const sheetAfterLeave = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: run.runId,
+    });
+    const impLine = sheetAfterLeave.lines.find((l) => l.employeeId === empImport.employeeId)!;
+    expect(impLine.inputs.unpaidLeaveDays).toBe('2');
+
+    await o.exec(o.owner, 'hr.payroll.run.import_timekeeping', {
+      runId: run.runId,
+      rows: [
+        {
+          lineId: impLine.id,
+          unpaidLeaveDays: '0',
+          daysNotEmployed: '0',
+          nightHours: '0',
+          overtime: [],
+        },
+      ],
+    });
+    await o.exec(o.owner, 'hr.attendance.rollup_to_payroll', {
+      runId: run.runId,
+    });
+
+    // guided.state must NOT flag either employee's '0' unpaid leave as unsynced, and sync_all must preserve both '0's.
+    const stateAfterZeroWriters = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { runId: run.runId },
+    );
+    expect(
+      stateAfterZeroWriters.variance.checks.find((c) => c.code === 'guided_unsynced_inputs')!.count,
+    ).toBe(0);
+
+    const syncAfterZeroWriters = await o.exec<HrPayrollGuidedSyncAllResult>(
+      o.owner,
+      'hr.payroll.guided.sync_all',
+      { runId: run.runId },
+    );
+    const leaveRes = syncAfterZeroWriters.sources.find((s) => s.source === 'leave')!;
+    expect(leaveRes.skippedManualOverrides).toBe(2);
+
+    const sheetFinal = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: run.runId,
+    });
+    expect(
+      sheetFinal.lines.find((l) => l.employeeId === empImport.employeeId)!.inputs.unpaidLeaveDays,
+    ).toBe('0');
+    expect(
+      sheetFinal.lines.find((l) => l.employeeId === empRollup.employeeId)!.inputs.unpaidLeaveDays,
+    ).toBe('0');
+  }, 60_000);
 });

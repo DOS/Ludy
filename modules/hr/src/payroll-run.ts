@@ -2348,6 +2348,7 @@ export const runImportTimekeeping = defineCommand({
         allowances: nextAllowances,
         unpaidLeaveDays: row.unpaidLeaveDays,
         unpaidLeaveFromLedger: false,
+        unpaidLeaveManualOverride: true,
         daysNotEmployed: row.daysNotEmployed,
         nightHours: row.nightHours,
         overtime: row.overtime,

@@ -69,7 +69,10 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
-import { syncAttendancePayForDraftRunCore } from './attendance-pay.ts';
+import {
+  countUnsyncedAttendancePayLinesCore,
+  syncAttendancePayForDraftRunCore,
+} from './attendance-pay.ts';
 import {
   MANAGERS,
   assertLegalEntityAllowed,
@@ -269,6 +272,7 @@ export interface EvaluateGuidedPayrollChecksInput {
   stage6bPendingSync: number;
   unsyncedCommissions: number;
   unsyncedLeaveCount?: number | undefined;
+  unsyncedAttendancePayCount?: number | undefined;
   staleCount: number;
   onboardingBlockersTotal: number;
   onboardingBlockerEmployeeIds: readonly string[];
@@ -306,12 +310,14 @@ export function evaluateGuidedPayrollChecks(
   const isDraft = input.runStatus === 'draft';
   const isGlobal = input.localizationPack === 'global';
   const unsyncedLeave = isDraft ? (input.unsyncedLeaveCount ?? 0) : 0;
+  const unsyncedAttendancePay = isDraft ? (input.unsyncedAttendancePayCount ?? 0) : 0;
   const unsyncedCount =
     input.leavePending +
     input.overtimePending +
     input.stage6bPendingSync +
     input.unsyncedCommissions +
     unsyncedLeave +
+    unsyncedAttendancePay +
     (isDraft ? input.staleCount : 0);
 
   const unsyncedBlocksApproval =
@@ -325,11 +331,11 @@ export function evaluateGuidedPayrollChecks(
     summaryVi:
       unsyncedCount === 0
         ? 'Các nguồn dữ liệu đầu vào đã đồng bộ đầy đủ với kỳ lương.'
-        : `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, hoa hồng chưa đồng bộ: ${input.unsyncedCommissions}, dòng cần tính lại: ${isDraft ? input.staleCount : 0}).`,
+        : `Còn ${unsyncedCount} mục chờ duyệt hoặc chưa đồng bộ vào bảng lương (nghỉ phép chờ: ${input.leavePending}, nghỉ phép chưa đồng bộ: ${unsyncedLeave}, OT chờ: ${input.overtimePending}, tạm ứng/điều chỉnh: ${input.stage6bPendingSync}, thưởng/phụ cấp theo công: ${unsyncedAttendancePay}, hoa hồng chưa đồng bộ: ${input.unsyncedCommissions}, dòng cần tính lại: ${isDraft ? input.staleCount : 0}).`,
     summaryEn:
       unsyncedCount === 0
         ? 'All payroll input sources are synced for this pay run.'
-        : `${unsyncedCount} pending or unsynced payroll input item(s) remain (pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, unsynced commissions: ${input.unsyncedCommissions}, stale lines: ${isDraft ? input.staleCount : 0}).`,
+        : `${unsyncedCount} pending or unsynced payroll input item(s) remain (pending leave: ${input.leavePending}, unsynced leave: ${unsyncedLeave}, pending OT: ${input.overtimePending}, unlinked adjustments/advances: ${input.stage6bPendingSync}, unsynced attendance pay: ${unsyncedAttendancePay}, unsynced commissions: ${input.unsyncedCommissions}, stale lines: ${isDraft ? input.staleCount : 0}).`,
   };
 
   const onboardingCheck: HrPayrollGuidedDeterministicCheck = {
@@ -404,6 +410,7 @@ function chooseRecommendedStep(args: {
   actionableStage6bPendingSync: number;
   unsyncedCommissions: number;
   unsyncedLeaveCount: number;
+  unsyncedAttendancePayCount: number;
   onboardingBlockersTotal: number;
   refusedCount: number;
   blockingRulesCount: number;
@@ -424,6 +431,7 @@ function chooseRecommendedStep(args: {
     args.actionableStage6bPendingSync > 0 ||
     args.unsyncedCommissions > 0 ||
     args.unsyncedLeaveCount > 0 ||
+    args.unsyncedAttendancePayCount > 0 ||
     args.onboardingBlockersTotal > 0
   ) {
     return 1;
@@ -1062,52 +1070,60 @@ export async function computePayrollGuidedStateCore(
   // Load Stage 6B summaries (proper signature: `(ctx, employeeIds, legalEntityId, month)`),
   // draft leave ledger entries (for unsynced leave detection), and baseline raw lines
   // (for exact unrounded `>= 20%` outlier check & >2-decimal currency precision like KWD).
-  const [stage6bByEmployee, draftLeaveEntries, baselineRawLines, stalenessRes] =
-    await Promise.all([
-      isDraft && payLineEmployeeIds.length > 0
-        ? loadApprovedStage6bByEmployee(ctx, payLineEmployeeIds, legalEntityId, month)
-        : Promise.resolve(new Map<string, Stage6bApprovedSummary>()),
-      isDraft && payLineEmployeeIds.length > 0
-        ? ctx.trx
-            .selectFrom('ludy_hr.payroll_leave_entry')
-            .select(['employee_id', 'kind', 'days', 'approved'])
-            .where('org_id', '=', ctx.orgId)
-            .where('employee_id', 'in', payLineEmployeeIds)
-            .where('month', '=', month)
-            .where('kind', 'in', ['unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'])
-            .execute()
-        : Promise.resolve([]),
-      varianceCore.baselineRun
-        ? ctx.trx
-            .selectFrom('ludy_hr.payroll_line')
-            .select([
-              'employee_id',
-              'status',
-              'gross',
-              'employee_insurance',
-              'pit',
-              'net',
-              'employer_cost',
-            ])
-            .where('org_id', '=', ctx.orgId)
-            .where('run_id', '=', varianceCore.baselineRun.id)
-            .execute()
-        : Promise.resolve([]),
-      isDraft
-        ? computeDraftRunStalenessCore(
-            ctx,
-            {
-              id: runRow.id,
-              legal_entity_id: runRow.legal_entity_id,
-              month: runRow.month,
-              working_days: runRow.working_days,
-              currency,
-              localization_pack: localizationPack,
-            },
-            lines,
-          )
-        : Promise.resolve({ staleCount: 0, paidEmployeeIds: payLineEmployeeIds }),
-    ]);
+  const [
+    stage6bByEmployee,
+    draftLeaveEntries,
+    baselineRawLines,
+    stalenessRes,
+    unsyncedAttendancePayCount,
+  ] = await Promise.all([
+    isDraft && payLineEmployeeIds.length > 0
+      ? loadApprovedStage6bByEmployee(ctx, payLineEmployeeIds, legalEntityId, month)
+      : Promise.resolve(new Map<string, Stage6bApprovedSummary>()),
+    isDraft && payLineEmployeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_leave_entry')
+          .select(['employee_id', 'kind', 'days', 'approved'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', payLineEmployeeIds)
+          .where('month', '=', month)
+          .where('kind', 'in', ['unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'])
+          .execute()
+      : Promise.resolve([]),
+    varianceCore.baselineRun
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_line')
+          .select([
+            'employee_id',
+            'status',
+            'gross',
+            'employee_insurance',
+            'pit',
+            'net',
+            'employer_cost',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('run_id', '=', varianceCore.baselineRun.id)
+          .execute()
+      : Promise.resolve([]),
+    isDraft
+      ? computeDraftRunStalenessCore(
+          ctx,
+          {
+            id: runRow.id,
+            legal_entity_id: runRow.legal_entity_id,
+            month: runRow.month,
+            working_days: runRow.working_days,
+            currency,
+            localization_pack: localizationPack,
+          },
+          lines,
+        )
+      : Promise.resolve({ staleCount: 0, paidEmployeeIds: payLineEmployeeIds }),
+    isDraft && localizationPack === 'vn' && payLines.length > 0
+      ? countUnsyncedAttendancePayLinesCore(ctx, runRow.id)
+      : Promise.resolve(0),
+  ]);
 
   const staleCount = stalenessRes.staleCount;
   const unsyncedCommissions = await countUnsyncedCommissionsForEmployees(
@@ -1497,6 +1513,7 @@ export async function computePayrollGuidedStateCore(
     stage6bPendingSync: actionableStage6bPendingSync,
     unsyncedCommissions,
     unsyncedLeaveCount,
+    unsyncedAttendancePayCount,
     staleCount,
     onboardingBlockersTotal,
     onboardingBlockerEmployeeIds: onboardingBlockerIds,
@@ -1583,6 +1600,7 @@ export async function computePayrollGuidedStateCore(
     actionableStage6bPendingSync,
     unsyncedCommissions,
     unsyncedLeaveCount,
+    unsyncedAttendancePayCount,
     onboardingBlockersTotal,
     refusedCount,
     blockingRulesCount,
