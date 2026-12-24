@@ -7,14 +7,14 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { dongInWords } from '@ludy/l10n-vn';
+import { isGlobalPack } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
-import { VOUCHER_SIGNATURES, isPrintableVoucherType, printedLines, voucherPrintState } from '../lib/voucher-print.ts';
+import { VOUCHER_SIGNATURES, formatVoucherAmountInWords, isPrintableVoucherType, printedLines, voucherPrintState } from '../lib/voucher-print.ts';
 
 // One labelled value of the paper. An empty value leaves a dotted line to write on.
 function Row({ label, children }: { label: string; children?: ReactNode }) {
@@ -30,6 +30,14 @@ export function VoucherPrintPage() {
   const { slug, id } = useParams({ strict: false }) as { slug?: string; id?: string };
   const t = useTranslations('vouchers');
   const f = useFormat();
+  const bookCurrency = useOrgCurrency();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const effectiveCurrency =
+    orgMatchesSlug && org.data?.baseCurrency
+      ? normalizeOrgCurrency(org.data.baseCurrency)
+      : bookCurrency;
   const voucher = useQuery({ ...orpc.vouchers.get.queryOptions({ input: { id: id ?? '' } }), enabled: Boolean(id) });
   const state = voucherPrintState(voucher.data);
   // The tab names the paper ("Phiếu thu PT00001"), which is also the file name the browser offers when the paper is saved as PDF; the vouchers' screen name stands while there is no paper to name.
@@ -41,7 +49,11 @@ export function VoucherPrintPage() {
   if (voucher.isLoading) return <RowsSkeleton />;
   if (voucher.error) return <ErrorText>{errorMessage(voucher.error)}</ErrorText>;
   const back = (
-    <Link to="/$slug/vouchers" params={{ slug: slug ?? '' }} className="text-sm text-link hover:underline print:hidden">
+    <Link
+      to="/$slug/vouchers"
+      params={{ slug: slug ?? '' }}
+      className="inline-flex min-h-11 items-center rounded-sm text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:hidden"
+    >
       {t('print.back')}
     </Link>
   );
@@ -61,13 +73,13 @@ export function VoucherPrintPage() {
   const receipt = v.type === 'cash_receipt';
   const entity = (entities.data ?? []).find((e) => e.id === v.legalEntityId);
   const lines = entry.data ? printedLines(entry.data) : [];
-  const words = dongInWords(v.amount);
+  const words = formatVoucherAmountInWords(v.amount, { currency: effectiveCurrency, isGlobal: isGlobalOrg });
 
   return (
     <div className="mx-auto max-w-3xl">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
         {back}
-        <Button type="button" onClick={() => window.print()}>
+        <Button type="button" className="min-h-11" onClick={() => window.print()}>
           {t('print.button')}
         </Button>
       </div>
@@ -119,11 +131,11 @@ export function VoucherPrintPage() {
           <Row label={t('columns.account')}>{v.cashAccount}</Row>
           <Row label={t('columns.amount')}>
             <span className="font-semibold" data-testid="voucher-print-amount">
-              {f.money(v.amount)}
+              {f.money(v.amount, effectiveCurrency)}
             </span>
           </Row>
           <Row label={t('print.inWords')}>
-            <span data-testid="voucher-print-words">{words ?? '—'}</span>
+            <span data-testid="voucher-print-words">{words ?? '-'}</span>
           </Row>
         </dl>
         {lines.length > 0 && (
@@ -146,8 +158,8 @@ export function VoucherPrintPage() {
               {lines.map((l) => (
                 <TableRow key={l.lineNo}>
                   <TableCell className="py-1 pr-2 pl-0">{l.account}</TableCell>
-                  <TableCell className="px-2 py-1 text-right tabular-nums">{l.debit ? f.money(l.debit) : ''}</TableCell>
-                  <TableCell className="py-1 pr-0 pl-2 text-right tabular-nums">{l.credit ? f.money(l.credit) : ''}</TableCell>
+                  <TableCell className="px-2 py-1 text-right tabular-nums">{l.debit ? f.money(l.debit, effectiveCurrency) : ''}</TableCell>
+                  <TableCell className="py-1 pr-0 pl-2 text-right tabular-nums">{l.credit ? f.money(l.credit, effectiveCurrency) : ''}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
