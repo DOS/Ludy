@@ -496,9 +496,11 @@ export async function evaluateTbSupportingRollForwardPeriod(
     truncatedByCode.set('131', true);
     truncatedByCode.set('331', true);
   }
+  const displayCode131 = getTrackedAccountForRegime('131', regime).displayAccountCode;
+  const displayCode331 = getTrackedAccountForRegime('331', regime).displayAccountCode;
   for (const row of bcrRes.rows.slice(0, TB_EVIDENCE_LIMIT)) {
     const code: TbSupportingAccountCodeContract = row.direction === '131' ? '131' : '331';
-    const displayCode = getTrackedAccountForRegime(code, regime).displayAccountCode;
+    const displayCode = code === '131' ? displayCode131 : displayCode331;
     pushEvidence(code, {
       id: row.id,
       source: 'balance_confirmation_request',
@@ -1658,11 +1660,9 @@ async function collectTaxAuditDossierData(
   const dossierRegime: AccountingRegime = latestTb.regime ?? 'tt133';
   const dossierIsIntl = isInternationalRegime(dossierRegime);
 
-  if (entityRow?.kind === 'household') {
-    // Household entities file 01/CNKD (TT 40/TT 88), never 01/GTGT XML.
-  } else if (dossierIsIntl) {
-    // International regimes (US GAAP, UK GAAP, IFRS for SMEs) do not generate Vietnam HTKK 01/GTGT XML
-    // and do not run Vietnam Circular 96/78 CIT expense-evidence checks.
+  if (dossierIsIntl) {
+    // International regimes (US GAAP, UK GAAP, IFRS for SMEs) do not run Vietnam Circular 96/78
+    // CIT expense-evidence checks regardless of entity kind (company or household).
     missingSourceFindings.push({
       code: 'EXPENSE_EVIDENCE_NOT_EVALUATED',
       folder: '04_CIT_Expense_Evidence',
@@ -1673,6 +1673,10 @@ async function collectTaxAuditDossierData(
       messageEn:
         'Vietnam CIT expense-evidence rules are not evaluated under international accounting standards; review source purchase invoices directly in 01_Invoices.',
     });
+  }
+
+  if (entityRow?.kind === 'household' || dossierIsIntl) {
+    // Household entities file 01/CNKD (TT 40/TT 88) and international regimes do not generate Vietnam HTKK 01/GTGT XML.
   } else if (!effectiveTaxCode) {
     missingSourceFindings.push({
       code: 'VAT_XML_SKIPPED_NO_TAX_CODE',

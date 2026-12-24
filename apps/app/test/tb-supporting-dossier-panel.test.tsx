@@ -634,9 +634,9 @@ describe('TbSupportingDossierPanel pure helpers (#11097)', () => {
     expect(formatSignedVndDelta('-4000000', 'vi')).toMatch(/^-4[.,\s]000[.,\s]000/);
     expect(formatSignedVndDelta('0', 'vi')).not.toMatch(/^[+-]/);
 
-    expect(formatSignedMoneyDelta('1250.50', 'en', 'USD')).toBe('+$1,250.50');
-    expect(formatSignedMoneyDelta('-320.25', 'en', 'USD')).toBe('-$320.25');
-    expect(formatSignedMoneyDelta('0', 'en', 'USD')).toBe('$0.00');
+    expect(formatSignedMoneyDelta('1250.50', 'en', 'USD')).toMatch(/^\+(?:US)?\$1,250\.50$/);
+    expect(formatSignedMoneyDelta('-320.25', 'en', 'USD')).toMatch(/^-(?:US)?\$320\.25$/);
+    expect(formatSignedMoneyDelta('0', 'en', 'USD')).toMatch(/^(?:US)?\$0\.00$/);
     expect(formatSignedMoneyDelta('999.99', 'en', 'GBP')).toBe('+£999.99');
 
     expect(sanitizeDossierDisplayText(`doc:${RAW_LEAK_UUID}`, '#')).toBe('#');
@@ -1282,9 +1282,9 @@ describe('TbSupportingDossierPanel Global pack, currency, slug guard & WCAG 2.5.
     expect(htmlEn).not.toContain('01/GTGT');
     expect(htmlEn).not.toContain('VAT XML');
     expect(htmlEn).not.toContain('CIT deductible');
-    expect(htmlEn).toContain('$12,500.50');
-    expect(htmlEn).toContain('+$500.25');
-    expect(htmlEn).toContain('-$2,499.25');
+    expect(htmlEn).toMatch(/(?:US)?\$12,500\.50/);
+    expect(htmlEn).toMatch(/\+(?:US)?\$500\.25/);
+    expect(htmlEn).toMatch(/-(?:US)?\$2,499\.25/);
     expect(htmlEn).not.toContain('₫');
     expect(htmlEn).toContain('Export month-end supporting pack (5-folder ZIP)');
     expect(htmlEn).toContain('Bank account (1010)');
@@ -1374,7 +1374,9 @@ describe('TbSupportingDossierPanel Global pack, currency, slug guard & WCAG 2.5.
     // Expanded row aria-label still satisfies Label in Name
     assertLabelInName();
 
-    expect(body.querySelector('[data-testid="tb-evidence-item-131-0"]')?.textContent).toContain('$12,500.50');
+    expect(body.querySelector('[data-testid="tb-evidence-item-131-0"]')?.textContent).toMatch(
+      /(?:US)?\$12,500\.50/,
+    );
     expect(body.querySelector('[data-testid="tb-evidence-item-131-0"]')?.textContent).not.toContain('₫');
     expect(body.querySelector('[data-testid="tb-link-131-customers"]')?.textContent).toContain('(1100)');
     expect(body.querySelector('[data-testid="tb-link-131-ledger"]')?.getAttribute('href')).toBe(

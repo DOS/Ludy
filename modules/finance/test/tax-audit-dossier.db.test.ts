@@ -1177,7 +1177,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
 
   it('evaluates Global us_gaap/USD roll-forward (1100, 2400+2500 loans) and supporting pack without VN CIT/HTKK leakage (#12513)', async () => {
     const owner = await identity('owner-global-us');
-    const { orgId } = await createOrg(rt, asUser(owner), 'Acme US LLC', undefined, {
+    const { orgId } = await createOrg(rt, asUser(owner), 'Acme US LLC', undefined, undefined, {
       countryCode: 'US',
       localizationPack: 'global',
       baseCurrency: 'USD',
@@ -1312,7 +1312,8 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       exported.missingSourceFindings.some((f) => f.code === 'EXPENSE_EVIDENCE_NOT_EVALUATED'),
     ).toBe(true);
 
-    const entries = parseDeterministicZip(Buffer.from(exported.contentBase64, 'base64'));
+    const zipBytes = Buffer.from(exported.contentBase64, 'base64');
+    const entries = parseDeterministicZip(zipBytes);
     const entryMap = new Map(entries.map((e) => [e.path, Buffer.from(e.data).toString('utf8')]));
     expect(entryMap.has('03_TB_Supporting_Docs/Account_1100/supporting_docs.csv')).toBe(true);
     expect(entryMap.has('03_TB_Supporting_Docs/Account_2400-2500/rollforward.json')).toBe(true);
@@ -1331,10 +1332,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     const manifest = JSON.parse(entryMap.get('MANIFEST.sha256.json')!);
     expect(manifest.regime).toBe('us_gaap');
     expect(manifest.bookCurrency).toBe('USD');
-    const verified = verifyTaxAuditDossierManifest(
-      manifest,
-      entries.filter((e) => e.path !== 'MANIFEST.sha256.json'),
-    );
+    const verified = verifyTaxAuditDossierManifest(zipBytes);
     expect(verified.ok).toBe(true);
   });
 });

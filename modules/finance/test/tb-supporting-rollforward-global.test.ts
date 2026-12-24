@@ -13,10 +13,11 @@ import {
 } from '@ludy/kernel-contract';
 import { evaluateCitExpenseEvidence } from '../src/domain/cit-expense-evidence.ts';
 import {
+  buildTaxAuditDossierArchive,
   prepareTaxAuditDossierPlan,
   verifyTaxAuditDossierManifest,
   type TaxAuditDossierBuildInput,
-} from '../src/domain/tax-audit-dossier-zip.ts';
+} from '../src/tax-audit-dossier-zip.ts';
 import {
   evaluateTbSupportingRollForward,
   getTrackedAccountForRegime,
@@ -457,6 +458,9 @@ describe('tb-supporting-rollforward Global pack & 5-regime parity (#12513)', () 
             difference: '0',
             matched: true,
             likelyCause: null,
+            manualVoucherCount: 0,
+            duplicateLineCount: 0,
+            balanceBreakCount: 0,
           },
         },
       ],
@@ -559,10 +563,8 @@ describe('tb-supporting-rollforward Global pack & 5-regime parity (#12513)', () 
       '2400/2500',
     ]);
 
-    const verified = verifyTaxAuditDossierManifest(
-      plan.manifest,
-      plan.zipEntries.filter((e) => e.path !== 'MANIFEST.sha256.json'),
-    );
+    const built = buildTaxAuditDossierArchive(buildInput);
+    const verified = verifyTaxAuditDossierManifest(built.zipBytes);
     expect(verified.ok).toBe(true);
   });
 });

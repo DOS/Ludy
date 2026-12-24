@@ -140,7 +140,9 @@ export function buildTaxDossierReadinessFacts(
     tbAttentionCount,
     bankMismatchedCount,
     missingSourcePeriodCount: preview.missingSourcePeriods.length,
-    missingSourceFindingCount: preview.missingSourceFindings.length,
+    missingSourceFindingCount: preview.missingSourceFindings.filter(
+      (f) => f.code !== 'EXPENSE_EVIDENCE_NOT_EVALUATED',
+    ).length,
     originalFileCandidateCount: preview.originalFileCandidateCount,
     language,
   };
