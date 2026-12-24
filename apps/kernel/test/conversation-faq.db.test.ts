@@ -527,7 +527,8 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     });
     expect(rescanAfterDismiss.suggestions.some((s) => s.clusterKey === vatSuggestion.clusterKey)).toBe(false);
 
-    // 4. Mine -> erase_contact leaves ZERO customer sample text in conversation_faq_suggestion.
+    // 4. Mine -> erase_contact leaves ZERO customer sample text in conversation_faq_suggestion (isolated fresh org).
+    const oErase = await seedOrg();
     for (const [idx, text] of [
       'Đổi trả hàng hóa trong bao nhiêu ngày vậy shop?',
       'Cho mình hỏi đổi trả hàng hóa mất phí không ạ?',
@@ -535,38 +536,39 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
       await worker.execute(
         'kernel.conversation.ingest',
         {
-          connectionId: o.zalo,
+          connectionId: oErase.zalo,
           events: [{ kind: 'direct', threadId: `z-erase-${idx}`, messageId: `m-erase-${idx}`, direction: 'in', contact: { id: `c-erase-${idx}` }, text, at: nowIso }],
         },
-        { actor: SYSTEM, orgId: o.orgId },
+        { actor: SYSTEM, orgId: oErase.orgId },
       );
     }
-    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [o.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [oErase.orgId]);
     const eraseMine = await runConversationFaqMiningForOrg({
       runtime: rt,
-      orgId: o.orgId,
-      actor: asUser(o.owner),
+      orgId: oErase.orgId,
+      actor: asUser(oErase.owner),
       days: 14,
       miner: null,
     });
     expect(eraseMine.createdCount).toBeGreaterThanOrEqual(1);
     const [eraseConv] = await rows<{ id: string }>(
       "SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'z-erase-0'",
-      [o.orgId],
+      [oErase.orgId],
     );
     await rt.execute(
       'kernel.conversation.erase_contact',
       { conversationId: eraseConv!.id, confirm: true },
-      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      { actor: asMfa(oErase.owner), orgId: oErase.orgId, idempotencyKey: randomUUID() },
     );
     const survivingSamples = await rows<{ sample_questions: string[] }>(
       `SELECT sample_questions FROM ludy_kernel.conversation_faq_suggestion
        WHERE org_id = $1 AND pg_catalog.cardinality(sample_questions) > 0`,
-      [o.orgId],
+      [oErase.orgId],
     );
     expect(survivingSamples).toHaveLength(0);
 
-    // 5. Mine -> customer unsends/removes message leaves ZERO surviving sample_questions.
+    // 5. Mine -> customer unsends/removes message leaves ZERO surviving sample_questions (isolated fresh org).
+    const oRm = await seedOrg();
     for (const [idx, text] of [
       'Cửa hàng có giao hàng hỏa tốc buổi tối không?',
       'Cho hỏi giao hàng hỏa tốc trong bao lâu ạ?',
@@ -574,17 +576,17 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
       await worker.execute(
         'kernel.conversation.ingest',
         {
-          connectionId: o.fb,
+          connectionId: oRm.fb,
           events: [{ kind: 'direct', threadId: `fb-rm-${idx}`, messageId: `m-rm-${idx}`, direction: 'in', contact: { id: `c-rm-${idx}` }, text, at: nowIso }],
         },
-        { actor: SYSTEM, orgId: o.orgId },
+        { actor: SYSTEM, orgId: oRm.orgId },
       );
     }
-    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [o.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [oRm.orgId]);
     const rmMine = await runConversationFaqMiningForOrg({
       runtime: rt,
-      orgId: o.orgId,
-      actor: asUser(o.owner),
+      orgId: oRm.orgId,
+      actor: asUser(oRm.owner),
       days: 14,
       miner: null,
     });
@@ -592,15 +594,15 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     await worker.execute(
       'kernel.conversation.ingest',
       {
-        connectionId: o.fb,
+        connectionId: oRm.fb,
         events: [{ kind: 'direct', threadId: 'fb-rm-0', messageId: 'm-rm-0', direction: 'in', contact: { id: 'c-rm-0' }, text: '', removed: true, at: nowIso }],
       },
-      { actor: SYSTEM, orgId: o.orgId },
+      { actor: SYSTEM, orgId: oRm.orgId },
     );
     const survivingAfterRemove = await rows<{ sample_questions: string[] }>(
       `SELECT sample_questions FROM ludy_kernel.conversation_faq_suggestion
        WHERE org_id = $1 AND pg_catalog.cardinality(sample_questions) > 0`,
-      [o.orgId],
+      [oRm.orgId],
     );
     expect(survivingAfterRemove).toHaveLength(0);
 
