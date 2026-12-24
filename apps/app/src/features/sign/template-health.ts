@@ -226,13 +226,13 @@ export function evaluateTemplateHealth(
     }
   }
 
-  // 4. Stale > 90 days since last update (strictly greater than threshold; skipped when nowMs is null).
+  // 4. Stale > 90 days since last update (strictly greater than 90 full days; skipped when nowMs is null).
   const staleDays = resolveStaleDays(options);
-  if (elapsedMs !== null && elapsedMs > staleDays * DAY_MS) {
+  if (daysSinceUpdate !== null && daysSinceUpdate > staleDays) {
     issues.push({
       code: 'stale_template',
       severity: 'warning',
-      count: daysSinceUpdate ?? staleDays,
+      count: daysSinceUpdate,
     });
   }
 

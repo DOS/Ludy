@@ -187,19 +187,20 @@ export function SignTemplateNeedsReviewFilterChip({
   className,
 }: SignTemplateNeedsReviewFilterChipProps) {
   const t = useTranslations('sign.templates.health');
-  const interactedRef = useRef(false);
+  const pendingToggleAnnounceRef = useRef(false);
   const prevResetKeyRef = useRef(resetKey);
   const [announcement, setAnnouncement] = useState('');
 
   useEffect(() => {
     if (prevResetKeyRef.current === resetKey) return;
     prevResetKeyRef.current = resetKey;
-    interactedRef.current = false;
+    pendingToggleAnnounceRef.current = false;
     setAnnouncement('');
   }, [resetKey]);
 
   useEffect(() => {
-    if (!interactedRef.current) return;
+    if (!pendingToggleAnnounceRef.current) return;
+    pendingToggleAnnounceRef.current = false;
     setAnnouncement(
       active
         ? t('announceNeedsReviewOn', { visible: String(visibleCount), total: String(totalCount) })
@@ -208,7 +209,7 @@ export function SignTemplateNeedsReviewFilterChip({
   }, [active, visibleCount, totalCount, t]);
 
   const handleToggle = () => {
-    interactedRef.current = true;
+    pendingToggleAnnounceRef.current = true;
     onToggle(!active);
   };
 
@@ -338,9 +339,9 @@ export function SignTemplateHealthCallout({
     >
       <AlertDescription className="space-y-2">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-xs font-semibold text-foreground">
+          <span className="text-xs font-semibold text-foreground">
             {t('calloutTitle', { count: String(health.issues.length) })}
-          </p>
+          </span>
           {canOpenStudio ? (
             <Button
               type="button"

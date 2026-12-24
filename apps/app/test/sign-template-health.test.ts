@@ -260,12 +260,19 @@ describe('template-health deterministic evaluator (#12408)', () => {
   it('enforces the strict > 90 days staleness threshold and skips time-window checks when nowMs is null', () => {
     expect(TEMPLATE_STALE_THRESHOLD_DAYS).toBe(90);
 
-    // Exactly 90 days -> NOT stale
+    // Exactly 90 days (and 90 days + 12h, still day 90) -> NOT stale (avoids "90 days (over 90 days)")
     const exact90 = evaluateTemplateHealth(makeTemplate({ id: 'tpl-90', updatedAt: isoDaysAgo(90) }), {
       nowMs: NOW_MS,
     });
     expect(exact90.status).toBe('ready');
     expect(exact90.issues).toEqual([]);
+
+    const ninetyAndHalf = evaluateTemplateHealth(
+      makeTemplate({ id: 'tpl-90-half', updatedAt: new Date(NOW_MS - (90.5 * DAY_MS)).toISOString() }),
+      { nowMs: NOW_MS },
+    );
+    expect(ninetyAndHalf.status).toBe('ready');
+    expect(ninetyAndHalf.issues).toEqual([]);
 
     // 91 days -> stale warning
     const stale91 = evaluateTemplateHealth(makeTemplate({ id: 'tpl-91', updatedAt: isoDaysAgo(91) }), {

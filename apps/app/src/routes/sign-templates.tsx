@@ -1744,6 +1744,7 @@ export function SignTemplatesPage() {
   const [snappingEnabled, setSnappingEnabled] = useState(true);
   const [studioOpen, setStudioOpen] = useState(false);
   const studioTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const openStudioBtnRef = useRef<HTMLButtonElement | null>(null);
   const autoOpenedStudioForRef = useRef<string | null>(null);
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [activeDocIndex, setActiveDocIndex] = useState(1);
@@ -1996,6 +1997,10 @@ export function SignTemplatesPage() {
       item.id === detail.template.id
         ? {
             ...item,
+            status: detail.template.status,
+            inspectStatus: detail.template.inspectStatus,
+            directLink: detail.directLink ? { enabled: detail.directLink.enabled } : null,
+            updatedAt: detail.template.updatedAt,
             roles: detail.roles,
             fields: detail.fields,
           }
@@ -3041,7 +3046,7 @@ export function SignTemplatesPage() {
   // Complete a 1-click "Fix in Studio" jump from a template card once that template's detail loads.
   useEffect(() => {
     if (!pendingStudioTemplateId) return;
-    if (detailQuery.error) {
+    if (resolvedSelectedId !== pendingStudioTemplateId || detailQuery.error) {
       setPendingStudioTemplateId(null);
       return;
     }
@@ -3051,10 +3056,10 @@ export function SignTemplatesPage() {
         setStudioOpen(true);
       }
     }
-  }, [pendingStudioTemplateId, detail, detailQuery.error, canOpenStudio]);
+  }, [pendingStudioTemplateId, resolvedSelectedId, detail, detailQuery.error, canOpenStudio]);
 
   const handleJumpToStudio = (templateId: string, triggerEl?: HTMLButtonElement | null) => {
-    if (!canWriteSign || roleHere === 'viewer') return;
+    if (!canWriteSign || !roleHere || roleHere === 'viewer') return;
     if (triggerEl) studioTriggerRef.current = triggerEl;
     pendingCreatedIdRef.current = null;
     if (detail && detail.template.id === templateId && canOpenStudio) {
@@ -3713,8 +3718,9 @@ export function SignTemplatesPage() {
               active={needsReviewOnly}
               onToggle={(next) => {
                 setNeedsReviewOnly(next);
-                if (next && quickFilter === 'archived') {
-                  setQuickFilter('all');
+                if (next) {
+                  if (tab === 'archived') setTab('all');
+                  if (quickFilter === 'archived') setQuickFilter('all');
                 }
               }}
               needsReviewCount={libraryHealth.needsReviewCount}
@@ -3901,10 +3907,13 @@ export function SignTemplatesPage() {
                       <div className="flex flex-wrap gap-2">
                         {canOpenStudio ? (
                           <Button
-                            ref={studioTriggerRef}
+                            ref={openStudioBtnRef}
                             type="button"
                             className="min-h-11"
-                            onClick={() => setStudioOpen(true)}
+                            onClick={(e) => {
+                              studioTriggerRef.current = e.currentTarget;
+                              setStudioOpen(true);
+                            }}
                             data-testid="sign-tpl-open-studio-btn"
                           >
                             {tTplStudio('openButton')}
@@ -4353,7 +4362,10 @@ export function SignTemplatesPage() {
                             variant="outline"
                             size="sm"
                             className="min-h-11"
-                            onClick={() => setStudioOpen(true)}
+                            onClick={(e) => {
+                              studioTriggerRef.current = e.currentTarget;
+                              setStudioOpen(true);
+                            }}
                             data-testid="sign-tpl-fields-open-studio-btn"
                           >
                             {tTplStudio('openButton')}
@@ -5107,7 +5119,12 @@ export function SignTemplatesPage() {
       {detail && canOpenStudio ? (
         <SignTemplateStudioAdapter
           open={studioOpen}
-          onClose={() => setStudioOpen(false)}
+          onClose={() => {
+            if (!studioTriggerRef.current?.isConnected) {
+              studioTriggerRef.current = openStudioBtnRef.current;
+            }
+            setStudioOpen(false);
+          }}
           triggerRef={studioTriggerRef}
           nestedDialogOpen={dryRunOpen || instOpen || archiveOpen || duplicateTarget !== null}
           orgKey={slug ?? 'default'}
