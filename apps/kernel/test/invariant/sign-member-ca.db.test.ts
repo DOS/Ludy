@@ -481,21 +481,30 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
     });
     expect(saveB.status).toBe(200);
 
-    const mtgEnvId = await createSealedEnvelope(owner);
+    const mtgEnvId = randomUUID();
     const adminClient = new pg.Client({ connectionString: adminUrl });
     await adminClient.connect();
     try {
-      // Mark the completed sealed envelope as a meeting_minutes envelope readable by memberB (retained_reader_ids),
+      // Seed a completed sealed meeting_minutes envelope readable by memberB (retained_reader_ids),
       // created by owner (so memberB is a non-creator reader and must get 403 from assertCanActOnMeetingMinutesEnvelope).
+      // INSERT (rather than UPDATE) satisfies ludy_sign.envelope_minutes_revision()'s immutability trigger.
       await adminClient.query(
-        `UPDATE ludy_sign.envelope
-         SET source_kind = 'meeting_minutes',
-             source_id = $3::uuid,
-             source_revision = 'legacy',
-             retained_org_visible = false,
-             retained_reader_ids = ARRAY[$4::uuid]
+        `INSERT INTO ludy_sign.envelope (
+           org_id, id, title, routing_mode, status, source_kind, source_id,
+           source_file_id, source_storage_key, source_generation, source_sha256,
+           inspect_status, page_count, page_dimensions_json,
+           sealed_file_id, sealed_storage_key, sealed_generation, sealed_sha256, seal_status,
+           sent_at, completed_at, created_by, retained_org_visible, retained_reader_ids
+         )
+         SELECT
+           org_id, $3::uuid, 'Meeting Minutes Sealed Envelope', routing_mode, 'completed', 'meeting_minutes', $4::uuid,
+           source_file_id, source_storage_key, source_generation, source_sha256,
+           inspect_status, page_count, page_dimensions_json,
+           sealed_file_id, sealed_storage_key, sealed_generation, sealed_sha256, seal_status,
+           sent_at, completed_at, $5::uuid, false, ARRAY[$6::uuid]
+         FROM ludy_sign.envelope
          WHERE org_id = $1::uuid AND id = $2::uuid`,
-        [org.orgId, mtgEnvId, randomUUID(), memberB.userId],
+        [org.orgId, envelopeId, mtgEnvId, randomUUID(), owner.userId, memberB.userId],
       );
     } finally {
       await adminClient.end();
