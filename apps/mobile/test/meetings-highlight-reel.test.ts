@@ -2,7 +2,7 @@
 import type { LudyClient } from '@ludy/client';
 import { describe, expect, it } from 'vitest';
 import { loadHighlightReel } from '../src/screens/meetings/highlight-reel-loader.ts';
-import { captionAt, composeMeetingClips, nextPlayableIndex, reelTargetsOf, type ReelClip } from '../src/screens/meetings/highlight-reel.ts';
+import { captionAt, composeMeetingClips, nextPlayableIndex, REEL_CAPTIONS_MAX, reelTargetsOf, type ReelClip } from '../src/screens/meetings/highlight-reel.ts';
 
 const meeting = { id: 'm1', title: 'Họp', hasAudio: true, lengthSeconds: 100 };
 const segments = [
@@ -91,6 +91,20 @@ describe('reel model', () => {
     expect(nextPlayableIndex([clip(true), clip(false), clip(true)], 0, 1)).toBe(2);
     expect(nextPlayableIndex([clip(true)], 0, 1)).toBeNull();
     expect(captionAt(clip(true), 4)?.text).toBe('b');
+  });
+
+  it('clears the last caption after it ends only when the lines were cut at the cap', () => {
+    const lines = (count: number): ReelClip => ({
+      ...clip(true),
+      clipEndSeconds: 200,
+      captions: Array.from({ length: count }, (_, i) => ({ startSeconds: i * 2, endSeconds: i * 2 + 2, speakerLabel: '', text: `c${i}` })),
+    });
+    const end = REEL_CAPTIONS_MAX * 2;
+    const last = `c${REEL_CAPTIONS_MAX - 1}`;
+    expect(captionAt(lines(REEL_CAPTIONS_MAX), end - 1)?.text).toBe(last);
+    expect(captionAt(lines(REEL_CAPTIONS_MAX), end)).toBeNull();
+    expect(captionAt(lines(REEL_CAPTIONS_MAX), 0)?.text).toBe('c0');
+    expect(captionAt(lines(REEL_CAPTIONS_MAX - 1), end + 50)?.text).toBe(`c${REEL_CAPTIONS_MAX - 2}`);
   });
 
   it('plays a range marked by several members once', () => {

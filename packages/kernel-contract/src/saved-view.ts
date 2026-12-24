@@ -7,6 +7,7 @@
 // @ludy/kernel), so a view only ever narrows what row-level security already lets the member read.
 import { z } from 'zod';
 import { CRM_CUSTOM_FIELD_TEXT_MAX } from './crm-custom-fields.ts';
+import { zLoyaltyTierCode } from './crm-loyalty.ts';
 import { zPartyLifecycleStage, zTargetAccountTier } from './crm-targets.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
@@ -90,6 +91,8 @@ const PARTY_FIELDS = {
   // Target Accounts & Contact Lifecycle Stage (#9551 Slice 2, stored in ludy_crm.party_profile).
   lifecycle_stage: { label: 'Giai đoạn khách hàng', ops: { is: zPartyLifecycleStage } },
   target_tier: { label: 'Hạng khách mục tiêu', ops: { is: zTargetAccountTier } },
+  // Customer Loyalty Tiers (#12391 Wave F5, stored in ludy_crm.party_loyalty).
+  loyalty_tier: { label: 'Hạng thành viên', ops: { is: zLoyaltyTierCode, in: z.array(zLoyaltyTierCode).min(1).max(10) } },
   // Contact & Company tags and soft archive (#11198, stored in ludy_crm.party_profile).
   tag: { label: 'Thẻ', ops: { is: text } },
   archived: { label: 'Đã lưu trữ', ops: { is: yesNo } },

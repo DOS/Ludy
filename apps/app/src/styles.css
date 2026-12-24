@@ -177,6 +177,10 @@ html.ludy-theme-switching *::after {
   size: A4 portrait;
   margin: 14mm;
 }
+@page sign-cover-sheet {
+  size: A4 portrait;
+  margin: 12mm;
+}
 @media print {
   .app-shell-header,
   .app-shell-sidebar {
@@ -194,7 +198,8 @@ html.ludy-theme-switching *::after {
   body:has([data-slot='dialog-content'] .balance-confirmation-sheet) #root,
   body:has(.note-print-sheet) #root,
   body:has(.handover-pack-print-sheet) #root,
-  body:has(.warranty-sticker-print-sheet) #root {
+  body:has(.warranty-sticker-print-sheet) #root,
+  body:has(.sign-cover-sheet) #root {
     display: none;
   }
   body:has(.voucher-print-sheet) > :not(.voucher-print-sheet) {
@@ -214,7 +219,9 @@ html.ludy-theme-switching *::after {
   body:has(.handover-pack-print-sheet) [data-slot='sheet-overlay'],
   body:has(.handover-pack-print-sheet) [data-slot='sheet-content'],
   body:has(.warranty-sticker-print-sheet) [data-slot='dialog-overlay'],
-  body:has(.warranty-sticker-print-sheet) [data-slot='dialog-close'] {
+  body:has(.warranty-sticker-print-sheet) [data-slot='dialog-close'],
+  body:has(.sign-cover-sheet) [data-slot='dialog-overlay'],
+  body:has(.sign-cover-sheet) [data-slot='dialog-close'] {
     display: none !important;
   }
   .balance-confirmation-sheet {
@@ -251,6 +258,25 @@ html.ludy-theme-switching *::after {
     background: Canvas;
     color: CanvasText;
     box-shadow: none !important;
+  }
+  .sign-cover-sheet {
+    page: sign-cover-sheet;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none !important;
+  }
+  .sign-cover-sheet [data-slot='table-container'] {
+    overflow: visible;
+  }
+  .sign-cover-sheet [data-slot='table-head'],
+  .sign-cover-sheet [data-slot='table-cell'] {
+    padding: 4px 6px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .sign-cover-sheet [data-slot='table-row'] {
+    break-inside: avoid;
   }
   .minutes-sheet {
     page: minutes;

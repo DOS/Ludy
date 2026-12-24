@@ -408,6 +408,14 @@ function createStubRuntime() {
       output: { lead: 'Da em gui anh/chi thong tin don hang a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
     }),
+    bookingDepositReminder: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin dat coc giu lich hen a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
+    customerPortalSuggest: async () => ({
+      output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
     meetingBrief: async () => ({
       output: {
         summary: 'Cuoc hop ngay 2026-10-05 trao doi hop dong 20.000.000 dong.',
@@ -479,6 +487,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    attributionBrief: async () => ({
+      output: {
+        summary: 'Trong 30 ngay qua, ty le chuyen doi tong dat 20.0% tu cac kenh thu khach.',
+        takeaways: [
+          'Tiep tuc theo doi hieu qua tung nguon UTM trong ky 30 ngay.',
+          'Tap trung toi uu kenh mang lai ty le chuyen doi 20.0%.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     taskTitle: async () => ({
       output: { title: 'Gửi báo giá gói dịch vụ tháng cho khách' },
       usage: zeroUsage,
@@ -487,6 +505,22 @@ function createStubRuntime() {
     rank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     followup: async () => ({ output: { lead: 'Cam on quy khach da tham du cuoc hop.', closing: 'Tran trong.' }, usage: zeroUsage }),
     meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: 'Cam on anh/chi nhieu.' }, usage: zeroUsage }),
+    loyaltyMessage: async () => ({
+      output: {
+        lead: 'Dạ em cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng bên em ạ.',
+        closing: 'Anh/chị cần hỗ trợ ưu tiên cứ nhắn em ngay nhé.',
+      },
+      usage: zeroUsage,
+    }),
+    loyaltyCampaign: async () => ({
+      output: {
+        subject: 'Tri ân khách hàng thân thiết',
+        preheader: 'Ưu tiên chăm sóc dành riêng cho anh/chị',
+        lead: 'Cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng bên em trong thời gian qua.',
+        closing: 'Anh/chị có thể phản hồi email này bất cứ khi nào cần hỗ trợ nhé.',
+      },
+      usage: zeroUsage,
+    }),
     projectWeeklyStatus: async () => ({
       output: {
         sentences: [
@@ -1020,6 +1054,37 @@ function createStubRuntime() {
           },
         ],
         verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],
+      },
+      usage: zeroUsage,
+    }),
+    projectSubcontractAdvisor: async () => ({
+      output: {
+        summary:
+          'Rà soát 1 gói thầu phụ (1 đợt chờ duyệt) phát hiện 1 điểm nghiêm trọng và 2 cảnh báo trên SC-001 Đợt #2 cần xác minh trước khi duyệt.',
+        highlights: [
+          'SC-001 Đợt #2 vượt trần hợp đồng 5000000.00 VND và chưa gắn nhật ký công trường.',
+          'Mức giữ lại 0.00 thấp hơn mức hợp đồng 5.00% (1250000.00 VND).',
+        ],
+        clarificationChecklistDraft:
+          'Danh mục làm rõ SC-001 Đợt #2: đề nghị bổ sung nhật ký công trường, đối chiếu phần vượt 5000000.00 VND và xác nhận mức giữ lại 5.00%.',
+        proposals: [
+          {
+            kind: 'create_verification_task',
+            priority: 'high',
+            subcontractId: '01900000-0000-7000-8000-000000000951',
+            certificateId: '01900000-0000-7000-8000-000000000961',
+            title: 'Xác minh hồ sơ nghiệm thu SC-001 Đợt #2 trước khi duyệt',
+            description:
+              'Kiểm tra nhật ký công trường, phần vượt hợp đồng 5000000.00 VND và mức giữ lại 1250000.00 VND cho SC-001 Đợt #2.',
+            rationale: 'SC-001 Đợt #2 có 1 điểm nghiêm trọng cần xác minh trước khi quản lý quyết định.',
+            flagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
+          },
+        ],
+        verifiedFlagCodes: [
+          'OVER_CONTRACT_CLAIM',
+          'MISSING_SITE_LOG',
+          'RETENTION_BELOW_CONTRACT',
+        ],
       },
       usage: zeroUsage,
     }),

@@ -2739,6 +2739,11 @@ export interface SignTemplateSummary {
   documentCount?: number | undefined;
   roleCount: number;
   nonCcRoleCount: number;
+  signerRoleCount?: number | undefined;
+  signerRolesWithoutFields?: number | undefined;
+  signerRolesWithoutSignature?: number | undefined;
+  anyDocumentInspectFailed?: boolean | undefined;
+  anyDocumentInspectPending?: boolean | undefined;
   fieldCount: number;
   hasSourceDocx?: boolean;
   mergeVariables?: string[];

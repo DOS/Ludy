@@ -125,6 +125,15 @@ export function OrgLayout() {
   // belong to no app: the shell shows the rail and no secondary menu there (#3588). Settings shows its own sub-page menu (#4499).
   const { pathname } = useLocation();
   const resolvedPathname = useRouterState({ select: (s) => (s.resolvedLocation ?? s.location).pathname });
+  const contentPathname = useRouterState({
+    select: (s) => {
+      const leaf = Array.isArray(s.matches) ? s.matches.at(-1) : undefined;
+      return leaf?.status === 'pending' ? s.location.pathname : (s.resolvedLocation ?? s.location).pathname;
+    },
+  });
+  const isRoutePending = useRouterState({
+    select: (s) => s.status === 'pending' && s.location.pathname !== (s.resolvedLocation ?? s.location).pathname,
+  });
   const screenApp = appOfPath(pathname);
   const [menuOpen, setMenuOpen] = useState(false);
   // The active top header sticks to the top: a control the keyboard focuses stops below it, never under it (#1575, #4926).
@@ -225,7 +234,7 @@ export function OrgLayout() {
   const isVyWorkspaceRef = useRef(isVyWorkspace);
   isVyWorkspaceRef.current = isVyWorkspace;
   const inboxSplitUp = useMediaQuery(INBOX_SPLIT_UP);
-  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname, inboxSplitUp);
+  const hasSecondary = hasSecondaryNav(appOfPath(contentPathname), apps, contentPathname, inboxSplitUp);
   const sidebarCollapsed = !hasSecondary || userCollapsed;
   const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {
@@ -400,7 +409,7 @@ export function OrgLayout() {
       })),
     };
   }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items, signSidebarNowMs]);
-  const fullBleed = isFullBleedWorkspacePath(pathname);
+  const fullBleed = isFullBleedWorkspacePath(contentPathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
   const aiMeter = useQuery({
@@ -1082,11 +1091,20 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
+              'relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
               showVyDock && !fullBleed && 'md:pb-20',
             )}
           >
+            {isRoutePending && (
+              <div
+                aria-hidden="true"
+                data-testid="route-pending-bar"
+                className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-primary/15 print:hidden"
+              >
+                <div className="h-full w-1/3 animate-pulse bg-primary motion-reduce:w-full motion-reduce:animate-none" />
+              </div>
+            )}
             <OrgLeftNotice />
             {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet key={slug} />}
           </main>

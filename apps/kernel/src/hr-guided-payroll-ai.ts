@@ -54,6 +54,42 @@ class HrGuidedPayrollAiStoppedError extends Error {
   }
 }
 
+const RETHROW_AUTH_OR_NOT_FOUND_CODES = new Set([
+  'FORBIDDEN',
+  'UNAUTHORIZED',
+  'UNAUTHENTICATED',
+  'NOT_FOUND',
+  'HR_RUN_NOT_FOUND',
+]);
+
+function isAuthOrNotFoundError(error: unknown): boolean {
+  if (error instanceof DomainError) {
+    return (
+      error.status === 401 ||
+      error.status === 403 ||
+      error.status === 404 ||
+      RETHROW_AUTH_OR_NOT_FOUND_CODES.has(error.code)
+    );
+  }
+  if (typeof error === 'object' && error !== null) {
+    const candidate = error as { status?: unknown; statusCode?: unknown; code?: unknown };
+    if (
+      candidate.status === 401 ||
+      candidate.status === 403 ||
+      candidate.status === 404 ||
+      candidate.statusCode === 401 ||
+      candidate.statusCode === 403 ||
+      candidate.statusCode === 404
+    ) {
+      return true;
+    }
+    if (typeof candidate.code === 'string' && RETHROW_AUTH_OR_NOT_FOUND_CODES.has(candidate.code)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isRateLimitError(error: unknown): boolean {
   return (
     (error instanceof DomainError && (error.code === 'RATE_LIMITED' || error.status === 429)) ||
@@ -178,10 +214,7 @@ export async function generateHrGuidedPayrollBrief(
             refusedResult = buildRefusedFallback(sourceData);
           } else if (error instanceof AiMeterMissingError) {
             throw error;
-          } else if (
-            error instanceof DomainError &&
-            (error.status === 401 || error.status === 403 || error.status === 404)
-          ) {
+          } else if (isAuthOrNotFoundError(error)) {
             throw error;
           } else {
             console.error(
@@ -226,8 +259,8 @@ export async function generateHrGuidedPayrollBrief(
 
   const flaggedCheckCount = finalResult.checks.filter((c) => c.severity !== 'info').length;
 
-  await ports
-    .record({
+  try {
+    await ports.record({
       runId: finalResult.runId,
       month: finalResult.month,
       currency: finalResult.currency,
@@ -236,8 +269,16 @@ export async function generateHrGuidedPayrollBrief(
       aiOutcome: finalResult.ai.reason,
       checkCount: finalResult.checks.length,
       flaggedCheckCount,
-    })
-    .catch(() => {});
+    });
+  } catch (error: unknown) {
+    if (isAuthOrNotFoundError(error)) {
+      throw error;
+    }
+    console.error('[hr-guided-payroll-ai] audit write failed', {
+      orgId,
+      runId: finalResult.runId,
+    });
+  }
 
   return finalResult;
 }

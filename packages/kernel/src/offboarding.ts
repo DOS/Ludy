@@ -265,6 +265,8 @@ export const EXPORT_TABLES = {
   'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
+  'crm.loyalty_tier': { from: 'ludy_crm.loyalty_tier', omit: [] },
+  'crm.party_loyalty': { from: 'ludy_crm.party_loyalty', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.party_whatsapp_consent': { from: 'ludy_crm.party_whatsapp_consent', omit: [] },
   'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },
@@ -276,6 +278,7 @@ export const EXPORT_TABLES = {
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },
+  'crm.attribution_touch': { from: 'ludy_crm.attribution_touch', omit: [] },
   'crm.company_dossier': { from: 'ludy_crm.company_dossier', omit: [] },
   'crm.custom_field_definition': { from: 'ludy_crm.custom_field_definition', omit: [] },
   'crm.custom_field_value': { from: 'ludy_crm.custom_field_value', omit: [] },
@@ -295,6 +298,8 @@ export const EXPORT_TABLES = {
   },
   'crm.enrichment_run': { from: 'ludy_crm.enrichment_run', omit: ['results'] },
   'crm.enrichment_schedule': { from: 'ludy_crm.enrichment_schedule', omit: [] },
+  'crm.promo_code': { from: 'ludy_crm.promo_code', omit: [] },
+  'crm.promo_redemption': { from: 'ludy_crm.promo_redemption', omit: [] },
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },
@@ -305,6 +310,8 @@ export const EXPORT_TABLES = {
   'crm.sales_order': { from: 'ludy_crm.sales_order', omit: [] },
   'crm.sales_order_line': { from: 'ludy_crm.sales_order_line', omit: [] },
   'crm.sales_order_link': { from: 'ludy_crm.sales_order_link', omit: ['token_sha256'] },
+  // Unified Customer Self-Service Hub capability links (#12389, Wave F3); token_sha256 is the visitor's credential and stays out.
+  'crm.customer_portal_link': { from: 'ludy_crm.customer_portal_link', omit: ['token_sha256'] },
   'crm.sales_order_delivery': { from: 'ludy_crm.sales_order_delivery', omit: [] },
   'crm.shipping_carrier_config': { from: 'ludy_crm.shipping_carrier_config', omit: [] },
   'crm.sales_order_shipment': { from: 'ludy_crm.sales_order_shipment', omit: [] },

@@ -42,6 +42,7 @@ import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { ConditionChips } from '../components/condition-chips.tsx';
 import { ContactBulkBar, buildContactCsvLabels } from '../components/contact-bulk-bar.tsx';
 import { ContactLifecycleBadges } from '../components/contact-lifecycle.tsx';
+import { LoyaltyTierBadge } from '../components/loyalty-badge.tsx';
 import { buildCustomFieldNameMap, CrmCustomFieldFilterControls } from '../components/crm-custom-field-filter-controls.tsx';
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
@@ -327,7 +328,19 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     () => (Array.isArray(customFieldsQuery.data) ? customFieldsQuery.data : []),
     [customFieldsQuery.data],
   );
-  const customFieldChipNames = useMemo(() => buildCustomFieldNameMap(customFields), [customFields]);
+  const loyaltyTiersQuery = useQuery({
+    ...orpc.crm.loyalty.tiers.queryOptions({ input: {} }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const loyaltyTiers = useMemo(() => loyaltyTiersQuery.data?.tiers ?? [], [loyaltyTiersQuery.data]);
+  const customFieldChipNames = useMemo(() => {
+    const map = buildCustomFieldNameMap(customFields);
+    for (const tier of loyaltyTiers) {
+      map.set(`loyalty_tier:${tier.code}`, tier.name);
+    }
+    return map;
+  }, [customFields, loyaltyTiers]);
   const customFieldFilterCount = bar.rest.filter((c) => c.field.startsWith('cf:')).length;
   const handleExportFilteredCsv = async () => {
     if (exportingCsv || actionsDisabled) return;
@@ -434,6 +447,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     (mode === 'companies' && bar.taxCode !== '' ? 1 : 0) +
     (bar.lifecycleStage !== '' ? 1 : 0) +
     (bar.targetTier !== '' ? 1 : 0) +
+    ((bar.loyaltyTier ?? '') !== '' ? 1 : 0) +
     ((bar.tag ?? '').trim() !== '' ? 1 : 0) +
     (bar.archived === true ? 1 : 0) +
     customFieldFilterCount +
@@ -657,6 +671,27 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                         ))}
                       </NativeSelect>
                     </div>
+                    {loyaltyTiers.length > 0 && (
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="contact-loyalty-tier-filter" className="text-xs text-subtle-foreground">
+                          {t('loyalty.filterLabel')}
+                        </Label>
+                        <NativeSelect
+                          id="contact-loyalty-tier-filter"
+                          size="sm"
+                          value={bar.loyaltyTier ?? ''}
+                          onChange={(e) => setBar({ ...bar, loyaltyTier: e.target.value })}
+                          data-testid="contact-loyalty-tier-filter"
+                        >
+                          <NativeSelectOption value="">{t('filters.any')}</NativeSelectOption>
+                          {loyaltyTiers.map((tier) => (
+                            <NativeSelectOption key={tier.code} value={tier.code}>
+                              {tier.name}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      </div>
+                    )}
                     <div className="flex flex-col gap-1">
                       <Label htmlFor="contact-tag-filter" className="text-xs text-subtle-foreground">
                         {t('filters.tag')}
@@ -958,6 +993,9 @@ export function ContactRows({
             </Link>
             <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
             <ContactLifecycleBadges profile={contact.profile} />
+            {contact.loyalty && (contact.loyalty.orderCount > 0 || contact.loyalty.isManualOverride) && (
+              <LoyaltyTierBadge loyalty={contact.loyalty} testId={`company-loyalty-${contact.id}`} />
+            )}
             {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
           </div>
         ) : (
@@ -974,6 +1012,9 @@ export function ContactRows({
             </Link>
             <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
             <ContactLifecycleBadges profile={contact.profile} />
+            {contact.loyalty && (contact.loyalty.orderCount > 0 || contact.loyalty.isManualOverride) && (
+              <LoyaltyTierBadge loyalty={contact.loyalty} testId={`contact-loyalty-${contact.id}`} />
+            )}
             {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
           </div>
         )}

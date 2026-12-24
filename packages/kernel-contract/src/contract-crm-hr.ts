@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zAttributionBriefQuery,
+  zAttributionBriefResult,
+  zAttributionReport,
+  zAttributionReportQuery,
+} from './crm-attribution.ts';
+import {
   zCrmActivityCreate,
   zCrmActivityDelete,
   zCrmActivityDeleted,
@@ -377,6 +383,19 @@ import {
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
 import {
+  zLoyaltyCampaignSuggestInput,
+  zLoyaltyCampaignSuggestOutput,
+  zLoyaltyMessageSuggestInput,
+  zLoyaltyMessageSuggestOutput,
+  zLoyaltyRecomputeInput,
+  zLoyaltyRecomputeResult,
+  zLoyaltyTierListResult,
+  zLoyaltyTierSaveInput,
+  zPartyLoyaltyGetInput,
+  zPartyLoyaltyOverrideInput,
+  zPartyLoyaltySummary,
+} from './crm-loyalty.ts';
+import {
   zPartyBulkUpdate,
   zPartyBulkUpdateResult,
   zPartyProfile,
@@ -484,6 +503,32 @@ import {
   zRetainerView,
 } from './crm-retainers.ts';
 import {
+  zCustomerPortalInboxSuggestInput,
+  zCustomerPortalInboxSuggestion,
+  zCustomerPortalLinkCreate,
+  zCustomerPortalLinkCreated,
+  zCustomerPortalLinkListInput,
+  zCustomerPortalLinkListResult,
+  zCustomerPortalLinkRevoke,
+  zCustomerPortalLinkRevoked,
+} from './crm-customer-portal.ts';
+import {
+  zPromoCodeCreate,
+  zPromoCodeDetail,
+  zPromoCodeListQuery,
+  zPromoCodePage,
+  zPromoCodePreviewInput,
+  zPromoCodePreviewResult,
+  zPromoCodeRef,
+  zPromoCodeSetStatus,
+  zPromoCodeSummary,
+  zPromoCodeUpdate,
+  zPromoCopyDraftInput,
+  zPromoCopyDraftOutput,
+  zQuoteApplyPromo,
+  zQuoteRemovePromo,
+} from './crm-promo-codes.ts';
+import {
   zBoard,
   zBoardQuery,
   zDeal,
@@ -536,6 +581,18 @@ import {
   zBookingDealChanged,
   zBookingDealLink,
   zBookingDealUnlink,
+  zBookingDepositCancelForRefund,
+  zBookingDepositConfirm,
+  zBookingDepositDismiss,
+  zBookingDepositInfo,
+  zBookingDepositInfoQuery,
+  zBookingDepositRemind,
+  zBookingDepositRemindResult,
+  zBookingDepositReminderDraft,
+  zBookingDepositReminderDraftInput,
+  zBookingDepositResolveLate,
+  zBookingDepositSyncMatches,
+  zBookingDepositSyncMatchesResult,
   zBookingItem,
   zBookingListQuery,
   zBookingMarkNoShow,
@@ -1458,6 +1515,15 @@ export const crmContract = {
     // Booking no-show mark/undo (within 24h) and single rebook invite email (#8185).
     markNoShow: oc.input(zBookingMarkNoShow).output(z.strictObject({ bookingId: z.string(), status: z.enum(['confirmed', 'no_show']), noShowAt: z.string().nullable() })),
     rebookInvite: oc.input(zBookingRebookInvite).output(z.strictObject({ bookingId: z.string(), mailId: z.string(), rebookInvitedAt: z.string() })),
+    // Booking deposits & VietQR pre-payment holds (#12388, Wave F2).
+    depositInfo: oc.input(zBookingDepositInfoQuery).output(zBookingDepositInfo),
+    confirmDeposit: oc.input(zBookingDepositConfirm).output(zBookingDepositInfo),
+    dismissDepositProposal: oc.input(zBookingDepositDismiss).output(zBookingDepositInfo),
+    resolveLateDeposit: oc.input(zBookingDepositResolveLate).output(zBookingDepositInfo),
+    cancelDepositForRefund: oc.input(zBookingDepositCancelForRefund).output(zBookingDepositInfo),
+    syncDepositMatches: oc.input(zBookingDepositSyncMatches).output(zBookingDepositSyncMatchesResult),
+    sendDepositReminder: oc.input(zBookingDepositRemind).output(zBookingDepositRemindResult),
+    draftDepositReminder: oc.input(zBookingDepositReminderDraftInput).output(zBookingDepositReminderDraft),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
@@ -1580,6 +1646,11 @@ export const crmContract = {
     // Bounded multi-select bulk update (#11030): up to 50 deals atomically (move stage, reassign owner, or set close date).
     bulkUpdate: oc.input(zDealBulkUpdate).output(zDealBulkUpdateResult),
   },
+  // Cross-Channel Attribution & UTM-to-Revenue Funnel Report with Uy Monthly Brief (#12390, Wave F4).
+  attribution: {
+    report: oc.input(zAttributionReportQuery).output(zAttributionReport),
+    brief: oc.input(zAttributionBriefQuery).output(zAttributionBriefResult),
+  },
   // Manual CRM meetings, calls, and deal/contact activity notes (#9550).
   activities: {
     byParty: oc.input(zCrmPartyActivityListQuery).output(zCrmPartyActivityPage),
@@ -1674,6 +1745,8 @@ export const crmContract = {
       archive: oc.input(zQuotePresetArchive).output(zQuotePreset),
     },
     save: oc.input(zQuoteSave).output(zQuote),
+    applyPromo: oc.input(zQuoteApplyPromo).output(zQuote),
+    removePromo: oc.input(zQuoteRemovePromo).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
     send: oc.input(zQuoteSend).output(zQuoteSent),
     createLink: oc.input(zQuoteRef).output(zQuoteLinkCreated),
@@ -1767,6 +1840,33 @@ export const crmContract = {
     pause: oc.input(zRetainerPause).output(zRetainerView),
     resume: oc.input(zRetainerResume).output(zRetainerView),
     cancel: oc.input(zRetainerCancel).output(zRetainerView),
+  },
+  // Customer Loyalty Tiers & Repeat-Buyer LTV Recognition (#12391, Wave F5).
+  loyalty: {
+    tiers: oc.input(z.strictObject({})).output(zLoyaltyTierListResult),
+    saveTiers: oc.input(zLoyaltyTierSaveInput).output(zLoyaltyTierListResult),
+    getParty: oc.input(zPartyLoyaltyGetInput).output(zPartyLoyaltySummary),
+    setOverride: oc.input(zPartyLoyaltyOverrideInput).output(zPartyLoyaltySummary),
+    recompute: oc.input(zLoyaltyRecomputeInput).output(zLoyaltyRecomputeResult),
+    suggestMessage: oc.input(zLoyaltyMessageSuggestInput).output(zLoyaltyMessageSuggestOutput),
+    suggestCampaign: oc.input(zLoyaltyCampaignSuggestInput).output(zLoyaltyCampaignSuggestOutput),
+  },
+  // Unified Customer Self-Service Hub links (/-/customer#<token>) and Dy inbox suggestion (#12389, Wave F3).
+  customerPortal: {
+    listLinks: oc.input(zCustomerPortalLinkListInput).output(zCustomerPortalLinkListResult),
+    createLink: oc.input(zCustomerPortalLinkCreate).output(zCustomerPortalLinkCreated),
+    revokeLink: oc.input(zCustomerPortalLinkRevoke).output(zCustomerPortalLinkRevoked),
+    suggestForConversation: oc.input(zCustomerPortalInboxSuggestInput).output(zCustomerPortalInboxSuggestion),
+  },
+  // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
+  promoCodes: {
+    list: oc.input(zPromoCodeListQuery).output(zPromoCodePage),
+    get: oc.input(zPromoCodeRef).output(zPromoCodeDetail),
+    create: oc.input(zPromoCodeCreate).output(zPromoCodeSummary),
+    update: oc.input(zPromoCodeUpdate).output(zPromoCodeSummary),
+    setStatus: oc.input(zPromoCodeSetStatus).output(zPromoCodeSummary),
+    preview: oc.input(zPromoCodePreviewInput).output(zPromoCodePreviewResult),
+    draftCopy: oc.input(zPromoCopyDraftInput).output(zPromoCopyDraftOutput),
   },
 };
 

@@ -14,6 +14,7 @@ import {
   SAVED_REPLY_COMPANY_PLACEHOLDER,
   SAVED_REPLY_DEAL_PLACEHOLDER,
   SAVED_REPLY_NAME_PLACEHOLDER,
+  SAVED_REPLY_PORTAL_URL_PLACEHOLDER,
   SAVED_REPLY_KEYWORDS_MAX,
   SAVED_REPLY_TITLE_MAX,
   type ConversationDetail,
@@ -31,12 +32,14 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+import { canInsertQuoteLink } from '../lib/quote-reply.ts';
 import { ErrorText, Spinner } from './ui.tsx';
 import * as apiModule from '../lib/api.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
+import { absoluteCustomerPortalUrl, getCustomerPortalLink } from '../lib/customer-portal-session.ts';
 import { formatDateTime } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
 
@@ -93,11 +96,16 @@ export function replyTextFor(
       : ctx?.nextBookingAt
         ? formatDateTime(ctx.nextBookingAt, options?.locale ?? 'vi')
         : null;
+  const cachedPortal =
+    canInsertQuoteLink(detail.conversation.kind) && ctx?.hasActivePortalLink && detail.conversation.contact?.partyId
+      ? getCustomerPortalLink(activeOrg(), detail.conversation.contact.partyId, ctx.activePortalLinkId)
+      : null;
   return fillSavedReplyPlaceholders(body, {
     contactName: contactNameOf(detail.conversation.contact),
     companyName: ctx?.companyName ?? null,
     nextBookingTime: bookingText,
     openDealTitle: ctx?.openDealTitle ?? null,
+    portalUrl: cachedPortal ? absoluteCustomerPortalUrl(cachedPortal.path) : null,
   });
 }
 
@@ -696,6 +704,7 @@ export function SavedRepliesPanel({ canWrite, state }: { canWrite: boolean; stat
                 company: SAVED_REPLY_COMPANY_PLACEHOLDER,
                 booking: SAVED_REPLY_BOOKING_PLACEHOLDER,
                 deal: SAVED_REPLY_DEAL_PLACEHOLDER,
+                portal: SAVED_REPLY_PORTAL_URL_PLACEHOLDER,
               })}
             </p>
           </div>

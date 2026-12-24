@@ -50,8 +50,69 @@ describe('buildMinutesExport', () => {
     }
   });
 
-  it('keeps dotted abbreviations followed by a slash', () => {
-    for (const text of ['Giao hàng TP.HCM/Hà Nội', 'Mr.An/Ms.Binh']) expect(scrubExportText(text)).toBe(text);
+  it('removes links without a scheme in any letter case and on any valid TLD', () => {
+    for (const link of [
+      'Files.Example.COM/report?ticket=abc',
+      'Files.Example.Com/report',
+      'files.example.cloud/report?ticket=abc',
+      'files.example.cloud/report',
+      'FPT.COM.VN/bao-gia',
+      'example.de/x',
+      'EXAMPLE.ONLINE/x',
+      'forms.gle/AbC123',
+      'we.tl/t-AbC123',
+      'We.tl/t-AbC123',
+      'ms.example.cloud/report',
+      'FILES.COM.SG/x',
+      'MS.EXAMPLE.COM/report',
+      'an@files.example.com/report?ticket=abc',
+      'an@files.example.com?ticket=abc',
+      'Zalo.me/g/abc',
+      'meet.jit.si/PhongHop',
+      'files.example.com/api/meetings/x/audio?ticket=2',
+      'files.example.museum/x',
+      'example.zip?ticket=abc',
+      't.me/abc',
+    ]) {
+      expect(scrubExportText(`Xem ${link} nhé`), link).toBe('Xem  nhé');
+    }
+  });
+
+  it('removes a link glued to kept text and a whole email before a slash', () => {
+    expect(scrubExportText('Mr.An/zalo.me/g/abc')).toBe('Mr.An/');
+    expect(scrubExportText('TP.HCM/files.example.com/report')).toBe('TP.HCM/');
+    expect(scrubExportText('an.nguyen@example.com/Ms.Lan')).toBe('/Ms.Lan');
+    expect(scrubExportText('đã gửi.files.example.cloud/report')).toBe('đã gửi.');
+  });
+
+  it('keeps dotted abbreviations, names and dates followed by a slash', () => {
+    for (const text of [
+      'Giao hàng TP.HCM/Hà Nội',
+      'Mr.An/Ms.Binh',
+      'Ms.Ly/Mr.An',
+      'Ms.My/Ms.Ai',
+      'TP.HN/TP.HCM',
+      'TP.HCM:30/12',
+      'Next.js/React',
+      '1.500.000/tháng',
+      'Xong.Team/nhóm',
+      'Mr.Tuan.Anh/Ms.Lan',
+      'Ms.Thanh.Mai/kế toán',
+      'Hợp đồng 01.2026.HDMB/ABC',
+      '05.2026.BB/ABC',
+      'Thông tư 01.2026.TT/BTC',
+      'Nguyen.Thu.Ly/Ms.Lan',
+      'Team.Sales.HN/HCM',
+      'README.md/CHANGELOG.md',
+      'Admin.HR/Kế toán',
+      'Team.HN/HCM',
+      'Sales.IT/Marketing',
+      'đã gửi.Link/file đính kèm',
+      'plan.Dev/QA',
+      'ASP.NET/C#',
+      'Socket.IO/WebRTC',
+    ])
+      expect(scrubExportText(text)).toBe(text);
   });
 
   it('indexes published transcript lines only and appends them', () => {

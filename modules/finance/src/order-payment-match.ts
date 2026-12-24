@@ -261,6 +261,8 @@ export const financeOrderPaymentMatches = defineQuery({
       .select(['id', 'legal_entity_id', 'reference_kind', 'reference_id', 'amount', 'paid_amount', 'currency', 'paid_at', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', 'in', entityIds)
+      // A sandbox intent is a test: it never proposes a payment for a real order (#12423).
+      .where('provider', '=', 'tingee')
       .where('reference_kind', 'in', ['sales_order', 'quote'])
       .where('status', '=', 'paid')
       .where('currency', '=', 'VND')
@@ -299,23 +301,8 @@ export const financeOrderVietQrInfo = defineQuery({
       ...(input.quotePaymentCode ? [input.quotePaymentCode] : []),
     ];
 
-    const intentRows = await ctx.trx
+    const orderIntents = ctx.trx
       .selectFrom('ludy_finance.payment_collection_intent')
-      .select([
-        'provider',
-        'status',
-        'amount',
-        'paid_amount',
-        'currency',
-        'payment_url',
-        'qr_data',
-        'virtual_account_number',
-        'bank_code',
-        'expires_at',
-        'paid_at',
-        'reference_kind',
-        'created_at',
-      ])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', input.issuerEntityId)
       .where('provider', '=', 'tingee')
@@ -327,16 +314,39 @@ export const financeOrderVietQrInfo = defineQuery({
         return quoteRefs.length > 0
           ? eb.or([orderCond, eb.and([eb('reference_kind', '=', 'quote'), eb('reference_id', 'in', quoteRefs)])])
           : orderCond;
-      })
+      });
+
+    // Asked of every matching intent, not of the page below: an older partial collection must still block a second
+    // transfer after more than 20 newer unpaid intents (#12423).
+    const collected = await orderIntents
+      .select('id')
+      .where((eb) => eb.or([eb('status', 'in', ['partial', 'paid']), eb('paid_amount', '>', '0')]))
+      .limit(1)
+      .executeTakeFirst();
+    const hasPartialCollection = collected !== undefined;
+
+    const intentRows = await orderIntents
+      .select([
+        'provider',
+        'status',
+        'amount',
+        'currency',
+        'payment_url',
+        'qr_data',
+        'virtual_account_number',
+        'bank_code',
+        'expires_at',
+        'paid_at',
+        'reference_kind',
+        'created_at',
+      ])
+      // Paid first, as on the public order page, so a paid intent is never cut off by newer unpaid ones.
+      .orderBy(sql`(status = 'paid') DESC`)
       .orderBy('created_at', 'desc')
       .limit(20)
       .execute();
 
     const nowMs = Date.now();
-    const hasPartialCollection = intentRows.some(
-      (i) => i.status === 'partial' || i.status === 'paid' || money(i.paid_amount).greaterThan(0),
-    );
-
     const eligibleIntents = intentRows
       .filter((i): i is (typeof intentRows)[number] & { status: 'pending' | 'paid' } => {
         if (i.currency !== input.currency) return false;

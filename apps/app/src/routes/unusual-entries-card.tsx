@@ -188,7 +188,7 @@ export function UnusualEntriesCard({ slug, legalEntityId, ready }: { slug: strin
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="flex items-center gap-1.5">
-            <h2 id="overview-unusual" tabIndex={-1} className="rounded-sm text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <h2 id="overview-unusual" tabIndex={-1} className="rounded-sm text-sm font-semibold focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring">
               {t('title')}
             </h2>
             <InfoPopover label={t('title')} side="bottom" align="start">

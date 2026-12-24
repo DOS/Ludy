@@ -44,7 +44,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadOrder, orderNotFound } from './sales-orders.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -100,6 +100,35 @@ function assertUserEditor(actor: CommandContext['actor']): string {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được thao tác liên kết đơn hàng');
   }
   return actor.userId;
+}
+
+// Whether a payment collection of the order or its quote already received money, with Finance on or off (Finance's own query
+// answers `not_installed` while the app is off, #12423). `null` is "cannot tell": the order's legal entity is outside the
+// caller's scope, so its collections are hidden from them. Call it after the instructions are read, so money that arrives
+// in between is still seen.
+async function orderHasCollection(ctx: Pick<QueryContext, 'trx' | 'orgId'>, orderId: string): Promise<boolean | null> {
+  const { rows } = await sql<{ collected: boolean | null }>`
+    SELECT ludy_crm.sales_order_has_collection(${ctx.orgId}::uuid, ${orderId}::uuid) AS collected`.execute(ctx.trx);
+  return rows[0]?.collected ?? null;
+}
+
+// Refuses to ask the customer for money when some was already collected, or when the caller may not check.
+export async function assertNothingCollected(ctx: Pick<QueryContext, 'trx' | 'orgId'>, orderId: string): Promise<void> {
+  const collected = await orderHasCollection(ctx, orderId);
+  if (collected === null) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Bạn không có quyền xem khoản thu của pháp nhân bán đơn hàng này nên không thể gửi nhắc thanh toán',
+    );
+  }
+  if (collected) {
+    throw new DomainError(
+      'ORDER_PAYMENT_PROPOSED',
+      409,
+      'Đơn hàng này đã ghi nhận khoản thu từ ngân hàng hoặc cổng thanh toán, hãy kiểm tra trước khi gửi nhắc thanh toán',
+    );
+  }
 }
 
 function buildLocalOrderVietQr(params: {
@@ -386,10 +415,15 @@ export const salesOrderPaymentInfo = defineQuery({
       }
     }
 
+    const collected = await orderHasCollection(ctx, order.id);
+    const hasPartialCollection = collected === true || (financeInfo?.hasPartialCollection ?? false);
+    // Anything but a clear "nothing collected" withholds every way to pay.
+    const mayAskToPay = collected === false && !hasPartialCollection;
+
     const rawPc = financeInfo?.paymentCollection ?? null;
     const paymentCollection: PublicPaymentCollectionView | null =
-      effectiveStatusForQr !== 'unpaid' && rawPc?.status === 'pending' ? null : rawPc;
-    const vietQr = buildLocalOrderVietQr({
+      (effectiveStatusForQr !== 'unpaid' || !mayAskToPay) && rawPc?.status === 'pending' ? null : rawPc;
+    const localVietQr = buildLocalOrderVietQr({
       currency: order.currency,
       total: order.total,
       paymentCode: order.payment_code,
@@ -398,6 +432,7 @@ export const salesOrderPaymentInfo = defineQuery({
       status: order.status as SalesOrderStatus,
       financeInfo,
     });
+    const vietQr = localVietQr?.status === 'pending' && !mayAskToPay ? null : localVietQr;
 
     const nowMs = Date.now();
     const links: OrderLinkSummary[] = linkRows.map((row) => ({
@@ -428,12 +463,12 @@ export const salesOrderPaymentInfo = defineQuery({
       paymentPaidSource: (order.payment_paid_source as SalesOrderPaymentPaidSource | null) ?? null,
       paymentPaidAmount: order.payment_paid_amount !== null ? money(order.payment_paid_amount).toFixed() : null,
       bankNote:
-        order.status === 'confirmed' && effectiveStatusForQr === 'unpaid' && !(financeInfo?.hasPartialCollection ?? false)
+        order.status === 'confirmed' && effectiveStatusForQr === 'unpaid' && mayAskToPay
           ? (setting?.bank_note ?? null)
           : null,
       vietQr,
       paymentCollection,
-      hasPartialCollection: financeInfo?.hasPartialCollection ?? false,
+      hasPartialCollection,
       links,
     };
   },
@@ -887,13 +922,6 @@ export const salesOrderPaymentReminderSource = defineQuery({
       });
       if (lookup.status === 'ok') {
         const info = lookup.value;
-        if (info.hasPartialCollection) {
-          throw new DomainError(
-            'ORDER_PAYMENT_PROPOSED',
-            409,
-            'Đơn hàng này đã có khoản thu một phần, hãy kiểm tra trước khi gửi nhắc thanh toán',
-          );
-        }
         const pcPending = info.paymentCollection?.status === 'pending' && Boolean(info.paymentCollection.qrData);
         const localQr =
           buildLocalOrderVietQr({
@@ -908,6 +936,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
         hasVietQr = pcPending || localQr;
       }
     }
+    await assertNothingCollected(ctx, order.id);
 
     return {
       orderId: order.id,

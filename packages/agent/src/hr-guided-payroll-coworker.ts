@@ -297,6 +297,7 @@ export function evaluateGuidedPayrollDeterministicChecks(
 
   const rowOnboardingAliases: string[] = [];
   const rowOutlierAliases: string[] = [];
+  const rowRefusedAliases: string[] = [];
   const rowComplianceAliases: string[] = [];
   const rowVnLeakAliases: string[] = [];
 
@@ -311,7 +312,9 @@ export function evaluateGuidedPayrollDeterministicChecks(
       if (isRowVarianceOutlier(row)) {
         rowOutlierAliases.push(row.alias);
       }
-      if (row.complianceFlags && row.complianceFlags.length > 0) {
+      if (row.refused === true) {
+        rowRefusedAliases.push(row.alias);
+      } else if (row.complianceFlags && row.complianceFlags.length > 0) {
         rowComplianceAliases.push(row.alias);
       }
       if (isGlobal && hasRowVnLeak(row)) {
@@ -403,17 +406,50 @@ export function evaluateGuidedPayrollDeterministicChecks(
         : `${outlierCount} employee(s) show net pay variance >= 20% vs baseline or have a refused line to review.`,
   };
 
+  const refusedAliasSet = new Set(rowRefusedAliases);
   const vnLeakAliases = isGlobal
     ? dedupeAliases([input.vnStatutoryLeakAliases, rowVnLeakAliases])
     : [];
   const vnLeakCount = isGlobal ? Math.max(input.vnStatutoryLeakTotal ?? 0, vnLeakAliases.length) : 0;
-  const complianceAliases = dedupeAliases([input.complianceFlaggedAliases, rowComplianceAliases, vnLeakAliases]);
-  const complianceFlaggedTotal = Math.max(
-    input.complianceFlaggedTotal ?? 0,
-    vnLeakCount,
-    complianceAliases.length,
+  const nonRefusedVnLeakAliases = isGlobal
+    ? dedupeAliases([
+        (input.vnStatutoryLeakAliases ?? []).filter((a) => !refusedAliasSet.has(a)),
+        rowVnLeakAliases.filter((a) => !refusedAliasSet.has(a)),
+      ])
+    : [];
+  const overlappedRefusedInVnLeak = new Set(
+    [...(input.vnStatutoryLeakAliases ?? []), ...rowVnLeakAliases].filter((a) =>
+      refusedAliasSet.has(a),
+    ),
+  ).size;
+  const nonRefusedVnLeakCount = isGlobal
+    ? Math.max(
+        nonRefusedVnLeakAliases.length,
+        Math.max(0, (input.vnStatutoryLeakTotal ?? 0) - overlappedRefusedInVnLeak),
+      )
+    : 0;
+  const nonRefusedInputComplianceAliases = (input.complianceFlaggedAliases ?? []).filter(
+    (a) => !refusedAliasSet.has(a),
   );
-  const refusedCount = Math.max(0, input.refusedCount);
+  const overlappedRefusedInInputCompliance = new Set(
+    (input.complianceFlaggedAliases ?? []).filter((a) => refusedAliasSet.has(a)),
+  ).size;
+  const nonRefusedComplianceAliases = dedupeAliases([
+    nonRefusedInputComplianceAliases,
+    rowComplianceAliases,
+    nonRefusedVnLeakAliases,
+  ]);
+  const adjustedInputComplianceTotal = Math.max(
+    0,
+    (input.complianceFlaggedTotal ?? 0) - overlappedRefusedInInputCompliance,
+  );
+  const complianceFlaggedTotal = Math.max(
+    adjustedInputComplianceTotal,
+    nonRefusedVnLeakCount,
+    nonRefusedComplianceAliases.length,
+  );
+  const complianceAliases = dedupeAliases([rowRefusedAliases, nonRefusedComplianceAliases]);
+  const refusedCount = Math.max(0, input.refusedCount, refusedAliasSet.size);
   const blockingRulesCount = Math.max(0, input.blockingRulesCount);
   const complianceCount = refusedCount + blockingRulesCount + complianceFlaggedTotal;
   const complianceBlocking = refusedCount > 0 || blockingRulesCount > 0 || vnLeakCount > 0;

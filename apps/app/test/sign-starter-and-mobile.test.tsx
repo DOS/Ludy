@@ -196,7 +196,7 @@ describe('Slice 12b signApi wrappers (#6668)', () => {
     });
 
     const catalogRes = await signApi.starterCatalog();
-    expect(catalogRes).toHaveLength(9);
+    expect(catalogRes).toHaveLength(14);
     expect(clientMocks.starterCatalog).toHaveBeenCalledTimes(1);
 
     const installRes = await signApi.installStarter({ kind: 'office_house_lease' });
@@ -290,6 +290,16 @@ describe('Slice 12b ContractDrafterDialog Vy brief pre-fill (#6668)', () => {
       'vi',
     );
 
+    expect(html).toContain('data-testid="drafter-category-bar"');
+    expect(html).toContain('data-testid="drafter-category-all"');
+    expect(html).toContain('data-testid="drafter-category-commercial"');
+    expect(html).toContain('data-testid="drafter-category-internal_team"');
+    expect(html).toContain('Nội bộ nhân sự');
+    expect(html).toContain('Đề nghị tạm ứng / thanh toán nội bộ');
+    expect(html).toContain('Biên bản bàn giao tài sản &amp; thiết bị nhân viên');
+    expect(html).toContain('Cam kết bảo mật thông tin nhân sự');
+    expect(html).toContain('Xác nhận đã đọc &amp; tuân thủ Nội quy công ty');
+    expect(html).toContain('Giấy ủy quyền ký duyệt nội bộ có thời hạn');
     expect(html).toContain('data-testid="drafter-vy-brief-section"');
     expect(html).toContain('data-testid="drafter-vy-brief-input"');
     expect(html).toContain('data-testid="drafter-vy-prefill-btn"');

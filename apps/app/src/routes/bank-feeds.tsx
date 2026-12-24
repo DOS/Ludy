@@ -105,7 +105,7 @@ function ConnectTingeeForm() {
     connect.mutate({ clientId: clientId.trim(), secretToken: secretToken.trim(), ...(name.trim() ? { displayName: name.trim() } : {}) });
   };
   return (
-    <form className="mt-4 space-y-3" onSubmit={submit} aria-label={t('tingee.title')} noValidate>
+    <form className="accounting-panel-reveal mt-4 space-y-3" onSubmit={submit} aria-label={t('tingee.title')} noValidate>
       <p className="text-xs font-medium text-muted-foreground">{t('tingee.title')}</p>
       <p className="text-xs text-subtle-foreground">{t('tingee.intro')}</p>
       <div className="rounded-md border p-3 text-xs text-muted-foreground">
@@ -124,7 +124,7 @@ function ConnectTingeeForm() {
           </Label>
           <Input
             {...fieldControl(clientIdId, { error: Boolean(fields.of('clientId')) })}
-            className="min-h-11"
+            className="min-h-11 pointer-coarse:min-h-11"
             maxLength={200}
             autoComplete="off"
             spellCheck={false}
@@ -144,7 +144,7 @@ function ConnectTingeeForm() {
           </Label>
           <Input
             {...fieldControl(secretId, { error: Boolean(fields.of('secretToken')) })}
-            className="min-h-11"
+            className="min-h-11 pointer-coarse:min-h-11"
             type="password"
             maxLength={200}
             autoComplete="new-password"
@@ -163,14 +163,14 @@ function ConnectTingeeForm() {
           <Label htmlFor={nameId} className="text-xs font-normal text-muted-foreground">
             {t('tingee.nameLabel')}
           </Label>
-          <Input id={nameId} className="min-h-11" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+          <Input id={nameId} className="min-h-11 pointer-coarse:min-h-11" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
       </div>
       <div className="flex flex-wrap items-start gap-2">
         <Button
           type="button"
           variant="outline"
-          className="min-h-11"
+          className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
           loading={probe.isPending}
           disabled={!clientId.trim() || !secretToken.trim() || probe.isPending || connect.isPending}
           onClick={testConnection}
@@ -178,7 +178,7 @@ function ConnectTingeeForm() {
         >
           {probe.isPending ? tp('testing') : tp('button')}
         </Button>
-        <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
+        <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
           {t('tingee.connect')}
         </Button>
       </div>
@@ -249,7 +249,7 @@ function ConnectSepayForm() {
     connect.mutate({ apiToken: apiToken.trim(), ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}), ...(name.trim() ? { displayName: name.trim() } : {}) });
   };
   return (
-    <form className="mt-4 space-y-3" onSubmit={submit} aria-label={t('sepay.title')} noValidate>
+    <form className="accounting-panel-reveal mt-4 space-y-3" onSubmit={submit} aria-label={t('sepay.title')} noValidate>
       <p className="text-xs font-medium text-muted-foreground">{t('sepay.title')}</p>
       <p className="text-xs text-subtle-foreground">{t('sepay.intro')}</p>
       <div className="rounded-md border p-3 text-xs text-muted-foreground">
@@ -270,7 +270,7 @@ function ConnectSepayForm() {
           </Label>
           <Input
             {...fieldControl(tokenId, { error: Boolean(fields.of('apiToken')) })}
-            className="min-h-11"
+            className="min-h-11 pointer-coarse:min-h-11"
             type="password"
             maxLength={200}
             autoComplete="new-password"
@@ -291,7 +291,7 @@ function ConnectSepayForm() {
           </Label>
           <Input
             id={keyId}
-            className="min-h-11"
+            className="min-h-11 pointer-coarse:min-h-11"
             type="password"
             maxLength={200}
             autoComplete="new-password"
@@ -307,14 +307,14 @@ function ConnectSepayForm() {
           <Label htmlFor={nameId} className="text-xs font-normal text-muted-foreground">
             {t('sepay.nameLabel')}
           </Label>
-          <Input id={nameId} className="min-h-11" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+          <Input id={nameId} className="min-h-11 pointer-coarse:min-h-11" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
       </div>
       <div className="flex flex-wrap items-start gap-2">
         <Button
           type="button"
           variant="outline"
-          className="min-h-11"
+          className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
           loading={probe.isPending}
           disabled={!apiToken.trim() || probe.isPending || connect.isPending}
           onClick={testConnection}
@@ -322,7 +322,7 @@ function ConnectSepayForm() {
         >
           {probe.isPending ? tp('testing') : tp('button')}
         </Button>
-        <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
+        <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
           {t('sepay.connect')}
         </Button>
       </div>
@@ -355,7 +355,7 @@ function ConnectForm() {
     connect.mutate({ displayName: name.trim() });
   };
   return (
-    <form className="mt-4 space-y-2" onSubmit={submit} aria-label={t('connectTitle')} noValidate>
+    <form className="accounting-panel-reveal mt-4 space-y-2" onSubmit={submit} aria-label={t('connectTitle')} noValidate>
       <p className="text-xs font-medium text-muted-foreground">{t('connectTitle')}</p>
       <p className="text-xs text-subtle-foreground">{t('testNote')}</p>
       <div className="flex flex-wrap items-end gap-2">
@@ -365,6 +365,7 @@ function ConnectForm() {
           </Label>
           <Input
             {...fieldControl(nameId, { error: Boolean(fields.of('name')) })}
+            className="min-h-11 md:min-h-8 pointer-coarse:min-h-11"
             maxLength={200}
             placeholder={t('namePlaceholder')}
             value={name}
@@ -375,7 +376,7 @@ function ConnectForm() {
             onBlur={(e) => fields.blur('name', e.target.value)}
           />
         </div>
-        <Button loading={connect.isPending} type="submit" variant="outline" size="sm">
+        <Button loading={connect.isPending} type="submit" variant="outline" size="sm" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
           {t('connect')}
         </Button>
       </div>
@@ -501,7 +502,7 @@ function AccountRow({
             <Label htmlFor={feedFromId} className="text-xs font-normal text-muted-foreground">
               {t('feedFromLabel')}
             </Label>
-            <DateInput id={feedFromId} min={feedFromMin(connection.provider, mapped)} className="w-44" inputClassName="min-h-11" aria-describedby={`${feedFromId}-hint`} value={feedFrom} disabled={!active || mapped?.feedFromEarliest === null} onChange={setFeedFrom} />
+            <DateInput id={feedFromId} min={feedFromMin(connection.provider, mapped)} className="w-44" inputClassName="min-h-11 pointer-coarse:min-h-11" aria-describedby={`${feedFromId}-hint`} value={feedFrom} disabled={!active || mapped?.feedFromEarliest === null} onChange={setFeedFrom} />
           </div>
           <p id={`${feedFromId}-hint`} className="text-xs text-subtle-foreground">
             {t('feedFromHint')}
@@ -513,7 +514,7 @@ function AccountRow({
               </Label>
               <NativeSelect
                 {...fieldControl(bankId, { error: Boolean(fields.of('bankAccount')) })}
-                className="w-full min-h-11 [&_select]:min-h-11"
+                className="w-full min-h-11 [&_select]:min-h-11 pointer-coarse:[&_select]:min-h-11"
                 value={bankAccount}
                 disabled={!active}
                 onChange={(e) => {
@@ -536,7 +537,7 @@ function AccountRow({
                 </Label>
                 <NativeSelect
                   id={entityId}
-                  className="w-full min-h-11 [&_select]:min-h-11"
+                  className="w-full min-h-11 [&_select]:min-h-11 pointer-coarse:[&_select]:min-h-11"
                   value={legalEntityId}
                   disabled={!active || Boolean(mapped)}
                   title={mapped ? t('entityLocked') : undefined}
@@ -553,7 +554,7 @@ function AccountRow({
                 </NativeSelect>
               </div>
             )}
-            <Button loading={map.isPending} type="submit" variant="outline" size="sm" className="max-md:min-h-11" disabled={!active || map.isPending}>
+            <Button loading={map.isPending} type="submit" variant="outline" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={!active || map.isPending}>
               {mapped ? t('remap') : t('map')}
             </Button>
           </div>
@@ -576,7 +577,7 @@ function AccountRow({
           type="button"
           variant="ghost"
           size="sm"
-          className="mt-1 min-h-11"
+          className="mt-1 min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => unmap.mutate({ feedAccountId: mapped.id, idempotencyKey: crypto.randomUUID() })}
           aria-label={t('unmapOf', { name: row.displayName })}
         >
@@ -652,7 +653,7 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
   const provider = feedProviderName(connection.provider);
   const lastPull = latestSync(mapped);
   return (
-    <section className="mt-3 space-y-2 rounded-md border p-3" aria-label={t('title')}>
+    <section className="accounting-panel-reveal mt-3 space-y-2 rounded-md border p-3" aria-label={t('title')}>
       <p className="text-xs font-medium text-muted-foreground">{t('title')}</p>
       <p className="text-xs text-subtle-foreground">{t('intro', { provider })}</p>
       {connection.provider === 'bank_sepay' && <p className="text-xs text-subtle-foreground">{t('sepayKey')}</p>}
@@ -678,50 +679,50 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
         </p>
       )}
       {/* Always drawn, empty until the address appears, so a screen reader announces its arrival. */}
-      <p className="text-xs text-foreground" role="status">
+      <p className="text-xs text-foreground" role="status" aria-live="polite">
         {view.address !== null ? t('shownOnce') : ''}
       </p>
       {view.address !== null && (
-        <div className="space-y-2 rounded-md bg-muted p-2">
+        <div className="accounting-panel-reveal space-y-2 rounded-md bg-muted p-2">
           {view.replaced && <p className="text-xs text-warning">{t('replacedExisting', { provider })}</p>}
           <CopyField
             value={view.address}
             inputRef={inputRef}
             inputAriaLabel={t('addressLabel')}
-            inputClassName="min-h-11 bg-background"
-            buttonClassName="min-h-11"
+            inputClassName="min-h-11 pointer-coarse:min-h-11 bg-background"
+            buttonClassName="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
             copyLabel={t('copy')}
             copiedLabel={t('copied')}
             onCopied={() => setCopied('yes')}
             onCopyError={() => setCopied('failed')}
           />
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="ghost" className="min-h-11" onClick={hide}>
+            <Button type="button" variant="ghost" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={hide}>
               {t('close')}
             </Button>
           </div>
         </div>
       )}
-      <p className="text-xs text-subtle-foreground" role="status">
+      <p className="text-xs text-subtle-foreground" role="status" aria-live="polite">
         {copied === 'yes' ? t('copied') : copied === 'failed' ? t('copyFailed') : ''}
       </p>
       {view.confirming ? (
-        <div className="space-y-2">
+        <div className="accounting-panel-reveal space-y-2">
           <p className="text-xs text-warning" role="alert">
             {t('warnRotate', { provider })}
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button ref={confirmRef} loading={make.isPending} type="button" variant="outline" className="min-h-11" onClick={run}>
+            <Button ref={confirmRef} loading={make.isPending} type="button" variant="outline" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={run}>
               {t('confirmRotate')}
             </Button>
-            <Button type="button" variant="ghost" className="min-h-11" disabled={make.isPending} onClick={cancel}>
+            <Button type="button" variant="ghost" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={make.isPending} onClick={cancel}>
               {t('cancel')}
             </Button>
           </div>
         </div>
       ) : (
         hook && (
-          <Button ref={triggerRef} loading={make.isPending} type="button" variant="outline" className="min-h-11" onClick={() => (hook.exists ? dispatch({ type: 'ask' }) : run())}>
+          <Button ref={triggerRef} loading={make.isPending} type="button" variant="outline" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => (hook.exists ? dispatch({ type: 'ask' }) : run())}>
             {hook.exists ? t('rotate') : t('create')}
           </Button>
         )
@@ -797,14 +798,14 @@ function ConnectionItem({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="truncate font-medium text-foreground">{connection.displayName}</span>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={connection.status === 'active' ? 'brand' : 'secondary'}>{t(`status.${connection.status}`)}</Badge>
+          <Badge variant={connection.status === 'active' ? 'brand' : 'secondary'} className="accounting-status-badge">{t(`status.${connection.status}`)}</Badge>
           {connection.status !== 'revoked' && !confirmingDisconnect && (
             <Button
               ref={disconnectTriggerRef}
               type="button"
               variant="ghost"
               size="sm"
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
               aria-label={t('disconnectOf', { name: connection.displayName })}
               onClick={askDisconnect}
             >
@@ -815,7 +816,7 @@ function ConnectionItem({
       </div>
       {connection.status !== 'revoked' && confirmingDisconnect && (
         <div
-          className="mt-2 space-y-2 rounded-md border p-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="accounting-panel-reveal mt-2 space-y-2 rounded-md border p-3 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           role="alertdialog"
           tabIndex={-1}
           aria-label={t('disconnectOf', { name: connection.displayName })}
@@ -836,12 +837,12 @@ function ConnectionItem({
               type="button"
               variant="destructive"
               size="sm"
-              className="min-h-11"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => disconnect.mutate({ connectionId: connection.id, idempotencyKey: crypto.randomUUID() })}
             >
               {t('disconnectYes')}
             </Button>
-            <Button type="button" variant="ghost" size="sm" className="min-h-11" disabled={disconnect.isPending} onClick={cancelDisconnect}>
+            <Button type="button" variant="ghost" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={disconnect.isPending} onClick={cancelDisconnect}>
               {t('disconnectCancel')}
             </Button>
           </div>
@@ -866,12 +867,12 @@ function ConnectionItem({
       {hasFeedHook(connection.provider) && connection.status === 'active' && <HookBlock connection={connection} mapped={mapped} />}
       {listed.error && !listed.data && <LoadError error={listed.error} refetch={listed.refetch} isFetching={listed.isFetching} />}
       {listed.isLoading ? (
-        <RowsSkeleton />
+        <RowsSkeleton className="accounting-shimmer" />
       ) : visibleRows.length === 0 ? (
         connection.status === 'active' ? (
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <p className="text-xs text-subtle-foreground">{t('waiting')}</p>
-            <Button type="button" variant="ghost" size="sm" onClick={() => void listed.refetch()}>
+            <Button type="button" variant="ghost" size="sm" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => void listed.refetch()}>
               {t('refresh')}
             </Button>
           </div>
@@ -893,24 +894,26 @@ function ReadOnlyList({ accounts }: { accounts: readonly BankFeedAccountView[] }
   const t = useTranslations('bankFeeds');
   const f = useFormat();
   return (
-    <Card className="block p-4" role="region" aria-label={t('title')}>
+    <Card className="accounting-entry-reveal block p-4" role="region" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
       <p className="mt-2 text-sm text-muted-foreground">{t('readOnlyIntro')}</p>
-      <ul className="mt-3 divide-y">
-        {accounts.map((a) => (
-          <li key={a.id} className="py-2 text-sm">
-            <p className="flex flex-wrap items-center gap-2 text-foreground">
-              <span>{a.connectionName}</span>
-              {a.connectionStatus !== 'active' && <Badge variant="secondary">{t(`status.${a.connectionStatus}`)}</Badge>}
-            </p>
-            <p className="text-xs text-subtle-foreground">
-              {t('mappedTo', { account: a.bankAccount })} · <LastSynced account={a} />
-              {a.feedFrom && ` · ${t('feedFromOn', { date: f.date(a.feedFrom) })}`}
-            </p>
-            <PullReason account={a} />
-          </li>
-        ))}
-      </ul>
+      <div className="accounting-table-region">
+        <ul className="mt-3 divide-y">
+          {accounts.map((a) => (
+            <li key={a.id} className="py-2 text-sm">
+              <p className="flex flex-wrap items-center gap-2 text-foreground">
+                <span>{a.connectionName}</span>
+                {a.connectionStatus !== 'active' && <Badge variant="secondary" className="accounting-status-badge">{t(`status.${a.connectionStatus}`)}</Badge>}
+              </p>
+              <p className="text-xs text-subtle-foreground">
+                {t('mappedTo', { account: a.bankAccount })} · <LastSynced account={a} />
+                {a.feedFrom && ` · ${t('feedFromOn', { date: f.date(a.feedFrom) })}`}
+              </p>
+              <PullReason account={a} />
+            </li>
+          ))}
+        </ul>
+      </div>
     </Card>
   );
 }
@@ -983,22 +986,29 @@ export function BankFeedsCard({
     <Card className="block p-4" role="region" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="bank-feeds-live-status">
+        {failure ? '' : loading ? t('title') : `${t('title')}: ${scopedConnections.length}`}
+      </p>
       {loading ? (
-        <RowsSkeleton />
+        <div aria-busy="true" className="accounting-shimmer" data-testid="bank-feeds-skeleton">
+          <RowsSkeleton />
+        </div>
       ) : failure ? (
         <LoadError error={failure} refetch={refetchAll} isFetching={connections.isFetching || accounts.isFetching || chart.isFetching || entities.isFetching} />
       ) : (
-        <>
+        <div className="accounting-entry-reveal">
           {scopedConnections.length === 0 ? (
             <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
           ) : (
-            <ul className="mt-3 divide-y">
-              {scopedConnections.map((c) => (
-                <ConnectionItem key={c.id} connection={c} mapped={mappedOf(scopedAccounts, c.id)} bankAccounts={scopedChart} entities={scopedEntities} international={explicitInternational} />
-              ))}
-            </ul>
+            <div className="accounting-table-region">
+              <ul className="mt-3 divide-y">
+                {scopedConnections.map((c) => (
+                  <ConnectionItem key={c.id} connection={c} mapped={mappedOf(scopedAccounts, c.id)} bankAccounts={scopedChart} entities={scopedEntities} international={explicitInternational} />
+                ))}
+              </ul>
+            </div>
           )}
-        </>
+        </div>
       )}
       {/* It needs only the connect call, so it stays when a read above failed. */}
       {!loading && offers.tingee && <ConnectTingeeForm />}

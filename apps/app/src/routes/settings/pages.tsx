@@ -49,6 +49,7 @@ import { MisaGoodsCodesCard } from '../misa-goods-codes.tsx';
 import { WorkingHoursCard } from '../working-hours.tsx';
 import { AddressField, ContactEmailField, OrgLocaleField, OrgSlugField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
 import { CrmCustomFieldsSettings } from '../../components/crm-custom-fields-settings.tsx';
+import { LoyaltyTiersSettings } from '../../components/loyalty-tiers-settings.tsx';
 import { Anchor, SettingsFrame, SettingsSection } from './frame.tsx';
 import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
@@ -208,6 +209,7 @@ export function SettingsAppsPage() {
 const SALES_SECTION_CARDS = {
   sales: [SETTINGS_CARD.salesProcess, 'conversation-faq', 'conversation-routing', 'whatsapp-templates'],
   customFields: [SETTINGS_CARD.crmCustomFields],
+  loyalty: [SETTINGS_CARD.crmLoyalty],
   quotes: [SETTINGS_CARD.quoteSettings],
   bookings: [SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes],
 } as const;
@@ -228,7 +230,7 @@ export function SettingsSalesPage() {
         const showQuotes = canManage && crm;
         const shown = [
           ...(showSales ? (['sales'] as const) : []),
-          ...(showQuotes ? (['customFields', 'quotes'] as const) : []),
+          ...(showQuotes ? (['customFields', 'loyalty', 'quotes'] as const) : []),
           'bookings' as const,
         ];
         // The section a link names opens, and nothing else: opening a booking card does not build the sales process, which sets up the default stages when it shows. With no link, the sections are closed (three
@@ -259,6 +261,11 @@ export function SettingsSalesPage() {
             {showQuotes && (
               <SettingsSection id="crm-custom-fields" title={root('crmCustomFields.sectionTitle')} cards={SALES_SECTION_CARDS.customFields} defaultOpen={first === 'customFields'}>
                 <CrmCustomFieldsSettings key={`crm-custom-fields:${org.slug}`} canManage={canManage} />
+              </SettingsSection>
+            )}
+            {showQuotes && (
+              <SettingsSection id="crm-loyalty" title={root('contacts.loyalty.settings.sectionTitle')} cards={SALES_SECTION_CARDS.loyalty} defaultOpen={first === 'loyalty'}>
+                <LoyaltyTiersSettings key={`crm-loyalty:${org.slug}`} canManage={canManage} />
               </SettingsSection>
             )}
             {showQuotes && (

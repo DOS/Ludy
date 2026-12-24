@@ -84,12 +84,19 @@ export function composeMeetingClips(input: {
     });
 }
 
-/** The caption line at this playback second, else the first line of the clip. */
+/**
+ * The caption line at this playback second, else the first line of the clip. Null once the last line of a clip
+ * cut at REEL_CAPTIONS_MAX has ended: the lines spoken after it are missing (same rule as web findReelCaptionLine).
+ */
 export function captionAt(clip: ReelClip, seconds: number): ReelCaption | null {
   let current: ReelCaption | null = clip.captions[0] ?? null;
+  let maxEnd = 0;
   for (const caption of clip.captions) {
     if (caption.startSeconds <= seconds) current = caption;
+    maxEnd = Math.max(maxEnd, caption.endSeconds);
   }
+  const capped = clip.captions.length >= REEL_CAPTIONS_MAX;
+  if (capped && current && seconds >= maxEnd && maxEnd > current.startSeconds) return null;
   return current;
 }
 

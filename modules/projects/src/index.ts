@@ -277,6 +277,26 @@ export {
   type ProjectSiteLogAdvisorOpenTaskSource,
   type ProjectSiteLogAdvisorSource,
 };
+import {
+  projectSubcontractAdvisorCommands,
+  projectSubcontractAdvisorQueries,
+  projectSubcontractAdvisorSource,
+  projectSubcontractApplyProposal,
+  stripSubcontractAdvisorPii,
+  type ProjectSubcontractAdvisorCertSource,
+  type ProjectSubcontractAdvisorPackageSource,
+  type ProjectSubcontractAdvisorSource,
+} from './subcontracts-advisor.ts';
+export {
+  projectSubcontractAdvisorCommands,
+  projectSubcontractAdvisorQueries,
+  projectSubcontractAdvisorSource,
+  projectSubcontractApplyProposal,
+  stripSubcontractAdvisorPii,
+  type ProjectSubcontractAdvisorCertSource,
+  type ProjectSubcontractAdvisorPackageSource,
+  type ProjectSubcontractAdvisorSource,
+};
 export {
   projectProofAdvisorCommands,
   projectProofAdvisorQueries,
@@ -1559,6 +1579,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectSiteLogCommands,
   ...projectSiteLogAdvisorCommands,
   ...projectSubcontractCommands,
+  ...projectSubcontractAdvisorCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1655,6 +1676,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectSiteLogQueries,
   ...projectSiteLogAdvisorQueries,
   ...projectSubcontractQueries,
+  ...projectSubcontractAdvisorQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

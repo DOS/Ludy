@@ -4,6 +4,7 @@
 import { queryClient } from './api.ts';
 import { AUTH_STORAGE_KEY, accessToken, auth, getConfig, settleCallback } from './auth.ts';
 import { clearRecentItems } from './palette-recents.ts';
+import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
 import { stopAndSave } from './recording-controller.ts';
@@ -37,6 +38,7 @@ function defaultSignedOutCleanup(): void {
   notifyCeremonySignedOut();
   // Signed out here, in another tab or by expiry: a share waiting in this tab is not the next person's.
   forgetShare();
+  clearCustomerPortalLinks();
   clearRecentItems();
   clearShellChromeCache();
   clearAllCreatedDocxWarnings();

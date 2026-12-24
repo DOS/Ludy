@@ -52,6 +52,8 @@ export interface ResolveSignNavShortcutResult {
 interface ElementLike {
   tagName?: unknown;
   isContentEditable?: unknown;
+  contentEditable?: unknown;
+  open?: unknown;
   getAttribute?: (name: string) => string | null;
   closest?: (selector: string) => unknown;
   parentElement?: ElementLike | null;
@@ -90,10 +92,19 @@ export function isEditableKeyboardTarget(target: EventTarget | null | undefined)
 
     if (!contentEditableBlocked) {
       if (node.isContentEditable === true) return true;
-      const ce = readAttr(node, 'contenteditable');
+      const ceAttr = readAttr(node, 'contenteditable');
+      const ceProp =
+        typeof node.contentEditable === 'string' && node.contentEditable.trim() !== ''
+          ? node.contentEditable
+          : null;
+      const ce = ceAttr !== null ? ceAttr : ceProp;
       if (ce !== null) {
         const normalized = ce.trim().toLowerCase();
-        if (normalized === '' || normalized === 'true' || normalized === 'plaintext-only') {
+        if (
+          (ceAttr !== null && normalized === '') ||
+          normalized === 'true' ||
+          normalized === 'plaintext-only'
+        ) {
           return true;
         }
         if (normalized === 'false') {
@@ -157,7 +168,7 @@ function isInsideBlockingOverlayTarget(target: EventTarget | null | undefined): 
       (BLOCKING_OVERLAY_ROLES.has(role) ||
         ariaModal === 'true' ||
         BLOCKING_OVERLAY_SLOTS.has(dataSlot) ||
-        (tag === 'DIALOG' && readAttr(node, 'open') !== null))
+        (tag === 'DIALOG' && (node.open === true || readAttr(node, 'open') !== null)))
     ) {
       return true;
     }

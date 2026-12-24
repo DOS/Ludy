@@ -37,5 +37,6 @@ export async function openPublishingSetting(page: Page, title: string | RegExp):
   await expect(toggle).toBeVisible();
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
     await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   }
 }

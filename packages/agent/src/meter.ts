@@ -34,6 +34,8 @@ export const AI_FEATURES = {
   'social.inbox_bottleneck_digest': 'social',
   // Uy operational coworker one-page campaign landing page copy draft (#12123): structured headline/benefits/offer/FAQ/CTA tainted draft, zero DB writes, human approves before Publish.
   'social.landing_page_draft': 'social',
+  // Uy operational coworker promo & voucher campaign copy draft (#12387, Wave F1): margin-safe headline/post/chat/CTA tainted draft, zero DB writes or auto-sends.
+  'social.promo_copy_draft': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
@@ -193,11 +195,19 @@ export const AI_FEATURES = {
   'crm.chat_order_suggest': 'crm',
   // Dy's payment reminder lead-in and closing for an unpaid confirmed sales order (Wave E1, #12303): told no figures, transfer codes, links, or names; exact order facts are composed by code with deterministic AI-off fallback.
   'crm.order_payment_reminder': 'crm',
+  // Dy's deposit payment reminder lead-in and closing for an awaiting-deposit public booking (Wave F2, #12388): told no figures, transfer codes, links, or visitor PII; exact booking deposit facts are composed by code with deterministic AI-off fallback.
+  'crm.booking_deposit_reminder': 'crm',
+  // Dy's inbox reply wording suggesting a customer's active self-service portal hub link (Wave F3, #12389): told only locale and inquiry topic categories (zero PII, messages, numbers, or URLs), with deterministic AI-off fallback.
+  'crm.customer_portal_suggest': 'crm',
   // The sales coworker's lead-in and closing of a follow-up message about a quiet deal or an unanswered quote (#3101): told none of the facts (the name, the quote, the total, the link and the days are
   // composed by code), and its words are refused when they hold a figure, a link or a name; a person reads, edits and sends the message.
   'crm.followup_draft': 'crm',
   // Dy's polite renewal check-in wording for recurring CRM retainers (#12304, Wave E2): lead-in and closing only, told zero PII, figures, dates, or links; 100% deterministic AI-off fallback.
   'crm.retainer_renewal_draft': 'crm',
+  // Dy's loyalty recognition message wording (#12391, Wave F5): lead-in and closing only, told zero PII, figures, tier labels, or links; 100% deterministic AI-off fallback.
+  'crm.loyalty_message_suggest': 'crm',
+  // Uy's VIP / repeat-buyer retention email campaign draft wording (#12391, Wave F5): subject, preheader, lead-in, and closing only, told zero PII, figures, tier labels, or links; 100% deterministic AI-off fallback.
+  'crm.loyalty_campaign_suggest': 'crm',
   // The sales coworker's brief before a booking linked to a deal (#3115): a short summary and 2 to 3 points to raise, written from the deal, its latest sent quote and the customer's latest words that the member may read. Every figure, date and name in it must be one of the facts' own, or the brief is refused and the person reads the facts list alone; nothing is stored or sent.
   'crm.meeting_brief': 'crm',
   // Dy's pre-meeting brief from PM1 contact facts and optionally the company's public homepage (#4992, PM2): a short summary, 2 to 3 points to raise, and up to 2 verbatim website quotes. Refused whole when ungrounded or carrying links, handles or invented names/figures; nothing from the page is stored beyond what the draft quotes.
@@ -212,6 +222,8 @@ export const AI_FEATURES = {
   'crm.enrichment_signature': 'crm',
   // Dy's optional CRM pipeline funnel & lost-reason insights (#9084): reads strictly non-PII aggregate counts/rates/categories; returns a tainted summary only and never writes.
   'crm.pipeline_insights': 'crm',
+  // Uy's monthly cross-channel attribution & UTM-to-revenue brief (#12390, Wave F4): reads strictly zero-PII aggregate channel/UTM counts, conversion %, confirmed sales order revenue by currency, and optional ad spend/ROAS; 100% deterministic AI-off fallback.
+  'crm.attribution_brief': 'crm',
   // Dy's company dossier draft from a partner pitch deck or company profile (#9552): picks verbatim page-cited claims and meeting questions from the sandboxed deck text; tax codes and websites come from code, any
   // unverifiable answer is refused whole for the deterministic draft, and nothing is written.
   'crm.company_dossier': 'crm',
@@ -333,6 +345,8 @@ export const AI_FEATURES = {
   'projects.proof_advisor': 'projects',
   // Vy's on-demand Weekly Field Progress Report & Blocker Escalation Advisor (#12367, Wave 39B Slice 3): read-only, writer/manager-gated, PII-stripped site-log inputs, <<< >>> fenced field text, strict client-safe draft isolation (zero blockers/safetyNotes leak), server-side siteLogId allowlist intersection & logDate rehydration verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.site_log_advisor': 'projects',
+  // Vy's on-demand Subcontract Payment Certificate Audit Advisor (#12480, Wave 40B Slice 3): read-only, manager-gated, PII-stripped subcontract/cert/BOQ/site-log inputs, <<< >>> fenced untrusted text, decimal.js audit findings, strict money & human-approval boundary (tainted=true, humanApprovalRequired=true), server-side ID allowlist verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.subcontract_advisor': 'projects',
   // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.import_assist': 'projects',
   // Vy's on-demand Mobile Voice-to-Task Structuring (#11627, Wave 36D Slice 2): read-only, <<< >>> fenced spoken transcript and caller-scoped writable project/list names, strict allowlist UUID intersection, viewer zero-spend, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.

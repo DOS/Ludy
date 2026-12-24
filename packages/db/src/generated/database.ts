@@ -42,6 +42,7 @@ export interface LudyAnalyticsSchema {
 
 export interface LudyCrmSchema {
   'ludy_crm.activity_log': CrmActivityLogTable;
+  'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_feed': CrmBookingFeedTable;
   'ludy_crm.booking_zns_config': CrmBookingZnsConfigTable;
@@ -49,6 +50,7 @@ export interface LudyCrmSchema {
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
+  'ludy_crm.customer_portal_link': CrmCustomerPortalLinkTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -61,14 +63,18 @@ export interface LudyCrmSchema {
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_loyalty': CrmPartyLoyaltyTable;
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
+  'ludy_crm.promo_code': CrmPromoCodeTable;
+  'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.quote_link': CrmQuoteLinkTable;
@@ -1101,6 +1107,25 @@ export interface CrmActivityLogTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
+/** ludy_crm.attribution_touch */
+export interface CrmAttributionTouchTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  deal_id: string | null;
+  touch_role: string;
+  source_kind: string;
+  source_ref_id: string | null;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_content: string | null;
+  referrer_host: string | null;
+  touched_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.booking_feed */
 export interface CrmBookingFeedTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1163,6 +1188,30 @@ export interface CrmBookingTable {
   rebook_invited_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   rebook_invited_by: string | null;
   deal_vouched_party_id: string | null;
+  attribution: ColumnType<unknown, string | null | undefined, string | null>;
+  deposit_amount: string | null;
+  deposit_currency: string | null;
+  deposit_status: Generated<string>;
+  deposit_payment_code: string | null;
+  deposit_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_expired_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_proposed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_proposed_source: string | null;
+  deposit_proposed_ref_id: string | null;
+  deposit_proposed_amount: string | null;
+  deposit_dismissed_source: string | null;
+  deposit_dismissed_ref_id: string | null;
+  deposit_dismissed_paired_ref_id: string | null;
+  deposit_paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_paid_by: string | null;
+  deposit_paid_source: string | null;
+  deposit_paid_ref_id: string | null;
+  deposit_paid_amount: string | null;
+  deposit_refund_marked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_refund_marked_by: string | null;
+  deposit_refund_credits: ColumnType<unknown, string | null | undefined, string | null>;
+  deposit_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deposit_reminded_by: string | null;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -1259,6 +1308,22 @@ export interface CrmCustomFieldValueTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.customer_portal_link */
+export interface CrmCustomerPortalLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  expires_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+  first_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  last_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  views: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_crm.deal_next_step */
@@ -1459,6 +1524,10 @@ export interface CrmEventTypeTable {
   assignment: Generated<string>;
   co_host_user_ids: Generated<string[]>;
   due_back_days: number | null;
+  deposit_required: Generated<boolean>;
+  deposit_amount: string | null;
+  deposit_currency: Generated<string>;
+  deposit_hold_minutes: Generated<number>;
 }
 
 /** ludy_crm.import_batch */
@@ -1504,6 +1573,23 @@ export interface CrmImportRowTable {
   custom_fields: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
+/** ludy_crm.loyalty_tier */
+export interface CrmLoyaltyTierTable {
+  org_id: string;
+  id: string;
+  code: string;
+  name: string;
+  min_spend: Generated<string>;
+  currency: Generated<string>;
+  window_mode: Generated<string>;
+  accent_color: Generated<string>;
+  position: Generated<number>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.order_zns_template */
 export interface CrmOrderZnsTemplateTable {
   org_id: string;
@@ -1531,6 +1617,30 @@ export interface CrmPartyAttentionSeenTable {
   target_id: ColumnType<string, string, NotGranted>;
   seen_event_at: ColumnType<Date, Date | string, Date | string>;
   seen_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.party_loyalty */
+export interface CrmPartyLoyaltyTable {
+  org_id: string;
+  id: string;
+  party_id: string;
+  currency: Generated<string>;
+  ltv_total: Generated<string>;
+  window_spend: Generated<string>;
+  order_count: Generated<number>;
+  window_order_count: Generated<number>;
+  last_order_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  computed_tier_id: string | null;
+  computed_tier_code: Generated<string>;
+  manual_tier_id: string | null;
+  manual_override_reason: string | null;
+  effective_tier_id: string | null;
+  effective_tier_code: Generated<string>;
+  previous_tier_code: string | null;
+  tier_upgraded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  computed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.party_profile */
@@ -1627,6 +1737,51 @@ export interface CrmPreMeetingBriefTable {
   expires_at: ColumnType<Date, Date | string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.promo_code */
+export interface CrmPromoCodeTable {
+  org_id: string;
+  id: Generated<string>;
+  code: string;
+  name: string;
+  description: string | null;
+  discount_kind: string;
+  discount_value: string;
+  currency: string | null;
+  min_order_amount: string | null;
+  max_discount_amount: string | null;
+  starts_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  max_total_uses: number | null;
+  max_uses_per_party: number | null;
+  redemption_count: Generated<number>;
+  status: Generated<string>;
+  version: Generated<number>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.promo_redemption */
+export interface CrmPromoRedemptionTable {
+  org_id: string;
+  id: Generated<string>;
+  promo_code_id: string;
+  target_kind: string;
+  quote_id: string | null;
+  sales_order_id: string | null;
+  party_id: string;
+  currency: string;
+  order_subtotal: string;
+  discount_amount: string;
+  status: Generated<string>;
+  applied_by: string;
+  applied_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  released_by: string | null;
+  released_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  release_reason: string | null;
 }
 
 /** ludy_crm.quote_line */
@@ -1766,6 +1921,9 @@ export interface CrmQuoteTable {
   customer_response_note: ColumnType<string | null, string | null, NotGranted>;
   customer_response_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   customer_response_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
+  promo_code_id: string | null;
+  promo_code: string | null;
+  promo_discount_amount: Generated<string>;
 }
 
 /** ludy_crm.rep_style_profile */
@@ -1963,6 +2121,9 @@ export interface CrmSalesOrderTable {
   payment_paid_source: string | null;
   payment_paid_ref_id: string | null;
   payment_paid_amount: string | null;
+  promo_code_id: ColumnType<string | null, string | null, NotGranted>;
+  promo_code: ColumnType<string | null, string | null, NotGranted>;
+  promo_discount_amount: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_crm.sales_target */
@@ -6888,6 +7049,7 @@ export interface KernelConversationTable {
   campaign_id: string | null;
   campaign_mail_message_id: string | null;
   assignment_manual: Generated<boolean>;
+  attribution: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_kernel.currency */
@@ -11464,6 +11626,7 @@ export interface SocialLandingPageSubmissionTable {
   utm_term: string | null;
   referrer_host: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  promo_code_id: string | null;
 }
 
 /** ludy_social.landing_page */
@@ -11499,6 +11662,7 @@ export interface SocialLandingPageTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   web_chat_enabled: Generated<boolean>;
+  allow_promo_code: Generated<boolean>;
 }
 
 /** ludy_social.link_preview */

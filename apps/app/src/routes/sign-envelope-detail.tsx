@@ -96,6 +96,7 @@ import {
   planSendPreflightJump,
   type SendPreflightJumpTarget,
 } from '../features/sign/send-preflight.ts';
+import { summarizeActingDelegateSigners } from '../features/sign/acting-delegate.ts';
 import type { PreSendJumpTarget } from '../lib/sign-presend-validator.ts';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
@@ -228,6 +229,11 @@ const SignCounterQrDialog = lazy(() =>
 );
 const SignSignerDryRunDialog = lazy(() =>
   import('../components/sign/sign-signer-dry-run-dialog.tsx').then((m) => ({ default: m.SignSignerDryRunDialog })),
+);
+const SignEnvelopeCoverSheetDialog = lazy(() =>
+  import('../components/sign/SignEnvelopeCoverSheetDialog.tsx').then((m) => ({
+    default: m.SignEnvelopeCoverSheetDialog,
+  })),
 );
 const VersionDiffDialog = lazy(() =>
   import('../components/sign/version-diff-dialog.tsx').then((m) => ({ default: m.VersionDiffDialog })),
@@ -717,10 +723,14 @@ export function SignEnvelopeDetailPage() {
   const [dryRunOpen, setDryRunOpen] = useState(false);
   const mountDryRunDialog = useEverOpened(dryRunOpen);
   const dryRunTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [coverSheetOpen, setCoverSheetOpen] = useState(false);
+  const mountCoverSheetDialog = useEverOpened(coverSheetOpen);
+  const coverSheetTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setDetailTab('documents');
     setDryRunOpen(false);
+    setCoverSheetOpen(false);
     setStudioOpen(typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false);
   }, [slug, id]);
   const kycSectionRef = useRef<HTMLDivElement | null>(null);
@@ -1195,9 +1205,10 @@ export function SignEnvelopeDetailPage() {
         ? mergeSignerDirectoryOptions(
             signerDirectoryQuery.data?.items ?? [],
             (crmContactsForDirectoryQuery.data?.items ?? []) as readonly SignerCrmContactLike[],
+            orgQuery.data?.slug === slug ? (orgQuery.data.members ?? []) : [],
           )
         : [],
-    [hasWriterRole, signerDirectoryQuery.data, crmContactsForDirectoryQuery.data],
+    [hasWriterRole, slug, signerDirectoryQuery.data, crmContactsForDirectoryQuery.data, orgQuery.data],
   );
 
   const duplicateEnvelopeMutation = useMutation({
@@ -1428,6 +1439,13 @@ export function SignEnvelopeDetailPage() {
   const primarySource = envelope
     ? resolvePrimaryEnvelopeSource(envelope, documents, activeDoc, pdfQuery.data ?? null)
     : null;
+  const coverSheetEnvelope = useMemo(
+    () =>
+      envelope
+        ? { ...envelope, sourceSha256: primarySource?.sourceSha256 ?? envelope.sourceSha256 }
+        : null,
+    [envelope, primarySource?.sourceSha256],
+  );
 
   const aiQuery = useQuery({
     queryKey: ['sign', 'ai', id],
@@ -2793,12 +2811,25 @@ export function SignEnvelopeDetailPage() {
           nextRoutingOrder += 1;
         }
       }
+      const { enableAllowDelegation, ...signerPayload } = input;
       const res = await signApi.addSigner({
         envelopeId: id,
         routingOrder: nextRoutingOrder,
-        ...input,
+        ...signerPayload,
       });
       syncMetaBaseVersion(res.version);
+      if (enableAllowDelegation && !envelope?.allowDelegation) {
+        try {
+          const updated = await signApi.updateEnvelope({
+            envelopeId: id,
+            expectedVersion: res.version,
+            allowDelegation: true,
+          });
+          syncMetaBaseVersion(updated.version);
+        } catch (metaErr) {
+          toast(errorMessage(metaErr), 'error');
+        }
+      }
       if (input.signerRole !== 'cc') {
         addedSignerId = res.signerId;
         pendingActiveSignerIdRef.current = addedSignerId;
@@ -3308,6 +3339,14 @@ export function SignEnvelopeDetailPage() {
                 {t('allowDelegationBadge')}
               </Badge>
             ) : null}
+            {(() => {
+              const actingSummary = summarizeActingDelegateSigners(signers);
+              return actingSummary.count > 0 ? (
+                <Badge variant="warning" data-testid="sign-acting-delegate-header-badge">
+                  {t('actingDelegateHeaderBadge', { count: String(actingSummary.count) })}
+                </Badge>
+              ) : null;
+            })()}
             {envelope.sourceKind !== 'external_archived' && (envelope.sealStatus || envelope.status === 'completed') ? (
               <Badge variant="secondary">{t(`sealStatuses.${envelope.sealStatus ?? 'pending'}`)}</Badge>
             ) : null}
@@ -3341,6 +3380,16 @@ export function SignEnvelopeDetailPage() {
               buttonRef={vyTriggerRef}
               proposalCount={pendingProposals.length}
             />
+            <Button
+              ref={coverSheetTriggerRef}
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setCoverSheetOpen(true)}
+              data-testid="sign-envelope-cover-sheet-open-btn"
+            >
+              {t('coverSheet.openButton')}
+            </Button>
             {envelope.sourceKind !== 'external_archived' && signers.length > 0 ? (
               <Button
                 ref={dryRunTriggerRef}
@@ -4192,6 +4241,7 @@ export function SignEnvelopeDetailPage() {
             {...(canRemindViaZalo ? { onRemindViaZalo: focusZaloRemind } : {})}
             directoryOptions={directoryOptions}
             orgSlug={slug}
+            allowDelegation={Boolean(envelope.allowDelegation)}
             {...(canCorrectRecipients ? { onCorrectSigner: openCorrectRecipientDialog } : {})}
             onStartInPerson={
               canRemind && !envelope.isDirectLink
@@ -4295,8 +4345,14 @@ export function SignEnvelopeDetailPage() {
                 <VyInviteComposer
                   envelopeId={id}
                   docTitle={titleInput.trim() || envelope?.title}
-                  recipientRoleLabel={signers.find((s) => s.signerRole !== 'cc')?.roleLabel}
-                  recipientName={signers.find((s) => s.signerRole !== 'cc')?.name}
+                  recipientRoleLabel={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.roleLabel
+                  }
+                  recipientName={
+                    (signers.find((s) => s.id === activeSignerId && s.signerRole !== 'cc') ??
+                      signers.find((s) => s.signerRole !== 'cc'))?.name
+                  }
                   triggerTestId="sign-env-vy-invite-btn"
                   testIdPrefix="sign-env-vy-invite"
                   onApply={({ subject, message }) => {
@@ -5740,7 +5796,7 @@ export function SignEnvelopeDetailPage() {
           open={studioOpen}
           onClose={() => setStudioOpen(false)}
           triggerRef={studioTriggerRef}
-          nestedDialogOpen={dryRunOpen || sendDialogOpen || sendLaterOpen || vyOpen}
+          nestedDialogOpen={dryRunOpen || coverSheetOpen || sendDialogOpen || sendLaterOpen || vyOpen}
           orgKey={noticeOrg ?? slug ?? 'default'}
           envelopeTitle={dirtyMetaFields.has('title') ? titleInput.trim() || envelope.title : envelope.title}
           pdfBytes={pdfQuery.data ?? null}
@@ -5836,6 +5892,21 @@ export function SignEnvelopeDetailPage() {
             deposit={dryRunDeposit}
             canWrite={Boolean(roleHere && roleHere !== 'viewer')}
             hasUnsavedChanges={isDraft && fieldsDirty}
+          />
+        </Suspense>
+      ) : null}
+      {mountCoverSheetDialog && coverSheetEnvelope ? (
+        <Suspense fallback={null}>
+          <SignEnvelopeCoverSheetDialog
+            open={coverSheetOpen}
+            onOpenChange={setCoverSheetOpen}
+            triggerRef={coverSheetTriggerRef}
+            envelope={coverSheetEnvelope}
+            signers={signers}
+            documents={documents}
+            fields={detailQuery.data?.fields ?? []}
+            deposit={detailQuery.data?.deposit ?? null}
+            orgName={orgQuery.data?.name ?? null}
           />
         </Suspense>
       ) : null}

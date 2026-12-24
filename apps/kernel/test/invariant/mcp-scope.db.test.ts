@@ -152,6 +152,9 @@ const REACHABLE = [
   'crm.mcp.items_list:ludy.read',
   // CRM custom field definitions and data-class-gated values read for Dy (`ludy_crm_custom_fields`, #12122; graduated from CRM_READS in Step 1, step 0 was #12140): owner/admin company grants holding `ludy.read` only; redacts `data_class = 'pii'` values at the MCP boundary (returning `isSet` boolean only, never raw PII), `tainted: true`. Pinned in test/invariant/crm-custom-fields.db.test.ts.
   'crm.mcp.custom_fields:ludy.read',
+  // Customer loyalty tier & repeat-buyer LTV status read (`ludy_crm_loyalty_status`) and zero-PII loyalty tier upgrade / near-tier wake read (`crm.wake.loyalty`) for Dy (#12391; graduated from CRM_READS in Step 1, step 0 was #12405): owner/admin company grants holding `ludy.read` only; zero customer PII (never returns names, emails, phones, addresses, or manual override reasons), `tainted: true`. Pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
+  'crm.mcp.loyalty_status:ludy.read',
+  'crm.wake.loyalty:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -306,13 +309,11 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.whatsapp_template_status:ludy.read` (#9795, step 0 #9801): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-whatsapp-template-status.db.test.ts.
 // `crm.mcp.items_list:ludy.read` (#6821, step 0 #11835): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-crm-items.db.test.ts.
 // `crm.mcp.custom_fields:ludy.read` (#12122, step 0 #12140): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-custom-fields.db.test.ts.
+// `crm.mcp.loyalty_status:ludy.read` and `crm.wake.loyalty:ludy.read` (#12391, step 0 #12405): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
-  // #12391 (Wave F5, Step 0): read-only customer loyalty tier & LTV summary for Dy (`crm.mcp.loyalty_status`) and zero-PII loyalty tier upgrade / near-tier wake read (`crm.wake.loyalty`), gated to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.loyalty_status:ludy.read',
-  'crm.wake.loyalty:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.

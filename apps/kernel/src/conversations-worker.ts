@@ -38,6 +38,7 @@ import {
   LANDING_PAGE_PROVIDER,
   WEB_CHAT_PROVIDER,
   conversationAttachmentMaxBytes,
+  sanitizePublicUtmPayload,
   zConversationBioInquiryIngest,
   zConversationLandingPageLeadIngest,
   zConversationWebChatIngest,
@@ -316,9 +317,31 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
       }
       const { orgId, ...inquiry } = parsedBio.data;
       try {
-        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
+        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null; partyId?: string | null }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
         if (done.conversationId && deps.runtime.installed('social')) {
           await deps.runtime.execute('social.bio.inquiry_link', { inquiryId: inquiry.inquiryId, conversationId: done.conversationId }, { actor: SYSTEM, orgId });
+        }
+        if (done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          try {
+            await deps.runtime.execute(
+              'crm.attribution.record',
+              {
+                partyId: done.partyId,
+                sourceKind: 'bio_page',
+                sourceRefId: inquiry.pageId,
+                utmSource: inquiry.utmSource ?? null,
+                utmMedium: inquiry.utmMedium ?? null,
+                utmCampaign: inquiry.utmCampaign ?? null,
+                utmContent: inquiry.utmContent ?? null,
+                referrerHost: inquiry.referrerHost ?? null,
+                touchedAt: inquiry.consentedAt,
+              },
+              { actor: SYSTEM, orgId },
+            );
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'ATTRIBUTION_ERROR';
+            log(`bio inquiry attribution record failed (${code})`);
+          }
         }
         out.stored += done.stored;
         await finishNotice(deps.workerDb, notice.seq);
@@ -345,11 +368,43 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
       }
       const { orgId, ...webChatMsg } = parsedWebChat.data;
       try {
-        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null }>(
+        const done = await deps.runtime.execute<{
+          stored: number;
+          conversationId?: string | null;
+          partyId?: string | null;
+          createdConversation?: boolean;
+        }>(
           'kernel.conversation.web_chat_ingest',
           webChatMsg,
           { actor: SYSTEM, orgId },
         );
+        const msgUtm = sanitizePublicUtmPayload(webChatMsg);
+        const hasExplicitUtm = Boolean(
+          msgUtm.utmSource || msgUtm.utmMedium || msgUtm.utmCampaign || msgUtm.utmContent,
+        );
+        const shouldRecordWebChatTouch = Boolean(done.createdConversation) || hasExplicitUtm;
+        if (done.partyId && shouldRecordWebChatTouch && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          try {
+            await deps.runtime.execute(
+              'crm.attribution.record',
+              {
+                partyId: done.partyId,
+                sourceKind: 'web_chat',
+                sourceRefId: webChatMsg.widgetId,
+                utmSource: msgUtm.utmSource,
+                utmMedium: msgUtm.utmMedium,
+                utmCampaign: msgUtm.utmCampaign,
+                utmContent: msgUtm.utmContent,
+                referrerHost: msgUtm.referrerHost,
+                touchedAt: webChatMsg.sentAt,
+              },
+              { actor: SYSTEM, orgId },
+            );
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'ATTRIBUTION_ERROR';
+            log(`web chat attribution record failed (${code})`);
+          }
+        }
         out.stored += done.stored;
         await finishNotice(deps.workerDb, notice.seq);
       } catch (error) {
@@ -403,6 +458,26 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         out.stored += done.stored;
         let dealId: string | null = null;
         if (done.conversationId && done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          try {
+            await deps.runtime.execute(
+              'crm.attribution.record',
+              {
+                partyId: done.partyId,
+                sourceKind: 'landing_page',
+                sourceRefId: leadInput.slug,
+                utmSource: leadInput.utmSource ?? null,
+                utmMedium: leadInput.utmMedium ?? null,
+                utmCampaign: leadInput.utmCampaign ?? null,
+                utmContent: leadInput.utmContent ?? null,
+                referrerHost: leadInput.referrerHost ?? null,
+                touchedAt: leadInput.consentedAt,
+              },
+              { actor: SYSTEM, orgId },
+            );
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'ATTRIBUTION_ERROR';
+            log(`landing page attribution record failed (${code})`);
+          }
           try {
             const deal = await deps.runtime.execute<{ dealId: string; created: boolean }>(
               'crm.deal.create_from_lead',

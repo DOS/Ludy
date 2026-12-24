@@ -30,6 +30,10 @@ import {
   PROOFS_MESSAGES_EN,
   PROOFS_MESSAGES_VI,
 } from './screens/teamwork/i18n-proofs.ts';
+import {
+  SITE_LOGS_MESSAGES_EN,
+  SITE_LOGS_MESSAGES_VI,
+} from './screens/teamwork/i18n-site-logs.ts';
 import { VY_MESSAGES_EN, VY_MESSAGES_VI } from './screens/vy/i18n-vy.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
@@ -2926,6 +2930,7 @@ const vi = {
   ...TEAMWORK_MESSAGES_VI,
   ...SNAGS_WARRANTY_MESSAGES_VI,
   ...PROOFS_MESSAGES_VI,
+  ...SITE_LOGS_MESSAGES_VI,
   ...TEAMWORK_BOQ_MESSAGES.vi,
   ...VY_MESSAGES_VI,
   ...MESSENGER_MESSAGES_VI,
@@ -5823,6 +5828,7 @@ const en: Record<MessageKey, string> = {
   ...TEAMWORK_MESSAGES_EN,
   ...SNAGS_WARRANTY_MESSAGES_EN,
   ...PROOFS_MESSAGES_EN,
+  ...SITE_LOGS_MESSAGES_EN,
   ...TEAMWORK_BOQ_MESSAGES.en,
   ...VY_MESSAGES_EN,
   ...MESSENGER_MESSAGES_EN,
