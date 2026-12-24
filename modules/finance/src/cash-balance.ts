@@ -16,15 +16,15 @@ export function cashAccountPrefixFor(regime: AccountingRegime): string {
   return isInternationalRegime(regime) ? accountFor(regime, 'cash_on_hand') : CASH_ACCOUNT;
 }
 
-// `account`: one cash account (as a voucher names it); absent: every cash-on-hand account for the entity's active regime (111 for VN, 1000 for Global). `upTo`: entries dated on or before that day; absent: all of them (a payment dated early also moves every later day).
+// `account`: one exact cash account (as a voucher names it); `prefix`: explicit cash account prefix; `regime`: pre-resolved books regime (avoids re-reading effective_books); absent: every cash-on-hand account for the entity's active regime (111 for VN, 1000 for Global). `upTo`: entries dated on or before that day; absent: all of them (a payment dated early also moves every later day).
 export async function dailyCashNets(
   ctx: QueryContext,
   legalEntityId: string,
-  opts: { account?: string; upTo?: string; regime?: AccountingRegime } = {},
+  opts: { account?: string; prefix?: string; upTo?: string; regime?: AccountingRegime } = {},
 ): Promise<DailyCash[]> {
   const cashPrefix =
     opts.account === undefined
-      ? cashAccountPrefixFor(opts.regime ?? (await effectiveBooksRegime(ctx, legalEntityId, opts.upTo ?? null)).regime)
+      ? (opts.prefix ?? cashAccountPrefixFor(opts.regime ?? (await effectiveBooksRegime(ctx, legalEntityId, opts.upTo ?? null)).regime))
       : CASH_ACCOUNT;
   let query = ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
