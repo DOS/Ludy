@@ -4359,6 +4359,31 @@ export type ProjectsProjectSiteLogPhotoTable = Refine<
   }
 >;
 
+export const PROJECT_SUBCONTRACT_CURRENCIES = ['VND', 'USD'] as const;
+export type ProjectSubcontractCurrency = (typeof PROJECT_SUBCONTRACT_CURRENCIES)[number];
+
+export const PROJECT_SUBCONTRACT_STATUSES = ['draft', 'active', 'completed', 'terminated'] as const;
+export type ProjectSubcontractStatus = (typeof PROJECT_SUBCONTRACT_STATUSES)[number];
+
+export const PROJECT_SUBCONTRACT_CERT_STATUSES = ['draft', 'submitted', 'approved', 'rejected'] as const;
+export type ProjectSubcontractCertStatus = (typeof PROJECT_SUBCONTRACT_CERT_STATUSES)[number];
+
+export type ProjectsProjectSubcontractTable = Refine<
+  G.ProjectsProjectSubcontractTable,
+  {
+    currency: ProjectSubcontractCurrency;
+    status: Generated<ProjectSubcontractStatus>;
+  }
+>;
+
+export type ProjectsProjectSubcontractCertTable = Refine<
+  G.ProjectsProjectSubcontractCertTable,
+  {
+    currency: ProjectSubcontractCurrency;
+    status: Generated<ProjectSubcontractCertStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5346,6 +5371,8 @@ type Refined = Tables<{
   'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
   'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;
   'ludy_projects.project_snag': ProjectsProjectSnagTable;
+  'ludy_projects.project_subcontract': ProjectsProjectSubcontractTable;
+  'ludy_projects.project_subcontract_cert': ProjectsProjectSubcontractCertTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_field_value': G.ProjectsProjectTaskFieldValueTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
