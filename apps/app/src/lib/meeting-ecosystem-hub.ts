@@ -690,8 +690,13 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
   const fallbackOpenPublishedCount = context.publishedActionItems.filter(
     (item) => item.status === 'suggested' || (item.status === 'accepted' && item.taskId === null),
   ).length;
-  // Any published non-dismissed item (including already-accepted tasks) means a next step exists after the meeting.
-  const hasConfirmedNextStep = context.publishedActionItems.length > 0;
+  // When cached server rows (`linkedDealMeetings`) are present, use the exact same openItems rule as DealMeetingStalledBanner
+  // so both surfaces stay in parity (server openItems already counts open accepted tasks and drops completed ones).
+  // Only when `linkedDealMeetings` is absent (no server task status available) do accepted items with a taskId suppress
+  // a false "no next step" signal without issuing an extra RPC.
+  const hasUnverifiedAcceptedTask = context.publishedActionItems.some(
+    (item) => item.status === 'accepted' && item.taskId !== null,
+  );
   // Require `input.results` to be loaded before evaluating deal risk so loading/failed/revoked states never emit false alerts.
   let evaluatedDealRisk: DealMeetingRiskResult | null = null;
   if (input.results !== undefined && input.modules.crm && targets.deal !== null && input.linkedDeal) {
@@ -708,7 +713,6 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
           startedAt: row.startedAt ?? input.meetingOccurredAt ?? null,
           openItems: row.openItems,
           decisions: row.decisions,
-          hasConfirmedNextStep,
           publishedSummary: context.publishedSummary,
           publishedDecisions: context.publishedDecisions,
         });
@@ -729,7 +733,7 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
         startedAt: input.meetingOccurredAt ?? null,
         openItems: fallbackOpenPublishedCount,
         decisions: context.publishedDecisions.length,
-        hasConfirmedNextStep,
+        hasConfirmedNextStep: hasUnverifiedAcceptedTask,
         publishedSummary: context.publishedSummary,
         publishedDecisions: context.publishedDecisions,
       });

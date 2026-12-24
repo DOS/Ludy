@@ -330,7 +330,9 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       ['Cam kết thanh toán 1tỷ200tr trước quý 2', '1200000000', 'VND', false],
       ['Đặt cọc 2tr5 trước thứ Sáu', '2500000', 'VND', false],
       ['Cam kết thanh toán 1 tỷ 2', '1200000000', 'VND', false],
+      ['Cam kết thanh toán 1 tỷ 2 trước 30/12', '1200000000', 'VND', false],
       ['Cam kết thanh toán 1tỷ2', '1200000000', 'VND', false],
+      ['Cam kết thanh toán 50 triệu 2 bên thống nhất', '50000000', 'VND', false],
       ['Thanh toán 1 triệu 500 nghìn đồng', '1500000', 'VND', false],
       ['Cam kết thanh toán 1 tỷ rưỡi', '1500000000', 'VND', false],
       ['Khách đợt 1 đồng ý thanh toán 50 triệu', '50000000', 'VND', false],
@@ -463,13 +465,17 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
           decisions: [
             'Khách hàng không thanh toán 50 triệu trong tháng này',
             'Khách hàng không cam kết thanh toán 50 triệu',
+            'Khách không cần đặt cọc 50 triệu',
             'Bên mua chưa thanh toán 25.000.000 đ đợt 1',
             'Client cannot pay 500 USD until Q2',
             'Client refused to wire 500 USD',
             'Customer has not agreed to pay 500 USD',
             'Customer will not transfer deposit before sign-off',
             'Khách đã chuyển khoản 50 triệu cho đợt 1',
+            'Đã nhận chuyển khoản 50 triệu từ khách',
+            'Đợt 1 đã được thanh toán 50 triệu',
             'Client already paid 500 USD deposit',
+            'Client paid a deposit of 500 USD',
             'Kế toán nhắc khách thanh toán 25.000.000 đ trước 30/12',
             'Nhắc chị Hoa chuyển khoản 50 triệu trước thứ Sáu',
             'Nhắc nợ khách hàng tuần tới',
@@ -568,6 +574,33 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       // 3. Full-text parse across char 300 preserves USD currency and non-VND flag while truncating display citedText
       expect(out.promises[2]).toMatchObject({ amount: '50000000', currency: 'USD', isNonVnd: true, dueDate: '2026-12-30' });
       expect(out.promises[2]!.citedText.length).toBeLessThanOrEqual(300);
+    });
+
+    it('rejects percentage/contract-total base values as lone amounts and splits sentences ending in dates', () => {
+      const results = makeResults({
+        published: {
+          id: RESULT_ID_PUB,
+          feature: 'meetings.summary',
+          stage: 'published',
+          summary: '',
+          decisions: [
+            'Khách cam kết đặt cọc 30% giá trị hợp đồng 500 triệu trước 30/12/2026',
+            'Với hợp đồng 500 triệu khách sẽ đặt cọc trước 30/12/2026',
+            'Hợp đồng ký ngày 20/12/2026. Khách cam kết chuyển khoản 45 triệu trước 30/12/2026',
+          ],
+          tainted: false,
+          updatedAt: '2026-12-24T03:00:00.000Z',
+        },
+      });
+      const out = extractMeetingPaymentPromises({
+        results,
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(out.promises).toHaveLength(3);
+      expect(out.promises[0]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(out.promises[1]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(out.promises[2]).toMatchObject({ amount: '45000000', currency: 'VND', dueDate: '2026-12-30' });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {

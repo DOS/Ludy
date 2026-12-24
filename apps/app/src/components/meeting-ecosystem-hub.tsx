@@ -1450,8 +1450,15 @@ export function MeetingEcosystemHub({
         const ppCopy = bridgeCopy.paymentPromise;
         const promises = model.paymentPromises.promises;
         const draftOnly = promises.length === 0 && model.paymentPromises.hasUnpublishedDraftPromises;
-        const resolvedPartyId = linkedDealQuery.data?.partyId ?? model.targets.parties[0]?.targetId ?? null;
-        const resolvedBuyerName = linkedDealQuery.data?.partyName ?? model.targets.parties[0]?.label ?? null;
+        // When a deal is linked, never fall back to an unrelated `parties[0]`; use the deal's cached buyer or resolve it lazily on click.
+        const linkedDealIdForBuyer = model.targets.deal?.targetId ?? null;
+        const resolvedPartyId = linkedDealIdForBuyer
+          ? (linkedDealQuery.data?.partyId ?? null)
+          : (model.targets.parties[0]?.targetId ?? null);
+        const resolvedBuyerName = linkedDealIdForBuyer
+          ? (linkedDealQuery.data?.partyName ?? null)
+          : (model.targets.parties[0]?.label ?? null);
+        const needsLazyDealBuyer = linkedDealIdForBuyer !== null && linkedDealQuery.data === undefined && modules.crm;
 
         return (
           <div
@@ -1502,7 +1509,7 @@ export function MeetingEcosystemHub({
               </div>
             ) : (
               <ul className="space-y-3" data-testid="ecosystem-finance-promise-list">
-                {promises.slice(0, 3).map((promise) => {
+                {promises.map((promise) => {
                   const handoffSearch = buildPaymentPromiseInvoiceSearch({
                     promise,
                     meetingId,
@@ -1560,6 +1567,46 @@ export function MeetingEcosystemHub({
                           to="/$slug/sales-invoices"
                           params={{ slug }}
                           search={handoffSearch}
+                          onClick={(event) => {
+                            if (
+                              !needsLazyDealBuyer ||
+                              !linkedDealIdForBuyer ||
+                              event.defaultPrevented ||
+                              event.button !== 0 ||
+                              event.metaKey ||
+                              event.ctrlKey ||
+                              event.shiftKey ||
+                              event.altKey
+                            ) {
+                              return;
+                            }
+                            event.preventDefault();
+                            const origin = { slug, meetingId, cacheEpoch: getCacheEpoch(queryClient) };
+                            void (async () => {
+                              let nextSearch = handoffSearch;
+                              try {
+                                const deal = await queryClient.fetchQuery(
+                                  orpc.crm.deals.get.queryOptions({ input: { dealId: linkedDealIdForBuyer } }),
+                                );
+                                if (!isSameScope(origin)) return;
+                                nextSearch = buildPaymentPromiseInvoiceSearch({
+                                  promise,
+                                  meetingId,
+                                  meetingTitle,
+                                  partyId: deal?.partyId ?? null,
+                                  buyerName: deal?.partyName ?? null,
+                                  locale: bridgeLocale,
+                                });
+                              } catch {
+                                if (!isSameScope(origin)) return;
+                              }
+                              void navigate({
+                                to: '/$slug/sales-invoices',
+                                params: { slug },
+                                search: nextSearch,
+                              });
+                            })();
+                          }}
                           className={buttonVariants({ variant: 'default', size: 'sm', className: 'max-md:min-h-11' })}
                           data-testid="ecosystem-finance-invoice-link"
                         >
