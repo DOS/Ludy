@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Self-contained invariant suite for Wave F5 #12391 (`feat(crm,marketing): Customer Loyalty Tiers and Repeat-Buyer LTV Recognition`):
-// - Cross-org RLS isolation on `ludy_crm.loyalty_tier` and `ludy_crm.party_loyalty`.
-// - Zero-setup defaults for VN (VND) & Global (USD), owner/admin customization RBAC (member/viewer refused 403).
-// - Deterministic NUMERIC/Decimal LTV & order-count rollups on sales order confirmation & cancellation,
-//   plus canonical merged-party (`duplicate_of`) aggregation.
-// - Owner/admin manual VIP override RBAC (member/viewer refused 403) and zero-PII audit events.
-// - `crm.contact.list` `loyalty_tier` filtering + compact `loyalty` summary, and Email Marketing segment
-//   filtering (`crm.segment.loyalty_parties` + `email.audience.preview_count`) with merged-party inclusion & org isolation.
-// - Zero-PII MCP boundary for `crm.mcp.loyalty_status` and `crm.wake.loyalty` (owner/admin company `ludy.read` only).
+// Self-contained security invariant suite for Wave F5 #12391 (`feat(crm,marketing): Customer Loyalty Tiers and Repeat-Buyer LTV Recognition`):
+// - Cross-org RLS & query isolation on `ludy_crm.loyalty_tier` and `ludy_crm.party_loyalty`.
+// - Owner/admin RBAC on tier configuration (`crm.loyalty.tiers.save`), manual VIP override (`crm.loyalty.override.set`),
+//   and org-wide / merge-adoption recompute (`crm.loyalty.recompute`), plus zero-PII audit events.
+// - Zero-PII MCP boundary for `crm.mcp.loyalty_status` (`tainted: true`) and `crm.wake.loyalty` (owner/admin company `ludy.read` only).
 // - Full AI kill-switch enforcement on Dy (`suggestLoyaltyMessageForParty`) and Uy (`suggestLoyaltyCampaignForOrg`):
 //   global AI kill switch, org kill switch, module kill switch (`crm` / `email`), `conversation_setting.auto_draft = false`,
-//   and `DraftBudget`, verifying 0 LLM calls and 100% deterministic fallback parity.
-// - PDPL `kernel.personal_data.find` & `kernel.personal_data.erase` redacting `manual_override_reason`, and `ludy_kernel.org_purge` cleanup.
+//   `DraftBudget`, and `AiBudgetExhaustedError`, verifying 0 LLM calls and deterministic `tainted: false` fallback.
+// - PDPL `kernel.personal_data.find` & `kernel.personal_data.erase` redacting `manual_override_reason` across canonical merge
+//   clusters (both keeper->duplicate and duplicate->keeper), post-erasure 404 override refusal, concurrent erase+recompute race safety,
+//   `ludy_kernel.org_purge` cleanup, `numeric(20,4)` overflow rejection (422), and strict lock-order concurrency (zero 40P01 deadlocks).
+// Product-flow assertions (default thresholds, LTV transitions, segment counts) live in `apps/kernel/test/crm-loyalty-tiers.db.test.ts`.
 // Part of the invariant suite: imports only packages under test and ./fixtures/*.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -24,9 +23,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type {
   ContactPage,
   CrmSegmentLoyaltyPartiesResult,
-  EmailAudiencePreviewCountResult,
   EngageWakeCrmLoyalty,
-  LoyaltyTierListResult,
   McpLoyaltyStatusOutput,
   PartyLoyaltySummary,
   SalesOrder,
@@ -184,42 +181,13 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     }
   });
 
-  it('provides zero-setup VN & Global defaults, enforces RBAC on tier config and manual VIP override, and tracks deterministic Decimal LTV + merged-party rollups', async () => {
-    const orgA = await setupOrg('VN', { currency: 'VND', pack: 'vn' });
-    const orgGlobal = await setupOrg('Global', { currency: 'USD', pack: 'global' });
+  it('enforces RBAC on tier config and manual VIP override, zero-PII audit events, and cross-org isolation', async () => {
+    const orgA = await setupOrg('RbacA', { currency: 'VND', pack: 'vn' });
+    const orgOther = await setupOrg('RbacB', { currency: 'USD', pack: 'global' });
 
-    // 1. Zero-setup defaults work immediately without any DB rows.
-    const vnDefaults = await rt.query<LoyaltyTierListResult>(
-      'crm.loyalty.tiers.list',
-      {},
-      { actor: asUser(orgA.viewer), orgId: orgA.orgId },
-    );
-    expect(vnDefaults.isDefault).toBe(true);
-    expect(vnDefaults.currency).toBe('VND');
-    expect(vnDefaults.tiers.map((t) => [t.code, t.minSpend])).toEqual([
-      ['member', '0'],
-      ['silver', '5000000'],
-      ['gold', '20000000'],
-      ['vip', '50000000'],
-    ]);
-
-    const globalDefaults = await rt.query<LoyaltyTierListResult>(
-      'crm.loyalty.tiers.list',
-      {},
-      { actor: asUser(orgGlobal.owner), orgId: orgGlobal.orgId },
-    );
-    expect(globalDefaults.isDefault).toBe(true);
-    expect(globalDefaults.currency).toBe('USD');
-    expect(globalDefaults.tiers.map((t) => [t.code, t.minSpend])).toEqual([
-      ['member', '0'],
-      ['silver', '200'],
-      ['gold', '800'],
-      ['vip', '2000'],
-    ]);
-
-    // 2. Member and viewer are refused (403) on crm.loyalty.tiers.save.
+    // 1. Member and viewer are refused (403) on crm.loyalty.tiers.save and org-wide crm.loyalty.recompute.
     for (const actorId of [orgA.member, orgA.viewer]) {
-      const err = await refusal(
+      const saveErr = await refusal(
         rt.execute(
           'crm.loyalty.tiers.save',
           {
@@ -232,128 +200,35 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
           { actor: asUser(actorId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
         ),
       );
-      expect(err.status).toBe(403);
+      expect(saveErr.status).toBe(403);
+
+      const recErr = await refusal(
+        rt.execute('crm.loyalty.recompute', {}, { actor: asUser(actorId), orgId: orgA.orgId, idempotencyKey: randomUUID() }),
+      );
+      expect(recErr.status).toBe(403);
     }
 
-    // 3. Create canonical buyer + duplicate party, verify sales order confirmation, cancellation, and merged-party aggregation.
+    // Save explicit test tiers on orgA so this invariant never couples to default threshold values.
+    await rt.execute(
+      'crm.loyalty.tiers.save',
+      {
+        windowMode: 'rolling_12m',
+        tiers: [
+          { code: 'member', name: 'Thành viên', minSpend: '0', accentColor: 'slate' },
+          { code: 'silver', name: 'Bạc', minSpend: '5000000', accentColor: 'sky' },
+          { code: 'vip', name: 'VIP', minSpend: '20000000', accentColor: 'violet' },
+        ],
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
     const { partyId: buyerA } = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'person', name: BUYER_CANARY, email: BUYER_EMAIL_CANARY },
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
-    const { partyId: dupA } = await rt.execute<{ partyId: string }>(
-      'kernel.party.create',
-      { kind: 'person', name: 'Duplicate Buyer A', email: 'dup-buyer-a@loyalty-inv.test' },
-      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
 
-    // Order 1: 18,000,000 VND (silver, near gold 20,000,000 => 90% >= 85% threshold)
-    const order1 = await rt.execute<SalesOrder>(
-      'crm.sales_order.create_direct',
-      {
-        partyId: buyerA,
-        currency: 'VND',
-        lines: [{ kind: 'item', description: 'Gói sản phẩm A', unit: 'gói', quantity: '1', unitPrice: '18000000', vatRate: '0%' }],
-      },
-      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-
-    const after1 = await rt.query<PartyLoyaltySummary>(
-      'crm.loyalty.party.get',
-      { partyId: buyerA },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
-    );
-    expect(after1.tierCode).toBe('silver');
-    expect(after1.ltvTotal).toBe('18000000');
-    expect(after1.orderCount).toBe(1);
-    expect(after1.isRepeatBuyer).toBe(false);
-    expect(after1.nextTierCode).toBe('gold');
-    expect(after1.amountToNextTier).toBe('2000000');
-
-    // Order 2: 5,000,000 VND on dupA, then merge dupA into buyerA via real kernel.party.mark_duplicate ->
-    // live loyalty immediately aggregates to 23,000,000 VND, 2 orders, gold + repeat buyer WITHOUT manual recompute.
-    const order2 = await rt.execute<SalesOrder>(
-      'crm.sales_order.create_direct',
-      {
-        partyId: dupA,
-        currency: 'VND',
-        lines: [{ kind: 'item', description: 'Gói bổ sung B', unit: 'gói', quantity: '1', unitPrice: '5000000', vatRate: '0%' }],
-      },
-      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-    await rt.execute(
-      'kernel.party.mark_duplicate',
-      { partyId: dupA, keepId: buyerA },
-      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-
-    const afterMerge = await rt.query<PartyLoyaltySummary>(
-      'crm.loyalty.party.get',
-      { partyId: buyerA },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
-    );
-    expect(afterMerge.tierCode).toBe('gold');
-    expect(afterMerge.ltvTotal).toBe('23000000');
-    expect(afterMerge.orderCount).toBe(2);
-    expect(afterMerge.isRepeatBuyer).toBe(true);
-
-    // Unmarking duplicate immediately splits LTV back to 18M (buyerA) and 5M (dupA) without manual recompute;
-    // then re-merge to continue verifying merged cancellation and segment expansion.
-    await rt.execute(
-      'kernel.party.unmark_duplicate',
-      { partyId: dupA },
-      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-    const afterUnmerge = await rt.query<PartyLoyaltySummary>(
-      'crm.loyalty.party.get',
-      { partyId: buyerA },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
-    );
-    expect(afterUnmerge.tierCode).toBe('silver');
-    expect(afterUnmerge.ltvTotal).toBe('18000000');
-    expect(afterUnmerge.orderCount).toBe(1);
-
-    await rt.execute(
-      'kernel.party.mark_duplicate',
-      { partyId: dupA, keepId: buyerA },
-      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-    await rt.execute(
-      'crm.loyalty.recompute',
-      { partyId: buyerA },
-      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-
-    // Cancel order2 -> LTV drops back to 18,000,000 VND, 1 order, silver, and tierUpgradedAt is cleared on downgrade.
-    await rt.execute(
-      'crm.sales_order.cancel',
-      { orderId: order2.id, version: order2.version, reason: 'Khách đổi kế hoạch' },
-      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-    const afterCancel = await rt.query<PartyLoyaltySummary>(
-      'crm.loyalty.party.get',
-      { partyId: buyerA },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
-    );
-    expect(afterCancel.tierCode).toBe('silver');
-    expect(afterCancel.ltvTotal).toBe('18000000');
-    expect(afterCancel.orderCount).toBe(1);
-    expect(afterCancel.isRepeatBuyer).toBe(false);
-    expect(afterCancel.tierUpgradedAt).toBeNull();
-
-    // Order 3: 4,000,000 VND -> upgrades to gold (22,000,000 VND, 2 orders, repeat buyer).
-    await rt.execute<SalesOrder>(
-      'crm.sales_order.create_direct',
-      {
-        partyId: buyerA,
-        currency: 'VND',
-        lines: [{ kind: 'item', description: 'Đơn mua lại', unit: 'gói', quantity: '1', unitPrice: '4000000', vatRate: '0%' }],
-      },
-      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(order1.id).toBeTruthy();
-
-    // 4. Manual VIP override RBAC: member & viewer refused 403; admin succeeds; zero PII in audit_event.
+    // 2. Manual VIP override RBAC: member & viewer refused 403; admin succeeds; zero PII in audit_event.
     for (const actorId of [orgA.member, orgA.viewer]) {
       const err = await refusal(
         rt.execute(
@@ -371,9 +246,7 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
       { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     expect(overridden.tierCode).toBe('vip');
-    expect(overridden.computedTierCode).toBe('gold');
     expect(overridden.isManualOverride).toBe(true);
-    expect(overridden.manualOverrideReason).toBe(REASON_CANARY);
 
     // Audit rows never leak override reason or buyer PII.
     const auditRows = await admin((c) =>
@@ -382,105 +255,26 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(JSON.stringify(auditRows)).not.toContain(REASON_CANARY);
     expect(JSON.stringify(auditRows)).not.toContain(BUYER_CANARY);
 
-    // 5. Contacts list filter (`loyalty_tier` is & in) + compact loyalty object + Email Marketing segment filters + cross-org isolation.
-    const listVip = await rt.query<ContactPage>(
-      'crm.contact.list',
-      {
-        limit: 20,
-        filters: {
-          v: 1,
-          all: [{ field: 'loyalty_tier', op: 'is', value: 'vip' }],
-        },
-      },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
-    );
-    expect(listVip.items.map((c) => c.id)).toEqual([buyerA]);
-    expect(listVip.items[0]?.loyalty?.tierCode).toBe('vip');
-    expect(listVip.items[0]?.loyalty?.isRepeatBuyer).toBe(true);
-
-    const listVipIn = await rt.query<ContactPage>(
-      'crm.contact.list',
-      {
-        limit: 20,
-        filters: {
-          v: 1,
-          all: [{ field: 'loyalty_tier', op: 'in', value: ['gold', 'vip'] }],
-        },
-      },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
-    );
-    expect(listVipIn.items.map((c) => c.id)).toEqual([buyerA]);
-
-    const segParties = await rt.query<CrmSegmentLoyaltyPartiesResult>(
-      'crm.segment.loyalty_parties',
-      { loyaltyTiers: ['vip'], minLtv: '20000000', repeatBuyer: true },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
-    );
-    // Includes both canonical buyerA and merged dupA so email contact points on either are matched.
-    expect(segParties.partyIds).toContain(buyerA);
-    expect(segParties.partyIds).toContain(dupA);
-
-    const previewA = await rt.query<EmailAudiencePreviewCountResult>(
-      'email.audience.preview_count',
-      { filter: { loyaltyTiers: ['vip'], minLtv: '20000000', repeatBuyer: true } },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
-    );
-    expect(previewA.totalMatched).toBeGreaterThanOrEqual(1);
-
-    // 6. Owner saves customized tiers (removing the referenced 'gold' tier -> exercises ON DELETE SET NULL (<col>) and keyset unnest org recompute).
-    const savedTiers = await rt.execute<LoyaltyTierListResult>(
-      'crm.loyalty.tiers.save',
-      {
-        windowMode: 'lifetime',
-        tiers: [
-          { code: 'member', name: 'Thành viên', minSpend: '0', accentColor: 'slate' },
-          { code: 'silver', name: 'Bạc', minSpend: '10000000', accentColor: 'sky' },
-          { code: 'vip', name: 'VIP', minSpend: '20000000', accentColor: 'violet' },
-        ],
-      },
-      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(savedTiers.isDefault).toBe(false);
-    expect(savedTiers.windowMode).toBe('lifetime');
-    expect(savedTiers.tiers.map((t) => t.code)).toEqual(['member', 'silver', 'vip']);
-
-    // Org-wide manual recompute succeeds cleanly for owner/admin.
-    const orgRec = await rt.execute<{ recomputedCount: number }>(
-      'crm.loyalty.recompute',
-      {},
-      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(orgRec.recomputedCount).toBeGreaterThanOrEqual(1);
-
-    const afterTierEdit = await rt.query<PartyLoyaltySummary>(
-      'crm.loyalty.party.get',
-      { partyId: buyerA },
-      { actor: asUser(orgA.member), orgId: orgA.orgId },
-    );
-    expect(afterTierEdit.computedTierCode).toBe('vip');
-    expect(afterTierEdit.tierCode).toBe('vip');
-    expect(afterTierEdit.windowMode).toBe('lifetime');
-
-    // Cross-org isolation: Org Global sees 0 rows from Org A in contact list, segment lookup, and party loyalty get.
+    // 3. Cross-org isolation: Org B sees 0 rows from Org A in contact list, segment lookup, and party loyalty get.
     const crossList = await rt.query<ContactPage>(
       'crm.contact.list',
       {
         limit: 20,
         filters: { v: 1, all: [{ field: 'loyalty_tier', op: 'is', value: 'vip' }] },
       },
-      { actor: asUser(orgGlobal.owner), orgId: orgGlobal.orgId },
+      { actor: asUser(orgOther.owner), orgId: orgOther.orgId },
     );
     expect(crossList.items).toEqual([]);
 
     const crossSeg = await rt.query<CrmSegmentLoyaltyPartiesResult>(
       'crm.segment.loyalty_parties',
       { loyaltyTiers: ['vip'] },
-      { actor: asUser(orgGlobal.owner), orgId: orgGlobal.orgId },
+      { actor: asUser(orgOther.owner), orgId: orgOther.orgId },
     );
     expect(crossSeg.partyIds).toEqual([]);
 
     const crossGetErr = await refusal(
-      rt.query('crm.loyalty.party.get', { partyId: buyerA }, { actor: asUser(orgGlobal.owner), orgId: orgGlobal.orgId }),
+      rt.query('crm.loyalty.party.get', { partyId: buyerA }, { actor: asUser(orgOther.owner), orgId: orgOther.orgId }),
     );
     expect(crossGetErr.status).toBe(404);
   });
@@ -488,6 +282,21 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
   it('enforces zero-PII MCP boundary (crm.mcp.loyalty_status & crm.wake.loyalty), all AI kill switches, PDPL erase, and org_purge', async () => {
     const orgA = await setupOrg('SecA', { currency: 'VND', pack: 'vn' });
     const orgB = await setupOrg('SecB', { currency: 'VND', pack: 'vn' });
+
+    // Pin explicit test tiers on orgA so MCP/wake/AI security assertions do not couple to default threshold constants.
+    await rt.execute(
+      'crm.loyalty.tiers.save',
+      {
+        windowMode: 'rolling_12m',
+        tiers: [
+          { code: 'member', name: 'Thành viên', minSpend: '0', accentColor: 'slate' },
+          { code: 'silver', name: 'Bạc', minSpend: '5000000', accentColor: 'sky' },
+          { code: 'gold', name: 'Vàng', minSpend: '20000000', accentColor: 'amber' },
+          { code: 'vip', name: 'VIP', minSpend: '50000000', accentColor: 'violet' },
+        ],
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
 
     const { partyId: buyerA } = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
@@ -967,5 +776,62 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     );
     expect(dupReasonAfterKeeperErase?.manual_tier_id).toBeNull();
     expect(dupReasonAfterKeeperErase?.manual_override_reason).toBeNull();
+
+    // 9. Duplicate-to-keeper PDPL find & erase: erasing a merged duplicate by its own email also finds and clears
+    //    a generic manual_override_reason stored on the canonical keeper row (even when the reason contains no email/name).
+    const { partyId: dupEraseKeep } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      {
+        kind: 'person',
+        name: 'Canonical Keeper C',
+        email: 'canonical-keeper-c-12391@example.com',
+      },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    const DUP_ONLY_EMAIL = 'merged-dup-only-c-12391@example.com';
+    const { partyId: dupEraseDup } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      {
+        kind: 'person',
+        name: 'Merged Dup C',
+        email: DUP_ONLY_EMAIL,
+      },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.loyalty.override.set',
+      { partyId: dupEraseKeep, tierCode: 'vip', reason: 'VIP manual review note on keeper' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: dupEraseDup, keepId: dupEraseKeep },
+      { actor: asUser(orgB.admin), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    const foundViaDup = await rt.execute<{ matches: Array<{ column: string; row?: Record<string, unknown> }> }>(
+      'kernel.personal_data.find',
+      { value: DUP_ONLY_EMAIL },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(
+      foundViaDup.matches.some(
+        (m) => m.column === 'ludy_crm.party_loyalty.manual_override_reason' && m.row?.party_id === dupEraseKeep,
+      ),
+    ).toBe(true);
+
+    await rt.execute(
+      'kernel.personal_data.erase',
+      { value: DUP_ONLY_EMAIL },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    const keeperReasonAfterDupErase = await admin((c) =>
+      c
+        .query<{ manual_override_reason: string | null }>(
+          'SELECT manual_override_reason FROM ludy_crm.party_loyalty WHERE org_id = $1 AND party_id = $2',
+          [orgB.orgId, dupEraseKeep],
+        )
+        .then((r) => r.rows[0]),
+    );
+    expect(keeperReasonAfterDupErase?.manual_override_reason).toBeNull();
   });
 });
