@@ -2248,7 +2248,7 @@ export const jobPayChangeBriefRead = defineQuery({
         ? []
         : await ctx.trx
             .selectFrom('ludy_hr.department')
-            .select(['id', 'name', 'legal_entity_id'])
+            .select(['id', 'name', 'legal_entity_id', 'archived_at'])
             .where('org_id', '=', ctx.orgId)
             .where('id', 'in', departmentIds)
             .execute();
@@ -2257,19 +2257,25 @@ export const jobPayChangeBriefRead = defineQuery({
         ? []
         : await ctx.trx
             .selectFrom('ludy_hr.work_location')
-            .select(['id', 'name', 'legal_entity_id'])
+            .select('name')
             .where('org_id', '=', ctx.orgId)
             .where('id', 'in', locationIds)
             .execute();
 
-    // A draft is not checked by `create` yet: an unknown place of work must not pass as a clean one.
-    const inEntity = (rows: readonly { id: string; legal_entity_id: string }[], id: string) =>
-      rows.some((r) => r.id === id && r.legal_entity_id === employee.legal_entity_id);
-    if (saved === null && newDepartmentId !== null && !inEntity(departments, newDepartmentId)) {
-      throw new DomainError('HR_DEPARTMENT_NOT_FOUND', 404, 'Không tìm thấy phòng ban này');
+    // `create` has not checked a draft yet: refuse what it would refuse, with its codes. Its department guard
+    // takes a row lock, which a read cannot, so the same three rules are applied to the row read above.
+    if (saved === null && newDepartmentId !== null) {
+      const next = departments.find((d) => d.id === newDepartmentId);
+      if (!next) throw new DomainError('HR_DEPARTMENT_NOT_FOUND', 404, 'Không tìm thấy phòng ban này');
+      if (next.legal_entity_id !== employee.legal_entity_id) {
+        throw new DomainError('HR_DEPARTMENT_WRONG_ENTITY', 422, 'Phòng ban không thuộc pháp nhân của nhân viên');
+      }
+      if (next.archived_at !== null) {
+        throw new DomainError('HR_DEPARTMENT_ARCHIVED', 409, 'Phòng ban này đã ngừng sử dụng, không thể gán cho nhân viên');
+      }
     }
-    if (saved === null && newLocationId !== null && !inEntity(locations, newLocationId)) {
-      throw new DomainError('HR_WORK_LOCATION_NOT_FOUND', 404, 'Không tìm thấy chi nhánh / địa điểm làm việc này');
+    if (saved === null && newLocationId !== null) {
+      await resolveWorkLocation(ctx.trx, ctx.orgId, newLocationId, employee.legal_entity_id);
     }
 
     // The first id is 1, a different second one is 2, and an unchanged one keeps its alias.

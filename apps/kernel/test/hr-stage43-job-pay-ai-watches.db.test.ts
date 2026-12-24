@@ -529,10 +529,20 @@ suite('HR Stage 43 S43-2 Ly job and pay change checks, brief and content-free Vy
     });
     expect(piece['vn_bhxh_ceiling_or_min_wage']?.severity).toBe('info');
     expect(piece['large_compensation_delta']?.summaryEn).toContain('piece rate');
-    // A department this org does not have is refused, as `create` would.
-    await expect(
-      checks({ employeeId, changeKind: 'transfer', effectiveOn: '2026-10-01', newDepartmentId: randomUUID() }),
-    ).rejects.toMatchObject({ code: 'HR_DEPARTMENT_NOT_FOUND', status: 404 });
+    // A department `create` would refuse is refused here with the same code.
+    const transfer = (newDepartmentId: string) =>
+      checks({ employeeId, changeKind: 'transfer', effectiveOn: '2026-10-01', newDepartmentId });
+    const addDepartment = async (name: string, legalEntityId: string) =>
+      (await o.exec<{ departmentId: string }>(o.owner, 'hr.department.add', { legalEntityId, name, payFunction: 'admin' }))
+        .departmentId;
+    await expect(transfer(randomUUID())).rejects.toMatchObject({ code: 'HR_DEPARTMENT_NOT_FOUND', status: 404 });
+    await expect(transfer(await addDepartment('Branch team S43S2', branch.id))).rejects.toMatchObject({
+      code: 'HR_DEPARTMENT_WRONG_ENTITY',
+      status: 422,
+    });
+    const archived = await addDepartment('Closed team S43S2', o.legalEntityId);
+    await o.exec(o.owner, 'hr.department.archive', { departmentId: archived });
+    await expect(transfer(archived)).rejects.toMatchObject({ code: 'HR_DEPARTMENT_ARCHIVED', status: 409 });
 
     // The colleague reports to the employee, so the employee cannot report to the colleague.
     const link = await o.exec<HrJobPayChangeView>(o.owner, 'hr.job_pay_change.create', {
