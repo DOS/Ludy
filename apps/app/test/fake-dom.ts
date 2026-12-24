@@ -154,6 +154,12 @@ export class FakeDomNode {
   get text(): string {
     return this.textContent;
   }
+  get data(): string {
+    return this.nodeValue;
+  }
+  set data(v: string) {
+    this.nodeValue = String(v ?? '');
+  }
   get options(): FakeDomNode[] {
     return this.querySelectorAll('option');
   }

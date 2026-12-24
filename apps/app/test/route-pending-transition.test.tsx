@@ -235,7 +235,8 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
       root.render(<RouterProvider router={testRouter} />);
     });
 
-    const pinnedAnchor = body.querySelector('[data-testid="rail-pinned-item-socialInbox"] a');
+    const pinnedAnchor =
+      body.querySelector('[data-testid="rail-pinned-item-socialInbox"]')?.querySelector('a') ?? null;
     expect(pinnedAnchor).not.toBeNull();
 
     vi.useFakeTimers();
