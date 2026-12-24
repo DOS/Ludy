@@ -112,6 +112,31 @@ describe('deterministicLiveUuid and scratchpad line parsing (#12364)', () => {
     expect(hits.every((h) => zId.safeParse(h.segmentId).success)).toBe(true);
     expect(parseLiveNoteLines('   \n  ', { meetingId: MEETING_ID, meetingTitle: 'T', heldAt: '' })).toEqual([]);
   });
+
+  it('chunks long single-paragraph scratchpad notes to <= 500 chars while preserving timestamp and tail keywords', () => {
+    const filler = Array.from({ length: 120 }, (_, i) => `noidung${i}`).join(' ');
+    const longParagraph = `[02:10] [Giá/Chốt] ${filler} chietkhau12phantram`;
+    expect(longParagraph.length).toBeGreaterThan(1000);
+
+    const hits = parseLiveNoteLines(longParagraph, {
+      meetingId: MEETING_ID,
+      meetingTitle: 'Họp chốt giá',
+      heldAt: '2026-12-24T03:00:00.000Z',
+    });
+
+    expect(hits.length).toBeGreaterThanOrEqual(3);
+    expect(hits.every((h) => h.text.length <= 500)).toBe(true);
+    expect(hits.every((h) => h.startSeconds === 130)).toBe(true);
+    expect(new Set(hits.map((h) => h.segmentId)).size).toBe(hits.length);
+    expect(hits.every((h) => zId.safeParse(h.segmentId).success)).toBe(true);
+    expect(hits.some((h) => h.text.includes('chietkhau12phantram'))).toBe(true);
+
+    // Tail keyword survives selection in its own compact chunk instead of getting truncated past 600 chars.
+    const matched = selectLiveAskLines({ notes: hits, live: [], brief: [] }, ['chietkhau12phantram']);
+    expect(matched).toHaveLength(1);
+    expect(matched[0]!.text).toContain('chietkhau12phantram');
+    expect(matched[0]!.text.length).toBeLessThanOrEqual(500);
+  });
 });
 
 describe('selectLiveAskLines (#12364)', () => {
@@ -213,5 +238,21 @@ describe('selectLiveAskLines (#12364)', () => {
     expect(picked).toHaveLength(32);
     expect(picked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_NOTE)).toHaveLength(22);
     expect(picked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF)).toHaveLength(10);
+  });
+
+  it('preserves live transcript quota on broad prompts even when all 16 keyword matches come from heavy notes + brief', () => {
+    const notes = Array.from({ length: 35 }, (_, i) =>
+      makeHit('note', i + 1, `[00:${String(i).padStart(2, '0')}] [Việc cần làm] Báo giá mục số ${i + 1}`, i),
+    );
+    const brief = Array.from({ length: 10 }, (_, i) => makeHit('brief', i + 1, `Tóm tắt trước họp số ${i + 1}`, 0));
+    const live = Array.from({ length: 12 }, (_, i) => makeHit('live', i + 1, `Lời thoại mới nhất số ${i + 1}`, 200 + i * 5));
+
+    const picked = selectLiveAskLines({ notes, live, brief }, ['báo', 'giá'], { broad: true });
+    expect(picked).toHaveLength(ASK_LINES_MAX);
+    const liveCount = picked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_LIVE).length;
+    const briefCount = picked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF).length;
+    expect(liveCount).toBe(12);
+    expect(briefCount).toBe(8);
+    expect(picked.some((h) => h.text.includes('Lời thoại mới nhất số 12'))).toBe(true);
   });
 });

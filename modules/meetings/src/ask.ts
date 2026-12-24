@@ -44,6 +44,7 @@ export const LIVE_ASK_SPEAKER_NOTE = 'Ghi chú của tôi';
 export const LIVE_ASK_SPEAKER_BRIEF = 'Tóm tắt trước họp';
 const MODULE = 'meetings';
 const LIVE_NOTE_LINES_MAX = 500;
+const LIVE_NOTE_CHUNK_CHARS = 500;
 const LIVE_BRIEF_DRAFTS_MAX = 20;
 const LIVE_BRIEF_LINES_MAX = 200;
 const LIVE_FALLBACK_NOTES_QUOTA = 16;
@@ -425,6 +426,28 @@ export function parseLeadingTimestampSeconds(line: string): number {
   return hours * 3600 + minutes * 60 + seconds;
 }
 
+function splitNoteLineChunks(text: string, maxChars: number): string[] {
+  if (text.length <= maxChars) return [text];
+  const chunks: string[] = [];
+  let rest = text;
+  const minWordSplit = Math.floor(maxChars * 0.4);
+  while (rest.length > maxChars) {
+    let splitAt = -1;
+    for (let idx = maxChars; idx >= minWordSplit; idx -= 1) {
+      if (/\s/.test(rest[idx] ?? '')) {
+        splitAt = idx;
+        break;
+      }
+    }
+    const cut = splitAt >= minWordSplit ? splitAt : maxChars;
+    const head = rest.slice(0, cut).trim();
+    if (head !== '') chunks.push(head);
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest !== '') chunks.push(rest);
+  return chunks;
+}
+
 /** Splits a meeting scratchpad body into timestamped `MeetingSearchHit` lines for live mid-call grounding. */
 export function parseLiveNoteLines(
   body: string,
@@ -436,16 +459,25 @@ export function parseLiveNoteLines(
   for (let i = 0; i < rawLines.length && hits.length < LIVE_NOTE_LINES_MAX; i += 1) {
     const text = (rawLines[i] ?? '').trim();
     if (text === '') continue;
-    hits.push({
-      meetingId: meta.meetingId,
-      meetingTitle: meta.meetingTitle,
-      heldAt: meta.heldAt,
-      segmentId: deterministicLiveUuid(`ludy:live-ask:note:${meta.meetingId}:${i}:${text}`),
-      startSeconds: parseLeadingTimestampSeconds(text),
-      speakerLabel: LIVE_ASK_SPEAKER_NOTE,
-      text,
-      stage: 'draft',
-    });
+    const startSeconds = parseLeadingTimestampSeconds(text);
+    const chunks = splitNoteLineChunks(text, LIVE_NOTE_CHUNK_CHARS);
+    for (let c = 0; c < chunks.length && hits.length < LIVE_NOTE_LINES_MAX; c += 1) {
+      const chunk = chunks[c]!;
+      const seed =
+        chunks.length === 1
+          ? `ludy:live-ask:note:${meta.meetingId}:${i}:${chunk}`
+          : `ludy:live-ask:note:${meta.meetingId}:${i}:${c}:${chunk}`;
+      hits.push({
+        meetingId: meta.meetingId,
+        meetingTitle: meta.meetingTitle,
+        heldAt: meta.heldAt,
+        segmentId: deterministicLiveUuid(seed),
+        startSeconds,
+        speakerLabel: LIVE_ASK_SPEAKER_NOTE,
+        text: chunk,
+        stage: 'draft',
+      });
+    }
   }
   return hits;
 }
@@ -471,6 +503,7 @@ function pickBalancedLiveFallback(
   },
   limit: number,
   exclude: ReadonlySet<string>,
+  existingCounts: { notes?: number; brief?: number } = {},
 ): MeetingSearchHit[] {
   if (limit <= 0) return [];
   const notes = sources.notes.filter((h) => !exclude.has(h.segmentId));
@@ -478,8 +511,10 @@ function pickBalancedLiveFallback(
   const brief = sources.brief.filter((h) => !exclude.has(h.segmentId));
   if (notes.length === 0 && live.length === 0 && brief.length === 0) return [];
 
-  let noteCap = Math.min(notes.length, Math.min(LIVE_FALLBACK_NOTES_QUOTA, limit));
-  let briefCap = Math.min(brief.length, Math.min(LIVE_FALLBACK_BRIEF_QUOTA, Math.max(0, limit - noteCap)));
+  const remainingNotesQuota = Math.max(0, LIVE_FALLBACK_NOTES_QUOTA - (existingCounts.notes ?? 0));
+  const remainingBriefQuota = Math.max(0, LIVE_FALLBACK_BRIEF_QUOTA - (existingCounts.brief ?? 0));
+  let noteCap = Math.min(notes.length, Math.min(remainingNotesQuota, limit));
+  let briefCap = Math.min(brief.length, Math.min(remainingBriefQuota, Math.max(0, limit - noteCap)));
   let liveCap = Math.min(live.length, Math.max(0, limit - noteCap - briefCap));
   let remaining = limit - noteCap - briefCap - liveCap;
   if (remaining > 0 && noteCap < notes.length) {
@@ -543,10 +578,16 @@ export function selectLiveAskLines(
       if (!options.broad) {
         return picked.sort(compareSegmentPosition);
       }
-      // On broad mid-call prompts, cap keyword picks so balanced recent live lines, notes, and pre-meeting brief always keep quota.
+      // On broad mid-call prompts, cap keyword picks and count already-selected notes/brief against their quotas
+      // so recent live transcript lines always keep capacity when present.
       const cappedPicked = picked.slice(0, LIVE_BROAD_MATCH_CAP);
       const seen = new Set(cappedPicked.map((h) => h.segmentId));
-      const backfill = pickBalancedLiveFallback(sources, ASK_LINES_MAX - cappedPicked.length, seen);
+      const pickedNotesCount = cappedPicked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_NOTE).length;
+      const pickedBriefCount = cappedPicked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF).length;
+      const backfill = pickBalancedLiveFallback(sources, ASK_LINES_MAX - cappedPicked.length, seen, {
+        notes: pickedNotesCount,
+        brief: pickedBriefCount,
+      });
       const briefBackfill = backfill.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF);
       const timelineBackfill = backfill.filter((h) => h.speakerLabel !== LIVE_ASK_SPEAKER_BRIEF);
       const briefPicked = cappedPicked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF);

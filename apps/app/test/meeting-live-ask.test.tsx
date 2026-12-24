@@ -394,6 +394,23 @@ describe('MeetingLiveAsk mid-call copilot (#12364)', () => {
       'note',
       'brief',
     ]);
+
+    // Re-submitting the identical slash command after new notes arrive refetches fresh lines instead of serving stale cache.
+    state.nextLines = {
+      lines: [
+        makeSource('Ghi chú của tôi', 65, '[01:05] [Giá/Chốt] Giảm 5% cho đơn năm', 1),
+        makeSource('Ghi chú của tôi', 120, '[02:00] [Giá/Chốt] Thêm gói triển khai miễn phí', 3),
+      ],
+    };
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-ask-chip-commitments"]'));
+    });
+    await waitUntil(() => state.linesCalls.length === 2, 'repeated identical plain search refetched');
+    await waitUntil(
+      () => container.textContent.includes('Thêm gói triển khai miễn phí'),
+      'freshly refetched note line rendered',
+    );
+    expect(state.askCalls).toEqual([]);
   });
 
   it('awaits onBeforeAsk scratchpad flush before querying and warns when unsaved notes could not be saved', async () => {

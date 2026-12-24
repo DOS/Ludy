@@ -518,6 +518,8 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
 
     await act(async () => {
       clickNode(root.querySelector('[data-testid="scratchpad-tag-important"]')!);
+    });
+    await act(async () => {
       clickNode(root.querySelector('[data-testid="scratchpad-tag-pricing"]')!);
     });
     const area = root.querySelector('[data-testid="scratchpad-textarea"]')!;

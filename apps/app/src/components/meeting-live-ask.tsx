@@ -7,7 +7,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, type AskAnswer, type MeetingSearchHit } from '@ludy/kernel-contract';
+import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, COWORKER_ROSTER, type AskAnswer, type MeetingSearchHit } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -280,6 +280,7 @@ export function MeetingLiveAsk({
 
   const t = useTranslations('meetings.liveAsk');
   const ta = useTranslations('meetings.ask');
+  const gm = COWORKER_ROSTER.gm;
   const locale = resolveQuickTitleLocale(useLocale());
   const f = useFormat();
 
@@ -302,6 +303,8 @@ export function MeetingLiveAsk({
   const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
   const activeMeetingIdRef = useRef(meetingId);
+  const plainRef = useRef<string | null>(plain);
+  plainRef.current = plain;
 
   const invalidateAiStatus = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.meetings.ask.status.key() });
@@ -329,7 +332,12 @@ export function MeetingLiveAsk({
       if (fallbackToPlain) {
         setAskError(null);
         setAnswerState(null);
-        setPlain(question);
+        if (plainRef.current === question) {
+          void linesRefetchRef.current();
+        } else {
+          plainRef.current = question;
+          setPlain(question);
+        }
         return;
       }
       setAskError({ meetingId: targetMeetingId, error: err });
@@ -379,6 +387,8 @@ export function MeetingLiveAsk({
     staleTime: 0,
     refetchOnWindowFocus: false,
   });
+  const linesRefetchRef = useRef(lines.refetch);
+  linesRefetchRef.current = lines.refetch;
 
   if (!validStatus) return null;
 
@@ -416,9 +426,10 @@ export function MeetingLiveAsk({
         setPendingState(null);
         setAnswerState(null);
         setAskError(null);
-        if (plain === question) {
-          if (!lines.isFetching) void lines.refetch();
+        if (plainRef.current === question) {
+          void linesRefetchRef.current();
         } else {
+          plainRef.current = question;
           setPlain(question);
         }
       }
@@ -426,6 +437,7 @@ export function MeetingLiveAsk({
 
     if (blocked === null) {
       inFlightRef.current = true;
+      plainRef.current = null;
       setPlain(null);
       setAnswerState(null);
       setAskError(null);
@@ -468,6 +480,7 @@ export function MeetingLiveAsk({
     setAnswerState(null);
     setAskError(null);
     setAsked(null);
+    plainRef.current = null;
     setPlain(null);
     setText('');
     setTooShort(false);
@@ -501,14 +514,14 @@ export function MeetingLiveAsk({
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle role="heading" aria-level={2} className="text-base font-medium">
-            {t('title')}
+            {t('title', { gm })}
           </CardTitle>
           <Badge variant="outline" data-testid="live-ask-mode-badge">
             {liveNotes ? t('groundingLive') : t('groundingNotesOnly')}
           </Badge>
         </div>
         <CardDescription className="text-xs text-muted-foreground">
-          {liveNotes ? t('subtitle') : t('subtitleNoLive')}
+          {liveNotes ? t('subtitle', { gm }) : t('subtitleNoLive', { gm })}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -516,7 +529,7 @@ export function MeetingLiveAsk({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Label htmlFor={inputId}>
-                {t('inputLabel')}
+                {t('inputLabel', { gm })}
               </Label>
               {charCount.visible && (
                 <span
@@ -542,7 +555,7 @@ export function MeetingLiveAsk({
               aria-describedby={describedBy}
               rows={2}
               maxLength={ASK_QUESTION_MAX}
-              placeholder={t('placeholder')}
+              placeholder={t('placeholder', { gm })}
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
@@ -555,7 +568,7 @@ export function MeetingLiveAsk({
           <div
             className="flex flex-wrap items-center gap-2"
             role="group"
-            aria-label={t('promptsLabel')}
+            aria-label={t('promptsLabel', { gm })}
             data-testid="live-ask-chips"
           >
             {LIVE_ASK_SLASH_PROMPTS.map((prompt) => (
