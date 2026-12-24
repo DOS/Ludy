@@ -349,14 +349,16 @@ function createDriver<P>(Component: (props: P) => ReactNode) {
   }
 
   async function settle(): Promise<ReactNode> {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    if (!latestProps) return latestTree;
-    let safety = 0;
-    while (hookDriver.dirty && safety < 25) {
-      safety += 1;
-      renderOnce(latestProps);
+    for (let round = 0; round < 6; round += 1) {
+      for (let tick = 0; tick < 8; tick += 1) {
+        await Promise.resolve();
+      }
+      if (!latestProps || !hookDriver.dirty) break;
+      let safety = 0;
+      while (hookDriver.dirty && safety < 25) {
+        safety += 1;
+        renderOnce(latestProps);
+      }
     }
     return latestTree;
   }
@@ -1443,6 +1445,35 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     });
     expect(collectAllText(tree).join(' ')).not.toContain('Chốt giá 150 triệu');
     onlineDriver.unmount();
+
+    // 4. Online party-only mode on transient server error (500): preserves offline cache,
+    // does not display unverified cached decisions online, and exposes a retryable error state
+    runtimeHarness.cacheEvictMeetingMock.mockClear();
+    runtimeHarness.meetingGetMock.mockRejectedValueOnce(
+      Object.assign(new Error('Server error'), { status: 500 }),
+    );
+    const transientDriver = createDriver(PreRecordBriefCard);
+    tree = transientDriver.render({
+      agendaId: null,
+      partyId: PARTY_1,
+      partyName: 'Công ty Minh Anh',
+      meetingTitle: '',
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+    });
+    tree = await transientDriver.settle();
+    expect(runtimeHarness.cacheEvictMeetingMock).not.toHaveBeenCalled();
+    expect(collectAllText(tree).join(' ')).not.toContain('Chốt giá 150 triệu');
+    expect(
+      findByType(tree, stubComponents.SecondaryButton).some(
+        (b) => b.props['label'] === 'Thử lại',
+      ),
+    ).toBe(true);
+    transientDriver.unmount();
   });
 
   it('PreRecordBriefCard does not re-fetch brief.facts when typing in meetingTitle and PreMeetingBriefSheet ignores cachedSnapshot churn', async () => {

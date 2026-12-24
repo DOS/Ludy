@@ -840,34 +840,37 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
             onScopeRevokedRef.current?.(outcome.reason);
             return;
           }
-          // Server denied or removed the cached meeting (404/RLS): evict it and never render cache.
-          if (typeof meetingsCache?.evictMeeting === 'function') {
-            void meetingsCache
-              .evictMeeting({ serverUrl, orgSlug, userId, meetingId: matchedId })
-              .catch(() => undefined);
+          if (outcome.reason === 'not-found') {
+            // Server confirmed the cached meeting is deleted or hidden under RLS: evict it.
+            if (typeof meetingsCache?.evictMeeting === 'function') {
+              void meetingsCache
+                .evictMeeting({ serverUrl, orgSlug, userId, meetingId: matchedId })
+                .catch(() => undefined);
+            }
+            setModel(
+              buildPreMeetingBriefFromFacts({
+                facts: null,
+                locale,
+                fallbackCustomerName: partyNameRef.current,
+              }),
+            );
+            setOfflineFallback(false);
+            setLoadError(false);
+            setLoading(false);
+            return;
           }
-          setModel(
-            buildPreMeetingBriefFromFacts({
-              facts: null,
-              locale,
-              fallbackCustomerName: partyNameRef.current,
-            }),
-          );
+          // Transient error (e.g. 429/500): preserve offline cache without rendering it online,
+          // and show retryable error state so the user can recover once the server is healthy.
+          setModel(null);
           setOfflineFallback(false);
-          setLoadError(false);
+          setLoadError(true);
           setLoading(false);
           return;
         } catch {
           if (!isStillCurrent()) return;
-          setModel(
-            buildPreMeetingBriefFromFacts({
-              facts: null,
-              locale,
-              fallbackCustomerName: partyNameRef.current,
-            }),
-          );
+          setModel(null);
           setOfflineFallback(false);
-          setLoadError(false);
+          setLoadError(true);
           setLoading(false);
           return;
         }
