@@ -199,7 +199,7 @@ export function SignaturePadModal({
       onConfirm({
         pngDataUrl,
         kind: 'drawn',
-        ...(sanitizedCaption ? { caption: sanitizedCaption } : {}),
+        ...(mode === 'signature' ? { caption: sanitizedCaption } : {}),
         ...(canSaveProfile && saveForNextTime ? { saveForNextTime: true } : {}),
         ...(showApplyAllInitials ? { applyToAllInitials } : {}),
       });
@@ -226,7 +226,7 @@ export function SignaturePadModal({
       pngDataUrl,
       kind: 'typed',
       typedText: typedName.trim(),
-      ...(sanitizedCaption ? { caption: sanitizedCaption } : {}),
+      ...(mode === 'signature' ? { caption: sanitizedCaption } : {}),
       ...(canSaveProfile && saveForNextTime ? { saveForNextTime: true } : {}),
       ...(showApplyAllInitials ? { applyToAllInitials } : {}),
     });

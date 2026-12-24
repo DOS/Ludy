@@ -33,6 +33,35 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
   useNavigate: () => vi.fn(),
 }));
 
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement: h } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({
+      children,
+      className,
+      ...rest
+    }: { children?: ReactNode | undefined; className?: string } & Record<string, unknown>) =>
+      h(
+        tag,
+        {
+          ...(className ? { className } : {}),
+          ...(typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : {}),
+        },
+        children,
+      );
+  return {
+    Dialog: ({ open = true, children }: { open?: boolean; children?: ReactNode }) =>
+      open ? h('div', { 'data-slot': 'dialog' }, children) : null,
+    DialogClose: wrap('button'),
+    DialogContent: wrap('div'),
+    DialogDescription: wrap('p'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
+  };
+});
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   return {
@@ -241,6 +270,7 @@ describe('SignaturePadModal & SignSettings caption composer SSR (#12486)', () =>
       'vi',
     );
 
+    expect(html).toContain('data-testid="signature-draw-canvas"');
     expect(html).not.toContain('data-testid="signature-caption-composer"');
     expect(html).not.toContain('data-testid="signature-caption-live-preview"');
   });

@@ -1451,8 +1451,8 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
         onOpenChange={(next) => !next && setEditingKind(null)}
         onConfirm={({ pngDataUrl, kind, typedText, caption }) => {
           if (!editingKind) return;
-          if (editingKind === 'signature') {
-            setSignatureCaption(caption ?? '');
+          if (editingKind === 'signature' && caption !== undefined) {
+            setSignatureCaption(caption);
           }
           upsertSigMutation.mutate({
             kind: editingKind,
