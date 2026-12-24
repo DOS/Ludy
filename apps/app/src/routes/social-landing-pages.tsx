@@ -1063,7 +1063,7 @@ function LandingPageEditor({
                   )}
                   {unavailablePinnedIds.length > 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
-                      <span>{t('testimonialsPinnedUnavailable', { count: unavailablePinnedIds.length })}</span>
+                      <span>{t('testimonialsPinnedUnavailable', { count: String(unavailablePinnedIds.length) })}</span>
                       <Button
                         type="button"
                         size="sm"
