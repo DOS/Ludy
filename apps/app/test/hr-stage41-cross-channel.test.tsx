@@ -831,7 +831,8 @@ describe('HR Stage 41 S41-5 Web Cross-Channel Verification (#11948)', () => {
     );
     expect(glEditHtml).toContain('data-testid="hr-edit-global-bank-code"');
     expect(glEditHtml).toContain('data-testid="hr-edit-clear-bank"');
-    expect(glEditHtml).not.toMatch(/BHXH|Vùng lương|Ask Ly|Hỏi Ly/i);
+    expect(glEditHtml).not.toContain('id="hr-edit-insurance"');
+    expect(glEditHtml).not.toMatch(/Vùng lương|Ask Ly|Hỏi Ly/i);
   });
 
   it('verifies retry-without-duplicate magic link generation and zero localStorage/sessionStorage token persistence', async () => {
@@ -913,13 +914,22 @@ describe('HR Stage 41 S41-5 Web Cross-Channel Verification (#11948)', () => {
     await act(async () => {
       clickNode(retryBtn);
     });
-    await waitUntil(() => state.preboardingCreateImpl.mock.calls.length === 2, 'second preboarding.create call');
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-quick-add-link-card"]') !== null,
+      'quick-add magic link card rendered after retry',
+    );
+    const copyBtn = container.querySelector('[data-testid="hr-quick-add-link-copy"]')!;
+    await act(async () => {
+      clickNode(copyBtn);
+    });
+    await waitUntil(() => clipWrite.mock.calls.length === 1, 'clipboard writeText called with magic link');
 
     expect(state.addEmployeeImpl).toHaveBeenCalledTimes(1);
     expect(state.preboardingCreateImpl).toHaveBeenLastCalledWith({
       employeeId: EMP_1_ID,
       inviteKind: 'employee_self_onboarding',
     });
+    expect(clipWrite).toHaveBeenCalledWith(`https://app.ludy.so/-/preboard#${VALID_TOKEN}`);
     expect(lsSet).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining(VALID_TOKEN));
     expect(ssSet).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining(VALID_TOKEN));
   });
@@ -992,7 +1002,7 @@ describe('HR Stage 41 S41-5 Web Cross-Channel Verification (#11948)', () => {
     );
   });
 
-  it('verifies interactive VyWorkspacePage & VyTasksRail Stage 41 watch routing, cross-org cache reset, viewer 403 fail-closed, and AI/Vy-off parity', async () => {
+  it('verifies interactive VyWorkspacePage & VyTasksRail Stage 41 watch routing, org-scoped hrefs across tenant switch, viewer 403 fail-closed, and AI/Vy-off parity', async () => {
     const missingWatch: HrActionFeedItem = {
       id: 'hr-onboarding-missing-payroll-fields',
       category: 'onboarding_missing_payroll_fields',
@@ -1081,7 +1091,7 @@ describe('HR Stage 41 S41-5 Web Cross-Channel Verification (#11948)', () => {
       { href: '/acme-us/hr/employees?onboarding=submitted' },
     ]);
 
-    // 2. Cross-org switch to 'saigon-vn' resets query cache, drops acme-us stale watch, and routes to /saigon-vn/.
+    // 2. Switching tenant slug to 'saigon-vn' with a fresh query cache drops acme-us watches and routes to /saigon-vn/.
     state.navigated = [];
     state.slug = 'saigon-vn';
     state.qc.clear();

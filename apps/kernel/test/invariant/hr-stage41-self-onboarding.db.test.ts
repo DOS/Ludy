@@ -714,7 +714,7 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
       openingId: opening.openingId,
       displayName: 'Tran Erased Candidate',
       email: 'erased.candidate@hr41-inv.test',
-      phone: '0900000123',
+      phone: '0900000001',
     });
     const invErasedCand = await orgA.exec<HrPreboardingInviteCreated>(orgA.owner, 'hr.preboarding.invite.create', {
       candidateId: cand.candidateId,
@@ -763,7 +763,7 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
       employeeId: empErased.employeeId,
       inviteKind: 'employee_self_onboarding',
     });
-    await endAndEraseEmployee(orgA, empErased.employeeId);
+    await endAndEraseEmployee(orgA, empErased.employeeId!);
     await assertOpaque404All(invErasedEmp.token, 'erased-employee');
 
     // Missing 'hr' billing entitlement and apps_off = ['hr'] -> identical opaque 404 on all 3 endpoints.
@@ -865,7 +865,7 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
         pdplNoticeVersion: HR_PREBOARDING_PDPL_NOTICE_VERSION,
         nationalId: secretCccd,
         taxCode: secretTax,
-        emergencyContact: 'Tran Khan Cap 0901222333',
+        emergencyContact: 'Tran Khan Cap 0900000004',
         dependents: [{ fullName: secretDepName, relationship: 'child', birthDate: '2021-05-10' }],
       }),
     });
@@ -914,6 +914,27 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
     });
     expect(approved.employeeId).toBe(emp.employeeId);
     expect(await subjectRefsForOrg(vn.orgId)).toEqual([empRef]);
+    const approvedRow = await withAdmin((c) =>
+      c.query<{
+        staging_subject_ref: string | null;
+        national_id_sealed: string | null;
+        tax_code_sealed: string | null;
+        insurance_number_sealed: string | null;
+        bank_account_sealed: string | null;
+      }>(
+        `SELECT staging_subject_ref, national_id_sealed, tax_code_sealed, insurance_number_sealed, bank_account_sealed
+           FROM ludy_hr.preboarding_invite
+          WHERE org_id = $1 AND id = $2`,
+        [vn.orgId, invApprove.inviteId],
+      ),
+    );
+    expect(approvedRow.rows[0]).toEqual({
+      staging_subject_ref: null,
+      national_id_sealed: null,
+      tax_code_sealed: null,
+      insurance_number_sealed: null,
+      bank_account_sealed: null,
+    });
 
     const empAfterApprove = await vn.query<HrEmployee>(
       vn.admin,
@@ -963,6 +984,36 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
     expect(await subjectRefsForOrg(vn.orgId)).toContain(`preboarding_invite:${invReject.inviteId}`);
     await vn.exec(vn.admin, 'hr.preboarding.invite.reject', { inviteId: invReject.inviteId });
     expect(await subjectRefsForOrg(vn.orgId)).toEqual([empRef]);
+    const rejectedRow = await withAdmin((c) =>
+      c.query<{
+        staging_subject_ref: string | null;
+        national_id_sealed: string | null;
+        tax_code_sealed: string | null;
+        insurance_number_sealed: string | null;
+        bank_account_sealed: string | null;
+        dependents_json: unknown;
+        address: string | null;
+        birth_date: unknown;
+        emergency_contact: string | null;
+      }>(
+        `SELECT staging_subject_ref, national_id_sealed, tax_code_sealed, insurance_number_sealed,
+                bank_account_sealed, dependents_json, address, birth_date, emergency_contact
+           FROM ludy_hr.preboarding_invite
+          WHERE org_id = $1 AND id = $2`,
+        [vn.orgId, invReject.inviteId],
+      ),
+    );
+    expect(rejectedRow.rows[0]).toEqual({
+      staging_subject_ref: null,
+      national_id_sealed: null,
+      tax_code_sealed: null,
+      insurance_number_sealed: null,
+      bank_account_sealed: null,
+      dependents_json: null,
+      address: null,
+      birth_date: null,
+      emergency_contact: null,
+    });
 
     // 4) Revoke shreds any staging subject_key attached to a pending invite and clears staging fields,
     //    while preserving employee:<employeeId>.
@@ -997,6 +1048,30 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
     );
     await vn.exec(vn.admin, 'hr.preboarding.invite.revoke', { inviteId: invRevoke.inviteId });
     expect(await subjectRefsForOrg(vn.orgId)).toEqual([empRef]);
+    const revokedRow = await withAdmin((c) =>
+      c.query<{
+        staging_subject_ref: string | null;
+        national_id_sealed: string | null;
+        tax_code_sealed: string | null;
+        insurance_number_sealed: string | null;
+        bank_account_sealed: string | null;
+        emergency_contact: string | null;
+      }>(
+        `SELECT staging_subject_ref, national_id_sealed, tax_code_sealed, insurance_number_sealed,
+                bank_account_sealed, emergency_contact
+           FROM ludy_hr.preboarding_invite
+          WHERE org_id = $1 AND id = $2`,
+        [vn.orgId, invRevoke.inviteId],
+      ),
+    );
+    expect(revokedRow.rows[0]).toEqual({
+      staging_subject_ref: null,
+      national_id_sealed: null,
+      tax_code_sealed: null,
+      insurance_number_sealed: null,
+      bank_account_sealed: null,
+      emergency_contact: null,
+    });
 
     // 5) hr.payroll.employee.erase shreds both employee:<id> and any submitted staging preboarding_invite:<id> keys.
     const invBeforeErase = await vn.exec<HrPreboardingInviteCreated>(vn.admin, 'hr.preboarding.invite.create', {
@@ -1019,7 +1094,7 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
       ).status,
     ).toBe(200);
     expect(await subjectRefsForOrg(vn.orgId)).toContain(`preboarding_invite:${invBeforeErase.inviteId}`);
-    await endAndEraseEmployee(vn, emp.employeeId);
+    await endAndEraseEmployee(vn, emp.employeeId!);
     expect(await subjectRefsForOrg(vn.orgId)).toEqual([]);
 
     // 6) org_purge deletes all preboarding_invite rows and staging subject_key rows with 0 orphans.
@@ -1138,7 +1213,7 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
         taxCode: '0123456789',
       },
       {
-        insuranceNumber: '7912345678',
+        insuranceNumber: '7900000001',
         taxCode: '0123456789',
       },
       {
@@ -1318,6 +1393,16 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
     });
     expect(glSub.status).toBe(200);
 
+    // Seed dependents_json on the Global invite before approve to verify the Global localization guard
+    // refuses to create any VN payroll_dependent rows even if dependents data is present.
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_hr.preboarding_invite SET dependents_json = $3::jsonb WHERE org_id = $1 AND id = $2`, [
+        gl.orgId,
+        glInv.inviteId,
+        JSON.stringify([{ fullName: 'Global Guard Child', relationship: 'child', birthDate: '2020-05-01' }]),
+      ]),
+    );
+
     // Approve merges Global payout/TIN/ID cleanly and creates 0 VN payroll_dependent rows.
     await gl.exec<HrPreboardingInviteApproveResult>(gl.admin, 'hr.preboarding.invite.approve', {
       inviteId: glInv.inviteId,
@@ -1383,7 +1468,7 @@ suite('HR Stage 41 S41-5 Self-Onboarding PG17 Security Invariants (#11948)', () 
             taxCode: '0987654321',
             bankCode: 'VCB',
             bankAccount: '0071005556667',
-            emergencyContact: 'Hoang Emergency 0909000111',
+            emergencyContact: 'Hoang Emergency 0900000003',
           }),
         })
       ).status,
