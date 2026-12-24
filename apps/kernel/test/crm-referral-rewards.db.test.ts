@@ -15,21 +15,29 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  AttributionReport,
-  Deal,
-  PipelineStage,
-  PromoCodePreviewResult,
-  ReferralPartySummary,
-  ReferralProgramView,
-  ReferralRoiSummary,
-  SalesOrder,
+import {
+  LANDING_PAGE_CONSENT_VERSION,
+  type AttributionReport,
+  type Deal,
+  type LandingPageDetail,
+  type PipelineStage,
+  type PromoCodePreviewResult,
+  type ReferralPartySummary,
+  type ReferralProgramView,
+  type ReferralRoiSummary,
+  type SalesOrder,
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
+import {
+  landingPageCheckout,
+  landingPageView,
+  normalizeLandingCatalogPayload,
+  renderLandingPage,
+} from '../src/landing-page-http.ts';
 import { referralAi, suggestReferralCampaignForOrg, suggestReferralMessageForParty } from '../src/referral-ai.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -392,5 +400,81 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
     expect(uyDraft.tainted).toBe(false);
     expect(uyDraft.subject.length).toBeGreaterThan(0);
     expect(uyDraft.bodyText).toContain('10%');
+
+    // 10. Mini-Catalog checkout opened via ?ref=<code> link accepts hidden referralCode and JSON ref without HTTP 422.
+    const catSlug = `cat-ref-${randomUUID().slice(0, 8)}`;
+    const catPage = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      {
+        slug: catSlug,
+        title: 'Mini-Catalog Referral Flow',
+        headline: 'Đặt hàng nhanh qua liên kết giới thiệu',
+        ctaLabel: 'Đăng ký',
+        catalogEnabled: true,
+        checkoutCtaLabel: 'Đặt hàng ngay',
+        allowPromoCode: true,
+      },
+      { actor: asUser(orgVn.owner), orgId: orgVn.orgId },
+    );
+    const catSaved = await rt.execute<LandingPageDetail>(
+      'social.landing_page.catalog_save',
+      {
+        pageId: catPage.id,
+        items: [
+          {
+            sourceKind: 'custom',
+            sourceId: null,
+            displayTitle: 'Gói Trà Ô Long',
+            description: 'Hộp 250g',
+            unit: 'hộp',
+            unitPrice: '250000',
+            currency: 'VND',
+            vatRate: '0%',
+            maxQty: 5,
+            mediaFileId: null,
+            active: true,
+          },
+        ],
+      },
+      { actor: asUser(orgVn.owner), orgId: orgVn.orgId },
+    );
+    const catPub = await rt.execute<LandingPageDetail>(
+      'social.landing_page.publish',
+      { id: catPage.id, publish: true },
+      { actor: asUser(orgVn.owner), orgId: orgVn.orgId },
+    );
+    const catItem = catSaved.catalogItems[0]!;
+    const catPublicView = await landingPageView(rt, catSlug);
+    expect(catPublicView).toBeTruthy();
+    const catHtml = renderLandingPage(catSlug, catPublicView!, 'Ludy', { referralCode: ensured.code! });
+    expect(catHtml).toContain(`<input type="hidden" name="referralCode" value="${ensured.code!}">`);
+
+    const { payload: formCheckoutPayload } = normalizeLandingCatalogPayload({
+      pageId: catPub.id,
+      pageUpdatedAt: catPub.updatedAt,
+      [`qty_${catItem.id}`]: '1',
+      buyerName: 'Nguyen Van MiniCatalog',
+      phone: '0909888777',
+      consent: 'on',
+      consentVersion: LANDING_PAGE_CONSENT_VERSION,
+      referralCode: ensured.code!,
+    });
+    const formCheckoutResult = await landingPageCheckout(rt, catSlug, formCheckoutPayload);
+    expect(formCheckoutResult?.accepted).toBe(true);
+    expect(formCheckoutResult?.status).toBe('pending_confirmation');
+    expect(formCheckoutResult?.orderNumber).toMatch(/^DH-/);
+
+    const jsonRefCheckoutResult = await landingPageCheckout(rt, catSlug, {
+      pageId: catPub.id,
+      pageUpdatedAt: catPub.updatedAt,
+      items: [{ itemId: catItem.id, quantity: 1 }],
+      buyerName: 'Tran Thi JsonRef',
+      phone: '0909888778',
+      consent: true,
+      consentVersion: LANDING_PAGE_CONSENT_VERSION,
+      ref: ensured.code!,
+    });
+    expect(jsonRefCheckoutResult?.accepted).toBe(true);
+    expect(jsonRefCheckoutResult?.status).toBe('pending_confirmation');
   });
 });

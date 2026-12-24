@@ -102,6 +102,7 @@ const zLandingPageCheckoutNotice = z.strictObject({
   utmContent: z.string().max(80).nullable().optional(),
   utmTerm: z.string().max(80).nullable().optional(),
   referrerHost: z.string().max(253).nullable().optional(),
+  referralCode: z.string().trim().max(32).nullable().optional(),
 });
 
 // Fixed RFC 4122 v5 namespace dedicated to self-service landing-page order wake deliveries (#12504).
@@ -513,8 +514,20 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
         continue;
       }
-      const { orgId, submissionId, pageId, pageSlug, orderId, partyId, utmSource, utmMedium, utmCampaign, utmContent, referrerHost } =
-        parsedCheckout.data;
+      const {
+        orgId,
+        submissionId,
+        pageId,
+        pageSlug,
+        orderId,
+        partyId,
+        utmSource,
+        utmMedium,
+        utmCampaign,
+        utmContent,
+        referrerHost,
+        referralCode: checkoutReferralCode,
+      } = parsedCheckout.data;
       const now = deps.now ?? (() => new Date());
       let transientFailed = false;
       try {
@@ -534,6 +547,25 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             },
             { actor: SYSTEM, orgId },
           );
+          const cleanCheckoutRef = sanitizeReferralCode(checkoutReferralCode);
+          if (cleanCheckoutRef) {
+            try {
+              await deps.runtime.execute(
+                'crm.referral.attribute_party',
+                {
+                  refereePartyId: partyId,
+                  referralCode: cleanCheckoutRef,
+                  sourceKind: 'landing_page',
+                  sourceRefId: pageSlug ?? pageId,
+                  salesOrderId: orderId,
+                },
+                { actor: SYSTEM, orgId },
+              );
+            } catch (error) {
+              const code = error instanceof DomainError ? error.code : 'REFERRAL_ERROR';
+              log(`landing page checkout referral attribution failed (${code})`);
+            }
+          }
         }
         if (deps.runtime.installed('social')) {
           await deps.runtime.execute(

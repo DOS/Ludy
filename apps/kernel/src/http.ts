@@ -8865,6 +8865,12 @@ export function createHttpApp(deps: HttpDeps) {
           typeof normalized.referrerHost === 'string' && normalized.referrerHost.trim()
             ? normalized.referrerHost
             : extractReferrerHost(c.req.header('referer'));
+        const referralCode =
+          typeof normalized.referralCode === 'string'
+            ? normalized.referralCode
+            : typeof normalized.ref === 'string'
+              ? normalized.ref
+              : undefined;
         try {
           const preview = await landingPagePromoPreview(runtime, slug, {
             items: normalized.items,
@@ -8886,6 +8892,7 @@ export function createHttpApp(deps: HttpDeps) {
               promoPreview: preview,
               utms: safeUtms,
               referrerHost,
+              referralCode,
               turnstileSiteKey: landingTurnstileSiteKey,
             }),
             200,
@@ -8926,6 +8933,7 @@ export function createHttpApp(deps: HttpDeps) {
                     values: safeValues,
                     utms: safeUtms,
                     referrerHost,
+                    referralCode,
                   })
               : null,
             message,
@@ -9018,6 +9026,12 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
           ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
         };
+        const checkoutReferralCode =
+          typeof payloadObj.referralCode === 'string'
+            ? payloadObj.referralCode
+            : typeof payloadObj.ref === 'string'
+              ? payloadObj.ref
+              : undefined;
         if (landingTurnstile) {
           const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
           const verified = typeof turnstileToken === 'string' && (await landingTurnstile(turnstileToken, ip));
@@ -9034,6 +9048,7 @@ export function createHttpApp(deps: HttpDeps) {
                       values: safeValues,
                       utms: safeUtms,
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                      referralCode: checkoutReferralCode,
                     })
                 : null,
               message,
@@ -9112,6 +9127,7 @@ export function createHttpApp(deps: HttpDeps) {
                     values: safeValues,
                     utms: safeUtms,
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                    referralCode: checkoutReferralCode,
                   })
               : null,
             message,

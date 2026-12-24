@@ -426,16 +426,24 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     expect(restrictedErr.status).toBe(403);
     expect(restrictedErr.code).toBe('PROMO_PARTY_RESTRICTED');
 
-    // Public landing_page_submit also rejects a party-restricted reward voucher with uniform promo_code_invalid (P0002).
+    // Public landing_page_submit, landing_page_promo_preview, and landing_page_checkout all reject a
+    // party-restricted reward voucher with uniform opaque promo_code_invalid (P0002).
     const lpId = randomUUID();
     const lpSlug = `lp-ref-inv-${randomUUID().slice(0, 8)}`;
-    await admin((c) =>
-      c.query(
-        `INSERT INTO ludy_social.landing_page (org_id, id, slug, title, headline, status, allow_promo_code, created_by)
-         VALUES ($1, $2, $3, 'Promo LP', 'Special offer', 'published', true, $4)`,
+    const lpCatItemId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_social.landing_page (org_id, id, slug, title, headline, status, allow_promo_code, catalog_enabled, created_by)
+         VALUES ($1, $2, $3, 'Promo LP', 'Special offer', 'published', true, true, $4)`,
         [orgA.orgId, lpId, lpSlug, orgA.owner],
-      ),
-    );
+      );
+      await c.query(
+        `INSERT INTO ludy_social.landing_page_catalog_item
+           (org_id, id, page_id, sort_order, source_kind, display_title, unit, unit_price, currency, vat_rate, max_qty, active, created_by)
+         VALUES ($1, $2, $3, 0, 'custom', 'Gói dùng thử', 'gói', '300000', 'VND', '0%', 5, true, $4)`,
+        [orgA.orgId, lpCatItemId, lpId, orgA.owner],
+      );
+    });
     await expect(
       admin((c) =>
         c.query(`SELECT ludy_social.landing_page_submit($1, $2::jsonb)`, [
@@ -450,7 +458,45 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
           }),
         ]),
       ),
-    ).rejects.toThrow(/promo_code_invalid/);
+    ).rejects.toMatchObject({ code: 'P0002', message: expect.stringMatching(/promo_code_invalid/) });
+
+    await expect(
+      admin((c) =>
+        c.query(`SELECT ludy_social.landing_page_promo_preview($1, $2::jsonb)`, [
+          lpSlug,
+          JSON.stringify({
+            items: [{ itemId: lpCatItemId, quantity: 1 }],
+            promoCode: voucherCode,
+          }),
+        ]),
+      ),
+    ).rejects.toMatchObject({ code: 'P0002', message: expect.stringMatching(/promo_code_invalid/) });
+
+    await expect(
+      admin((c) =>
+        c.query(`SELECT ludy_social.landing_page_checkout($1, $2::jsonb, $3)`, [
+          lpSlug,
+          JSON.stringify({
+            pageId: lpId,
+            items: [{ itemId: lpCatItemId, quantity: 1 }],
+            buyerName: 'Stranger Checkout',
+            email: 'stranger-checkout@referral-inv.test',
+            phone: '0912345679',
+            consentVersion: 'lp-v1',
+            promoCode: voucherCode,
+          }),
+          'a'.repeat(64),
+        ]),
+      ),
+    ).rejects.toMatchObject({ code: 'P0002', message: expect.stringMatching(/promo_code_invalid/) });
+
+    const stolenAttempt = await admin((c) =>
+      c.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_crm.sales_order WHERE org_id = $1 AND landing_page_id = $2`,
+        [orgA.orgId, lpId],
+      ),
+    );
+    expect(Number(stolenAttempt.rows[0]?.c ?? 1)).toBe(0);
 
     // 6. Paid sales order cancellation remains blocked (409 ORDER_ALREADY_PAID guard preserved),
     //    while cancelling an unpaid order revokes its pending conversion, and moving a rewarded won deal back
