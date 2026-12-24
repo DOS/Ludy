@@ -55367,6 +55367,7 @@ export const vi = {
       highlight: {
         add: 'Đánh dấu nổi bật một dòng hoặc một đoạn của bản ghi cuộc họp',
         list: 'Xem các đoạn nổi bật của một cuộc họp',
+        list_reel: 'Xem tuyển tập đoạn nổi bật trên nhiều cuộc họp',
         remove: 'Bỏ một đoạn nổi bật của cuộc họp',
       },
       assignee: {
