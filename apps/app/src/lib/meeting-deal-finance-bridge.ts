@@ -1330,9 +1330,14 @@ const BASE_VALUE_LABEL_BEFORE_RE =
 const BASE_VALUE_NOUN_IN_BETWEEN_RE =
   /\b(?:hop dong|gia tri|tong|don hang|goi|contract|package|order|deal value)\b/;
 
-// Detects amount ranges ("từ 50 đến 100 triệu", "50 triệu - 100 triệu", "50 to 100 million") so neither bound is prefilled.
-const AMOUNT_RANGE_RE =
-  /\b(?:tu\s+)?\d+(?:[.,]\d+)?(?:\s*(?:ty|ti|trieu|tr|nghin|ngan|k|million|billion|bn|vnd|usd|eur|d))?\s*(?:[-–]|den|toi|to)\s*\d+(?:[.,]\d+)?\s*(?:ty|ti|trieu|tr|nghin|ngan|k|million|billion|bn|vnd|usd|eur|d)\b/;
+const RANGE_NUM_PATTERN = '\\d+(?:[.,]\\d+|\\s\\d{3})*';
+const RANGE_UNIT_PATTERN =
+  '(?:ty|ti|trieu|tr|nghin|ngan|k|million|billion|bn|vnd|usd|eur|gbp|jpy|krw|sgd|aud|cad|chf|cny|hkd|thb|dong|d)';
+// Detects amount ranges ("từ 50 đến 100 triệu", "50 triệu - 100 triệu", "từ 20.000.000 đến 50.000.000 đ",
+// "20.000.000 đ - 50.000.000 đ", "$500 - $1,000") so neither bound is prefilled.
+const AMOUNT_RANGE_RE = new RegExp(
+  `(?:\\btu\\s+)?(?<![\\d/.-])(?:(?:(?:us|hk|nz|nt|au|sg|ca)?[$€£¥₩₹]\\s*)${RANGE_NUM_PATTERN}|\\b${RANGE_NUM_PATTERN})(?:\\s*${RANGE_UNIT_PATTERN}\\b)?\\s*(?:[-\\u2013\\u2212]|\\b(?:den|toi|to)\\b)\\s*(?:(?:(?:us|hk|nz|nt|au|sg|ca)?[$€£¥₩₹]\\s*)${RANGE_NUM_PATTERN}(?:\\s*${RANGE_UNIT_PATTERN}\\b)?|${RANGE_NUM_PATTERN}\\s*${RANGE_UNIT_PATTERN}\\b)`,
+);
 
 function isExcludedClause(rawClause: string, normClause: string): boolean {
   if (DIACRITIC_CANCEL_PAYMENT_RE.test(rawClause)) return true;
@@ -1369,7 +1374,18 @@ function findFirstExplicitFutureIndexInClause(clause: string): number {
 
 interface AnalyzedCommitmentLine {
   committedClauses: string[];
-  activeClauses: string[];
+  fallbackDeadlineClauses: string[];
+  hasContinuationAmountClause: boolean;
+}
+
+function filterNonBaseValueAmounts(
+  clause: string,
+  rawMatches: readonly IndexedMoneyAmount[],
+): IndexedMoneyAmount[] {
+  return rawMatches.filter((m) => {
+    const beforeMatch = normalizeAsciiCorpus(clause.slice(Math.max(0, m.index - 40), m.index));
+    return !BASE_VALUE_LABEL_BEFORE_RE.test(beforeMatch);
+  });
 }
 
 function analyzePaymentCommitmentLine(text: string): AnalyzedCommitmentLine | null {
@@ -1378,21 +1394,37 @@ function analyzePaymentCommitmentLine(text: string): AnalyzedCommitmentLine | nu
   if (INTERNAL_REMINDER_EXCLUSION_PATTERNS.some((re) => re.test(fullNorm))) return null;
 
   const clauses = splitPromiseClauses(text);
-  const activeClauses: string[] = [];
   const committedClauses: string[] = [];
+  const fallbackDeadlineClauses: string[] = [];
+  let hasContinuationAmountClause = false;
 
   for (const clause of clauses) {
     const normClause = normalizeAsciiCorpus(clause);
     if (!normClause) continue;
     if (isExcludedClause(clause, normClause)) continue;
-    activeClauses.push(clause);
     if (PAYMENT_COMMITMENT_PATTERNS.some((re) => re.test(normClause))) {
       committedClauses.push(clause);
+      fallbackDeadlineClauses.push(clause);
+    } else if (
+      committedClauses.length > 0 &&
+      (filterNonBaseValueAmounts(clause, collectMeetingMoneyAmounts(clause)).length > 0 ||
+        PROPORTIONAL_PAYMENT_RE.test(normClause))
+    ) {
+      // Later non-committed clause carrying another non-base-value amount (e.g. comma-separated installment
+      // "Khách cam kết thanh toán 50 triệu đợt 1, 100 triệu đợt 2 trước 30/12/2026"): fail closed on amount
+      // and skip borrowing its deadline for the earlier installment.
+      hasContinuationAmountClause = true;
+    } else {
+      fallbackDeadlineClauses.push(clause);
     }
   }
 
   if (committedClauses.length === 0) return null;
-  return { committedClauses, activeClauses };
+  return {
+    committedClauses,
+    fallbackDeadlineClauses,
+    hasContinuationAmountClause,
+  };
 }
 
 function selectUniqueMoneyFromMatches(matches: readonly IndexedMoneyAmount[]): ParsedMeetingMoneyAmount | null {
@@ -1422,10 +1454,7 @@ function selectCommittedMoneyAmount(committedClauses: readonly string[]): Parsed
     }
 
     // Exclude amounts explicitly labeled as contract/order/total base value ("Với hợp đồng 500 triệu khách sẽ đặt cọc trước 30/12").
-    const matches = rawMatches.filter((m) => {
-      const beforeMatch = normalizeAsciiCorpus(clause.slice(Math.max(0, m.index - 40), m.index));
-      return !BASE_VALUE_LABEL_BEFORE_RE.test(beforeMatch);
-    });
+    const matches = filterNonBaseValueAmounts(clause, rawMatches);
     if (matches.length === 0) continue;
 
     // Always require the promised amount to follow the commitment verb (or the explicit future-commitment verb when
@@ -1508,13 +1537,15 @@ export function extractMeetingPaymentPromises(input: {
     const citedText = sliceCodePoints(fullText, 300);
     const dedupeKey = normalizeAsciiCorpus(fullText);
     const existingIdx = seenNormalized.get(dedupeKey);
-    const parsedMoney = selectCommittedMoneyAmount(analyzed.committedClauses);
-    // Priority: committed-clause deadline-cued date -> structured server `whenDate` -> other active-clause deadline-cued date -> committed-clause uncued full date -> committed-clause cued d/m.
+    const parsedMoney = analyzed.hasContinuationAmountClause
+      ? null
+      : selectCommittedMoneyAmount(analyzed.committedClauses);
+    // Priority: committed-clause deadline-cued date -> structured server `whenDate` -> other active-clause deadline-cued date (excluding continuation installment clauses) -> committed-clause uncued full date -> committed-clause cued d/m.
     // Non-committed clauses never contribute uncued dates (e.g. "Hợp đồng ký 20/12/2026") as the payment due date.
     const parsedDue =
       extractFirstDueDateFromClauses(analyzed.committedClauses, extractDeadlineCuedDueDate, refDay) ??
       validateIsoCalendarDay(candidate.fallbackDueDate) ??
-      extractFirstDueDateFromClauses(analyzed.activeClauses, extractDeadlineCuedDueDate, refDay) ??
+      extractFirstDueDateFromClauses(analyzed.fallbackDeadlineClauses, extractDeadlineCuedDueDate, refDay) ??
       extractFirstDueDateFromClauses(analyzed.committedClauses, extractExplicitFullDueDate, refDay) ??
       extractFirstDueDateFromClauses(analyzed.committedClauses, extractCuedDayMonthDueDate, refDay);
 

@@ -721,7 +721,9 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(conciseFuture.promises[0]).toMatchObject({ amount: '50000000', currency: 'VND', dueDate: '2026-12-30' });
       expect(conciseFuture.promises[1]).toMatchObject({ amount: '30000000', currency: 'VND', dueDate: '2027-01-05' });
 
-      // Ranges fail closed (amount: null) and non-committed contract signing date never becomes payment dueDate
+      // Ranges (including full-VND multi-group separators and en-dash) fail closed (amount: null),
+      // comma-separated installments fail closed on amount and do not borrow installment 2's deadline,
+      // and non-committed contract signing date never becomes payment dueDate.
       const rangeAndSignDate = extractMeetingPaymentPromises({
         results: makeResults({
           published: {
@@ -732,7 +734,9 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
             decisions: [
               'Khách sẽ thanh toán từ 50 đến 100 triệu trước 30/12/2026',
               'Khách cam kết thanh toán 50 triệu - 100 triệu trước 30/12/2026',
-              'Hợp đồng ký 20/12/2026, khách sẽ thanh toán 40 triệu',
+              'Khách sẽ thanh toán từ 20.000.000 đến 50.000.000 đ trước 30/12/2026',
+              'Khách cam kết thanh toán 20.000.000 đ - 50.000.000 đ',
+              'Khách cam kết thanh toán 20.000.000 đ \u2013 50.000.000 đ trước 30/12/2026',
             ],
             tainted: false,
             updatedAt: '2026-12-24T03:00:00.000Z',
@@ -741,10 +745,36 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
         isRecorder: false,
         referenceDay: '2026-12-24',
       });
-      expect(rangeAndSignDate.promises).toHaveLength(3);
+      expect(rangeAndSignDate.promises).toHaveLength(5);
       expect(rangeAndSignDate.promises[0]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
       expect(rangeAndSignDate.promises[1]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
-      expect(rangeAndSignDate.promises[2]).toMatchObject({ amount: '40000000', dueDate: null });
+      expect(rangeAndSignDate.promises[2]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(rangeAndSignDate.promises[3]).toMatchObject({ amount: null, dueDate: null });
+      expect(rangeAndSignDate.promises[4]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+
+      const commaInstallmentsAndSignDate = extractMeetingPaymentPromises({
+        results: makeResults({
+          published: {
+            id: RESULT_ID_PUB,
+            feature: 'meetings.summary',
+            stage: 'published',
+            summary: '',
+            decisions: [
+              'Khách cam kết thanh toán 50 triệu đợt 1, 100 triệu đợt 2 trước 30/12/2026',
+              'Hợp đồng ký 20/12/2026, khách sẽ thanh toán 40 triệu',
+              'Khách cam kết đặt cọc 50 triệu trước 30/12/2026, tổng giá trị hợp đồng 500 triệu',
+            ],
+            tainted: false,
+            updatedAt: '2026-12-24T03:00:00.000Z',
+          },
+        }),
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(commaInstallmentsAndSignDate.promises).toHaveLength(3);
+      expect(commaInstallmentsAndSignDate.promises[0]).toMatchObject({ amount: null, dueDate: null });
+      expect(commaInstallmentsAndSignDate.promises[1]).toMatchObject({ amount: '40000000', dueDate: null });
+      expect(commaInstallmentsAndSignDate.promises[2]).toMatchObject({ amount: '50000000', dueDate: '2026-12-30' });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {
