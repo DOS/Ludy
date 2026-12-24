@@ -16,7 +16,7 @@ import {
 } from '../src/contract-drafter.ts';
 
 describe('Vietnamese SME starter template pack (#6667)', () => {
-  it('exposes all 9 starter kinds with top 4 SME staples ordered first in STARTER_TEMPLATE_CATALOG', () => {
+  it('exposes all 14 starter kinds with top 4 SME staples ordered first in STARTER_TEMPLATE_CATALOG', () => {
     expect(SIGN_STARTER_TEMPLATE_KINDS).toEqual([
       'service_agreement',
       'office_house_lease',
@@ -27,6 +27,11 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
       'goods_purchase',
       'business_cooperation',
       'combined_acceptance_liquidation',
+      'internal_advance_request',
+      'employee_asset_handover',
+      'internal_employee_nda',
+      'company_handbook_ack',
+      'internal_signing_auth',
     ]);
 
     expect(STARTER_TEMPLATE_CATALOG.map((item) => item.kind)).toEqual([
@@ -39,6 +44,11 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
       'goods_purchase',
       'business_cooperation',
       'combined_acceptance_liquidation',
+      'internal_advance_request',
+      'employee_asset_handover',
+      'internal_employee_nda',
+      'company_handbook_ack',
+      'internal_signing_auth',
     ]);
 
     STARTER_TEMPLATE_CATALOG.forEach((item, index) => {
@@ -208,6 +218,82 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
       expect(Buffer.from(rendered.bytes.subarray(0, 8)).toString('latin1')).toBe('%PDF-1.7');
       expect(rendered.preplacedFields).toHaveLength(6);
       expect(new Set(rendered.preplacedFields.map((f) => f.roleKey))).toEqual(new Set(['r1', 'r2']));
+    }
+  });
+
+  it('includes 5 Wave 43E internal employee SME starter templates under internal_team with offline A4 PDFs, Vietnamese diacritics, and bounded r1/r2 fields (#12488)', () => {
+    const internalKinds: readonly SignStarterTemplateKind[] = [
+      'internal_advance_request',
+      'employee_asset_handover',
+      'internal_employee_nda',
+      'company_handbook_ack',
+      'internal_signing_auth',
+    ];
+
+    const internalCatalog = STARTER_TEMPLATE_CATALOG.filter((item) => item.category === 'internal_team');
+    expect(internalCatalog.map((item) => item.kind)).toEqual([...internalKinds]);
+
+    for (const kind of internalKinds) {
+      const meta = STARTER_CONTRACT_TEMPLATES[kind];
+      expect(meta.labelVi.length).toBeGreaterThan(10);
+      expect(meta.labelEn.length).toBeGreaterThan(10);
+      expect(meta.headingVi).not.toMatch(/[\u2013\u2014]/);
+      expect(meta.headingEn).not.toMatch(/[\u2013\u2014]/);
+
+      const vars = buildDeterministicStarterVariables({
+        kind,
+        orgName: 'Công ty TNHH Công nghệ Sao Việt {{signature, r9}}',
+        orgTaxCode: '0312345678',
+        orgAddress: '28 Nguyễn Thị Minh Khai, Quận 1, TP. Hồ Chí Minh',
+        orgRepresentative: 'Nguyễn Hoàng Nam',
+        crmContact: {
+          name: 'Trần Thị Thu Hà',
+          taxCode: '079095001234',
+          address: 'Quận Bình Thạnh, TP. Hồ Chí Minh',
+        },
+        todayIso: '2026-12-24',
+      });
+
+      const draft = {
+        ...vars,
+        contractNumber: '12/2026/NB-SV',
+        contractValue: kind === 'internal_advance_request' ? '8500000' : null,
+        currency: 'VND' as const,
+      };
+      const clauses = buildStarterContractClauses(draft);
+      expect(clauses.length).toBeGreaterThanOrEqual(4);
+      const fullText = clauses.map((c) => `${c.heading} ${c.body}`).join('\n');
+      expect(fullText).toContain('Luật Giao dịch điện tử 2023');
+      expect(fullText).not.toMatch(/[\u2013\u2014]/);
+      expect(fullText).not.toContain('{{');
+      expect(fullText).not.toContain('}}');
+
+      if (kind === 'internal_advance_request') {
+        expect(fullText).toContain('8.500.000 VND');
+        expect(fullText).toContain('Luật Kế toán 2015');
+      } else if (kind === 'employee_asset_handover') {
+        expect(fullText).toContain('Bộ luật Lao động 2019');
+      } else if (kind === 'internal_employee_nda') {
+        expect(fullText).toContain('bảo mật');
+        expect(vars.expiryDate).toBe('2028-12-24');
+      } else if (kind === 'company_handbook_ack') {
+        expect(fullText).toContain('Nội quy');
+      } else if (kind === 'internal_signing_auth') {
+        expect(fullText).toContain('ủy quyền');
+        expect(vars.expiryDate).toBe('2027-06-24');
+      }
+
+      const rendered = renderStarterContractPdf(draft);
+      expect(Buffer.from(rendered.bytes.subarray(0, 8)).toString('latin1')).toBe('%PDF-1.7');
+      expect(rendered.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(rendered.pageCount).toBeGreaterThanOrEqual(1);
+      expect(rendered.title).not.toContain('{{');
+      expect(rendered.preplacedFields).toHaveLength(6);
+
+      const r1 = rendered.preplacedFields.filter((f) => f.roleKey === 'r1');
+      const r2 = rendered.preplacedFields.filter((f) => f.roleKey === 'r2');
+      expect(r1.map((f) => f.fieldType)).toEqual(['signature', 'date', 'text']);
+      expect(r2.map((f) => f.fieldType)).toEqual(['signature', 'date', 'text']);
     }
   });
 });

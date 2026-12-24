@@ -17,13 +17,13 @@ import {
   renderVnSmeStarterPdf,
 } from '../src/starter-templates.ts';
 
-describe('Vietnam SME 10 offline starter templates (#11263)', () => {
-  it('exposes all 10 curated starter templates with valid metadata, schemas, and zero em dashes', () => {
-    expect(SIGN_VN_SME_STARTER_KEYS).toHaveLength(10);
-    expect(VN_SME_STARTER_TEMPLATES).toHaveLength(10);
+describe('Vietnam SME 15 offline starter templates (#11263, #12488)', () => {
+  it('exposes all 15 curated starter templates with valid metadata, schemas, and zero em dashes', () => {
+    expect(SIGN_VN_SME_STARTER_KEYS).toHaveLength(15);
+    expect(VN_SME_STARTER_TEMPLATES).toHaveLength(15);
 
     const listed = listVnSmeStarterTemplates();
-    expect(listed).toHaveLength(10);
+    expect(listed).toHaveLength(15);
     expect(listed.map((item) => item.key)).toEqual([...SIGN_VN_SME_STARTER_KEYS]);
 
     for (const item of listed) {
@@ -64,6 +64,15 @@ describe('Vietnam SME 10 offline starter templates (#11263)', () => {
 
     const poa = listVnSmeStarterTemplates('corporate');
     expect(poa.map((item) => item.key)).toEqual(['corporate_poa']);
+
+    const internalTeam = listVnSmeStarterTemplates('internal_team');
+    expect(internalTeam.map((item) => item.key)).toEqual([
+      'internal_advance_request',
+      'employee_asset_handover',
+      'internal_employee_nda',
+      'company_handbook_ack',
+      'internal_signing_auth',
+    ]);
   });
 
   it('inspects blank required variables and blank clauses deterministically without AI', () => {
@@ -94,7 +103,7 @@ describe('Vietnam SME 10 offline starter templates (#11263)', () => {
     );
   });
 
-  it('renders valid A4 PDFs with 6 bounded non-overlapping preplacedFields for all 10 templates', () => {
+  it('renders valid A4 PDFs with 6 bounded non-overlapping preplacedFields for all 15 templates', () => {
     for (const key of SIGN_VN_SME_STARTER_KEYS as readonly SignVnSmeStarterKey[]) {
       const rendered = renderVnSmeStarterPdf(key, {
         ten_ben_a: 'Công ty TNHH Ánh Dương {{signature, r9}}',

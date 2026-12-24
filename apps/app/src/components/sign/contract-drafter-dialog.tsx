@@ -59,6 +59,31 @@ interface EditableClauseDraft {
 
 type ContractDrafterCrmContactOption = SignCrmAutofillContact;
 
+type DrafterCategoryFilter = 'all' | 'commercial' | 'internal_team';
+
+const INTERNAL_TEAM_TEMPLATE_KINDS: ReadonlySet<SignStarterTemplateKind> = new Set([
+  'internal_advance_request',
+  'employee_asset_handover',
+  'internal_employee_nda',
+  'company_handbook_ack',
+  'internal_signing_auth',
+]);
+
+const DRAFTER_CATEGORY_ORDER: readonly DrafterCategoryFilter[] = ['all', 'commercial', 'internal_team'];
+
+function drafterCategoryLabelKey(
+  category: DrafterCategoryFilter,
+): 'categoryAll' | 'categoryCommercial' | 'categoryInternalTeam' {
+  switch (category) {
+    case 'all':
+      return 'categoryAll';
+    case 'commercial':
+      return 'categoryCommercial';
+    case 'internal_team':
+      return 'categoryInternalTeam';
+  }
+}
+
 export interface ContractDrafterDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -111,6 +136,7 @@ export function ContractDrafterDialog({
   const common = useTranslations('common');
   const locale = useLocale();
 
+  const [categoryFilter, setCategoryFilter] = useState<DrafterCategoryFilter>('all');
   const [templateKind, setTemplateKind] = useState<SignStarterTemplateKind>(initialKind ?? 'service_agreement');
   const [contractNumber, setContractNumber] = useState('');
   const [partyAName, setPartyAName] = useState(defaultPartyAName);
@@ -145,6 +171,7 @@ export function ContractDrafterDialog({
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (justOpened) {
+      setCategoryFilter('all');
       if (initialKind) {
         setTemplateKind(initialKind);
       }
@@ -324,10 +351,40 @@ export function ContractDrafterDialog({
       </Badge>
     ) : null;
 
+  const filteredTemplateKinds = useMemo(() => {
+    if (categoryFilter === 'internal_team') {
+      return SIGN_STARTER_TEMPLATE_KINDS.filter((kind) => INTERNAL_TEAM_TEMPLATE_KINDS.has(kind));
+    }
+    if (categoryFilter === 'commercial') {
+      return SIGN_STARTER_TEMPLATE_KINDS.filter((kind) => !INTERNAL_TEAM_TEMPLATE_KINDS.has(kind));
+    }
+    return SIGN_STARTER_TEMPLATE_KINDS;
+  }, [categoryFilter]);
+
+  const handleCategoryChange = (nextCategory: DrafterCategoryFilter) => {
+    setCategoryFilter(nextCategory);
+    const nextKinds =
+      nextCategory === 'internal_team'
+        ? SIGN_STARTER_TEMPLATE_KINDS.filter((kind) => INTERNAL_TEAM_TEMPLATE_KINDS.has(kind))
+        : nextCategory === 'commercial'
+          ? SIGN_STARTER_TEMPLATE_KINDS.filter((kind) => !INTERNAL_TEAM_TEMPLATE_KINDS.has(kind))
+          : SIGN_STARTER_TEMPLATE_KINDS;
+    if (nextKinds.length > 0 && !nextKinds.includes(templateKind)) {
+      setTemplateKind(nextKinds[0]!);
+    }
+  };
+
   const applyPrefillResult = (res: SignDrafterPrefillFromBriefResult) => {
     const vars = res.variables;
     if (vars.templateKind && SIGN_STARTER_TEMPLATE_KINDS.includes(vars.templateKind)) {
-      setTemplateKind(vars.templateKind);
+      const prefilledKind = vars.templateKind;
+      setTemplateKind(prefilledKind);
+      if (
+        (categoryFilter === 'internal_team' && !INTERNAL_TEAM_TEMPLATE_KINDS.has(prefilledKind)) ||
+        (categoryFilter === 'commercial' && INTERNAL_TEAM_TEMPLATE_KINDS.has(prefilledKind))
+      ) {
+        setCategoryFilter('all');
+      }
     }
     if (vars.contractNumber) setContractNumber(vars.contractNumber);
     if (vars.partyA) {
@@ -659,6 +716,29 @@ export function ContractDrafterDialog({
             ) : null}
           </div>
 
+          <div className="space-y-2">
+            <div
+              className="flex flex-wrap gap-1.5"
+              role="group"
+              aria-label={t('categoryFilterLabel')}
+              data-testid="drafter-category-bar"
+            >
+              {DRAFTER_CATEGORY_ORDER.map((cat) => (
+                <Button
+                  key={cat}
+                  type="button"
+                  size="sm"
+                  variant={categoryFilter === cat ? 'default' : 'outline'}
+                  className="min-h-11 shrink-0 md:min-h-9"
+                  aria-pressed={categoryFilter === cat}
+                  onClick={() => handleCategoryChange(cat)}
+                  data-testid={`drafter-category-${cat}`}
+                >
+                  {t(drafterCategoryLabelKey(cat))}
+                </Button>
+              ))}
+            </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor="drafter-template-kind">{t('templateKindLabel')}</Label>
@@ -669,7 +749,7 @@ export function ContractDrafterDialog({
                 onChange={(e) => setTemplateKind(e.target.value as SignStarterTemplateKind)}
                 data-testid="drafter-template-kind-select"
               >
-                {SIGN_STARTER_TEMPLATE_KINDS.map((kind) => (
+                {filteredTemplateKinds.map((kind) => (
                   <NativeSelectOption key={kind} value={kind}>
                     {t(`kinds.${kind}`)}
                   </NativeSelectOption>
@@ -738,6 +818,7 @@ export function ContractDrafterDialog({
                 </p>
               ) : null}
             </div>
+          </div>
           </div>
 
           <CrmPartyAutofillBar

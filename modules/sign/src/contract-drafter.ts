@@ -125,6 +125,56 @@ export const STARTER_CONTRACT_TEMPLATES: Readonly<Record<SignStarterTemplateKind
     partyBRoleVi: 'BÊN B (Bên bàn giao / Contractor)',
     requiresValue: true,
   },
+  internal_advance_request: {
+    kind: 'internal_advance_request',
+    labelVi: 'Đề nghị tạm ứng / thanh toán nội bộ',
+    labelEn: 'Internal Advance / Expense Approval',
+    headingVi: 'ĐỀ NGHỊ TẠM ỨNG / THANH TOÁN NỘI BỘ',
+    headingEn: 'INTERNAL ADVANCE & EXPENSE APPROVAL',
+    partyARoleVi: 'BÊN A (Người phê duyệt / Company Approver)',
+    partyBRoleVi: 'BÊN B (Người đề nghị / Employee)',
+    requiresValue: true,
+  },
+  employee_asset_handover: {
+    kind: 'employee_asset_handover',
+    labelVi: 'Biên bản bàn giao tài sản & thiết bị nhân viên',
+    labelEn: 'Employee Asset Handover Minute',
+    headingVi: 'BIÊN BẢN BÀN GIAO TÀI SẢN VÀ THIẾT BỊ NHÂN VIÊN',
+    headingEn: 'EMPLOYEE ASSET & EQUIPMENT HANDOVER MINUTE',
+    partyARoleVi: 'BÊN A (Bên giao tài sản / Company)',
+    partyBRoleVi: 'BÊN B (Bên nhận tài sản / Employee)',
+    requiresValue: false,
+  },
+  internal_employee_nda: {
+    kind: 'internal_employee_nda',
+    labelVi: 'Cam kết bảo mật thông tin nhân sự',
+    labelEn: 'Internal Employee NDA',
+    headingVi: 'CAM KẾT BẢO MẬT THÔNG TIN NHÂN SỰ',
+    headingEn: 'INTERNAL EMPLOYEE NON-DISCLOSURE AGREEMENT',
+    partyARoleVi: 'BÊN A (Công ty / Employer)',
+    partyBRoleVi: 'BÊN B (Nhân sự cam kết / Employee)',
+    requiresValue: false,
+  },
+  company_handbook_ack: {
+    kind: 'company_handbook_ack',
+    labelVi: 'Xác nhận đã đọc & tuân thủ Nội quy công ty',
+    labelEn: 'Company Handbook / Policy Acknowledgement',
+    headingVi: 'XÁC NHẬN ĐÃ ĐỌC VÀ TUÂN THỦ NỘI QUY CÔNG TY',
+    headingEn: 'COMPANY HANDBOOK & POLICY ACKNOWLEDGEMENT',
+    partyARoleVi: 'BÊN A (Công ty / Employer)',
+    partyBRoleVi: 'BÊN B (Nhân viên xác nhận / Employee)',
+    requiresValue: false,
+  },
+  internal_signing_auth: {
+    kind: 'internal_signing_auth',
+    labelVi: 'Giấy ủy quyền ký duyệt nội bộ có thời hạn',
+    labelEn: 'Time-Bounded Internal Signing Authorization',
+    headingVi: 'GIẤY ỦY QUYỀN KÝ DUYỆT NỘI BỘ CÓ THỜI HẠN',
+    headingEn: 'TIME-BOUNDED INTERNAL SIGNING AUTHORIZATION',
+    partyARoleVi: 'BÊN A (Người ủy quyền / Legal Representative)',
+    partyBRoleVi: 'BÊN B (Nhân sự được ủy quyền / Authorized Employee)',
+    requiresValue: false,
+  },
 };
 
 export const STARTER_TEMPLATE_CATALOG: readonly SignStarterCatalogItem[] = [
@@ -245,6 +295,71 @@ export const STARTER_TEMPLATE_CATALOG: readonly SignStarterCatalogItem[] = [
     defaultFieldsCount: 6,
     featuredOrder: 9,
   },
+  {
+    kind: 'internal_advance_request',
+    category: 'internal_team',
+    labelVi: 'Đề nghị tạm ứng / thanh toán nội bộ',
+    labelEn: 'Internal Advance / Expense Approval',
+    descriptionVi: 'Phiếu đề nghị tạm ứng công tác phí hoặc thanh toán chi phí nội bộ cho nhân viên kèm hạn hoàn ứng và chữ ký duyệt.',
+    descriptionEn: 'Internal employee advance or expense reimbursement request with purpose, amount, settlement deadline, and approval fields.',
+    estimatedMinutes: 2,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 10,
+  },
+  {
+    kind: 'employee_asset_handover',
+    category: 'internal_team',
+    labelVi: 'Biên bản bàn giao tài sản & thiết bị nhân viên',
+    labelEn: 'Employee Asset Handover Minute',
+    descriptionVi: 'Biên bản bàn giao máy tính, điện thoại, thẻ ra vào và thiết bị làm việc cho nhân viên kèm trách nhiệm bảo quản, hoàn trả.',
+    descriptionEn: 'Documents company laptop, phone, badge, or equipment issued to an employee with condition and return terms.',
+    estimatedMinutes: 2,
+    requiresValue: false,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 11,
+  },
+  {
+    kind: 'internal_employee_nda',
+    category: 'internal_team',
+    labelVi: 'Cam kết bảo mật thông tin nhân sự',
+    labelEn: 'Internal Employee NDA',
+    descriptionVi: 'Cam kết bảo mật dữ liệu khách hàng, bảng giá, mã nguồn và tài liệu nội bộ dành cho nhân viên theo Bộ luật Lao động 2019.',
+    descriptionEn: 'Internal employee NDA protecting customer lists, pricing, source code, and internal trade secrets.',
+    estimatedMinutes: 2,
+    requiresValue: false,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 12,
+  },
+  {
+    kind: 'company_handbook_ack',
+    category: 'internal_team',
+    labelVi: 'Xác nhận đã đọc & tuân thủ Nội quy công ty',
+    labelEn: 'Company Handbook / Policy Acknowledgement',
+    descriptionVi: 'Biên bản xác nhận nhân viên đã tiếp nhận, đọc hiểu và cam kết tuân thủ Nội quy công ty và chính sách bảo mật.',
+    descriptionEn: 'Confirms the employee received, read, and agrees to comply with the company handbook and internal policies.',
+    estimatedMinutes: 1,
+    requiresValue: false,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 13,
+  },
+  {
+    kind: 'internal_signing_auth',
+    category: 'internal_team',
+    labelVi: 'Giấy ủy quyền ký duyệt nội bộ có thời hạn',
+    labelEn: 'Time-Bounded Internal Signing Authorization',
+    descriptionVi: 'Ủy quyền nội bộ có thời hạn và hạn mức rõ ràng để quản lý hoặc kế toán thay mặt ký duyệt chứng từ khi Giám đốc đi công tác.',
+    descriptionEn: 'Time-bounded internal signing authorization with clear scope and approval cap for managers or accountants.',
+    estimatedMinutes: 2,
+    requiresValue: false,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 14,
+  },
 ];
 
 export interface StarterCrmContactContext {
@@ -275,6 +390,11 @@ const DEFAULT_STARTER_SCOPE_VI: Readonly<Record<SignStarterTemplateKind, string>
   goods_purchase: 'Mua bán, cung ứng hàng hóa đúng chủng loại, số lượng, chất lượng và lịch giao nhận theo đơn đặt hàng giữa hai bên.',
   business_cooperation: 'Hợp tác kinh doanh, phân phối sản phẩm hoặc làm đại lý thương mại, phân chia doanh thu/hoa hồng và đối soát định kỳ giữa hai bên.',
   combined_acceptance_liquidation: 'Nghiệm thu hoàn tất hạng mục bàn giao theo hợp đồng gốc, chốt số tiền quyết toán kèm hóa đơn GTGT và thanh lý hợp đồng.',
+  internal_advance_request: 'Đề nghị tạm ứng công tác phí hoặc thanh toán chi phí vận hành nội bộ, cam kết hoàn ứng và nộp đủ chứng từ kế toán đúng hạn.',
+  employee_asset_handover: 'Bàn giao máy tính làm việc, phụ kiện và thẻ ra vào cho nhân viên sử dụng phục vụ công việc và hoàn trả nguyên trạng khi kết thúc.',
+  internal_employee_nda: 'Cam kết bảo mật danh sách khách hàng, bảng giá, mã nguồn, tài liệu kỹ thuật và thông tin tài chính nội bộ của doanh nghiệp.',
+  company_handbook_ack: 'Xác nhận đã tiếp nhận, đọc hiểu và cam kết tuân thủ Nội quy lao động, chính sách làm việc và quy định bảo mật của công ty.',
+  internal_signing_auth: 'Ủy quyền ký duyệt phiếu chi nội bộ, biên bản bàn giao và đơn đặt hàng trong phạm vi và thời hạn xác định.',
 };
 
 export function addMonthsToIsoDate(isoDate: string, months: number): string | null {
@@ -318,11 +438,16 @@ export function buildDeterministicStarterVariables(
   const defaultExpiryMonths =
     input.kind === 'office_house_lease' || input.kind === 'business_cooperation'
       ? 12
-      : input.kind === 'acceptance_minutes' ||
-          input.kind === 'liquidation_minutes' ||
-          input.kind === 'combined_acceptance_liquidation'
-        ? null
-        : 6;
+      : input.kind === 'internal_employee_nda'
+        ? 24
+        : input.kind === 'acceptance_minutes' ||
+            input.kind === 'liquidation_minutes' ||
+            input.kind === 'combined_acceptance_liquidation' ||
+            input.kind === 'internal_advance_request' ||
+            input.kind === 'employee_asset_handover' ||
+            input.kind === 'company_handbook_ack'
+          ? null
+          : 6;
   const expiryDate = defaultExpiryMonths ? addMonthsToIsoDate(todayIso, defaultExpiryMonths) : null;
 
   return {
@@ -584,6 +709,107 @@ export function buildStarterContractClauses(input: SignContractDraftVariables): 
       );
       break;
     }
+
+    case 'internal_advance_request':
+      baseClauses.push(
+        {
+          heading: 'Điều 1. Nội dung và Số tiền đề nghị tạm ứng / thanh toán (Purpose & Amount)',
+          body: formattedValue
+            ? `Ngày lập đề nghị: ${effectiveDate}. Người đề nghị trình duyệt khoản tạm ứng / thanh toán nội bộ cho nội dung: ${scope} với tổng số tiền là ${formattedValue}.`
+            : `Ngày lập đề nghị: ${effectiveDate}. Người đề nghị trình duyệt khoản tạm ứng / thanh toán nội bộ cho nội dung: ${scope} theo bảng kê chi tiết đính kèm.`,
+        },
+        {
+          heading: 'Điều 2. Chứng từ kế toán và Thời hạn hoàn ứng (Receipts & Settlement Deadline)',
+          body: expiryDate
+            ? `Người đề nghị cam kết sử dụng khoản chi đúng mục đích đã duyệt và nộp đủ hóa đơn, chứng từ hợp lệ cho bộ phận kế toán chậm nhất đến ngày ${expiryDate}, đồng thời hoàn trả số tiền chưa sử dụng hết (nếu có).`
+            : 'Người đề nghị cam kết sử dụng khoản chi đúng mục đích đã duyệt và nộp đủ hóa đơn, chứng từ hợp lệ cho bộ phận kế toán trong vòng 07 ngày làm việc sau khi hoàn tất công việc.',
+        },
+        {
+          heading: 'Điều 3. Hiệu lực phê duyệt nội bộ (Internal Approval Effect)',
+          body: 'Phiếu đề nghị có hiệu lực chi trả khi có chữ ký điện tử của người đề nghị và người phê duyệt theo quy chế tài chính nội bộ và Luật Kế toán 2015.',
+        },
+      );
+      break;
+
+    case 'employee_asset_handover':
+      baseClauses.push(
+        {
+          heading: 'Điều 1. Danh mục tài sản, thiết bị bàn giao (Handed-Over Assets)',
+          body: formattedValue
+            ? `Ngày bàn giao: ${effectiveDate}. Công ty bàn giao cho nhân viên sử dụng tài sản, thiết bị: ${scope} (giá trị tham chiếu: ${formattedValue}). Hai bên đã kiểm tra thực tế và xác nhận tài sản hoạt động bình thường tại thời điểm bàn giao.`
+            : `Ngày bàn giao: ${effectiveDate}. Công ty bàn giao cho nhân viên sử dụng tài sản, thiết bị: ${scope}. Hai bên đã kiểm tra thực tế và xác nhận tài sản hoạt động bình thường tại thời điểm bàn giao.`,
+        },
+        {
+          heading: 'Điều 2. Nghĩa vụ bảo quản và sử dụng đúng mục đích (Custody & Proper Use)',
+          body: 'Nhân viên sử dụng tài sản đúng mục đích công việc, giữ gìn cẩn thận, không tự ý cho mượn hoặc chuyển giao cho bên thứ ba, và thông báo ngay cho quản lý trong vòng 24 giờ nếu phát sinh hư hỏng hoặc mất mát.',
+        },
+        {
+          heading: 'Điều 3. Hoàn trả tài sản (Asset Return)',
+          body: expiryDate
+            ? `Nhân viên hoàn trả đầy đủ tài sản kèm phụ kiện khi đến hạn thu hồi (${expiryDate}), khi điều chuyển vị trí hoặc khi chấm dứt hợp đồng lao động theo Bộ luật Lao động 2019.`
+            : 'Nhân viên hoàn trả đầy đủ tài sản kèm phụ kiện theo yêu cầu của công ty khi điều chuyển vị trí hoặc khi chấm dứt hợp đồng lao động theo Bộ luật Lao động 2019.',
+        },
+      );
+      break;
+
+    case 'internal_employee_nda':
+      baseClauses.push(
+        {
+          heading: 'Điều 1. Phạm vi thông tin bảo mật nhân sự (Confidential Information Scope)',
+          body: `Kể từ ngày ${effectiveDate}, nhân sự cam kết bảo mật toàn bộ thông tin nội bộ được tiếp cận trong quá trình làm việc, bao gồm: ${scope}.`,
+        },
+        {
+          heading: 'Điều 2. Nghĩa vụ bảo vệ dữ liệu và giới hạn chia sẻ (Data Protection & Non-Disclosure)',
+          body: 'Nhân sự chỉ sử dụng thông tin mật cho nhiệm vụ được phân công, không sao chép ra thiết bị cá nhân hoặc tiết lộ cho bên thứ ba khi chưa được Ban Giám đốc chấp thuận bằng văn bản.',
+        },
+        {
+          heading: 'Điều 3. Thời hạn bảo mật và Hoàn trả tài liệu (Survival & Return of Materials)',
+          body: expiryDate
+            ? `Cam kết bảo mật có hiệu lực từ ngày ${effectiveDate} đến ngày ${expiryDate} và tiếp tục duy trì sau khi chấm dứt làm việc. Nhân sự có nghĩa vụ bàn giao, xóa bỏ toàn bộ bản sao tài liệu mật khi nghỉ việc theo Bộ luật Lao động 2019.`
+            : `Cam kết bảo mật có hiệu lực từ ngày ${effectiveDate} trong suốt thời gian làm việc và tối thiểu 24 tháng sau khi chấm dứt làm việc. Nhân sự có nghĩa vụ bàn giao, xóa bỏ toàn bộ bản sao tài liệu mật khi nghỉ việc.`,
+        },
+      );
+      break;
+
+    case 'company_handbook_ack':
+      baseClauses.push(
+        {
+          heading: 'Điều 1. Xác nhận tiếp nhận và đọc hiểu Nội quy công ty (Handbook Receipt)',
+          body: `Vào ngày ${effectiveDate}, nhân viên xác nhận đã nhận và đọc hiểu đầy đủ nội dung Nội quy lao động, sổ tay nhân viên và chính sách nội bộ: ${scope}.`,
+        },
+        {
+          heading: 'Điều 2. Cam kết tuân thủ quy định làm việc (Compliance Commitment)',
+          body: 'Nhân viên cam kết tuân thủ quy định về thời giờ làm việc, kỷ luật lao động, bảo mật thông tin, sử dụng tài sản công ty và quy trình phê duyệt nội bộ theo Bộ luật Lao động 2019.',
+        },
+        {
+          heading: 'Điều 3. Hiệu lực và cập nhật chính sách (Policy Updates)',
+          body: expiryDate
+            ? `Bản xác nhận áp dụng từ ngày ${effectiveDate} (kỳ rà soát tiếp theo: ${expiryDate}) và được lưu trữ điện tử trong hồ sơ nhân sự.`
+            : `Bản xác nhận áp dụng từ ngày ${effectiveDate} và được lưu trữ điện tử trong hồ sơ nhân sự. Công ty sẽ thông báo trước khi cập nhật chính sách mới.`,
+        },
+      );
+      break;
+
+    case 'internal_signing_auth':
+      baseClauses.push(
+        {
+          heading: 'Điều 1. Phạm vi và Hạn mức ủy quyền ký duyệt nội bộ (Delegation Scope & Limit)',
+          body: formattedValue
+            ? `Người ủy quyền giao cho nhân sự được ủy quyền thay mặt ký duyệt trong phạm vi: ${scope}, với hạn mức phê duyệt tối đa là ${formattedValue}.`
+            : `Người ủy quyền giao cho nhân sự được ủy quyền thay mặt ký duyệt trong phạm vi: ${scope} theo quy chế phân quyền nội bộ của công ty.`,
+        },
+        {
+          heading: 'Điều 2. Thời hạn hiệu lực và Không ủy quyền lại (Validity Period & Non-Subdelegation)',
+          body: expiryDate
+            ? `Giấy ủy quyền có hiệu lực từ ngày ${effectiveDate} đến hết ngày ${expiryDate} hoặc cho đến khi có thông báo thu hồi bằng văn bản. Người được ủy quyền không được ủy quyền lại cho bên thứ ba.`
+            : `Giấy ủy quyền có hiệu lực từ ngày ${effectiveDate} trong thời hạn tối đa 06 tháng hoặc cho đến khi có thông báo thu hồi bằng văn bản. Người được ủy quyền không được ủy quyền lại cho bên thứ ba.`,
+        },
+        {
+          heading: 'Điều 3. Nghĩa vụ báo cáo và Trách nhiệm (Reporting & Accountability)',
+          body: 'Người được ủy quyền có trách nhiệm kiểm tra tính hợp lệ của hồ sơ trước khi ký, báo cáo định kỳ các chứng từ đã duyệt và chịu trách nhiệm đối với mọi hành vi vượt quá phạm vi hoặc hạn mức ủy quyền theo Bộ luật Dân sự 2015 và Luật Doanh nghiệp 2020.',
+        },
+      );
+      break;
   }
 
   const custom: Array<{ heading: string; body: string }> = (input.customClauses ?? []).map(
@@ -958,6 +1184,9 @@ export function renderStarterContractPdf(
   const nameStartY = boxBottom - 14;
   leftNameLines.forEach((line, idx) => drawCenteredColLine(leftX, nameStartY - idx * 12, line, 'bold', 9));
   rightNameLines.forEach((line, idx) => drawCenteredColLine(rightX, nameStartY - idx * 12, line, 'bold', 9));
+  const textTagY = Math.max(MARGIN + 20, nameStartY - maxNameRows * 12);
+  cursor.page.text(leftX + 16, textTagY, '{{text, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+  cursor.page.text(rightX + 16, textTagY, '{{text, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
 
   const totalPages = cursor.doc.pages.length;
   const footerLeft = `${partyAName} - ${meta.labelVi} (${contractRef})`;
@@ -1332,6 +1561,9 @@ export function renderFollowupContractPdf(
   const nameStartY = boxBottom - 14;
   leftNameLines.forEach((line, idx) => drawCenteredColLine(leftX, nameStartY - idx * 12, line, 'bold', 9));
   rightNameLines.forEach((line, idx) => drawCenteredColLine(rightX, nameStartY - idx * 12, line, 'bold', 9));
+  const textTagY = Math.max(MARGIN + 20, nameStartY - maxNameRows * 12);
+  cursor.page.text(leftX + 16, textTagY, '{{text, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+  cursor.page.text(rightX + 16, textTagY, '{{text, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
 
   const totalPages = cursor.doc.pages.length;
   const footerLeft = `${orgName} - ${meta.labelVi} (${docRef})`;

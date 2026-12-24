@@ -100,7 +100,7 @@ describe('renderStarterContractPdf and Vietnamese SME templates (#3822)', () => 
     expect(() => formatContractDecimalAmount('-100', 'VND')).toThrow();
   });
 
-  it('renders deterministic A4 PDFs across all 9 starter templates, embeds r1/r2 tags, neutralizes user/AI {{tags}}, and emits zero em/en dashes', () => {
+  it('renders deterministic A4 PDFs across all 14 starter templates, embeds r1/r2 tags, neutralizes user/AI {{tags}}, and emits zero em/en dashes', () => {
     expect(SIGN_STARTER_TEMPLATE_KINDS).toEqual([
       'service_agreement',
       'office_house_lease',
@@ -111,6 +111,11 @@ describe('renderStarterContractPdf and Vietnamese SME templates (#3822)', () => 
       'goods_purchase',
       'business_cooperation',
       'combined_acceptance_liquidation',
+      'internal_advance_request',
+      'employee_asset_handover',
+      'internal_employee_nda',
+      'company_handbook_ack',
+      'internal_signing_auth',
     ]);
 
     for (const kind of SIGN_STARTER_TEMPLATE_KINDS as readonly SignStarterTemplateKind[]) {

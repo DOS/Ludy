@@ -45,6 +45,7 @@ const CATEGORY_ORDER: readonly CategoryFilter[] = [
   'freelance',
   'amendment',
   'corporate',
+  'internal_team',
 ];
 
 const FALLBACK_VN_SME_STARTERS: readonly SignVnSmeStarterItem[] = [
@@ -291,6 +292,124 @@ const FALLBACK_VN_SME_STARTERS: readonly SignVnSmeStarterItem[] = [
       { key: 'thoi_han_uy_quyen', labelVi: 'Thời hạn ủy quyền', labelEn: 'Validity period', required: true, example: 'Đến hết ngày 2027-06-30', sourceHint: 'manual' },
     ],
   },
+  {
+    key: 'internal_advance_request',
+    title: 'Đề nghị tạm ứng / thanh toán nội bộ',
+    titleEn: 'Internal Advance / Expense Approval',
+    category: 'internal_team',
+    description:
+      'Phiếu đề nghị tạm ứng công tác phí, mua sắm hoặc thanh toán chi phí nội bộ cho nhân viên SME kèm hạn hoàn ứng và duyệt chi.',
+    descriptionEn:
+      'Internal employee advance or expense reimbursement request with purpose, VND amount, settlement deadline, and manager approval.',
+    legalBasis: 'Luật Kế toán 2015, Thông tư 133/2016/TT-BTC và Luật Giao dịch điện tử 2023',
+    disclaimerVi:
+      'Lưu ý: Mẫu hợp đồng tham khảo dành cho doanh nghiệp nhỏ và vừa tại Việt Nam, không thay thế tư vấn pháp lý chuyên sâu.',
+    disclaimerEn:
+      'Notice: Reference template for Vietnam SMEs; does not constitute legal advice.',
+    drafterKind: 'internal_advance_request',
+    variableCount: 13,
+    fieldCount: 6,
+    roleCount: 2,
+    variables: [
+      { key: 'noi_dung_chi', labelVi: 'Nội dung tạm ứng / chi phí thanh toán', labelEn: 'Advance or expense purpose', required: true, example: 'Tạm ứng công tác phí gặp khách hàng tại Đà Nẵng', sourceHint: 'manual' },
+      { key: 'so_tien_tam_ung', labelVi: 'Số tiền đề nghị (VND)', labelEn: 'Requested amount (VND)', required: true, example: '8.500.000 VND', sourceHint: 'manual' },
+      { key: 'thoi_han_hoan_ung', labelVi: 'Thời hạn quyết toán / hoàn ứng', labelEn: 'Settlement deadline', required: true, example: 'Trong vòng 07 ngày làm việc', sourceHint: 'manual' },
+    ],
+  },
+  {
+    key: 'employee_asset_handover',
+    title: 'Biên bản bàn giao tài sản & thiết bị nhân viên',
+    titleEn: 'Employee Asset Handover Minute',
+    category: 'internal_team',
+    description:
+      'Ghi nhận bàn giao máy tính, điện thoại, thẻ ra vào và thiết bị làm việc cho nhân viên: số serial, tình trạng, giá trị và trách nhiệm bảo quản.',
+    descriptionEn:
+      'Documents company laptop, phone, badge, or equipment issued to an employee with condition, value, and custody responsibilities.',
+    legalBasis: 'Bộ luật Dân sự 2015, Bộ luật Lao động 2019 và Luật Giao dịch điện tử 2023',
+    disclaimerVi:
+      'Lưu ý: Mẫu hợp đồng tham khảo dành cho doanh nghiệp nhỏ và vừa tại Việt Nam, không thay thế tư vấn pháp lý chuyên sâu.',
+    disclaimerEn:
+      'Notice: Reference template for Vietnam SMEs; does not constitute legal advice.',
+    drafterKind: 'employee_asset_handover',
+    variableCount: 12,
+    fieldCount: 6,
+    roleCount: 2,
+    variables: [
+      { key: 'danh_muc_thiet_bi', labelVi: 'Danh mục tài sản, mã tài sản / số serial', labelEn: 'Asset list & serial numbers', required: true, example: '01 Laptop MacBook Air M3 kèm sạc và thẻ ra vào', sourceHint: 'manual' },
+      { key: 'tinh_trang_thiet_bi', labelVi: 'Tình trạng tài sản khi bàn giao', labelEn: 'Condition at handover', required: true, example: 'Mới 98%, hoạt động bình thường', sourceHint: 'manual' },
+    ],
+  },
+  {
+    key: 'internal_employee_nda',
+    title: 'Cam kết bảo mật thông tin nhân sự',
+    titleEn: 'Internal Employee NDA',
+    category: 'internal_team',
+    description:
+      'Cam kết bảo mật dữ liệu khách hàng, bảng giá, mã nguồn, tài liệu tài chính và bí mật kinh doanh dành cho nhân sự nội bộ.',
+    descriptionEn:
+      'Employee confidentiality commitment protecting customer lists, pricing, source code, financial data, and internal trade secrets.',
+    legalBasis: 'Bộ luật Lao động 2019, Bộ luật Dân sự 2015 và Luật Giao dịch điện tử 2023',
+    disclaimerVi:
+      'Lưu ý: Mẫu hợp đồng tham khảo dành cho doanh nghiệp nhỏ và vừa tại Việt Nam, không thay thế tư vấn pháp lý chuyên sâu.',
+    disclaimerEn:
+      'Notice: Reference template for Vietnam SMEs; does not constitute legal advice.',
+    drafterKind: 'internal_employee_nda',
+    variableCount: 12,
+    fieldCount: 6,
+    roleCount: 2,
+    variables: [
+      { key: 'vi_tri_cong_tac', labelVi: 'Vị trí công tác / Bộ phận', labelEn: 'Role / Department', required: true, example: 'Chuyên viên kinh doanh - Phòng Kinh doanh', sourceHint: 'manual' },
+      { key: 'pham_vi_thong_tin_mat', labelVi: 'Phạm vi thông tin bảo mật', labelEn: 'Confidential information scope', required: true, example: 'Danh sách khách hàng CRM, bảng giá và tài liệu kỹ thuật', sourceHint: 'manual' },
+      { key: 'thoi_han_bao_mat', labelVi: 'Thời hạn bảo mật sau khi nghỉ việc', labelEn: 'Post-employment confidentiality period', required: true, example: '24 tháng kể từ ngày chấm dứt làm việc', sourceHint: 'manual' },
+    ],
+  },
+  {
+    key: 'company_handbook_ack',
+    title: 'Xác nhận đã đọc & tuân thủ Nội quy công ty',
+    titleEn: 'Company Handbook / Policy Acknowledgement',
+    category: 'internal_team',
+    description:
+      'Biên bản xác nhận nhân viên mới hoặc toàn công ty đã tiếp nhận, đọc hiểu và cam kết tuân thủ Nội quy lao động, chính sách làm việc và bảo mật.',
+    descriptionEn:
+      'Onboarding or annual policy acknowledgement confirming the employee received, read, and agrees to follow the company handbook.',
+    legalBasis: 'Bộ luật Lao động 2019 và Luật Giao dịch điện tử 2023',
+    disclaimerVi:
+      'Lưu ý: Mẫu hợp đồng tham khảo dành cho doanh nghiệp nhỏ và vừa tại Việt Nam, không thay thế tư vấn pháp lý chuyên sâu.',
+    disclaimerEn:
+      'Notice: Reference template for Vietnam SMEs; does not constitute legal advice.',
+    drafterKind: 'company_handbook_ack',
+    variableCount: 11,
+    fieldCount: 6,
+    roleCount: 2,
+    variables: [
+      { key: 'phien_ban_noi_quy', labelVi: 'Tên và phiên bản Nội quy / Chính sách', labelEn: 'Handbook / policy version', required: true, example: 'Nội quy lao động & Sổ tay nhân viên phiên bản 2026.1', sourceHint: 'manual' },
+      { key: 'vi_tri_cong_tac', labelVi: 'Vị trí công tác / Bộ phận', labelEn: 'Role / Department', required: true, example: 'Kỹ sư phần mềm - Phòng Kỹ thuật', sourceHint: 'manual' },
+    ],
+  },
+  {
+    key: 'internal_signing_auth',
+    title: 'Giấy ủy quyền ký duyệt nội bộ có thời hạn',
+    titleEn: 'Time-Bounded Internal Signing Authorization',
+    category: 'internal_team',
+    description:
+      'Ủy quyền nội bộ có giới hạn thời gian và hạn mức để quản lý hoặc kế toán thay mặt Giám đốc ký duyệt đề nghị chi, biên bản bàn giao hoặc đơn hàng.',
+    descriptionEn:
+      'Time-bounded internal delegation allowing a manager or accountant to approve expenses, handovers, or orders up to a clear limit.',
+    legalBasis: 'Bộ luật Dân sự 2015, Luật Doanh nghiệp 2020 và Luật Giao dịch điện tử 2023',
+    disclaimerVi:
+      'Lưu ý: Mẫu hợp đồng tham khảo dành cho doanh nghiệp nhỏ và vừa tại Việt Nam, không thay thế tư vấn pháp lý chuyên sâu.',
+    disclaimerEn:
+      'Notice: Reference template for Vietnam SMEs; does not constitute legal advice.',
+    drafterKind: 'internal_signing_auth',
+    variableCount: 12,
+    fieldCount: 6,
+    roleCount: 2,
+    variables: [
+      { key: 'pham_vi_ky_duyet', labelVi: 'Phạm vi chứng từ / hồ sơ được ký duyệt', labelEn: 'Authorized signing scope', required: true, example: 'Ký duyệt phiếu đề nghị tạm ứng và biên bản bàn giao', sourceHint: 'manual' },
+      { key: 'han_muc_duyet', labelVi: 'Hạn mức phê duyệt tối đa (VND)', labelEn: 'Maximum approval limit (VND)', required: true, example: '50.000.000 VND / giao dịch', sourceHint: 'manual' },
+      { key: 'thoi_han_uy_quyen', labelVi: 'Thời hạn hiệu lực ủy quyền', labelEn: 'Authorization validity period', required: true, example: 'Từ ngày 2026-12-24 đến hết ngày 2027-06-30', sourceHint: 'manual' },
+    ],
+  },
 ];
 
 export interface SignStarterTemplatesDialogProps {
@@ -310,7 +429,8 @@ type CategoryTranslationKey =
   | 'categoryLease'
   | 'categoryFreelance'
   | 'categoryAmendment'
-  | 'categoryCorporate';
+  | 'categoryCorporate'
+  | 'categoryInternalTeam';
 
 function categoryTranslationKey(category: CategoryFilter): CategoryTranslationKey {
   switch (category) {
@@ -332,6 +452,8 @@ function categoryTranslationKey(category: CategoryFilter): CategoryTranslationKe
       return 'categoryAmendment';
     case 'corporate':
       return 'categoryCorporate';
+    case 'internal_team':
+      return 'categoryInternalTeam';
   }
 }
 
@@ -496,6 +618,11 @@ export function SignStarterTemplatesDialog({
           'dau_viec_ban_giao',
           'danh_muc_hang_hoa',
           'pham_vi_uy_quyen',
+          'noi_dung_chi',
+          'danh_muc_thiet_bi',
+          'pham_vi_thong_tin_mat',
+          'phien_ban_noi_quy',
+          'pham_vi_ky_duyet',
         ]) {
           if (item.variables.some((v) => v.key === candidate)) {
             setIfPresent(candidate, vars.scopeSummary);
@@ -511,6 +638,9 @@ export function SignStarterTemplatesDialog({
           'tien_thue_thang',
           'thu_lao_khoan',
           'tong_gia_tri_quyet_toan',
+          'so_tien_tam_ung',
+          'gia_tri_tai_san',
+          'han_muc_duyet',
         ]) {
           if (item.variables.some((v) => v.key === candidate)) {
             setIfPresent(candidate, formatted);
