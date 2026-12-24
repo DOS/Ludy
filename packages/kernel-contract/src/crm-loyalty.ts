@@ -76,6 +76,8 @@ export const zLoyaltyTierView = z.strictObject({
   windowMode: zLoyaltyWindowMode,
   accentColor: zLoyaltyAccentColor,
   position: z.number().int().min(0),
+  priceListId: zId.nullable().optional(),
+  priceListName: z.string().nullable().optional(),
 });
 export type LoyaltyTierView = z.infer<typeof zLoyaltyTierView>;
 
@@ -92,6 +94,7 @@ export const zLoyaltyTierSaveItem = z.strictObject({
   name: z.string().trim().min(1).max(LOYALTY_TIER_NAME_MAX),
   minSpend: zLoyaltyTierMinSpend,
   accentColor: zLoyaltyAccentColor,
+  priceListId: zId.nullable().optional(),
 });
 export type LoyaltyTierSaveItem = z.infer<typeof zLoyaltyTierSaveItem>;
 

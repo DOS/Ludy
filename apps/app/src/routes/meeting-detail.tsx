@@ -56,6 +56,7 @@ import { MeetingAskThis } from '../components/meeting-ask-this.tsx';
 import { MeetingOpenPoints } from '../components/meeting-open-points.tsx';
 import { MeetingProcedure } from '../components/meeting-procedure.tsx';
 import { MeetingCoachingScorecard } from '../components/meeting-coaching-scorecard.tsx';
+import { MeetingPlaybookStudio } from '../components/meeting-playbook-studio.tsx';
 import { MeetingSalesInsight } from '../components/meeting-sales-insight.tsx';
 import { MeetingNotes } from '../components/meeting-notes.tsx';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -2025,6 +2026,21 @@ export function MeetingDetailPage() {
                 minutesTemplate={meeting.minutesTemplate}
                 redactedEpoch={redactedEpoch}
                 {...(audioUrl || videoUrl ? { onSeek: seekTo } : {})}
+              />
+            )}
+            {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && (
+              <MeetingPlaybookStudio
+                key={`playbook-studio-${slug}-${id}`}
+                slug={slug}
+                userId={meQuery.data?.userId ?? null}
+                meetingId={id}
+                meetingTitle={meeting.title}
+                summaryTemplate={meeting.summaryTemplate}
+                isRecorder={meeting.isRecorder}
+                orgRole={orgQuery.data.role}
+                publishedSummary={resultsData?.published?.summary ?? null}
+                draftSummary={meeting.isRecorder ? (resultsData?.draft?.summary ?? null) : null}
+                installedModules={installedModules()}
               />
             )}
           </TabsContent>

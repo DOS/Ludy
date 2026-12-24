@@ -56,6 +56,7 @@ import {
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
 import { SignMonthlyValueStrip } from '../components/sign/SignMonthlyValueStrip.tsx';
+import { OnboardingPacketDrawer, OnboardingPacketProgressStrip } from '../components/sign/onboarding-packet-drawer.tsx';
 import { SignShortcutsDialog } from '../components/sign/SignShortcutsDialog.tsx';
 import {
   SignSignerProgressPanel,
@@ -214,6 +215,11 @@ const BulkArchiveExternalDialog = lazy(() =>
 const SignCounterKioskQueueDialog = lazy(() =>
   import('../components/sign/sign-counter-kiosk-queue-dialog.tsx').then((m) => ({
     default: m.SignCounterKioskQueueDialog,
+  })),
+);
+const PolicyAckTrackerDialog = lazy(() =>
+  import('../components/sign/policy-ack-tracker.tsx').then((m) => ({
+    default: m.PolicyAckTrackerDialog,
   })),
 );
 
@@ -2701,8 +2707,12 @@ export function SignEnvelopesPage() {
   const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
+  const [policyTrackerOpen, setPolicyTrackerOpen] = useState(false);
+  const [onboardingPacketOpen, setOnboardingPacketOpen] = useState(false);
   const mountAnalyticsDrawer = useEverOpened(analyticsOpen);
   const mountFieldResponsesDrawer = useEverOpened(fieldResponsesOpen);
+  const mountPolicyTracker = useEverOpened(policyTrackerOpen);
+  const mountOnboardingPacketDrawer = useEverOpened(onboardingPacketOpen);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
   const toolsMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -3143,7 +3153,9 @@ export function SignEnvelopesPage() {
     Boolean(voidTarget) ||
     Boolean(kioskQueueState) ||
     analyticsOpen ||
-    fieldResponsesOpen;
+    fieldResponsesOpen ||
+    policyTrackerOpen ||
+    onboardingPacketOpen;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
@@ -4191,6 +4203,12 @@ export function SignEnvelopesPage() {
                 >
                   {t('teamDigest.openButton')}
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setPolicyTrackerOpen(true)}
+                  data-testid="sign-open-policy-tracker-btn"
+                >
+                  {t('policyTracker.openButton')}
+                </DropdownMenuItem>
                 {canWriteSign ? (
                   <>
                     <DropdownMenuSeparator />
@@ -4281,6 +4299,12 @@ export function SignEnvelopesPage() {
                         data-testid="sign-create-from-templates-item"
                       >
                         {t('dashboardV2.createFromTemplates')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => setOnboardingPacketOpen(true)}
+                        data-testid="sign-create-onboarding-packet-item"
+                      >
+                        {t('dashboardV2.createOnboardingPacket')}
                       </DropdownMenuItem>
                       {slug ? (
                         <DropdownMenuItem
@@ -4501,6 +4525,13 @@ export function SignEnvelopesPage() {
         renewals={renewalItems}
         deposits={depositItems}
         envelopes={allEnvelopesQuery.data?.items}
+      />
+
+      <OnboardingPacketProgressStrip
+        envelopes={allEnvelopesQuery.data?.items ?? items}
+        slug={slug}
+        canAskVy={canAskVy}
+        onOpenDrawer={canWriteSign ? () => setOnboardingPacketOpen(true) : undefined}
       />
 
       <SignFoldersBar
@@ -6026,6 +6057,33 @@ export function SignEnvelopesPage() {
             canAskVy={canAskVy}
           />
         </Suspense>
+      ) : null}
+      {mountPolicyTracker ? (
+        <Suspense fallback={null}>
+          <PolicyAckTrackerDialog
+            open={policyTrackerOpen}
+            onOpenChange={setPolicyTrackerOpen}
+            envelopes={allEnvelopesQuery.data?.items ?? overviewEnvelopes}
+            slug={slug}
+            orgName={currentOrgInfo?.name ?? null}
+            hasMore={(allEnvelopesQuery.data?.items ?? overviewEnvelopes).length >= 100}
+            canManage={canWriteSign}
+            canCopyIndividualLink={(env) => canManageEnvelope(env) && isEnvelopeNotExpired(env)}
+            onCopyIndividualLink={handleCopyZaloReminder}
+          />
+        </Suspense>
+      ) : null}
+      {mountOnboardingPacketDrawer ? (
+        <OnboardingPacketDrawer
+          open={onboardingPacketOpen}
+          onOpenChange={setOnboardingPacketOpen}
+          slug={slug}
+          currentUser={{
+            name: meQuery.data?.displayName ?? meQuery.data?.email ?? null,
+            email: meQuery.data?.email ?? null,
+          }}
+          teamMembers={orgQuery.data?.slug === slug ? orgQuery.data.members : undefined}
+        />
       ) : null}
       <SignShortcutsDialog
         open={shortcutsOpen}

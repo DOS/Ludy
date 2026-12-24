@@ -4,6 +4,7 @@
 // quantity is a decimal string, never a number. No agent holds a command of this file.
 import { z } from 'zod';
 import { zPartyLoyaltyCompact } from './crm-loyalty.ts';
+import { zResolvedPartyPriceListInfo, zSuggestedBundle } from './crm-price-lists.ts';
 import {
   zChatOrderSuggestedPromo,
   zPromoCodeValue,
@@ -356,7 +357,7 @@ export type SalesOrderCreateDirectProposal = z.infer<typeof zSalesOrderCreateDir
 
 // Dy's tainted order draft extracted from recent inbound customer messages in an Inbox conversation (#12121):
 // read-only, metered under crm.chat_order_suggest, never writes to the database; human reviews and submits.
-export const CHAT_ORDER_PRICE_FROM = ['earlier', 'preset', 'message', 'catalog'] as const;
+export const CHAT_ORDER_PRICE_FROM = ['earlier', 'preset', 'message', 'catalog', 'price_list'] as const;
 export type ChatOrderPriceFrom = (typeof CHAT_ORDER_PRICE_FROM)[number];
 
 export const zChatOrderSuggestInput = z.strictObject({
@@ -377,6 +378,9 @@ export const zChatOrderSuggestedLine = z.strictObject({
   stockOnHand: z.string().nullable().optional(),
   stockWarning: z.enum(QUOTE_STOCK_WARNING_KINDS).nullable().optional(),
   stockProvisional: z.boolean().optional(),
+  floorUnitPrice: z.string().nullable().optional(),
+  belowFloor: z.boolean().optional(),
+  matchedMinQuantity: z.string().nullable().optional(),
 });
 export type ChatOrderSuggestedLine = z.infer<typeof zChatOrderSuggestedLine>;
 
@@ -389,6 +393,8 @@ export const zChatOrderSuggested = z.strictObject({
   citedMessageId: z.string().nullable(),
   lines: z.array(zChatOrderSuggestedLine),
   suggestedPromo: zChatOrderSuggestedPromo.nullable().optional(),
+  appliedPriceList: zResolvedPartyPriceListInfo.nullable().optional(),
+  suggestedBundles: z.array(zSuggestedBundle).optional(),
 });
 export type ChatOrderSuggested = z.infer<typeof zChatOrderSuggested>;
 

@@ -769,6 +769,29 @@ import type { TaxCodeLookup } from './tax-lookup.ts';
 import type { PortalSync } from './portal-sync.ts';
 import { buildPeriodArchive } from './period-archive.ts';
 
+// Resolves the active accounting regime for read-only Ly finance briefs (#12570):
+// effectiveBooks() defaults to 'tt133' when no legal_entity_books row exists yet, so a Global org
+// (localizationPack === 'global') without an explicit international books row falls back to 'ifrs_sme'
+// instead of leaking Vietnam TT133 account codes or tax terms.
+type FinanceBriefRegime = 'tt133' | 'tt99' | 'us_gaap' | 'uk_gaap' | 'ifrs_sme';
+
+function resolveFinanceBriefRegime(
+  booksRegime: FinanceBriefRegime | undefined,
+  localizationPack: 'vn' | 'global' | undefined,
+): FinanceBriefRegime | undefined {
+  if (booksRegime === 'us_gaap' || booksRegime === 'uk_gaap' || booksRegime === 'ifrs_sme') {
+    return booksRegime;
+  }
+  if (localizationPack === 'global') return 'ifrs_sme';
+  return booksRegime;
+}
+
+function monthEndDateOf(month: string): string {
+  const [y, m] = month.split('-').map(Number) as [number, number];
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${month}-${String(lastDay).padStart(2, '0')}`;
+}
+
 // What a refused Tingee test call says to the owner (#2045): a fixed sentence per kind, never Tingee's own text, the Client ID or the Secret Token.
 function tingeeConnectError(error: unknown): DomainError {
   if (!(error instanceof TingeeError)) return new DomainError('BANK_FEED_UPSTREAM', 503, 'Không gọi được Tingee lúc này; hãy thử lại sau');
@@ -3574,8 +3597,23 @@ export function createRpcHandler(
       // "Tuần này" (#3257): the figures of the last 7 days from the lines' reads in the member's own context, then Vy's sentences over them (numbers checked) or the template. Nothing is stored.
       weekly: os.today.weekly.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
-          const figures = await runtime.query<WeeklyFigures>(TODAY_WEEKLY_READ, {}, { actor, orgId });
-          return weeklyAnswer(figures, input.language, socialWriter?.weekly, () => weeklies.take(orgId, actor.userId));
+          const [figures, org] = await Promise.all([
+            runtime.query<WeeklyFigures>(TODAY_WEEKLY_READ, {}, { actor, orgId }),
+            runtime
+              .query<{ baseCurrency?: string; localizationPack?: 'vn' | 'global' }>('kernel.org.get', {}, { actor, orgId })
+              .catch(() => ({ baseCurrency: 'VND', localizationPack: 'vn' as const })),
+          ]);
+          const books =
+            org?.localizationPack === 'global'
+              ? await runtime
+                  .query<{ regime?: FinanceBriefRegime }>('finance.books.effective', {}, { actor, orgId })
+                  .catch(() => ({ regime: undefined }))
+              : null;
+          const regime = resolveFinanceBriefRegime(books?.regime, org?.localizationPack);
+          return weeklyAnswer(figures, input.language, socialWriter?.weekly, () => weeklies.take(orgId, actor.userId), {
+            currency: org?.baseCurrency ?? 'VND',
+            regime,
+          });
         }),
       ),
     },
@@ -6692,6 +6730,37 @@ export function createRpcHandler(
               ticket.release();
             }
           }),
+        ),
+      },
+      priceLists: {
+        list: os.crm.priceLists.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.price_list.list', input, { actor, orgId })),
+        ),
+        get: os.crm.priceLists.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.price_list.get', input, { actor, orgId })),
+        ),
+        create: os.crm.priceLists.create.handler(crmCommand('crm.price_list.create')),
+        update: os.crm.priceLists.update.handler(crmCommand('crm.price_list.update')),
+        setStatus: os.crm.priceLists.setStatus.handler(crmCommand('crm.price_list.set_status')),
+        upsertItem: os.crm.priceLists.upsertItem.handler(crmCommand('crm.price_list_item.upsert')),
+        deleteItem: os.crm.priceLists.deleteItem.handler(crmCommand('crm.price_list_item.delete')),
+        setPartyPriceList: os.crm.priceLists.setPartyPriceList.handler(crmCommand('crm.party.price_list_set')),
+        resolveForParty: os.crm.priceLists.resolveForParty.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.price_list.resolve_for_party', input, { actor, orgId })),
+        ),
+      },
+      bundles: {
+        list: os.crm.bundles.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.item_bundle.list', input, { actor, orgId })),
+        ),
+        get: os.crm.bundles.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.item_bundle.get', input, { actor, orgId })),
+        ),
+        create: os.crm.bundles.create.handler(crmCommand('crm.item_bundle.create')),
+        update: os.crm.bundles.update.handler(crmCommand('crm.item_bundle.update')),
+        setStatus: os.crm.bundles.setStatus.handler(crmCommand('crm.item_bundle.set_status')),
+        expand: os.crm.bundles.expand.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.item_bundle.expand', input, { actor, orgId })),
         ),
       },
       salesOrders: {
@@ -9920,8 +9989,34 @@ export function createRpcHandler(
             hasReader: Boolean(financeCashForecastAi.reader),
             legalEntityId: ask.legalEntityId,
             off: { ai: 'off' as const, text: null },
-            read: () => runtime.query<CashForecast>('finance.cash_forecast', ask, { actor, orgId }),
-            explain: (forecast) => explainCashForecast(financeCashForecastAi, orgId, actor.userId, forecast, lang ?? 'vi'),
+            read: async () => {
+              const [forecast, org] = await Promise.all([
+                runtime.query<CashForecast>('finance.cash_forecast', ask, { actor, orgId }),
+                runtime
+                  .query<{ baseCurrency?: string; localizationPack?: 'vn' | 'global' }>('kernel.org.get', {}, { actor, orgId })
+                  .catch(() => ({ baseCurrency: 'VND', localizationPack: 'vn' as const })),
+              ]);
+              const books =
+                org?.localizationPack === 'global'
+                  ? await runtime
+                      .query<{ regime?: FinanceBriefRegime }>(
+                        'finance.books.effective',
+                        {
+                          ...(ask.legalEntityId ? { legalEntityId: ask.legalEntityId } : {}),
+                          ...(ask.asOf ? { date: ask.asOf } : {}),
+                        },
+                        { actor, orgId },
+                      )
+                      .catch(() => ({ regime: undefined }))
+                  : null;
+              const regime = resolveFinanceBriefRegime(books?.regime, org?.localizationPack);
+              return { forecast, currency: org?.baseCurrency ?? 'VND', regime };
+            },
+            explain: ({ forecast, currency, regime }) =>
+              explainCashForecast(financeCashForecastAi, orgId, actor.userId, forecast, lang ?? 'vi', Date.now, {
+                currency,
+                regime,
+              }),
           });
         }),
       ),
@@ -9949,8 +10044,34 @@ export function createRpcHandler(
             hasReader: Boolean(financeOverviewAi.reader),
             legalEntityId: ask.legalEntityId,
             off: { ai: 'off' as const, text: null },
-            read: () => runtime.query<FinanceOverview>('finance.overview', ask, { actor, orgId }),
-            explain: (overview) => explainOverview(financeOverviewAi, orgId, actor.userId, overview, lang ?? 'vi'),
+            read: async () => {
+              const [overview, org] = await Promise.all([
+                runtime.query<FinanceOverview>('finance.overview', ask, { actor, orgId }),
+                runtime
+                  .query<{ baseCurrency?: string; localizationPack?: 'vn' | 'global' }>('kernel.org.get', {}, { actor, orgId })
+                  .catch(() => ({ baseCurrency: 'VND', localizationPack: 'vn' as const })),
+              ]);
+              const books =
+                org?.localizationPack === 'global'
+                  ? await runtime
+                      .query<{ regime?: FinanceBriefRegime }>(
+                        'finance.books.effective',
+                        {
+                          ...(ask.legalEntityId ? { legalEntityId: ask.legalEntityId } : {}),
+                          ...(ask.asOf ? { date: ask.asOf } : {}),
+                        },
+                        { actor, orgId },
+                      )
+                      .catch(() => ({ regime: undefined }))
+                  : null;
+              const regime = resolveFinanceBriefRegime(books?.regime, org?.localizationPack);
+              return { overview, currency: org?.baseCurrency ?? 'VND', regime };
+            },
+            explain: ({ overview, currency, regime }) =>
+              explainOverview(financeOverviewAi, orgId, actor.userId, overview, lang ?? 'vi', Date.now, {
+                currency,
+                regime,
+              }),
           });
         }),
       ),
@@ -10409,7 +10530,7 @@ export function createRpcHandler(
           const { lang, month, legalEntityId } = input;
           const verifyAccess = () =>
             runtime.query('finance.explain.access', legalEntityId === undefined ? {} : { legalEntityId }, { actor, orgId });
-          const [audit, pnl, receipts] = await Promise.all([
+          const [audit, pnl, receipts, org] = await Promise.all([
             monthEndReportCache.getOrCompute(
               { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId, month },
               () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId }, { actor, orgId }),
@@ -10421,7 +10542,24 @@ export function createRpcHandler(
               verifyAccess,
             ),
             runtime.query<TaxFilingReceiptListResult>('finance.tax_filing_receipt.list', { period: month, legalEntityId }, { actor, orgId }),
+            runtime
+              .query<{ baseCurrency?: string; localizationPack?: 'vn' | 'global' }>('kernel.org.get', {}, { actor, orgId })
+              .catch(() => ({ baseCurrency: 'VND', localizationPack: 'vn' as const })),
           ]);
+          const books =
+            org?.localizationPack === 'global'
+              ? await runtime
+                  .query<{ regime?: FinanceBriefRegime }>(
+                    'finance.books.effective',
+                    {
+                      ...(legalEntityId ? { legalEntityId } : {}),
+                      date: monthEndDateOf(month),
+                    },
+                    { actor, orgId },
+                  )
+                  .catch(() => ({ regime: undefined }))
+              : null;
+          const regime = resolveFinanceBriefRegime(books?.regime, org?.localizationPack);
           const summaryAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMonthEndSummaryAi);
           return explainMonthEndSummary(
             summaryAi,
@@ -10431,6 +10569,8 @@ export function createRpcHandler(
             pnl,
             receipts.filingStatus ?? 'not_filed',
             lang ?? 'vi',
+            Date.now,
+            { regime, currency: org?.baseCurrency ?? 'VND' },
           );
         }),
       ),
@@ -12125,9 +12265,24 @@ export function createRpcHandler(
         // Where the surplus of a confirmed count stands (#3712 slice 2b): the books' facts read in the member's own transaction, then the coworker's words outside any transaction.
         surplusNote: os.stock.counts.surplusNote.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
-            const source = await runtime.query<StockSurplusSource>('finance.stock_count.surplus_source', { countId: input.countId }, { actor, orgId });
+            const [source, org] = await Promise.all([
+              runtime.query<StockSurplusSource>('finance.stock_count.surplus_source', { countId: input.countId }, { actor, orgId }),
+              runtime
+                .query<{ baseCurrency?: string; localizationPack?: 'vn' | 'global' }>('kernel.org.get', {}, { actor, orgId })
+                .catch(() => ({ baseCurrency: 'VND', localizationPack: 'vn' as const })),
+            ]);
+            const books =
+              org?.localizationPack === 'global'
+                ? await runtime
+                    .query<{ regime?: FinanceBriefRegime }>('finance.books.effective', {}, { actor, orgId })
+                    .catch(() => ({ regime: undefined }))
+                : null;
+            const regime = resolveFinanceBriefRegime(books?.regime, org?.localizationPack);
             const surplusAi = await withKillSwitchOff(runtime, { actor, orgId }, stockSurplusCoworker);
-            return explainSurplus(surplusAi, orgId, actor.userId, source, input.lang ?? 'vi');
+            return explainSurplus(surplusAi, orgId, actor.userId, source, input.lang ?? 'vi', Date.now, {
+              currency: org?.baseCurrency ?? 'VND',
+              regime,
+            });
           }),
         ),
         preview: os.stock.counts.preview.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_count.preview', input, { actor, orgId }))),
@@ -12563,9 +12718,22 @@ export function createRpcHandler(
       candidatesLine: os.bank.candidatesLine.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, bankLineId } = input;
-          const read = await runtime.query<BankLineVoucher>('finance.bank.line_voucher', { bankLineId }, { actor, orgId });
+          const [read, org] = await Promise.all([
+            runtime.query<BankLineVoucher>('finance.bank.line_voucher', { bankLineId }, { actor, orgId }),
+            runtime
+              .query<{ baseCurrency?: string }>('kernel.org.get', {}, { actor, orgId })
+              .catch(() => ({ baseCurrency: 'VND' })),
+          ]);
           const candidatesAi = await withKillSwitchOff(runtime, { actor, orgId }, financeBankCandidatesLineAi);
-          return explainBankCandidatesLine(candidatesAi, orgId, actor.userId, read, lang ?? 'vi');
+          return explainBankCandidatesLine(
+            candidatesAi,
+            orgId,
+            actor.userId,
+            read,
+            lang ?? 'vi',
+            Date.now,
+            org?.baseCurrency ?? 'VND',
+          );
         }),
       ),
       // The options are read here in the caller's own transaction (code decides: the line is open, names no party, and the entity's chart has the accounts); the model, if asked, only picks one of them and the person enters the voucher as before.

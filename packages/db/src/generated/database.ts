@@ -63,6 +63,8 @@ export interface LudyCrmSchema {
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.item_bundle': CrmItemBundleTable;
+  'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
@@ -73,6 +75,8 @@ export interface LudyCrmSchema {
   'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
+  'ludy_crm.price_list': CrmPriceListTable;
+  'ludy_crm.price_list_item': CrmPriceListItemTable;
   'ludy_crm.promo_code': CrmPromoCodeTable;
   'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;
@@ -1574,6 +1578,41 @@ export interface CrmImportRowTable {
   custom_fields: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
+/** ludy_crm.item_bundle_line */
+export interface CrmItemBundleLineTable {
+  org_id: string;
+  id: Generated<string>;
+  bundle_id: string;
+  line_no: number;
+  stock_item_id: string | null;
+  quote_preset_id: string | null;
+  description: string;
+  unit: string | null;
+  quantity: Generated<string>;
+  unit_price: string;
+  vat_rate: Generated<string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.item_bundle */
+export interface CrmItemBundleTable {
+  org_id: string;
+  id: Generated<string>;
+  code: string;
+  name: string;
+  description: string | null;
+  currency: Generated<string>;
+  pricing_mode: Generated<string>;
+  bundle_price: string | null;
+  discount_percent: string | null;
+  status: Generated<string>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.loyalty_tier */
 export interface CrmLoyaltyTierTable {
   org_id: string;
@@ -1589,6 +1628,7 @@ export interface CrmLoyaltyTierTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  price_list_id: string | null;
 }
 
 /** ludy_crm.order_zns_template */
@@ -1659,6 +1699,7 @@ export interface CrmPartyProfileTable {
   tags: Generated<string[]>;
   archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   archived_by: string | null;
+  price_list_id: string | null;
 }
 
 /** ludy_crm.party_whatsapp_consent */
@@ -1737,6 +1778,44 @@ export interface CrmPreMeetingBriefTable {
   decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   expires_at: ColumnType<Date, Date | string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.price_list_item */
+export interface CrmPriceListItemTable {
+  org_id: string;
+  id: Generated<string>;
+  price_list_id: string;
+  target_kind: string;
+  stock_item_id: string | null;
+  quote_preset_id: string | null;
+  item_key: string;
+  item_label: string;
+  unit: string | null;
+  min_quantity: Generated<string>;
+  pricing_mode: string;
+  fixed_unit_price: string | null;
+  discount_percent: string | null;
+  floor_unit_price: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.price_list */
+export interface CrmPriceListTable {
+  org_id: string;
+  id: Generated<string>;
+  code: string;
+  name: string;
+  description: string | null;
+  currency: Generated<string>;
+  default_discount_percent: Generated<string>;
+  status: Generated<string>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

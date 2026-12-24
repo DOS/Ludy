@@ -6,10 +6,15 @@
 //   none is read, and nothing of the customer reaches the model. No address, tax code, credential or bank account is read. The model is asked outside any transaction, by the API.
 // Nothing is written here, no agent runs it (it is not in the agent's allowlist), and it leaves no audit row: a read of the member's own records.
 import { sql } from 'kysely';
-import { zQuoteSuggestInput, type LocalizationPack, type StockItem } from '@ludy/kernel-contract';
+import { zQuoteSuggestInput, type LocalizationPack, type StockItem, type SuggestedBundle } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import {
+  loadActiveSuggestedBundlesInTrx,
+  resolvePartyPriceListInTrx,
+  type LoadedPartyPriceList,
+} from './price-lists.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -41,9 +46,11 @@ export interface QuoteSuggestSource {
   // The customer's newest inbound messages, oldest first; empty while the switch is off.
   messages: string[];
   earlier: Array<{ description: string; unit: string | null; unitPrice: string; vatRate: string; stockItemId?: string }>;
-  presets?: Array<{ name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }>;
+  presets?: Array<{ id?: string; name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }>;
   stockItems?: QuoteSuggestStockItem[];
   stockCatalogTruncated?: boolean;
+  activePriceList?: LoadedPartyPriceList;
+  activeBundles?: SuggestedBundle[];
 }
 
 export const quoteSuggestSource = defineQuery({
@@ -102,20 +109,28 @@ export const quoteSuggestSource = defineQuery({
     // Quote presets do not carry their own currency column yet; only offer them when the deal matches the org's base currency.
     const presetRows =
       currency === orgBaseCurrency
-        ? await sql<{ name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
-            SELECT p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
+        ? await sql<{ id: string; name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
+            SELECT p.id, p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
             FROM ludy_crm.quote_preset p
             WHERE p.org_id = ${ctx.orgId}::uuid AND p.active
             ORDER BY pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
             LIMIT ${SUGGEST_PRESETS_MAX}`.execute(ctx.trx)
         : { rows: [] };
     const presets = presetRows.rows.map((r) => ({
+      id: r.id,
       name: r.name,
       description: r.description,
       unit: r.unit,
       unitPrice: money(r.unit_price).toFixed(),
       vatRate: r.vat_rate,
     }));
+    const [activePriceList, activeBundles] = await Promise.all([
+      resolvePartyPriceListInTrx(ctx, row.party_id, currency).catch((err: unknown) => {
+        if (err instanceof DomainError && err.code === 'PARTY_NOT_FOUND') return null;
+        throw err;
+      }),
+      loadActiveSuggestedBundlesInTrx(ctx, currency),
+    ]);
     // Bounded active Finance stock catalog via ctx.query (zero cross-module SQL, selling-side fields only; #11934).
     const stockItems: QuoteSuggestStockItem[] = [];
     let stockCatalogTruncated = false;
@@ -162,6 +177,8 @@ export const quoteSuggestSource = defineQuery({
       ...(presets.length > 0 ? { presets } : {}),
       ...(stockItems.length > 0 ? { stockItems } : {}),
       ...(stockCatalogTruncated ? { stockCatalogTruncated: true } : {}),
+      ...(activePriceList && activePriceList.info.source !== 'default' ? { activePriceList } : {}),
+      ...(activeBundles.length > 0 ? { activeBundles } : {}),
     };
   },
 });
