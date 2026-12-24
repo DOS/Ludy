@@ -37,7 +37,10 @@ import {
 import { appendSigningEvent } from './events.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
-import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
+import {
+  assertCanAccessMeetingMinutesEnvelopeRow,
+  assertCanActOnMeetingMinutesEnvelope,
+} from './meeting-visibility.ts';
 import { SIGNING_EVENT_WRITE, type SignCommandList, type SignQueryList } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -262,6 +265,7 @@ const caRequestsByEnvelope = defineQuery({
     }
     assertCanAccessEnvelopeRow(ctx, env);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
+    assertCanActOnMeetingMinutesEnvelope(ctx, env, userId);
     const rows = await ctx.trx
       .selectFrom('ludy_sign.ca_signing_request')
       .select([
@@ -608,6 +612,7 @@ const caRequestInitiate = defineCommand({
     }
     assertCanAccessEnvelopeRow(ctx, env);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
+    assertCanActOnMeetingMinutesEnvelope(ctx, env, userId);
     if (env.status !== 'completed' || env.seal_status !== 'sealed' || !env.sealed_file_id || !env.sealed_sha256) {
       throw new DomainError(
         'SIGN_ENVELOPE_NOT_SEALED',

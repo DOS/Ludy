@@ -5283,9 +5283,48 @@ export function SignEnvelopeDetailPage() {
                     </div>
 
                     {latestCaRequest?.challengeCode && latestCaRequest.status === 'pending' ? (
-                      <p className="font-mono text-xs text-foreground">
+                      <p className="font-mono text-xs text-foreground" data-testid="sign-ca-challenge-code">
                         {t('ca.challengeCodeLabel', { challenge: latestCaRequest.challengeCode })}
                       </p>
+                    ) : null}
+
+                    {latestMemberCaRequest && latestMemberCaRequest.id !== latestCaRequest?.id ? (
+                      <div
+                        className="space-y-1 rounded border border-border bg-muted/30 px-2 py-1.5"
+                        data-testid="sign-member-ca-request-status-row"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs text-muted-foreground">
+                            {t('ca.personalActiveProvider', {
+                              provider: t(`ca.providers.${latestMemberCaRequest.provider}`),
+                            })}
+                          </span>
+                          <Badge
+                            variant={
+                              latestMemberCaRequest.status === 'signed' && latestMemberCaRequest.padesFileId
+                                ? 'success'
+                                : latestMemberCaRequest.status === 'pending' ||
+                                    (latestMemberCaRequest.status === 'signed' && !latestMemberCaRequest.padesFileId)
+                                  ? 'brand'
+                                  : 'destructive'
+                            }
+                            data-testid="sign-member-ca-request-status"
+                          >
+                            {t(
+                              `ca.requestStatus.${
+                                latestMemberCaRequest.status === 'signed' && !latestMemberCaRequest.padesFileId
+                                  ? 'pending'
+                                  : latestMemberCaRequest.status
+                              }`,
+                            )}
+                          </Badge>
+                        </div>
+                        {latestMemberCaRequest.challengeCode && latestMemberCaRequest.status === 'pending' ? (
+                          <p className="font-mono text-xs text-foreground" data-testid="sign-member-ca-challenge-code">
+                            {t('ca.challengeCodeLabel', { challenge: latestMemberCaRequest.challengeCode })}
+                          </p>
+                        ) : null}
+                      </div>
                     ) : null}
 
                     {signedCaRequests.map((signedReq) => (

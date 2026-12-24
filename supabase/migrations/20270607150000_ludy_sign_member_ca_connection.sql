@@ -273,10 +273,11 @@ BEGIN
   IF NOT ludy_kernel.org_app_on(v_org, 'sign') THEN
     RAISE EXCEPTION 'SIGN_APP_DISABLED' USING ERRCODE = '42501';
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM ludy_kernel.tenant_member m
-    WHERE m.org_id = v_org AND m.user_id = v_user AND m.role IN ('owner', 'admin', 'member')
-  ) THEN
+  PERFORM 1
+  FROM ludy_kernel.tenant_member m
+  WHERE m.org_id = v_org AND m.user_id = v_user AND m.role IN ('owner', 'admin', 'member')
+  FOR SHARE;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF p_provider IS NULL OR p_provider NOT IN ('sandbox', 'vnpt_smartca', 'viettel_mysign', 'misa_wesign') THEN
@@ -516,10 +517,11 @@ BEGIN
   IF NOT ludy_kernel.org_app_on(v_org, 'sign') THEN
     RAISE EXCEPTION 'SIGN_APP_DISABLED' USING ERRCODE = '42501';
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM ludy_kernel.tenant_member m
-    WHERE m.org_id = v_org AND m.user_id = v_user AND m.role IN ('owner', 'admin', 'member')
-  ) THEN
+  PERFORM 1
+  FROM ludy_kernel.tenant_member m
+  WHERE m.org_id = v_org AND m.user_id = v_user AND m.role IN ('owner', 'admin', 'member')
+  FOR SHARE;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'SIGN_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
@@ -691,7 +693,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' AND (NEW.role IS DISTINCT FROM 'viewer' OR OLD.role = 'viewer') THEN
+  IF TG_OP = 'UPDATE' AND NOT (NEW.role = 'viewer' AND OLD.role IS DISTINCT FROM 'viewer') THEN
     RETURN NEW;
   END IF;
 

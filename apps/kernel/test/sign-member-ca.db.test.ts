@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// End-to-end PostgreSQL 17 + crove-extract + oRPC integration & strict author-only isolation tests
-// for Wave 43-CA Step 1 (#12483): Per-Member Personal Remote Signing CA (ludy_sign.member_ca_connection).
+// Product end-to-end PostgreSQL 17 + crove-extract + oRPC integration test for Wave 43-CA Step 1 (#12483):
+//   - Member connects personal Sandbox Remote Signing CA, tests connection, initiates personal PAdES signing
+//     on a completed sealed envelope, completes CMS embedding via sign-worker, downloads PAdES, and disables.
+// Security invariants (isolation, worker-only secret boundary, XOR constraint, wipe on remove/demote,
+// meeting-minutes action boundary) live in apps/kernel/test/invariant/sign-member-ca.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
@@ -100,7 +103,7 @@ function buildValidOnePagePdf(label: string): Uint8Array {
 
 const suite = ADMIN ? describe : describe.skip;
 
-suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation & PAdES (#12483)', () => {
+suite('eSign Wave 43-CA Step 1: Per-member personal Sandbox PAdES product flow (#12483)', () => {
   const dbName = `ludy_test_sign_member_ca_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
@@ -115,10 +118,7 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
   const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
 
   const owner: Account = { subject: randomUUID(), email: 'owner@member-ca.test', session: randomUUID(), userId: '' };
-  const adminUser: Account = { subject: randomUUID(), email: 'admin@member-ca.test', session: randomUUID(), userId: '' };
   const memberA: Account = { subject: randomUUID(), email: 'member-a@member-ca.test', session: randomUUID(), userId: '' };
-  const memberB: Account = { subject: randomUUID(), email: 'member-b@member-ca.test', session: randomUUID(), userId: '' };
-  const viewer: Account = { subject: randomUUID(), email: 'viewer@member-ca.test', session: randomUUID(), userId: '' };
   let org = { slug: '', orgId: '' };
   let validPdfBytes: Uint8Array;
 
@@ -151,99 +151,6 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
     });
     const raw = (await response.json().catch(() => null)) as ({ json?: T } & Record<string, unknown>) | null;
     return { status: response.status, body: (raw && 'json' in raw ? raw.json : raw) as T };
-  }
-
-  async function createSealedEnvelope(creator: Account): Promise<string> {
-    const form = new FormData();
-    form.append('file', new File([Buffer.from(validPdfBytes)], 'labor-contract.pdf', { type: 'application/pdf' }));
-    form.append('purpose', 'sign_document');
-    const uploadRes = await app.request('/api/files', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${await tokenFor(creator)}`, 'x-ludy-org': org.slug },
-      body: form,
-    });
-    expect(uploadRes.status).toBe(200);
-    const uploaded = (await uploadRes.json()) as { files: Array<{ fileId: string }> };
-    const fileId = uploaded.files[0]!.fileId;
-
-    const envRes = await rpc<{ envelopeId: string }>('sign/envelope/create', creator, {
-      title: 'Hop dong lao dong ca nhan 12483',
-      sourceFileId: fileId,
-      routingMode: 'parallel',
-      sourceKind: 'standalone',
-      idempotencyKey: randomUUID(),
-    });
-    expect(envRes.status).toBe(200);
-    const envelopeId = envRes.body.envelopeId;
-    expect(envelopeId).toBeTruthy();
-
-    const inspectResult = await runSignPdfInspectJob(
-      { runtime: workerRuntime, workerDb, store, extract },
-      { orgId: org.orgId, envelopeId },
-    );
-    expect(inspectResult.status).toBe('passed');
-
-    const signerRes = await rpc<{ signerId: string }>('sign/signer/add', creator, {
-      envelopeId,
-      signerRole: 'signer',
-      roleLabel: 'Nguoi lao dong',
-      name: 'Nguyen Van A',
-      deliveryMode: 'link',
-      requireEmailOtp: false,
-      idempotencyKey: randomUUID(),
-    });
-    expect(signerRes.status).toBe(200);
-
-    const fieldRes = await rpc<{ fieldIds: string[] }>('sign/field/set', creator, {
-      envelopeId,
-      fields: [
-        {
-          signerId: signerRes.body.signerId,
-          fieldType: 'signature',
-          pageNumber: 1,
-          xNorm: 0.55,
-          yNorm: 0.72,
-          wNorm: 0.28,
-          hNorm: 0.08,
-          required: true,
-          proposedByAi: false,
-        },
-      ],
-      idempotencyKey: randomUUID(),
-    });
-    expect(fieldRes.status).toBe(200);
-
-    const sendRes = await rpc<{ links: Array<{ token: string }> }>('sign/envelope/send', creator, { envelopeId });
-    expect(sendRes.status).toBe(200);
-
-    const valid1x1Png =
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-    const submitRes = await app.request('/api/sign/submit', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        token: sendRes.body.links[0]!.token,
-        consentAccepted: true,
-        signatureKind: 'type',
-        signatureTypedText: 'Nguyen Van A',
-        fields: [
-          {
-            fieldId: fieldRes.body.fieldIds[0]!,
-            signaturePngBase64: valid1x1Png,
-            valueText: 'Nguyen Van A',
-          },
-        ],
-      }),
-    });
-    expect(submitRes.status).toBe(200);
-
-    const sealResult = await runSignPdfSealJob(
-      { runtime: workerRuntime, workerDb, store, extract },
-      { orgId: org.orgId, envelopeId },
-    );
-    expect(sealResult.status).toBe('sealed');
-
-    return envelopeId;
   }
 
   beforeAll(async () => {
@@ -318,7 +225,7 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
       },
     });
 
-    for (const who of [owner, adminUser, memberA, memberB, viewer]) {
+    for (const who of [owner, memberA]) {
       const meRes = await rpc<{ userId: string }>('me/get', who, undefined, null);
       expect(meRes.status).toBe(200);
       who.userId = meRes.body.userId;
@@ -336,11 +243,8 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
     try {
       await adminClient.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-         VALUES ($1::uuid, $2::uuid, 'admin'),
-                ($1::uuid, $3::uuid, 'member'),
-                ($1::uuid, $4::uuid, 'member'),
-                ($1::uuid, $5::uuid, 'viewer')`,
-        [org.orgId, adminUser.userId, memberA.userId, memberB.userId, viewer.userId],
+         VALUES ($1::uuid, $2::uuid, 'member')`,
+        [org.orgId, memberA.userId],
       );
     } finally {
       await adminClient.end();
@@ -364,36 +268,10 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
     await root.end();
   });
 
-  it('enforces strict author-only isolation across member B, owner, admin, viewer, and completes personal Sandbox PAdES end-to-end', async () => {
+  it('allows a member to connect, test, sign a sealed envelope with personal Sandbox CA, and disable', async () => {
     setSignLiveCaEnabled(false);
     setSignCaBrokerAvailable(true);
 
-    // 1. #62 live CA gate rejects non-sandbox providers while disabled.
-    const gatedLiveRes = await rpc<{ code?: string }>('sign/ca/member_save_connection', memberA, {
-      provider: 'misa_wesign',
-      label: 'MISA eSign ca nhan',
-      certRef: 'misa-personal-1',
-      status: 'active',
-      credentials: {
-        provider: 'misa_wesign',
-        clientId: 'cid-personal',
-        clientKey: 'ckey-personal',
-        username: 'member-a',
-        password: 'pw-personal',
-      },
-    });
-    expect(gatedLiveRes.status).toBe(422);
-
-    // 2. Viewer cannot save personal CA credentials.
-    const viewerSave = await rpc('sign/ca/member_save_connection', viewer, {
-      provider: 'sandbox',
-      label: 'Viewer Sandbox',
-      certRef: 'viewer-sandbox',
-      status: 'active',
-    });
-    expect(viewerSave.status).toBe(403);
-
-    // 3. Member A connects and tests their own personal Sandbox CA.
     const saveA = await rpc<SignCaConnectionRecord>('sign/ca/member_save_connection', memberA, {
       provider: 'sandbox',
       label: 'Chu ky so ca nhan A',
@@ -401,7 +279,6 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
       status: 'active',
     });
     expect(saveA.status).toBe(200);
-    expect(saveA.body.provider).toBe('sandbox');
     expect(saveA.body.status).toBe('active');
 
     const testA = await rpc<SignCaConnectionRecord>('sign/ca/member_test_connection', memberA, {
@@ -410,45 +287,98 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
     expect(testA.status).toBe(200);
     expect(testA.body.lastTestState).toBe('works');
 
-    // 4. Member B, org admin, AND org owner see ZERO rows of Member A's personal CA!
-    for (const outsider of [memberB, adminUser, owner]) {
-      const listRes = await rpc<SignCaSettingsResult>('sign/ca/member_settings', outsider, {});
-      expect(listRes.status).toBe(200);
-      expect(listRes.body.connections).toEqual([]);
+    const settingsA = await rpc<SignCaSettingsResult>('sign/ca/member_settings', memberA, {});
+    expect(settingsA.status).toBe(200);
+    expect(settingsA.body.connections.map((c) => c.id)).toContain(saveA.body.id);
 
-      const testAttempt = await rpc('sign/ca/member_test_connection', outsider, {
-        connectionId: saveA.body.id,
-      });
-      expect(testAttempt.status).toBe(404);
+    const form = new FormData();
+    form.append('file', new File([Buffer.from(validPdfBytes)], 'labor-contract.pdf', { type: 'application/pdf' }));
+    form.append('purpose', 'sign_document');
+    const uploadRes = await app.request('/api/files', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${await tokenFor(memberA)}`, 'x-ludy-org': org.slug },
+      body: form,
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploaded = (await uploadRes.json()) as { files: Array<{ fileId: string }> };
+    const fileId = uploaded.files[0]!.fileId;
 
-      const disableAttempt = await rpc('sign/ca/member_disable_connection', outsider, {
-        connectionId: saveA.body.id,
-      });
-      expect(disableAttempt.status).toBe(404);
-    }
-
-    // 5. Create a completed, sealed envelope and verify Member B, admin, and owner CANNOT initiate signing with Member A's personal CA.
-    const envelopeId = await createSealedEnvelope(memberA);
-
-    for (const outsider of [memberB, adminUser, owner]) {
-      const stealAttempt = await rpc('sign/ca/initiate_request', outsider, {
-        envelopeId,
-        caScope: 'member',
-        memberCaConnectionId: saveA.body.id,
-        idempotencyKey: randomUUID(),
-      });
-      expect(stealAttempt.status).toBe(422);
-    }
-
-    // Member A cannot initiate org CA signing (still owner/admin only).
-    const memberOrgAttempt = await rpc('sign/ca/initiate_request', memberA, {
-      envelopeId,
-      caScope: 'org',
+    const envRes = await rpc<{ envelopeId: string }>('sign/envelope/create', memberA, {
+      title: 'Hop dong lao dong ca nhan 12483',
+      sourceFileId: fileId,
+      routingMode: 'parallel',
+      sourceKind: 'standalone',
       idempotencyKey: randomUUID(),
     });
-    expect(memberOrgAttempt.status).toBe(403);
+    expect(envRes.status).toBe(200);
+    const envelopeId = envRes.body.envelopeId;
 
-    // 6. Member A initiates personal Sandbox CA signing and worker completes PAdES embedding.
+    const inspectResult = await runSignPdfInspectJob(
+      { runtime: workerRuntime, workerDb, store, extract },
+      { orgId: org.orgId, envelopeId },
+    );
+    expect(inspectResult.status).toBe('passed');
+
+    const signerRes = await rpc<{ signerId: string }>('sign/signer/add', memberA, {
+      envelopeId,
+      signerRole: 'signer',
+      roleLabel: 'Nguoi lao dong',
+      name: 'Nguyen Van A',
+      deliveryMode: 'link',
+      requireEmailOtp: false,
+      idempotencyKey: randomUUID(),
+    });
+    expect(signerRes.status).toBe(200);
+
+    const fieldRes = await rpc<{ fieldIds: string[] }>('sign/field/set', memberA, {
+      envelopeId,
+      fields: [
+        {
+          signerId: signerRes.body.signerId,
+          fieldType: 'signature',
+          pageNumber: 1,
+          xNorm: 0.55,
+          yNorm: 0.72,
+          wNorm: 0.28,
+          hNorm: 0.08,
+          required: true,
+          proposedByAi: false,
+        },
+      ],
+      idempotencyKey: randomUUID(),
+    });
+    expect(fieldRes.status).toBe(200);
+
+    const sendRes = await rpc<{ links: Array<{ token: string }> }>('sign/envelope/send', memberA, { envelopeId });
+    expect(sendRes.status).toBe(200);
+
+    const valid1x1Png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const submitRes = await app.request('/api/sign/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: sendRes.body.links[0]!.token,
+        consentAccepted: true,
+        signatureKind: 'type',
+        signatureTypedText: 'Nguyen Van A',
+        fields: [
+          {
+            fieldId: fieldRes.body.fieldIds[0]!,
+            signaturePngBase64: valid1x1Png,
+            valueText: 'Nguyen Van A',
+          },
+        ],
+      }),
+    });
+    expect(submitRes.status).toBe(200);
+
+    const sealResult = await runSignPdfSealJob(
+      { runtime: workerRuntime, workerDb, store, extract },
+      { orgId: org.orgId, envelopeId },
+    );
+    expect(sealResult.status).toBe('sealed');
+
     const initA = await rpc<SignCaSigningRequestRecord>('sign/ca/initiate_request', memberA, {
       envelopeId,
       caScope: 'member',
@@ -459,7 +389,6 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
     expect(initA.body.caScope).toBe('member');
     expect(initA.body.caConnectionId).toBeNull();
     expect(initA.body.memberCaConnectionId).toBe(saveA.body.id);
-    expect(initA.body.status).toBe('pending');
 
     const jobResult = await runSignCaReconcileJob(
       { runtime: workerRuntime, workerDb, store, extract, broker },
@@ -475,169 +404,12 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
     const completedReq = listReq.body.items.find((r) => r.id === initA.body.id);
     expect(completedReq?.status).toBe('signed');
     expect(completedReq?.padesFileId).toBe(jobResult.padesFileId);
-    expect(completedReq?.caScope).toBe('member');
     expect(completedReq?.memberCaConnectionId).toBe(saveA.body.id);
 
-    // Other members/admins reading envelope CA requests see redacted personal certRef/connectionId/session fields,
-    // and the envelope event log never leaks personal certRef.
-    for (const reader of [memberB, adminUser]) {
-      const listReqByOther = await rpc<{ items: SignCaSigningRequestRecord[] }>('sign/ca/list_requests', reader, {
-        envelopeId,
-      });
-      expect(listReqByOther.status).toBe(200);
-      const redactedReq = listReqByOther.body.items.find((r) => r.id === initA.body.id);
-      expect(redactedReq?.caScope).toBe('member');
-      expect(redactedReq?.memberCaConnectionId).toBeNull();
-      expect(redactedReq?.certRef).toBe('personal-ca');
-      expect(redactedReq?.externalTxId).toBeNull();
-      expect(redactedReq?.challengeCode).toBeNull();
-
-      const eventsRes = await rpc<{
-        envelopeId: string;
-        events: Array<{ eventType: string; payload: Record<string, unknown> }>;
-      }>('sign/envelope/events', reader, { envelopeId });
-      expect(eventsRes.status).toBe(200);
-      const caReqEvent = eventsRes.body.events.find((e) => e.eventType === 'ca_requested');
-      expect(caReqEvent?.payload.certRef).toBe('personal-ca');
-      const caDoneEvent = eventsRes.body.events.find((e) => e.eventType === 'ca_completed');
-      expect(caDoneEvent?.payload.caScope).toBe('member');
-      expect(caDoneEvent?.payload.externalTxId).toBeUndefined();
-      expect(JSON.stringify(eventsRes.body.events)).not.toContain('member-a-sandbox');
-    }
-
-    // 7. Member A can disable their own personal CA connection (wiping ciphertext).
     const disableA = await rpc<SignCaConnectionRecord>('sign/ca/member_disable_connection', memberA, {
       connectionId: saveA.body.id,
     });
     expect(disableA.status).toBe(200);
     expect(disableA.body.status).toBe('disabled');
-
-    // 8. Removing a member from the org immediately wipes their personal CA ciphertext even if they later rejoin.
-    const reEnableA = await rpc<SignCaConnectionRecord>('sign/ca/member_save_connection', memberA, {
-      provider: 'sandbox',
-      label: 'Chu ky so ca nhan A truoc khi roi org',
-      certRef: 'member-a-before-leave',
-      status: 'active',
-    });
-    expect(reEnableA.status).toBe(200);
-    expect(reEnableA.body.status).toBe('active');
-
-    const adminClient = new pg.Client({ connectionString: adminUrl });
-    await adminClient.connect();
-    try {
-      await adminClient.query(
-        `DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1::uuid AND user_id = $2::uuid`,
-        [org.orgId, memberA.userId],
-      );
-      const wipedRow = await adminClient.query<{ status: string; key_id: string; secret_envelope: string }>(
-        `SELECT status, key_id, secret_envelope FROM ludy_sign.member_ca_connection WHERE org_id = $1::uuid AND id = $2::uuid`,
-        [org.orgId, reEnableA.body.id],
-      );
-      expect(wipedRow.rows[0]).toEqual({
-        status: 'disabled',
-        key_id: 'disabled',
-        secret_envelope: 'disabled',
-      });
-      // Rejoin memberA and confirm old personal CA remains disabled until reconfigured.
-      await adminClient.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'member')`,
-        [org.orgId, memberA.userId],
-      );
-    } finally {
-      await adminClient.end();
-    }
-
-    const afterRejoin = await rpc<SignCaSettingsResult>('sign/ca/member_settings', memberA, {});
-    expect(afterRejoin.status).toBe(200);
-    expect(afterRejoin.body.connections.find((c) => c.id === reEnableA.body.id)?.status).toBe('disabled');
-  }, 120_000);
-
-  it('enforces XOR constraint on ca_signing_request, worker-only secret boundary, and #62 live CA unlock', async () => {
-    setSignLiveCaEnabled(true);
-    setSignCaBrokerAvailable(true);
-
-    // 1. Live CA unlocks when #62 is enabled and seals credentials at RPC edge.
-    const saveLive = await rpc<SignCaConnectionRecord>('sign/ca/member_save_connection', memberB, {
-      provider: 'vnpt_smartca',
-      label: 'VNPT SmartCA ca nhan B',
-      certRef: 'vnpt-member-b',
-      status: 'active',
-      credentials: {
-        provider: 'vnpt_smartca',
-        spId: 'sp-member-b',
-        spPassword: 'secret-member-b-password',
-        userId: '079090001234',
-      },
-    });
-    expect(saveLive.status).toBe(200);
-
-    // 2. ludy_app CANNOT call worker-only member_ca_connection_secret_get.
-    await expect(
-      runtime.query(
-        'sign.ca.member.secret',
-        { connectionId: saveLive.body.id },
-        { actor: { type: 'system', component: 'api' }, orgId: org.orgId },
-      ),
-    ).rejects.toThrow();
-
-    // 3. ludy_worker CAN open the sealed secret with matching sign_member_ca AAD.
-    const sealed = await workerRuntime.query<{
-      id: string;
-      provider: string;
-      certRef: string;
-      keyId: string;
-      secretEnvelope: string;
-    }>(
-      'sign.ca.member.secret',
-      { connectionId: saveLive.body.id },
-      { actor: { type: 'system', component: 'sign.worker' }, orgId: org.orgId },
-    );
-    expect(sealed.id).toBe(saveLive.body.id);
-    const opened = JSON.parse(
-      broker.open(
-        { keyId: sealed.keyId, envelope: Buffer.from(sealed.secretEnvelope, 'base64') },
-        { orgId: org.orgId, provider: `sign_member_ca:${sealed.provider}`, externalAccountId: sealed.id },
-      ),
-    ) as { spId: string; spPassword: string };
-    expect(opened.spId).toBe('sp-member-b');
-    expect(opened.spPassword).toBe('secret-member-b-password');
-
-    // 4. XOR constraint on ludy_sign.ca_signing_request rejects both NULL and both NOT NULL.
-    const envelopeId = await createSealedEnvelope(owner);
-    const orgCaSave = await rpc<SignCaConnectionRecord>('sign/ca/save_connection', owner, {
-      provider: 'sandbox',
-      label: 'Org Sandbox CA',
-      certRef: 'org-sandbox',
-      status: 'active',
-    });
-    expect(orgCaSave.status).toBe(200);
-
-    const adminClient = new pg.Client({ connectionString: adminUrl });
-    await adminClient.connect();
-    try {
-      // Both NULL -> rejected by ca_signing_request_connection_xor_ck
-      await expect(
-        adminClient.query(
-          `INSERT INTO ludy_sign.ca_signing_request (
-             org_id, envelope_id, ca_connection_id, member_ca_connection_id,
-             provider, idempotency_key, digest_sha256, status, retry_safety
-           ) VALUES ($1::uuid, $2::uuid, NULL, NULL, 'sandbox', $3::uuid, $4, 'pending', 'reconcile_only')`,
-          [org.orgId, envelopeId, randomUUID(), '0'.repeat(64)],
-        ),
-      ).rejects.toThrow(/ca_signing_request_connection_xor_ck/);
-
-      // Both NOT NULL -> rejected by ca_signing_request_connection_xor_ck
-      await expect(
-        adminClient.query(
-          `INSERT INTO ludy_sign.ca_signing_request (
-             org_id, envelope_id, ca_connection_id, member_ca_connection_id,
-             provider, idempotency_key, digest_sha256, status, retry_safety
-           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'sandbox', $5::uuid, $6, 'pending', 'reconcile_only')`,
-          [org.orgId, envelopeId, orgCaSave.body.id, saveLive.body.id, randomUUID(), '0'.repeat(64)],
-        ),
-      ).rejects.toThrow(/ca_signing_request_connection_xor_ck/);
-    } finally {
-      await adminClient.end();
-    }
   }, 120_000);
 });

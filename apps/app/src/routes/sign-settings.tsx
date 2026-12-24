@@ -2303,15 +2303,16 @@ export function SignSettingsPage() {
     queryKey: ['sign', 'ca-settings'],
     queryFn: () => signApi.getCaSettings(),
   });
-  const memberSettingsQuery = useQuery({
-    queryKey: ['sign', 'member-ca-settings'],
-    queryFn: () => signApi.getMemberCaSettings(),
-  });
   const [busyProvider, setBusyProvider] = useState<SignCaProvider | null>(null);
   const [busyMemberProvider, setBusyMemberProvider] = useState<SignCaProvider | null>(null);
   const [activeTab, setActiveTab] = useState<string>('settings-branding');
   const slug = (orgQuery.data as { slug?: string } | undefined)?.slug ?? null;
   const orgName = (orgQuery.data as { name?: string } | undefined)?.name ?? null;
+  const memberSettingsQuery = useQuery({
+    queryKey: ['sign', 'member-ca-settings', slug],
+    queryFn: () => signApi.getMemberCaSettings(),
+    enabled: Boolean(orgQuery.data && orgQuery.data.slug === slug),
+  });
   const prevSlugForResetRef = useRef<string | null>(slug);
   const tabButtonRefs = useRef<Partial<Record<SignSettingsTabKind, HTMLButtonElement | null>>>({});
 
