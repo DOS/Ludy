@@ -111,7 +111,7 @@ vi.mock('../src/components/voucher-print-sheet.tsx', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  testState.qc = new QC({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  testState.qc = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
   const resolveData = (key: string): unknown => {
     switch (key) {
       case 'org.get':
@@ -258,7 +258,7 @@ const SAMPLE_VOUCHERS: CashVoucherView[] = [
     code: 'PC00003',
     date: '2026-12-08',
     cashAccount: '1000',
-    party: { id: 'p-3', name: 'Điện lực TP.HCM', taxCode: '0300942001' },
+    party: { id: 'p-3', name: 'Điện lực TP.HCM', taxCode: '0109999999' },
     personName: 'Nguyễn Hải Yến',
     description: 'Chi tiền điện văn phòng',
     amount: '300.05',
@@ -611,7 +611,7 @@ describe('Global non-VND voucher print amount-in-words (#12345)', () => {
     expect(englishAmountInWords('1000000000000000000', 'USD')).toBeNull();
   });
 
-  it('VoucherPrintPage renders English currency words without đồng for Global USD/EUR/SGD and keeps VN VND unchanged + 44px toolbar', async () => {
+  it('VoucherPrintPage renders English currency words without đồng for Global USD/EUR/SGD and keeps VN VND unchanged + 44px toolbar', () => {
     const entry = {
       id: '0190a000-0000-7000-8000-0000000000b1',
       lines: [
@@ -680,9 +680,16 @@ describe('Global non-VND voucher print amount-in-words (#12345)', () => {
     testState.qc.setQueryData(['vouchers', 'get', { id: testState.voucherId }], testState.printVoucher);
     testState.qc.setQueryData(['journal', 'get', { id: entry.id }], entry);
     testState.qc.setQueryData(['legalEntities', 'list'], [ENTITY_1]);
-    await testState.qc.prefetchQuery({
+    const failedOrgQuery = testState.qc.getQueryCache().build(testState.qc, {
       queryKey: ['org', 'get'],
       queryFn: () => Promise.reject(new Error('org lookup failed')),
+    });
+    failedOrgQuery.setState({
+      ...failedOrgQuery.state,
+      status: 'error',
+      fetchStatus: 'idle',
+      error: new Error('org lookup failed'),
+      errorUpdateCount: 1,
     });
     const failedOrgHtml = renderStatic(<VoucherPrintPage />, 'en', 'USD');
     expect(failedOrgHtml).toContain('org lookup failed');
@@ -994,8 +1001,11 @@ describe('VouchersPage SSR and mounted DOM (#12345)', () => {
       await flushDom();
     });
     expect(rootNode.querySelector('[data-testid="vouchers-search-input"]')?.value).toBe('');
-    expect(rootNode.querySelector('[data-testid="vouchers-status-filter"]')?.value).toBe('all');
+    const resetStatusSelect = rootNode.querySelector('[data-testid="vouchers-status-filter"]');
+    expect(resetStatusSelect?.options.find((o) => o.selected)?.value).toBe('all');
     expect(rootNode.querySelector('[data-testid="vouchers-direction-chip-all"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(rootNode.querySelector('[data-testid="vouchers-summary-showing"]')?.textContent).toContain('4 of 4');
+    expect(rootNode.textContent).toContain('BN00004');
 
     // Apply search again, then switch org slug while org.data still holds the previous slug ('global-co').
     await act(async () => {
