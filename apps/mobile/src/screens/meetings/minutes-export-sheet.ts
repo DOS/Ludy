@@ -16,23 +16,23 @@ export type MinutesExportOutcome =
   | { ok: false; reason: 'unpublished' | 'tainted' | 'empty' };
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/g;
-// A scheme or `www.` link, and a server media path. Links without a scheme go through isBareLink.
-const URL_RES = [/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi, /\/api\/[^\s<>]*/g];
-// Bounded, so a long run of dots or hyphens stays cheap. Groups: the labels before the last one, the last label (TLD), and the path, query or fragment.
+const SCHEME_URL_RE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi;
+const MEDIA_PATH_RE = /\/api\/[^\s<>]*/g;
+// "host.tld/tail", judged by isBareLink. Bounded, so a long run of dots or hyphens stays cheap. Groups: the labels
+// before the last one, the last label (TLD), and the path, query or fragment.
 const BARE_HOST_RE = /\b((?:[a-z0-9-]{1,63}\.){1,10})([a-z]{2,24}|xn--[a-z0-9-]{1,59})(?::\d+)?([/?#][^\s<>]*)/gi;
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(' '));
-// Never a name or an abbreviation after a dot, so any letter case is a link.
-const TLDS_ANY_CASE = words('com net org edu gov info biz app dev cloud link xyz test vn io');
-// Also names or words ("Ms.Ly/Mr.An", "Ms.Ai/..."): lowercase only.
-const TLDS_LOWERCASE = words('me us ai co so ly gl');
-// Everyday words too: all lowercase or all uppercase only, so a missing space ("xong.Team/...") stays.
-const TLDS_WORD = words(
-  'academy agency asia blog business cafe care center chat click club codes company consulting design digital directory ' +
-    'education email events exchange express finance fund global group guide health help host hosting int international ' +
-    'life live marketing market media mil mobi money network news one online page partners photos plus press pro ' +
+// Not a word or a name, so any letter case is a link.
+const TLDS_ANY_CASE = words('com org edu gov biz xyz vn');
+const TLDS_COMMON = words('com net org vn io me us app dev ai co so ly gl link info test');
+const TLDS_GENERIC = words(
+  'net app dev link info test cloud ' +
+    'academy agency asia blog business cafe care center chat click club codes company consulting design digital directory ' +
+    'education email events exchange express finance fund gle global group guide health help host hosting int international ' +
+    'life live marketing market media mil mobi money museum network news one online page partners photos plus press pro ' +
     'run sale school services shop site social software solutions space store studio support systems team tech today ' +
-    'tools top training travel video vip website wiki work works world zone',
+    'tools top training travel video vip watch website wiki work works world zone',
 );
 const COUNTRY_TLDS = words(
   'ac ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bm bn bo br bs bt bw by bz ca cc cd cf ' +
@@ -43,27 +43,40 @@ const COUNTRY_TLDS = words(
     'sd se sg sh si sk sl sm sn so sr ss st su sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug uk us ' +
     'uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw',
 );
+// Shorthand that comes before a name or a place: "TP.HN/...", "Mr.My/...".
+const ABBREVIATIONS = words('tp tt tx q p h kcn kdt mr mrs ms dr ts ths pgs gs');
+const ACCENTED_RE = /[\u00c0-\u024f\u1e00-\u1eff]|[\u0300-\u036f]/;
 
-/** Whether "labels.tld/tail" is a link, and not an abbreviation or a name like "TP.HCM/..." or "Mr.An/...". */
-function isBareLink(labels: readonly string[], tld: string, tail: string): boolean {
-  const lower = tld.toLowerCase();
-  if (TLDS_ANY_CASE.has(lower) || lower.startsWith('xn--')) return true;
-  if (tld === lower && TLDS_LOWERCASE.has(lower)) return true;
+/**
+ * Whether "labels.tld/tail" is a link. Letter case tells a link from prose: a phone capitalizes the first letter of
+ * a link, not its TLD, while "Mr.Tuan.Anh/...", "Team.HN/..." and a missing space ("xong.Team/...") have a capital there.
+ */
+function isBareLink(labels: readonly string[], tld: string, tail: string, before: string): boolean {
   // A query with a value ("?ticket=abc") is never prose, whatever the TLD.
   if (/[?&][\w.-]+=/.test(tail)) return true;
-  const parent = labels[labels.length - 1] ?? '';
-  if (labels.length >= 2 && (parent.length >= 4 || TLDS_ANY_CASE.has(parent.toLowerCase()))) return true;
-  // "TP.HN/..." and "Mr.My/..." also end in a country code: ask for a longer name and a TLD in one letter case.
-  const oneCase = tld === lower || tld === tld.toUpperCase();
-  return oneCase && (TLDS_WORD.has(lower) || (COUNTRY_TLDS.has(lower) && parent.length >= 4));
+  const lower = tld.toLowerCase();
+  const isLower = tld === lower;
+  if (isLower && TLDS_COMMON.has(lower)) return true;
+  // \b also matches inside a Vietnamese word: "gửi.Link/..." is seen as "i.Link/...".
+  if (ACCENTED_RE.test(before)) return false;
+  if (ABBREVIATIONS.has((labels[0] ?? '').toLowerCase())) return false;
+  if (TLDS_ANY_CASE.has(lower) || lower.startsWith('xn--')) return true;
+  const generic = TLDS_GENERIC.has(lower);
+  if (!generic && !COUNTRY_TLDS.has(lower)) return false;
+  if (isLower || labels.length >= 2) return true;
+  // One name and a capitalized TLD: only an all-uppercase generic host, the .NET platform aside.
+  const host = [...labels, tld].join('.');
+  return generic && host === host.toUpperCase() && host !== 'ASP.NET';
 }
 
 /** Removes email addresses and URLs (media links and tickets included) and replaces long dashes. */
 export function scrubExportText(text: string): string {
-  return URL_RES.reduce((out, pattern) => out.replace(pattern, ''), text)
-    .replace(BARE_HOST_RE, (link: string, labels: string, tld: string, tail: string) =>
-      isBareLink(labels.slice(0, -1).split('.'), tld, tail) ? '' : link,
+  return text
+    .replace(SCHEME_URL_RE, '')
+    .replace(BARE_HOST_RE, (link: string, labels: string, tld: string, tail: string, at: number, all: string) =>
+      isBareLink(labels.slice(0, -1).split('.'), tld, tail, all.charAt(at - 1)) ? '' : link,
     )
+    .replace(MEDIA_PATH_RE, '')
     .replace(EMAIL_RE, '')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[ \t]+$/gm, '');
