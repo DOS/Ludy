@@ -491,6 +491,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_web_chat_widget.sql',
       // #12415 (Projects Wave 40B Slice 1): org_purge restates the full table list adding ludy_projects.project_subcontract_cert and ludy_projects.project_subcontract ahead of project_site_log/project_expense/project_budget_line/project, preserving the meetings translation policy intact.
       'ludy_projects_subcontracts.sql',
+      // #12390 (Wave F4 cross-channel attribution): org_purge restates the full table list adding ludy_crm.attribution_touch ahead of ludy_crm.deal, preserving the meetings translation policy intact.
+      'ludy_crm_attribution.sql',
     ]);
   });
 });

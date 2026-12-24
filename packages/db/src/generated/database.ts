@@ -42,6 +42,7 @@ export interface LudyAnalyticsSchema {
 
 export interface LudyCrmSchema {
   'ludy_crm.activity_log': CrmActivityLogTable;
+  'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_feed': CrmBookingFeedTable;
   'ludy_crm.booking_zns_config': CrmBookingZnsConfigTable;
@@ -1101,6 +1102,25 @@ export interface CrmActivityLogTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
+/** ludy_crm.attribution_touch */
+export interface CrmAttributionTouchTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  deal_id: string | null;
+  touch_role: string;
+  source_kind: string;
+  source_ref_id: string | null;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_content: string | null;
+  referrer_host: string | null;
+  touched_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.booking_feed */
 export interface CrmBookingFeedTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1163,6 +1183,7 @@ export interface CrmBookingTable {
   rebook_invited_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   rebook_invited_by: string | null;
   deal_vouched_party_id: string | null;
+  attribution: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -6888,6 +6909,7 @@ export interface KernelConversationTable {
   campaign_id: string | null;
   campaign_mail_message_id: string | null;
   assignment_manual: Generated<boolean>;
+  attribution: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_kernel.currency */

@@ -493,12 +493,13 @@ import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-researc
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
 import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
-import type { CrmCustomFieldSuggestSource } from '@ludy/mod-crm';
+import type { AttributionBriefSourceOutput, CrmCustomFieldSuggestSource } from '@ludy/mod-crm';
 import {
   crmEnrichmentSignatureAi,
   runCrmEnrichmentSignatureRefinement,
 } from './crm-enrichment-signature.ts';
 import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipeline-insights-ai.ts';
+import { attributionBriefAi, summarizeAttributionBriefWithUy } from './crm-attribution-brief-ai.ts';
 import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
 import { createMxHealthChecker } from './crm-enrichment-mx.ts';
 import { createEnrichmentConnectorService } from './crm-enrichment-connector.ts';
@@ -2210,6 +2211,11 @@ export function createRpcHandler(
   // Dy's optional pipeline conversion funnel & lost-reason insights (#9084): strictly zero-PII aggregates, sharing drafts' rate budget.
   const pipelineInsightsCoworker = pipelineInsightsAi(
     conversationReader?.summarizePipelineInsights ? { summarizePipelineInsights: conversationReader.summarizePipelineInsights.bind(conversationReader) } : null,
+    drafts,
+  );
+  // Uy's monthly cross-channel attribution & UTM-to-revenue brief (#12390, Wave F4): strictly zero-PII aggregates, deterministic AI-off fallback parity.
+  const attributionBriefCoworker = attributionBriefAi(
+    conversationReader?.summarizeAttributionBrief ? { summarizeAttributionBrief: conversationReader.summarizeAttributionBrief.bind(conversationReader) } : null,
     drafts,
   );
   const companyWebsiteProbe = getSharedWebsiteProbe(runtime);
@@ -6318,6 +6324,18 @@ export function createRpcHandler(
         importCsv: os.crm.deals.importCsv.handler(crmCommand('crm.deal.import_csv')),
         bulkUpdate: os.crm.deals.bulkUpdate.handler(crmCommand('crm.deal.bulk_update')),
       },
+      attribution: {
+        report: os.crm.attribution.report.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.attribution.report', input, { actor, orgId })),
+        ),
+        brief: os.crm.attribution.brief.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            summarizeAttributionBriefWithUy(attributionBriefCoworker, orgId, actor.userId, {
+              readSource: () => runtime.query<AttributionBriefSourceOutput>('crm.attribution.brief_source', input, { actor, orgId }),
+            }),
+          ),
+        ),
+      },
       activities: {
         byParty: os.crm.activities.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.activity_list', input, { actor, orgId }))),
         create: os.crm.activities.create.handler(crmCommand('crm.activity.create')),
@@ -9171,7 +9189,25 @@ export function createRpcHandler(
       bulkResolve: os.conversations.bulkResolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_resolve', input, { actor, orgId }))),
       bulkAssign: os.conversations.bulkAssign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_assign', input, { actor, orgId }))),
       note: os.conversations.note.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.note', input, { actor, orgId }))),
-      linkContact: os.conversations.linkContact.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.link_contact', input, { actor, orgId }))),
+      linkContact: os.conversations.linkContact.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const linked = await runtime.execute<{ conversationId: string }>('kernel.conversation.link_contact', input, { actor, orgId });
+          if (input.partyId && runtime.installed('crm')) {
+            try {
+              if (await runtime.appOn(orgId, 'crm')) {
+                await runtime.execute(
+                  'crm.attribution.record_from_conversation',
+                  { conversationId: input.conversationId, partyId: input.partyId },
+                  { actor, orgId },
+                );
+              }
+            } catch {
+              // Attribution recording is best-effort and never blocks contact linking.
+            }
+          }
+          return linked;
+        }),
+      ),
       followUp: os.conversations.followUp.handler(({ context, input }) => keyed(context, 'kernel.conversation.follow_up', input)),
       tasks: os.conversations.tasks.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.tasks', input, { actor, orgId }))),
       suggestTaskTitle: os.conversations.suggestTaskTitle.handler(({ context, input }) =>

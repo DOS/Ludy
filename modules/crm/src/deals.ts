@@ -52,6 +52,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
 import { closeNextSteps } from './next-steps.ts';
+import { deriveSourceKindFromConversation, parseStoredAttributionJson, snapshotDealAttribution } from './attribution.ts';
 import { assertSupportedCurrency, DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 import { assertActivePipeline, ensureDefaultPipeline, lockPipelineOrg } from './pipelines.ts';
 import { dealHasQuotes } from './quotes.ts';
@@ -475,6 +476,9 @@ export const dealCreate = defineCommand({
         changed_at: ctx.now,
       })
       .execute();
+    if (ctx.actor.type !== 'agent' && !(ctx.actor.type === 'user' && ctx.actor.mcp !== undefined)) {
+      await snapshotDealAttribution(ctx, { dealId: row.id, partyId: input.partyId });
+    }
     ctx.audit({ dealId: row.id, partyId: input.partyId, pipelineId: stage.pipelineId, stageId: stage.id, ownerUserId: owner, currency, ...(referredByPartyId ? { referredByPartyId } : {}) });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Tạo cơ hội bán hàng');
     return loadView(ctx, row.id);
@@ -921,12 +925,29 @@ export const dealCreateFromLead = defineCommand({
 
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'kind', 'channel_connection_id'])
+      .select([
+        'id',
+        'kind',
+        'channel_connection_id',
+        'referral_ad_id',
+        'lead_form_id',
+        'campaign_id',
+        'attribution',
+        'opened_at',
+        'last_inbound_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.conversationId)
       .executeTakeFirst();
     if (!conv || conv.kind !== 'lead') throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy khách hàng tiềm năng này');
     await assertParty(ctx, input.partyId);
+
+    const leadChannel = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['connected_by', 'provider'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conv.channel_connection_id)
+      .executeTakeFirst();
 
     // Resolve target stage: explicit active open stage -> explicit active pipeline's first open stage -> default pipeline's first open stage.
     let targetStageId: string | null = null;
@@ -969,15 +990,7 @@ export const dealCreateFromLead = defineCommand({
       .select(['created_by', 'base_currency'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
-    const channel = !tenant?.created_by
-      ? await ctx.trx
-          .selectFrom('ludy_kernel.channel_connection')
-          .select('connected_by')
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', conv.channel_connection_id)
-          .executeTakeFirst()
-      : undefined;
-    const createdBy = tenant?.created_by ?? channel?.connected_by;
+    const createdBy = tenant?.created_by ?? leadChannel?.connected_by;
     if (!createdBy) throw new DomainError('ORG_CREATOR_MISSING', 409, 'Không xác định được người tạo cơ hội');
     const currency = tenant?.base_currency ?? DEFAULT_CRM_CURRENCY;
 
@@ -1015,6 +1028,41 @@ export const dealCreateFromLead = defineCommand({
         changed_at: ctx.now,
       })
       .execute();
+    const leadSourceKind = deriveSourceKindFromConversation({
+      provider: leadChannel?.provider ?? null,
+      referralAdId: conv.referral_ad_id,
+      leadFormId: conv.lead_form_id,
+      campaignId: conv.campaign_id,
+    });
+    const leadUtm = parseStoredAttributionJson(conv.attribution);
+    // Lead ingest stores the true submission timestamp on `last_inbound_at` while `opened_at` is processing time.
+    const leadTouchedAt = conv.last_inbound_at ?? conv.opened_at;
+    let skipLandingFallback = false;
+    if (leadSourceKind === 'landing_page') {
+      const existingLandingTouch = await ctx.trx
+        .selectFrom('ludy_crm.attribution_touch')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('party_id', '=', input.partyId)
+        .where('deal_id', 'is', null)
+        .where('touch_role', '=', 'last')
+        .where('source_kind', '=', 'landing_page')
+        .where('touched_at', '>=', leadTouchedAt)
+        .executeTakeFirst();
+      skipLandingFallback = Boolean(existingLandingTouch);
+    }
+    await snapshotDealAttribution(ctx, {
+      dealId: row.id,
+      partyId: input.partyId,
+      fallback: skipLandingFallback
+        ? null
+        : {
+            sourceKind: leadSourceKind,
+            sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
+            utm: leadUtm,
+            touchedAt: leadTouchedAt,
+          },
+    });
     ctx.audit({
       dealId: row.id,
       partyId: input.partyId,

@@ -338,6 +338,11 @@ export const zConversationBioInquiryIngest = z.strictObject({
   message: zText(2000).pipe(z.string().min(1)),
   consentVersion: zText(64).pipe(z.string().min(1)),
   consentedAt: z.iso.datetime({ offset: true }),
+  utmSource: zText(120).nullable().optional(),
+  utmMedium: zText(120).nullable().optional(),
+  utmCampaign: zText(120).nullable().optional(),
+  utmContent: zText(120).nullable().optional(),
+  referrerHost: zText(253).nullable().optional(),
 });
 export type ConversationBioInquiryIngestInput = z.infer<typeof zConversationBioInquiryIngest>;
 // What the conversations worker hands the core for one public campaign landing page lead submission (#12123): the org was resolved
