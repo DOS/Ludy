@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for the zero-dependency site log photo metadata scrubber (#12339):
-// verifies EXIF/GPS/device/XMP/IPTC/comment stripping across JPEG, PNG, and WebP,
-// EXIF orientation preservation (1..8, II/MM), progressive scans, ICC/Adobe color retention,
-// and fail-closed 415 rejection on malformed or truncated containers.
+// Invariant suite (Decision 7): site log photo binary metadata scrubber (#12339).
+// Verifies EXIF/GPS/device/XMP/IPTC/comment stripping across JPEG, PNG, and WebP,
+// EXIF orientation preservation (2..8 for JPEG and WebP, II/MM), PNG HDR color chunks,
+// progressive scans, ICC/Adobe color retention, and fail-closed 415 rejection on malformed containers.
+// Keep this directory self-contained: no imports or fixtures from outside test/invariant/ besides code under test.
 import { describe, expect, it } from 'vitest';
 import { DomainError } from '@ludy/kernel-runtime';
 import {
   readJpegExifOrientation,
+  readWebpExifOrientation,
   stripSiteLogPhotoMetadata,
   type ExifOrientation,
-} from '../src/image-metadata-strip.ts';
-import { imageSize } from '../src/media-probe.ts';
+} from '../../src/image-metadata-strip.ts';
 
 const enc = new TextEncoder();
 
@@ -49,6 +50,37 @@ function expectUnsupportedImage(fn: () => unknown): void {
   }
 }
 
+function readPngIhdrDims(bytes: Uint8Array): { width: number; height: number } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return { width: view.getUint32(16, false), height: view.getUint32(20, false) };
+}
+
+function readWebpCanvasDims(bytes: Uint8Array): { width: number; height: number } {
+  const fourcc = String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
+  if (fourcc === 'VP8X') {
+    const w = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16));
+    const h = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16));
+    return { width: w, height: h };
+  }
+  const w = (bytes[26]! | (bytes[27]! << 8)) & 0x3fff;
+  const h = (bytes[28]! | (bytes[29]! << 8)) & 0x3fff;
+  return { width: w, height: h };
+}
+
+function listWebpChunks(bytes: Uint8Array): Array<{ fourcc: string; size: number }> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const riffEnd = 8 + view.getUint32(4, true);
+  const chunks: Array<{ fourcc: string; size: number }> = [];
+  let offset = 12;
+  while (offset + 8 <= riffEnd) {
+    const fourcc = String.fromCharCode(bytes[offset]!, bytes[offset + 1]!, bytes[offset + 2]!, bytes[offset + 3]!);
+    const size = view.getUint32(offset + 4, true);
+    chunks.push({ fourcc, size });
+    offset += 8 + size + (size & 1);
+  }
+  return chunks;
+}
+
 // --- JPEG fixture helpers ---
 
 function jpegSegment(marker: number, payload: Uint8Array): Uint8Array {
@@ -60,7 +92,7 @@ function jpegSegment(marker: number, payload: Uint8Array): Uint8Array {
   return out;
 }
 
-function buildExifApp1(opts: {
+function buildExifTiff(opts: {
   endian: 'II' | 'MM';
   orientation?: number;
   make?: string;
@@ -89,10 +121,7 @@ function buildExifApp1(opts: {
   entries.push({ tag: 0x8825, type: 4, count: 1, valueOrOffset: gpsOffset });
 
   const tiffLen = gpsOffset + gpsBytes.byteLength;
-  const payload = new Uint8Array(6 + tiffLen);
-  payload.set(enc.encode('Exif\0\0'), 0);
-
-  const tiff = payload.subarray(6);
+  const tiff = new Uint8Array(tiffLen);
   tiff[0] = little ? 0x49 : 0x4d;
   tiff[1] = little ? 0x49 : 0x4d;
   const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength);
@@ -117,8 +146,17 @@ function buildExifApp1(opts: {
   tiff.set(makeBytes, makeOffset);
   tiff.set(modelBytes, modelOffset);
   tiff.set(gpsBytes, gpsOffset);
+  return tiff;
+}
 
-  return jpegSegment(0xe1, payload);
+function buildExifApp1(opts: {
+  endian: 'II' | 'MM';
+  orientation?: number;
+  make?: string;
+  model?: string;
+  gpsText?: string;
+}): Uint8Array {
+  return jpegSegment(0xe1, concatBytes(enc.encode('Exif\0\0'), buildExifTiff(opts)));
 }
 
 function buildMinimalJpeg(opts?: {
@@ -369,9 +407,8 @@ describe('stripSiteLogPhotoMetadata (#12339)', () => {
         expect(containsAscii(cleaned, secret)).toBe(false);
       }
 
-      // Orientation 6 is preserved in a single minimal 36-byte APP1 segment and swaps visual dimensions.
+      // Orientation 6 is preserved in a single minimal 36-byte APP1 segment.
       expect(readJpegExifOrientation(cleaned)).toBe(6);
-      expect(imageSize(cleaned, 'image/jpeg')).toEqual({ width: 8, height: 16 });
       const app1s = listJpegMarkers(cleaned).filter((m) => m.marker === 0xe1);
       expect(app1s).toEqual([{ marker: 0xe1, segmentLength: 36 }]);
     });
@@ -470,8 +507,11 @@ describe('stripSiteLogPhotoMetadata (#12339)', () => {
   });
 
   describe('PNG', () => {
-    it('strips eXIf, tEXt, iTXt, zTXt, tIME, and trailing bytes while keeping rendering chunks intact', () => {
+    it('strips eXIf, tEXt, iTXt, zTXt, tIME, and trailing bytes while keeping rendering and HDR color chunks intact', () => {
       const srgb = pngChunk('sRGB', Uint8Array.of(0));
+      const cicp = pngChunk('cICP', Uint8Array.of(9, 16, 0, 1));
+      const mdcv = pngChunk('mDCV', new Uint8Array(24));
+      const clli = pngChunk('cLLI', new Uint8Array(8));
       const phys = pngChunk('pHYs', Uint8Array.of(0, 0, 0x0b, 0x13, 0, 0, 0x0b, 0x13, 1));
       const exif = pngChunk('eXIf', enc.encode('MM\0*GPS_PNG_HOME_ADDR_IPHONE16'));
       const text = pngChunk('tEXt', enc.encode('Author\0SECRET_PNG_TEXT_AUTHOR'));
@@ -480,11 +520,11 @@ describe('stripSiteLogPhotoMetadata (#12339)', () => {
       const time = pngChunk('tIME', Uint8Array.of(0x07, 0xea, 12, 24, 10, 30, 0));
       const trailing = enc.encode('TRAILING_PNG_GPS_SECRET');
 
-      const raw = buildTestPng([srgb, phys, exif, text, itxt, ztxt, time], trailing);
+      const raw = buildTestPng([srgb, cicp, mdcv, clli, phys, exif, text, itxt, ztxt, time], trailing);
       const cleaned = stripSiteLogPhotoMetadata(raw, 'image/png');
 
-      expect(listPngChunkTypes(cleaned)).toEqual(['IHDR', 'sRGB', 'pHYs', 'IDAT', 'IEND']);
-      expect(imageSize(cleaned, 'image/png')).toEqual({ width: 16, height: 8 });
+      expect(listPngChunkTypes(cleaned)).toEqual(['IHDR', 'sRGB', 'cICP', 'mDCV', 'cLLI', 'pHYs', 'IDAT', 'IEND']);
+      expect(readPngIhdrDims(cleaned)).toEqual({ width: 16, height: 8 });
       for (const secret of [
         'GPS_PNG_HOME_ADDR_IPHONE16',
         'SECRET_PNG_TEXT_AUTHOR',
@@ -543,7 +583,61 @@ describe('stripSiteLogPhotoMetadata (#12339)', () => {
       expect(view.getUint32(4, true)).toBe(cleaned.byteLength - 8);
       // VP8X flags byte at offset 20 (12 RIFF header + 8 VP8X chunk header): ICC (0x20) retained, EXIF/XMP (0x0c) cleared.
       expect(cleaned[20]).toBe(0x20);
-      expect(imageSize(cleaned, 'image/webp')).toEqual({ width: 16, height: 8 });
+      expect(readWebpExifOrientation(cleaned)).toBeNull();
+      expect(readWebpCanvasDims(cleaned)).toEqual({ width: 16, height: 8 });
+    });
+
+    it('preserves WebP EXIF orientation 2..8 (raw TIFF and Exif\\0\\0 prefix) while stripping GPS, Make/Model, and XMP', () => {
+      for (const prefixExif of [false, true]) {
+        for (const endian of ['II', 'MM'] as const) {
+          const tiff = buildExifTiff({
+            endian,
+            orientation: 6,
+            make: 'Google',
+            model: 'Pixel 10 Pro',
+            gpsText: 'GPS_WEBP_ORIENT6_HOME',
+          });
+          const exifPayload = prefixExif ? concatBytes(enc.encode('Exif\0\0'), tiff) : tiff;
+          const vp8x = riffChunk('VP8X', buildVp8xPayload(0x2c, 16, 8)); // ICC | EXIF | XMP
+          const iccp = riffChunk('ICCP', Uint8Array.of(1, 2, 3, 4, 5)); // odd-sized chunk to verify even RIFF padding
+          const vp8l = riffChunk('VP8L', VALID_VP8L_PAYLOAD); // odd-sized chunk to verify even RIFF padding
+          const exif = riffChunk('EXIF', exifPayload);
+          const xmp = riffChunk('XMP ', enc.encode('<x:xmpmeta>SECRET_WEBP_ORIENT_XMP</x:xmpmeta>'));
+
+          const raw = buildWebpContainer([vp8x, iccp, vp8l, exif, xmp]);
+          const cleaned = stripSiteLogPhotoMetadata(raw, 'image/webp');
+
+          for (const secret of ['GPS_WEBP_ORIENT6_HOME', 'Google', 'Pixel 10 Pro', 'SECRET_WEBP_ORIENT_XMP', 'xmpmeta']) {
+            expect(containsAscii(cleaned, secret)).toBe(false);
+          }
+
+          const view = new DataView(cleaned.buffer, cleaned.byteOffset, cleaned.byteLength);
+          expect(view.getUint32(4, true)).toBe(cleaned.byteLength - 8);
+          expect(cleaned.byteLength % 2).toBe(0);
+          // ICC (0x20) and EXIF (0x08) flags set; XMP (0x04) flag cleared.
+          expect(cleaned[20]).toBe(0x28);
+          expect(readWebpExifOrientation(cleaned)).toBe(6);
+          expect(listWebpChunks(cleaned)).toEqual([
+            { fourcc: 'VP8X', size: 10 },
+            { fourcc: 'ICCP', size: 5 },
+            { fourcc: 'VP8L', size: VALID_VP8L_PAYLOAD.byteLength },
+            { fourcc: 'EXIF', size: 26 },
+          ]);
+        }
+      }
+
+      // Orientation 1 drops the EXIF chunk completely and clears the VP8X EXIF flag.
+      const uprightTiff = buildExifTiff({ endian: 'II', orientation: 1, gpsText: 'GPS_WEBP_ORIENT1_SECRET' });
+      const uprightRaw = buildWebpContainer([
+        riffChunk('VP8X', buildVp8xPayload(0x08, 16, 8)),
+        riffChunk('VP8 ', VALID_VP8_PAYLOAD),
+        riffChunk('EXIF', uprightTiff),
+      ]);
+      const uprightClean = stripSiteLogPhotoMetadata(uprightRaw, 'image/webp');
+      expect(containsAscii(uprightClean, 'GPS_WEBP_ORIENT1_SECRET')).toBe(false);
+      expect(uprightClean[20]).toBe(0x00);
+      expect(readWebpExifOrientation(uprightClean)).toBeNull();
+      expect(listWebpChunks(uprightClean).some((c) => c.fourcc === 'EXIF')).toBe(false);
     });
 
     it('handles simple VP8 and odd-sized VP8L containers and strips trailing bytes', () => {
@@ -553,7 +647,7 @@ describe('stripSiteLogPhotoMetadata (#12339)', () => {
       expect(new DataView(vp8Clean.buffer, vp8Clean.byteOffset, vp8Clean.byteLength).getUint32(4, true)).toBe(
         vp8Clean.byteLength - 8,
       );
-      expect(imageSize(vp8Clean, 'image/webp')).toEqual({ width: 16, height: 8 });
+      expect(readWebpCanvasDims(vp8Clean)).toEqual({ width: 16, height: 8 });
 
       const vp8lRaw = buildWebpContainer([riffChunk('VP8L', VALID_VP8L_PAYLOAD)], enc.encode('TRAILING_VP8L_GPS'));
       const vp8lClean = stripSiteLogPhotoMetadata(vp8lRaw, 'image/webp');

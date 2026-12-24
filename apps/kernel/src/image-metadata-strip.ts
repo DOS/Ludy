@@ -27,6 +27,9 @@ const PNG_ALLOWED_CHUNKS = new Set([
   'cHRM',
   'sRGB',
   'iCCP',
+  'cICP',
+  'mDCV',
+  'cLLI',
   'sBIT',
   'bKGD',
   'pHYs',
@@ -111,21 +114,10 @@ function concatParts(parts: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
-// Reads IFD0 EXIF Orientation tag (0x0112, SHORT, count 1) from an APP1 payload.
-// Supports both little-endian ("II") and big-endian ("MM") TIFF headers; returns null if absent or malformed.
-function readExifOrientationFromPayload(payload: Uint8Array): ExifOrientation | null {
-  if (payload.byteLength < 14) return null;
-  if (
-    payload[0] !== 0x45 ||
-    payload[1] !== 0x78 ||
-    payload[2] !== 0x69 ||
-    payload[3] !== 0x66 ||
-    payload[4] !== 0x00 ||
-    payload[5] !== 0x00
-  ) {
-    return null;
-  }
-  const tiff = payload.subarray(6);
+// Reads IFD0 EXIF Orientation tag (0x0112, SHORT, count 1) from a raw TIFF block ("II" or "MM").
+// Returns null if absent or malformed.
+function readExifOrientationFromTiff(tiff: Uint8Array): ExifOrientation | null {
+  if (tiff.byteLength < 8) return null;
   const little = tiff[0] === 0x49 && tiff[1] === 0x49;
   const big = tiff[0] === 0x4d && tiff[1] === 0x4d;
   if (!little && !big) return null;
@@ -149,13 +141,33 @@ function readExifOrientationFromPayload(payload: Uint8Array): ExifOrientation | 
   return null;
 }
 
-// Builds a canonical 36-byte EXIF APP1 segment containing ONLY IFD0 tag 0x0112 (Orientation).
-// Big-endian ("MM") TIFF header, 1 IFD0 entry, next-IFD offset = 0 (zero GPS/device/thumbnail bytes).
-function buildMinimalOrientationApp1(orientation: ExifOrientation): Uint8Array {
+// Reads IFD0 EXIF Orientation tag (0x0112, SHORT, count 1) from a JPEG APP1 payload ("Exif\0\0" + TIFF).
+function readExifOrientationFromPayload(payload: Uint8Array): ExifOrientation | null {
+  if (payload.byteLength < 14) return null;
+  if (
+    payload[0] !== 0x45 ||
+    payload[1] !== 0x78 ||
+    payload[2] !== 0x69 ||
+    payload[3] !== 0x66 ||
+    payload[4] !== 0x00 ||
+    payload[5] !== 0x00
+  ) {
+    return null;
+  }
+  return readExifOrientationFromTiff(payload.subarray(6));
+}
+
+// Reads IFD0 EXIF Orientation tag from a WebP EXIF chunk payload (raw TIFF "II"/"MM" or optional "Exif\0\0" prefix).
+function readExifOrientationFromWebpChunk(payload: Uint8Array): ExifOrientation | null {
+  if (payload.byteLength >= 6 && asciiAt(payload, 0, 'Exif\0\0')) {
+    return readExifOrientationFromTiff(payload.subarray(6));
+  }
+  return readExifOrientationFromTiff(payload);
+}
+
+// Builds a canonical 26-byte big-endian ("MM") TIFF block containing ONLY IFD0 tag 0x0112 (Orientation).
+function buildMinimalOrientationTiff(orientation: ExifOrientation): Uint8Array {
   return Uint8Array.of(
-    0xff, 0xe1, // APP1 marker
-    0x00, 0x22, // segment length = 34 (2 length bytes + 32 payload bytes)
-    0x45, 0x78, 0x69, 0x66, 0x00, 0x00, // "Exif\0\0"
     0x4d, 0x4d, // TIFF big-endian ("MM")
     0x00, 0x2a, // TIFF magic 42
     0x00, 0x00, 0x00, 0x08, // IFD0 offset = 8
@@ -166,6 +178,54 @@ function buildMinimalOrientationApp1(orientation: ExifOrientation): Uint8Array {
     0x00, orientation, 0x00, 0x00, // value (left-justified SHORT in 4-byte field)
     0x00, 0x00, 0x00, 0x00, // next IFD offset = 0
   );
+}
+
+// Builds a canonical 36-byte EXIF APP1 segment containing ONLY IFD0 tag 0x0112 (Orientation).
+function buildMinimalOrientationApp1(orientation: ExifOrientation): Uint8Array {
+  return concatParts([
+    Uint8Array.of(
+      0xff, 0xe1, // APP1 marker
+      0x00, 0x22, // segment length = 34 (2 length bytes + 32 payload bytes)
+      0x45, 0x78, 0x69, 0x66, 0x00, 0x00, // "Exif\0\0"
+    ),
+    buildMinimalOrientationTiff(orientation),
+  ]);
+}
+
+// Builds a canonical 34-byte WebP EXIF RIFF chunk containing ONLY IFD0 tag 0x0112 (Orientation).
+function buildMinimalWebpExifChunk(orientation: ExifOrientation): Uint8Array {
+  const tiff = buildMinimalOrientationTiff(orientation);
+  const out = new Uint8Array(8 + tiff.byteLength);
+  out[0] = 0x45; // E
+  out[1] = 0x58; // X
+  out[2] = 0x49; // I
+  out[3] = 0x46; // F
+  new DataView(out.buffer, out.byteOffset, out.byteLength).setUint32(4, tiff.byteLength, true);
+  out.set(tiff, 8);
+  return out;
+}
+
+// Extracts EXIF orientation from a WebP VP8X container's EXIF chunk without decoding pixel data.
+export function readWebpExifOrientation(bytes: Uint8Array): ExifOrientation | null {
+  if (bytes.byteLength < 30 || !asciiAt(bytes, 0, 'RIFF') || !asciiAt(bytes, 8, 'WEBP')) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const riffSize = view.getUint32(4, true);
+  if (riffSize < 12 || riffSize > bytes.byteLength - 8) return null;
+  const riffEnd = 8 + riffSize;
+  if (readAscii4(bytes, 12) !== 'VP8X' || view.getUint32(16, true) !== 10) return null;
+  let offset = 30;
+  for (let count = 0; offset + 8 <= riffEnd && count < MAX_WEBP_CHUNKS; count += 1) {
+    const fourcc = readAscii4(bytes, offset);
+    const chunkSize = view.getUint32(offset + 4, true);
+    const padded = chunkSize + (chunkSize & 1);
+    if (chunkSize > riffEnd - (offset + 8) || padded > riffEnd - (offset + 8)) return null;
+    if (fourcc === 'EXIF') {
+      const orientation = readExifOrientationFromWebpChunk(bytes.subarray(offset + 8, offset + 8 + chunkSize));
+      if (orientation !== null) return orientation;
+    }
+    offset += 8 + padded;
+  }
+  return null;
 }
 
 // Extracts EXIF orientation from a JPEG buffer without decoding pixel data (used by tests and callers).
@@ -597,10 +657,12 @@ function stripWebpMetadata(bytes: Uint8Array): Uint8Array {
 
   const vp8xChunk = new Uint8Array(18);
   vp8xChunk.set(bytes.subarray(12, 30), 0);
-  // Clear EXIF (bit 3, 0x08) and XMP (bit 2, 0x04) flags in VP8X payload byte 0.
+  // Clear EXIF (bit 3, 0x08) and XMP (bit 2, 0x04) flags in VP8X payload byte 0; EXIF bit is re-enabled
+  // below only when a minimal orientation-only EXIF chunk (orientations 2..8) is emitted.
   vp8xChunk[8] = vp8xChunk[8]! & ~0x0c;
 
   const keptChunks: Uint8Array[] = [vp8xChunk];
+  let webpOrientation: ExifOrientation | null = null;
   let hasImagePayload = false;
   let offset = 30;
 
@@ -621,6 +683,14 @@ function stripWebpMetadata(bytes: Uint8Array): Uint8Array {
       invalidImage();
     }
 
+    if (fourcc === 'EXIF') {
+      if (webpOrientation === null) {
+        webpOrientation = readExifOrientationFromWebpChunk(bytes.subarray(offset + 8, offset + 8 + chunkSize));
+      }
+      offset += 8 + padded;
+      continue;
+    }
+
     if (WEBP_VP8X_ALLOWED_CHUNKS.has(fourcc)) {
       if (fourcc === 'VP8 ') {
         validateVp8Payload(bytes, offset + 8, chunkSize);
@@ -638,13 +708,18 @@ function stripWebpMetadata(bytes: Uint8Array): Uint8Array {
       }
       keptChunks.push(copyRiffChunk(bytes, offset, chunkSize));
     }
-    // Drops EXIF, XMP , and any unknown metadata chunks.
+    // Drops XMP  and any unknown metadata chunks.
 
     offset += 8 + padded;
   }
 
   if (!hasImagePayload) {
     invalidImage();
+  }
+
+  if (webpOrientation !== null && webpOrientation >= 2 && webpOrientation <= 8) {
+    vp8xChunk[8] = vp8xChunk[8]! | 0x08;
+    keptChunks.push(buildMinimalWebpExifChunk(webpOrientation));
   }
 
   let bodyBytes = 4; // "WEBP"
