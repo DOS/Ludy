@@ -1725,8 +1725,8 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
       c.query(
         `INSERT INTO ludy_finance.payment_collection_webhook_event
            (org_id, id, legal_entity_id, provider, external_tx_id, intent_id, reference_id, amount, currency, paid_at, signature_sha512, raw_payload, processing_status)
-         VALUES ($1, $2, $3, 'tingee', $4, $5, $6, 50000, 'VND', now(), 'sig1', '{}'::jsonb, 'matched'),
-                ($1, $7, $3, 'tingee', $8, $5, $6, 50000, 'VND', now(), 'sig2', '{}'::jsonb, 'matched')`,
+         VALUES ($1, $2, $3, 'tingee', $4, $5, $6, 50000, 'VND', now(), repeat('a', 128), '{}'::jsonb, 'matched'),
+                ($1, $7, $3, 'tingee', $8, $5, $6, 50000, 'VND', now(), repeat('b', 128), '{}'::jsonb, 'matched')`,
         [o.orgId, mpWh1, o.legalEntityId, `tx-${mpWh1}`, mpIntentId, bMultiPartial.bookingId, mpWh2, `tx-${mpWh2}`],
       ),
     );
