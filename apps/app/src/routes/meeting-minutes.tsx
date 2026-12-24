@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   INVISIBLE_PATTERN,
   MEETING_PLACE_MAX,
@@ -19,12 +19,21 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { MinutesDocxButton } from '../components/meeting-minutes-docx.tsx';
+import { MeetingMinutesPdfExport } from '../components/meeting-minutes-pdf-export.tsx';
 import { MeetingQuickShareTrigger, minutesCopyItems } from '../components/meeting-quick-share.tsx';
 import { canCreateMeetingMinutesEnvelope, MeetingMinutesSignHandoff } from '../components/meeting-minutes-sign-handoff.tsx';
 import { memberLabel } from '../components/meeting-results.tsx';
 import { ErrorText, FieldError, ListSkeleton, fieldControl, fieldHintId } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { applyMinutesVersion, buildMinutes, type MinutesModel } from '../lib/minutes.ts';
+import {
+  MEETING_MINUTES_PRINT_COPY,
+  buildMeetingMinutesHighlightsIndex,
+  hasOnlyDraftTranscriptSegments,
+  safeDisplayName,
+  type MeetingMinutesHighlightItem,
+  type PrintLocale,
+} from '../lib/meeting-minutes-print.ts';
 import {
   canCopyFormalMinutes,
   formatFormalMinutesPlainText,
@@ -64,6 +73,7 @@ export function MinutesSheet({
   template,
   translatedVersion,
   displayMode = 'original',
+  highlightsIndex,
 }: {
   model: MinutesModel;
   company: string;
@@ -72,8 +82,11 @@ export function MinutesSheet({
   template: MeetingSummaryTemplate;
   translatedVersion?: MinutesVersion | null | undefined;
   displayMode?: MinutesDisplayMode | undefined;
+  highlightsIndex?: readonly MeetingMinutesHighlightItem[] | undefined;
 }) {
   const t = useTranslations('meetings');
+  const printLocale: PrintLocale = useLocale() === 'en' ? 'en' : 'vi';
+  const printCopy = MEETING_MINUTES_PRINT_COPY[printLocale];
   const mode: MinutesDisplayMode = translatedVersion ? displayMode : 'original';
   const translated = translatedVersion ? applyMinutesVersion(model, translatedVersion) : null;
   const m = mode === 'translated' && translated ? translated : model;
@@ -224,6 +237,34 @@ export function MinutesSheet({
               </Table>
             )}
           </section>
+          {highlightsIndex && highlightsIndex.length > 0 && (
+            <section className="space-y-2" data-testid="minutes-highlights-index">
+              <h2 className="font-bold">{printCopy.sectionHighlights}</h2>
+              <Table
+                className="border-collapse border border-foreground"
+                container={{ tabIndex: 0, role: 'region', 'aria-label': printCopy.sectionHighlights, className: 'focus-visible:outline-2 focus-visible:outline-ring' }}
+              >
+                <TableHeader>
+                  <TableRow className="border-b-0 hover:bg-transparent">
+                    <TableHead scope="col" className="h-auto w-28 border border-foreground px-2 py-1 text-left font-bold">{printCopy.colTime}</TableHead>
+                    <TableHead scope="col" className="h-auto w-28 border border-foreground px-2 py-1 text-left font-bold">{printCopy.colSpeaker}</TableHead>
+                    <TableHead scope="col" className="h-auto border border-foreground px-2 py-1 text-left font-bold">{printCopy.colExcerpt}</TableHead>
+                    <TableHead scope="col" className="h-auto w-28 border border-foreground px-2 py-1 text-left font-bold">{printCopy.colMarkedBy}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {highlightsIndex.map((h) => (
+                    <TableRow key={h.id} className="break-inside-avoid border-b-0 hover:bg-transparent" data-testid="minutes-highlight-row">
+                      <TableCell className="border border-foreground px-2 py-1 font-mono text-xs tabular-nums">{h.timestampRange}</TableCell>
+                      <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{h.speaker}</TableCell>
+                      <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{h.excerpt}</TableCell>
+                      <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{h.markedBy}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </section>
+          )}
         </>
       )}
 
@@ -270,6 +311,8 @@ export function MeetingMinutesPage() {
   const t = useTranslations('meetings');
   const tc = useTranslations('common');
   const tt = useTranslations('meetings.translationTargets');
+  const printLocale: PrintLocale = useLocale() === 'en' ? 'en' : 'vi';
+  const printCopy = MEETING_MINUTES_PRINT_COPY[printLocale];
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
   const scopeKey = `${slug ?? ''}\u0000${id ?? ''}`;
   // What the person typed since the page opened plus the meeting updatedAt it loaded from (#5013, #6054).
@@ -278,6 +321,7 @@ export function MeetingMinutesPage() {
   const [viewMode, setViewMode] = useState<MinutesDisplayMode>('original');
   const [viewLang, setViewLang] = useState<TranslationTarget | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [showSheetHighlights, setShowSheetHighlights] = useState(false);
   const placeRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const latestScopeRef = useRef(scopeKey);
@@ -392,6 +436,7 @@ export function MeetingMinutesPage() {
     setViewMode('original');
     setViewLang(null);
     setCopyState('idle');
+    setShowSheetHighlights(false);
     savePlaceResetRef.current();
   }, [slug, id, scopeKey]);
 
@@ -402,7 +447,22 @@ export function MeetingMinutesPage() {
     ...READ_ONCE,
     enabled: hasPublishedResults,
   });
+  const sheetHighlights = useQuery({
+    ...orpc.meetings.highlight.list.queryOptions({ input: { meetingId: id } }),
+    ...READ_ONCE,
+    enabled: hasPublishedResults && showSheetHighlights,
+  });
+  const sheetTranscript = useQuery({
+    ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId: id } }),
+    ...READ_ONCE,
+    enabled: hasPublishedResults && showSheetHighlights,
+  });
   const org = useQuery(orpc.org.get.queryOptions());
+  const meQuery = useQuery({
+    ...orpc.me.get.queryOptions(),
+    ...READ_ONCE,
+    enabled: hasPublishedResults && showSheetHighlights,
+  });
   const back = (
     <Link to="/$slug/meetings/$id" params={{ slug, id }} className={`text-sm text-link underline max-md:gap-1 ${PHONE_TARGET}`}>
       <span aria-hidden="true">&larr;</span> {t('minutes.back')}
@@ -426,6 +486,53 @@ export function MeetingMinutesPage() {
   const effectiveViewModeState: MinutesDisplayMode = isStaleScopeRender ? 'original' : viewMode;
   const effectiveViewLang: TranslationTarget | null = isStaleScopeRender ? null : viewLang;
   const effectiveCopyState: 'idle' | 'copied' | 'failed' = isStaleScopeRender ? 'idle' : copyState;
+  const effectiveShowSheetHighlights = isStaleScopeRender ? false : showSheetHighlights;
+  const resolvedSheetHighlights =
+    effectiveShowSheetHighlights &&
+    !sheetHighlights.error &&
+    sheetHighlights.data &&
+    sheetHighlights.data.meetingId === id
+      ? sheetHighlights.data.highlights
+      : [];
+  const resolvedSheetSegments =
+    effectiveShowSheetHighlights &&
+    !sheetTranscript.error &&
+    sheetTranscript.data &&
+    sheetTranscript.data.meetingId === id
+      ? sheetTranscript.data.segments
+      : [];
+  const sheetHighlightsLoading =
+    effectiveShowSheetHighlights &&
+    hasPublishedResults &&
+    (sheetHighlights.isPending || sheetTranscript.isPending || meQuery.isPending);
+  const sheetHighlightsFailed =
+    effectiveShowSheetHighlights &&
+    hasPublishedResults &&
+    !sheetHighlightsLoading &&
+    (sheetHighlights.isError || sheetTranscript.isError);
+  const sheetHighlightsDraftBlocked =
+    effectiveShowSheetHighlights &&
+    hasPublishedResults &&
+    !sheetHighlightsLoading &&
+    !sheetHighlightsFailed &&
+    resolvedSheetHighlights.length > 0 &&
+    hasOnlyDraftTranscriptSegments(resolvedSheetSegments);
+  const sheetViewerUserId = meQuery.data?.userId ?? null;
+  const sheetViewerName =
+    (sheetViewerUserId
+      ? safeDisplayName(org.data?.members.find((m) => m.userId === sheetViewerUserId)?.displayName)
+      : null) ??
+    safeDisplayName(meQuery.data?.displayName) ??
+    (meeting.data?.isRecorder
+      ? safeDisplayName(org.data?.members.find((m) => m.userId === meeting.data?.recorderUserId)?.displayName)
+      : null);
+  const sheetHighlightsIndex = effectiveShowSheetHighlights
+    ? buildMeetingMinutesHighlightsIndex(resolvedSheetHighlights, resolvedSheetSegments, printLocale, sheetViewerName)
+    : [];
+  const handleRetrySheetHighlights = () => {
+    if (sheetHighlights.isError) void sheetHighlights.refetch();
+    if (sheetTranscript.isError) void sheetTranscript.refetch();
+  };
   const saveMatchesScope =
     savePlace.variables !== undefined &&
     savePlace.variables.scopeKey === scopeKey &&
@@ -668,7 +775,84 @@ export function MeetingMinutesPage() {
               {t('minutes.placeSave')}
             </Button>
           )}
-          <Button type="button" className={PHONE_TARGET} onClick={handlePrint} data-testid="minutes-print-btn">{t('minutes.print')}</Button>
+          <Button
+            type="button"
+            className={PHONE_TARGET}
+            disabled={sheetHighlightsLoading}
+            onClick={handlePrint}
+            data-testid="minutes-print-btn"
+          >
+            {t('minutes.print')}
+          </Button>
+          <MeetingMinutesPdfExport
+            key={`pdf-export-${scopeKey}`}
+            meeting={meeting.data}
+            results={results.data}
+            orgName={org.data.name}
+            members={members}
+            {...(meQuery.data ? { viewerUserId: meQuery.data.userId, viewerDisplayName: meQuery.data.displayName } : {})}
+            placeOverride={normalizedPlace}
+            translatedVersion={activeVersion}
+            displayMode={effectiveViewMode}
+            sectionTitleOf={(key) => t(`templates.sections.${meeting.data.summaryTemplate}.${key}` as never)}
+            {...(effectiveShowSheetHighlights &&
+            !sheetHighlights.isPending &&
+            !sheetHighlights.error &&
+            !sheetTranscript.isPending &&
+            !sheetTranscript.error &&
+            sheetHighlights.data?.meetingId === id &&
+            sheetTranscript.data?.meetingId === id
+              ? { highlights: resolvedSheetHighlights, transcriptSegments: resolvedSheetSegments }
+              : {})}
+            disabled={placeTooLong}
+          />
+          {model.published && (
+            <Button
+              type="button"
+              variant={effectiveShowSheetHighlights ? 'secondary' : 'outline'}
+              className="min-h-11"
+              aria-pressed={effectiveShowSheetHighlights}
+              onClick={() => setShowSheetHighlights((prev) => !prev)}
+              data-testid="minutes-highlights-toggle"
+            >
+              {printCopy.sheetHighlightsToggle}
+            </Button>
+          )}
+          {model.published && sheetHighlightsLoading && (
+            <span className="text-xs text-muted-foreground" role="status" data-testid="minutes-highlights-loading">
+              {printCopy.loadingHighlights}
+            </span>
+          )}
+          {model.published && sheetHighlightsFailed && (
+            <div className="flex flex-wrap items-center gap-2" role="alert" data-testid="minutes-highlights-error">
+              <span className="text-xs text-destructive">{printCopy.highlightsLoadFailed}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                onClick={handleRetrySheetHighlights}
+                data-testid="minutes-highlights-retry"
+              >
+                {printCopy.retryHighlights}
+              </Button>
+            </div>
+          )}
+          {model.published && sheetHighlightsDraftBlocked && (
+            <span className="text-xs text-muted-foreground" role="status" data-testid="minutes-highlights-draft-notice">
+              {printCopy.highlightsDraftTranscriptNotice}
+            </span>
+          )}
+          {model.published &&
+            effectiveShowSheetHighlights &&
+            !sheetHighlightsLoading &&
+            !sheetHighlightsFailed &&
+            !sheetHighlightsDraftBlocked &&
+            sheetHighlightsIndex.length === 0 && (
+              <span className="text-xs text-muted-foreground" role="status" data-testid="minutes-highlights-empty">
+                {printCopy.includeHighlightsEmpty}
+              </span>
+            )}
           {canCopy && (
             <Button
               type="button"
@@ -806,6 +990,7 @@ export function MeetingMinutesPage() {
         template={meeting.data.summaryTemplate}
         translatedVersion={activeVersion}
         displayMode={effectiveViewMode}
+        highlightsIndex={sheetHighlightsIndex}
       />
     </div>,
   );

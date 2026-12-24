@@ -52,6 +52,7 @@ import { addDaysLocalDate } from './shifts.ts';
 import { loadStaffExpenseWatchesForScope } from './staff-expenses.ts';
 import { loadCommissionWatchesForScope } from './sales-commission.ts';
 import { loadBudgetWatchesForScope } from './payroll-budget.ts';
+import { loadGuidedPayrollTodayWatchSignals } from './payroll-guided.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 import { loadManagedLocationSet } from './work-locations.ts';
 
@@ -1146,6 +1147,37 @@ export async function hrTodayItemsForManager(
         href: '/hr/attendance',
       });
     }
+  }
+
+  // Stage 42 S42-2 (#12351): 2 content-free Vy guided payroll watches (zero employee names, zero salary amounts, zero PII).
+  const guidedWatches = await loadGuidedPayrollTodayWatchSignals(ctx);
+  if (guidedWatches.readyToReview) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-guided-payroll-ready-to-review',
+      title: hrTitle('guidedPayrollReadyToReview', {
+        count: guidedWatches.readyToReview.count,
+        month: guidedWatches.readyToReview.month,
+      }),
+      count: guidedWatches.readyToReview.count,
+      severity: guidedWatches.readyToReview.hasBlocking ? 'block' : 'warn',
+      href: `/hr/payroll?mode=guided&step=2&runId=${guidedWatches.readyToReview.runId}`,
+    });
+  }
+  if (guidedWatches.payslipsUnpublished) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-guided-payroll-payslips-unpublished',
+      title: hrTitle('guidedPayrollPayslipsUnpublished', {
+        count: guidedWatches.payslipsUnpublished.count,
+        month: guidedWatches.payslipsUnpublished.month,
+      }),
+      count: guidedWatches.payslipsUnpublished.count,
+      severity: 'warn',
+      href: `/hr/payroll?mode=guided&step=3&runId=${guidedWatches.payslipsUnpublished.runId}`,
+    });
   }
 
   return items;

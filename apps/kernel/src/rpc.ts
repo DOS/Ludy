@@ -268,6 +268,11 @@ import {
   hrGlobalPayrollAi,
   type HrGlobalPayrollBriefPorts,
 } from './hr-global-payroll-ai.ts';
+import {
+  generateHrGuidedPayrollBrief,
+  hrGuidedPayrollAi,
+  type HrGuidedPayrollBriefPorts,
+} from './hr-guided-payroll-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -468,6 +473,7 @@ import type {
   HrCommissionBriefSourceData,
   HrBudgetBriefSourceData,
   HrGlobalPayrollBriefSourceData,
+  HrGuidedPayrollBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1825,6 +1831,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const guidedPayrollAi = hrGuidedPayrollAi(
+    conversationReader?.hrGuidedPayrollBrief
+      ? { hrGuidedPayrollBrief: conversationReader.hrGuidedPayrollBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -2988,6 +3000,14 @@ export function createRpcHandler(
       (await runtime.query<{ aiStopped: boolean }>('hr.globalPayroll.ai_status', {}, { actor, orgId }))
         .aiStopped,
     record: (input) => runtime.execute('hr.globalPayroll.brief.audit', input, { actor, orgId }),
+  });
+  const hrGuidedPayrollPorts = (orgId: string, actor: UserActor): HrGuidedPayrollBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrGuidedPayrollBriefSourceData>('hr.payroll.guided.brief_read', input, { actor, orgId }),
+    isAiStopped: async () =>
+      (await runtime.query<{ aiStopped: boolean }>('hr.payroll.guided.ai_status', {}, { actor, orgId }))
+        .aiStopped,
+    record: (input) => runtime.execute('hr.payroll.guided.brief_audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -5064,7 +5084,20 @@ export function createRpcHandler(
           aiStatus: os.hr.payroll.guided.aiStatus.handler(
             hrQuery('hr.payroll.guided.ai_status'),
           ),
-          brief: os.hr.payroll.guided.brief.handler(hrQuery('hr.payroll.guided.brief')),
+          brief: os.hr.payroll.guided.brief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrGuidedPayrollBrief(
+                guidedPayrollAi,
+                hrGuidedPayrollPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
       },
       policies: {
@@ -6167,9 +6200,10 @@ export function createRpcHandler(
         alertGet: os.meetings.tracker.alertGet.handler(meetingsQuery('meetings.tracker.alert_get')),
         alertSet: os.meetings.tracker.alertSet.handler(meetingsCommand('meetings.tracker.alert_set')),
       },
-      // Highlights on a transcript line or range (#4819): the marks of a meeting, and the caller's own add and remove, under the caller's own row security; see modules/meetings/src/highlights.ts.
+      // Highlights on a transcript line or range (#4819, #12393): per-meeting marks, multi-meeting Highlight Reels, and the caller's own add and remove, under the caller's own row security; see modules/meetings/src/highlights.ts.
       highlight: {
         list: os.meetings.highlight.list.handler(meetingsQuery('meetings.highlight.list')),
+        listReel: os.meetings.highlight.listReel.handler(meetingsQuery('meetings.highlight.list_reel')),
         add: os.meetings.highlight.add.handler(meetingsCommand('meetings.highlight.add')),
         remove: os.meetings.highlight.remove.handler(meetingsCommand('meetings.highlight.remove')),
       },
@@ -16645,6 +16679,26 @@ export function createRpcHandler(
         ),
         applyProposal: os.projects.siteLogs.applyProposal.handler(
           projectsCommand('projects.site_log.apply_proposal'),
+        ),
+      },
+      subcontracts: {
+        list: os.projects.subcontracts.list.handler(projectsQuery('projects.subcontract.list')),
+        get: os.projects.subcontracts.get.handler(projectsQuery('projects.subcontract.get')),
+        summary: os.projects.subcontracts.summary.handler(projectsQuery('projects.subcontract.summary')),
+        create: os.projects.subcontracts.create.handler(projectsCommand('projects.subcontract.create')),
+        update: os.projects.subcontracts.update.handler(projectsCommand('projects.subcontract.update')),
+        delete: os.projects.subcontracts.delete.handler(projectsCommand('projects.subcontract.delete')),
+        createCert: os.projects.subcontracts.createCert.handler(
+          projectsCommand('projects.subcontract.create_cert'),
+        ),
+        updateCert: os.projects.subcontracts.updateCert.handler(
+          projectsCommand('projects.subcontract.update_cert'),
+        ),
+        decideCert: os.projects.subcontracts.decideCert.handler(
+          projectsCommand('projects.subcontract.decide_cert'),
+        ),
+        deleteCert: os.projects.subcontracts.deleteCert.handler(
+          projectsCommand('projects.subcontract.delete_cert'),
         ),
       },
       costControl: {

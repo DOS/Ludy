@@ -100,8 +100,11 @@ import {
   type RecordMeetingPrefill,
   type UpcomingAgendaEvent,
 } from './model.ts';
+import { canViewMeetingHighlights } from './highlights.ts';
 import { MeetingsOrgAdminModal } from './MeetingsOrgAdminModal.tsx';
 import { MeetingsPersonalSettingsModal } from './MeetingsPersonalSettingsModal.tsx';
+import { HighlightReelModal } from './HighlightReelModal.tsx';
+import { reelText } from './i18n-reel-export.ts';
 import { canManageOrgMeetingsAdmin } from './slice3y-model.ts';
 import { OpenActionsView } from './OpenActionsView.tsx';
 import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
@@ -358,6 +361,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
   const [personalSettingsOpen, setPersonalSettingsOpen] = useState(false);
   const [orgAdminOpen, setOrgAdminOpen] = useState(false);
+  const [reelOpen, setReelOpen] = useState(false);
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
   const [childRevocationReason, setChildRevocationReason] = useState<'module-disabled' | 'auth' | null>(null);
@@ -424,6 +428,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setWebFeedback(null);
     setPersonalSettingsOpen(false);
     setOrgAdminOpen(false);
+    setReelOpen(false);
     setSubTab('meetings');
     setOpenActionsTotal(null);
     setChildRevocationReason(null);
@@ -1588,6 +1593,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     onPress={handleRefreshMeetings}
                   />
                 ) : null}
+                {!isReadOnly && !isBlocked && canViewMeetingHighlights({ role }) ? (
+                  <SecondaryButton label={reelText(locale, 'reelOpen')} onPress={() => setReelOpen(true)} />
+                ) : null}
                 {!isBlocked && canUsePersonalSettings ? (
                   <SecondaryButton
                     label={t('meetings.settings.openButton')}
@@ -2104,6 +2112,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           );
         }}
       />
+      {reelOpen && !isBlocked && !isReadOnly && sessionBound ? (
+        <HighlightReelModal
+          key={`reel:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          meetings={liveItems}
+          onClose={() => setReelOpen(false)}
+          onOpenMeeting={handleOpenMeetingById}
+        />
+      ) : null}
       <MeetingsPersonalSettingsModal
         visible={personalSettingsOpen && !isBlocked}
         serverUrl={serverUrl}

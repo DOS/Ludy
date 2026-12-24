@@ -509,6 +509,45 @@ describe('InboxDirectOrderSection (#12121)', () => {
     ]);
   });
 
+  it('keeps a system-filled VND decimal unit price as a decimal instead of reading the dot as thousands (#12309)', async () => {
+    testState.suggestResponse = {
+      ai: 'used',
+      tainted: true,
+      buyerName: 'Chị Lan',
+      buyerPhone: null,
+      buyerAddress: null,
+      citedMessageId: MSG_ID,
+      lines: [{ description: 'Dây thun', unit: 'm', quantity: '1000', unitPrice: '1.125', priceFrom: 'catalog', vatRate: '0%' }],
+    };
+    await mount(<InboxDirectOrderSection conversationId={CONV_ID} partyId={null} defaultBuyerName="Chị Lan" canWrite={true} />);
+    const disclosureBtn = container.querySelector('button[aria-expanded]');
+    if (disclosureBtn && disclosureBtn.getAttribute('aria-expanded') === 'false') {
+      await act(async () => {
+        clickNode(disclosureBtn);
+        await flushAsync();
+      });
+    }
+    for (const id of ['inbox-order-open-form', 'inbox-order-suggest-button', 'inbox-order-suggest-apply']) {
+      await act(async () => {
+        clickNode(findByTestId(container, id)!);
+        await flushAsync();
+      });
+    }
+    // Editing and then undoing the edit must not change what the same text means.
+    const price = findByTestId(container, 'inbox-order-line-price-0')!;
+    for (const value of ['1.1259', '1.125']) {
+      await act(async () => {
+        setFakeInputValue(price, value);
+        await flushAsync();
+      });
+    }
+    await act(async () => {
+      findByTestId(container, 'inbox-direct-order-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(testState.createDirectCalls[0]?.lines).toEqual([expect.objectContaining({ quantity: '1000', unitPrice: '1.125' })]);
+  });
+
   it('recomputes stock warning dynamically when line quantity changes against stockOnHand', async () => {
     testState.suggestResponse = {
       ai: 'used',

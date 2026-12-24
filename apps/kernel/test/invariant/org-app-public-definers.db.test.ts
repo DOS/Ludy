@@ -74,6 +74,29 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): ludy_projects.portal_site_log_photo_meta graduated to CHECKED below.
   // #12307 (Wave E5, graduated from Step 0 #12324): all 5 ludy_kernel.web_chat_* public definers graduated to CHECKED below.
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link_view(text) and sales_order_link_logo(text) graduated to CHECKED below.
+  // #12389 (Wave F3 Step 0): public Unified Customer Self-Service Hub view and logo definers enforcing org_app_on(org_id, 'crm'), active tenant, non-erased canonical party, and publicPageAllowed in customer-portal-link.ts.
+  {
+    fn: 'ludy_crm.customer_portal_link_view(text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'customer-portal-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12389 (Wave F3 Step 0: public Unified Customer Self-Service Hub view definer enforcing org_app_on(org_id, crm), active tenant, non-erased canonical party, and publicPageAllowed in customer-portal-link.ts)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.customer_portal_link_logo(text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'customer-portal-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12389 (Wave F3 Step 0: public Unified Customer Self-Service Hub seller logo definer enforcing org_app_on(org_id, crm), active tenant, non-erased canonical party, and publicPageAllowed in customer-portal-link.ts)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is

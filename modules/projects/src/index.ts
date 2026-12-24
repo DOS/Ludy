@@ -214,6 +214,38 @@ export {
   type ProjectSiteLogPhotoDownloadMeta,
 };
 import {
+  computeSubcontractCertAmounts,
+  loadProjectSubcontractSummary,
+  projectSubcontractCommands,
+  projectSubcontractCreate,
+  projectSubcontractCreateCert,
+  projectSubcontractDecideCert,
+  projectSubcontractDelete,
+  projectSubcontractDeleteCert,
+  projectSubcontractGet,
+  projectSubcontractList,
+  projectSubcontractQueries,
+  projectSubcontractSummary,
+  projectSubcontractUpdate,
+  projectSubcontractUpdateCert,
+} from './subcontracts.ts';
+export {
+  computeSubcontractCertAmounts,
+  loadProjectSubcontractSummary,
+  projectSubcontractCommands,
+  projectSubcontractCreate,
+  projectSubcontractCreateCert,
+  projectSubcontractDecideCert,
+  projectSubcontractDelete,
+  projectSubcontractDeleteCert,
+  projectSubcontractGet,
+  projectSubcontractList,
+  projectSubcontractQueries,
+  projectSubcontractSummary,
+  projectSubcontractUpdate,
+  projectSubcontractUpdateCert,
+};
+import {
   projectProofAdvisorCommands,
   projectProofAdvisorQueries,
   projectProofAdvisorSource,
@@ -1526,6 +1558,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectProofAdvisorCommands,
   ...projectSiteLogCommands,
   ...projectSiteLogAdvisorCommands,
+  ...projectSubcontractCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1621,6 +1654,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectProofAdvisorQueries,
   ...projectSiteLogQueries,
   ...projectSiteLogAdvisorQueries,
+  ...projectSubcontractQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

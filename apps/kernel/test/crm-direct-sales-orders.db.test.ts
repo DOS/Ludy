@@ -368,6 +368,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     const payload = {
       conversationId,
       messageId,
+      currency: 'VND',
       lines: [itemLine({ quantity: '3', unitPrice: '150000', vatRate: '10%' })],
     };
 
@@ -427,6 +428,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     const badMsgProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
       conversationId,
       messageId: randomUUID(),
+      currency: 'VND',
       lines: [itemLine()],
     });
     await expect(h.approve(badMsgProp.proposalId)).rejects.toMatchObject({ code: 'ORDER_MESSAGE_NOT_FOUND', status: 404 });
@@ -438,6 +440,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     const grantLinkedProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
       conversationId: grantLinked.conversationId,
       messageId: grantLinked.messageId,
+      currency: 'VND',
       lines: [itemLine()],
     });
     await expect(h.approve(grantLinkedProp.proposalId)).rejects.toMatchObject({ code: 'ORDER_MESSAGE_NOT_CUSTOMER', status: 422 });
@@ -454,6 +457,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     const outProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
       conversationId,
       messageId: outboundMsgId,
+      currency: 'VND',
       lines: [itemLine()],
     });
     await expect(h.approve(outProp.proposalId)).rejects.toMatchObject({ code: 'ORDER_MESSAGE_NOT_CUSTOMER', status: 422 });
@@ -467,6 +471,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
       messageId: unlinked.messageId,
       partyId,
       buyerName: 'Tên giả AI gửi',
+      currency: 'VND',
       lines: [itemLine()],
     });
     const hijackView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: hijackProp.proposalId });
@@ -485,6 +490,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     const maxProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
       conversationId,
       messageId,
+      currency: 'VND',
       lines: maxLines,
     });
     const maxView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: maxProp.proposalId });
@@ -502,6 +508,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
       h.propose(actor, 'crm.sales_order.create_direct_approved', {
         conversationId,
         messageId,
+        currency: 'VND',
         lines: tooManyLines,
       }),
     ).rejects.toBeDefined();
@@ -518,6 +525,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
       h.propose(actor, 'crm.sales_order.create_direct_approved', {
         conversationId,
         messageId,
+        currency: 'VND',
         lines: oversizedLines,
       }),
     ).rejects.toBeDefined();
@@ -687,6 +695,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     const validProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
       conversationId,
       messageId,
+      currency: 'VND',
       lines: [
         itemLine({ description: 'Cà phê rang xay', unit: ' GÓI ', stockItemId: activeItemId }),
         lineWithoutUnit,
@@ -709,6 +718,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
       const prop = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
         conversationId,
         messageId,
+        currency: 'VND',
         lines: [itemLine({ stockItemId: badId })],
       });
       const view = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: prop.proposalId });
@@ -726,6 +736,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
     const mismatchProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
       conversationId,
       messageId,
+      currency: 'VND',
       lines: [itemLine({ unit: 'hộp', stockItemId: activeItemId })],
     });
     const mismatchView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: mismatchProp.proposalId });
@@ -743,6 +754,7 @@ suite('direct sales orders from Inbox / Chat Commerce (#12121)', () => {
       const offProp = await h.propose(actor, 'crm.sales_order.create_direct_approved', {
         conversationId,
         messageId,
+        currency: 'VND',
         lines: [itemLine({ stockItemId: activeItemId })],
       });
       const offView = await query<{ engage: EngageProposalView | null }>('kernel.inbox.get', { id: offProp.proposalId });

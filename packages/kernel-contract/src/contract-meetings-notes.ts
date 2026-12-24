@@ -409,6 +409,8 @@ import {
 import {
   zHighlightAdd,
   zHighlightAdded,
+  zHighlightReel,
+  zHighlightReelInput,
   zHighlightRemove,
   zHighlightRemoved,
   zHighlights,
@@ -1034,10 +1036,12 @@ export const meetingsContract = {
     alertGet: oc.input(zTrackerAlertGet).output(zTrackerAlertState),
     alertSet: oc.input(zTrackerAlertSet).output(zTrackerAlertState),
   },
-  // Highlights on a transcript line or range (#4819): `list` the marks of a meeting the caller may read, `add` and `remove` the caller's own (the recorder removes any mark of their meeting). A mark
-  // is an anchor in seconds and who made it, no text: the lines are read from the transcript.
+  // Highlights on a transcript line or range (#4819, #12393): `list` the marks of a meeting the caller may read,
+  // `listReel` a bounded audited multi-meeting Highlight Reel across a Customer, Deal, Project, selected meetings, or all accessible meetings,
+  // and `add` / `remove` the caller's own (the recorder removes any mark of their meeting).
   highlight: {
     list: oc.input(zMeetingRef).output(zHighlights),
+    listReel: oc.input(zHighlightReelInput).output(zHighlightReel),
     add: oc.input(zHighlightAdd).output(zHighlightAdded),
     remove: oc.input(zHighlightRemove).output(zHighlightRemoved),
   },
