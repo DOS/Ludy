@@ -699,9 +699,13 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       recipient_name: string | null;
       recipient_phone: string | null;
       recipient_address: string | null;
+      to_district: string | null;
+      to_province: string | null;
+      to_province_id: number | null;
     }>`
       SELECT s.carrier, s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at, s.cod_amount_vnd::text AS cod_amount_vnd,
-             s.weight_grams, s.recipient_name, s.recipient_phone, s.recipient_address
+             s.weight_grams, s.recipient_name, s.recipient_phone, s.recipient_address,
+             s.to_district, s.to_province, s.to_province_id
       FROM ludy_crm.sales_order_shipment s
       WHERE s.org_id = ${orgId}::uuid AND s.id = ${shipmentId}::uuid AND s.order_id = ${orderId}::uuid
       LIMIT 1`.execute(trx);
@@ -714,7 +718,17 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       }
       push(out, 'shipmentRecipient', s.recipient_name);
       push(out, 'shipmentPhone', s.recipient_phone);
-      push(out, 'shipmentAddress', s.recipient_address, 300);
+      const addrParts: string[] = [];
+      if (s.recipient_address) addrParts.push(s.recipient_address);
+      if (s.to_district && !addrParts.some((part) => part.toLowerCase().includes(s.to_district!.toLowerCase()))) {
+        addrParts.push(s.to_district);
+      }
+      if (s.to_province && !addrParts.some((part) => part.toLowerCase().includes(s.to_province!.toLowerCase()))) {
+        addrParts.push(s.to_province);
+      } else if (!s.to_province && s.to_province_id !== null) {
+        addrParts.push(`Province #${s.to_province_id}`);
+      }
+      push(out, 'shipmentAddress', addrParts.length > 0 ? addrParts.join(', ') : null, 300);
       push(out, 'shipmentCod', `${s.cod_amount_vnd} VND`);
       push(out, 'shipmentWeight', `${s.weight_grams} g`);
       if (

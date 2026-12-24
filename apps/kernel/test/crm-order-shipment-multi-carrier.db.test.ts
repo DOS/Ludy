@@ -220,13 +220,21 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     const b = await setupOrg('multi-b');
 
     await a.connectCarrier('ghn', '123456');
-    await a.connectCarrier('ghtk', 'pick-1');
+    const ghtkConnId = await a.connectCarrier('ghtk', 'pick-1');
     await a.connectCarrier('viettel_post', '2002');
+
+    // Updating carrier config with omitted optional pickup fields must preserve existing pickup address rather than clobbering it.
+    await app.execute(
+      'crm.shipping.carrier_config_set',
+      { carrier: 'ghtk', channelConnectionId: ghtkConnId, shopId: 'pick-1', enabled: true },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
 
     // Cross-org RLS isolation: org B sees zero configured carriers from org A.
     const configsA = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId });
     const configsB = await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(b.owner), orgId: b.orgId });
     expect(configsA.filter((c) => c.enabled).map((c) => c.carrier).sort()).toEqual(['ghn', 'ghtk', 'viettel_post']);
+    expect(configsA.find((c) => c.carrier === 'ghtk')).toMatchObject({ fromProvince: 'TP. Ho Chi Minh', fromDistrict: 'Quan 1' });
     expect(configsB.every((c) => !c.configured)).toBe(true);
 
     // Carrier connection test flow.
@@ -296,6 +304,22 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     expect(mcpRead.recommendation.savingsVnd).toBe('8000.00');
     expect(JSON.stringify(mcpRead)).not.toContain('0901234567');
     expect(JSON.stringify(mcpRead)).not.toContain('ghtk-secret');
+
+    // Dy proposal approval card must show carrier label and full destination (street + district + province) from authoritative DB row.
+    const dyProposal = await app.execute<{ proposalId: string; status: string }>(
+      'crm.order.shipment_create_approved',
+      { payload: { orderId: order1, shipmentId: ghtkQuoteId } },
+      { actor: dyActor, orgId: a.orgId },
+    );
+    expect(dyProposal.status).toBe('pending');
+    const inboxDetail = await app.query<{ engage: { about: Array<{ label: string; value: string }> } | null }>(
+      'kernel.inbox.get',
+      { id: dyProposal.proposalId },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    const aboutByLabel = new Map((inboxDetail.engage?.about ?? []).map((item) => [item.label, item.value]));
+    expect(aboutByLabel.get('carrier')).toBe('GHTK');
+    expect(aboutByLabel.get('shipmentAddress')).toBe('55 Xuan Thuy, Quan Cau Giay, Ha Noi');
 
     // Create live GHTK shipment even when full form payload (including GHN toDistrictId/toWardCode) is submitted;
     // attempting to create GHN shipment on same order is blocked by single-live rule.
@@ -379,6 +403,19 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
 
     const order1Rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: order1 }, { actor: asUser(a.owner), orgId: a.orgId });
     expect(order1Rows.find((r) => r.id === ghtkQuoteId)?.status).toBe('in_transit');
+    // Cancelled and failed quotes must redact toProvince/toDistrict/toProvinceId alongside recipientAddress.
+    expect(order1Rows.find((r) => r.id === ghnQuoteId)).toMatchObject({
+      recipientAddress: null,
+      toProvince: null,
+      toDistrict: null,
+      toProvinceId: null,
+    });
+    expect(order1Rows.find((r) => r.id === vtpQuoteId)).toMatchObject({
+      recipientAddress: null,
+      toProvince: null,
+      toDistrict: null,
+      toProvinceId: null,
+    });
 
     // Live cancel on created GHN row queues remote cancel; simulate a lost worker job (stale cancel_requested_at),
     // recover via stale sweep, retry cancel, and settle cleanly.

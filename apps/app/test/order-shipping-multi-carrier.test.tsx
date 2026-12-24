@@ -149,4 +149,28 @@ describe('Multi-carrier OrderShippingPanel (#12305 Wave E3)', () => {
     const memberHtml = renderPanel([carrierConfig('ghtk')], [created], 'member');
     expect(memberHtml).not.toContain(`data-testid="shipment-cancel-${created.id}"`);
   });
+
+  it('shows pending cancel badge with disabled button while cancelRequestedAt is set, and surfaces cancel/create errorCode inline', () => {
+    const cancelling = shipmentRow('ghtk', {
+      status: 'created',
+      trackingCode: 'S123456.BO.MN2',
+      actualFeeVnd: '24000.00',
+      cancelRequestedAt: new Date().toISOString(),
+    });
+    const cancellingHtml = renderPanel([carrierConfig('ghtk')], [cancelling], 'owner');
+    expect(cancellingHtml).toContain(`data-testid="shipment-cancelling-${cancelling.id}"`);
+    expect(cancellingHtml).toContain(`data-testid="shipment-cancel-disabled-${cancelling.id}"`);
+    expect(cancellingHtml).not.toContain(`data-testid="shipment-cancel-${cancelling.id}"`);
+    expect(cancellingHtml).toContain(viMessages.quotes.orders.shipping.cancellingShipment);
+
+    const errored = shipmentRow('ghn', {
+      status: 'created',
+      trackingCode: 'GHN-ERR-1',
+      actualFeeVnd: '32000.00',
+      errorCode: 'GHN_CANCEL_REFUSED',
+    });
+    const errorHtml = renderPanel([carrierConfig('ghn')], [errored], 'owner');
+    expect(errorHtml).toContain(`data-testid="shipment-error-${errored.id}"`);
+    expect(errorHtml).toContain('GHN_CANCEL_REFUSED');
+  });
 });

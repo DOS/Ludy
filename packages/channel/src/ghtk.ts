@@ -39,7 +39,7 @@ const GHTK_STATUS_MAP: Readonly<Record<string, ShippingTrackingStatus>> = Object
   '4': 'delivering',
   '5': 'delivered',
   '6': 'delivered',
-  '7': 'picking',
+  '7': 'delivery_failed',
   '8': 'picking',
   '9': 'delivery_failed',
   '10': 'delivery_failed',
@@ -51,7 +51,7 @@ const GHTK_STATUS_MAP: Readonly<Record<string, ShippingTrackingStatus>> = Object
   '45': 'delivered',
   '49': 'delivery_failed',
   '123': 'picking',
-  '127': 'picking',
+  '127': 'delivery_failed',
   '128': 'picking',
   '410': 'delivery_failed',
   cancel: 'cancelled',
@@ -246,7 +246,9 @@ export class GhtkShippingAdapter implements ShippingCarrierAdapter {
     const o = orderObj as Record<string, unknown>;
     const label = typeof o.label === 'string' ? o.label.trim() : '';
     if (!label) return { kind: 'unknown', code: 'GHTK_NO_TRACKING_CODE' };
-    const actualFeeVnd = vndDecimalOf(o.fee);
+    const baseFee = vndDecimalOf(o.fee);
+    const insuranceFee = vndDecimalOf(o.insurance_fee) ?? '0.00';
+    const actualFeeVnd = baseFee !== null ? addVndDecimals(baseFee, insuranceFee) : null;
     const trackingId = typeof o.tracking_id === 'string' || typeof o.tracking_id === 'number' ? String(o.tracking_id).trim() : label;
     return {
       kind: 'created',

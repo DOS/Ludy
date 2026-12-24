@@ -196,7 +196,15 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   });
   const shipmentsQuery = useQuery({
     ...orpc.crm.salesOrders.shipments.queryOptions({ input: { orderId } }),
-    refetchInterval: (query) => (query.state.data?.some((s) => s.status === 'quoting' || s.status === 'queued') ? 5000 : false),
+    refetchInterval: (query) =>
+      query.state.data?.some(
+        (s) =>
+          s.status === 'quoting' ||
+          s.status === 'queued' ||
+          ((s.status === 'created' || s.status === 'picking') && s.cancelRequestedAt !== null),
+      )
+        ? 5000
+        : false,
   });
   const shipments = shipmentsQuery.data ?? [];
   const deliveredShipment = shipments.find((s) => s.status === 'delivered');
@@ -974,7 +982,8 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
         <ul className="space-y-2">
           {shipments.map((s) => {
             const carrierName = shippingCarrierLabel(s.carrier);
-            const canCancel = canEdit && canManage && CANCELLABLE_STATUSES.has(s.status);
+            const isCancelPending = (s.status === 'created' || s.status === 'picking') && s.cancelRequestedAt !== null;
+            const canCancel = canEdit && canManage && CANCELLABLE_STATUSES.has(s.status) && !isCancelPending;
             return (
               <li key={s.id} className="space-y-2 rounded-md border border-border bg-background px-3 py-2 text-xs" data-testid={`shipment-item-${s.id}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -982,6 +991,11 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                     <p className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
                       <span>{carrierName}</span>
                       <Badge variant={shipmentStatusVariant(s.status)}>{t(`status.${s.status}`)}</Badge>
+                      {isCancelPending && (
+                        <Badge variant="warning" data-testid={`shipment-cancelling-${s.id}`}>
+                          {t('cancellingShipment')}
+                        </Badge>
+                      )}
                       {s.statusAt && <span className="font-normal text-muted-foreground">{fmt.dateTime(s.statusAt)}</span>}
                     </p>
                     <p className="text-muted-foreground">
@@ -991,11 +1005,21 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                       {s.codCollectedVnd !== null ? ` · ${t('codCollectedLine', { cod: formatMoney(s.codCollectedVnd, locale, 'VND') })}` : ''}
                       {s.trackingCode ? ` · ${s.trackingCode}` : ''}
                     </p>
+                    {s.errorCode && s.status !== 'cancelled' && (
+                      <p className="text-destructive" role="alert" data-testid={`shipment-error-${s.id}`}>
+                        {t('shipmentErrorLine', { code: s.errorCode })}
+                      </p>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {s.trackingCode && (
                       <Button size="sm" variant="outline" className="min-h-11" onClick={() => void copyTrackingMessage(s.id, s.carrier, s.trackingCode!)}>
                         {copiedId === s.id ? t('copied') : t('copyTrackingMessage')}
+                      </Button>
+                    )}
+                    {isCancelPending && canEdit && canManage && (
+                      <Button size="sm" variant="outline" className="min-h-11" disabled data-testid={`shipment-cancel-disabled-${s.id}`}>
+                        {t('cancellingShipment')}
                       </Button>
                     )}
                     {canCancel && confirmingCancelId !== s.id && (

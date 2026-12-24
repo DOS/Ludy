@@ -341,11 +341,22 @@ async function upsertCarrierConfig(
   }
   const existing = await ctx.trx
     .selectFrom('ludy_crm.shipping_carrier_config')
-    .select(['id', 'channel_connection_id'])
+    .select([
+      'id',
+      'channel_connection_id',
+      'from_name',
+      'from_phone',
+      'from_address',
+      'from_province',
+      'from_district',
+      'from_province_id',
+      'from_district_id',
+      'from_ward_code',
+      'default_service_type_id',
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('carrier', '=', input.carrier)
     .executeTakeFirst();
-  const serviceTypeId = input.defaultServiceTypeId ?? 2;
   let id: string;
   if (existing) {
     const connChanged = existing.channel_connection_id !== connId;
@@ -355,15 +366,15 @@ async function upsertCarrierConfig(
         channel_connection_id: connId,
         shop_id: input.shopId,
         enabled: input.enabled,
-        from_name: input.fromName ?? null,
-        from_phone: input.fromPhone ?? null,
-        from_address: input.fromAddress ?? null,
-        from_province: input.fromProvince ?? null,
-        from_district: input.fromDistrict ?? null,
-        from_province_id: input.fromProvinceId ?? null,
-        from_district_id: input.fromDistrictId ?? null,
-        from_ward_code: input.fromWardCode ?? null,
-        default_service_type_id: serviceTypeId,
+        from_name: input.fromName !== undefined ? input.fromName : existing.from_name,
+        from_phone: input.fromPhone !== undefined ? input.fromPhone : existing.from_phone,
+        from_address: input.fromAddress !== undefined ? input.fromAddress : existing.from_address,
+        from_province: input.fromProvince !== undefined ? input.fromProvince : existing.from_province,
+        from_district: input.fromDistrict !== undefined ? input.fromDistrict : existing.from_district,
+        from_province_id: input.fromProvinceId !== undefined ? input.fromProvinceId : existing.from_province_id,
+        from_district_id: input.fromDistrictId !== undefined ? input.fromDistrictId : existing.from_district_id,
+        from_ward_code: input.fromWardCode !== undefined ? input.fromWardCode : existing.from_ward_code,
+        default_service_type_id: input.defaultServiceTypeId ?? existing.default_service_type_id,
         ...(connChanged ? { last_test_status: null, last_tested_at: null, last_error_code: null } : {}),
         updated_by: userId,
         updated_at: ctx.now,
@@ -373,6 +384,7 @@ async function upsertCarrierConfig(
       .execute();
     id = existing.id;
   } else {
+    const serviceTypeId = input.defaultServiceTypeId ?? 2;
     const inserted = await ctx.trx
       .insertInto('ludy_crm.shipping_carrier_config')
       .values({
@@ -1357,6 +1369,9 @@ export const orderShipmentCancel = defineCommand({
           recipient_name: null,
           recipient_phone: null,
           recipient_address: null,
+          to_province: null,
+          to_district: null,
+          to_province_id: null,
           pii_redacted_at: ctx.now,
           error_code: null,
         })
@@ -1443,6 +1458,9 @@ export const orderShipmentCancelSettle = defineCommand({
           recipient_name: null,
           recipient_phone: null,
           recipient_address: null,
+          to_province: null,
+          to_district: null,
+          to_province_id: null,
           pii_redacted_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -1717,7 +1735,7 @@ export const orderShipmentQuoteSettle = defineCommand({
         quoted_at: isFailed ? null : ctx.now,
         claimed_at: null,
         settled_at: isFailed ? ctx.now : null,
-        ...(isFailed ? { recipient_name: null, recipient_phone: null, recipient_address: null, pii_redacted_at: ctx.now } : {}),
+        ...(isFailed ? { recipient_name: null, recipient_phone: null, recipient_address: null, to_province: null, to_district: null, to_province_id: null, pii_redacted_at: ctx.now } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.shipmentId.toLowerCase())
@@ -1759,7 +1777,7 @@ export const orderShipmentSettle = defineCommand({
         expected_delivery_at: input.expectedDeliveryAt ? new Date(input.expectedDeliveryAt) : null,
         error_code: input.errorCode ?? null,
         settled_at: ctx.now,
-        ...(isFailed ? { recipient_name: null, recipient_phone: null, recipient_address: null, pii_redacted_at: ctx.now } : {}),
+        ...(isFailed ? { recipient_name: null, recipient_phone: null, recipient_address: null, to_province: null, to_district: null, to_province_id: null, pii_redacted_at: ctx.now } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.shipmentId.toLowerCase())
@@ -1822,6 +1840,9 @@ const orderShipmentStaleSettle = defineCommand({
               recipient_name: null,
               recipient_phone: null,
               recipient_address: null,
+              to_province: null,
+              to_district: null,
+              to_province_id: null,
               pii_redacted_at: ctx.now,
             })
             .where('org_id', '=', ctx.orgId)
@@ -1912,6 +1933,9 @@ export const orderShipmentPiiRedact = defineCommand({
         recipient_name: null,
         recipient_phone: null,
         recipient_address: null,
+        to_province: null,
+        to_district: null,
+        to_province_id: null,
         pii_redacted_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1926,6 +1950,9 @@ export const orderShipmentPiiRedact = defineCommand({
         recipient_name: null,
         recipient_phone: null,
         recipient_address: null,
+        to_province: null,
+        to_district: null,
+        to_province_id: null,
         pii_redacted_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -2075,7 +2102,7 @@ export const orderShipmentTrackRecord = defineCommand({
           next_poll_after: null,
           poll_backoff_count: 0,
           error_code: null,
-          ...(isCancelled ? { recipient_name: null, recipient_phone: null, recipient_address: null, pii_redacted_at: ctx.now } : {}),
+          ...(isCancelled ? { recipient_name: null, recipient_phone: null, recipient_address: null, to_province: null, to_district: null, to_province_id: null, pii_redacted_at: ctx.now } : {}),
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.id)

@@ -89,7 +89,8 @@ describe('GhtkShippingAdapter (#12305)', () => {
         order: {
           label: 'S123456.BO.MN1',
           tracking_id: 987654321,
-          fee: 25500,
+          fee: 22000,
+          insurance_fee: 3500,
           estimated_deliver_time: '2026-12-27T10:00:00Z',
         },
       });
@@ -242,10 +243,12 @@ describe('GhtkShippingAdapter (#12305)', () => {
     expect(mapGhtkTrackingStatus(3)).toBe('in_transit');
     expect(mapGhtkTrackingStatus(4)).toBe('delivering');
     expect(mapGhtkTrackingStatus(5)).toBe('delivered');
+    expect(mapGhtkTrackingStatus(7)).toBe('delivery_failed');
     expect(mapGhtkTrackingStatus(9)).toBe('delivery_failed');
     expect(mapGhtkTrackingStatus(13)).toBe('lost');
     expect(mapGhtkTrackingStatus(20)).toBe('returning');
     expect(mapGhtkTrackingStatus(21)).toBe('returned');
+    expect(mapGhtkTrackingStatus(127)).toBe('delivery_failed');
     expect(mapGhtkTrackingStatus(410)).toBe('delivery_failed');
     expect(mapGhtkTrackingStatus('lost')).toBe('lost');
     expect(mapGhtkTrackingStatus(99999)).toBeNull();

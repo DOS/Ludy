@@ -348,14 +348,14 @@ describe('the Email campaign send card (#6441)', () => {
       ],
     };
     const vi = render('vi', 'pending', shipmentAsk, 'crm.order_shipment_create');
-    expect(vi).toContain('Tạo vận đơn GHN từ đơn hàng đã xác nhận');
+    expect(vi).toContain('Tạo vận đơn từ đơn hàng đã xác nhận');
     expect(vi).toContain('DH-2026-0001');
     // Money is grouped, the quote's time stays beside it.
     expect(vi).toContain('32.500');
     expect(vi).toContain('(2026-12-12T03:00:00.000Z)');
     expect(vi).not.toContain('32500.00');
-    expect(vi).toContain('Phí GHN báo giá (từ hệ thống)');
-    expect(vi).toContain('Người nhận (theo báo phí GHN)');
+    expect(vi).toContain('Phí vận chuyển báo giá (từ hệ thống)');
+    expect(vi).toContain('Người nhận (theo báo phí)');
     expect(vi).toContain('Nguyen Van A');
     expect(vi).toContain('0901234567');
     expect(vi).toContain('123 Le Loi, Q1');
@@ -363,12 +363,12 @@ describe('the Email campaign send card (#6441)', () => {
     expect(vi).not.toContain('250000.00');
     expect(vi).toContain('750 g');
     const en = render('en', 'pending', shipmentAsk, 'crm.order_shipment_create');
-    expect(en).toContain('Create a GHN shipment from a confirmed sales order');
-    expect(en).toContain('GHN quoted fee (server quote)');
-    expect(en).toContain('Recipient (from GHN quote)');
-    expect(en).toContain('COD amount (from GHN quote)');
-    expect(en).toContain('Delivery address (from GHN quote)');
-    expect(en).toContain('Parcel weight (from GHN quote)');
+    expect(en).toContain('Create a shipment from a confirmed sales order');
+    expect(en).toContain('Quoted shipping fee (server quote)');
+    expect(en).toContain('Recipient (from shipping quote)');
+    expect(en).toContain('COD amount (from shipping quote)');
+    expect(en).toContain('Delivery address (from shipping quote)');
+    expect(en).toContain('Parcel weight (from shipping quote)');
     expect(en).toContain('250,000');
   });
 

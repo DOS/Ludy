@@ -88,6 +88,10 @@ ALTER TABLE ludy_crm.sales_order_shipment
   ADD COLUMN IF NOT EXISTS to_province_id integer,
   ADD COLUMN IF NOT EXISTS cancel_requested_at timestamptz;
 
+CREATE INDEX IF NOT EXISTS sales_order_shipment_stale_cancel_idx
+  ON ludy_crm.sales_order_shipment (cancel_requested_at, org_id)
+  WHERE status IN ('created', 'picking') AND cancel_requested_at IS NOT NULL;
+
 DO $$
 BEGIN
   ALTER TABLE ludy_crm.sales_order_shipment
