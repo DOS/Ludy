@@ -58,6 +58,9 @@ const TIMELINE_BADGE = {
   employment_started: 'secondary',
   probation_reviewed: 'proposal',
   addendum_issued: 'success',
+  job_pay_change: 'proposal',
+  recognition_discipline: 'secondary',
+  offboarding: 'warning',
 } as const;
 
 export function countUnreturnedAssets(items: readonly Pick<HrAssetView, 'status'>[] | undefined): number {

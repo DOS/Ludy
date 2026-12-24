@@ -262,6 +262,7 @@ export interface LudyHrSchema {
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
   'ludy_hr.employee_document': HrEmployeeDocumentTable;
+  'ludy_hr.employee_lifecycle_change': HrEmployeeLifecycleChangeTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
@@ -5222,6 +5223,50 @@ export interface HrEmployeeDocumentTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.employee_lifecycle_change */
+export interface HrEmployeeLifecycleChangeTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  change_kind: ColumnType<string, string, NotGranted>;
+  effective_on: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  currency: ColumnType<string, string | undefined, NotGranted>;
+  previous_job_title: string | null;
+  new_job_title: string | null;
+  previous_department_id: ColumnType<string | null, string | null, NotGranted>;
+  new_department_id: ColumnType<string | null, string | null, NotGranted>;
+  previous_home_location_id: ColumnType<string | null, string | null, NotGranted>;
+  new_home_location_id: ColumnType<string | null, string | null, NotGranted>;
+  previous_manager_employee_id: ColumnType<string | null, string | null, NotGranted>;
+  new_manager_employee_id: ColumnType<string | null, string | null, NotGranted>;
+  previous_pay_basis: ColumnType<string | null, string | null, NotGranted>;
+  new_pay_basis: ColumnType<string | null, string | null, NotGranted>;
+  previous_base_wage: ColumnType<string | null, string | null, NotGranted>;
+  new_base_wage: ColumnType<string | null, string | null, NotGranted>;
+  previous_hourly_rate: ColumnType<string | null, string | null, NotGranted>;
+  new_hourly_rate: ColumnType<string | null, string | null, NotGranted>;
+  previous_piece_rate: ColumnType<string | null, string | null, NotGranted>;
+  new_piece_rate: ColumnType<string | null, string | null, NotGranted>;
+  reason_code: ColumnType<string | null, string | null, NotGranted>;
+  note: string | null;
+  decision_note: string | null;
+  contract_addendum_id: ColumnType<string | null, string | null, NotGranted>;
+  applied_employment_id: string | null;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  rejected_by: string | null;
+  rejected_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  applied_by: string | null;
+  applied_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_by: string | null;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.employee_profile_change_request */
 export interface HrEmployeeProfileChangeRequestTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5833,6 +5878,7 @@ export interface HrPayrollEmployeeTable {
   emergency_contact: string | null;
   home_location_id: string | null;
   allow_cross_branch_shifts: Generated<boolean>;
+  manager_employee_id: string | null;
 }
 
 /** ludy_hr.payroll_employment */

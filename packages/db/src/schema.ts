@@ -3596,6 +3596,36 @@ export type HrGlobalDeductionRuleTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_LIFECYCLE_CHANGE_KINDS = [
+  'raise',
+  'promotion',
+  'transfer',
+  'title_change',
+  'manager_change',
+  'location_change',
+  'pay_adjustment',
+  'probation_conversion',
+] as const;
+export type HrLifecycleChangeKind = (typeof HR_LIFECYCLE_CHANGE_KINDS)[number];
+export const HR_LIFECYCLE_CHANGE_STATUSES = [
+  'pending_approval',
+  'scheduled',
+  'applied',
+  'cancelled',
+  'rejected',
+] as const;
+export type HrLifecycleChangeStatus = (typeof HR_LIFECYCLE_CHANGE_STATUSES)[number];
+export type HrEmployeeLifecycleChangeTable = Refine<
+  G.HrEmployeeLifecycleChangeTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    change_kind: ColumnType<HrLifecycleChangeKind, HrLifecycleChangeKind, G.NotGranted>;
+    status: Generated<HrLifecycleChangeStatus>;
+    previous_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
+    new_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollRunTable = Refine<
   G.HrPayrollRunTable,
   {
@@ -5348,6 +5378,7 @@ type Refined = Tables<{
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
   'ludy_hr.employee_document': HrEmployeeDocumentTable;
+  'ludy_hr.employee_lifecycle_change': HrEmployeeLifecycleChangeTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
