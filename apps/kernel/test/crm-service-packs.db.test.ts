@@ -419,7 +419,9 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
     );
     await admin(async (c) => {
       await c.query(
-        `UPDATE ludy_crm.customer_service_pack SET expires_at = now() - interval '2 days' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        `UPDATE ludy_crm.customer_service_pack
+         SET granted_at = now() - interval '12 days', expires_at = now() - interval '2 days'
+         WHERE org_id = $1::uuid AND id = $2::uuid`,
         [orgId, expired.id],
       );
     });

@@ -567,12 +567,12 @@ describe('Engage wake feed helpers', () => {
     expect(items).toEqual([
       {
         type: 'engage.pack_low_or_expiring',
-        key: `engage_pack_low_or_expiring:${packA}:2026-12-24`,
+        key: `engage_pack_low_or_expiring:${packA}:${partyA}:2026-12-24`,
         data: { pack_id: packA, party_id: partyA, reason: 'low_sessions', as_of: '2026-12-24' },
       },
       {
         type: 'engage.pack_low_or_expiring',
-        key: `engage_pack_low_or_expiring:${packB}:2026-12-24`,
+        key: `engage_pack_low_or_expiring:${packB}:${partyB}:2026-12-24`,
         data: { pack_id: packB, party_id: partyB, reason: 'both', as_of: '2026-12-24' },
       },
     ]);
@@ -602,13 +602,21 @@ describe('Engage wake feed helpers', () => {
         },
       }) as unknown as Runtime;
 
-    const actor = { type: 'user', userId: randomUUID(), aal: 'aal1' } as const;
-    const orgId = randomUUID();
-    const filtered = await engageWakeFeed(fakeRuntime([partyA]))(actor, orgId, new Set(['engage.pack_low_or_expiring']));
-    expect(filtered.map((i) => i.data.pack_id)).toEqual([packB]);
+    const grant = { orgId: randomUUID(), grantId: randomUUID(), userId: randomUUID() };
+    const plan = {
+      kind: 'company' as const,
+      scopes: ['ludy.read', 'ludy.engage.write'],
+      appsOff: ['social'],
+      unansweredHours: 4,
+      replyWindowHours: 3,
+      quoteDays: 5,
+    };
+    const at = () => new Date('2026-12-24T05:00:00.000Z');
+    const filtered = await engageWakeFeed(fakeRuntime([partyA]), at).read(grant, plan);
+    expect(filtered.filter((i) => i.type === 'engage.pack_low_or_expiring').map((i) => i.data.pack_id)).toEqual([packB]);
 
     // Fail-closed: if suppression lookup errors, emit zero pack renewal wake events.
-    const failClosed = await engageWakeFeed(fakeRuntime('throw'))(actor, orgId, new Set(['engage.pack_low_or_expiring']));
-    expect(failClosed).toEqual([]);
+    const failClosed = await engageWakeFeed(fakeRuntime('throw'), at).read(grant, plan);
+    expect(failClosed.filter((i) => i.type === 'engage.pack_low_or_expiring')).toEqual([]);
   });
 });
