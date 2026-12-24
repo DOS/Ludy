@@ -464,8 +464,9 @@ describe('meeting-hub-views Saved Views storage, cap of 8 & sign-out eviction (#
       },
     });
 
-    expect(triggerSignOut).not.toBeNull();
-    triggerSignOut!();
+    const trigger = triggerSignOut as (() => void) | null;
+    expect(trigger).not.toBeNull();
+    trigger?.();
 
     expect(onStateCleared).toHaveBeenCalledTimes(1);
     expect(readMeetingHubSavedViews('acme', USER_A, store)).toEqual([]);
@@ -505,9 +506,10 @@ describe('meeting-hub-views Saved Views storage, cap of 8 & sign-out eviction (#
           authCallback = cb;
         },
       });
+      const cb = authCallback as ((event: string) => void) | null;
       expect(attached).toBe(true);
-      expect(authCallback).not.toBeNull();
-      authCallback!('SIGNED_OUT');
+      expect(cb).not.toBeNull();
+      cb?.('SIGNED_OUT');
 
       expect(store.getItem(key)).toBeNull();
       expect(store.getItem('unrelated:key')).toBe('keep-me');

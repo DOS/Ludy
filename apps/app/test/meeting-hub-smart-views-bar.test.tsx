@@ -406,7 +406,7 @@ describe('MeetingHubSmartViewsBar standalone rendering, viewer gating & a11y (#1
               canSaveViews
               onSaveView={() => ({ ok: false, reason: 'limit_reached', views: eightViews })}
               onApplySavedView={() => undefined}
-              onDeleteSavedView={() => undefined}
+              onDeleteSavedView={() => ({ ok: true, views: [] })}
               canCompileReel
               reelSelection={buildFilteredReelSelection([])}
               onCompileFilteredReel={() => undefined}
