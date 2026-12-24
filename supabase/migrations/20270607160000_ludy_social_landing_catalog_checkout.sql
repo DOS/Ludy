@@ -1387,7 +1387,7 @@ BEGIN
      OR pg_catalog.length(v_email) > 254
      OR pg_catalog.length(v_phone) > 30
      OR pg_catalog.length(v_shipping_address) > 400
-     OR pg_catalog.length(v_note) > 1000
+     OR pg_catalog.length(v_note) > 500
      OR (v_phone <> '' AND (v_phone !~ '^\+?[0-9 ().-]{3,30}$' OR pg_catalog.length(pg_catalog.regexp_replace(v_phone, '[^0-9]', '', 'g')) < 6))
      OR (v_email <> '' AND (v_email ~ '\s' OR v_at_pos <= 1 OR pg_catalog.strpos(pg_catalog.substr(v_email, v_at_pos + 1), '.') <= 1))
      OR (v_phone = '' AND v_email = '') THEN
@@ -1534,6 +1534,14 @@ BEGIN
       AND canonical.erased_at IS NULL
     ORDER BY p.created_at ASC, p.id ASC
     LIMIT 1;
+    IF v_party_id IS NOT NULL AND v_phone <> '' THEN
+      UPDATE ludy_kernel.party
+      SET phone = v_phone,
+          updated_at = v_now
+      WHERE org_id = v_page.org_id
+        AND id = v_party_id
+        AND phone IS NULL;
+    END IF;
   END IF;
 
   IF v_party_id IS NULL THEN
@@ -1713,7 +1721,7 @@ BEGIN
       NULL,
       NULL,
       0,
-      'KCT',
+      NULL,
       0,
       0,
       NULL

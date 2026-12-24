@@ -110,7 +110,7 @@ const zLandingCheckoutBody = z.strictObject({
   email: zOptionalClean(254),
   phone: zOptionalClean(30),
   shippingAddress: zOptionalClean(400),
-  note: zOptionalClean(1000),
+  note: zOptionalClean(500),
   promoCode: zOptionalClean(32),
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(LANDING_PAGE_CONSENT_VERSION),
@@ -952,7 +952,7 @@ ${promoPreviewHtml}
 <div class="field"><label for="lp-phone">Số điện thoại</label><input id="lp-phone" name="phone" type="tel" maxlength="30" autocomplete="tel" value="${escapeHtml((values.phone ?? '').slice(0, 30))}"></div>
 <div class="field"><label for="lp-email">Email</label><input id="lp-email" name="email" type="email" maxlength="254" autocomplete="email" value="${escapeHtml((values.email ?? '').slice(0, 254))}"></div>
 <div class="field"><label for="lp-shipping">Địa chỉ giao hàng (tùy chọn)</label><input id="lp-shipping" name="shippingAddress" type="text" maxlength="400" autocomplete="street-address" value="${escapeHtml((values.shippingAddress ?? '').slice(0, 400))}"></div>
-<div class="field"><label for="lp-note">Ghi chú đơn hàng (tùy chọn)</label><textarea id="lp-note" name="note" rows="2" maxlength="1000">${escapeHtml((values.note ?? '').slice(0, 1000))}</textarea></div>
+<div class="field"><label for="lp-note">Ghi chú đơn hàng (tùy chọn)</label><textarea id="lp-note" name="note" rows="2" maxlength="500">${escapeHtml((values.note ?? '').slice(0, 500))}</textarea></div>
 <label class="consent"><input id="lp-consent" name="consent" type="checkbox" value="on" required${values.consent ? ' checked' : ''}><span>${escapeHtml(LANDING_PAGE_CONSENT_LINE_VI)}</span></label>
 ${turnstileWidget}
 <button class="submit" type="submit">${escapeHtml(checkoutCta)}</button>

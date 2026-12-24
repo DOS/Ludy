@@ -327,6 +327,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
         phone: '0912345678',
         email: 'khoi@example.test',
         shippingAddress: '45 Nguyễn Huệ, Quận 1',
+        note: 'Giao giờ hành chính, gọi trước 15 phút',
         consent: true,
         consentVersion: LANDING_PAGE_CONSENT_VERSION,
         utmSource: 'facebook',
@@ -348,6 +349,17 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     expect(createdOrder.total).toBe('324000');
     expect(createdOrder.promoDiscountAmount).toBe('50000');
     expect(createdOrder.paymentCode).toBeTruthy();
+
+    // Buyer note persisted as kind='text' line with vat_rate IS NULL (satisfying sales_order_line_shape_check)
+    const noteLines = await admin((c) =>
+      c.query<{ kind: string; description: string; vat_rate: string | null }>(
+        `SELECT kind, description, vat_rate FROM ludy_crm.sales_order_line WHERE org_id = $1 AND order_id = $2 AND kind = 'text'`,
+        [org.orgId, createdOrder.orderId],
+      ),
+    );
+    expect(noteLines.rows).toEqual([
+      { kind: 'text', description: 'Giao giờ hành chính, gọi trước 15 phút', vat_rate: null },
+    ]);
 
     // Atomic promo redemption: 2nd checkout with same maxTotalUses=1 promo code fails with 422 PROMO_CODE_INVALID
     const secondPromoCheckout = await app.request(`/p/${slug}/checkout`, {
@@ -414,7 +426,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
         order_id: createdOrder.orderId,
         page_id: published.id,
         amount: '324000',
-        currency: 'VND',
+        currency: 'vnd',
       },
     });
     expect(JSON.stringify(wakeRows.rows[0]!.body)).not.toContain('Lê Minh Khôi');

@@ -68,7 +68,7 @@ import type { MediaMeasurer } from './meetings-measure.ts';
 import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_RAW_DATA_URL_FIT_BYTES, encodeVerifiedAvatarBytes, fetchChannelAvatarResult, type FetchAvatarDeps } from './channel-avatar-fetch.ts';
 import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
 import type { CrmSelfServiceOrderFinalizeResult } from '@ludy/mod-crm';
-import { wakeEvent } from './mcp-wake-body.ts';
+import { WAKE_CURRENCIES, wakeEvent } from './mcp-wake-body.ts';
 import type { WakeJob } from './mcp-wake.ts';
 import { opsAlert } from './ops-alert.ts';
 
@@ -523,6 +523,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         }
         if (finalized?.wake && deps.wakeSend && finalized.grants.length > 0) {
           const wake = finalized.wake;
+          const wakeCurRaw = wake.currency.trim().toLowerCase();
+          const wakeCurrency = (WAKE_CURRENCIES as readonly string[]).includes(wakeCurRaw) ? wakeCurRaw : 'other';
           for (const grantId of finalized.grants) {
             const id = selfServiceOrderWakeDeliveryId(wake.orderId, grantId);
             try {
@@ -537,7 +539,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                   page_id: wake.pageId,
                   placed_on: wake.placedOn,
                   amount: wake.amount,
-                  currency: wake.currency,
+                  currency: wakeCurrency,
                   vip_tier: wake.vipTier,
                 },
               });
@@ -555,7 +557,11 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             } catch (error) {
               const code = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error';
               log(`self-service order wake grant ${grantId.slice(0, 8)} failed (${code})`);
-              if (!(error instanceof DomainError && (error.code === 'MCP_WAKE_GRANT_NOT_FOUND' || error.code === 'MCP_WAKE_SCOPE'))) {
+              const isPermanentWakeErr =
+                (error instanceof DomainError && (error.code === 'MCP_WAKE_GRANT_NOT_FOUND' || error.code === 'MCP_WAKE_SCOPE')) ||
+                error instanceof TypeError ||
+                error instanceof RangeError;
+              if (!isPermanentWakeErr) {
                 transientFailed = true;
               }
             }

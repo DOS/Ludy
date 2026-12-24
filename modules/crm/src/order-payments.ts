@@ -498,7 +498,7 @@ export const salesOrderSyncPaymentMatches = defineCommand({
     for (let page = 0; page < maxPages; page += 1) {
       let query = ctx.trx
         .selectFrom('ludy_crm.sales_order')
-        .select(['id', 'issuer_entity_id', 'quote_id', 'payment_code', 'total', 'currency', 'confirmed_at'])
+        .select(['id', 'issuer_entity_id', 'quote_id', 'payment_code', 'total', 'currency', 'confirmed_at', 'created_at', 'source_channel'])
         .where('org_id', '=', ctx.orgId)
         .where('status', 'in', ['pending_confirmation', 'confirmed'])
         .where('currency', '=', 'VND')
@@ -556,7 +556,7 @@ export const salesOrderSyncPaymentMatches = defineCommand({
             ...(quotePaymentCode ? { quotePaymentCode } : {}),
             total,
             currency: 'VND' as const,
-            confirmedOn: vietnamDayOf(row.confirmed_at),
+            confirmedOn: vietnamDayOf(row.source_channel === 'landing_page' ? row.created_at : row.confirmed_at),
           },
         ];
       });

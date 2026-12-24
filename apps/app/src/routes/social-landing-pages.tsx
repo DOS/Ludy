@@ -419,6 +419,29 @@ function LandingPageEditor({
     );
   });
 
+  const catalogDirty = useMemo(() => {
+    const saved = page?.catalogItems ?? [];
+    const current = buildCatalogItemsPayload();
+    if (saved.length !== current.length) return true;
+    return current.some((item, idx) => {
+      const s = saved[idx];
+      if (!s) return true;
+      return (
+        s.sourceKind !== item.sourceKind ||
+        (s.sourceId ?? null) !== item.sourceId ||
+        s.displayTitle !== item.displayTitle ||
+        (s.description ?? null) !== item.description ||
+        (s.unit ?? null) !== item.unit ||
+        s.unitPrice !== item.unitPrice ||
+        s.currency !== item.currency ||
+        s.vatRate !== item.vatRate ||
+        s.maxQty !== item.maxQty ||
+        (s.mediaFileId ?? null) !== item.mediaFileId ||
+        s.active !== item.active
+      );
+    });
+  }, [page?.catalogItems, draft.catalogItems]);
+
   const saveMutation = useMutation({
     mutationFn: async () => {
       const payload = buildPayload();
@@ -431,7 +454,7 @@ function LandingPageEditor({
         targetId = res.page.id;
         createdDraftIdRef.current = targetId;
       }
-      if (targetId && (draft.catalogItems.length > 0 || (page?.catalogItems.length ?? 0) > 0)) {
+      if (targetId && catalogDirty) {
         await client.social.landingPages.catalogSave({
           pageId: targetId,
           items: buildCatalogItemsPayload(),
@@ -458,7 +481,7 @@ function LandingPageEditor({
         createdDraftIdRef.current = targetId;
         invalidateAll();
       }
-      if (draft.catalogItems.length > 0 || (page?.catalogItems.length ?? 0) > 0) {
+      if (targetId && catalogDirty) {
         await client.social.landingPages.catalogSave({
           pageId: targetId,
           items: buildCatalogItemsPayload(),
