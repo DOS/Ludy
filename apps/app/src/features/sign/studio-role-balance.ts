@@ -114,6 +114,10 @@ export function compareStudioFieldsForJump(
   const docDiff = normalizeDocIndex(a.docIndex) - normalizeDocIndex(b.docIndex);
   if (docDiff !== 0) return docDiff;
 
+  if (a.documentId && b.documentId && a.documentId !== b.documentId) {
+    return a.documentId.localeCompare(b.documentId);
+  }
+
   const pageDiff = normalizePageNumber(a.pageNumber) - normalizePageNumber(b.pageNumber);
   if (pageDiff !== 0) return pageDiff;
 

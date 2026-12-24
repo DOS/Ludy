@@ -128,11 +128,12 @@ function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
     createElement(
       QueryClientProvider,
       { client: qc },
-      createElement(
-        IntlProvider,
-        { locale, messages: catalog(locale), timeZone: 'Asia/Ho_Chi_Minh' },
-        node,
-      ),
+      createElement(IntlProvider, {
+        locale,
+        messages: catalog(locale),
+        timeZone: 'Asia/Ho_Chi_Minh',
+        children: node,
+      }),
     ),
   );
 }
@@ -339,6 +340,11 @@ describe('studio-role-balance helper (#12409)', () => {
     const b: StudioRoleBalanceFieldInput = { localId: 'a', signerId: 's1', fieldType: 'text', pageNumber: 1, xNorm: 0.1, yNorm: 0.2 };
     expect(compareStudioFieldsForJump(b, a)).toBeLessThan(0);
 
+    // Multi-doc fields omitting docIndex group by documentId rather than interleaving by pageNumber
+    const doc1Page2: StudioRoleBalanceFieldInput = { localId: 'f1', signerId: 's1', fieldType: 'signature', documentId: 'doc-1', pageNumber: 2 };
+    const doc2Page1: StudioRoleBalanceFieldInput = { localId: 'f2', signerId: 's1', fieldType: 'signature', documentId: 'doc-2', pageNumber: 1 };
+    expect(compareStudioFieldsForJump(doc1Page2, doc2Page1)).toBeLessThan(0);
+
     const summary = computeStudioRoleBalance({
       signers: [{ id: 's1', name: '   ', signerRole: 'signer' }],
       fields: [{ localId: 'orphan', signerId: 'deleted-signer', fieldType: 'signature', pageNumber: 1 }],
@@ -499,11 +505,12 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
           createElement(
             QueryClientProvider,
             { client: qc },
-            createElement(
-              IntlProvider,
-              { locale: 'vi', messages: catalog('vi'), timeZone: 'Asia/Ho_Chi_Minh' },
-              createElement(Host),
-            ),
+            createElement(IntlProvider, {
+              locale: 'vi',
+              messages: catalog('vi'),
+              timeZone: 'Asia/Ho_Chi_Minh',
+              children: createElement(Host),
+            }),
           ),
         );
       });
@@ -602,16 +609,17 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
         createElement(
           QueryClientProvider,
           { client: qc },
-          createElement(
-            IntlProvider,
-            { locale: 'en', messages: catalog('en'), timeZone: 'Asia/Ho_Chi_Minh' },
-            createElement(SignStudioRoleBalanceBar, {
+          createElement(IntlProvider, {
+            locale: 'en',
+            messages: catalog('en'),
+            timeZone: 'Asia/Ho_Chi_Minh',
+            children: createElement(SignStudioRoleBalanceBar, {
               signers,
               fields,
               activeSignerId: 's1',
               onSelectRole: (entry) => selected.push(entry),
             }),
-          ),
+          }),
         ),
       );
     });
@@ -753,11 +761,12 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
           createElement(
             QueryClientProvider,
             { client: qc },
-            createElement(
-              IntlProvider,
-              { locale: 'vi', messages: catalog('vi'), timeZone: 'Asia/Ho_Chi_Minh' },
-              createElement(MultiDocHost),
-            ),
+            createElement(IntlProvider, {
+              locale: 'vi',
+              messages: catalog('vi'),
+              timeZone: 'Asia/Ho_Chi_Minh',
+              children: createElement(MultiDocHost),
+            }),
           ),
         );
       });
@@ -927,11 +936,12 @@ describe('SignStudioRoleBalanceBar SSR & mounted DOM behavior (#12409)', () => {
           createElement(
             QueryClientProvider,
             { client: qc },
-            createElement(
-              IntlProvider,
-              { locale: 'vi', messages: catalog('vi'), timeZone: 'Asia/Ho_Chi_Minh' },
-              createElement(AsyncPdfMultiDocHost),
-            ),
+            createElement(IntlProvider, {
+              locale: 'vi',
+              messages: catalog('vi'),
+              timeZone: 'Asia/Ho_Chi_Minh',
+              children: createElement(AsyncPdfMultiDocHost),
+            }),
           ),
         );
       });
