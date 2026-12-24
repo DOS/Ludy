@@ -34,18 +34,37 @@ function RuleRow({ rule, canManage }: { rule: BankAccountRule; canManage: boolea
           <p className="mt-1 text-xs text-subtle-foreground">{t('learnedFrom', { name, date: f.date(rule.confirmedAt), code: rule.voucher.code })}</p>
         </div>
         {canManage && !confirming && (
-          <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" disabled={remove.isPending} onClick={() => setConfirming(true)} aria-label={t('removeOf', { account: rule.accountCode })}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            disabled={remove.isPending}
+            onClick={() => setConfirming(true)}
+            aria-label={t('removeOf', { account: rule.accountCode })}
+          >
             {t('remove')}
           </Button>
         )}
       </div>
       {confirming && (
-        <div className="mt-2 flex flex-wrap items-center gap-2" role="alert">
+        <div className="accounting-panel-reveal mt-2 flex flex-wrap items-center gap-2" role="alert">
           <span className="text-sm text-foreground">{t('confirmRemove')}</span>
-          <Button loading={remove.isPending} variant="destructive" size="sm" className="pointer-coarse:min-h-11" onClick={() => remove.mutate({ id: rule.id })}>
+          <Button
+            loading={remove.isPending}
+            variant="destructive"
+            size="sm"
+            className="pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => remove.mutate({ id: rule.id })}
+          >
             {t('confirm')}
           </Button>
-          <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" disabled={remove.isPending} onClick={() => setConfirming(false)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+            disabled={remove.isPending}
+            onClick={() => setConfirming(false)}
+          >
             {tc('cancel')}
           </Button>
         </div>
@@ -67,23 +86,34 @@ export function BankAccountRulesCard({ canManage, embedded = false }: { canManag
     <DisclosureCard
       defaultOpen={initialOpen}
       title={<span id={headingId}>{t('title')}</span>}
-      badge={rules.data ? <span className="text-xs text-subtle-foreground">{t('count', { count: rules.data.length })}</span> : undefined}
+      badge={rules.data ? <span className="accounting-status-badge text-xs text-subtle-foreground">{t('count', { count: rules.data.length })}</span> : undefined}
       className={embedded ? 'border-0 rounded-none bg-transparent' : undefined}
       data-testid="bank-account-rules-details"
     >
       <p className="text-sm text-muted-foreground">{t('intro')}</p>
+      {rules.data && (
+        <p className="sr-only" role="status" aria-live="polite" data-testid="bank-account-rules-live-status">
+          {`${t('title')}: ${t('count', { count: rules.data.length })}`}
+        </p>
+      )}
       {rules.isPending ? (
-        <RowsSkeleton />
+        <div className="mt-3" data-testid="bank-account-rules-skeleton">
+          <RowsSkeleton rows={4} className="mt-0 accounting-shimmer" />
+        </div>
       ) : rules.error ? (
-        <ErrorText>{errorMessage(rules.error)}</ErrorText>
+        <div className="accounting-panel-reveal mt-3">
+          <ErrorText>{errorMessage(rules.error)}</ErrorText>
+        </div>
       ) : rules.data.length === 0 ? (
         <p className="mt-3 text-sm text-subtle-foreground">{t('empty')}</p>
       ) : (
-        <ul className="mt-3 divide-y">
-          {rules.data.map((rule) => (
-            <RuleRow key={rule.id} rule={rule} canManage={canManage} />
-          ))}
-        </ul>
+        <div className="accounting-table-region accounting-entry-reveal -mx-1 px-1">
+          <ul className="mt-3 divide-y">
+            {rules.data.map((rule) => (
+              <RuleRow key={rule.id} rule={rule} canManage={canManage} />
+            ))}
+          </ul>
+        </div>
       )}
     </DisclosureCard>
   );

@@ -26,6 +26,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -40,6 +41,7 @@ import {
   resetUnmodifiedGntField,
 } from '../components/tax-receipt-gnt-prefill.tsx';
 import {
+  CardSkeleton,
   DataTable,
   Empty,
   ErrorText,
@@ -576,7 +578,7 @@ export function FctPage() {
             <Link
               to="/$slug/accounting/reports"
               params={{ slug }}
-              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
               data-testid="fct-back-reports"
             >
               {t('backToReports')}
@@ -610,25 +612,25 @@ export function FctPage() {
       />
 
       {exportError && (
-        <div className="mb-4">
+        <div className="accounting-panel-reveal mb-4">
           <ErrorText>{errorMessage(exportError)}</ErrorText>
         </div>
       )}
 
       {actionNotice && (
-        <div className="mb-4">
+        <div className="accounting-panel-reveal mb-4">
           <Notice>{actionNotice}</Notice>
         </div>
       )}
 
       {createdProposal && (
-        <Alert className="mb-4" data-testid="fct-proposal-created">
+        <Alert role="status" aria-live="polite" className="accounting-panel-reveal mb-4" data-testid="fct-proposal-created">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{t('messages.proposalCreated')}</span>
             <Link
               to="/$slug/inbox/$id"
               params={{ slug, id: createdProposal.proposalId }}
-              className="inline-flex min-h-11 items-center font-medium text-link underline"
+              className="inline-flex min-h-11 items-center rounded-sm font-medium text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="fct-proposal-inbox-link"
             >
               {t('messages.viewProposalInInbox')}
@@ -716,7 +718,12 @@ export function FctPage() {
           )}
 
           {report && (
-            <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <div
+              className="ml-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+              role="status"
+              aria-live="polite"
+              data-testid="fct-live-status"
+            >
               <span>
                 {t('period.rangeSummary', {
                   from: f.date(report.period.from),
@@ -725,6 +732,7 @@ export function FctPage() {
               </span>
               <Badge
                 variant={report.filingLifecycle === 'receipt_stored' ? 'default' : 'outline'}
+                className="accounting-status-badge"
                 data-testid="fct-filing-lifecycle-badge"
               >
                 {t(`filing.status.${report.filingLifecycle}`)}
@@ -735,17 +743,32 @@ export function FctPage() {
       </Card>
 
       {periodQuery.isError ? (
-        <LoadError
-          error={periodQuery.error}
-          refetch={() => void periodQuery.refetch()}
-          isFetching={periodQuery.isFetching}
-        />
+        <div className="accounting-panel-reveal">
+          <LoadError
+            error={periodQuery.error}
+            refetch={() => void periodQuery.refetch()}
+            isFetching={periodQuery.isFetching}
+          />
+        </div>
       ) : periodQuery.isPending || !report ? (
-        <TableSkeleton rows={5} columns={8} />
+        <div className="space-y-4">
+          <StatStrip columns={4} className="mb-6" data-testid="fct-stat-strip-skeleton">
+            {[0, 1, 2, 3].map((i) => (
+              <CardSkeleton key={i} className="min-h-[104px]" />
+            ))}
+          </StatStrip>
+          <div className="flex gap-2">
+            <Skeleton className="h-11 w-36 rounded-md" />
+            <Skeleton className="h-11 w-36 rounded-md" />
+          </div>
+          <div data-testid="fct-table-skeleton">
+            <TableSkeleton rows={5} columns={10} rowClassName="min-h-11 py-2" />
+          </div>
+        </div>
       ) : (
         <>
           {/* 4-column StatStrip (Base VND, FCT VAT, FCT CIT, Total FCT Payable) */}
-          <StatStrip columns={4} className="mb-6" data-testid="fct-kpis">
+          <StatStrip columns={4} className="accounting-entry-reveal mb-6" data-testid="fct-kpis">
             <StatCard
               label={t('kpi.baseVnd')}
               value={<MoneyText>{f.money(report.totals.baseVnd, 'VND')}</MoneyText>}
@@ -777,20 +800,21 @@ export function FctPage() {
 
           <Tabs value={activeTab} onValueChange={(next) => setActiveTab(next as FctTab)} className="space-y-4">
             <TabsList className="w-full justify-start overflow-x-auto">
-              <TabsTrigger value="assessments" className="min-h-11" data-testid="fct-tab-assessments">
+              <TabsTrigger value="assessments" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="fct-tab-assessments">
                 {t('tabs.assessments')}
               </TabsTrigger>
-              <TabsTrigger value="filing" className="min-h-11" data-testid="fct-tab-filing">
+              <TabsTrigger value="filing" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="fct-tab-filing">
                 {t('tabs.filing')}
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="assessments" className="space-y-6">
+            <TabsContent value="assessments" className="accounting-entry-reveal space-y-6">
               {/* Candidate Foreign Purchases Panel with Ly In-Screen Assist (NO chat) */}
               {report.candidates.length > 0 && (
                 <ProposalSurface
                   as="section"
                   proposed={aiUsed}
+                  className="accounting-panel-reveal"
                   data-testid="fct-candidates-panel"
                   data-ai-mode={aiUsed ? 'ai' : 'fallback'}
                 >
@@ -811,64 +835,67 @@ export function FctPage() {
                     </div>
                   )}
 
-                  <ul className="mt-3 space-y-2.5" data-testid="fct-candidates-list">
-                    {report.candidates.map((candidate) => {
-                      const suggestion = suggestionByDocId.get(candidate.documentId);
-                      const category = suggestion?.suggestedCategory ?? 'services_saas';
-                      const mode = suggestion?.suggestedContractMode ?? 'net';
-                      const spec = FCT_RATE_SPECS[category];
-                      return (
-                        <li
-                          key={candidate.documentId}
-                          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
-                          data-testid={`fct-candidate-${candidate.documentId}`}
-                        >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-medium text-foreground">{candidate.partyName}</span>
-                              <Badge variant="outline" className="font-mono text-xs">
-                                {candidate.currency}
-                              </Badge>
-                              <span className="text-xs text-muted-foreground tabular-nums">
-                                {candidate.invoiceSeries}-{candidate.invoiceNumber} · {f.date(candidate.invoiceDate)}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
-                              <span>
-                                {t('candidates.amountLine', {
-                                  foreign: candidate.foreignTotal ?? candidate.totalVnd,
-                                  currency: candidate.currency,
-                                  vnd: f.money(candidate.totalVnd, 'VND'),
-                                })}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              <Badge
-                                variant={suggestion?.source === 'ai' ? 'proposal' : 'secondary'}
-                                data-testid={`fct-candidate-badge-${candidate.documentId}`}
-                              >
-                                {t(`categories.${category}`)} · {mode.toUpperCase()} ({spec.vatPercent} / {spec.citPercent})
-                              </Badge>
-                              {suggestion?.reason && (
-                                <span className="text-xs text-muted-foreground">{suggestion.reason}</span>
-                              )}
-                            </div>
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            className="min-h-11 shrink-0"
-                            loading={upsertMutation.isPending && addingDocId === candidate.documentId}
-                            disabled={upsertMutation.isPending}
-                            onClick={() => handleQuickAddCandidate(candidate)}
-                            data-testid={`fct-candidate-add-${candidate.documentId}`}
+                  <div className="accounting-table-region">
+                    <ul className="mt-3 space-y-2.5" data-testid="fct-candidates-list">
+                      {report.candidates.map((candidate) => {
+                        const suggestion = suggestionByDocId.get(candidate.documentId);
+                        const category = suggestion?.suggestedCategory ?? 'services_saas';
+                        const mode = suggestion?.suggestedContractMode ?? 'net';
+                        const spec = FCT_RATE_SPECS[category];
+                        return (
+                          <li
+                            key={candidate.documentId}
+                            className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
+                            data-testid={`fct-candidate-${candidate.documentId}`}
                           >
-                            {t('candidates.addAction')}
-                          </Button>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium text-foreground">{candidate.partyName}</span>
+                                <Badge variant="outline" className="font-mono text-xs">
+                                  {candidate.currency}
+                                </Badge>
+                                <span className="text-xs text-muted-foreground tabular-nums">
+                                  {candidate.invoiceSeries}-{candidate.invoiceNumber} · {f.date(candidate.invoiceDate)}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                                <span>
+                                  {t('candidates.amountLine', {
+                                    foreign: candidate.foreignTotal ?? candidate.totalVnd,
+                                    currency: candidate.currency,
+                                    vnd: f.money(candidate.totalVnd, 'VND'),
+                                  })}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <Badge
+                                  variant={suggestion?.source === 'ai' ? 'proposal' : 'secondary'}
+                                  className="accounting-status-badge"
+                                  data-testid={`fct-candidate-badge-${candidate.documentId}`}
+                                >
+                                  {t(`categories.${category}`)} · {mode.toUpperCase()} ({spec.vatPercent} / {spec.citPercent})
+                                </Badge>
+                                {suggestion?.reason && (
+                                  <span className="text-xs text-muted-foreground">{suggestion.reason}</span>
+                                )}
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="min-h-11 shrink-0"
+                              loading={upsertMutation.isPending && addingDocId === candidate.documentId}
+                              disabled={upsertMutation.isPending}
+                              onClick={() => handleQuickAddCandidate(candidate)}
+                              data-testid={`fct-candidate-add-${candidate.documentId}`}
+                            >
+                              {t('candidates.addAction')}
+                            </Button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
                 </ProposalSurface>
               )}
 
@@ -897,7 +924,7 @@ export function FctPage() {
 
                 {/* Manual Add / Edit FCT Draft Form */}
                 {formOpen && (
-                  <Card className="p-4" data-testid="fct-draft-form-card">
+                  <Card className="accounting-panel-reveal p-4" data-testid="fct-draft-form-card">
                     <form onSubmit={handleSaveForm} className="space-y-4" data-testid="fct-draft-form">
                       <div className="flex items-center justify-between">
                         <h3 className="text-sm font-semibold text-foreground">
@@ -1079,107 +1106,109 @@ export function FctPage() {
                 {report.assessments.length === 0 ? (
                   <Empty title={t('empty.title')} hint={t('empty.hint')} />
                 ) : (
-                  <DataTable head={assessmentHead} numeric={[4, 5, 6, 7]} stacked>
-                    {report.assessments.map((row) => (
-                      <TableRow key={row.id} data-testid={`fct-row-${row.id}`}>
-                        <TableCell>
-                          <div className="font-medium text-foreground">
-                            {row.partyName ?? t('table.unnamedContractor')}
-                          </div>
-                          {row.invoiceNumber && (
-                            <div className="text-xs text-muted-foreground tabular-nums">
-                              {row.invoiceSeries ? `${row.invoiceSeries}-` : ''}
-                              {row.invoiceNumber}
-                              {row.invoiceDate ? ` · ${f.date(row.invoiceDate)}` : ''}
+                  <div className="accounting-table-region accounting-stacked-cv">
+                    <DataTable head={assessmentHead} numeric={[4, 5, 6, 7]} stacked>
+                      {report.assessments.map((row) => (
+                        <TableRow key={row.id} data-testid={`fct-row-${row.id}`}>
+                          <TableCell>
+                            <div className="font-medium text-foreground">
+                              {row.partyName ?? t('table.unnamedContractor')}
                             </div>
-                          )}
-                        </TableCell>
-                        <TableCell data-label={t('table.mode')}>
-                          <Badge variant="outline" className="font-mono text-xs uppercase">
-                            {row.contractMode}
-                          </Badge>
-                        </TableCell>
-                        <TableCell data-label={t('table.category')} className="text-xs text-foreground">
-                          {t(`categories.${row.serviceCategory}`)}
-                        </TableCell>
-                        <TableCell data-label={t('table.rates')} className="whitespace-nowrap font-mono text-xs tabular-nums">
-                          {formatPercentRate(row.vatRate)} / {formatPercentRate(row.citRate)}
-                        </TableCell>
-                        <TableCell data-label={t('table.baseVnd')} className="whitespace-nowrap text-right font-mono tabular-nums">
-                          {f.money(row.baseVnd, 'VND')}
-                        </TableCell>
-                        <TableCell data-label={t('table.vatAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
-                          {f.money(row.vatAmountVnd, 'VND')}
-                        </TableCell>
-                        <TableCell data-label={t('table.citAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
-                          {f.money(row.citAmountVnd, 'VND')}
-                        </TableCell>
-                        <TableCell data-label={t('table.totalTax')} className="whitespace-nowrap text-right font-mono font-semibold tabular-nums">
-                          {f.money(row.totalTaxVnd, 'VND')}
-                        </TableCell>
-                        <TableCell data-label={t('table.status')}>
-                          <Badge variant={statusBadgeVariant(row.status)} data-testid={`fct-status-${row.id}`}>
-                            {t(`statuses.${row.status}`)}
-                          </Badge>
-                        </TableCell>
-                        <TableCell data-label={t('table.actions')}>
-                          {row.status === 'draft' ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                className="min-h-11"
-                                onClick={() => handleOpenEdit(row)}
-                                data-testid={`fct-edit-${row.id}`}
+                            {row.invoiceNumber && (
+                              <div className="text-xs text-muted-foreground tabular-nums">
+                                {row.invoiceSeries ? `${row.invoiceSeries}-` : ''}
+                                {row.invoiceNumber}
+                                {row.invoiceDate ? ` · ${f.date(row.invoiceDate)}` : ''}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell data-label={t('table.mode')}>
+                            <Badge variant="outline" className="font-mono text-xs uppercase">
+                              {row.contractMode}
+                            </Badge>
+                          </TableCell>
+                          <TableCell data-label={t('table.category')} className="text-xs text-foreground">
+                            {t(`categories.${row.serviceCategory}`)}
+                          </TableCell>
+                          <TableCell data-label={t('table.rates')} className="whitespace-nowrap font-mono text-xs tabular-nums">
+                            {formatPercentRate(row.vatRate)} / {formatPercentRate(row.citRate)}
+                          </TableCell>
+                          <TableCell data-label={t('table.baseVnd')} className="whitespace-nowrap text-right font-mono tabular-nums">
+                            {f.money(row.baseVnd, 'VND')}
+                          </TableCell>
+                          <TableCell data-label={t('table.vatAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
+                            {f.money(row.vatAmountVnd, 'VND')}
+                          </TableCell>
+                          <TableCell data-label={t('table.citAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
+                            {f.money(row.citAmountVnd, 'VND')}
+                          </TableCell>
+                          <TableCell data-label={t('table.totalTax')} className="whitespace-nowrap text-right font-mono font-semibold tabular-nums">
+                            {f.money(row.totalTaxVnd, 'VND')}
+                          </TableCell>
+                          <TableCell data-label={t('table.status')}>
+                            <Badge variant={statusBadgeVariant(row.status)} className="accounting-status-badge" data-testid={`fct-status-${row.id}`}>
+                              {t(`statuses.${row.status}`)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell data-label={t('table.actions')}>
+                            {row.status === 'draft' ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  className="min-h-11"
+                                  onClick={() => handleOpenEdit(row)}
+                                  data-testid={`fct-edit-${row.id}`}
+                                >
+                                  {t('table.editAction')}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="default"
+                                  className="min-h-11"
+                                  loading={postProposalMutation.isPending && postTarget?.id === row.id}
+                                  onClick={() => setPostTarget(row)}
+                                  data-testid={`fct-post-${row.id}`}
+                                >
+                                  {t('table.postR3Action')}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="min-h-11 text-destructive"
+                                  loading={voidMutation.isPending && voidTarget?.id === row.id}
+                                  onClick={() => setVoidTarget(row)}
+                                  data-testid={`fct-void-${row.id}`}
+                                >
+                                  {t('table.voidAction')}
+                                </Button>
+                              </div>
+                            ) : row.status === 'posted' ? (
+                              <Link
+                                to="/$slug/journal"
+                                params={{ slug }}
+                                className="inline-flex min-h-11 items-center rounded-sm text-xs font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                data-testid={`fct-journal-link-${row.id}`}
                               >
-                                {t('table.editAction')}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="default"
-                                className="min-h-11"
-                                loading={postProposalMutation.isPending && postTarget?.id === row.id}
-                                onClick={() => setPostTarget(row)}
-                                data-testid={`fct-post-${row.id}`}
-                              >
-                                {t('table.postR3Action')}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="min-h-11 text-destructive"
-                                loading={voidMutation.isPending && voidTarget?.id === row.id}
-                                onClick={() => setVoidTarget(row)}
-                                data-testid={`fct-void-${row.id}`}
-                              >
-                                {t('table.voidAction')}
-                              </Button>
-                            </div>
-                          ) : row.status === 'posted' ? (
-                            <Link
-                              to="/$slug/journal"
-                              params={{ slug }}
-                              className="inline-flex min-h-11 items-center text-xs font-medium text-link hover:underline"
-                              data-testid={`fct-journal-link-${row.id}`}
-                            >
-                              {t('table.viewJournal')}
-                            </Link>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">-</span>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </DataTable>
+                                {t('table.viewJournal')}
+                              </Link>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">-</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </DataTable>
+                  </div>
                 )}
               </section>
             </TabsContent>
 
             {/* Tab 2: Exports & eTax Receipt Archive (returnKind: 'fct_01_ntnn') */}
-            <TabsContent value="filing" className="space-y-4">
+            <TabsContent value="filing" className="accounting-entry-reveal space-y-4">
               <Card className="p-4" data-testid="fct-export-strip">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -1211,20 +1240,20 @@ export function FctPage() {
                 </div>
               </Card>
 
-              <Card className="p-4" data-testid="fct-receipt-panel">
+              <Card className="accounting-below-fold p-4" data-testid="fct-receipt-panel">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-semibold text-foreground">{t('filing.title')}</h3>
                     <p className="mt-0.5 text-xs text-muted-foreground">{t('filing.subtitle')}</p>
                   </div>
-                  <Badge variant={report.filingLifecycle === 'receipt_stored' ? 'default' : 'outline'}>
+                  <Badge variant={report.filingLifecycle === 'receipt_stored' ? 'default' : 'outline'} className="accounting-status-badge">
                     {t(`filing.status.${report.filingLifecycle}`)}
                   </Badge>
                 </div>
 
                 {report.receipt && (
                   <div
-                    className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3"
+                    className="accounting-panel-reveal mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3"
                     data-testid="fct-stored-receipt"
                   >
                     <div className="space-y-0.5 text-xs">
@@ -1292,7 +1321,7 @@ export function FctPage() {
                           type="file"
                           accept=".pdf,.xml,application/pdf,application/xml,text/xml"
                           onChange={(e) => void handleReceiptFileChange(e.target.files?.[0] ?? null)}
-                          className="mt-1 block min-h-11 w-full rounded-md border border-input bg-background px-2.5 py-2 text-xs text-foreground"
+                          className="mt-1 block min-h-11 w-full rounded-md border border-input bg-background px-2.5 py-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           data-testid="fct-receipt-file-input"
                         />
                       </label>
