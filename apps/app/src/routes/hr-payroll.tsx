@@ -97,24 +97,8 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { toast } from '../lib/toast.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
 
-const invalidateCloseHub = () => {
-  const closeHubKey = orpc.hr?.payroll?.closeHub?.key;
-  if (typeof closeHubKey === 'function') {
-    return queryClient.invalidateQueries({ queryKey: closeHubKey() });
-  }
-  return Promise.resolve();
-};
-const invalidateGuided = () => {
-  const guidedKey = orpc.hr?.payroll?.guided?.key;
-  if (typeof guidedKey === 'function') {
-    return queryClient.invalidateQueries({ queryKey: guidedKey() });
-  }
-  return Promise.resolve();
-};
 const refresh = async () => {
   await queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
-  await invalidateCloseHub();
-  await invalidateGuided();
 };
 // A sensitive read leaves an audit row each time: the screen reads once and again only after its own change.
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -2546,7 +2530,12 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   const handleGuidedScopeChange = useCallback(
     (runId: string | null) => {
       setGuidedRunId(runId);
-      if (explicitMode === 'guided') {
+      if (runId === null) {
+        setGuidedStep(null);
+        if (explicitMode === 'guided') {
+          syncPayrollGuidedUrl('guided', null, null);
+        }
+      } else if (explicitMode === 'guided') {
         syncPayrollGuidedUrl('guided', guidedStep, runId);
       }
     },
@@ -2581,12 +2570,14 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     [handleJumpToLocalAnchor, open, scrollIntoViewDeferred, syncPayrollGuidedUrl],
   );
 
-  // Resolve and latch the default mode once after runs load so approving the last draft run
-  // inside Guided mode never unmounts the wizard mid-publish/retry.
+  // Resolve and latch the default mode once after runs load so:
+  // 1) orgs whose default is Advanced never flash the Guided wizard or fire an unneeded guided.state read
+  // 2) approving the last draft run inside Guided mode never unmounts the wizard mid-publish/retry.
   const computedDefaultMode = resolveDefaultPayrollMode(rows, vietnamToday().slice(0, 7));
-  if (pinnedDefaultMode === null && list.isSuccess) {
+  if (pinnedDefaultMode === null && (list.isSuccess || list.isError)) {
     setPinnedDefaultMode(computedDefaultMode);
   }
+  const defaultModeResolved = explicitMode !== null || pinnedDefaultMode !== null || !list.isPending;
   const activeMode: HrGuidedPayrollMode = explicitMode ?? pinnedDefaultMode ?? computedDefaultMode;
 
   const normalizedRunSearch = deferredRunMonthSearch.trim().toLowerCase();
@@ -2764,8 +2755,8 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               <Button
                 type="button"
                 size="sm"
-                variant={activeMode === 'guided' && open === null ? 'default' : 'outline'}
-                aria-pressed={activeMode === 'guided' && open === null}
+                variant={defaultModeResolved && activeMode === 'guided' && open === null ? 'default' : 'outline'}
+                aria-pressed={defaultModeResolved && activeMode === 'guided' && open === null}
                 className={PHONE_TARGET}
                 onClick={() => {
                   setExplicitMode('guided');
@@ -2780,11 +2771,13 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               <Button
                 type="button"
                 size="sm"
-                variant={activeMode === 'advanced' || open !== null ? 'default' : 'outline'}
-                aria-pressed={activeMode === 'advanced' || open !== null}
+                variant={(defaultModeResolved && activeMode === 'advanced') || open !== null ? 'default' : 'outline'}
+                aria-pressed={(defaultModeResolved && activeMode === 'advanced') || open !== null}
                 className={PHONE_TARGET}
                 onClick={() => {
                   setExplicitMode('advanced');
+                  setGuidedRunId(null);
+                  setGuidedStep(null);
                   syncPayrollGuidedUrl('advanced', null, null);
                 }}
                 data-testid="hr-payroll-mode-advanced"
@@ -2794,7 +2787,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
             </div>
           </div>
 
-          {activeMode === 'guided' && open === null && (
+          {defaultModeResolved && activeMode === 'guided' && open === null && (
             <HrGuidedPayrollWizard
               orgSlug={orgSlugProp}
               legalEntities={entities}

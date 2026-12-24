@@ -67,6 +67,12 @@ const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY_RE = /^\d{1,2}(\.\d)?$/;
 
+function isPlausibleMonth(value: string): boolean {
+  if (!MONTH_RE.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  return year >= 2000 && year <= 2100;
+}
+
 export const HR_GUIDED_PAYROLL_MODES = ['guided', 'advanced'] as const;
 export type HrGuidedPayrollMode = (typeof HR_GUIDED_PAYROLL_MODES)[number];
 
@@ -352,9 +358,13 @@ export function HrGuidedPayrollWizard({
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
     stateOverride?.month ?? vietnamToday().slice(0, 7),
   );
+  const [monthDraft, setMonthDraft] = useState<string>(() =>
+    stateOverride?.month ?? vietnamToday().slice(0, 7),
+  );
   const [selectedLegalEntityId, setSelectedLegalEntityId] = useState<string>(
     () => stateOverride?.legalEntityId ?? legalEntities[0]?.id ?? '',
   );
+  const scopeTokenRef = useRef(0);
   const [userStep, setUserStep] = useState<HrGuidedPayrollStep | null>(initialStep);
   const [announcement, setAnnouncement] = useState('');
 
@@ -381,7 +391,7 @@ export function HrGuidedPayrollWizard({
   const [notifyChat, setNotifyChat] = useState(false);
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const [approveConflictError, setApproveConflictError] = useState(false);
-  const [approvedAwaitingRetry, setApprovedAwaitingRetry] = useState(false);
+  const [retryPublishRunId, setRetryPublishRunId] = useState<string | null>(null);
   const [publishResult, setPublishResult] = useState<HrPayrollGuidedPublishPayslipsResult | null>(null);
 
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -452,12 +462,11 @@ export function HrGuidedPayrollWizard({
   const sheetLoadError = sheetOverride === undefined ? sheetQ.error : null;
 
   const invalidateAll = useCallback(async () => {
-    const guidedKey = orpc.hr?.payroll?.guided?.key;
-    if (typeof guidedKey === 'function') {
-      await queryClient.invalidateQueries({ queryKey: guidedKey() });
+    if (onDataChanged) {
+      await onDataChanged();
+      return;
     }
     await queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
-    await onDataChanged?.();
   }, [onDataChanged]);
 
   // Populate inline quick-adjust form once per opened line from fresh sheet data (never overwrite user edits)
@@ -525,7 +534,7 @@ export function HrGuidedPayrollWizard({
     [navigateStep],
   );
 
-  // Mutations
+  // Mutations (each captures scopeTokenRef so late completions after a scope change never mutate the new scope)
   const openDraftMut = useMutation({
     mutationFn: () =>
       client.hr.payroll.runs.open({
@@ -534,13 +543,18 @@ export function HrGuidedPayrollWizard({
       }),
     onMutate: () => {
       if (userStep === null) setUserStep(activeStep);
+      return { token: scopeTokenRef.current, month: effectiveMonth };
     },
-    onSuccess: async (res) => {
+    onSuccess: async (res, _vars, ctx) => {
+      if (ctx?.token !== scopeTokenRef.current) {
+        await invalidateAll();
+        return;
+      }
       setSelectedRunId(res.runId);
       setSyncResult(null);
       setSyncConflictError(false);
       onScopeChange?.(res.runId);
-      toast.success(t('step1.openDraftToast', { month: effectiveMonth }));
+      toast.success(t('step1.openDraftToast', { month: ctx.month }));
       await invalidateAll();
     },
   });
@@ -559,8 +573,13 @@ export function HrGuidedPayrollWizard({
     onMutate: () => {
       if (userStep === null) setUserStep(activeStep);
       setSyncConflictError(false);
+      return { token: scopeTokenRef.current };
     },
-    onSuccess: async (res) => {
+    onSuccess: async (res, _vars, ctx) => {
+      if (ctx?.token !== scopeTokenRef.current) {
+        await invalidateAll();
+        return;
+      }
       setSelectedRunId(res.runId);
       setSyncResult(res);
       setAcceptFlags(false);
@@ -569,7 +588,8 @@ export function HrGuidedPayrollWizard({
       setAnnouncement(t('step1.syncResultTitle', { updated: String(res.totalUpdatedLines) }));
       await invalidateAll();
     },
-    onError: async (err) => {
+    onError: async (err, _vars, ctx) => {
+      if (ctx?.token !== scopeTokenRef.current) return;
       if (isConflictStatusError(err)) {
         setSyncConflictError(true);
         await invalidateAll();
@@ -588,7 +608,9 @@ export function HrGuidedPayrollWizard({
             }),
         lang: locale,
       }),
-    onSuccess: (res) => {
+    onMutate: () => ({ token: scopeTokenRef.current }),
+    onSuccess: (res, _vars, ctx) => {
+      if (ctx?.token !== scopeTokenRef.current) return;
       setBrief(res);
     },
   });
@@ -600,8 +622,13 @@ export function HrGuidedPayrollWizard({
     },
     onMutate: () => {
       if (userStep === null) setUserStep(activeStep);
+      return { token: scopeTokenRef.current };
     },
-    onSuccess: async (employeeName) => {
+    onSuccess: async (employeeName, _vars, ctx) => {
+      if (ctx?.token !== scopeTokenRef.current) {
+        await invalidateAll();
+        return;
+      }
       quickInitKeyRef.current = null;
       setEditingLineId(null);
       setQuickForm(null);
@@ -624,9 +651,14 @@ export function HrGuidedPayrollWizard({
         sendEmails,
         notifyChat: effectiveNotifyChat,
       }),
-    onSuccess: async (res) => {
+    onMutate: () => ({ token: scopeTokenRef.current }),
+    onSuccess: async (res, _vars, ctx) => {
+      if (ctx?.token !== scopeTokenRef.current) {
+        await invalidateAll();
+        return;
+      }
       setPublishResult(res);
-      setApprovedAwaitingRetry(false);
+      setRetryPublishRunId(null);
       const msg = t('step3.publishedToast');
       toast.success(msg);
       setAnnouncement(msg);
@@ -646,21 +678,30 @@ export function HrGuidedPayrollWizard({
     onMutate: () => {
       if (userStep === null) setUserStep(activeStep);
       setApproveConflictError(false);
+      return { token: scopeTokenRef.current, month: effectiveMonth };
     },
-    onSuccess: async (approvedRunId) => {
-      setStepUpOpen(false);
-      toast.success(t('step3.approvedToast', { month: effectiveMonth }));
-      await invalidateAll();
+    onSuccess: async (approvedRunId, _vars, ctx) => {
+      const sameScope = ctx?.token === scopeTokenRef.current;
+      if (sameScope) {
+        setStepUpOpen(false);
+        toast.success(t('step3.approvedToast', { month: ctx.month }));
+      }
       if (autoPublish && (publishReceipts || sendEmails || effectiveNotifyChat)) {
         try {
           await publishMut.mutateAsync(approvedRunId);
         } catch {
-          // Approve already succeeded and froze the run: surface inline idempotent retry for publish only.
-          setApprovedAwaitingRetry(true);
+          // Approve already succeeded and froze the run: surface inline idempotent retry for that exact run ID.
+          if (ctx?.token === scopeTokenRef.current) {
+            setRetryPublishRunId(approvedRunId);
+          }
+          await invalidateAll();
         }
+      } else {
+        await invalidateAll();
       }
     },
-    onError: async (err) => {
+    onError: async (err, _vars, ctx) => {
+      if (ctx?.token !== scopeTokenRef.current) return;
       if (isStepUpRequired(err)) {
         setStepUpOpen(true);
         return;
@@ -672,6 +713,14 @@ export function HrGuidedPayrollWizard({
       }
     },
   });
+
+  const anyMutationPending =
+    openDraftMut.isPending ||
+    syncAllMut.isPending ||
+    briefMut.isPending ||
+    quickAdjustMut.isPending ||
+    approveMut.isPending ||
+    publishMut.isPending;
 
   // Computed Step 2 lists & counts
   const sortedChecks = useMemo(
@@ -706,6 +755,7 @@ export function HrGuidedPayrollWizard({
   );
 
   const resetScopeTransientState = () => {
+    scopeTokenRef.current += 1;
     quickInitKeyRef.current = null;
     setUserStep(null);
     setSyncResult(null);
@@ -718,7 +768,7 @@ export function HrGuidedPayrollWizard({
     setAcceptFlags(false);
     setStepUpOpen(false);
     setApproveConflictError(false);
-    setApprovedAwaitingRetry(false);
+    setRetryPublishRunId(null);
     setPublishResult(null);
     openDraftMut.reset();
     syncAllMut.reset();
@@ -728,18 +778,23 @@ export function HrGuidedPayrollWizard({
     publishMut.reset();
   };
 
-  const handleMonthChange = (nextMonth: string) => {
+  const handleMonthChange = (rawMonth: string) => {
+    if (anyMutationPending) return;
+    setMonthDraft(rawMonth);
+    if (!isPlausibleMonth(rawMonth)) return;
     if (data?.legalEntityId) {
       setSelectedLegalEntityId(data.legalEntityId);
     }
-    setSelectedMonth(nextMonth);
+    setSelectedMonth(rawMonth);
     setSelectedRunId(null);
     resetScopeTransientState();
     onScopeChange?.(null);
   };
 
   const handleEntityChange = (nextEntityId: string) => {
+    if (anyMutationPending) return;
     if (data?.month) {
+      setMonthDraft(data.month);
       setSelectedMonth(data.month);
     }
     setSelectedLegalEntityId(nextEntityId);
@@ -759,56 +814,47 @@ export function HrGuidedPayrollWizard({
 
   const employeesMissingHref = buildEmployeesMissingDocsHref(orgSlug);
 
-  // Loading & Error States (zero VND / currency-specific leakage for Global tests)
-  if (!data && stateQ.isPending && errorOverride === undefined) {
-    return (
-      <Card padding="md" className="mb-6 block space-y-4" data-testid="hr-guided-payroll-loading">
-        <Skeleton className="h-6 w-64" />
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Skeleton className="h-14 w-full" />
-          <Skeleton className="h-14 w-full" />
-          <Skeleton className="h-14 w-full" />
-        </div>
-        <Skeleton className="h-32 w-full" />
-      </Card>
-    );
-  }
-
-  if (!data && activeError) {
-    return (
-      <Card padding="md" className="mb-6 block" data-testid="hr-guided-payroll-error">
-        <LoadError
-          error={activeError}
-          refetch={() => void stateQ.refetch()}
-          isFetching={stateQ.isFetching}
-        />
-      </Card>
-    );
-  }
-
-  if (!data || !runMeta) {
-    return null;
-  }
+  // Scoped transient results: only render if matching the currently active run
+  const visibleSyncResult =
+    syncResult !== null && (!activeRunId || syncResult.runId === activeRunId) ? syncResult : null;
+  const visibleBrief =
+    brief !== null && (!activeRunId || brief.runId === activeRunId) ? brief : null;
+  const activeRetryPublishRunId =
+    retryPublishRunId !== null && (!activeRunId || retryPublishRunId === activeRunId)
+      ? retryPublishRunId
+      : null;
+  const visiblePublishResult =
+    publishResult !== null && (!activeRunId || publishResult.runId === activeRunId)
+      ? publishResult
+      : null;
 
   // Combined VN Employee SI + PIT KPI figure via exact decimal math
-  const combinedVnDeductionsCurrent = toMoney(
-    money(data.variance.totals.employeeInsurance.current).plus(money(data.variance.totals.pit.current)),
-  );
-  const combinedVnDeductionsDelta = toMoney(
-    money(data.variance.totals.employeeInsurance.deltaAmount).plus(money(data.variance.totals.pit.deltaAmount)),
-  );
-  const combinedVnDeductionsBaseline = money(data.variance.totals.employeeInsurance.baseline).plus(
-    money(data.variance.totals.pit.baseline),
-  );
+  const combinedVnDeductionsCurrent = data
+    ? toMoney(
+        money(data.variance.totals.employeeInsurance.current).plus(money(data.variance.totals.pit.current)),
+      )
+    : '0';
+  const combinedVnDeductionsDelta = data
+    ? toMoney(
+        money(data.variance.totals.employeeInsurance.deltaAmount).plus(
+          money(data.variance.totals.pit.deltaAmount),
+        ),
+      )
+    : '0';
+  const combinedVnDeductionsBaseline = data
+    ? money(data.variance.totals.employeeInsurance.baseline).plus(
+        money(data.variance.totals.pit.baseline),
+      )
+    : money('0');
   const combinedVnDeductionsPct = combinedVnDeductionsBaseline.isZero()
     ? null
     : money(combinedVnDeductionsDelta).div(combinedVnDeductionsBaseline).mul(100).toFixed(1);
 
   const anyChannelSelected = publishReceipts || sendEmails || effectiveNotifyChat;
   const approveDisabled =
-    !data.finalize.canApprove ||
+    !data?.finalize.canApprove ||
     (data.finalize.requiresFlagAck && !acceptFlags) ||
-    !runMeta.fingerprint ||
+    !runMeta?.fingerprint ||
     approveMut.isPending ||
     publishMut.isPending;
 
@@ -817,6 +863,9 @@ export function HrGuidedPayrollWizard({
     { num: 2, title: t('stepper.step2Title'), hint: t('stepper.step2Hint') },
     { num: 3, title: t('stepper.step3Title'), hint: t('stepper.step3Hint') },
   ];
+
+  const isLoadingBody = !data && stateQ.isPending && errorOverride === undefined;
+  const isErrorBody = !data && Boolean(activeError);
 
   return (
     <Card
@@ -829,34 +878,38 @@ export function HrGuidedPayrollWizard({
         {announcement}
       </p>
 
-      {/* Wizard Header */}
+      {/* Wizard Header (always mounted so period/entity controls never lose focus or disappear on error) */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 id={`${uid}-wizard-title`} className="text-lg font-semibold text-foreground">
               {t('title')}
             </h2>
-            <Badge
-              variant={
-                runMeta.status === 'approved' || runMeta.status === 'paid' || runMeta.status === 'closed'
-                  ? 'brand'
-                  : runMeta.status === 'draft'
-                    ? 'secondary'
-                    : 'outline'
-              }
-              data-testid="hr-guided-run-status-badge"
-            >
-              {t(`runStatus.${runMeta.status}`)}
-            </Badge>
+            {runMeta && (
+              <Badge
+                variant={
+                  runMeta.status === 'approved' || runMeta.status === 'paid' || runMeta.status === 'closed'
+                    ? 'brand'
+                    : runMeta.status === 'draft'
+                      ? 'secondary'
+                      : 'outline'
+                }
+                data-testid="hr-guided-run-status-badge"
+              >
+                {t(`runStatus.${runMeta.status}`)}
+              </Badge>
+            )}
             {isGlobal && (
               <Badge variant="outline" data-testid="hr-guided-global-badge">
                 {t('globalModeBadge')}
               </Badge>
             )}
-            <Badge variant="outline" data-testid="hr-guided-currency-badge">
-              {t('currencyBadge', { currency: runCurrency, decimals: String(minorUnits) })}
-            </Badge>
-            {runMeta.headcount > 0 && (
+            {runMeta && (
+              <Badge variant="outline" data-testid="hr-guided-currency-badge">
+                {t('currencyBadge', { currency: runCurrency, decimals: String(minorUnits) })}
+              </Badge>
+            )}
+            {runMeta && runMeta.headcount > 0 && (
               <Badge variant="secondary" data-testid="hr-guided-headcount-badge">
                 {t('headcountBadge', { count: String(runMeta.headcount) })}
               </Badge>
@@ -881,7 +934,7 @@ export function HrGuidedPayrollWizard({
         )}
       </div>
 
-      {/* Period & Legal Entity Bar */}
+      {/* Period & Legal Entity Bar (always mounted; disabled while any mutation is in flight) */}
       <div className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-muted/20 p-3">
         <div className="space-y-1">
           <Label htmlFor={`${uid}-month`} className="text-xs text-muted-foreground">
@@ -890,7 +943,8 @@ export function HrGuidedPayrollWizard({
           <Input
             id={`${uid}-month`}
             type="month"
-            value={selectedRunId ? data.month : selectedMonth}
+            value={selectedRunId && data ? data.month : monthDraft}
+            disabled={anyMutationPending}
             onChange={(e) => handleMonthChange(e.target.value)}
             className={cn(PHONE_TARGET, 'w-44')}
             data-testid="hr-guided-month-input"
@@ -903,7 +957,8 @@ export function HrGuidedPayrollWizard({
             </Label>
             <NativeSelect
               id={`${uid}-entity`}
-              value={data.legalEntityId}
+              value={data?.legalEntityId ?? selectedLegalEntityId}
+              disabled={anyMutationPending}
               onChange={(e) => handleEntityChange(e.target.value)}
               className={PHONE_SELECT}
               data-testid="hr-guided-entity-select"
@@ -916,10 +971,32 @@ export function HrGuidedPayrollWizard({
             </NativeSelect>
           </div>
         )}
-        <div className="ml-auto text-xs text-muted-foreground" data-testid="hr-guided-employer-name">
-          {data.employerName}
-        </div>
+        {data && (
+          <div className="ml-auto text-xs text-muted-foreground" data-testid="hr-guided-employer-name">
+            {data.employerName}
+          </div>
+        )}
       </div>
+
+      {isLoadingBody ? (
+        <div className="space-y-4" data-testid="hr-guided-payroll-loading">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+          </div>
+          <Skeleton className="h-32 w-full" />
+        </div>
+      ) : isErrorBody ? (
+        <div data-testid="hr-guided-payroll-error">
+          <LoadError
+            error={activeError}
+            refetch={() => void stateQ.refetch()}
+            isFetching={stateQ.isFetching}
+          />
+        </div>
+      ) : data && runMeta ? (
+        <>
 
       {/* Accessible 3-Step Horizontal Stepper */}
       <nav aria-label={t('stepper.ariaLabel')} data-testid="hr-guided-stepper">
@@ -1209,28 +1286,28 @@ export function HrGuidedPayrollWizard({
             <ErrorText>{errorMessage(syncAllMut.error)}</ErrorText>
           )}
 
-          {syncResult && (
+          {visibleSyncResult && (
             <div
               className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-sm"
               data-testid="hr-guided-sync-result"
             >
               <p className="font-medium text-foreground">
-                {t('step1.syncResultTitle', { updated: String(syncResult.totalUpdatedLines) })}
+                {t('step1.syncResultTitle', { updated: String(visibleSyncResult.totalUpdatedLines) })}
               </p>
-              {syncResult.openedRun && (
+              {visibleSyncResult.openedRun && (
                 <p className="text-xs text-muted-foreground">
-                  {t('step1.syncOpenedRunNote', { month: syncResult.month })}
+                  {t('step1.syncOpenedRunNote', { month: visibleSyncResult.month })}
                 </p>
               )}
-              {syncResult.totalSkippedManualOverrides > 0 && (
+              {visibleSyncResult.totalSkippedManualOverrides > 0 && (
                 <p className="text-xs text-warning" data-testid="hr-guided-sync-overrides-note">
                   {t('step1.syncManualOverridesNote', {
-                    count: String(syncResult.totalSkippedManualOverrides),
+                    count: String(visibleSyncResult.totalSkippedManualOverrides),
                   })}
                 </p>
               )}
               <div className="flex flex-wrap gap-1.5">
-                {syncResult.sources
+                {visibleSyncResult.sources
                   .filter((src) => !(isGlobal && src.source === 'attendance_pay'))
                   .map((src) => (
                     <Badge key={src.source} variant={syncStatusVariant(src.status)}>
@@ -1469,42 +1546,42 @@ export function HrGuidedPayrollWizard({
                 {briefMut.error && <ErrorText>{errorMessage(briefMut.error)}</ErrorText>}
 
                 {/* Optional Metered Pre-Approval Brief Result */}
-                {brief && (
+                {visibleBrief && (
                   <div
                     className="space-y-2 rounded-md border border-border bg-card p-3 text-sm"
                     data-testid="hr-guided-brief-card"
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge
-                        variant={brief.ai.ok ? 'proposal' : 'secondary'}
+                        variant={visibleBrief.ai.ok ? 'proposal' : 'secondary'}
                         data-testid="hr-guided-brief-mode-badge"
                       >
-                        {brief.ai.ok
+                        {visibleBrief.ai.ok
                           ? t('step2.briefDraftBadge')
-                          : t(`step2.briefAiReasons.${brief.ai.reason}`)}
+                          : t(`step2.briefAiReasons.${visibleBrief.ai.reason}`)}
                       </Badge>
                       <span className="text-xs text-muted-foreground">
                         {t('step2.briefHumanApprovalNote')}
                       </span>
                     </div>
                     <p className="text-sm text-foreground" data-testid="hr-guided-brief-summary">
-                      {brief.summary}
+                      {visibleBrief.summary}
                     </p>
-                    {brief.highlights.length > 0 && (
+                    {visibleBrief.highlights.length > 0 && (
                       <div className="space-y-1">
                         <p className="text-xs font-medium text-foreground">{t('step2.briefHighlightsTitle')}</p>
                         <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
-                          {brief.highlights.map((item, idx) => (
+                          {visibleBrief.highlights.map((item, idx) => (
                             <li key={idx}>{item}</li>
                           ))}
                         </ul>
                       </div>
                     )}
-                    {brief.nextActions.length > 0 && (
+                    {visibleBrief.nextActions.length > 0 && (
                       <div className="space-y-1">
                         <p className="text-xs font-medium text-foreground">{t('step2.briefNextActionsTitle')}</p>
                         <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
-                          {brief.nextActions.map((act, idx) => (
+                          {visibleBrief.nextActions.map((act, idx) => (
                             <li key={idx}>{act}</li>
                           ))}
                         </ul>
@@ -2158,7 +2235,7 @@ export function HrGuidedPayrollWizard({
                 )}
 
                 {/* Partial Failure Recovery: Approved OK, Publish Failed -> Idempotent Retry Publish ONLY */}
-                {approvedAwaitingRetry && (
+                {activeRetryPublishRunId !== null && (
                   <Alert variant="destructive" data-testid="hr-guided-publish-retry-alert">
                     <AlertTitle>{t('step3.publishPartialErrorTitle')}</AlertTitle>
                     <AlertDescription className="space-y-3">
@@ -2170,8 +2247,8 @@ export function HrGuidedPayrollWizard({
                         size="sm"
                         className={PHONE_TARGET}
                         loading={publishMut.isPending}
-                        disabled={publishMut.isPending || !anyChannelSelected}
-                        onClick={() => publishMut.mutate(activeRunId)}
+                        disabled={publishMut.isPending || approveMut.isPending || !anyChannelSelected}
+                        onClick={() => publishMut.mutate(activeRetryPublishRunId)}
                         data-testid="hr-guided-retry-publish-btn"
                       >
                         {t('step3.retryPublishBtn')}
@@ -2181,25 +2258,25 @@ export function HrGuidedPayrollWizard({
                 )}
 
                 {/* Publish Error when triggered directly on an approved run */}
-                {!approvedAwaitingRetry && publishMut.error && (
+                {activeRetryPublishRunId === null && publishMut.error && (
                   <ErrorText>{errorMessage(publishMut.error)}</ErrorText>
                 )}
 
                 {/* Zero-PII Publish Counter Summary */}
-                {publishResult && (
+                {visiblePublishResult && (
                   <Notice data-testid="hr-guided-publish-result">
                     {t('step3.publishResultSummary', {
-                      receipts: String(publishResult.receiptsPublished),
-                      receiptsExisting: String(publishResult.receiptsAlreadyPublished),
-                      emails: String(publishResult.emailsQueued),
-                      chat: String(publishResult.chatQueued),
+                      receipts: String(visiblePublishResult.receiptsPublished),
+                      receiptsExisting: String(visiblePublishResult.receiptsAlreadyPublished),
+                      emails: String(visiblePublishResult.emailsQueued),
+                      chat: String(visiblePublishResult.chatQueued),
                     })}
                   </Notice>
                 )}
 
                 {/* Primary Step 3 CTA */}
                 <div className="flex flex-wrap items-center gap-3 pt-1">
-                  {isDraft && !approvedAwaitingRetry && (
+                  {isDraft && activeRetryPublishRunId === null && (
                     <Button
                       type="button"
                       className={PHONE_TARGET}
@@ -2214,12 +2291,12 @@ export function HrGuidedPayrollWizard({
                     </Button>
                   )}
 
-                  {isFinalized && !approvedAwaitingRetry && (
+                  {isFinalized && activeRetryPublishRunId === null && (
                     <Button
                       type="button"
                       className={PHONE_TARGET}
-                      loading={publishMut.isPending}
-                      disabled={publishMut.isPending || !anyChannelSelected}
+                      loading={publishMut.isPending || approveMut.isPending}
+                      disabled={publishMut.isPending || approveMut.isPending || !anyChannelSelected}
                       onClick={() => publishMut.mutate(activeRunId)}
                       data-testid="hr-guided-publish-now-btn"
                     >
@@ -2387,6 +2464,8 @@ export function HrGuidedPayrollWizard({
           )}
         </section>
       )}
+        </>
+      ) : null}
     </Card>
   );
 }
