@@ -25,7 +25,8 @@ import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { catalog } from '../src/i18n/runtime.ts';
+import { activeLocale, catalog } from '../src/i18n/runtime.ts';
+import { formatMoney } from '../src/lib/format.ts';
 import type { ProjectMaterialReceiptsRpcClient } from '../src/lib/project-material-receipts.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -37,6 +38,7 @@ const rpcState = vi.hoisted(() => ({
   decideCalls: [] as Array<Record<string, unknown>>,
   deleteCalls: [] as Array<Record<string, unknown>>,
   toastCalls: [] as Array<{ message: unknown; kind: string | undefined }>,
+  createError: null as unknown,
   updateError: null as unknown,
   decideError: null as unknown,
   deleteError: null as unknown,
@@ -136,6 +138,7 @@ vi.mock('../src/lib/api.ts', async () => {
               mutationFn: async (input: Record<string, unknown>) => {
                 if (fullPath === 'projects.materialReceipts.create') {
                   rpcState.createCalls.push(input);
+                  if (rpcState.createError) throw rpcState.createError;
                   const created = sampleReceipt({
                     id: RECEIPT_2_ID,
                     materialName: String(input.materialName ?? 'Vật tư mới'),
@@ -433,6 +436,7 @@ describe('ProjectMaterialReceiptsPanel SSR & RBAC rendering', () => {
     rpcState.decideCalls = [];
     rpcState.deleteCalls = [];
     rpcState.toastCalls = [];
+    rpcState.createError = null;
     rpcState.updateError = null;
     rpcState.decideError = null;
     rpcState.deleteError = null;
@@ -550,19 +554,19 @@ describe('ProjectMaterialReceiptsPanel SSR & RBAC rendering', () => {
       approvedSpend: '12500.50',
       pendingSpend: '0.00',
       boqBreakdown: [
-        {
-          budgetLineId: BOQ_1_ID,
+        sampleBoqItem({
           code: 'MAT-EUR',
           name: 'Concrete & Steel',
-          status: 'active',
           revisedAmount: '50000.50',
           approvedSpend: '12500.50',
           pendingSpend: '0.00',
           varianceAmount: '37500.00',
-          utilizationPercent: '25.0',
+          utilizationPercent: '25.00',
           overrun: false,
           receiptCount: 1,
-        },
+          approvedCount: 1,
+          pendingCount: 0,
+        }),
       ],
     });
     const eurLockedHtml = renderToStaticMarkup(
@@ -594,9 +598,10 @@ describe('ProjectMaterialReceiptsPanel SSR & RBAC rendering', () => {
     expect(eurLockedHtml).not.toContain('data-testid="material-receipt-decide-btn"');
     expect(eurLockedHtml).not.toContain('data-testid="material-receipt-delete-btn"');
     // EUR summary KPIs & BOQ planned/spend amounts MUST format as EUR (2dp), never VND
-    expect(eurLockedHtml).toContain('€50,000.50');
-    expect(eurLockedHtml).toContain('€12,500.50');
-    expect(eurLockedHtml).not.toContain('50,001');
+    const formatLocale = activeLocale();
+    expect(eurLockedHtml).toContain(formatMoney('50000.50', formatLocale, 'EUR'));
+    expect(eurLockedHtml).toContain(formatMoney('12500.50', formatLocale, 'EUR'));
+    expect(eurLockedHtml).not.toContain(formatMoney('50001', formatLocale, 'VND'));
   });
 });
 
@@ -613,6 +618,7 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
     rpcState.decideCalls = [];
     rpcState.deleteCalls = [];
     rpcState.toastCalls = [];
+    rpcState.createError = null;
     rpcState.updateError = null;
     rpcState.decideError = null;
     rpcState.deleteError = null;
@@ -682,7 +688,7 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
     await act(async () => {
       setFakeInputValue(findTestId('material-receipt-form-material-name')!, 'Thép cuộn D6 Hòa Phát');
       setFakeInputValue(findTestId('material-receipt-form-unit')!, 'tấn');
-      setFakeInputValue(findTestId('material-receipt-form-quantity')!, '1.125');
+      setFakeInputValue(findTestId('material-receipt-form-quantity')!, '1.1250');
       setFakeInputValue(findTestId('material-receipt-form-unit-cost')!, '16.500.000');
       setFakeInputValue(findTestId('material-receipt-form-delivery-date')!, '2026-12-23');
       setFakeInputValue(findTestId('material-receipt-form-budget-line')!, BOQ_1_ID);

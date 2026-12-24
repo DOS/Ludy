@@ -860,7 +860,7 @@ interface MaterialReceiptDecideDialogProps {
   budgetLines: readonly ProjectBudgetLine[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onDecided: (expenseCreated: boolean) => void;
+  onDecided: (decidedReceipt: ProjectMaterialReceiptItem, expenseCreated: boolean) => void;
   onReloadLatest: () => void;
 }
 
@@ -947,7 +947,7 @@ function MaterialReceiptDecideDialog({
         } else {
           toast(t('toasts.receiptApproved'), 'success');
         }
-        onDecided(Boolean(res.expenseId));
+        onDecided(res.receipt, Boolean(res.expenseId));
         onOpenChange(false);
       },
       onError: (err) => {
@@ -2014,7 +2014,9 @@ export function ProjectMaterialReceiptsPanel({
                         <div className="space-y-1">
                           <div className="flex items-center justify-between text-xs text-muted-foreground">
                             <span className="tabular-nums">
-                              {t('boq.utilizationLabel', { pct: item.utilizationPercent })}
+                              {t('boq.utilizationLabel', {
+                                pct: f.decimal(item.utilizationPercent, 1),
+                              })}
                             </span>
                             <span className="tabular-nums">
                               {t('boq.receiptsCount', { count: String(item.receiptCount) })}
@@ -2022,7 +2024,7 @@ export function ProjectMaterialReceiptsPanel({
                           </div>
                           <div
                             role="progressbar"
-                            aria-label={`${item.code} ${t('boq.utilizationLabel', { pct: item.utilizationPercent })}`}
+                            aria-label={`${item.code} ${t('boq.utilizationLabel', { pct: f.decimal(item.utilizationPercent, 1) })}`}
                             aria-valuenow={Math.round(Number(barPct))}
                             aria-valuemin={0}
                             aria-valuemax={100}
@@ -2612,7 +2614,26 @@ export function ProjectMaterialReceiptsPanel({
         onOpenChange={(next) => {
           if (!next) setDecidingReceiptId(null);
         }}
-        onDecided={(expenseCreated) => {
+        onDecided={(decidedReceipt, expenseCreated) => {
+          setRecentSavedReceipt(decidedReceipt);
+          queryClient.setQueryData<ProjectMaterialReceiptDetail>(
+            orpc.projects.materialReceipts.get.queryOptions({
+              input: { projectId, receiptId: decidedReceipt.id },
+            }).queryKey,
+            (prev) => (prev ? { ...prev, receipt: decidedReceipt } : prev),
+          );
+          queryClient.setQueriesData<ProjectMaterialReceiptListResult>(
+            { queryKey: orpc.projects.materialReceipts.list.key() },
+            (prev) => {
+              if (!prev || !prev.items.some((item) => item.id === decidedReceipt.id)) return prev;
+              return {
+                ...prev,
+                items: prev.items.map((item) =>
+                  item.id === decidedReceipt.id ? decidedReceipt : item,
+                ),
+              };
+            },
+          );
           reloadAll();
           if (expenseCreated) {
             void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
