@@ -829,6 +829,7 @@ export async function handleProjectSiteLogPhotoDownload(deps: {
       'x-content-type-options': 'nosniff',
       'cache-control': 'private, no-store',
       'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex',
     },
   });
 }

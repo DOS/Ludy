@@ -317,6 +317,9 @@ export const projectSiteLogList = defineQuery({
     if (input.status !== undefined) {
       rowsQ = rowsQ.where('status', '=', input.status);
     }
+    if (input.portalVisible !== undefined) {
+      rowsQ = rowsQ.where('portal_visible', '=', input.portalVisible);
+    }
     if (input.fromDate !== undefined) {
       rowsQ = rowsQ.where('log_date', '>=', input.fromDate);
     }
@@ -378,7 +381,8 @@ export const projectSiteLogGet = defineQuery({
     const userIds = [row.created_by, ...photos.map((p) => p.uploaded_by)];
     const profiles = await memberProfilesMap(ctx.trx, userIds);
 
-    const canEdit = canManage || (ctx.role !== 'viewer' && row.status === 'draft');
+    const canEdit =
+      project.status !== 'archived' && (canManage || (ctx.role !== 'viewer' && row.status === 'draft'));
 
     return {
       siteLog: hydrateSiteLog(row, photos, profiles),
@@ -722,6 +726,18 @@ export const projectSiteLogPublish = defineCommand({
       .executeTakeFirst()) as RawSiteLogRow | undefined;
     if (!existing) throw siteLogNotFound();
 
+    // Prevent publishing a draft modified after the manager reviewed it (stale TOCTOU guard).
+    if (
+      (existing.status !== 'published' && input.status === 'published' && input.expectedUpdatedAt !== toIso(existing.updated_at)) ||
+      (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== toIso(existing.updated_at))
+    ) {
+      throw new DomainError(
+        'CONFLICT',
+        409,
+        'Nhật ký công trường đã được chỉnh sửa sau khi bạn mở; vui lòng tải lại và kiểm tra trước khi phát hành',
+      );
+    }
+
     const nextPortalVisible =
       input.status === 'draft'
         ? false
@@ -831,12 +847,15 @@ export const projectSiteLogDelete = defineCommand({
 
     const photos = await ctx.trx
       .selectFrom('ludy_projects.project_site_log_photo')
-      .select(['id', 'storage_key'])
+      .select(['id', 'storage_key', 'uploaded_by', 'portal_visible'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('site_log_id', '=', existing.id)
       .forUpdate()
       .execute();
+    if (photos.some((p) => p.uploaded_by !== userId || p.portal_visible)) {
+      assertCanManage(ctx, project, userId);
+    }
     const storageKeys = photos.map((p) => p.storage_key);
 
     await ctx.trx
@@ -1053,14 +1072,23 @@ export const projectSiteLogPhotoUpdate = defineCommand({
       assertCanManage(ctx, project, userId);
     }
 
+    const patch: {
+      photo_kind?: ProjectSiteLogPhotoKind;
+      caption?: string;
+      sort_order?: number;
+      portal_visible?: boolean;
+    } = {};
+    if (input.photoKind !== undefined) patch.photo_kind = input.photoKind;
+    if (input.caption !== undefined) patch.caption = input.caption;
+    if (input.sortOrder !== undefined) patch.sort_order = input.sortOrder;
+    if (input.portalVisible !== undefined) patch.portal_visible = input.portalVisible;
+    if (Object.keys(patch).length === 0) {
+      throw new DomainError('VALIDATION', 422, 'Cần chọn ít nhất một trường để cập nhật ảnh công trường');
+    }
+
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_site_log_photo')
-      .set({
-        ...(input.photoKind !== undefined ? { photo_kind: input.photoKind } : {}),
-        ...(input.caption !== undefined ? { caption: input.caption } : {}),
-        ...(input.sortOrder !== undefined ? { sort_order: input.sortOrder } : {}),
-        ...(input.portalVisible !== undefined ? { portal_visible: input.portalVisible } : {}),
-      })
+      .set(patch)
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('site_log_id', '=', siteLog.id)

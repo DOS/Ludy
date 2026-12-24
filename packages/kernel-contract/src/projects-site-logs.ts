@@ -138,6 +138,7 @@ export const zProjectSiteLogSummary: z.ZodType<ProjectSiteLogSummary, ProjectSit
 export const zProjectSiteLogListInput = z.strictObject({
   projectId: zId,
   status: zProjectSiteLogStatus.optional(),
+  portalVisible: z.boolean().optional(),
   fromDate: zLocalDate.optional(),
   toDate: zLocalDate.optional(),
   limit: z.number().int().min(1).max(PROJECT_SITE_LOG_LIST_LIMIT_MAX).default(50),
@@ -242,6 +243,7 @@ export const zProjectSiteLogPublishInput = z.strictObject({
   siteLogId: zId,
   status: zProjectSiteLogStatus,
   portalVisible: z.boolean().optional(),
+  expectedUpdatedAt: z.string().min(1).max(64).refine(noNul, 'NUL is not allowed').optional(),
 });
 export type ProjectSiteLogPublishInput = z.input<typeof zProjectSiteLogPublishInput>;
 

@@ -6505,6 +6505,7 @@ export function createHttpApp(deps: HttpDeps) {
             429,
           );
         }
+        let handedOff = false;
         try {
           const rawBody = await c.req.json().catch(() => null);
           const resolved = resolvePortalProofToken(c, rawBody, portalSiteLogTokenPhotoLimit);
@@ -6525,11 +6526,19 @@ export function createHttpApp(deps: HttpDeps) {
             return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
           }
           if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
-          return new Response(new Uint8Array(res.bytes), {
+          const payload = new Uint8Array(res.bytes);
+          const stream = heldStream(
+            (async function* () {
+              yield payload;
+            })(),
+            release,
+          );
+          handedOff = true;
+          return new Response(stream, {
             status: 200,
             headers: {
               'content-type': res.contentType,
-              'content-length': String(res.bytes.byteLength),
+              'content-length': String(payload.byteLength),
               'content-disposition': formatAttachmentContentDisposition(res.filename, 'attachment'),
               'content-security-policy': PROJECT_ATTACHMENT_CSP,
               'x-content-type-options': 'nosniff',
@@ -6541,7 +6550,7 @@ export function createHttpApp(deps: HttpDeps) {
         } catch (error) {
           return problem(c, error);
         } finally {
-          release();
+          if (!handedOff) release();
         }
       },
     );

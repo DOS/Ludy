@@ -419,7 +419,7 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     expect(draftCreated.siteLog.portalVisible).toBe(false);
     expect(draftCreated.siteLog.publishedAt).toBeNull();
     expect(draftCreated.summary.totalLogs).toBe(1);
-    expect(draftCreated.summary.publishedLogs).toBe(0);
+    expect(draftCreated.summary.publishedCount).toBe(0);
 
     // Duplicate date on same project returns PROJECT_SITE_LOG_DATE_EXISTS
     await expectErrorCode(
@@ -461,20 +461,33 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
       'FORBIDDEN',
     );
 
-    // Owner publishes and enables portal visibility
+    // Owner publish with stale expectedUpdatedAt is rejected with CONFLICT (TOCTOU guard)
+    await expectErrorCode(
+      exec(owner, 'projects.site_log.publish', {
+        projectId,
+        siteLogId: draftCreated.siteLog.id,
+        status: 'published',
+        portalVisible: true,
+        expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+      }),
+      'CONFLICT',
+    );
+
+    // Owner publishes with matching expectedUpdatedAt and enables portal visibility
     const published = zProjectSiteLogMutateResult.parse(
       await exec<ProjectSiteLogMutateResult>(owner, 'projects.site_log.publish', {
         projectId,
         siteLogId: draftCreated.siteLog.id,
         status: 'published',
         portalVisible: true,
+        expectedUpdatedAt: draftUpdated.siteLog.updatedAt,
       }),
     );
     expect(published.siteLog.status).toBe('published');
     expect(published.siteLog.portalVisible).toBe(true);
     expect(published.siteLog.publishedAt).not.toBeNull();
-    expect(published.summary.publishedLogs).toBe(1);
-    expect(published.summary.portalVisibleLogs).toBe(1);
+    expect(published.summary.publishedCount).toBe(1);
+    expect(published.summary.portalVisibleCount).toBe(1);
 
     // Once published, non-manager member cannot update or delete it
     await expectErrorCode(
@@ -639,6 +652,7 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     expect(dlRes.headers.get('x-content-type-options')).toBe('nosniff');
     expect(dlRes.headers.get('cache-control')).toBe('private, no-store');
     expect(dlRes.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(dlRes.headers.get('x-robots-tag')).toBe('noindex');
     expect(new Uint8Array(await dlRes.arrayBuffer())).toEqual(PNG_BYTES);
 
     // Cross-org download is denied with 404
@@ -669,6 +683,25 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
         siteLogId: log.id,
         photoId: photo1.id,
         portalVisible: true,
+      }),
+      'FORBIDDEN',
+    );
+
+    // Empty photo_update patch is rejected with 422 VALIDATION (never 500)
+    await expectErrorCode(
+      exec(owner, 'projects.site_log.photo_update', {
+        projectId,
+        siteLogId: log.id,
+        photoId: photo1.id,
+      }),
+      'VALIDATION',
+    );
+
+    // Non-manager member cannot delete their own draft log when it contains a manager-uploaded or portal-visible photo
+    await expectErrorCode(
+      exec(member, 'projects.site_log.delete', {
+        projectId,
+        siteLogId: log.id,
       }),
       'FORBIDDEN',
     );
@@ -795,7 +828,7 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     );
     expect(listRes.items.map((x) => x.id)).toEqual([pubLog.id]);
     expect(listRes.summary.totalLogs).toBeGreaterThanOrEqual(3);
-    expect(listRes.summary.portalVisibleLogs).toBe(1);
+    expect(listRes.summary.portalVisibleCount).toBe(1);
 
     // Create open portal link (no OTP)
     const token = randomBytes(32).toString('base64url');
@@ -808,10 +841,11 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     });
 
     // portal_link_open_v2 returns ONLY published portal_visible site logs and ONLY portal_visible photos, with strict field stripping
-    const view = await portalView(appPool, rt, token, null);
-    expect(view.status).toBe('open');
-    if (view.status !== 'open') throw new Error('expected open portal view');
-    const rawJson = JSON.stringify(view.data);
+    const view = await portalView(rt, { token });
+    expect(view).not.toBeNull();
+    expect(view?.requiresEmailOtp).toBe(false);
+    if (!view || view.requiresEmailOtp) throw new Error('expected open portal view');
+    const rawJson = JSON.stringify(view);
     expect(rawJson).not.toContain(internalBlocker);
     expect(rawJson).not.toContain(internalSafety);
     expect(rawJson).not.toContain(draftLog.id);
@@ -819,7 +853,7 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     expect(rawJson).not.toContain(hiddenPhoto.id);
     expect(rawJson).not.toContain(visiblePhoto.sha256);
 
-    const portalSiteLogs = view.data.siteLogs ?? [];
+    const portalSiteLogs = view.siteLogs ?? [];
     expect(portalSiteLogs).toHaveLength(1);
     const firstLog = portalSiteLogs[0]!;
     expect(firstLog.id).toBe(pubLog.id);
@@ -838,9 +872,14 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     expect('sha256' in firstLog.photos[0]!).toBe(false);
     expect('uploadedBy' in firstLog.photos[0]!).toBe(false);
 
-    // GET on /api/projects/portal/site-log/photo is refused (POST-only)
-    const getMethodRes = await app.request('/api/projects/portal/site-log/photo', { method: 'GET' });
-    expect([404, 405]).toContain(getMethodRes.status);
+    // GET on /api/projects/portal/site-log/photo is refused (POST-only: unauthenticated hits /api/* auth -> 401, authenticated -> 404)
+    const getUnauthRes = await app.request('/api/projects/portal/site-log/photo', { method: 'GET' });
+    expect(getUnauthRes.status).toBe(401);
+    const getAuthRes = await app.request('/api/projects/portal/site-log/photo', {
+      method: 'GET',
+      headers: await authHeaders(owner),
+    });
+    expect(getAuthRes.status).toBe(404);
 
     // POST /api/projects/portal/site-log/photo succeeds for visible photo via x-portal-token header
     const photoRes = await app.request('/api/projects/portal/site-log/photo', {
@@ -856,7 +895,7 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     expect(photoRes.headers.get('content-disposition')).toContain('attachment');
     expect(photoRes.headers.get('content-security-policy')).toBe(PROJECT_ATTACHMENT_CSP);
     expect(photoRes.headers.get('x-content-type-options')).toBe('nosniff');
-    expect(photoRes.headers.get('cache-control')).toBe('private, no-store');
+    expect(photoRes.headers.get('cache-control')).toBe('no-store');
     expect(photoRes.headers.get('referrer-policy')).toBe('no-referrer');
     expect(photoRes.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(new Uint8Array(await photoRes.arrayBuffer())).toEqual(PNG_BYTES);

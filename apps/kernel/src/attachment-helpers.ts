@@ -387,7 +387,7 @@ export async function readAttachmentUploadRequest(
     }
     const rawNotes = form.get('notes');
     const formNotes = typeof rawNotes === 'string' ? rawNotes : null;
-    const formFields: Record<string, string> = {};
+    const formFields = Object.create(null) as Record<string, string>;
     let fieldCount = 0;
     for (const [k, v] of form.entries()) {
       if (typeof v === 'string' && !(k in formFields)) {
