@@ -804,8 +804,8 @@ export function StockPage() {
   const canWrite =
     orgMatchesSlug &&
     (org.data.role === 'owner' || org.data.role === 'admin' || org.data.role === 'member');
-  const canRecordOpening =
-    orgMatchesSlug && (org.data.role === 'owner' || org.data.role === 'admin');
+  const canRecordOpening = org.data?.role === 'owner' || org.data?.role === 'admin';
+  const canManageScoped = orgMatchesSlug && canRecordOpening;
   const [showInactive, setShowInactive] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const searchTerm = useDebounced(searchInput.trim(), ITEMS_SEARCH_PAUSE_MS);
@@ -1088,7 +1088,7 @@ export function StockPage() {
         </TabsContent>
 
         <TabsContent value="movements" className="accounting-entry-reveal pt-4">
-          <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={catalogList} warehouses={activeWarehouses} canRecord={canRecordOpening} />
+          <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={catalogList} warehouses={activeWarehouses} canRecord={canManageScoped} />
           <StockTransfersSection
             key={`transfers-${entity.legalEntityId ?? 'all'}`}
             legalEntityId={entity.legalEntityId}
@@ -1096,7 +1096,7 @@ export function StockPage() {
             items={catalogList}
             warehouses={activeWarehouses}
             canWrite={canWrite}
-            canReverse={canRecordOpening}
+            canReverse={canManageScoped}
           />
         </TabsContent>
 
@@ -1108,9 +1108,9 @@ export function StockPage() {
             items={catalogList}
             warehouses={activeWarehouses}
             canWrite={canWrite}
-            canManageSettings={canRecordOpening}
+            canManageSettings={canManageScoped}
           />
-          <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
+          <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canManageScoped} />
         </TabsContent>
 
         <TabsContent value="settings" className="accounting-entry-reveal pt-4">
@@ -1119,7 +1119,7 @@ export function StockPage() {
               {t('marketplaceLink')}
             </Link>
           </p>
-          <StockCostingCard key={`costing-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
+          <StockCostingCard key={`costing-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canManageScoped} />
           <StockMarketplaceWritebackSection
             key={`mp-writeback-${entity.legalEntityId ?? 'all'}`}
             legalEntityId={entity.legalEntityId}
@@ -1127,7 +1127,7 @@ export function StockPage() {
             items={catalogList}
             warehouses={activeWarehouses}
             canWrite={canWrite}
-            canManage={canRecordOpening}
+            canManage={canManageScoped}
           />
         </TabsContent>
       </Tabs>
