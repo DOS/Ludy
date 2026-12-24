@@ -495,7 +495,7 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
   const DOC_ID = '0190a000-0000-7000-8000-000000000010';
   const ENTITY_ID = '0190a000-0000-7000-8000-000000000020';
 
-  it('returns Global cash voucher payload with 4-digit pairing, English signatures, Attn tag, and English words (zero VN leaks)', async () => {
+  it('returns Global posted cash voucher payload with 4-digit pairing, localized stored FX/fee memos, English signatures, Attn tag, and English words (zero VN leaks)', async () => {
     const { ctx, queries } = makeMockQueryContext({
       regime: 'us_gaap',
       cashVoucher: {
@@ -505,6 +505,25 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
         cash_account: '1000',
         party_id: 'p-1',
         legal_entity_id: ENTITY_ID,
+        fx_settlements: [
+          {
+            voucherLineNo: 1,
+            settlementJournalLineNo: 3,
+            diffJournalLineNo: 2,
+            documentId: '0190a000-0000-7000-8000-000000000077',
+            accountCode: '1100',
+            invoiceSeries: 'US',
+            invoiceNumber: '77',
+            currency: 'GBP',
+            foreignAmount: '850',
+            bookRate: '1.2476',
+            settlementRate: '1.2359',
+            bookVnd: '1060.50',
+            paidVnd: '1050.50',
+            fxDiffAccount: '7150',
+            fxDiffVnd: '10.00',
+          },
+        ],
         party_name: 'Acme Retail Inc.',
         party_tax_code: 'US-12-3456789',
         party_address: '100 Main St, Austin, TX',
@@ -521,10 +540,16 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
         reversed_by_id: null,
       },
       journalLines: [
-        { account_code: '1000', debit: '1250.50', credit: '0', memo: 'Cash receipt' },
-        { account_code: '7150', debit: '10.00', credit: '0', memo: 'FX loss INV-77' },
-        { account_code: '1100', debit: '0', credit: '1060.50', memo: 'Collect INV-77' },
-        { account_code: '4000', debit: '0', credit: '200.00', memo: 'Service fee' },
+        { line_no: 1, account_code: '1000', debit: '1250.50', credit: '0', memo: 'Cash receipt' },
+        {
+          line_no: 2,
+          account_code: '7150',
+          debit: '10.00',
+          credit: '0',
+          memo: 'Lỗ chênh lệch tỷ giá HĐ US/77 (GBP 850, tỷ giá 1.2359 vs 1.2476)',
+        },
+        { line_no: 3, account_code: '1100', debit: '0', credit: '1060.50', memo: 'Collect INV-77' },
+        { line_no: 4, account_code: '4000', debit: '0', credit: '200.00', memo: 'Service fee' },
       ],
     });
 
@@ -537,12 +562,57 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
     expect(result.lines).toEqual([
       { debitAccount: '1000', creditAccount: '1100', amount: '1050.5', currency: 'USD', memo: 'Collect INV-77' },
       { debitAccount: '1000', creditAccount: '4000', amount: '200', currency: 'USD', memo: 'Service fee' },
-      { debitAccount: '7150', creditAccount: '1100', amount: '10', currency: 'USD', memo: 'FX loss INV-77' },
+      {
+        debitAccount: '7150',
+        creditAccount: '1100',
+        amount: '10',
+        currency: 'USD',
+        memo: 'Foreign exchange loss Inv US/77 (GBP 850, rate 1.2359 vs 1.2476)',
+      },
     ]);
     const serialized = JSON.stringify(result);
-    expect(serialized).not.toMatch(/Người|Kế toán trưởng|Thủ quỹ|Giám đốc|Thuế GTGT|đồng|\(Ng:/i);
+    expect(serialized).not.toMatch(/Người|Kế toán trưởng|Thủ quỹ|Giám đốc|Thuế GTGT|Lỗ chênh lệch|Lãi chênh lệch|Phí ngân hàng|đồng|\(Ng:/i);
     expect(queries.length).toBe(3);
     expect(queries.every((q) => q.parameters.includes(ctx.orgId))).toBe(true);
+
+    // Posted Global bank voucher with stored generated VN bank fee memo is also localized at print time.
+    const { ctx: postedFeeCtx } = makeMockQueryContext({
+      regime: 'us_gaap',
+      cashVoucher: {
+        voucher_type: 'bank_credit',
+        number: 8,
+        voucher_date: '2026-12-16',
+        cash_account: '1010',
+        party_id: 'p-1',
+        legal_entity_id: ENTITY_ID,
+        fx_settlements: null,
+        party_name: 'Acme Retail Inc.',
+        party_tax_code: 'US-12-3456789',
+        party_address: '100 Main St, Austin, TX',
+        person_name: null,
+        description: 'Net card payout',
+        amount: '970.00',
+        company_name: 'Global Ops LLC',
+        is_default_entity: true,
+        tenant_address: '500 Market St, San Francisco, CA',
+        book_currency: 'USD',
+        localization_pack: 'global',
+        company_tax_code: 'US-99-0000001',
+        entry_id: 'je-2',
+        reversed_by_id: null,
+      },
+      journalLines: [
+        { line_no: 1, account_code: '1010', debit: '970.00', credit: '0', memo: 'Net card payout' },
+        { line_no: 2, account_code: '6300', debit: '30.00', credit: '0', memo: 'Phí ngân hàng / cổng thanh toán' },
+        { line_no: 3, account_code: '1100', debit: '0', credit: '1000.00', memo: 'Settle INV-88' },
+      ],
+    });
+    const postedFeeResult = await printPayload.handler(postedFeeCtx, { id: DOC_ID });
+    expect(postedFeeResult.lines).toEqual([
+      { debitAccount: '1010', creditAccount: '1100', amount: '970', currency: 'USD', memo: 'Settle INV-88' },
+      { debitAccount: '6300', creditAccount: '1100', amount: '30', currency: 'USD', memo: 'Bank / payment gateway fee' },
+    ]);
+    expect(JSON.stringify(postedFeeResult)).not.toMatch(/Phí ngân hàng|đồng/i);
   });
 
   it('returns Global unposted purchase document fallback with 2000/1150, "Sales Tax / VAT", and English warehouse signatures', async () => {
@@ -776,6 +846,7 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
         cash_account: '1111',
         party_id: 'p-vn',
         legal_entity_id: ENTITY_ID,
+        fx_settlements: null,
         party_name: 'Công ty TNHH Hoa Mai',
         party_tax_code: '0109999999',
         party_address: 'Hà Nội',
@@ -792,8 +863,8 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
         reversed_by_id: null,
       },
       journalLines: [
-        { account_code: '331', debit: '1500000', credit: '0', memo: 'Trả nợ NCC' },
-        { account_code: '1111', debit: '0', credit: '1500000', memo: 'Chi tiền mặt' },
+        { line_no: 1, account_code: '331', debit: '1500000', credit: '0', memo: 'Trả nợ NCC' },
+        { line_no: 2, account_code: '1111', debit: '0', credit: '1500000', memo: 'Chi tiền mặt' },
       ],
     });
 

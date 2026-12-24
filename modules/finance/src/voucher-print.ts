@@ -65,6 +65,40 @@ interface CurrencyWordUnit {
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
 const NON_NEGATIVE_DECIMAL_RE = /^(\d+)(?:\.(\d+))?$/;
+const GENERATED_VN_FEE_MEMO = 'Phí ngân hàng / cổng thanh toán';
+const ENGLISH_FEE_MEMO = 'Bank / payment gateway fee';
+
+interface FxDiffMemoFields {
+  readonly fxDiffAccount: string | null;
+  readonly invoiceSeries?: string | undefined;
+  readonly invoiceNumber?: string | undefined;
+  readonly currency: string;
+  readonly foreignAmount: string;
+  readonly settlementRate: string;
+  readonly bookRate: string;
+}
+
+function formatEnglishFxDiffMemo(fx: FxDiffMemoFields): string {
+  const fxKind = isFxGainAccount(fx.fxDiffAccount) ? 'Foreign exchange gain' : 'Foreign exchange loss';
+  const series = fx.invoiceSeries?.trim() ?? '';
+  const num = fx.invoiceNumber?.trim() ?? '';
+  const invoiceRef = series && num ? `${series}/${num}` : (num || series);
+  const refPart = invoiceRef ? ` Inv ${invoiceRef}` : '';
+  return `${fxKind}${refPart} (${fx.currency} ${fx.foreignAmount}, rate ${fx.settlementRate} vs ${fx.bookRate})`.slice(0, 300);
+}
+
+function localizePostedVoucherJournalMemo(
+  memo: string | null,
+  lineNo: number,
+  fxSettlements: ReadonlyArray<FxDiffMemoFields & { diffJournalLineNo: number | null }> | null | undefined,
+  isGlobal: boolean,
+): string | null {
+  if (!isGlobal) return memo;
+  const fxDiff = fxSettlements?.find((fx) => fx.diffJournalLineNo === lineNo);
+  if (fxDiff) return formatEnglishFxDiffMemo(fxDiff);
+  if (memo === GENERATED_VN_FEE_MEMO) return ENGLISH_FEE_MEMO;
+  return memo;
+}
 
 const ENGLISH_ONES = [
   'zero',
@@ -538,7 +572,7 @@ export const printPayload = defineQuery({
           .onRef('rev.org_id', '=', 'j.org_id')
           .onRef('rev.reverses_entry_id', '=', 'j.id')
       )
-      .select(['v.voucher_type', 'v.number', 'v.voucher_date', 'v.cash_account', 'v.party_id', 'v.legal_entity_id'])
+      .select(['v.voucher_type', 'v.number', 'v.voucher_date', 'v.cash_account', 'v.party_id', 'v.legal_entity_id', 'v.fx_settlements'])
       .select(['p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
       .select(['v.person_name', 'v.description', 'v.amount'])
       .select([
@@ -564,13 +598,20 @@ export const printPayload = defineQuery({
         const { regime } = await effectiveBooksRegime(ctx, cv.legal_entity_id, validBooksDate(voucherDate));
         const jlines = await ctx.trx
           .selectFrom('ludy_finance.journal_line')
-          .select(['account_code', 'debit', 'credit', 'memo'])
+          .select(['line_no', 'account_code', 'debit', 'credit', 'memo'])
           .where('org_id', '=', ctx.orgId)
           .where('entry_id', '=', cv.entry_id)
           .orderBy('line_no')
           .execute();
 
-        lines.push(...buildVoucherPrintLinesFromJournal(jlines, bookCurrency, regime));
+        const localizedLines: JournalLineForPrint[] = jlines.map((jl) => ({
+          account_code: jl.account_code,
+          debit: jl.debit,
+          credit: jl.credit,
+          memo: localizePostedVoucherJournalMemo(jl.memo, jl.line_no, cv.fx_settlements, isGlobal),
+        }));
+
+        lines.push(...buildVoucherPrintLinesFromJournal(localizedLines, bookCurrency, regime));
       }
 
       const template: FinanceVoucherPrintPayloadResult['template'] =
@@ -743,13 +784,11 @@ export const printPayload = defineQuery({
           let memo: string | null = j.memo || null;
           if (isGlobal) {
             if (j.isFeeLine) {
-              memo = 'Bank / payment gateway fee';
+              memo = ENGLISH_FEE_MEMO;
             } else if (j.isFxDiff && j.voucherLineNo !== undefined) {
               const fx = payload.lines[j.voucherLineNo - 1]?.fxSettlement;
               if (fx) {
-                const fxKind = isFxGainAccount(fx.fxDiffAccount) ? 'Foreign exchange gain' : 'Foreign exchange loss';
-                const invoiceRef = fx.invoiceSeries ? `${fx.invoiceSeries}/${fx.invoiceNumber}` : fx.invoiceNumber;
-                memo = `${fxKind} Inv ${invoiceRef} (${fx.currency} ${fx.foreignAmount}, rate ${fx.settlementRate} vs ${fx.bookRate})`.slice(0, 300);
+                memo = formatEnglishFxDiffMemo(fx);
               }
             }
           }
