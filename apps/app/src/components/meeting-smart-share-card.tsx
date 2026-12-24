@@ -3,7 +3,7 @@
 // Hidden for viewers (0 RPCs), blocked on draft-only or tainted minutes, deterministic 4 VI/EN formats
 // working 100% with AI off, redaction marker warning banner, explicit Copy / Quick Share / Vy-only Polish.
 
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale } from 'use-intl';
 import type {
@@ -37,6 +37,7 @@ import {
   type SmartShareMember,
 } from '../lib/meeting-smart-share.ts';
 import { copyText } from '../lib/minutes-link.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import type { QuickShareTab } from './meeting-quick-share.tsx';
 
 export interface MeetingSmartShareCardProps {
@@ -56,6 +57,15 @@ export interface MeetingSmartShareCardProps {
 }
 
 const EMPTY_LINKS: readonly MeetingLink[] = [];
+
+function formatResolvedDealLabel(title: string | null | undefined, partyName: string | null | undefined): string | null {
+  const cleanTitle = typeof title === 'string' ? title.trim() : '';
+  const cleanParty = typeof partyName === 'string' ? partyName.trim() : '';
+  if (cleanTitle !== '' && cleanParty !== '') return `${cleanTitle} (${cleanParty})`;
+  if (cleanTitle !== '') return cleanTitle;
+  if (cleanParty !== '') return cleanParty;
+  return null;
+}
 
 function audienceKindBadge(kind: SmartShareAudienceKind, copy: ReturnType<typeof getSmartShareCopy>): string {
   switch (kind) {
@@ -134,6 +144,98 @@ export function MeetingSmartShareCard({
   });
 
   const links = gate.allowed ? (linksQuery.data ?? EMPTY_LINKS) : EMPTY_LINKS;
+
+  // `meetings.links.list` only names parties and calendar events; resolve linked deals and projects
+  // via module-gated queries matching `meeting-links.tsx` so chips and internal recaps show real names.
+  useModulesVersion();
+  const modules = installedModules();
+  const crmOn = modules.includes('crm');
+  const projectsOn = modules.includes('projects');
+
+  const unresolvedDealIds = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          links
+            .filter((l) => l.kind === 'deal' && !(typeof l.label === 'string' && l.label.trim() !== ''))
+            .map((l) => l.targetId),
+        ),
+      ),
+    [links],
+  );
+  const unresolvedProjectIds = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          links
+            .filter((l) => l.kind === 'project' && !(typeof l.label === 'string' && l.label.trim() !== ''))
+            .map((l) => l.targetId),
+        ),
+      ),
+    [links],
+  );
+
+  const dealQueries = useQueries({
+    queries: unresolvedDealIds.map((dealId) => ({
+      ...orpc.crm.deals.get.queryOptions({ input: { dealId } }),
+      enabled: gate.allowed && isActive && crmOn,
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+      retry: false,
+    })),
+  });
+
+  const projectQueries = useQueries({
+    queries: unresolvedProjectIds.map((projectId) => ({
+      ...orpc.projects.get.queryOptions({ input: { id: projectId } }),
+      enabled: gate.allowed && isActive && projectsOn,
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+      retry: false,
+    })),
+  });
+
+  const dealLabelsSig = unresolvedDealIds
+    .map((_, i) => {
+      const data = crmOn ? dealQueries[i]?.data : undefined;
+      return data ? (formatResolvedDealLabel(data.title, data.partyName) ?? '') : '';
+    })
+    .join('\u0000');
+
+  const projectLabelsSig = unresolvedProjectIds
+    .map((_, i) => {
+      const data = projectsOn ? projectQueries[i]?.data : undefined;
+      return typeof data?.name === 'string' ? data.name.trim() : '';
+    })
+    .join('\u0000');
+
+  const resolvedLinks = useMemo<readonly MeetingLink[]>(() => {
+    const dealLabels = dealLabelsSig === '' ? [] : dealLabelsSig.split('\u0000');
+    const projectLabels = projectLabelsSig === '' ? [] : projectLabelsSig.split('\u0000');
+    const dealLabelById = new Map<string, string>();
+    for (let i = 0; i < unresolvedDealIds.length; i += 1) {
+      const label = dealLabels[i];
+      if (label) dealLabelById.set(unresolvedDealIds[i]!, label);
+    }
+    const projectLabelById = new Map<string, string>();
+    for (let i = 0; i < unresolvedProjectIds.length; i += 1) {
+      const label = projectLabels[i];
+      if (label) projectLabelById.set(unresolvedProjectIds[i]!, label);
+    }
+    if (dealLabelById.size === 0 && projectLabelById.size === 0) return links;
+    return links.map((link) => {
+      if (link.kind === 'deal' && !(typeof link.label === 'string' && link.label.trim() !== '')) {
+        const label = dealLabelById.get(link.targetId);
+        return label ? { ...link, label } : link;
+      }
+      if (link.kind === 'project' && !(typeof link.label === 'string' && link.label.trim() !== '')) {
+        const label = projectLabelById.get(link.targetId);
+        return label ? { ...link, label } : link;
+      }
+      return link;
+    });
+  }, [links, unresolvedDealIds, unresolvedProjectIds, dealLabelsSig, projectLabelsSig]);
+
   const followupRecipients =
     gate.allowed && isRecorder && followupDraftQuery.data?.stage !== 'draft'
       ? followupDraftQuery.data?.recipients
@@ -143,7 +245,7 @@ export function MeetingSmartShareCard({
     () =>
       gate.allowed
         ? extractSmartShareAudiences({
-            links,
+            links: resolvedLinks,
             readers,
             orgMembers,
             followupRecipients,
@@ -152,7 +254,7 @@ export function MeetingSmartShareCard({
             locale: uiLocale,
           })
         : [],
-    [gate.allowed, links, readers, orgMembers, followupRecipients, results?.items, meetingVisibility, uiLocale],
+    [gate.allowed, resolvedLinks, readers, orgMembers, followupRecipients, results?.items, meetingVisibility, uiLocale],
   );
 
   const defaultOutputLocale: SmartShareLocale = useMemo(
@@ -232,11 +334,11 @@ export function MeetingSmartShareCard({
 
   const linkedContext = useMemo(
     () => ({
-      parties: links.filter((l) => l.kind === 'party' && l.label).map((l) => l.label as string),
-      deals: links.filter((l) => l.kind === 'deal' && l.label).map((l) => l.label as string),
-      projects: links.filter((l) => l.kind === 'project' && l.label).map((l) => l.label as string),
+      parties: resolvedLinks.filter((l) => l.kind === 'party' && l.label).map((l) => l.label as string),
+      deals: resolvedLinks.filter((l) => l.kind === 'deal' && l.label).map((l) => l.label as string),
+      projects: resolvedLinks.filter((l) => l.kind === 'project' && l.label).map((l) => l.label as string),
     }),
-    [links],
+    [resolvedLinks],
   );
 
   const pack = useMemo(

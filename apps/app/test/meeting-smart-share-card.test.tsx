@@ -16,18 +16,22 @@ import {
   type MeetingResults,
 } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
+import { setOrgModules } from '../src/lib/org-modules.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const MEETING_ID = '00000000-0000-4000-8000-000000012525';
 const USER_AN = '11111111-1111-4111-8111-111111111111';
 const USER_BINH = '22222222-2222-4222-8222-222222222222';
 const PARTY_ID = '33333333-3333-4333-8333-333333333333';
+const DEAL_ID = '55555555-5555-4555-8555-555555555555';
 const PROJECT_ID = '44444444-4444-4444-8444-444444444444';
 
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   queryFnsCalled: [] as Array<{ route: string; input: Record<string, unknown> }>,
   linksResponse: [] as MeetingLink[],
+  dealsById: {} as Record<string, { title: string; partyName?: string | null }>,
+  projectsById: {} as Record<string, { name: string }>,
   followupResponse: null as FollowupDraft | null,
   vyEvents: [] as Array<{ prompt?: string }>,
   clipboardWrites: [] as string[],
@@ -63,6 +67,14 @@ vi.mock('../src/lib/api.ts', async () => {
                 state.queryFnsCalled.push({ route, input });
                 if (route === 'meetings.links.list') return state.linksResponse;
                 if (route === 'meetings.followup.draft') return state.followupResponse;
+                if (route === 'crm.deals.get') {
+                  const dealId = String(input['dealId'] ?? '');
+                  return state.dealsById[dealId] ?? null;
+                }
+                if (route === 'projects.get') {
+                  const projectId = String(input['id'] ?? '');
+                  return state.projectsById[projectId] ?? null;
+                }
                 return null;
               },
             };
@@ -175,6 +187,13 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     state.queryFnsCalled = [];
     state.vyEvents = [];
     state.clipboardWrites = [];
+    setOrgModules(['meetings', 'crm', 'projects']);
+    state.dealsById = {
+      [DEAL_ID]: { title: 'Gói ERP Q1', partyName: 'Công ty Minh Anh' },
+    };
+    state.projectsById = {
+      [PROJECT_ID]: { name: 'Dự án ERP' },
+    };
     state.linksResponse = [
       {
         id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
@@ -186,11 +205,20 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
         createdAt: '2026-12-24T08:00:00.000Z',
       },
       {
+        id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3',
+        meetingId: MEETING_ID,
+        kind: 'deal',
+        targetId: DEAL_ID,
+        label: null,
+        createdBy: USER_AN,
+        createdAt: '2026-12-24T08:00:00.000Z',
+      },
+      {
         id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
         meetingId: MEETING_ID,
         kind: 'project',
         targetId: PROJECT_ID,
-        label: 'Dự án ERP',
+        label: null,
         createdBy: USER_AN,
         createdAt: '2026-12-24T08:00:00.000Z',
       },
@@ -218,7 +246,7 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
         {
           kind: 'party',
           id: PARTY_ID,
-          name: 'Chị Lan',
+          name: 'Công ty Minh Anh',
           email: 'lan@minhanh.vn',
           alreadySent: true,
           external: true,
@@ -245,6 +273,7 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     for (const root of mountedRoots.splice(0)) {
       act(() => root.unmount());
     }
+    setOrgModules(null);
     if (prevNavigator) {
       Object.defineProperty(globalThis, 'navigator', prevNavigator);
     } else {
@@ -332,6 +361,18 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     expect(state.queryFnsCalled).toHaveLength(0);
   });
 
+  it('skips crm.deals.get and projects.get when crm/projects modules are not enabled', async () => {
+    setOrgModules(['meetings']);
+    const { container } = renderCard();
+    await flushAsync();
+
+    expect(container.querySelector('[data-testid="meeting-smart-share-card"]')).not.toBeNull();
+    const routes = state.queryFnsCalled.map((c) => c.route);
+    expect(routes).toContain('meetings.links.list');
+    expect(routes).not.toContain('crm.deals.get');
+    expect(routes).not.toContain('projects.get');
+  });
+
   it('renders audience chips, switches 4 formats & VI/EN, scrubs PII, copies, opens Quick Share, and dispatches Vy polish', async () => {
     const onOpenQuickShare = vi.fn();
     const { container } = renderCard({ onOpenQuickShare });
@@ -340,13 +381,15 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     const routes = state.queryFnsCalled.map((c) => c.route);
     expect(routes).toContain('meetings.links.list');
     expect(routes).toContain('meetings.followup.draft');
+    expect(routes).toContain('crm.deals.get');
+    expect(routes).toContain('projects.get');
 
-    // Audience chips from links + followup + readers
-    expect(container.querySelector('[data-testid="smart-share-audience-chip-party"]')?.textContent).toContain(
-      'Công ty Minh Anh',
-    );
-    expect(container.querySelector('[data-testid="smart-share-audience-chip-followup_external"]')?.textContent).toContain(
-      'Đã gửi trước đó',
+    // Audience chips from links (with resolved null deal/project labels) + merged party followup alreadySent + readers
+    const partyChipText = container.querySelector('[data-testid="smart-share-audience-chip-party"]')?.textContent ?? '';
+    expect(partyChipText).toContain('Công ty Minh Anh');
+    expect(partyChipText).toContain('Đã gửi trước đó');
+    expect(container.querySelector('[data-testid="smart-share-audience-chip-deal"]')?.textContent).toContain(
+      'Gói ERP Q1 (Công ty Minh Anh)',
     );
     expect(container.querySelector('[data-testid="smart-share-audience-chip-project"]')?.textContent).toContain(
       'Dự án ERP',

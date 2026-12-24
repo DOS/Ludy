@@ -36,6 +36,7 @@ export interface MobileSmartShareAudienceChip {
   readonly kind: MobileSmartShareAudienceKind;
   readonly category: MobileSmartShareAudienceCategory;
   readonly label: string;
+  readonly isFallbackLabel?: boolean | undefined;
   readonly recommendedFormat: MobileSmartShareFormat;
 }
 
@@ -122,7 +123,11 @@ const BARE_HOST_RE =
 const INTL_PHONE_RE = /\+\d{1,3}(?:[\s.-]?\(?\d{1,4}\)?){2,5}/g;
 const LOCAL_PHONE_RE =
   /(?:\(0\d{1,3}\)[\s.-]?\d{2,4}(?:[\s.-]?\d{2,4}){1,3}|\b0[1-9]\d{0,2}(?:[\s.-]?\d{2,4}){2,4}\b)/g;
+const THOUSANDS_GROUPED_RE = /^\+?\d{1,3}(?:\.\d{3}){2,}$/;
+const DATE_PREFIX_RE = /^(?:0[1-9]|[12]\d|3[01])([.-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?:$|[\s.-])/;
 const LABELED_ID_RE = /\b(?:CCCD|CMND|MST|STK|TK)\s*[:#-]?\s*\d[\d\s.-]{7,18}\d\b/gi;
+const SPELLED_LABELED_ID_RE =
+  /(^|[\s(,;:])(?:số\s+tài\s+khoản|mã\s+số\s+thuế|căn\s+cước\s+công\s+dân)\s*[:#-]?\s*\d[\d\s.-]{7,18}\d\b/gi;
 const TWELVE_DIGIT_ID_RE = /\b\d{12}\b/g;
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(' '));
@@ -243,6 +248,7 @@ function stripUnsafeCharsPreserveNewlines(raw: string): string {
 
 function scrubPhoneNumbers(text: string): string {
   const replaceIfPhone = (match: string, minDigits: number, maxDigits: number): string => {
+    if (THOUSANDS_GROUPED_RE.test(match) || DATE_PREFIX_RE.test(match)) return match;
     const digits = match.replace(/\D/g, '');
     if (digits.length < minDigits || digits.length > maxDigits) return match;
     return '';
@@ -274,6 +280,7 @@ export function scrubMobileExternalShareText(raw: string): string {
   const withoutIds = withoutUrls
     .replace(UUID_RE, '')
     .replace(LABELED_ID_RE, '')
+    .replace(SPELLED_LABELED_ID_RE, '$1')
     .replace(TWELVE_DIGIT_ID_RE, '');
   const withoutPhones = scrubPhoneNumbers(withoutIds);
   return normalizeWhitespaceLines(withoutPhones);
@@ -413,13 +420,18 @@ function resolveMemberName(
   orgMembers: readonly OrgMemberSummary[],
   userId: string | null | undefined,
   fallback: string = '',
+  allowEmailFallback: boolean = true,
 ): string {
   const cleanFallback = sanitizeHermesDisplayLine(fallback);
   if (typeof userId === 'string' && userId.trim() !== '') {
     const target = userId.trim().toLowerCase();
     const hit = orgMembers.find((m) => m.userId.trim().toLowerCase() === target);
     if (hit) {
-      return sanitizeHermesDisplayLine(hit.displayName) || sanitizeHermesDisplayLine(hit.email) || cleanFallback;
+      return (
+        sanitizeHermesDisplayLine(hit.displayName) ||
+        (allowEmailFallback ? sanitizeHermesDisplayLine(hit.email) : '') ||
+        cleanFallback
+      );
     }
   }
   return cleanFallback;
@@ -453,44 +465,47 @@ export function extractMobileSmartShareAudiences(input: {
     if (label === '' || isRawUuidString(label)) return;
     if (seenKeys.has(chip.id)) return;
     const normKey = `${chip.category}:${label.toLowerCase()}`;
-    if (seenNamesByCat.has(normKey)) return;
+    if (!chip.isFallbackLabel && seenNamesByCat.has(normKey)) return;
     seenKeys.add(chip.id);
-    seenNamesByCat.add(normKey);
+    if (!chip.isFallbackLabel) seenNamesByCat.add(normKey);
     chips.push({ ...chip, label });
   };
 
   for (const link of links) {
     if (link.kind === 'party') {
-      const label =
-        sanitizeHermesDisplayLine(link.displayName) ||
-        (locale === 'en' ? 'Linked contact' : 'Khách hàng liên kết');
+      const rawLabel = sanitizeHermesDisplayLine(link.displayName);
+      const isFallbackLabel = rawLabel === '';
+      const label = rawLabel || (locale === 'en' ? 'Linked contact' : 'Khách hàng liên kết');
       pushChip({
         id: `party:${link.targetId}`,
         kind: 'party',
         category: 'external',
         label,
+        isFallbackLabel: isFallbackLabel || undefined,
         recommendedFormat: 'client_safe',
       });
     } else if (link.kind === 'deal') {
-      const label =
-        sanitizeHermesDisplayLine(link.displayName) ||
-        (locale === 'en' ? 'Linked deal' : 'Cơ hội liên kết');
+      const rawLabel = sanitizeHermesDisplayLine(link.displayName);
+      const isFallbackLabel = rawLabel === '';
+      const label = rawLabel || (locale === 'en' ? 'Linked deal' : 'Cơ hội liên kết');
       pushChip({
         id: `deal:${link.targetId}`,
         kind: 'deal',
         category: 'external',
         label,
+        isFallbackLabel: isFallbackLabel || undefined,
         recommendedFormat: 'client_safe',
       });
     } else if (link.kind === 'project') {
-      const label =
-        sanitizeHermesDisplayLine(link.displayName) ||
-        (locale === 'en' ? 'Linked project' : 'Dự án liên kết');
+      const rawLabel = sanitizeHermesDisplayLine(link.displayName);
+      const isFallbackLabel = rawLabel === '';
+      const label = rawLabel || (locale === 'en' ? 'Linked project' : 'Dự án liên kết');
       pushChip({
         id: `project:${link.targetId}`,
         kind: 'project',
         category: 'internal',
         label,
+        isFallbackLabel: isFallbackLabel || undefined,
         recommendedFormat: 'internal_team',
       });
     }
@@ -580,6 +595,7 @@ function formatAudienceGreetingNames(
 ): string {
   if (!Array.isArray(selectedAudiences) || selectedAudiences.length === 0) return '';
   const names = selectedAudiences
+    .filter((chip) => chip.isFallbackLabel !== true)
     .map((chip) => (external ? scrubMobileExternalShareText(chip.label) : sanitizeHermesDisplayLine(chip.label)))
     .filter((name) => name !== '');
   if (names.length === 0) return '';
@@ -622,12 +638,13 @@ export function buildMobileSmartSharePack(input: {
   const dateLabel = input.heldAtLabel ? clean(sanitizeHermesDisplayLine(input.heldAtLabel)) : '';
   const summary = clean(rawSummary);
   const decisions = rawDecisions.map((d) => clean(d)).filter((d) => d !== '');
+  const allowEmailOwnerFallback = input.format === 'internal_team';
   const items = publishedItems
     .map((item) => {
       const itemTitle = clean(item.title);
       if (itemTitle === '') return null;
       const resolvedOwner = item.whoUserId
-        ? resolveMemberName(orgMembers, item.whoUserId, item.who)
+        ? resolveMemberName(orgMembers, item.whoUserId, item.who, allowEmailOwnerFallback)
         : item.who;
       const owner = clean(resolvedOwner);
       const due = formatDue(item, isExternal);

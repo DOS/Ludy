@@ -189,6 +189,8 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
       'Link nội bộ /api/meetings/123/audio?ticket=xyz và zalo.me/g/room123',
       'SĐT: +84 912 345 678 hoặc 0912.345.678 hoặc (028) 3822 1234',
       'UUID 11111111-1111-4111-8111-111111111111 và CCCD: 079123456789',
+      'Chuyển vào số tài khoản 19001234567, xuất hóa đơn mã số thuế 3701234567, căn cước công dân: 001095012345',
+      'Doanh thu +500.000.000đ, họp ngày 05-01-2026 14:00 và lịch 08.02.2026 09:30',
       'Giao hàng TP.HCM/Hà Nội \u2014 giá 1.500.000/tháng \u2013 Mr.An/Ms.Binh theo 01.2026.TT/BTC',
     ].join('\n');
 
@@ -203,8 +205,14 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).not.toContain('3822 1234');
     expect(cleaned).not.toContain('11111111-1111-4111-8111-111111111111');
     expect(cleaned).not.toContain('079123456789');
+    expect(cleaned).not.toContain('19001234567');
+    expect(cleaned).not.toContain('3701234567');
+    expect(cleaned).not.toContain('001095012345');
     expect(cleaned).not.toMatch(/[\u2013\u2014]/);
-    // Valid Vietnamese business prose is preserved.
+    // Valid Vietnamese business prose, amounts, and date+time strings are preserved.
+    expect(cleaned).toContain('+500.000.000đ');
+    expect(cleaned).toContain('05-01-2026 14:00');
+    expect(cleaned).toContain('08.02.2026 09:30');
     expect(cleaned).toContain('TP.HCM/Hà Nội');
     expect(cleaned).toContain('1.500.000/tháng');
     expect(cleaned).toContain('Mr.An/Ms.Binh');
@@ -273,6 +281,21 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
       expect(enPack.body).toContain('2. Decisions');
       expect(enPack.body).toContain('3. Action items');
     }
+
+    // Staff member with no displayName falls back to item.who in followup_email (never leaks staff email).
+    const noDisplayPack = buildSmartSharePack({
+      role: 'member',
+      results: makeResults(),
+      format: 'followup_email',
+      locale: 'vi',
+      title: 'Họp chốt kế hoạch tháng 1',
+      orgMembers: [{ userId: USER_AN, displayName: null, email: 'internal-staff@acme.vn' }],
+    });
+    expect(noDisplayPack.ok).toBe(true);
+    if (noDisplayPack.ok) {
+      expect(noDisplayPack.body).not.toContain('internal-staff@acme.vn');
+      expect(noDisplayPack.body).toContain('An');
+    }
   });
 });
 
@@ -305,7 +328,7 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
     }
   });
 
-  it('extracts deduplicated audience chips from links (party/deal/project), readers, and followup recipients', () => {
+  it('extracts deduplicated audience chips, merges party alreadySent by ID, and omits fallback labels from greetings', () => {
     const links: MeetingLink[] = [
       {
         id: '11111111-0000-4000-8000-000000000001',
@@ -321,7 +344,7 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
         meetingId: MEETING_ID,
         kind: 'deal',
         targetId: DEAL_ID,
-        label: 'Gói ERP Q1',
+        label: null,
         createdBy: USER_AN,
         createdAt: '2026-12-24T08:00:00.000Z',
       },
@@ -330,7 +353,7 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
         meetingId: MEETING_ID,
         kind: 'project',
         targetId: PROJECT_ID,
-        label: 'Triển khai CRM',
+        label: null,
         createdBy: USER_AN,
         createdAt: '2026-12-24T08:00:00.000Z',
       },
@@ -349,7 +372,7 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
       {
         kind: 'party',
         id: PARTY_ID,
-        name: 'Chị Lan (Minh Anh)',
+        name: 'Công ty Minh Anh',
         email: 'lan@minhanh.vn',
         alreadySent: true,
         external: true,
@@ -372,19 +395,40 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
       locale: 'vi',
     });
 
-    // Calendar event excluded; An deduplicated across followup + readers.
+    // Calendar event excluded; identical-name party recipient merges onto linked party chip preserving alreadySent + email;
+    // An deduplicated across followup + readers.
     expect(chips.map((c) => c.kind)).toEqual([
       'party',
       'deal',
       'project',
-      'followup_external',
       'followup_internal',
       'reader',
     ]);
-    expect(chips.find((c) => c.kind === 'followup_external')?.alreadySent).toBe(true);
+    const partyChip = chips.find((c) => c.kind === 'party');
+    expect(partyChip?.label).toBe('Công ty Minh Anh');
+    expect(partyChip?.alreadySent).toBe(true);
+    expect(partyChip?.secondaryLabel).toBe('lan@minhanh.vn');
+    expect(chips.find((c) => c.kind === 'deal')?.isFallbackLabel).toBe(true);
+    expect(chips.find((c) => c.kind === 'project')?.isFallbackLabel).toBe(true);
     expect(chips.find((c) => c.kind === 'reader')?.label).toBe('Trần Thị Bình');
     expect(recommendSmartShareFormat(chips)).toBe('client_safe');
     expect(recommendSmartShareFormat(chips.filter((c) => c.category === 'internal'))).toBe('internal_team');
+
+    // Selecting an unresolved fallback chip must NEVER produce "Xin chào Cơ hội liên kết,".
+    const dealChip = chips.find((c) => c.kind === 'deal')!;
+    const fallbackGreetingPack = buildSmartSharePack({
+      role: 'owner',
+      results: makeResults(),
+      format: 'client_safe',
+      locale: 'vi',
+      title: 'Họp triển khai',
+      selectedAudiences: [dealChip],
+    });
+    expect(fallbackGreetingPack.ok).toBe(true);
+    if (fallbackGreetingPack.ok) {
+      expect(fallbackGreetingPack.text).not.toContain('Xin chào Cơ hội liên kết');
+      expect(fallbackGreetingPack.text).toContain('Xin chào anh/chị,');
+    }
   });
 
   it('builds a Vy-only polish prompt that scrubs PII and never leaks drafts', () => {

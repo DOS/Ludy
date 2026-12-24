@@ -43,6 +43,7 @@ export interface SmartShareAudienceChip {
   readonly label: string;
   readonly secondaryLabel?: string | undefined;
   readonly alreadySent?: boolean | undefined;
+  readonly isFallbackLabel?: boolean | undefined;
   readonly recommendedFormat: SmartShareFormat;
 }
 
@@ -137,7 +138,11 @@ const BARE_HOST_RE =
   /\b((?:[a-z0-9-]{1,63}\.){1,10})([a-z]{2,24}|xn--[a-z0-9-]{1,59})(?::\d+)?([/?#][^\s<>]*)/gi;
 const INTL_PHONE_RE = /\+\d{1,3}(?:[\s.-]?\(?\d{1,4}\)?){2,5}/g;
 const LOCAL_PHONE_RE = /(?:\(0\d{1,3}\)[\s.-]?\d{2,4}(?:[\s.-]?\d{2,4}){1,3}|\b0[1-9]\d{0,2}(?:[\s.-]?\d{2,4}){2,4}\b)/g;
+const THOUSANDS_GROUPED_RE = /^\+?\d{1,3}(?:\.\d{3}){2,}$/;
+const DATE_PREFIX_RE = /^(?:0[1-9]|[12]\d|3[01])([.-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?:$|[\s.-])/;
 const LABELED_ID_RE = /\b(?:CCCD|CMND|MST|STK|TK)\s*[:#-]?\s*\d[\d\s.-]{7,18}\d\b/gi;
+const SPELLED_LABELED_ID_RE =
+  /(^|[\s(,;:])(?:số\s+tài\s+khoản|mã\s+số\s+thuế|căn\s+cước\s+công\s+dân)\s*[:#-]?\s*\d[\d\s.-]{7,18}\d\b/gi;
 const TWELVE_DIGIT_ID_RE = /\b\d{12}\b/g;
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(' '));
@@ -259,6 +264,7 @@ function stripUnsafeCharsPreserveNewlines(raw: string): string {
 
 function scrubPhoneNumbers(text: string): string {
   const replaceIfPhone = (match: string, minDigits: number, maxDigits: number): string => {
+    if (THOUSANDS_GROUPED_RE.test(match) || DATE_PREFIX_RE.test(match)) return match;
     const digits = match.replace(/\D/g, '');
     if (digits.length < minDigits || digits.length > maxDigits) return match;
     return '';
@@ -292,6 +298,7 @@ export function scrubExternalShareText(raw: string): string {
   const withoutIds = withoutUrls
     .replace(UUID_RE, '')
     .replace(LABELED_ID_RE, '')
+    .replace(SPELLED_LABELED_ID_RE, '$1')
     .replace(TWELVE_DIGIT_ID_RE, '');
   const withoutPhones = scrubPhoneNumbers(withoutIds);
   return normalizeWhitespaceLines(withoutPhones);
@@ -394,6 +401,7 @@ function resolveMemberDisplayName(
   members: readonly SmartShareMember[],
   userId: string | null | undefined,
   fallback: string = '',
+  allowEmailFallback: boolean = true,
 ): { name: string; email?: string | undefined } {
   const normalizedFallback = sanitizeSingleLine(fallback);
   if (typeof userId === 'string' && userId.trim() !== '') {
@@ -403,7 +411,7 @@ function resolveMemberDisplayName(
       const display = sanitizeSingleLine(hit.displayName);
       const email = sanitizeSingleLine(hit.email);
       return {
-        name: display || email || normalizedFallback,
+        name: display || (allowEmailFallback ? email : '') || normalizedFallback,
         email: email || undefined,
       };
     }
@@ -437,66 +445,109 @@ export function extractSmartShareAudiences(input: {
   const seenKeys = new Set<string>();
   const seenEmails = new Set<string>();
   const seenNamesByCat = new Set<string>();
+  const partyChipIndexById = new Map<string, number>();
 
-  const pushChip = (chip: SmartShareAudienceChip, email?: string) => {
+  const pushChip = (chip: SmartShareAudienceChip, email?: string): number => {
     const cleanLabel = sanitizeSingleLine(chip.label);
-    if (cleanLabel === '' || isRawUuidString(cleanLabel)) return;
-    if (seenKeys.has(chip.id)) return;
+    if (cleanLabel === '' || isRawUuidString(cleanLabel)) return -1;
+    if (seenKeys.has(chip.id)) return -1;
     const normEmail = email ? sanitizeSingleLine(email).toLowerCase() : '';
-    if (normEmail && seenEmails.has(normEmail)) return;
+    if (normEmail && seenEmails.has(normEmail)) return -1;
     const normNameKey = `${chip.category}:${cleanLabel.toLowerCase()}`;
-    if (seenNamesByCat.has(normNameKey)) return;
+    if (!chip.isFallbackLabel && seenNamesByCat.has(normNameKey)) return -1;
 
     seenKeys.add(chip.id);
     if (normEmail) seenEmails.add(normEmail);
-    seenNamesByCat.add(normNameKey);
+    if (!chip.isFallbackLabel) seenNamesByCat.add(normNameKey);
+    const index = chips.length;
     chips.push({ ...chip, label: cleanLabel });
+    return index;
   };
 
   // 1. Linked CRM/Project targets (`party`, `deal`, `project`)
   for (const link of links) {
     if (link.kind === 'party') {
-      const label = sanitizeSingleLine(link.label) || (locale === 'en' ? 'Linked contact' : 'Khách hàng liên kết');
-      pushChip({
+      const rawLabel = sanitizeSingleLine(link.label);
+      const isFallbackLabel = rawLabel === '';
+      const label = rawLabel || (locale === 'en' ? 'Linked contact' : 'Khách hàng liên kết');
+      const idx = pushChip({
         id: `party:${link.targetId}`,
         kind: 'party',
         category: 'external',
         label,
+        isFallbackLabel: isFallbackLabel || undefined,
         recommendedFormat: 'client_safe',
       });
+      if (idx >= 0) {
+        partyChipIndexById.set(link.targetId.trim().toLowerCase(), idx);
+      }
     } else if (link.kind === 'deal') {
-      const label = sanitizeSingleLine(link.label) || (locale === 'en' ? 'Linked deal' : 'Cơ hội liên kết');
+      const rawLabel = sanitizeSingleLine(link.label);
+      const isFallbackLabel = rawLabel === '';
+      const label = rawLabel || (locale === 'en' ? 'Linked deal' : 'Cơ hội liên kết');
       pushChip({
         id: `deal:${link.targetId}`,
         kind: 'deal',
         category: 'external',
         label,
+        isFallbackLabel: isFallbackLabel || undefined,
         recommendedFormat: 'client_safe',
       });
     } else if (link.kind === 'project') {
-      const label = sanitizeSingleLine(link.label) || (locale === 'en' ? 'Linked project' : 'Dự án liên kết');
+      const rawLabel = sanitizeSingleLine(link.label);
+      const isFallbackLabel = rawLabel === '';
+      const label = rawLabel || (locale === 'en' ? 'Linked project' : 'Dự án liên kết');
       pushChip({
         id: `project:${link.targetId}`,
         kind: 'project',
         category: 'internal',
         label,
+        isFallbackLabel: isFallbackLabel || undefined,
         recommendedFormat: 'internal_team',
       });
     }
   }
 
-  // 2. Recorder-only `meetings.followup.draft` recipients (richer email / alreadySent info)
+  // 2. Recorder-only `meetings.followup.draft` recipients (richer email / alreadySent info).
+  // Merge party recipients onto an existing linked party chip by party ID so identical names keep `alreadySent` and email.
   for (const recipient of followupRecipients) {
     const isExternal = recipient.kind === 'party' || recipient.external === true;
-    const label = sanitizeSingleLine(recipient.name) || sanitizeSingleLine(recipient.email);
+    const rawName = sanitizeSingleLine(recipient.name);
     const email = sanitizeSingleLine(recipient.email);
+    const normEmail = email.toLowerCase();
+
+    if (recipient.kind === 'party') {
+      const existingIdx = partyChipIndexById.get(recipient.id.trim().toLowerCase());
+      if (existingIdx !== undefined) {
+        const existing = chips[existingIdx]!;
+        const upgradedLabel = existing.isFallbackLabel && rawName ? rawName : existing.label;
+        const upgradedFallback = existing.isFallbackLabel && rawName ? undefined : existing.isFallbackLabel;
+        const secondaryLabel =
+          existing.secondaryLabel ??
+          (email && normEmail !== upgradedLabel.toLowerCase() ? email : undefined);
+        chips[existingIdx] = {
+          ...existing,
+          label: upgradedLabel,
+          isFallbackLabel: upgradedFallback,
+          secondaryLabel,
+          alreadySent: existing.alreadySent === true || recipient.alreadySent === true,
+        };
+        if (normEmail) seenEmails.add(normEmail);
+        if (!upgradedFallback) {
+          seenNamesByCat.add(`${existing.category}:${upgradedLabel.toLowerCase()}`);
+        }
+        continue;
+      }
+    }
+
+    const label = rawName || email;
     pushChip(
       {
         id: `followup:${recipient.kind}:${recipient.id}`,
         kind: isExternal ? 'followup_external' : 'followup_internal',
         category: isExternal ? 'external' : 'internal',
         label,
-        secondaryLabel: email && email.toLowerCase() !== label.toLowerCase() ? email : undefined,
+        secondaryLabel: email && normEmail !== label.toLowerCase() ? email : undefined,
         alreadySent: recipient.alreadySent === true,
         recommendedFormat: isExternal ? 'followup_email' : 'internal_team',
       },
@@ -602,6 +653,7 @@ function formatAudienceGreetingNames(
 ): string {
   if (!Array.isArray(selectedAudiences) || selectedAudiences.length === 0) return '';
   const names = selectedAudiences
+    .filter((chip) => chip.isFallbackLabel !== true)
     .map((chip) => (external ? scrubExternalShareText(chip.label) : sanitizeSingleLine(chip.label)))
     .filter((name) => name !== '');
   if (names.length === 0) return '';
@@ -643,12 +695,13 @@ export function buildSmartSharePack(input: {
   const dateLabel = input.occurredAtLabel ? clean(input.occurredAtLabel) : '';
   const summary = clean(rawSummary);
   const decisions = rawDecisions.map((d) => clean(d)).filter((d) => d !== '');
+  const allowEmailOwnerFallback = input.format === 'internal_team';
   const items = publishedItems
     .map((item) => {
       const itemTitle = clean(item.title);
       if (itemTitle === '') return null;
       const resolvedOwner = item.whoUserId
-        ? resolveMemberDisplayName(orgMembers, item.whoUserId, item.who).name
+        ? resolveMemberDisplayName(orgMembers, item.whoUserId, item.who, allowEmailOwnerFallback).name
         : item.who;
       const owner = clean(resolvedOwner);
       const due = formatDueText(item, isExternal);

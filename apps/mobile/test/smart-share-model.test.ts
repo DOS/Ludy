@@ -155,15 +155,65 @@ describe('Mobile smart-share-model ADR-0047 & formatting', () => {
     }
   });
 
-  it('scrubs PII, URLs, phones, emails, UUIDs, and long dashes while keeping normal Vietnamese business prose', () => {
+  it('scrubs PII, URLs, phones, emails, UUIDs, spelled-out IDs, and long dashes while keeping valid amounts, dates, and Vietnamese prose', () => {
     const raw =
       'Gửi tới khach@demo.vn, https://files.example.com/a?ticket=1, www.site.vn/b, zalo.me/g/abc, ' +
       '/api/meetings/x/audio?ticket=2, +84 912 345 678, 0912-345-678, 11111111-1111-4111-8111-111111111111, ' +
-      'CCCD: 079123456789 \u2014 giao TP.HCM/Hà Nội 1.500.000/tháng';
+      'CCCD: 079123456789, số tài khoản 19001234567, mã số thuế 3701234567, căn cước công dân: 001095012345 \u2014 ' +
+      'Doanh thu +500.000.000đ, họp ngày 05-01-2026 14:00, giao TP.HCM/Hà Nội 1.500.000/tháng';
     const clean = scrubMobileExternalShareText(raw);
-    expect(clean).not.toMatch(/khach@demo\.vn|https:\/\/|www\.|zalo\.me|\/api\/|912 345 678|0912-345-678|11111111-1111|079123456789|[\u2013\u2014]/);
+    expect(clean).not.toMatch(
+      /khach@demo\.vn|https:\/\/|www\.|zalo\.me|\/api\/|912 345 678|0912-345-678|11111111-1111|079123456789|19001234567|3701234567|001095012345|[\u2013\u2014]/,
+    );
+    expect(clean).toContain('+500.000.000đ');
+    expect(clean).toContain('05-01-2026 14:00');
     expect(clean).toContain('TP.HCM/Hà Nội');
     expect(clean).toContain('1.500.000/tháng');
+  });
+
+  it('never leaks staff email in followup_email when displayName is null and omits fallback labels from greetings', () => {
+    const emailPack = buildMobileSmartSharePack({
+      role: 'member',
+      results: makeResults(),
+      format: 'followup_email',
+      locale: 'vi',
+      title: 'Họp triển khai dự án',
+      orgMembers: [{ userId: USER_AN, displayName: null, email: 'staff-only@acme.vn' } as unknown as OrgMemberSummary],
+    });
+    expect(emailPack.ok).toBe(true);
+    if (emailPack.ok) {
+      expect(emailPack.text).not.toContain('staff-only@acme.vn');
+      expect(emailPack.text).toContain('An');
+    }
+
+    const fallbackChips = extractMobileSmartShareAudiences({
+      links: [
+        {
+          id: 'l-deal-fallback',
+          meetingId: MEETING_ID,
+          kind: 'deal',
+          targetId: DEAL_ID,
+          displayName: '',
+          createdBy: USER_AN,
+          createdAt: '2026-12-24T08:00:00.000Z',
+        },
+      ],
+      locale: 'vi',
+    });
+    expect(fallbackChips[0]?.isFallbackLabel).toBe(true);
+    const greetingPack = buildMobileSmartSharePack({
+      role: 'owner',
+      results: makeResults(),
+      format: 'client_safe',
+      locale: 'vi',
+      title: 'Họp khách hàng',
+      selectedAudiences: fallbackChips,
+    });
+    expect(greetingPack.ok).toBe(true);
+    if (greetingPack.ok) {
+      expect(greetingPack.text).not.toContain('Xin chào Cơ hội liên kết');
+      expect(greetingPack.text).toContain('Xin chào anh/chị,');
+    }
   });
 
   it('enforces zalo_quick <= MEETING_ZALO_DRAFT_MAX (2000 chars) safely on surrogate pairs', () => {
