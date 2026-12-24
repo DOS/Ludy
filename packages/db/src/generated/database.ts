@@ -1175,6 +1175,7 @@ export interface CrmBookingTable {
   deposit_proposed_amount: string | null;
   deposit_dismissed_source: string | null;
   deposit_dismissed_ref_id: string | null;
+  deposit_dismissed_paired_ref_id: string | null;
   deposit_paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   deposit_paid_by: string | null;
   deposit_paid_source: string | null;

@@ -174,6 +174,105 @@ function expandKeysWithPaired(keys: Set<string>, paired: Map<string, string>): v
   for (const mate of additions) keys.add(mate);
 }
 
+// Check whether (source, refId) matches a booking's dismissed reference OR its dismissed paired settlement reference
+// (either stored in `deposit_dismissed_paired_ref_id` or linked via the live Finance `paired` map; #12388).
+function isDismissedDepositRef(
+  row: {
+    deposit_dismissed_source: string | null;
+    deposit_dismissed_ref_id: string | null;
+    deposit_dismissed_paired_ref_id: string | null;
+  },
+  source: string,
+  refId: string,
+  paired?: Map<string, string>,
+): boolean {
+  if (!row.deposit_dismissed_source || !row.deposit_dismissed_ref_id) return false;
+  if (row.deposit_dismissed_source === source && row.deposit_dismissed_ref_id === refId) return true;
+  if (
+    row.deposit_dismissed_paired_ref_id &&
+    row.deposit_dismissed_source !== source &&
+    row.deposit_dismissed_paired_ref_id === refId
+  ) {
+    return true;
+  }
+  if (paired) {
+    const dismissedKey = `${row.deposit_dismissed_source}:${row.deposit_dismissed_ref_id}`;
+    if (paired.get(dismissedKey) === `${source}:${refId}`) return true;
+  }
+  return false;
+}
+
+// Look up all deposit references already claimed by bookings in the org — checking primary proposed/paid columns
+// AND secondary credits stored inside `deposit_refund_credits` JSONB arrays — expanded with paired settlement refs (#12388).
+async function findClaimedDepositRefs(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  refIds: readonly string[],
+  paired: Map<string, string>,
+  excludeBookingId?: string,
+): Promise<Map<string, string>> {
+  const claimedByRef = new Map<string, string>();
+  const expandedRefIds = new Set<string>(refIds);
+  for (const [k, v] of paired.entries()) {
+    const kId = k.slice(k.indexOf(':') + 1);
+    const vId = v.slice(v.indexOf(':') + 1);
+    if (expandedRefIds.has(kId)) expandedRefIds.add(vId);
+  }
+  const allIds = [...expandedRefIds];
+  if (allIds.length === 0) return claimedByRef;
+
+  let query = ctx.trx
+    .selectFrom('ludy_crm.booking')
+    .select([
+      'id',
+      'deposit_status',
+      'deposit_proposed_source',
+      'deposit_proposed_ref_id',
+      'deposit_paid_source',
+      'deposit_paid_ref_id',
+      'deposit_refund_credits',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', allIds)]),
+        eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', allIds)]),
+        eb.and([
+          eb('deposit_status', '=', 'refund_marked'),
+          eb('deposit_refund_credits', 'is not', null),
+          sql<boolean>`EXISTS (
+            SELECT 1 FROM pg_catalog.jsonb_array_elements(deposit_refund_credits) AS rc
+            WHERE rc ->> 'refId' = ANY(${allIds}::text[])
+          )`,
+        ]),
+      ]),
+    );
+  if (excludeBookingId) {
+    query = query.where('id', '<>', excludeBookingId);
+  }
+  const rows = await query.execute();
+  const mark = (key: string, ownerId: string) => {
+    if (!claimedByRef.has(key)) claimedByRef.set(key, ownerId);
+    const mate = paired.get(key);
+    if (mate && !claimedByRef.has(mate)) claimedByRef.set(mate, ownerId);
+  };
+  for (const c of rows) {
+    if (
+      (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
+      c.deposit_proposed_source &&
+      c.deposit_proposed_ref_id
+    ) {
+      mark(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
+    }
+    if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
+      mark(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`, c.id);
+    }
+    for (const rc of parseRefundCredits(c.deposit_refund_credits) ?? []) {
+      mark(`${rc.source}:${rc.refId}`, c.id);
+    }
+  }
+  return claimedByRef;
+}
+
 // Shared fail-closed Finance credit collector used by BOTH `cancel_deposit_for_refund` and `resolve_late_deposit(mark_refund)` (#12388).
 // - Queries Finance FIRST when active and throws retryable 409 `BOOKING_DEPOSIT_SYNC_INCOMPLETE` if the lookup fails or is truncated
 //   so an immutable `refund_marked` row can NEVER be committed with a partial credit list.
@@ -224,45 +323,7 @@ async function collectAuthoritativeRefundCredits(
 
   const paired = buildPairedCreditMap(financeMatches, financeReviews);
   const refIds = [...new Set([...financeReviews.map((e) => e.refId), ...financeMatches.map((m) => m.refId)])];
-  const claimedKeys = new Set<string>();
-  if (refIds.length > 0) {
-    const claimed = await ctx.trx
-      .selectFrom('ludy_crm.booking')
-      .select([
-        'id',
-        'deposit_status',
-        'deposit_proposed_source',
-        'deposit_proposed_ref_id',
-        'deposit_paid_source',
-        'deposit_paid_ref_id',
-        'deposit_refund_credits',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '<>', booking.id)
-      .where((eb) =>
-        eb.or([
-          eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', refIds)]),
-          eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', refIds)]),
-        ]),
-      )
-      .execute();
-    for (const c of claimed) {
-      if (
-        (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
-        c.deposit_proposed_source &&
-        c.deposit_proposed_ref_id
-      ) {
-        claimedKeys.add(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`);
-      }
-      if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
-        claimedKeys.add(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`);
-      }
-      for (const rc of parseRefundCredits(c.deposit_refund_credits) ?? []) {
-        claimedKeys.add(`${rc.source}:${rc.refId}`);
-      }
-    }
-    expandKeysWithPaired(claimedKeys, paired);
-  }
+  const claimedByRef = await findClaimedDepositRefs(ctx, refIds, paired, booking.id);
 
   const collectedCredits: BookingDepositReviewCredit[] = [];
   const seenCreditKeys = new Set<string>();
@@ -290,7 +351,7 @@ async function collectAuthoritativeRefundCredits(
   }
 
   for (const e of financeReviews) {
-    if (claimedKeys.has(`${e.source}:${e.refId}`)) continue;
+    if (claimedByRef.has(`${e.source}:${e.refId}`)) continue;
     pushCredit({
       source: e.source,
       refId: e.refId,
@@ -299,7 +360,7 @@ async function collectAuthoritativeRefundCredits(
     });
   }
   for (const m of financeMatches) {
-    if (claimedKeys.has(`${m.source}:${m.refId}`)) continue;
+    if (claimedByRef.has(`${m.source}:${m.refId}`)) continue;
     pushCredit({
       source: m.source,
       refId: m.refId,
@@ -321,6 +382,7 @@ async function hasActiveDepositPaymentSignal(
     deposit_payment_code: string;
     deposit_dismissed_source: string | null;
     deposit_dismissed_ref_id: string | null;
+    deposit_dismissed_paired_ref_id: string | null;
     created_at: Date | string;
   },
   legalEntityId: string,
@@ -338,46 +400,19 @@ async function hasActiveDepositPaymentSignal(
     ],
   });
   if (lookup.status !== 'ok' || lookup.value.truncated === true) return true;
+  const paired = buildPairedCreditMap(lookup.value.matches, lookup.value.reviewEntries ?? []);
   const nonDismissedMatches = lookup.value.matches.filter(
-    (m) =>
-      m.bookingId === row.id &&
-      !(row.deposit_dismissed_source === m.source && row.deposit_dismissed_ref_id === m.refId),
+    (m) => m.bookingId === row.id && !isDismissedDepositRef(row, m.source, m.refId, paired),
   );
   const nonDismissedReviews = (lookup.value.reviewEntries ?? []).filter(
-    (e) =>
-      e.bookingId === row.id &&
-      !(row.deposit_dismissed_source === e.source && row.deposit_dismissed_ref_id === e.refId),
+    (e) => e.bookingId === row.id && !isDismissedDepositRef(row, e.source, e.refId, paired),
   );
   const refIds = [...new Set([...nonDismissedMatches.map((m) => m.refId), ...nonDismissedReviews.map((e) => e.refId)])];
   if (refIds.length === 0) return false;
-  const claimed = await ctx.trx
-    .selectFrom('ludy_crm.booking')
-    .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '<>', row.id)
-    .where((eb) =>
-      eb.or([
-        eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', refIds)]),
-        eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', refIds)]),
-      ]),
-    )
-    .execute();
-  const claimedKeys = new Set<string>();
-  for (const c of claimed) {
-    if (
-      (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
-      c.deposit_proposed_source &&
-      c.deposit_proposed_ref_id
-    ) {
-      claimedKeys.add(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`);
-    }
-    if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
-      claimedKeys.add(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`);
-    }
-  }
+  const claimedByRef = await findClaimedDepositRefs(ctx, refIds, paired, row.id);
   return (
-    nonDismissedMatches.some((m) => !claimedKeys.has(`${m.source}:${m.refId}`)) ||
-    nonDismissedReviews.some((e) => !claimedKeys.has(`${e.source}:${e.refId}`))
+    nonDismissedMatches.some((m) => !claimedByRef.has(`${m.source}:${m.refId}`)) ||
+    nonDismissedReviews.some((e) => !claimedByRef.has(`${e.source}:${e.refId}`))
   );
 }
 
@@ -478,6 +513,7 @@ async function loadBookingDepositInfo(
       'deposit_proposed_amount',
       'deposit_dismissed_source',
       'deposit_dismissed_ref_id',
+      'deposit_dismissed_paired_ref_id',
       'deposit_paid_at',
       'deposit_paid_source',
       'deposit_paid_ref_id',
@@ -527,7 +563,11 @@ async function loadBookingDepositInfo(
       depositStatus,
       canShowPay,
       dismissedCollectionRefId:
-        row.deposit_dismissed_source === 'payment_collection' ? row.deposit_dismissed_ref_id : null,
+        row.deposit_dismissed_source === 'payment_collection'
+          ? row.deposit_dismissed_ref_id
+          : row.deposit_dismissed_source === 'bank_feed'
+            ? row.deposit_dismissed_paired_ref_id
+            : null,
     });
     if (lookup.status === 'ok') {
       financeInfo = lookup.value;
@@ -599,11 +639,16 @@ async function loadBookingDepositInfo(
           }
         }
 
+        const cleanMatchKeys = new Set(bookingMatches.map((m) => `${m.source}:${m.refId}`));
         for (const e of bookingReviews) {
           const key = `${e.source}:${e.refId}`;
           if (isSeenOrClaimed(key)) continue;
-          if (row.deposit_dismissed_source === e.source && row.deposit_dismissed_ref_id === e.refId) continue;
-          if ((depositStatus === 'pending' || depositStatus === 'expired') && e.reason === 'paid_collection') continue;
+          if (isDismissedDepositRef(row, e.source, e.refId, paired)) continue;
+          // On pending/expired holds, only skip paid_collection when it is already a clean match waiting for sync;
+          // when duplicates prevented a clean match, surface BOTH the paid intent and the extra bank line.
+          if ((depositStatus === 'pending' || depositStatus === 'expired') && e.reason === 'paid_collection' && cleanMatchKeys.has(key)) {
+            continue;
+          }
           markSeen(key);
           found.push({
             source: e.source,
@@ -622,7 +667,7 @@ async function loadBookingDepositInfo(
           for (const m of bookingMatches) {
             const key = `${m.source}:${m.refId}`;
             if (isSeenOrClaimed(key)) continue;
-            if (row.deposit_dismissed_source === m.source && row.deposit_dismissed_ref_id === m.refId) continue;
+            if (isDismissedDepositRef(row, m.source, m.refId, paired)) continue;
             markSeen(key);
             found.push({
               source: m.source,
@@ -743,6 +788,7 @@ export const bookingExpireDeposits = defineCommand({
           'deposit_currency',
           'deposit_dismissed_source',
           'deposit_dismissed_ref_id',
+          'deposit_dismissed_paired_ref_id',
           'created_at',
           sql<string>`deposit_expires_at::text`.as('deposit_expires_at_text'),
         ])
@@ -790,42 +836,17 @@ export const bookingExpireDeposits = defineCommand({
           }
           const byId = new Map(due.map((r) => [r.id, r]));
           const reviewEntries = lookup.reviewEntries;
+          const paired = buildPairedCreditMap(lookup.matches, reviewEntries);
           const matchRefIds = [
             ...new Set([...lookup.matches.map((m) => m.refId), ...reviewEntries.map((e) => e.refId)]),
           ];
-          const claimedRows =
-            matchRefIds.length > 0
-              ? await ctx.trx
-                  .selectFrom('ludy_crm.booking')
-                  .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
-                  .where('org_id', '=', ctx.orgId)
-                  .where((eb) =>
-                    eb.or([
-                      eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', matchRefIds)]),
-                      eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', matchRefIds)]),
-                    ]),
-                  )
-                  .execute()
-              : [];
-          const claimedByRef = new Map<string, string>();
-          for (const c of claimedRows) {
-            if (
-              (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
-              c.deposit_proposed_source &&
-              c.deposit_proposed_ref_id
-            ) {
-              claimedByRef.set(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
-            }
-            if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
-              claimedByRef.set(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`, c.id);
-            }
-          }
+          const claimedByRef = await findClaimedDepositRefs(ctx, matchRefIds, paired);
           // Protect holds that have ANY non-dismissed, unclaimed payment/partial/duplicate/wrong-amount entry.
-          // Dismissed payment_collection or bank_feed references do NOT block expiry (#12388).
+          // Dismissed payment_collection or bank_feed references (and their paired settlement refs) do NOT block expiry (#12388).
           for (const entry of reviewEntries) {
             const row = byId.get(entry.bookingId);
             if (!row) continue;
-            if (row.deposit_dismissed_source === entry.source && row.deposit_dismissed_ref_id === entry.refId) {
+            if (isDismissedDepositRef(row, entry.source, entry.refId, paired)) {
               continue;
             }
             const existingOwner = claimedByRef.get(`${entry.source}:${entry.refId}`);
@@ -836,13 +857,15 @@ export const bookingExpireDeposits = defineCommand({
             const row = byId.get(match.bookingId);
             if (!row || row.deposit_amount === null) continue;
             if (!money(match.amount).equals(money(row.deposit_amount))) continue;
-            if (row.deposit_dismissed_source === match.source && row.deposit_dismissed_ref_id === match.refId) {
+            if (isDismissedDepositRef(row, match.source, match.refId, paired)) {
               continue;
             }
             const refKey = `${match.source}:${match.refId}`;
             const existingOwner = claimedByRef.get(refKey);
             if (existingOwner && existingOwner !== row.id) continue;
             claimedByRef.set(refKey, row.id);
+            const mate = paired.get(refKey);
+            if (mate && !claimedByRef.has(mate)) claimedByRef.set(mate, row.id);
             protectedIds.add(row.id);
             await ctx.trx
               .updateTable('ludy_crm.booking')
@@ -854,6 +877,7 @@ export const bookingExpireDeposits = defineCommand({
                 deposit_proposed_amount: money(match.amount).toFixed(),
                 deposit_dismissed_source: null,
                 deposit_dismissed_ref_id: null,
+                deposit_dismissed_paired_ref_id: null,
               })
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', row.id)
@@ -1090,57 +1114,23 @@ export const bookingSyncDepositMatches = defineCommand({
                 'deposit_refund_credits',
                 'deposit_dismissed_source',
                 'deposit_dismissed_ref_id',
+                'deposit_dismissed_paired_ref_id',
               ])
               .where('org_id', '=', ctx.orgId)
               .where('id', 'in', allCandidateIds)
               .orderBy('id', 'asc')
               .forUpdate()
               .execute(),
-            allRefIds.length > 0
-              ? ctx.trx
-                  .selectFrom('ludy_crm.booking')
-                  .select([
-                    'id',
-                    'deposit_status',
-                    'deposit_proposed_source',
-                    'deposit_proposed_ref_id',
-                    'deposit_paid_source',
-                    'deposit_paid_ref_id',
-                    'deposit_refund_credits',
-                  ])
-                  .where('org_id', '=', ctx.orgId)
-                  .where((eb) =>
-                    eb.or([
-                      eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', allRefIds)]),
-                      eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', allRefIds)]),
-                    ]),
-                  )
-                  .execute()
-              : Promise.resolve([]),
+            findClaimedDepositRefs(ctx, allRefIds, paired),
           ]);
 
           const lockedById = new Map(lockedRows.map((r) => [r.id, r]));
-          const claimedByRef = new Map<string, string>();
+          const claimedByRef = claimedRows;
           const markClaimed = (key: string, ownerId: string) => {
             claimedByRef.set(key, ownerId);
             const mate = paired.get(key);
             if (mate && !claimedByRef.has(mate)) claimedByRef.set(mate, ownerId);
           };
-          for (const c of claimedRows) {
-            if (
-              (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
-              c.deposit_proposed_source &&
-              c.deposit_proposed_ref_id
-            ) {
-              markClaimed(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`, c.id);
-            }
-            if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
-              markClaimed(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`, c.id);
-            }
-            for (const rc of parseRefundCredits(c.deposit_refund_credits) ?? []) {
-              markClaimed(`${rc.source}:${rc.refId}`, c.id);
-            }
-          }
 
           const transitionedThisPage = new Set<string>();
           for (const match of lookup.matches) {
@@ -1152,13 +1142,8 @@ export const bookingSyncDepositMatches = defineCommand({
             if (!isPendingHold && !isExpiredHold && !isCancelledHold) continue;
             if (locked.deposit_currency !== 'VND' || locked.deposit_payment_code === null || locked.deposit_amount === null) continue;
             if (!money(match.amount).equals(money(locked.deposit_amount))) continue;
-            // Apply dismissed-reference suppression to ALL holds (pending, expired, and cancelled) during system syncs
-            // so a match staff already dismissed never resurfaces after expiry/cancellation; explicit human re-checks override.
-            if (
-              ctx.actor.type === 'system' &&
-              locked.deposit_dismissed_source === match.source &&
-              locked.deposit_dismissed_ref_id === match.refId
-            ) {
+            // Apply dismissed-reference suppression (including paired settlement ref) during system syncs; explicit human re-checks override.
+            if (ctx.actor.type === 'system' && isDismissedDepositRef(locked, match.source, match.refId, paired)) {
               continue;
             }
 
@@ -1178,6 +1163,7 @@ export const bookingSyncDepositMatches = defineCommand({
                 deposit_proposed_amount: money(match.amount).toFixed(),
                 deposit_dismissed_source: null,
                 deposit_dismissed_ref_id: null,
+                deposit_dismissed_paired_ref_id: null,
               })
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', locked.id)
@@ -1252,11 +1238,7 @@ export const bookingSyncDepositMatches = defineCommand({
             const entryKey = `${entry.source}:${entry.refId}`;
             if (ownKeysByBooking.get(locked.id)?.has(entryKey)) continue;
             if (manualExpectedByBooking.get(locked.id)?.has(entryKey)) continue;
-            if (
-              ctx.actor.type === 'system' &&
-              locked.deposit_dismissed_source === entry.source &&
-              locked.deposit_dismissed_ref_id === entry.refId
-            ) {
+            if (ctx.actor.type === 'system' && isDismissedDepositRef(locked, entry.source, entry.refId, paired)) {
               continue;
             }
             const claimedBy = claimedByRef.get(entryKey);
@@ -1277,11 +1259,7 @@ export const bookingSyncDepositMatches = defineCommand({
             const matchKey = `${match.source}:${match.refId}`;
             if (ownKeysByBooking.get(locked.id)?.has(matchKey)) continue;
             if (manualExpectedByBooking.get(locked.id)?.has(matchKey)) continue;
-            if (
-              ctx.actor.type === 'system' &&
-              locked.deposit_dismissed_source === match.source &&
-              locked.deposit_dismissed_ref_id === match.refId
-            ) {
+            if (ctx.actor.type === 'system' && isDismissedDepositRef(locked, match.source, match.refId, paired)) {
               continue;
             }
             const claimedBy = claimedByRef.get(matchKey);
@@ -1550,6 +1528,7 @@ export const bookingResolveLateDeposit = defineCommand({
           deposit_proposed_amount: picked ? money(picked.amount).toFixed() : money(booking.deposit_amount!).toFixed(),
           deposit_dismissed_source: null,
           deposit_dismissed_ref_id: null,
+          deposit_dismissed_paired_ref_id: null,
           deposit_refund_marked_at: ctx.now,
           deposit_refund_marked_by: userId,
           deposit_refund_credits: creditsJson ? sql`${creditsJson}::jsonb` : null,
@@ -1759,6 +1738,7 @@ export const bookingCancelDepositForRefund = defineCommand({
           deposit_proposed_amount: money(picked.amount).toFixed(),
           deposit_dismissed_source: null,
           deposit_dismissed_ref_id: null,
+          deposit_dismissed_paired_ref_id: null,
           deposit_refund_marked_at: ctx.now,
           deposit_refund_marked_by: userId,
           deposit_refund_credits: sql`${creditsJson}::jsonb`,
@@ -1790,6 +1770,7 @@ export const bookingCancelDepositForRefund = defineCommand({
           deposit_proposed_amount: money(picked.amount).toFixed(),
           deposit_dismissed_source: null,
           deposit_dismissed_ref_id: null,
+          deposit_dismissed_paired_ref_id: null,
           deposit_refund_marked_at: ctx.now,
           deposit_refund_marked_by: userId,
           deposit_refund_credits: sql`${creditsJson}::jsonb`,
@@ -1837,6 +1818,41 @@ export const bookingDismissDepositProposal = defineCommand({
       throw new DomainError('BOOKING_DEPOSIT_PROPOSAL_MISSING', 409, 'Lịch hẹn này không có đề xuất khớp đặt cọc đang chờ xác nhận');
     }
 
+    // Capture any paired settlement ref (e.g. Tingee intent <-> bank settlement line) so public SQL and
+    // kernel checks agree on excluding both sides of a dismissed proposal (#12388).
+    let dismissedPairedRefId: string | null = null;
+    if (
+      booking.deposit_proposed_source &&
+      booking.deposit_proposed_ref_id &&
+      booking.deposit_currency === 'VND' &&
+      booking.deposit_payment_code &&
+      booking.deposit_amount !== null &&
+      (await isFinanceActive(ctx))
+    ) {
+      const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+      if (legalEntityId) {
+        const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
+          bookings: [
+            {
+              bookingId: booking.id,
+              legalEntityId,
+              paymentCode: booking.deposit_payment_code,
+              amount: money(booking.deposit_amount).toFixed(0),
+              currency: 'VND',
+              createdOn: vietnamDayOf(booking.created_at),
+            },
+          ],
+        });
+        if (lookup.status === 'ok') {
+          const paired = buildPairedCreditMap(lookup.value.matches, lookup.value.reviewEntries ?? []);
+          const mate = paired.get(`${booking.deposit_proposed_source}:${booking.deposit_proposed_ref_id}`);
+          if (mate) {
+            dismissedPairedRefId = mate.slice(mate.indexOf(':') + 1);
+          }
+        }
+      }
+    }
+
     await ctx.trx
       .updateTable('ludy_crm.booking')
       .set({
@@ -1847,6 +1863,7 @@ export const bookingDismissDepositProposal = defineCommand({
         deposit_proposed_amount: null,
         deposit_dismissed_source: booking.deposit_proposed_source,
         deposit_dismissed_ref_id: booking.deposit_proposed_ref_id,
+        deposit_dismissed_paired_ref_id: dismissedPairedRefId,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', booking.id)
@@ -1855,6 +1872,7 @@ export const bookingDismissDepositProposal = defineCommand({
     ctx.audit({
       bookingId: booking.id,
       dismissedRefId: booking.deposit_proposed_ref_id,
+      ...(dismissedPairedRefId ? { dismissedPairedRefId } : {}),
     });
     return loadBookingDepositInfo(ctx, booking.id, ctx.now.getTime());
   },
@@ -1904,6 +1922,7 @@ export const bookingSendDepositReminder = defineCommand({
           deposit_payment_code: booking.deposit_payment_code,
           deposit_dismissed_source: booking.deposit_dismissed_source,
           deposit_dismissed_ref_id: booking.deposit_dismissed_ref_id,
+          deposit_dismissed_paired_ref_id: booking.deposit_dismissed_paired_ref_id,
           created_at: booking.created_at,
         },
         legalEntityId,
@@ -2035,6 +2054,7 @@ export const bookingDepositReminderSource = defineQuery({
         'b.deposit_expires_at',
         'b.deposit_dismissed_source',
         'b.deposit_dismissed_ref_id',
+        'b.deposit_dismissed_paired_ref_id',
         'b.created_at',
         'e.title',
         'e.slug',
@@ -2094,6 +2114,7 @@ export const bookingDepositReminderSource = defineQuery({
           deposit_payment_code: row.deposit_payment_code,
           deposit_dismissed_source: row.deposit_dismissed_source,
           deposit_dismissed_ref_id: row.deposit_dismissed_ref_id,
+          deposit_dismissed_paired_ref_id: row.deposit_dismissed_paired_ref_id,
           created_at: row.created_at,
         },
         legalEntityId,
@@ -2105,6 +2126,12 @@ export const bookingDepositReminderSource = defineQuery({
           'Lịch hẹn này đã ghi nhận giao dịch đặt cọc hoặc thanh toán một phần, hãy kiểm tra trước khi nhắc đặt cọc',
         );
       }
+      const dismissedCollectionRefId =
+        row.deposit_dismissed_source === 'payment_collection' && row.deposit_dismissed_ref_id
+          ? row.deposit_dismissed_ref_id
+          : row.deposit_dismissed_source === 'bank_feed' && row.deposit_dismissed_paired_ref_id
+            ? row.deposit_dismissed_paired_ref_id
+            : undefined;
       const lookup = await ctx.query<FinanceBookingDepositVietQrInfoResult>('finance.bank.booking_deposit_vietqr_info', {
         bookingId: row.id,
         legalEntityId,
@@ -2113,6 +2140,7 @@ export const bookingDepositReminderSource = defineQuery({
         currency: 'VND',
         depositStatus: 'pending',
         canShowPay: true,
+        ...(dismissedCollectionRefId ? { dismissedCollectionRefId } : {}),
       });
       if (lookup.status === 'ok') {
         const info = lookup.value;

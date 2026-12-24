@@ -1491,4 +1491,209 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
     expect(finOffRefunded.proposedSource).toBe('manual');
     expect(finOffRefunded.paidAt).toBeNull();
   });
+
+  it('pairs Tingee settlements across duplicates/partials/weekends, honors secondary refund_credits claims across bookings, and syncs paired dismissed refs with public SQL', async () => {
+    const o = await seedOrg('pair-claim-dismiss');
+    const from = new Date(Date.now() + 2 * 86_400_000);
+    const to = new Date(from.getTime() + 25 * 86_400_000);
+    const page = await bookingView(rt, o.orgSlug, o.depositType.slug, { from: from.toISOString(), to: to.toISOString() });
+    const distinctDaySlots: Array<{ start: string; end: string }> = [];
+    const seenDays = new Set<string>();
+    for (const s of page!.slots) {
+      const day = s.start.slice(0, 10);
+      if (!seenDays.has(day)) {
+        seenDays.add(day);
+        distinctDaySlots.push(s);
+      }
+    }
+    expect(distinctDaySlots.length).toBeGreaterThanOrEqual(6);
+
+    async function createHeldBooking(slotIdx: number, tag: string) {
+      const slot = distinctDaySlots[slotIdx]!;
+      const req = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+        startsAt: slot.start,
+        name: `Guest ${tag}`,
+        email: `${tag}@example.com`,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      });
+      expect(req).not.toBeNull();
+      const row = await admin((c) =>
+        c
+          .query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND email = $2 ORDER BY created_at DESC LIMIT 1', [
+            o.orgId,
+            `${tag}@example.com`,
+          ])
+          .then((r) => r.rows[0]!),
+      );
+      await worker.execute('crm.booking.confirm', { bookingId: row.id }, { actor: SYSTEM, orgId: o.orgId });
+      const info = await rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: row.id }, { actor: asUser(o.owner), orgId: o.orgId });
+      return { bookingId: row.id, paymentCode: info.paymentCode!, token: req!.token };
+    }
+
+    // 1. Real duplicate (1 paid Tingee intent + 2 matching bank lines):
+    //    ONE bank line pairs with the Tingee intent, leaving ONLY 2 refund credits (I + B2, never 3).
+    const bRealDup = await createHeldBooking(0, 'real-dup');
+    const dupIntentId = randomUUID();
+    const dupB1 = randomUUID();
+    const dupB2 = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 250000, 'VND', 'paid', 'Dup Tingee', 'QR', 'https://pay.tingee.vn/rd', now())`,
+        [o.orgId, dupIntentId, o.legalEntityId, bRealDup.bookingId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false),
+                ($1, $7, $3, '1121', $4, 2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $8, 250000, NULL, $9, false)`,
+        [o.orgId, dupB1, o.legalEntityId, randomUUID(), `RD1 ${bRealDup.paymentCode}`, `dedupe-${dupB1}`, dupB2, `RD2 ${bRealDup.paymentCode}`, `dedupe-${dupB2}`],
+      ),
+    );
+    const realDupRefund = await rt.execute<BookingDepositInfo>(
+      'crm.booking.cancel_deposit_for_refund',
+      { bookingId: bRealDup.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(realDupRefund.depositStatus).toBe('refund_marked');
+    expect(realDupRefund.refundCredits).toHaveLength(2);
+    expect(realDupRefund.refundCredits?.some((c) => c.source === 'payment_collection' && c.refId === dupIntentId)).toBe(true);
+    expect(realDupRefund.refundCredits?.filter((c) => c.source === 'bank_feed')).toHaveLength(1);
+
+    // 2. Partial Tingee receipt (100k) + matching 100k bank settlement -> ONLY 1 refund credit of 100000 (not 200000).
+    const bPartialPair = await createHeldBooking(1, 'partial-pair');
+    const partialIntentId = randomUUID();
+    const partialBankId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 100000, 'VND', 'partial', 'Partial Tingee', 'QR', 'https://pay.tingee.vn/pp', now())`,
+        [o.orgId, partialIntentId, o.legalEntityId, bPartialPair.bookingId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 100000, NULL, $6, false)`,
+        [o.orgId, partialBankId, o.legalEntityId, randomUUID(), `PP ${bPartialPair.paymentCode}`, `dedupe-${partialBankId}`],
+      ),
+    );
+    const partialPairRefund = await rt.execute<BookingDepositInfo>(
+      'crm.booking.cancel_deposit_for_refund',
+      { bookingId: bPartialPair.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(partialPairRefund.depositStatus).toBe('refund_marked');
+    expect(partialPairRefund.refundCredits).toHaveLength(1);
+    expect(partialPairRefund.refundCredits?.[0]?.amount).toBe('100000');
+
+    // 3. Weekend settlement (Tingee paid 3 days before bank value_date) -> paired cleanly as ONE payment (zero false duplicate warning after confirm).
+    const bWeekend = await createHeldBooking(2, 'weekend-settle');
+    const weekendIntentId = randomUUID();
+    const weekendBankId = randomUUID();
+    await admin((c) =>
+      c.query("UPDATE ludy_crm.booking SET created_at = now() - interval '4 days' WHERE org_id = $1 AND id = $2", [o.orgId, bWeekend.bookingId]),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 250000, 'VND', 'paid', 'Weekend Tingee', 'QR', 'https://pay.tingee.vn/wk', now() - interval '3 days')`,
+        [o.orgId, weekendIntentId, o.legalEntityId, bWeekend.bookingId],
+      ),
+    );
+    await rt.execute('crm.booking.sync_deposit_matches', { bookingId: bWeekend.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('crm.booking.confirm_deposit', { bookingId: bWeekend.bookingId, mode: 'confirm_proposal' }, { actor: asUser(o.owner), orgId: o.orgId });
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, weekendBankId, o.legalEntityId, randomUUID(), `WK ${bWeekend.paymentCode}`, `dedupe-${weekendBankId}`],
+      ),
+    );
+    const weekendInfo = await rt.query<BookingDepositInfo>('crm.booking.deposit_info', { bookingId: bWeekend.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(weekendInfo.depositStatus).toBe('paid');
+    expect(weekendInfo.reviewCredits ?? []).toHaveLength(0);
+
+    // 4. Secondary credit stored in booking A's deposit_refund_credits (multi-code bank line) is treated as claimed on booking B.
+    const bMultiA = await createHeldBooking(3, 'multi-a');
+    const bMultiB = await createHeldBooking(4, 'multi-b');
+    const primaryLineA = randomUUID();
+    const sharedMultiLine = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 120000, NULL, $6, false),
+                ($1, $7, $3, '1121', $4, 2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $8, 250000, NULL, $9, false)`,
+        [
+          o.orgId,
+          primaryLineA,
+          o.legalEntityId,
+          randomUUID(),
+          `PARTIAL A ${bMultiA.paymentCode}`,
+          `dedupe-${primaryLineA}`,
+          sharedMultiLine,
+          `SHARED ${bMultiA.paymentCode} ${bMultiB.paymentCode}`,
+          `dedupe-${sharedMultiLine}`,
+        ],
+      ),
+    );
+    const multiARefund = await rt.execute<BookingDepositInfo>(
+      'crm.booking.cancel_deposit_for_refund',
+      { bookingId: bMultiA.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(multiARefund.refundCredits?.map((c) => c.refId).sort()).toEqual([primaryLineA, sharedMultiLine].sort());
+    // Booking B MUST NOT re-claim sharedMultiLine from booking A's deposit_refund_credits.
+    await expect(
+      rt.execute('crm.booking.cancel_deposit_for_refund', { bookingId: bMultiB.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_DEPOSIT_LATE_MISSING' });
+    const cancelledB = await rt.execute<{ bookingId: string; status: string }>(
+      'crm.booking.cancel',
+      { bookingId: bMultiB.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(cancelledB.status).toBe('cancelled');
+
+    // 5. Dismissing a paired Tingee proposal persists deposit_dismissed_paired_ref_id so public bookingStatus AND send_deposit_reminder agree.
+    const bDismissPair = await createHeldBooking(5, 'dismiss-pair');
+    const dismissIntentId = randomUUID();
+    const dismissBankId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url, paid_at)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 250000, 'VND', 'paid', 'Dismiss paired', 'QR', 'https://pay.tingee.vn/dp', now())`,
+        [o.orgId, dismissIntentId, o.legalEntityId, bDismissPair.bookingId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 250000, NULL, $6, false)`,
+        [o.orgId, dismissBankId, o.legalEntityId, randomUUID(), `DP ${bDismissPair.paymentCode}`, `dedupe-${dismissBankId}`],
+      ),
+    );
+    await rt.execute('crm.booking.sync_deposit_matches', { bookingId: bDismissPair.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('crm.booking.dismiss_deposit_proposal', { bookingId: bDismissPair.bookingId }, { actor: asUser(o.owner), orgId: o.orgId });
+
+    // Both public bookingStatus AND send_deposit_reminder see the hold as payable again (neither blocks on the dismissed pair)!
+    const dismissedPublic = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: bDismissPair.token });
+    expect(dismissedPublic?.deposit?.vietQr).not.toBeNull();
+    expect(dismissedPublic?.deposit?.hasPartialCollection).toBe(false);
+    const dismissedRemind = await rt.execute<{ bookingId: string; mailId: string }>(
+      'crm.booking.send_deposit_reminder',
+      { bookingId: bDismissPair.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(dismissedRemind.mailId).toBeTruthy();
+  });
 });

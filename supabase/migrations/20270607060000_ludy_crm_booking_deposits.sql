@@ -75,6 +75,7 @@ ALTER TABLE ludy_crm.booking
   ADD COLUMN IF NOT EXISTS deposit_proposed_amount numeric(20,4),
   ADD COLUMN IF NOT EXISTS deposit_dismissed_source text,
   ADD COLUMN IF NOT EXISTS deposit_dismissed_ref_id uuid,
+  ADD COLUMN IF NOT EXISTS deposit_dismissed_paired_ref_id uuid,
   ADD COLUMN IF NOT EXISTS deposit_paid_at timestamptz,
   ADD COLUMN IF NOT EXISTS deposit_paid_by uuid REFERENCES ludy_kernel.user_account(id),
   ADD COLUMN IF NOT EXISTS deposit_paid_source text,
@@ -200,6 +201,7 @@ GRANT UPDATE (
   deposit_proposed_amount,
   deposit_dismissed_source,
   deposit_dismissed_ref_id,
+  deposit_dismissed_paired_ref_id,
   deposit_paid_at,
   deposit_paid_by,
   deposit_paid_source,
@@ -237,6 +239,9 @@ BEGIN
     END IF;
     IF NEW.deposit_status IN ('proposed', 'late_received', 'refund_marked')
        OR NEW.deposit_proposed_at IS NOT NULL
+       OR NEW.deposit_dismissed_source IS NOT NULL
+       OR NEW.deposit_dismissed_ref_id IS NOT NULL
+       OR NEW.deposit_dismissed_paired_ref_id IS NOT NULL
        OR NEW.deposit_refund_marked_at IS NOT NULL
        OR NEW.deposit_refund_marked_by IS NOT NULL THEN
       RAISE EXCEPTION 'BOOKING_DEPOSIT_INVALID'
@@ -265,6 +270,7 @@ BEGIN
      AND NEW.deposit_proposed_amount IS NOT DISTINCT FROM OLD.deposit_proposed_amount
      AND NEW.deposit_dismissed_source IS NOT DISTINCT FROM OLD.deposit_dismissed_source
      AND NEW.deposit_dismissed_ref_id IS NOT DISTINCT FROM OLD.deposit_dismissed_ref_id
+     AND NEW.deposit_dismissed_paired_ref_id IS NOT DISTINCT FROM OLD.deposit_dismissed_paired_ref_id
      AND NEW.deposit_paid_at IS NOT DISTINCT FROM OLD.deposit_paid_at
      AND NEW.deposit_paid_by IS NOT DISTINCT FROM OLD.deposit_paid_by
      AND NEW.deposit_paid_source IS NOT DISTINCT FROM OLD.deposit_paid_source
@@ -293,6 +299,9 @@ BEGIN
   -- Once confirmed paid, deposit settlement facts are immutable (non-deposit booking lifecycle updates still allowed).
   IF OLD.deposit_status = 'paid' THEN
     IF NEW.deposit_status IS DISTINCT FROM OLD.deposit_status
+       OR NEW.deposit_dismissed_source IS DISTINCT FROM OLD.deposit_dismissed_source
+       OR NEW.deposit_dismissed_ref_id IS DISTINCT FROM OLD.deposit_dismissed_ref_id
+       OR NEW.deposit_dismissed_paired_ref_id IS DISTINCT FROM OLD.deposit_dismissed_paired_ref_id
        OR NEW.deposit_paid_at IS DISTINCT FROM OLD.deposit_paid_at
        OR NEW.deposit_paid_by IS DISTINCT FROM OLD.deposit_paid_by
        OR NEW.deposit_paid_source IS DISTINCT FROM OLD.deposit_paid_source
@@ -315,6 +324,9 @@ BEGIN
        OR NEW.deposit_proposed_source IS DISTINCT FROM OLD.deposit_proposed_source
        OR NEW.deposit_proposed_ref_id IS DISTINCT FROM OLD.deposit_proposed_ref_id
        OR NEW.deposit_proposed_amount IS DISTINCT FROM OLD.deposit_proposed_amount
+       OR NEW.deposit_dismissed_source IS DISTINCT FROM OLD.deposit_dismissed_source
+       OR NEW.deposit_dismissed_ref_id IS DISTINCT FROM OLD.deposit_dismissed_ref_id
+       OR NEW.deposit_dismissed_paired_ref_id IS DISTINCT FROM OLD.deposit_dismissed_paired_ref_id
        OR NEW.deposit_paid_at IS DISTINCT FROM OLD.deposit_paid_at
        OR NEW.deposit_paid_by IS DISTINCT FROM OLD.deposit_paid_by
        OR NEW.deposit_paid_source IS DISTINCT FROM OLD.deposit_paid_source
@@ -533,6 +545,7 @@ BEGIN
        OR NEW.deposit_proposed_amount IS DISTINCT FROM OLD.deposit_proposed_amount
        OR NEW.deposit_dismissed_source IS DISTINCT FROM OLD.deposit_dismissed_source
        OR NEW.deposit_dismissed_ref_id IS DISTINCT FROM OLD.deposit_dismissed_ref_id
+       OR NEW.deposit_dismissed_paired_ref_id IS DISTINCT FROM OLD.deposit_dismissed_paired_ref_id
        OR NEW.deposit_paid_at IS DISTINCT FROM OLD.deposit_paid_at
        OR NEW.deposit_paid_by IS DISTINCT FROM OLD.deposit_paid_by
        OR NEW.deposit_paid_source IS DISTINCT FROM OLD.deposit_paid_source
@@ -557,6 +570,7 @@ BEGIN
      AND NEW.deposit_proposed_amount IS NOT DISTINCT FROM OLD.deposit_proposed_amount
      AND NEW.deposit_dismissed_source IS NOT DISTINCT FROM OLD.deposit_dismissed_source
      AND NEW.deposit_dismissed_ref_id IS NOT DISTINCT FROM OLD.deposit_dismissed_ref_id
+     AND NEW.deposit_dismissed_paired_ref_id IS NOT DISTINCT FROM OLD.deposit_dismissed_paired_ref_id
      AND NEW.deposit_paid_at IS NOT DISTINCT FROM OLD.deposit_paid_at
      AND NEW.deposit_paid_by IS NOT DISTINCT FROM OLD.deposit_paid_by
      AND NEW.deposit_paid_source IS NOT DISTINCT FROM OLD.deposit_paid_source
@@ -722,6 +736,7 @@ BEGIN
           AND (i.reference_id = v_bk.id::text OR (v_bk.deposit_payment_code IS NOT NULL AND i.reference_id = v_bk.deposit_payment_code))
           AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
           AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM i.id)
+          AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'bank_feed' OR v_bk.deposit_dismissed_paired_ref_id IS DISTINCT FROM i.id)
       ) INTO v_has_partial;
 
       IF NOT v_has_partial AND v_bk.deposit_payment_code IS NOT NULL THEN
@@ -734,6 +749,7 @@ BEGIN
             AND bl.value_date >= (v_bk.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
             AND pg_catalog.upper(COALESCE(bl.description, '') || ' ' || COALESCE(bl.bank_ref, '')) ~ ('(^|[^A-Z0-9])' || v_bk.deposit_payment_code || '([^A-Z0-9]|$)')
             AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'bank_feed' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM bl.id)
+            AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_paired_ref_id IS DISTINCT FROM bl.id)
         ) INTO v_has_partial;
       END IF;
     END IF;
@@ -772,6 +788,7 @@ BEGIN
         AND i.amount = v_bk.deposit_amount
         AND i.currency = v_bk.deposit_currency
         AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM i.id)
+        AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'bank_feed' OR v_bk.deposit_dismissed_paired_ref_id IS DISTINCT FROM i.id)
         AND (
           i.status = 'paid'
           OR (
@@ -925,6 +942,7 @@ BEGIN
           AND (i.reference_id = v_bk.id::text OR (v_bk.deposit_payment_code IS NOT NULL AND i.reference_id = v_bk.deposit_payment_code))
           AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
           AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM i.id)
+          AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'bank_feed' OR v_bk.deposit_dismissed_paired_ref_id IS DISTINCT FROM i.id)
       ) INTO v_has_partial;
 
       IF NOT v_has_partial AND v_bk.deposit_payment_code IS NOT NULL THEN
@@ -937,6 +955,7 @@ BEGIN
             AND bl.value_date >= (v_bk.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
             AND pg_catalog.upper(COALESCE(bl.description, '') || ' ' || COALESCE(bl.bank_ref, '')) ~ ('(^|[^A-Z0-9])' || v_bk.deposit_payment_code || '([^A-Z0-9]|$)')
             AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'bank_feed' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM bl.id)
+            AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_paired_ref_id IS DISTINCT FROM bl.id)
         ) INTO v_has_partial;
       END IF;
     END IF;
@@ -975,6 +994,7 @@ BEGIN
         AND i.amount = v_bk.deposit_amount
         AND i.currency = v_bk.deposit_currency
         AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'payment_collection' OR v_bk.deposit_dismissed_ref_id IS DISTINCT FROM i.id)
+        AND (v_bk.deposit_dismissed_source IS DISTINCT FROM 'bank_feed' OR v_bk.deposit_dismissed_paired_ref_id IS DISTINCT FROM i.id)
         AND (
           i.status = 'paid'
           OR (

@@ -31,6 +31,7 @@ const DEPOSIT_CODE_TOKEN_RE = /(?<![A-Z0-9])LDYDL[A-Z0-9]{8}(?![A-Z0-9])/g;
 const BANK_LINE_MATCH_LIMIT = 1000;
 const PAID_INTENT_MATCH_LIMIT = 500;
 const MAX_LOOKBACK_DAYS = 90;
+const SETTLEMENT_WINDOW_DAYS = 5;
 
 export interface BookingDepositMatchBankLine {
   id: string;
@@ -171,7 +172,7 @@ export function matchBookingDepositCredits(
     } else if (intentMatches.length === 1 && bankMatches.length === 1) {
       const intentMatch = intentMatches[0]!;
       const bankMatch = bankMatches[0]!;
-      if (Math.abs(daysBetweenIsoDates(intentMatch.matchedOn, bankMatch.matchedOn)) <= 1) {
+      if (Math.abs(daysBetweenIsoDates(intentMatch.matchedOn, bankMatch.matchedOn)) <= SETTLEMENT_WINDOW_DAYS) {
         picked = {
           ...intentMatch,
           pairedBankLineId: bankMatch.refId,
@@ -185,6 +186,86 @@ export function matchBookingDepositCredits(
   }
 
   return chosen.filter((m) => refUsage.get(`${m.source}:${m.refId.toLowerCase()}`) === 1);
+}
+
+// Pair collected Tingee receipts (both full and partial) one-to-one with matching settlement bank lines
+// independently of clean-match selection so real duplicates (I + B1 + B2 -> 2 credits), partial Tingee + settlement
+// (100k intent + 100k bank line -> 1 credit), and weekend settlements (up to SETTLEMENT_WINDOW_DAYS) never inflate
+// review/refund credit lists (#12388).
+export function pairTingeeReceiptsWithBankLines(
+  bookings: readonly FinanceBookingDepositMatchCandidate[],
+  receipts: readonly {
+    bookingId: string;
+    legalEntityId: string;
+    intentId: string;
+    receivedAmount: string;
+    receivedOn: string;
+  }[],
+  bankLines: readonly BookingDepositMatchBankLine[],
+): {
+  pairedBankLineByIntentKey: Map<string, string>;
+  pairedBankLineKeys: Set<string>;
+} {
+  const pairedBankLineByIntentKey = new Map<string, string>();
+  const pairedBankLineKeys = new Set<string>();
+  const usedBankLineIds = new Set<string>();
+  const bookingById = new Map(bookings.map((b) => [b.bookingId, b]));
+
+  const linesByBooking = new Map<string, BookingDepositMatchBankLine[]>();
+  for (const line of bankLines) {
+    if (line.ambiguous) continue;
+    let lineAmt: ReturnType<typeof money>;
+    try {
+      lineAmt = money(line.amount);
+    } catch {
+      continue;
+    }
+    if (lineAmt.lessThanOrEqualTo(0)) continue;
+    const codes = extractBookingDepositTransferCodes(line.description, line.reference);
+    if (codes.size !== 1) continue;
+    const [code] = codes;
+    if (!code) continue;
+    for (const b of bookings) {
+      if (b.legalEntityId !== line.legalEntityId) continue;
+      if (line.valueDate < b.createdOn) continue;
+      if (b.paymentCode.toUpperCase() !== code) continue;
+      const list = linesByBooking.get(b.bookingId);
+      if (list) list.push(line);
+      else linesByBooking.set(b.bookingId, [line]);
+    }
+  }
+
+  const orderedReceipts = [...receipts].sort((a, b) =>
+    a.receivedOn === b.receivedOn ? a.intentId.localeCompare(b.intentId) : a.receivedOn.localeCompare(b.receivedOn),
+  );
+
+  for (const receipt of orderedReceipts) {
+    const booking = bookingById.get(receipt.bookingId);
+    if (!booking || booking.legalEntityId !== receipt.legalEntityId) continue;
+    const candidates = (linesByBooking.get(receipt.bookingId) ?? []).filter((line) => {
+      if (usedBankLineIds.has(line.id)) return false;
+      if (!money(line.amount).equals(money(receipt.receivedAmount))) return false;
+      return Math.abs(daysBetweenIsoDates(receipt.receivedOn, line.valueDate)) <= SETTLEMENT_WINDOW_DAYS;
+    });
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => {
+      const distDiff =
+        Math.abs(daysBetweenIsoDates(receipt.receivedOn, a.valueDate)) -
+        Math.abs(daysBetweenIsoDates(receipt.receivedOn, b.valueDate));
+      if (distDiff !== 0) return distDiff;
+      const aAfter = a.valueDate >= receipt.receivedOn ? 0 : 1;
+      const bAfter = b.valueDate >= receipt.receivedOn ? 0 : 1;
+      if (aAfter !== bAfter) return aAfter - bAfter;
+      if (a.valueDate !== b.valueDate) return a.valueDate.localeCompare(b.valueDate);
+      return a.id.localeCompare(b.id);
+    });
+    const best = candidates[0]!;
+    usedBankLineIds.add(best.id);
+    pairedBankLineByIntentKey.set(`${receipt.bookingId}:${receipt.intentId}`, best.id);
+    pairedBankLineKeys.add(`${receipt.bookingId}:${best.id}`);
+  }
+
+  return { pairedBankLineByIntentKey, pairedBankLineKeys };
 }
 
 function isoDateDaysAgo(now: Date, days: number): string {
@@ -215,7 +296,7 @@ export const financeBookingDepositMatches = defineQuery({
     // before bounded bank-line/paid-intent queries, so an overflow path can never fail open and drop collectedBookingIds (#12388).
     const collectedRows = await ctx.trx
       .selectFrom('ludy_finance.payment_collection_intent')
-      .select(['id', 'legal_entity_id', 'reference_id', 'status', 'amount', 'paid_amount'])
+      .select(['id', 'legal_entity_id', 'reference_id', 'status', 'amount', 'paid_amount', 'paid_at', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', 'in', entityIds)
       .where('provider', '=', 'tingee')
@@ -231,16 +312,31 @@ export const financeBookingDepositMatches = defineQuery({
 
     const collectedBookingIds = new Set<string>();
     const tingeeReviewEntries: FinanceBookingDepositReviewEntry[] = [];
+    const collectedReceipts: Array<{
+      bookingId: string;
+      legalEntityId: string;
+      intentId: string;
+      receivedAmount: string;
+      receivedOn: string;
+    }> = [];
     for (const row of collectedRows) {
       const upperRef = row.reference_id.toUpperCase();
       const paidDec = money(row.paid_amount);
       const amtDec = money(row.amount);
       const received = paidDec.greaterThan(0) ? paidDec.toFixed() : amtDec.toFixed();
+      const receivedOn = vietnamDayOf(row.paid_at ?? row.created_at);
       const isFullPaid = row.status === 'paid' && paidDec.equals(amtDec);
       for (const b of input.bookings) {
         if (b.legalEntityId !== row.legal_entity_id) continue;
         if (b.bookingId === row.reference_id || b.paymentCode.toUpperCase() === upperRef) {
           collectedBookingIds.add(b.bookingId);
+          collectedReceipts.push({
+            bookingId: b.bookingId,
+            legalEntityId: b.legalEntityId,
+            intentId: row.id,
+            receivedAmount: received,
+            receivedOn,
+          });
           tingeeReviewEntries.push({
             bookingId: b.bookingId,
             source: 'payment_collection',
@@ -330,8 +426,11 @@ export const financeBookingDepositMatches = defineQuery({
 
     const matches = matchBookingDepositCredits(input.bookings, bankLines, paidIntents);
     const cleanMatchKeys = new Set(matches.map((m) => `${m.bookingId}:${m.source}:${m.refId}`));
-    const pairedBankLineByIntentKey = new Map<string, string>();
-    const pairedBankLineKeys = new Set<string>();
+    const { pairedBankLineByIntentKey, pairedBankLineKeys } = pairTingeeReceiptsWithBankLines(
+      input.bookings,
+      collectedReceipts,
+      bankLines,
+    );
     for (const m of matches) {
       if (m.source === 'payment_collection' && m.pairedBankLineId) {
         pairedBankLineByIntentKey.set(`${m.bookingId}:${m.refId}`, m.pairedBankLineId);
@@ -350,7 +449,7 @@ export const financeBookingDepositMatches = defineQuery({
         if (line.valueDate < b.createdOn) continue;
         if (!codes.has(b.paymentCode.toUpperCase())) continue;
         if (cleanMatchKeys.has(`${b.bookingId}:bank_feed:${line.id}`)) continue;
-        // If this bank line is the paired settlement of the booking's clean payment_collection match, do not flag it as a duplicate exception.
+        // If this bank line is the paired settlement of a collected Tingee receipt (full or partial), do not list it again.
         if (pairedBankLineKeys.has(`${b.bookingId}:${line.id}`)) continue;
         const reason: FinanceBookingDepositReviewEntry['reason'] =
           line.ambiguous || codes.size > 1

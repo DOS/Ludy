@@ -648,6 +648,7 @@ export const bookingMailData = defineCommand({
         'deposit_expires_at',
         'deposit_dismissed_source',
         'deposit_dismissed_ref_id',
+        'deposit_dismissed_paired_ref_id',
         'created_at',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -688,17 +689,14 @@ export const bookingMailData = defineCommand({
           if (matchLookup.status !== 'ok' || matchLookup.value.truncated === true) {
             depositPayable = false;
           } else {
+            const dismissed = (source: string, refId: string) =>
+              (booking.deposit_dismissed_source === source && booking.deposit_dismissed_ref_id === refId) ||
+              (booking.deposit_dismissed_paired_ref_id !== null &&
+                booking.deposit_dismissed_source !== source &&
+                booking.deposit_dismissed_paired_ref_id === refId);
             const hasSignal =
-              matchLookup.value.matches.some(
-                (m) =>
-                  m.bookingId === input.bookingId &&
-                  !(booking.deposit_dismissed_source === m.source && booking.deposit_dismissed_ref_id === m.refId),
-              ) ||
-              (matchLookup.value.reviewEntries ?? []).some(
-                (e) =>
-                  e.bookingId === input.bookingId &&
-                  !(booking.deposit_dismissed_source === e.source && booking.deposit_dismissed_ref_id === e.refId),
-              );
+              matchLookup.value.matches.some((m) => m.bookingId === input.bookingId && !dismissed(m.source, m.refId)) ||
+              (matchLookup.value.reviewEntries ?? []).some((e) => e.bookingId === input.bookingId && !dismissed(e.source, e.refId));
             if (hasSignal) {
               depositPayable = false;
             }
@@ -959,29 +957,48 @@ async function hostBooking(
             'Không thể kiểm tra giao dịch đặt cọc lúc này; hãy kiểm tra khớp cọc trước khi hủy lịch hẹn',
           );
         }
+        const isDismissed = (source: string, refId: string) =>
+          (booking.deposit_dismissed_source === source && booking.deposit_dismissed_ref_id === refId) ||
+          (booking.deposit_dismissed_paired_ref_id !== null &&
+            booking.deposit_dismissed_source !== source &&
+            booking.deposit_dismissed_paired_ref_id === refId);
         const reviewItems = (lookup.value.reviewEntries ?? []).filter(
-          (e) =>
-            e.bookingId === booking.id &&
-            !(booking.deposit_dismissed_source === e.source && booking.deposit_dismissed_ref_id === e.refId),
+          (e) => e.bookingId === booking.id && !isDismissed(e.source, e.refId),
         );
         const candidates = lookup.value.matches.filter(
           (m) =>
             m.bookingId === booking.id &&
             money(m.amount).equals(money(booking.deposit_amount!)) &&
-            !(booking.deposit_dismissed_source === m.source && booking.deposit_dismissed_ref_id === m.refId),
+            !isDismissed(m.source, m.refId),
         );
         const allRefIds = [...new Set([...reviewItems.map((e) => e.refId), ...candidates.map((m) => m.refId)])];
         const claimedKeys = new Set<string>();
         if (allRefIds.length > 0) {
           const claimed = await ctx.trx
             .selectFrom('ludy_crm.booking')
-            .select(['id', 'deposit_status', 'deposit_proposed_source', 'deposit_proposed_ref_id', 'deposit_paid_source', 'deposit_paid_ref_id'])
+            .select([
+              'id',
+              'deposit_status',
+              'deposit_proposed_source',
+              'deposit_proposed_ref_id',
+              'deposit_paid_source',
+              'deposit_paid_ref_id',
+              'deposit_refund_credits',
+            ])
             .where('org_id', '=', ctx.orgId)
             .where('id', '<>', booking.id)
             .where((eb) =>
               eb.or([
                 eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', allRefIds)]),
                 eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', allRefIds)]),
+                eb.and([
+                  eb('deposit_status', '=', 'refund_marked'),
+                  eb('deposit_refund_credits', 'is not', null),
+                  sql<boolean>`EXISTS (
+                    SELECT 1 FROM pg_catalog.jsonb_array_elements(deposit_refund_credits) AS rc
+                    WHERE rc ->> 'refId' = ANY(${allRefIds}::text[])
+                  )`,
+                ]),
               ]),
             )
             .execute();
@@ -995,6 +1012,15 @@ async function hostBooking(
             }
             if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
               claimedKeys.add(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`);
+            }
+            if (Array.isArray(c.deposit_refund_credits)) {
+              for (const raw of c.deposit_refund_credits) {
+                if (raw && typeof raw === 'object' && 'source' in raw && 'refId' in raw) {
+                  const s = (raw as { source?: unknown }).source;
+                  const r = (raw as { refId?: unknown }).refId;
+                  if (typeof s === 'string' && typeof r === 'string') claimedKeys.add(`${s}:${r}`);
+                }
+              }
             }
           }
         }
