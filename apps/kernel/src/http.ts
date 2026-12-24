@@ -8888,11 +8888,9 @@ export function createHttpApp(deps: HttpDeps) {
           corsOrigin = cors.corsOrigin;
           if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
           const payload = await c.req.json().catch(() => null);
-          const webChatFallbackUtm = extractUtmFromUrl(
-            c.req.header('referer') ?? c.req.url,
-            c.req.header('referer'),
-            new URL(c.req.url).hostname,
-          );
+          // For embedded widgets, the HTTP Referer header is the embedding page itself (not an external referrer);
+          // extract only UTM query params from it and leave external referrerHost to the widget's document.referrer check.
+          const webChatFallbackUtm = extractUtmFromUrl(c.req.header('referer') ?? c.req.url, undefined);
           const sent = await webChatMessageSend(runtime, widgetKey, token, payload, webChatFallbackUtm);
           if (!sent) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
           return c.json(

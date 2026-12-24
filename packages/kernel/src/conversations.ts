@@ -1579,7 +1579,33 @@ export const conversationWebChatIngest = defineCommand({
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
     const webChatUtm = sanitizePublicUtmPayload(input);
-    if (conv && conv.attribution === null && hasAnyPublicUtm(webChatUtm)) {
+    const hasExplicitIncomingUtm = Boolean(
+      webChatUtm.utmSource || webChatUtm.utmMedium || webChatUtm.utmCampaign || webChatUtm.utmContent,
+    );
+    let existingHasExplicitUtm = false;
+    if (conv?.attribution) {
+      const existingParsed =
+        typeof conv.attribution === 'string'
+          ? (() => {
+              try {
+                return sanitizePublicUtmPayload(JSON.parse(conv.attribution) as Record<string, unknown>);
+              } catch {
+                return sanitizePublicUtmPayload(null);
+              }
+            })()
+          : sanitizePublicUtmPayload(conv.attribution as Record<string, unknown>);
+      existingHasExplicitUtm = Boolean(
+        existingParsed.utmSource ||
+          existingParsed.utmMedium ||
+          existingParsed.utmCampaign ||
+          existingParsed.utmContent,
+      );
+    }
+    if (
+      conv &&
+      ((conv.attribution === null && hasAnyPublicUtm(webChatUtm)) ||
+        (!existingHasExplicitUtm && hasExplicitIncomingUtm))
+    ) {
       await ctx.trx
         .updateTable('ludy_kernel.conversation')
         .set({ attribution: JSON.stringify(webChatUtm), updated_at: ctx.now })

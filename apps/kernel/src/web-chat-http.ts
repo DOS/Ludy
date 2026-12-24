@@ -885,7 +885,10 @@ export function renderWebChatWidgetScript(): string {
         if (document.referrer) {
           try {
             var refHost = new URL(document.referrer).hostname;
-            if (refHost) payload.referrer_host = refHost.slice(0, 253);
+            var ownHost = (window.location && window.location.hostname) || '';
+            if (refHost && refHost.toLowerCase() !== ownHost.toLowerCase()) {
+              payload.referrer_host = refHost.slice(0, 253);
+            }
           } catch (_refErr) {}
         }
       } catch (_utmErr) {}

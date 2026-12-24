@@ -612,27 +612,40 @@ export async function loadAttributionReport(
 
   const [leadsRes, dealsRes, revenueRes, totalLeadsRes, totalDealsRes, totalRevenueRes] = await Promise.all([
     sql<LeadAggRow>`
+      WITH canonical_touches AS (
+        SELECT DISTINCT ON (coalesce(p.duplicate_of, p.id))
+          coalesce(p.duplicate_of, p.id) AS canonical_party_id,
+          t.source_kind,
+          t.utm_source,
+          t.utm_medium,
+          t.utm_campaign,
+          CASE WHEN t.source_kind = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id
+        FROM ludy_crm.attribution_touch t
+        JOIN ludy_kernel.party p
+          ON p.org_id = t.org_id
+         AND p.id = t.party_id
+        WHERE t.org_id = ${ctx.orgId}::uuid
+          AND t.deal_id IS NULL
+          AND t.touch_role = ${input.model}
+          AND t.touched_at >= ${fromDate}
+          AND t.touched_at <= ${toDate}
+        ORDER BY
+          coalesce(p.duplicate_of, p.id),
+          CASE WHEN ${input.model} = 'first' THEN t.touched_at END ASC,
+          CASE WHEN ${input.model} = 'last' THEN t.touched_at END DESC,
+          t.id ASC
+      )
       SELECT
-        t.source_kind,
-        t.utm_source,
-        t.utm_medium,
-        t.utm_campaign,
-        CASE WHEN t.source_kind = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END AS meta_ref_id,
-        pg_catalog.count(DISTINCT t.party_id)::int AS leads
-      FROM ludy_crm.attribution_touch t
-      WHERE t.org_id = ${ctx.orgId}::uuid
-        AND t.deal_id IS NULL
-        AND t.touch_role = ${input.model}
-        AND t.touched_at >= ${fromDate}
-        AND t.touched_at <= ${toDate}
-        AND (${sourceKindFilter}::text IS NULL OR t.source_kind = ${sourceKindFilter}::text)
-      GROUP BY
-        t.source_kind,
-        t.utm_source,
-        t.utm_medium,
-        t.utm_campaign,
-        CASE WHEN t.source_kind = 'meta_ads' AND t.utm_campaign IS NULL THEN t.source_ref_id ELSE NULL END
-      ORDER BY leads DESC, t.source_kind ASC
+        ct.source_kind,
+        ct.utm_source,
+        ct.utm_medium,
+        ct.utm_campaign,
+        ct.meta_ref_id,
+        pg_catalog.count(*)::int AS leads
+      FROM canonical_touches ct
+      WHERE (${sourceKindFilter}::text IS NULL OR ct.source_kind = ${sourceKindFilter}::text)
+      GROUP BY ct.source_kind, ct.utm_source, ct.utm_medium, ct.utm_campaign, ct.meta_ref_id
+      ORDER BY leads DESC, ct.source_kind ASC
       LIMIT ${sqlGroupLimit}
     `.execute(ctx.trx),
     sql<DealAggRow>`
@@ -697,14 +710,27 @@ export async function loadAttributionReport(
       LIMIT ${sqlGroupLimit}
     `.execute(ctx.trx),
     sql<{ leads: number }>`
-      SELECT pg_catalog.count(DISTINCT t.party_id)::int AS leads
-      FROM ludy_crm.attribution_touch t
-      WHERE t.org_id = ${ctx.orgId}::uuid
-        AND t.deal_id IS NULL
-        AND t.touch_role = ${input.model}
-        AND t.touched_at >= ${fromDate}
-        AND t.touched_at <= ${toDate}
-        AND (${sourceKindFilter}::text IS NULL OR t.source_kind = ${sourceKindFilter}::text)
+      WITH canonical_touches AS (
+        SELECT DISTINCT ON (coalesce(p.duplicate_of, p.id))
+          t.source_kind
+        FROM ludy_crm.attribution_touch t
+        JOIN ludy_kernel.party p
+          ON p.org_id = t.org_id
+         AND p.id = t.party_id
+        WHERE t.org_id = ${ctx.orgId}::uuid
+          AND t.deal_id IS NULL
+          AND t.touch_role = ${input.model}
+          AND t.touched_at >= ${fromDate}
+          AND t.touched_at <= ${toDate}
+        ORDER BY
+          coalesce(p.duplicate_of, p.id),
+          CASE WHEN ${input.model} = 'first' THEN t.touched_at END ASC,
+          CASE WHEN ${input.model} = 'last' THEN t.touched_at END DESC,
+          t.id ASC
+      )
+      SELECT pg_catalog.count(*)::int AS leads
+      FROM canonical_touches ct
+      WHERE (${sourceKindFilter}::text IS NULL OR ct.source_kind = ${sourceKindFilter}::text)
     `.execute(ctx.trx),
     sql<{ deals: number; won_deals: number }>`
       SELECT
@@ -750,7 +776,8 @@ export async function loadAttributionReport(
     byCurrency: Map<string, DecimalValue>;
   }
   const campaignSpendByCanonical = new Map<string, CampaignSpendEntry>();
-  const campaignSpendByLookupKey = new Map<string, CampaignSpendEntry>();
+  const campaignSpendById = new Map<string, CampaignSpendEntry>();
+  const campaignSpendByName = new Map<string, Map<string, CampaignSpendEntry>>();
   const adIdToCampaign = new Map<string, { lookupKey: string; displayCampaign: string }>();
 
   // Optional cross-module spend & ROAS read strictly via ctx.query (ADR-0031, zero cross-schema SQL).
@@ -775,8 +802,15 @@ export async function loadAttributionReport(
             campaignSpendByCanonical.set(canonicalKey, entry);
           }
           entry.byCurrency.set(row.currency, (entry.byCurrency.get(row.currency) ?? money('0')).plus(spendVal));
-          if (idKey && !campaignSpendByLookupKey.has(idKey)) campaignSpendByLookupKey.set(idKey, entry);
-          if (nameKey && !campaignSpendByLookupKey.has(nameKey)) campaignSpendByLookupKey.set(nameKey, entry);
+          if (idKey && !campaignSpendById.has(idKey)) campaignSpendById.set(idKey, entry);
+          if (nameKey) {
+            let byCanonical = campaignSpendByName.get(nameKey);
+            if (!byCanonical) {
+              byCanonical = new Map();
+              campaignSpendByName.set(nameKey, byCanonical);
+            }
+            byCanonical.set(canonicalKey, entry);
+          }
         }
         for (const link of adsRes.value.adToCampaign ?? []) {
           const adKey = link.externalAdId.trim().toLowerCase();
@@ -887,18 +921,27 @@ export async function loadAttributionReport(
   });
 
   // Allocate each matched ad campaign's spend at most once across rows (highest-converting row first) to prevent double-counting.
+  // When multiple external campaigns share an identical display name, skip ambiguous name-only matching so ROAS is never overstated.
   const allocatedCampaigns = new Set<string>();
+  const filteredAdSpendMap = new Map<string, DecimalValue>();
   const allRows: AttributionChannelRow[] = [];
 
   for (const bucket of sortedBuckets) {
     const revenueByCurrency = sortRevenueByCurrency(bucket.revenueMap);
     const matchedSpendMap = new Map<string, DecimalValue>();
     if (hasConnectedAds && bucket.campaignLookupKey) {
-      const campaignEntry = campaignSpendByLookupKey.get(bucket.campaignLookupKey);
+      let campaignEntry = campaignSpendById.get(bucket.campaignLookupKey);
+      if (!campaignEntry) {
+        const byName = campaignSpendByName.get(bucket.campaignLookupKey);
+        if (byName && byName.size === 1) {
+          campaignEntry = [...byName.values()][0];
+        }
+      }
       if (campaignEntry && !allocatedCampaigns.has(campaignEntry.canonicalKey)) {
         allocatedCampaigns.add(campaignEntry.canonicalKey);
         for (const [curr, amt] of campaignEntry.byCurrency.entries()) {
           matchedSpendMap.set(curr, amt);
+          filteredAdSpendMap.set(curr, (filteredAdSpendMap.get(curr) ?? money('0')).plus(amt));
         }
       }
     }
@@ -946,7 +989,7 @@ export async function loadAttributionReport(
       wonDeals: totalWonDeals,
       conversionPct: safeConversionPct(totalWonDeals, totalLeads),
       revenueByCurrency: sortRevenueByCurrency(totalRevenueMap),
-      adSpendByCurrency: sortSpendByCurrency(totalAdSpendMap),
+      adSpendByCurrency: sortSpendByCurrency(sourceKindFilter === null ? totalAdSpendMap : filteredAdSpendMap),
     },
     rows,
     truncated,

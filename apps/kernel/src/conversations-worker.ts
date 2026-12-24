@@ -38,7 +38,6 @@ import {
   LANDING_PAGE_PROVIDER,
   WEB_CHAT_PROVIDER,
   conversationAttachmentMaxBytes,
-  hasAnyPublicUtm,
   sanitizePublicUtmPayload,
   zConversationBioInquiryIngest,
   zConversationLandingPageLeadIngest,
@@ -380,7 +379,10 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
           { actor: SYSTEM, orgId },
         );
         const msgUtm = sanitizePublicUtmPayload(webChatMsg);
-        const shouldRecordWebChatTouch = Boolean(done.createdConversation) || hasAnyPublicUtm(msgUtm);
+        const hasExplicitUtm = Boolean(
+          msgUtm.utmSource || msgUtm.utmMedium || msgUtm.utmCampaign || msgUtm.utmContent,
+        );
+        const shouldRecordWebChatTouch = Boolean(done.createdConversation) || hasExplicitUtm;
         if (done.partyId && shouldRecordWebChatTouch && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
           try {
             await deps.runtime.execute(

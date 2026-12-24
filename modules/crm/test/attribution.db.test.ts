@@ -430,4 +430,117 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     expect(rowUnmapped.adSpendByCurrency).toEqual([]);
     expect(rowUnmapped.roasByCurrency).toEqual([]);
   });
+
+  it('preserves web chat UTMs across referrer-only follow-up messages and upgrades referrer-only conversations when explicit UTMs arrive', async () => {
+    const { orgId, owner } = await seedOrg();
+    const widgetId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.web_chat_widget (org_id, widget_key, enabled, created_by, updated_by)
+         VALUES ($1, $2, true, $3, $3) RETURNING id`,
+        [orgId, `wc_${randomUUID().replace(/-/g, '')}`, owner],
+      )
+    ).rows[0]!.id;
+
+    // 1. First message with explicit UTMs -> link contact -> record_from_conversation
+    const sessionA = randomUUID();
+    const firstMsg = await workerRt.execute<{ stored: number; conversationId: string | null; partyId: string | null; createdConversation: boolean }>(
+      'kernel.conversation.web_chat_ingest',
+      {
+        widgetId,
+        sessionId: sessionA,
+        clientMessageId: randomUUID(),
+        sourceKind: 'embed',
+        message: 'Xin chào từ chiến dịch Tết',
+        sentAt: new Date().toISOString(),
+        utmSource: 'facebook',
+        utmMedium: 'cpc',
+        utmCampaign: 'tet_webchat',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    expect(firstMsg.createdConversation).toBe(true);
+    expect(firstMsg.conversationId).toBeTruthy();
+
+    const contact = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Hùng', email: 'hung@attr.test' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.conversation.link_contact',
+      { conversationId: firstMsg.conversationId!, partyId: contact.partyId },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.attribution.record_from_conversation',
+      { conversationId: firstMsg.conversationId!, partyId: contact.partyId },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 2. Follow-up message on another page with ONLY referrerHost (no explicit UTM tags):
+    //    createdConversation is false, conversation.attribution keeps tet_webchat, and last-touch stays intact.
+    const followUp = await workerRt.execute<{ stored: number; conversationId: string | null; partyId: string | null; createdConversation: boolean }>(
+      'kernel.conversation.web_chat_ingest',
+      {
+        widgetId,
+        sessionId: sessionA,
+        clientMessageId: randomUUID(),
+        sourceKind: 'embed',
+        message: 'Cho mình hỏi thêm bảng giá',
+        sentAt: new Date(Date.now() + 1000).toISOString(),
+        referrerHost: 'shop.example.vn',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    expect(followUp.createdConversation).toBe(false);
+    expect(followUp.partyId).toBe(contact.partyId);
+
+    const lastTouch = (
+      await adminPool.query<{ utm_campaign: string | null; utm_source: string | null }>(
+        `SELECT utm_campaign, utm_source FROM ludy_crm.attribution_touch
+         WHERE org_id = $1 AND party_id = $2 AND deal_id IS NULL AND touch_role = 'last'`,
+        [orgId, contact.partyId],
+      )
+    ).rows[0]!;
+    expect(lastTouch.utm_campaign).toBe('tet_webchat');
+    expect(lastTouch.utm_source).toBe('facebook');
+
+    // 3. Referrer-only first message is upgraded when a subsequent message carries explicit UTMs.
+    const sessionB = randomUUID();
+    const refFirst = await workerRt.execute<{ conversationId: string | null }>(
+      'kernel.conversation.web_chat_ingest',
+      {
+        widgetId,
+        sessionId: sessionB,
+        clientMessageId: randomUUID(),
+        sourceKind: 'embed',
+        message: 'Mình tìm thấy qua Google',
+        sentAt: new Date().toISOString(),
+        referrerHost: 'google.com',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    await workerRt.execute(
+      'kernel.conversation.web_chat_ingest',
+      {
+        widgetId,
+        sessionId: sessionB,
+        clientMessageId: randomUUID(),
+        sourceKind: 'embed',
+        message: 'Quay lại từ link khuyến mãi',
+        sentAt: new Date(Date.now() + 1000).toISOString(),
+        utmSource: 'zalo',
+        utmCampaign: 'flash_sale',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    const convB = (
+      await adminPool.query<{ attribution: { utmSource?: string; utmCampaign?: string } | null }>(
+        `SELECT attribution FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`,
+        [orgId, refFirst.conversationId],
+      )
+    ).rows[0]!;
+    expect(convB.attribution?.utmSource).toBe('zalo');
+    expect(convB.attribution?.utmCampaign).toBe('flash_sale');
+  });
 });
