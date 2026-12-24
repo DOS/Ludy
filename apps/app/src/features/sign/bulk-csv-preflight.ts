@@ -117,13 +117,22 @@ export interface BuildPreflightErrorCsvInput {
   readonly locale: 'vi' | 'en';
   readonly formatIssue: (issue: BulkPreflightRowIssue) => string;
   readonly rawTable?: ParsedCsv | null | undefined;
+  readonly columnMapping?: readonly (BulkTargetField | null)[] | undefined;
   readonly mergeVariables?: readonly string[] | undefined;
+}
+
+export interface CleanBulkOptions {
+  readonly mergeVariables?: readonly string[] | undefined;
+  readonly requireMergeValues?: boolean | undefined;
 }
 
 const PHONE_DIGIT_PATTERN = /\d/g;
 const PHONE_ALLOWED_CHARS = /^[+\d\s().-]+$/;
 // OWASP CSV formula injection triggers: leading =, +, -, @, tab, CR, or any leading whitespace before them.
 const FORMULA_INJECTION_PREFIX = /^\s*[=+\-@\t\r]/;
+// Plain signed numbers and international E.164/spaced phone numbers (matching sign-bulk-csv.ts) stay unprefixed
+// so error-row CSVs can be edited and re-uploaded cleanly without introducing literal leading apostrophes.
+export const PLAIN_SIGNED_VALUE = /^(?:[+-]\d+(?:\.\d+)?|\+\d+(?: \d+)+)$/;
 
 function isValidDedupeEmail(normalizedEmail: string | null): normalizedEmail is string {
   return Boolean(normalizedEmail && normalizedEmail.length <= 320 && isMailAddress(normalizedEmail));
@@ -143,8 +152,57 @@ export function hasExtraWhitespace(value: string, allowNewlines = false): boolea
 }
 
 export function escapePreflightCsvCell(value: string): string {
-  const neutralized = FORMULA_INJECTION_PREFIX.test(value) ? `'${value}` : value;
+  const needsNeutralization = FORMULA_INJECTION_PREFIX.test(value) && !PLAIN_SIGNED_VALUE.test(value);
+  const neutralized = needsNeutralization ? `'${value}` : value;
   return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+function hasNonDuplicateBlockingError(entry: {
+  readonly sanitizedName: string;
+  readonly sanitizedPhone: string | null;
+  readonly rawMergeValues: Readonly<Record<string, string>>;
+  readonly mergeVariables: readonly string[];
+  readonly requireMergeValues: boolean;
+}): boolean {
+  if (!entry.sanitizedName || entry.sanitizedName.length > 200) return true;
+  if (entry.sanitizedPhone && entry.sanitizedPhone.length > 40) return true;
+  for (const varKey of entry.mergeVariables) {
+    const cleaned = sanitizeBulkMergeValue(entry.rawMergeValues[varKey] ?? '');
+    if (cleaned.value.length > SIGN_DOCX_MAX_VAR_VALUE_CHARS) return true;
+    if (entry.requireMergeValues && !cleaned.value) return true;
+  }
+  return false;
+}
+
+function selectKeptRowIndexByEmail(
+  candidates: ReadonlyArray<{
+    readonly rowIndex: number;
+    readonly normalizedEmail: string | null;
+    readonly hasOtherBlockingError: boolean;
+  }>,
+): Map<string, number> {
+  const kept = new Map<string, { rowIndex: number; hasOtherBlockingError: boolean }>();
+  for (const c of candidates) {
+    if (!isValidDedupeEmail(c.normalizedEmail)) continue;
+    const existing = kept.get(c.normalizedEmail);
+    if (!existing) {
+      kept.set(c.normalizedEmail, {
+        rowIndex: c.rowIndex,
+        hasOtherBlockingError: c.hasOtherBlockingError,
+      });
+    } else if (existing.hasOtherBlockingError && !c.hasOtherBlockingError) {
+      // Prefer the first row without blocking errors so 1-click deduplication does not drop a valid row in favor of a broken one.
+      kept.set(c.normalizedEmail, {
+        rowIndex: c.rowIndex,
+        hasOtherBlockingError: false,
+      });
+    }
+  }
+  const result = new Map<string, number>();
+  for (const [email, winner] of kept.entries()) {
+    result.set(email, winner.rowIndex);
+  }
+  return result;
 }
 
 function resolveMappedColumnIndices(
@@ -213,8 +271,6 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
     }
   }
 
-  const firstEmailRow = new Map<string, number>();
-
   const preliminary = input.rows.map((row, offset) => {
     const rawCells = hasRawTable ? (input.rawTable?.rows[offset] ?? []) : null;
     const rawName = rawCells && nameColIdx >= 0 ? (rawCells[nameColIdx] ?? '') : row.name;
@@ -235,9 +291,13 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
     const effectivePhoneRaw = isNumericXlsxPhone ? row.phone : rawPhone;
     const sanitizedPhone = cleanSingleLineBulkCell(effectivePhoneRaw) || null;
 
-    if (isValidDedupeEmail(sanitizedEmail) && !firstEmailRow.has(sanitizedEmail)) {
-      firstEmailRow.set(sanitizedEmail, row.rowIndex);
-    }
+    const hasOtherBlockingError = hasNonDuplicateBlockingError({
+      sanitizedName,
+      sanitizedPhone,
+      rawMergeValues,
+      mergeVariables: input.mergeVariables,
+      requireMergeValues: input.requireMergeValues,
+    });
 
     return {
       row,
@@ -249,8 +309,17 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
       sanitizedName,
       sanitizedEmail,
       sanitizedPhone,
+      hasOtherBlockingError,
     };
   });
+
+  const keptEmailRow = selectKeptRowIndexByEmail(
+    preliminary.map((entry) => ({
+      rowIndex: entry.row.rowIndex,
+      normalizedEmail: entry.sanitizedEmail,
+      hasOtherBlockingError: entry.hasOtherBlockingError,
+    })),
+  );
 
   let duplicateEmailRows = 0;
   let extraWhitespaceRows = 0;
@@ -343,10 +412,10 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
           detail: sanitizedEmail,
         });
       } else {
-        const firstIdx = firstEmailRow.get(sanitizedEmail);
-        if (firstIdx !== undefined && firstIdx !== row.rowIndex) {
+        const keptIdx = keptEmailRow.get(sanitizedEmail);
+        if (keptIdx !== undefined && keptIdx !== row.rowIndex) {
           isDuplicateRepeat = true;
-          duplicateOfRowIndex = firstIdx;
+          duplicateOfRowIndex = keptIdx;
           duplicateEmailRows += 1;
           errors.push({
             rowIndex: row.rowIndex,
@@ -355,7 +424,7 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
             field: 'email',
             autoFixable: true,
             detail: sanitizedEmail,
-            duplicateOfRowIndex: firstIdx,
+            duplicateOfRowIndex: keptIdx,
           });
         }
       }
@@ -475,16 +544,14 @@ export function analyzeBulkPreflight(input: BulkPreflightInput): BulkPreflightRe
 export function cleanBulkParsedTable(
   table: ParsedCsv,
   columnMapping: readonly (BulkTargetField | null)[],
+  options: CleanBulkOptions = {},
 ): CleanBulkTableResult {
-  const emailColIdx = columnMapping.lastIndexOf('email');
-  const seenEmails = new Set<string>();
-  const keptRows: string[][] = [];
-  const keptNumeric: boolean[][] = [];
-  let trimmedCells = 0;
-  let trimmedRows = 0;
-  let removedDuplicateRows = 0;
+  const mergeVariables = options.mergeVariables ?? [];
+  const requireMergeValues = options.requireMergeValues ?? false;
+  const resolved = resolveMappedColumnIndices(columnMapping, mergeVariables);
+  const { nameColIdx, emailColIdx, phoneColIdx, mergeColIdxByVar } = resolved;
 
-  table.rows.forEach((cells, rowIdx) => {
+  const prepared = table.rows.map((cells, rowIdx) => {
     let rowTrimmedCount = 0;
     const width = Math.max(table.header.length, cells.length);
     const cleanedCells: string[] = [];
@@ -504,26 +571,65 @@ export function cleanBulkParsedTable(
       cleanedCells.push(next);
     }
 
-    if (emailColIdx >= 0) {
-      const normalizedEmail = cleanSingleLineBulkCell(cleanedCells[emailColIdx] ?? '').toLowerCase();
-      if (isValidDedupeEmail(normalizedEmail)) {
-        if (seenEmails.has(normalizedEmail)) {
-          removedDuplicateRows += 1;
-          return;
-        }
-        seenEmails.add(normalizedEmail);
+    const normalizedEmail =
+      emailColIdx >= 0 ? cleanSingleLineBulkCell(cleanedCells[emailColIdx] ?? '').toLowerCase() || null : null;
+    const sanitizedName = nameColIdx >= 0 ? cleanSingleLineBulkCell(cleanedCells[nameColIdx] ?? '') : '';
+    const sanitizedPhone = phoneColIdx >= 0 ? cleanSingleLineBulkCell(cleanedCells[phoneColIdx] ?? '') || null : null;
+    const rawMergeValues: Record<string, string> = {};
+    for (const varKey of mergeVariables) {
+      const colIdx = mergeColIdxByVar.get(varKey);
+      rawMergeValues[varKey] = colIdx !== undefined ? (cleanedCells[colIdx] ?? '') : '';
+    }
+    const hasOtherBlockingError = hasNonDuplicateBlockingError({
+      sanitizedName: nameColIdx >= 0 ? sanitizedName : 'mapped',
+      sanitizedPhone,
+      rawMergeValues,
+      mergeVariables,
+      requireMergeValues,
+    });
+
+    return {
+      rowIdx,
+      rowIndex: rowIdx + 1,
+      cleanedCells,
+      rowTrimmedCount,
+      normalizedEmail,
+      hasOtherBlockingError,
+    };
+  });
+
+  const keptEmailRow = selectKeptRowIndexByEmail(
+    prepared.map((p) => ({
+      rowIndex: p.rowIndex,
+      normalizedEmail: p.normalizedEmail,
+      hasOtherBlockingError: p.hasOtherBlockingError,
+    })),
+  );
+
+  const keptRows: string[][] = [];
+  const keptNumeric: boolean[][] = [];
+  let trimmedCells = 0;
+  let trimmedRows = 0;
+  let removedDuplicateRows = 0;
+
+  for (const item of prepared) {
+    if (isValidDedupeEmail(item.normalizedEmail)) {
+      const winnerIdx = keptEmailRow.get(item.normalizedEmail);
+      if (winnerIdx !== undefined && winnerIdx !== item.rowIndex) {
+        removedDuplicateRows += 1;
+        continue;
       }
     }
 
-    if (rowTrimmedCount > 0) {
+    if (item.rowTrimmedCount > 0) {
       trimmedRows += 1;
-      trimmedCells += rowTrimmedCount;
+      trimmedCells += item.rowTrimmedCount;
     }
-    keptRows.push(cleanedCells);
+    keptRows.push(item.cleanedCells);
     if (table.numeric) {
-      keptNumeric.push([...(table.numeric[rowIdx] ?? [])]);
+      keptNumeric.push([...(table.numeric[item.rowIdx] ?? [])]);
     }
-  });
+  }
 
   const nextTable: ParsedCsv = {
     header: [...table.header],
@@ -543,15 +649,14 @@ export function cleanBulkParsedTable(
   };
 }
 
-export function cleanBulkDraftRows(rows: readonly BulkDraftRowInput[]): CleanBulkDraftRowsResult {
-  const seenEmails = new Set<string>();
-  const kept: BulkDraftRowInput[] = [];
-  const removedCrmPartyIds: string[] = [];
-  let trimmedFields = 0;
-  let trimmedRows = 0;
-  let removedDuplicateRows = 0;
+export function cleanBulkDraftRows(
+  rows: readonly BulkDraftRowInput[],
+  options: CleanBulkOptions = {},
+): CleanBulkDraftRowsResult {
+  const mergeVariables = options.mergeVariables ?? [];
+  const requireMergeValues = options.requireMergeValues ?? false;
 
-  for (const row of rows) {
+  const prepared = rows.map((row) => {
     let rowTrimmedCount = 0;
     const nextName = cleanSingleLineBulkCell(row.name);
     if (nextName !== row.name) rowTrimmedCount += 1;
@@ -569,30 +674,65 @@ export function cleanBulkDraftRows(rows: readonly BulkDraftRowInput[]): CleanBul
       nextMergeValues[k] = cleaned;
     }
 
-    const normalizedEmail = nextEmail.toLowerCase();
-    if (isValidDedupeEmail(normalizedEmail)) {
-      if (seenEmails.has(normalizedEmail)) {
+    const normalizedEmail = nextEmail.toLowerCase() || null;
+    const hasOtherBlockingError = hasNonDuplicateBlockingError({
+      sanitizedName: nextName,
+      sanitizedPhone: nextPhone || null,
+      rawMergeValues: nextMergeValues,
+      mergeVariables,
+      requireMergeValues,
+    });
+
+    return {
+      row,
+      rowTrimmedCount,
+      nextName,
+      nextEmail,
+      nextPhone,
+      nextMergeValues,
+      normalizedEmail,
+      hasOtherBlockingError,
+    };
+  });
+
+  const keptEmailRow = selectKeptRowIndexByEmail(
+    prepared.map((p) => ({
+      rowIndex: p.row.rowIndex,
+      normalizedEmail: p.normalizedEmail,
+      hasOtherBlockingError: p.hasOtherBlockingError,
+    })),
+  );
+
+  const kept: BulkDraftRowInput[] = [];
+  const removedCrmPartyIds: string[] = [];
+  let trimmedFields = 0;
+  let trimmedRows = 0;
+  let removedDuplicateRows = 0;
+
+  for (const item of prepared) {
+    if (isValidDedupeEmail(item.normalizedEmail)) {
+      const winnerIdx = keptEmailRow.get(item.normalizedEmail);
+      if (winnerIdx !== undefined && winnerIdx !== item.row.rowIndex) {
         removedDuplicateRows += 1;
-        if (row.crmPartyId) {
-          removedCrmPartyIds.push(row.crmPartyId);
+        if (item.row.crmPartyId) {
+          removedCrmPartyIds.push(item.row.crmPartyId);
         }
         continue;
       }
-      seenEmails.add(normalizedEmail);
     }
 
-    if (rowTrimmedCount > 0) {
+    if (item.rowTrimmedCount > 0) {
       trimmedRows += 1;
-      trimmedFields += rowTrimmedCount;
+      trimmedFields += item.rowTrimmedCount;
     }
 
     kept.push({
-      ...row,
+      ...item.row,
       rowIndex: kept.length + 1,
-      name: nextName,
-      email: nextEmail,
-      phone: nextPhone,
-      mergeValues: nextMergeValues,
+      name: item.nextName,
+      email: item.nextEmail,
+      phone: item.nextPhone,
+      mergeValues: item.nextMergeValues,
     });
   }
 
@@ -614,6 +754,7 @@ export function buildPreflightErrorRowsCsv(input: BuildPreflightErrorCsvInput): 
   const lines: string[] = [];
 
   if (input.rawTable) {
+    const phoneColIdx = input.columnMapping ? input.columnMapping.lastIndexOf('phone') : -1;
     const header = [rowColHeader, issuesColHeader, ...input.rawTable.header];
     lines.push(header.map(escapePreflightCsvCell).join(','));
 
@@ -623,7 +764,17 @@ export function buildPreflightErrorRowsCsv(input: BuildPreflightErrorCsvInput): 
       const values = [
         String(row.rowIndex),
         issuesText,
-        ...input.rawTable.header.map((_, colIdx) => rawCells[colIdx] ?? ''),
+        ...input.rawTable.header.map((_, colIdx) => {
+          // Preserve restored leading zero for XLSX numeric phone cells so re-uploading the CSV keeps valid VN phone numbers.
+          if (
+            colIdx === phoneColIdx &&
+            input.rawTable?.numeric?.[row.rawRowOffset]?.[colIdx] === true &&
+            row.phone
+          ) {
+            return row.phone;
+          }
+          return rawCells[colIdx] ?? '';
+        }),
       ];
       lines.push(values.map(escapePreflightCsvCell).join(','));
     }

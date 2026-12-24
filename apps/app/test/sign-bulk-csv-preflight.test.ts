@@ -19,6 +19,7 @@ import { catalog } from '../src/i18n/runtime.ts';
 import type { ParsedCsv } from '../src/lib/contact-csv.ts';
 import {
   buildMappedBulkDraftRows,
+  parseBulkSpreadsheetFile,
   type BulkDraftRowInput,
   type BulkTargetField,
 } from '../src/lib/sign-bulk-csv.ts';
@@ -369,6 +370,38 @@ describe('bulk-csv-preflight pure analyzer & 1-click cleanup (#12412)', () => {
     expect(cleanedDrafts.removedDuplicateRows).toBe(1);
     expect(cleanedDrafts.keptRows).toBe(5);
   });
+
+  it('prefers keeping the first valid row over an earlier broken duplicate row', () => {
+    const table: ParsedCsv = {
+      header: ['Name', 'Email'],
+      rows: [
+        ['', 'alice@example.com'],
+        ['Alice Nguyen', 'ALICE@example.com'],
+        ['Alice Third', 'alice@example.com'],
+      ],
+    };
+    const mapping: (BulkTargetField | null)[] = ['name', 'email'];
+    const draftRows = buildMappedBulkDraftRows(table, mapping, []);
+
+    const report = analyzeBulkPreflight({
+      rows: draftRows,
+      rawTable: table,
+      columnMapping: mapping,
+      deliveryMode: 'email',
+      requireEmailOtp: false,
+      mergeVariables: [],
+      requireMergeValues: false,
+    });
+    expect(report.rows[0]?.isDuplicateRepeat).toBe(true);
+    expect(report.rows[0]?.duplicateOfRowIndex).toBe(2);
+    expect(report.rows[1]?.isDuplicateRepeat).toBe(false);
+    expect(report.rows[2]?.isDuplicateRepeat).toBe(true);
+    expect(report.rows[2]?.duplicateOfRowIndex).toBe(2);
+
+    const cleaned = cleanBulkParsedTable(table, mapping);
+    expect(cleaned.removedDuplicateRows).toBe(2);
+    expect(cleaned.table.rows).toEqual([['Alice Nguyen', 'ALICE@example.com']]);
+  });
 });
 
 describe('RFC 4180 formula-injection-safe error CSV export (#12412)', () => {
@@ -382,6 +415,12 @@ describe('RFC 4180 formula-injection-safe error CSV export (#12412)', () => {
     expect(escapePreflightCsvCell(' \t=1+1')).toBe('"\' \t=1+1"');
     expect(escapePreflightCsvCell('\u00A0=1+1')).toBe('"\'\u00A0=1+1"');
     expect(escapePreflightCsvCell(' =HYPERLINK("http://evil")')).toBe('"\' =HYPERLINK(""http://evil"")"');
+    expect(escapePreflightCsvCell(' -500000')).toBe('"\' -500000"');
+    // Plain signed phones and amounts stay unprefixed so exported CSVs round-trip cleanly on re-upload
+    expect(escapePreflightCsvCell('+84901234567')).toBe('"+84901234567"');
+    expect(escapePreflightCsvCell('+84 901 234 567')).toBe('"+84 901 234 567"');
+    expect(escapePreflightCsvCell('-500000')).toBe('"-500000"');
+    expect(escapePreflightCsvCell('-12.50')).toBe('"-12.50"');
     expect(escapePreflightCsvCell('  Plain leading spaces')).toBe('"  Plain leading spaces"');
     expect(escapePreflightCsvCell('Normal "quoted", value')).toBe('"Normal ""quoted"", value"');
     expect(escapePreflightCsvCell('')).toBe('""');
@@ -461,7 +500,50 @@ describe('RFC 4180 formula-injection-safe error CSV export (#12412)', () => {
     const lines = csv.slice(1).split('\r\n').filter(Boolean);
     expect(lines).toHaveLength(2);
     expect(lines[0]).toBe('"Dòng","Lỗi cần sửa","Họ và tên","Email","Số điện thoại","ten_cong_ty"');
-    expect(lines[1]).toBe('"2","missing_email; missing_merge_var","\'=IMPORTXML(""http://evil"")","","\'+84901234567",""');
+    expect(lines[1]).toBe('"2","missing_email; missing_merge_var","\'=IMPORTXML(""http://evil"")","","+84901234567",""');
+  });
+
+  it('preserves restored XLSX leading-zero phone numbers and round-trips signed phones/amounts cleanly on re-upload', async () => {
+    const xlsxTable: ParsedCsv = {
+      header: ['Name', 'Email', 'Phone', 'Amount'],
+      rows: [
+        ['Alice', 'bad-email', '901234567', '-500000'],
+        ['Bob', 'bad-email-2', '+84 901 234 567', '+120000'],
+      ],
+      numeric: [
+        [false, false, true, false],
+        [false, false, false, false],
+      ],
+    };
+    const mapping: (BulkTargetField | null)[] = ['name', 'email', 'phone', 'var:so_tien'];
+    const draftRows = buildMappedBulkDraftRows(xlsxTable, mapping, ['so_tien']);
+    expect(draftRows[0]?.phone).toBe('0901234567');
+
+    const report = analyzeBulkPreflight({
+      rows: draftRows,
+      rawTable: xlsxTable,
+      columnMapping: mapping,
+      deliveryMode: 'email',
+      requireEmailOtp: false,
+      mergeVariables: ['so_tien'],
+      requireMergeValues: true,
+    });
+
+    const csv = buildPreflightErrorRowsCsv({
+      report,
+      locale: 'en',
+      formatIssue: (issue) => issue.code,
+      rawTable: xlsxTable,
+      columnMapping: mapping,
+    });
+
+    // Re-parse the exported CSV as a user would after fixing the emails
+    const reparsed = await parseBulkSpreadsheetFile(new File([csv], 'errors.csv', { type: 'text/csv' }));
+    expect(reparsed.header).toEqual(['Row', 'Issues to fix', 'Name', 'Email', 'Phone', 'Amount']);
+    expect(reparsed.rows[0]?.[4]).toBe('0901234567');
+    expect(reparsed.rows[0]?.[5]).toBe('-500000');
+    expect(reparsed.rows[1]?.[4]).toBe('+84 901 234 567');
+    expect(reparsed.rows[1]?.[5]).toBe('+120000');
   });
 });
 

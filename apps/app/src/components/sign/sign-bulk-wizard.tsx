@@ -45,6 +45,7 @@ import {
   buildPreflightErrorRowsCsv,
   cleanBulkDraftRows,
   cleanBulkParsedTable,
+  cleanSingleLineBulkCell,
 } from '../../features/sign/bulk-csv-preflight.ts';
 import {
   BulkFileParseError,
@@ -140,7 +141,7 @@ export function SignBulkWizard({
   const [previewPage, setPreviewPage] = useState(0);
   const [selectedCrmIds, setSelectedCrmIds] = useState<string[]>([]);
   const [selectedCrmContactsMap, setSelectedCrmContactsMap] = useState<Record<string, CrmContactCandidate>>({});
-  const [crmCleanedContacts, setCrmCleanedContacts] = useState<Record<string, CrmContactCandidate>>({});
+  const [crmTrimmedIds, setCrmTrimmedIds] = useState<string[]>([]);
   const [crmMergeOverrides, setCrmMergeOverrides] = useState<Record<string, Record<string, string>>>({});
 
   const [batchTitle, setBatchTitle] = useState('');
@@ -320,22 +321,24 @@ export function SignBulkWizard({
 
   const selectedCrmRows = useMemo<BulkDraftRowInput[]>(() => {
     const byId = new Map(crmContacts.map((c) => [c.id, c]));
+    const trimmedSet = new Set(crmTrimmedIds);
     return selectedCrmIds
       .map((id, idx): BulkDraftRowInput | null => {
-        const contact = crmCleanedContacts[id] ?? byId.get(id) ?? selectedCrmContactsMap[id];
+        const contact = byId.get(id) ?? selectedCrmContactsMap[id];
         if (!contact) return null;
+        const shouldTrim = trimmedSet.has(id);
         return {
           rowIndex: idx + 1,
-          name: contact.name,
-          email: contact.email ?? '',
-          phone: contact.phone ?? '',
+          name: shouldTrim ? cleanSingleLineBulkCell(contact.name) : contact.name,
+          email: shouldTrim ? cleanSingleLineBulkCell(contact.email ?? '') : (contact.email ?? ''),
+          phone: shouldTrim ? cleanSingleLineBulkCell(contact.phone ?? '') : (contact.phone ?? ''),
           crmPartyId: contact.id,
           mergeValues: crmMergeOverrides[contact.id] ?? {},
           rawCells: {},
         };
       })
       .filter((r): r is BulkDraftRowInput => r !== null);
-  }, [crmContacts, crmCleanedContacts, selectedCrmContactsMap, selectedCrmIds, crmMergeOverrides]);
+  }, [crmContacts, crmTrimmedIds, selectedCrmContactsMap, selectedCrmIds, crmMergeOverrides]);
 
   const fileDraftRows = useMemo<BulkDraftRowInput[]>(() => {
     if (!parsedFile) return [];
@@ -553,8 +556,13 @@ export function SignBulkWizard({
       return preflightT('cleanNothingToFix');
     };
 
+    const cleanOptions = {
+      mergeVariables,
+      requireMergeValues: Boolean(eligibility?.hasSourceDocx && mergeVariables.length > 0),
+    };
+
     if (sourceMode === 'file' && parsedFile) {
-      const cleaned = cleanBulkParsedTable(parsedFile.table, columnMapping);
+      const cleaned = cleanBulkParsedTable(parsedFile.table, columnMapping, cleanOptions);
       const summary = buildSummary(cleaned.trimmedRows, cleaned.removedDuplicateRows);
       setLastCleanSummary(summary);
       if (!cleaned.changed) {
@@ -573,7 +581,7 @@ export function SignBulkWizard({
     }
 
     if (sourceMode === 'crm') {
-      const cleaned = cleanBulkDraftRows(selectedCrmRows);
+      const cleaned = cleanBulkDraftRows(selectedCrmRows, cleanOptions);
       const summary = buildSummary(cleaned.trimmedRows, cleaned.removedDuplicateRows);
       setLastCleanSummary(summary);
       if (!cleaned.changed) {
@@ -591,22 +599,17 @@ export function SignBulkWizard({
           return next;
         });
       }
-      setCrmCleanedContacts((prev) => {
-        const next: Record<string, CrmContactCandidate> = { ...prev };
+      setCrmTrimmedIds((prev) => {
+        const nextSet = new Set(prev);
         for (const id of cleaned.removedCrmPartyIds) {
-          delete next[id];
+          nextSet.delete(id);
         }
         for (const row of cleaned.rows) {
           if (row.crmPartyId) {
-            next[row.crmPartyId] = {
-              id: row.crmPartyId,
-              name: row.name,
-              email: row.email || null,
-              phone: row.phone || null,
-            };
+            nextSet.add(row.crmPartyId);
           }
         }
-        return next;
+        return [...nextSet];
       });
       setCrmMergeOverrides((prev) => {
         const next: Record<string, Record<string, string>> = { ...prev };
@@ -637,6 +640,7 @@ export function SignBulkWizard({
       locale,
       formatIssue: (issue) => formatPreflightRowIssue(issue, preflightT),
       rawTable: sourceMode === 'file' ? (parsedFile?.table ?? null) : null,
+      columnMapping: sourceMode === 'file' ? columnMapping : undefined,
       mergeVariables,
     });
     const baseName =
@@ -656,12 +660,7 @@ export function SignBulkWizard({
     setLastCleanSummary(null);
     setSelectedCrmIds((prev) => {
       if (prev.includes(contact.id)) {
-        setCrmCleanedContacts((curr) => {
-          if (!(contact.id in curr)) return curr;
-          const next = { ...curr };
-          delete next[contact.id];
-          return next;
-        });
+        setCrmTrimmedIds((curr) => curr.filter((item) => item !== contact.id));
         return prev.filter((item) => item !== contact.id);
       }
       if (prev.length >= SIGN_BULK_MAX_RECIPIENTS) return prev;
@@ -1227,7 +1226,7 @@ export function SignBulkWizard({
                             setLastCleanSummary(null);
                             setSelectedCrmIds([]);
                             setSelectedCrmContactsMap({});
-                            setCrmCleanedContacts({});
+                            setCrmTrimmedIds([]);
                           }}
                           data-testid="sign-bulk-crm-clear"
                         >

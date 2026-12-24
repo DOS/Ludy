@@ -62979,7 +62979,7 @@ export const en = {
         liveReadySummary: 'Dry-run: all {total} rows are clean and ready to launch.',
         metricReady: 'Ready: {ready}/{total}',
         metricErrors: 'Error rows: {count}',
-        metricDuplicates: 'Duplicate emails: {count}',
+        metricDuplicates: 'Duplicate rows to remove: {count}',
         metricWhitespace: 'Extra whitespace: {count}',
         metricInvalidEmail: 'Malformed emails: {count}',
         metricMissingEmail: 'Missing emails: {count}',

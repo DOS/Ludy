@@ -63012,7 +63012,7 @@ export const vi = {
         liveReadySummary: 'Chạy thử: toàn bộ {total} dòng hợp lệ và sẵn sàng khởi chạy.',
         metricReady: 'Sẵn sàng: {ready}/{total}',
         metricErrors: 'Dòng lỗi: {count}',
-        metricDuplicates: 'Trùng email: {count}',
+        metricDuplicates: 'Dòng trùng cần bỏ: {count}',
         metricWhitespace: 'Khoảng trắng thừa: {count}',
         metricInvalidEmail: 'Email sai định dạng: {count}',
         metricMissingEmail: 'Thiếu email: {count}',
