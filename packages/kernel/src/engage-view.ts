@@ -13,6 +13,8 @@ import {
   isEngageCardKind,
   markHiddenText,
   resolveBookingTypeCreateInput,
+  shippingCarrierLabel,
+  viettelPostProvinceNameById,
   type BookingTypeCreateProposal,
   type EngageProposalView,
   type OrderZnsNoticeType,
@@ -687,9 +689,10 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       partyPhoneTrust = row.phone_trust;
     }
   }
-  push(out, 'carrier', 'GHN');
+  let carrierLabel = 'GHN';
   if (orderId && shipmentId) {
     const { rows } = await sql<{
+      carrier: string;
       quoted_fee_vnd: string;
       quoted_at: Date | string | null;
       cod_amount_vnd: string;
@@ -697,20 +700,58 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       recipient_name: string | null;
       recipient_phone: string | null;
       recipient_address: string | null;
+      to_district: string | null;
+      to_province: string | null;
+      to_province_id: number | null;
     }>`
-      SELECT s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at, s.cod_amount_vnd::text AS cod_amount_vnd,
-             s.weight_grams, s.recipient_name, s.recipient_phone, s.recipient_address
+      SELECT s.carrier, s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at, s.cod_amount_vnd::text AS cod_amount_vnd,
+             s.weight_grams, s.recipient_name, s.recipient_phone, s.recipient_address,
+             s.to_district, s.to_province, s.to_province_id
       FROM ludy_crm.sales_order_shipment s
       WHERE s.org_id = ${orgId}::uuid AND s.id = ${shipmentId}::uuid AND s.order_id = ${orderId}::uuid
       LIMIT 1`.execute(trx);
     const s = rows[0];
     if (s) {
+      carrierLabel = shippingCarrierLabel(s.carrier);
+      push(out, 'carrier', carrierLabel);
       if (s.quoted_at !== null) {
         push(out, 'quotedFee', `${s.quoted_fee_vnd} VND (${new Date(s.quoted_at).toISOString()})`);
       }
       push(out, 'shipmentRecipient', s.recipient_name);
       push(out, 'shipmentPhone', s.recipient_phone);
-      push(out, 'shipmentAddress', s.recipient_address, 300);
+      const normSeg = (val: string) =>
+        val
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/đ/gi, 'd')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim();
+      const addrParts: string[] = [];
+      const seenSegments: string[] = [];
+      if (s.recipient_address) {
+        addrParts.push(s.recipient_address);
+        for (const seg of s.recipient_address.split(',')) {
+          const n = normSeg(seg);
+          if (n) seenSegments.push(n);
+        }
+      }
+      if (s.to_district && !seenSegments.includes(normSeg(s.to_district))) {
+        addrParts.push(s.to_district);
+        seenSegments.push(normSeg(s.to_district));
+      }
+      if (s.to_province_id !== null) {
+        const resolvedName = viettelPostProvinceNameById(s.to_province_id);
+        const provinceLabel = resolvedName ? `${resolvedName} (#${s.to_province_id})` : `Province #${s.to_province_id}`;
+        if (s.to_province && !seenSegments.includes(normSeg(s.to_province))) {
+          addrParts.push(`${s.to_province} -> ${provinceLabel}`);
+        } else {
+          addrParts.push(provinceLabel);
+        }
+      } else if (s.to_province && !seenSegments.includes(normSeg(s.to_province))) {
+        addrParts.push(s.to_province);
+      }
+      push(out, 'shipmentAddress', addrParts.length > 0 ? addrParts.join(', ') : null, 600);
       push(out, 'shipmentCod', `${s.cod_amount_vnd} VND`);
       push(out, 'shipmentWeight', `${s.weight_grams} g`);
       if (
@@ -721,7 +762,11 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       ) {
         push(out, 'contactPhoneTrust', 'unverified');
       }
+    } else {
+      push(out, 'carrier', carrierLabel);
     }
+  } else {
+    push(out, 'carrier', carrierLabel);
   }
   return out;
 }
