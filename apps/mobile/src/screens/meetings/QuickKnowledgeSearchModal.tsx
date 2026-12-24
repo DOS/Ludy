@@ -383,6 +383,15 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
       setOnlineHits(nextOnlineHits);
       setOnlineSubmittedQuery(q);
       setPartialErrorSources(failedSources);
+    } catch (err) {
+      if (isResponseStillValid(activeScope, startEpoch, seq)) {
+        setPartialErrorSources([
+          copy.sourceNames.decisions,
+          copy.sourceNames.actions,
+          copy.sourceNames.quotes,
+        ]);
+        void session.reportKernelError(err);
+      }
     } finally {
       if (requestSeqRef.current === seq) {
         onlineLoadingRef.current = false;
@@ -400,8 +409,6 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
 
   const canSubmitOnline =
     !isReadOnly &&
-    !isBlocked &&
-    role !== 'viewer' &&
     isSessionMatchingTenant({ serverUrl, orgSlug, userId, requireWritable: true });
 
   return (
@@ -481,7 +488,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
 
         {cleanedQuery !== '' ? (
           <View style={{ gap: 10 }}>
-            <View accessibilityLabel={copy.modalTitle} style={styles.actionsRow}>
+            <View style={styles.actionsRow}>
               {MOBILE_KNOWLEDGE_FILTER_TABS.map((tab) => (
                 <ChoiceChip
                   key={tab}

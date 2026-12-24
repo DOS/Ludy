@@ -1268,6 +1268,29 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }
   }, [role]);
 
+  useEffect(() => {
+    if (!userId || !knowledgeSearchOpen) return;
+    let cancelled = false;
+    const expectedScope = `${serverUrl}:${orgSlug}:${userId}`;
+    const startEpoch = meetingsCache.epoch();
+    void meetingsCache
+      .load(serverUrl, orgSlug, userId)
+      .then((snap) => {
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          scopeRef.current === expectedScope &&
+          meetingsCache.epoch() === startEpoch
+        ) {
+          setCachedSnapshot(snap);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [knowledgeSearchOpen, serverUrl, orgSlug, userId]);
+
   function handleRefreshMeetings() {
     setAgendaClockMs(Date.now());
     if (isReadOnly || !isSessionBoundToScope()) return;
@@ -1384,6 +1407,22 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedMeetingSummary(null);
           setSelectedSegmentId(null);
           setSelectedSearchQuery(null);
+          if (userId) {
+            const expectedScope = `${serverUrl}:${orgSlug}:${userId}`;
+            const startEpoch = meetingsCache.epoch();
+            void meetingsCache
+              .load(serverUrl, orgSlug, userId)
+              .then((snap) => {
+                if (
+                  mountedRef.current &&
+                  scopeRef.current === expectedScope &&
+                  meetingsCache.epoch() === startEpoch
+                ) {
+                  setCachedSnapshot(snap);
+                }
+              })
+              .catch(() => undefined);
+          }
         }}
         onOpenMeeting={handleOpenMeetingById}
         onOpenApprovals={onOpenApprovals}
@@ -1627,7 +1666,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     ? (latestUpcomingEvents.find((item) => item.id === briefSheetEvent.id) ?? briefSheetEvent)
     : null;
 
-  const hubNowMs = Date.now();
+  const hubNowMs = agendaClockMs;
   const hubViewsCopy = getMobileHubSmartViewsCopy(locale);
   const smartChipCounts = computeMobileSmartChipCounts(displayedItems, hubNowMs);
   const filteredDisplayedItems = filterMeetingsByMobileSmartChip(displayedItems, smartChip, hubNowMs);
@@ -2141,7 +2180,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
                   {hubViewsCopy.chipsHeading}
                 </Text>
-                <View accessibilityLabel={hubViewsCopy.chipsHeading} style={styles.actionsRow}>
+                <View style={styles.actionsRow}>
                   {MOBILE_MEETING_SMART_CHIPS.map((chip) => (
                     <ChoiceChip
                       key={chip}
@@ -2154,7 +2193,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
                   {hubViewsCopy.groupByLabel}
                 </Text>
-                <View accessibilityLabel={hubViewsCopy.groupByLabel} style={styles.actionsRow}>
+                <View style={styles.actionsRow}>
                   {MOBILE_MEETING_GROUP_MODES.map((mode) => (
                     <ChoiceChip
                       key={mode}

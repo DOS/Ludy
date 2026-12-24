@@ -790,6 +790,40 @@ describe('QuickKnowledgeSearchModal (#12576)', () => {
     const unboundTree = await renderAndSettle(defaultProps({ onClose: onCloseUnbound }));
     expect(unboundTree).toBeNull();
     expect(onCloseUnbound).toHaveBeenCalledTimes(1);
+
+    // 7. Unexpected loader rejection is caught gracefully, surfaces error banner, and clears busy state
+    unmountModal();
+    resetHarness();
+    const propsReject = defaultProps();
+    tree = await renderAndSettle(propsReject);
+    const rejInput = findByType(tree, stubs.TextInput)[0]!;
+    (rejInput.props as { onChangeText: (v: string) => void }).onChangeText('thanh toan');
+    tree = await renderAndSettle(propsReject);
+
+    const boom = new Error('unexpected transport failure');
+    actionsMock.loadDecisionRegister.mockRejectedValueOnce(boom);
+    actionsMock.loadOpenActionItems.mockResolvedValueOnce({
+      ok: true,
+      value: { result: { rows: [], hasMore: false } },
+    });
+    actionsMock.searchMeetingTranscripts.mockResolvedValueOnce({
+      ok: true,
+      value: { hits: [] },
+    });
+
+    const rejSubmit = findByType(tree, stubs.PrimaryButton)[0]!;
+    (rejSubmit.props as { onPress: () => void }).onPress();
+    await flushMicrotasks(8);
+    tree = await renderAndSettle(propsReject);
+
+    expect(runtimeHarness.reportKernelError).toHaveBeenCalledWith(boom);
+    expect(findTexts(tree)).toContain(
+      copy.partialErrorBanner(
+        [copy.sourceNames.decisions, copy.sourceNames.actions, copy.sourceNames.quotes].join(', '),
+      ),
+    );
+    const rejSubmitAfter = findByType(tree, stubs.PrimaryButton)[0]!;
+    expect((rejSubmitAfter.props as { busy?: boolean }).busy).toBe(false);
   });
 
   it('wires MeetingsListScreen to smart chips, grouping rows, and QuickKnowledgeSearchModal with viewer/blocked guard', () => {
