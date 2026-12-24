@@ -156,5 +156,25 @@ describe('extractDeterministicPromoCode (Dy Chat Commerce AI-off fallback, #1238
         ['SAVE10'],
       ),
     ).toBeNull();
+
+    // Valid CRM_PROMO_CODE_RE codes starting or ending with '_' or '-'.
+    expect(
+      extractDeterministicPromoCode(
+        [{ body: 'Áp mã -save10 giúp mình' }],
+        ['-SAVE10'],
+      ),
+    ).toBe('-SAVE10');
+    expect(
+      extractDeterministicPromoCode(
+        [{ body: 'Mình dùng mã save10- cho đơn này' }],
+        ['SAVE10-'],
+      ),
+    ).toBe('SAVE10-');
+    expect(
+      extractDeterministicPromoCode(
+        [{ body: 'Cho mình nhập mã _vip20 nhé' }],
+        ['_VIP20'],
+      ),
+    ).toBe('_VIP20');
   });
 });

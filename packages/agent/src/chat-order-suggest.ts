@@ -122,7 +122,7 @@ export type ChatOrderSuggestResult =
     };
 
 const PROMO_TOKEN_EXACT_RE = /^[A-Z0-9_-]{3,32}$/;
-const PROMO_TOKEN_SCAN_RE = /\b[A-Za-z0-9][A-Za-z0-9_-]{2,31}\b/g;
+const PROMO_TOKEN_SCAN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{3,32}(?![A-Za-z0-9_-])/g;
 
 /**
  * Deterministic fallback for detecting an active org promo/voucher code written verbatim in recent inbound customer

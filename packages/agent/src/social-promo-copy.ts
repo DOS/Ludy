@@ -87,21 +87,20 @@ function cleanPromptField(value: string | null | undefined, max: number): string
   return escapePromptFences(plainLine(stripInvisibleFormat(value), max));
 }
 
-function withoutTrustedTokens(text: string, trusted: readonly string[]): string {
-  return trusted.reduce((acc, item) => (item ? acc.split(item).join(' ') : acc), text);
-}
-
 function formatGroupedVariants(raw: string): string[] {
   const trimmed = raw.trim();
   if (!/^\d+(\.\d+)?$/.test(trimmed)) return [];
-  const [intPart = '', decPart] = trimmed.split('.');
+  const [intPart = '', decPartRaw] = trimmed.split('.');
+  const decPart = decPartRaw ? decPartRaw.replace(/0+$/, '') : '';
   const dotGrouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   const commaGrouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const forms = new Set<string>([trimmed]);
   if (decPart) {
+    forms.add(`${intPart}.${decPart}`);
     forms.add(`${dotGrouped},${decPart}`);
     forms.add(`${commaGrouped}.${decPart}`);
   } else {
+    forms.add(intPart);
     forms.add(dotGrouped);
     forms.add(commaGrouped);
   }
@@ -134,8 +133,10 @@ function trustedTokensOf(existing: PromoCopyExistingContext | null | undefined):
   const tokens = new Set<string>();
   tokens.add(existing.code);
   if (existing.discountKind === 'percent') {
-    tokens.add(`${existing.discountValue}%`);
-    tokens.add(`${existing.discountValue} %`);
+    for (const form of formatGroupedVariants(existing.discountValue)) {
+      tokens.add(`${form}%`);
+      tokens.add(`${form} %`);
+    }
   } else {
     addGroundedAmountTokens(tokens, existing.discountValue, existing.currency);
   }
@@ -148,16 +149,15 @@ function trustedTokensOf(existing: PromoCopyExistingContext | null | undefined):
   return [...tokens].sort((a, b) => b.length - a.length);
 }
 
-function isUnsafePromoCopyText(text: string, trustedTokens: readonly string[], allowGroundedFigures: boolean): boolean {
+function isUnsafePromoCopyText(text: string, trustedTokens: readonly string[]): boolean {
   if (hasStealthControls(text) || hasInvisibleFormat(text)) return true;
   if (hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text)) return true;
   if (draftLinksOutside(text, []).length > 0) return true;
   if (hasObfuscatedContactOrLink(text, [])) return true;
   if (hasAddress(text)) return true;
   if (/<\/?[a-z][^>]*>/i.test(text)) return true;
-  const bare = withoutTrustedTokens(text, trustedTokens);
-  if (hasUngroundedMoneyOrIdToken(bare, trustedTokens)) return true;
-  if (!allowGroundedFigures && hasUngroundedMoneyOrScaleWords(bare)) return true;
+  if (hasUngroundedMoneyOrIdToken(text, trustedTokens)) return true;
+  if (hasUngroundedMoneyOrScaleWords(text)) return true;
   return false;
 }
 
@@ -165,12 +165,11 @@ function normalizeClean(
   value: string,
   max: number,
   trustedTokens: readonly string[],
-  allowGroundedFigures: boolean,
 ): { ok: true; text: string } | { ok: false; code: PromoCopyAiDraftFailureCode } {
   const cleaned = value.replace(/\s+/g, ' ').trim();
   if (!cleaned) return { ok: false, code: 'EMPTY' };
   if ([...cleaned].length > max) return { ok: false, code: 'TOO_LONG' };
-  if (isUnsafePromoCopyText(cleaned, trustedTokens, allowGroundedFigures)) return { ok: false, code: 'AI_OUTPUT_UNSAFE' };
+  if (isUnsafePromoCopyText(cleaned, trustedTokens)) return { ok: false, code: 'AI_OUTPUT_UNSAFE' };
   return { ok: true, text: cleaned };
 }
 
@@ -219,21 +218,20 @@ export function validatePromoCopyDraft(
   }
 
   const trustedTokens = [...new Set([code, ...trustedTokensOf(existingPromo)])];
-  const allowGroundedFigures = Boolean(existingPromo);
 
-  const headline = normalizeClean(parsed.data.headline, 160, trustedTokens, allowGroundedFigures);
+  const headline = normalizeClean(parsed.data.headline, 160, trustedTokens);
   if (!headline.ok) return { kind: 'refused', code: headline.code };
 
-  const shortPost = normalizeClean(parsed.data.shortPost, 1000, trustedTokens, allowGroundedFigures);
+  const shortPost = normalizeClean(parsed.data.shortPost, 1000, trustedTokens);
   if (!shortPost.ok) return { kind: 'refused', code: shortPost.code };
 
-  const chatMessage = normalizeClean(parsed.data.chatMessage, 600, trustedTokens, allowGroundedFigures);
+  const chatMessage = normalizeClean(parsed.data.chatMessage, 600, trustedTokens);
   if (!chatMessage.ok) return { kind: 'refused', code: chatMessage.code };
 
-  const ctaLabel = normalizeClean(parsed.data.ctaLabel, 60, trustedTokens, allowGroundedFigures);
+  const ctaLabel = normalizeClean(parsed.data.ctaLabel, 60, trustedTokens);
   if (!ctaLabel.ok) return { kind: 'refused', code: ctaLabel.code };
 
-  const marginGuardNote = normalizeClean(parsed.data.marginGuardNote, 300, trustedTokens, allowGroundedFigures);
+  const marginGuardNote = normalizeClean(parsed.data.marginGuardNote, 300, trustedTokens);
   if (!marginGuardNote.ok) return { kind: 'refused', code: marginGuardNote.code };
 
   return {
