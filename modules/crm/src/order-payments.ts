@@ -205,16 +205,26 @@ export async function createSalesOrderLinkInTx(
     rotatedCount = revoked.length;
   }
 
-  const live = await ctx.trx
+  const liveLinks = await ctx.trx
     .selectFrom('ludy_crm.sales_order_link')
-    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .select(['id'])
     .where('org_id', '=', ctx.orgId)
     .where('order_id', '=', order.id)
     .where('revoked_at', 'is', null)
     .where('expires_at', '>', ctx.now)
-    .executeTakeFirstOrThrow();
-  if (Number(live.n) >= ORDER_LINKS_MAX) {
-    throw new DomainError('ORDER_LINK_LIMIT', 409, `Đơn hàng này đã có ${ORDER_LINKS_MAX} liên kết còn hạn; hãy thu hồi bớt hoặc xoay liên kết mới`);
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  if (liveLinks.length >= ORDER_LINKS_MAX) {
+    // At the active cap, revoke only the oldest live link(s) so existing newer customer links stay valid.
+    const toEvict = liveLinks.slice(0, liveLinks.length - ORDER_LINKS_MAX + 1).map((l) => l.id);
+    await ctx.trx
+      .updateTable('ludy_crm.sales_order_link')
+      .set({ revoked_at: ctx.now, revoked_by: userId })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', toEvict)
+      .where('revoked_at', 'is', null)
+      .execute();
   }
 
   const days = input.expiresInDays ?? ORDER_LINK_DEFAULT_DAYS;
@@ -326,7 +336,7 @@ export const salesOrderPaymentInfo = defineQuery({
       .executeTakeFirst();
     if (!order) throw orderNotFound();
 
-    const [setting, linkRows] = await Promise.all([
+    const [setting, linkRows, linkedQuote] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_crm.quote_setting')
         .select(['bank_note'])
@@ -337,11 +347,25 @@ export const salesOrderPaymentInfo = defineQuery({
         .select(['id', 'expires_at', 'created_at', 'revoked_at', 'first_viewed_at', 'views'])
         .where('org_id', '=', ctx.orgId)
         .where('order_id', '=', order.id)
+        .orderBy(sql`(revoked_at IS NULL AND expires_at > pg_catalog.now()) DESC`)
         .orderBy('created_at', 'desc')
         .orderBy('id', 'desc')
         .limit(ORDER_LINKS_MAX)
         .execute(),
+      order.quote_id
+        ? ctx.trx
+            .selectFrom('ludy_crm.quote')
+            .select(['payment_status'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', order.quote_id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
     ]);
+
+    const rawPaymentStatus = order.payment_status as SalesOrderPaymentStatus;
+    const quoteAlreadySettled = linkedQuote !== undefined && linkedQuote.payment_status !== 'unpaid';
+    const paymentStatus: SalesOrderPaymentStatus =
+      rawPaymentStatus === 'unpaid' && quoteAlreadySettled ? 'proposed' : rawPaymentStatus;
 
     let financeInfo: FinanceOrderVietQrInfoResult | null = null;
     const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
@@ -353,14 +377,13 @@ export const salesOrderPaymentInfo = defineQuery({
         paymentCode: order.payment_code,
         total: money(order.total).toFixed(),
         currency: order.currency,
-        paymentStatus: order.payment_status as SalesOrderPaymentStatus,
+        paymentStatus,
       });
       if (lookup.status === 'ok') {
         financeInfo = lookup.value;
       }
     }
 
-    const paymentStatus = order.payment_status as SalesOrderPaymentStatus;
     const rawPc = financeInfo?.paymentCollection ?? null;
     const paymentCollection: PublicPaymentCollectionView | null =
       paymentStatus !== 'unpaid' && rawPc?.status === 'pending' ? null : rawPc;
@@ -520,8 +543,16 @@ export const salesOrderSyncPaymentMatches = defineCommand({
             .where('id', '<>', locked.id)
             .where((eb) =>
               eb.or([
-                eb.and([eb('payment_proposed_source', '=', match.source), eb('payment_proposed_ref_id', '=', match.refId)]),
-                eb.and([eb('payment_paid_source', '=', match.source), eb('payment_paid_ref_id', '=', match.refId)]),
+                eb.and([
+                  eb('payment_status', '=', 'proposed'),
+                  eb('payment_proposed_source', '=', match.source),
+                  eb('payment_proposed_ref_id', '=', match.refId),
+                ]),
+                eb.and([
+                  eb('payment_status', '=', 'paid'),
+                  eb('payment_paid_source', '=', match.source),
+                  eb('payment_paid_ref_id', '=', match.refId),
+                ]),
               ]),
             )
             .limit(1)
@@ -722,6 +753,7 @@ export interface OrderPaymentReminderSource {
   total: string;
   paymentCode: string | null;
   paymentStatus: SalesOrderPaymentStatus;
+  hasVietQr: boolean;
   sellerName: string;
   bankNote: string | null;
   itemCount: number;
@@ -738,6 +770,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
       .selectFrom('ludy_crm.sales_order')
       .select([
         'id',
+        'quote_id',
         'number',
         'status',
         'order_date',
@@ -754,8 +787,14 @@ export const salesOrderPaymentReminderSource = defineQuery({
     if (order.status !== 'confirmed') {
       throw new DomainError('ORDER_CANCELLED', 409, 'Không soạn nhắc thanh toán cho đơn hàng đã hủy');
     }
+    if (order.payment_status === 'paid') {
+      throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng này đã được xác nhận thanh toán');
+    }
+    if (order.payment_status === 'proposed') {
+      throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Đơn hàng này đã có khoản khớp thanh toán đang chờ xác nhận');
+    }
 
-    const [tenant, entity, setting, lineCountRow] = await Promise.all([
+    const [tenant, entity, setting, lineCountRow, linkedQuote] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['name', 'localization_pack'])
@@ -779,7 +818,47 @@ export const salesOrderPaymentReminderSource = defineQuery({
         .where('order_id', '=', order.id)
         .where('kind', '=', 'item')
         .executeTakeFirst(),
+      order.quote_id
+        ? ctx.trx
+            .selectFrom('ludy_crm.quote')
+            .select(['payment_status'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', order.quote_id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
     ]);
+    if (linkedQuote && linkedQuote.payment_status !== 'unpaid') {
+      throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Báo giá gốc của đơn hàng này đã ghi nhận thanh toán');
+    }
+
+    let hasVietQr = false;
+    const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
+    if (financeEnabled && order.currency === 'VND' && order.payment_code !== null) {
+      const lookup = await ctx.query<FinanceOrderVietQrInfoResult>('finance.bank.order_vietqr_info', {
+        orderId: order.id,
+        issuerEntityId: order.issuer_entity_id,
+        quoteId: order.quote_id,
+        paymentCode: order.payment_code,
+        total: money(order.total).toFixed(),
+        currency: order.currency,
+        paymentStatus: 'unpaid',
+      });
+      if (lookup.status === 'ok') {
+        const info = lookup.value;
+        const pcPending = info.paymentCollection?.status === 'pending' && Boolean(info.paymentCollection.qrData);
+        const localQr =
+          buildLocalOrderVietQr({
+            currency: order.currency,
+            total: order.total,
+            paymentCode: order.payment_code,
+            paymentStatus: 'unpaid',
+            paymentPaidAt: null,
+            status: 'confirmed',
+            financeInfo: info,
+          }) !== null;
+        hasVietQr = pcPending || localQr;
+      }
+    }
 
     return {
       orderId: order.id,
@@ -790,6 +869,7 @@ export const salesOrderPaymentReminderSource = defineQuery({
       total: money(order.total).toFixed(),
       paymentCode: order.payment_code,
       paymentStatus: order.payment_status as SalesOrderPaymentStatus,
+      hasVietQr,
       sellerName: (entity?.name ?? tenant?.name ?? '').trim() || 'Shop',
       bankNote: setting?.bank_note ?? null,
       itemCount: Number(lineCountRow?.n ?? 0),

@@ -219,9 +219,60 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
     expect(await orderView(rt, { token: link1.token })).toBeNull();
     expect(await orderView(rt, { token: link2.token })).not.toBeNull();
 
-    // Revoking link2 immediately returns null.
+    // Revoking link2 immediately returns null, and sales_order_link_guard forbids un-revoking it.
     await rt.execute('crm.sales_order.link_revoke', { linkId: link2.linkId }, { actor: asUser(s.member), orgId: s.orgId });
     expect(await orderView(rt, { token: link2.token })).toBeNull();
+    const linkClient = await pool!.connect();
+    try {
+      await linkClient.query('BEGIN');
+      await enterUser(linkClient, s.member, s.orgId);
+      await expect(
+        linkClient.query('UPDATE ludy_crm.sales_order_link SET revoked_at = NULL, revoked_by = NULL WHERE org_id = $1 AND id = $2', [s.orgId, link2.linkId]),
+      ).rejects.toThrow(/ORDER_LINK_IMMUTABLE/);
+      await linkClient.query('ROLLBACK');
+    } finally {
+      await linkClient.query('ROLLBACK').catch(() => undefined);
+      linkClient.release();
+    }
+
+    // Paid linked quote suppresses order payment instructions so a settled quote never double-charges.
+    const settledStageId = randomUUID();
+    const settledDealId = randomUUID();
+    const settledQuoteId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
+         VALUES ($1, $2, 'Won 12303', 'won', 99)`,
+        [s.orgId, settledStageId],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, amount, stage_id, sort_key, created_by, updated_by)
+         VALUES ($1, $2, $3, 'Deal Settled 12303', 2200000, $4, 'z0', $5, $5)`,
+        [s.orgId, settledDealId, s.partyId, settledStageId, s.member],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, buyer_name, currency, payment_status, payment_paid_at, payment_paid_by, payment_paid_source, payment_paid_amount, subtotal, vat_total, total)
+         VALUES ($1, $2, $3, $4, current_date + 7, $5, 'accepted', 'BG-SETTLED-12303', now(), 'link', $6, $7, 'VND', 'paid', now(), $5, 'manual', 2200000, 2000000, 200000, 2200000)`,
+        [s.orgId, settledQuoteId, settledDealId, s.partyId, s.member, s.legalEntityId, BUYER_CANARY],
+      );
+      await c.query('UPDATE ludy_crm.sales_order SET deal_id = $3, quote_id = $4 WHERE org_id = $1 AND id = $2', [
+        s.orgId,
+        s.order.id,
+        settledDealId,
+        settledQuoteId,
+      ]);
+    });
+    const linkAfterSettledQuote = await rt.execute<OrderLinkCreated>(
+      'crm.sales_order.link_create',
+      { orderId: s.order.id },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    const settledDoc = (await orderView(rt, { token: linkAfterSettledQuote.token })) as OrderPublicDocument;
+    expect(settledDoc.paymentStatus).toBe('proposed');
+    expect(settledDoc.vietQr).toBeNull();
+    expect(settledDoc.paymentCollection).toBeNull();
+    expect(settledDoc.seller.bankNote).toBeNull();
+    await admin((c) => c.query('UPDATE ludy_crm.sales_order SET quote_id = NULL, deal_id = NULL WHERE org_id = $1 AND id = $2', [s.orgId, s.order.id]));
 
     // Non-VND orders never receive VND paymentCode or VietQR.
     const usd = await seedOrgWithOrder('USD');
@@ -315,7 +366,12 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
       { actor: asUser(orgA.member), orgId: orgA.orgId },
     );
     expect(confirmed.paymentStatus).toBe('paid');
-    expect(confirmed.paymentPaidBy).toBe(orgA.member);
+    const paidBy = await admin((c) =>
+      c
+        .query<{ payment_paid_by: string | null }>('SELECT payment_paid_by FROM ludy_crm.sales_order WHERE org_id = $1 AND id = $2', [orgA.orgId, orgA.order.id])
+        .then((r) => r.rows[0]?.payment_paid_by ?? null),
+    );
+    expect(paidBy).toBe(orgA.member);
     const journalCount = await admin((c) =>
       c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [orgA.orgId]).then((r) => Number(r.rows[0]!.n)),
     );
@@ -324,7 +380,7 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
 
   it('enforces crm.sales_order.send_payment_link_approved guardrails and emits zero-PII ordersUnpaid wake facts', async () => {
     const s = await seedOrgWithOrder('VND');
-    // Seed a channel connection and two conversations: one AI-linked (must fail), one person-linked (must succeed).
+    // Seed a channel connection and two conversations: one grant-linked (must fail), one person-linked (must succeed).
     const connId = randomUUID();
     const aiConvId = randomUUID();
     const humanConvId = randomUUID();
@@ -335,9 +391,9 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
         [s.orgId, connId, s.owner],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, external_thread_id, external_sender_id, party_id, party_linked_by, last_inbound_at)
-         VALUES ($1, $2, $4, 'thread-ai-12303', 'sender-ai', $3, 'ai', now()),
-                ($1, $5, $4, 'thread-human-12303', 'sender-human', $3, 'person', now())`,
+        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, party_linked_by, last_inbound_at, reply_window_until)
+         VALUES ($1, $2, $4, 'direct', 'thread-ai-12303', $3, 'grant', now(), now() + interval '48 hours'),
+                ($1, $5, $4, 'direct', 'thread-human-12303', $3, 'person', now(), now() + interval '48 hours')`,
         [s.orgId, aiConvId, s.partyId, connId, humanConvId],
       );
       // Age the order > 24h so crm.wake.facts emits it in ordersUnpaid.
@@ -356,44 +412,67 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
     expect(facts.ordersUnpaid?.some((item) => item.orderId === s.order.id)).toBe(true);
     expect(JSON.stringify(facts.ordersUnpaid)).not.toContain(BUYER_CANARY);
 
-    // Creating a proposal via MCP creates a pending tainted proposal without sending anything.
-    const aiProposal = await rt.execute<{ proposalId: string }>(
-      'crm.sales_order.send_payment_link_approved',
-      { payload: { orderId: s.order.id, conversationId: aiConvId, message: 'Dạ em gửi anh/chị liên kết thanh toán đơn hàng ạ.' } },
-      { actor: mcpActor, orgId: s.orgId },
-    );
-    await expect(
-      rt.execute('kernel.proposal.approve', { id: aiProposal.proposalId, revision: 1 }, { actor: asUser(s.owner, true), orgId: s.orgId }),
-    ).rejects.toMatchObject({ code: 'CONVERSATION_PARTY_UNVERIFIED' });
+    const prevAppUrl = process.env.APP_URL;
+    const prevPublicUrl = process.env.PUBLIC_URL;
+    process.env.APP_URL = 'https://app.ludy.test';
+    process.env.PUBLIC_URL = 'https://api.ludy.test';
+    try {
+      // Creating a proposal via MCP creates a pending tainted proposal without sending anything.
+      const aiProposal = await rt.execute<{ proposalId: string }>(
+        'crm.sales_order.send_payment_link_approved',
+        { payload: { orderId: s.order.id, conversationId: aiConvId, message: 'Dạ em gửi anh/chị liên kết thanh toán đơn hàng ạ.' } },
+        { actor: mcpActor, orgId: s.orgId },
+      );
+      await expect(
+        rt.execute('kernel.proposal.approve', { id: aiProposal.proposalId, revision: 1 }, { actor: asUser(s.owner, true), orgId: s.orgId }),
+      ).rejects.toMatchObject({ code: 'CONVERSATION_PARTY_UNVERIFIED' });
 
-    const humanProposal = await rt.execute<{ proposalId: string }>(
-      'crm.sales_order.send_payment_link_approved',
-      { payload: { orderId: s.order.id, conversationId: humanConvId, message: 'Dạ em gửi anh/chị liên kết thanh toán đơn hàng ạ.' } },
-      { actor: mcpActor, orgId: s.orgId },
-    );
-    await rt.execute(
-      'kernel.proposal.approve',
-      { id: humanProposal.proposalId, revision: 1 },
-      { actor: asUser(s.owner, true), orgId: s.orgId },
-    );
-    const done = await admin((c) =>
-      c
-        .query<{ status: string; result: Record<string, unknown> | null }>(
-          'SELECT status, result FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
-          [s.orgId, humanProposal.proposalId],
-        )
-        .then((r) => r.rows[0]),
-    );
-    expect(done?.status).toBe('executed');
-    expect(done?.result).toMatchObject({
-      orderId: s.order.id,
-      conversationId: humanConvId,
-      linkId: expect.any(String),
-      messageId: expect.any(String),
-    });
-    // Proposal result must NEVER leak the raw capability token or buyer PII.
-    const resultJson = JSON.stringify(done?.result ?? {});
-    expect(resultJson).not.toContain('/-/order#');
-    expect(resultJson).not.toContain(BUYER_CANARY);
+      const humanProposal = await rt.execute<{ proposalId: string }>(
+        'crm.sales_order.send_payment_link_approved',
+        { payload: { orderId: s.order.id, conversationId: humanConvId, message: 'Dạ em gửi anh/chị liên kết thanh toán đơn hàng ạ.' } },
+        { actor: mcpActor, orgId: s.orgId },
+      );
+      await rt.execute(
+        'kernel.proposal.approve',
+        { id: humanProposal.proposalId, revision: 1 },
+        { actor: asUser(s.owner, true), orgId: s.orgId },
+      );
+      const done = await admin((c) =>
+        c
+          .query<{ status: string; result: Record<string, unknown> | null }>(
+            'SELECT status, result FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+            [s.orgId, humanProposal.proposalId],
+          )
+          .then((r) => r.rows[0]),
+      );
+      expect(done?.status).toBe('executed');
+      expect(done?.result).toMatchObject({
+        orderId: s.order.id,
+        conversationId: humanConvId,
+        linkId: expect.any(String),
+        messageId: expect.any(String),
+      });
+      // Proposal result must NEVER leak the raw capability token or buyer PII.
+      const resultJson = JSON.stringify(done?.result ?? {});
+      expect(resultJson).not.toContain('/-/order#');
+      expect(resultJson).not.toContain(BUYER_CANARY);
+
+      // Outbound reply uses APP_URL (SPA origin) rather than API PUBLIC_URL.
+      const sentBody = await admin((c) =>
+        c
+          .query<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2', [
+            s.orgId,
+            done?.result?.messageId,
+          ])
+          .then((r) => r.rows[0]?.body ?? ''),
+      );
+      expect(sentBody).toContain('https://app.ludy.test/-/order#');
+      expect(sentBody).not.toContain('https://api.ludy.test');
+    } finally {
+      if (prevAppUrl === undefined) delete process.env.APP_URL;
+      else process.env.APP_URL = prevAppUrl;
+      if (prevPublicUrl === undefined) delete process.env.PUBLIC_URL;
+      else process.env.PUBLIC_URL = prevPublicUrl;
+    }
   });
 });

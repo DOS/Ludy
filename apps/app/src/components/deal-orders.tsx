@@ -747,7 +747,7 @@ function OrderRow({
     setActivePanel((current) => (current === panel ? null : panel));
   };
   const showInvoicePanel = activePanel === 'invoice' && hasInvoiceTab;
-  const showPaymentPanel = activePanel === 'payment' && confirmed;
+  const showPaymentPanel = activePanel === 'payment';
   const showDeliveryPanel = activePanel === 'delivery' && confirmed;
   const showShippingPanel = activePanel === 'shipping' && confirmed;
   const showZnsPanel = znsVisible && activePanel === 'zns' && confirmed;
@@ -845,74 +845,76 @@ function OrderRow({
         </div>
       </div>
 
-      {confirmed && (
-        <div
-          className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5"
-          role="group"
-          aria-label={t('tabsLabel', { number: order.number })}
-          data-testid="order-panel-tabs"
+      <div
+        className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5"
+        role="group"
+        aria-label={t('tabsLabel', { number: order.number })}
+        data-testid="order-panel-tabs"
+      >
+        {hasInvoiceTab && (
+          <Button
+            type="button"
+            size="sm"
+            variant={showInvoicePanel ? 'secondary' : 'outline'}
+            className={PHONE_TARGET}
+            onClick={() => togglePanel('invoice')}
+            aria-expanded={showInvoicePanel}
+            data-testid="order-invoice-tab"
+          >
+            {t('invoiceTab')}
+          </Button>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          variant={showPaymentPanel ? 'secondary' : 'outline'}
+          className={PHONE_TARGET}
+          onClick={() => togglePanel('payment')}
+          aria-expanded={showPaymentPanel}
+          data-testid="order-payment-open"
         >
-          {hasInvoiceTab && (
+          {t('paymentLink.open')}
+        </Button>
+        {confirmed && (
+          <>
             <Button
               type="button"
               size="sm"
-              variant={showInvoicePanel ? 'secondary' : 'outline'}
+              variant={showDeliveryPanel ? 'secondary' : 'outline'}
               className={PHONE_TARGET}
-              onClick={() => togglePanel('invoice')}
-              aria-expanded={showInvoicePanel}
-              data-testid="order-invoice-tab"
+              onClick={() => togglePanel('delivery')}
+              aria-expanded={showDeliveryPanel}
+              data-testid="order-delivery-open"
             >
-              {t('invoiceTab')}
+              {t('delivery.open')}
             </Button>
-          )}
-          <Button
-            type="button"
-            size="sm"
-            variant={showPaymentPanel ? 'secondary' : 'outline'}
-            className={PHONE_TARGET}
-            onClick={() => togglePanel('payment')}
-            aria-expanded={showPaymentPanel}
-            data-testid="order-payment-open"
-          >
-            {t('paymentLink.open')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={showDeliveryPanel ? 'secondary' : 'outline'}
-            className={PHONE_TARGET}
-            onClick={() => togglePanel('delivery')}
-            aria-expanded={showDeliveryPanel}
-            data-testid="order-delivery-open"
-          >
-            {t('delivery.open')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={showShippingPanel ? 'secondary' : 'outline'}
-            className={PHONE_TARGET}
-            onClick={() => togglePanel('shipping')}
-            aria-expanded={showShippingPanel}
-            data-testid="order-shipping-open"
-          >
-            {t('shipping.open')}
-          </Button>
-          {znsVisible && (
             <Button
               type="button"
               size="sm"
-              variant={showZnsPanel ? 'secondary' : 'outline'}
+              variant={showShippingPanel ? 'secondary' : 'outline'}
               className={PHONE_TARGET}
-              onClick={() => togglePanel('zns')}
-              aria-expanded={showZnsPanel}
-              data-testid="order-zns-open"
+              onClick={() => togglePanel('shipping')}
+              aria-expanded={showShippingPanel}
+              data-testid="order-shipping-open"
             >
-              {t('zns.open')}
+              {t('shipping.open')}
             </Button>
-          )}
-        </div>
-      )}
+            {znsVisible && (
+              <Button
+                type="button"
+                size="sm"
+                variant={showZnsPanel ? 'secondary' : 'outline'}
+                className={PHONE_TARGET}
+                onClick={() => togglePanel('zns')}
+                aria-expanded={showZnsPanel}
+                data-testid="order-zns-open"
+              >
+                {t('zns.open')}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
 
       {confirmed && canEdit && cancelBlocked && (
         <p id={`order-cancel-blocked-${order.id}`} className="w-full text-xs text-muted-foreground" data-testid="order-cancel-blocked">

@@ -85,6 +85,7 @@ export function OrderPaymentPanel({
     },
     onSuccess: ({ copied, rotated }) => {
       if (rotated) {
+        setReminderDraft(null);
         setStatusNote(copied ? t('rotatedAndCopied') : t('rotatedCopyFailed'));
       } else {
         setStatusNote(copied ? t('copiedLink') : t('copyFailed'));
@@ -96,6 +97,7 @@ export function OrderPaymentPanel({
     mutationFn: (linkId: string) => client.crm.salesOrders.revokeLink({ linkId }),
     onSuccess: (_res, linkId) => {
       if (freshLink?.linkId === linkId) setFreshLink(null);
+      setReminderDraft(null);
       setStatusNote(t('linkRevoked'));
       refresh();
     },
@@ -225,18 +227,20 @@ export function OrderPaymentPanel({
           >
             {t('copyLink')}
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={PHONE_TARGET}
-            loading={reminderMutation.isPending}
-            disabled={copyLinkMutation.isPending || reminderMutation.isPending}
-            onClick={() => reminderMutation.mutate()}
-            data-testid="order-draft-reminder"
-          >
-            {conversationId ? t('insertIntoReply') : t('draftReminder')}
-          </Button>
+          {(!info || info.paymentStatus === 'unpaid') && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={reminderMutation.isPending}
+              disabled={copyLinkMutation.isPending || reminderMutation.isPending}
+              onClick={() => reminderMutation.mutate()}
+              data-testid="order-draft-reminder"
+            >
+              {conversationId ? t('insertIntoReply') : t('draftReminder')}
+            </Button>
+          )}
           {activeLinks.length > 0 && (
             <Button
               type="button"
@@ -298,19 +302,26 @@ export function OrderPaymentPanel({
       {/* VietQR / Payment Collection preview */}
       {info && confirmed && info.paymentStatus !== 'paid' && (
         <>
-          {pc && pc.status === 'pending' && pcQrSvg && pcQrSvg.ok ? (
+          {pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl) ? (
             <div className="flex flex-wrap items-start gap-3 rounded-md border border-border bg-background p-3" data-testid="order-payment-collection-preview">
-              <div className="w-fit rounded border border-border bg-image-surface p-1.5 text-foreground dark:text-background">
-                <svg viewBox={pcQrSvg.viewBox} className="h-28 w-28" role="img" aria-label={t('qrAria')} shapeRendering="crispEdges">
-                  <path d={pcQrSvg.d} fill="currentColor" />
-                </svg>
-              </div>
+              {pcQrSvg && pcQrSvg.ok && (
+                <div className="w-fit rounded border border-border bg-image-surface p-1.5 text-foreground dark:text-background">
+                  <svg viewBox={pcQrSvg.viewBox} className="h-28 w-28" role="img" aria-label={t('qrAria')} shapeRendering="crispEdges">
+                    <path d={pcQrSvg.d} fill="currentColor" />
+                  </svg>
+                </div>
+              )}
               <div className="space-y-1">
                 <p className="font-medium text-foreground">{t('collectionReady')}</p>
-                {pc.bankName && <p className="text-muted-foreground">{pc.bankName}</p>}
-                {pc.vaAccountNumber && <p className="font-mono text-foreground">{pc.vaAccountNumber}</p>}
+                {pc.bankCode && <p className="text-muted-foreground">{pc.bankCode}</p>}
+                {pc.virtualAccountNumber && <p className="font-mono text-foreground">{pc.virtualAccountNumber}</p>}
                 {pcPayUrl && (
-                  <a href={pcPayUrl} target="_blank" rel="noopener noreferrer" className="inline-block text-link underline">
+                  <a
+                    href={pcPayUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center text-link underline ${PHONE_TARGET}`}
+                  >
                     {t('openPayLink')}
                   </a>
                 )}

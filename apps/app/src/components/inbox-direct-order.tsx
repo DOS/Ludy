@@ -238,45 +238,47 @@ function InboxOrderItem({
           {formatMoney(order.total, locale, order.currency ?? fallbackCurrency)}
         </MoneyText>
       </div>
-      {confirmed && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            size="sm"
-            variant={panel === 'payment' ? 'secondary' : 'outline'}
-            className={TOUCH_BUTTON}
-            aria-expanded={panel === 'payment'}
-            onClick={() => toggle('payment')}
-            data-testid="inbox-order-payment-toggle"
-          >
-            {tOrders('paymentLink.open')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={panel === 'delivery' ? 'secondary' : 'outline'}
-            className={TOUCH_BUTTON}
-            aria-expanded={panel === 'delivery'}
-            onClick={() => toggle('delivery')}
-            data-testid="inbox-order-delivery-toggle"
-          >
-            {tOrders('delivery.open')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={panel === 'shipping' ? 'secondary' : 'outline'}
-            className={TOUCH_BUTTON}
-            aria-expanded={panel === 'shipping'}
-            onClick={() => toggle('shipping')}
-            data-testid="inbox-order-shipping-toggle"
-          >
-            {tOrders('shipping.open')}
-          </Button>
-          <InboxOrderInvoiceButton orderId={order.id} canEdit={canEdit} />
-        </div>
-      )}
-      {confirmed && panel === 'payment' && (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button
+          type="button"
+          size="sm"
+          variant={panel === 'payment' ? 'secondary' : 'outline'}
+          className={TOUCH_BUTTON}
+          aria-expanded={panel === 'payment'}
+          onClick={() => toggle('payment')}
+          data-testid="inbox-order-payment-toggle"
+        >
+          {tOrders('paymentLink.open')}
+        </Button>
+        {confirmed && (
+          <>
+            <Button
+              type="button"
+              size="sm"
+              variant={panel === 'delivery' ? 'secondary' : 'outline'}
+              className={TOUCH_BUTTON}
+              aria-expanded={panel === 'delivery'}
+              onClick={() => toggle('delivery')}
+              data-testid="inbox-order-delivery-toggle"
+            >
+              {tOrders('delivery.open')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={panel === 'shipping' ? 'secondary' : 'outline'}
+              className={TOUCH_BUTTON}
+              aria-expanded={panel === 'shipping'}
+              onClick={() => toggle('shipping')}
+              data-testid="inbox-order-shipping-toggle"
+            >
+              {tOrders('shipping.open')}
+            </Button>
+            <InboxOrderInvoiceButton orderId={order.id} canEdit={canEdit} />
+          </>
+        )}
+      </div>
+      {panel === 'payment' && (
         <OrderPaymentPanel
           orderId={order.id}
           orderNumber={order.number}

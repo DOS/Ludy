@@ -148,9 +148,12 @@ export const crmWakeFacts = defineQuery({
              pg_catalog.trim_scale(o.total)::text AS amount,
              o.currency
       FROM ludy_crm.sales_order o
+      LEFT JOIN ludy_crm.quote q
+        ON q.org_id = o.org_id AND q.id = o.quote_id
       WHERE o.org_id = ${ctx.orgId}::uuid
         AND o.status = 'confirmed'
         AND o.payment_status = 'unpaid'
+        AND (q.id IS NULL OR q.payment_status = 'unpaid')
         AND o.confirmed_at <= ${unpaidOrderBefore}::timestamptz
         AND o.confirmed_at >= ${raisedSince}::timestamptz
       ORDER BY o.confirmed_at DESC, o.id

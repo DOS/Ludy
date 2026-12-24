@@ -199,11 +199,11 @@ BEGIN
     RETURN NEW;
   END IF;
   IF OLD.status = 'confirmed' AND NEW.status = 'confirmed' THEN
-    IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
-      RAISE EXCEPTION 'ORDER_PAYMENT_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'AI coworkers cannot change order payment state';
-    END IF;
     -- One-time lazy payment_code backfill for legacy confirmed VND orders created before #12303.
     IF OLD.payment_code IS NULL AND NEW.payment_code IS NOT NULL THEN
+      IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
+        RAISE EXCEPTION 'ORDER_PAYMENT_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'AI coworkers cannot backfill order payment codes';
+      END IF;
       IF (v_new - 'payment_code') IS DISTINCT FROM (v_old - 'payment_code')
          OR OLD.currency <> 'VND'
          OR NEW.payment_code !~ '^LDYDH[A-Z0-9]{8}$' THEN
@@ -211,7 +211,11 @@ BEGIN
       END IF;
       RETURN NEW;
     END IF;
+    -- Bank-feed / payment-collection deterministic match staging: allowed for human editors or system worker, never AI agents.
     IF OLD.payment_status = 'unpaid' AND NEW.payment_status = 'proposed' THEN
+      IF v_actor NOT IN ('user', 'system') OR (v_actor = 'user' AND ludy_kernel.ctx_user_id() IS NULL) THEN
+        RAISE EXCEPTION 'ORDER_PAYMENT_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'AI coworkers cannot change order payment state';
+      END IF;
       IF (v_new - v_pay_propose_cols) IS DISTINCT FROM (v_old - v_pay_propose_cols)
          OR OLD.currency <> 'VND' OR OLD.payment_code IS NULL
          OR NEW.payment_proposed_at IS NULL OR NEW.payment_proposed_source IS NULL
@@ -220,6 +224,9 @@ BEGIN
       END IF;
       RETURN NEW;
     ELSIF OLD.payment_status = 'proposed' AND NEW.payment_status = 'unpaid' THEN
+      IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
+        RAISE EXCEPTION 'ORDER_PAYMENT_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'only a human can dismiss an order payment proposal';
+      END IF;
       IF (v_new - v_pay_propose_cols) IS DISTINCT FROM (v_old - v_pay_propose_cols)
          OR NEW.payment_proposed_at IS NOT NULL OR NEW.payment_proposed_source IS NOT NULL
          OR NEW.payment_proposed_ref_id IS NOT NULL OR NEW.payment_proposed_amount IS NOT NULL
@@ -229,6 +236,9 @@ BEGIN
       END IF;
       RETURN NEW;
     ELSIF OLD.payment_status IN ('unpaid', 'proposed') AND NEW.payment_status = 'paid' THEN
+      IF v_actor IS DISTINCT FROM 'user' OR ludy_kernel.ctx_user_id() IS NULL THEN
+        RAISE EXCEPTION 'ORDER_PAYMENT_HUMAN_ONLY' USING ERRCODE = '42501', DETAIL = 'only a human can confirm order payment';
+      END IF;
       IF (v_new - v_pay_paid_cols) IS DISTINCT FROM (v_old - v_pay_paid_cols) THEN
         RAISE EXCEPTION 'ORDER_PAYMENT_INVALID' USING ERRCODE = '42501', DETAIL = 'confirming payment changes only the paid columns';
       END IF;
@@ -283,6 +293,32 @@ CREATE POLICY sales_order_link_update ON ludy_crm.sales_order_link AS RESTRICTIV
     OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = sales_order_link.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin', 'member')))
   WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = sales_order_link.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin', 'member')));
+
+-- A link is revoked once and in the revoker's own name; nothing else about it changes (mirrors quote_link_guard).
+CREATE OR REPLACE FUNCTION ludy_crm.sales_order_link_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF ludy_kernel.ctx_actor_type() IS NULL OR ludy_kernel.ctx_actor_type() = 'system' OR NEW IS NOT DISTINCT FROM OLD THEN
+    RETURN NEW;
+  END IF;
+  IF OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL OR NEW.revoked_by IS DISTINCT FROM ludy_kernel.ctx_user_id() THEN
+    RAISE EXCEPTION 'ORDER_LINK_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'a link is revoked once, in the name of the person who revokes it';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ludy_crm.sales_order_link_guard() FROM PUBLIC;
+DROP TRIGGER IF EXISTS sales_order_link_guard ON ludy_crm.sales_order_link;
+CREATE TRIGGER sales_order_link_guard BEFORE UPDATE ON ludy_crm.sales_order_link
+  FOR EACH ROW EXECUTE FUNCTION ludy_crm.sales_order_link_guard();
+ALTER TABLE ludy_crm.sales_order_link ENABLE ALWAYS TRIGGER sales_order_link_guard;
+
+CREATE INDEX IF NOT EXISTS sales_order_proposed_ref_idx
+  ON ludy_crm.sales_order (org_id, payment_proposed_source, payment_proposed_ref_id)
+  WHERE payment_status = 'proposed' AND payment_proposed_ref_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS sales_order_paid_ref_idx
+  ON ludy_crm.sales_order (org_id, payment_paid_source, payment_paid_ref_id)
+  WHERE payment_status = 'paid' AND payment_paid_ref_id IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- 4. Extend ludy_crm.public_page_org(text, text) with 'order_link'
@@ -421,6 +457,8 @@ DECLARE
   v_order ludy_crm.sales_order;
   v_tenant ludy_kernel.tenant;
   v_finance_on boolean := false;
+  v_quote_payment_status text := 'unpaid';
+  v_effective_payment_status text := 'unpaid';
   v_payment_collection jsonb := NULL;
   v_vietqr jsonb := NULL;
   v_vietqr_candidates jsonb := NULL;
@@ -473,7 +511,31 @@ BEGIN
 
   v_finance_on := ludy_kernel.org_app_on(v_order.org_id, 'finance');
 
+  IF v_order.quote_id IS NOT NULL THEN
+    SELECT COALESCE(q.payment_status, 'unpaid')
+    INTO v_quote_payment_status
+    FROM ludy_crm.quote q
+    WHERE q.org_id = v_order.org_id AND q.id = v_order.quote_id;
+  END IF;
+  -- If the linked quote already has a proposed or confirmed payment, never ask the customer to pay again:
+  -- surface `proposed` (awaiting seller confirmation on the order) without auto-marking the order `paid`.
+  v_effective_payment_status := CASE
+    WHEN v_order.payment_status = 'unpaid' AND COALESCE(v_quote_payment_status, 'unpaid') <> 'unpaid' THEN 'proposed'
+    ELSE v_order.payment_status
+  END;
+
   IF v_order.status = 'confirmed' AND v_finance_on THEN
+    SELECT EXISTS (
+      SELECT 1 FROM ludy_finance.payment_collection_intent i
+      WHERE i.org_id = v_order.org_id
+        AND (v_order.issuer_entity_id IS NULL OR i.legal_entity_id = v_order.issuer_entity_id)
+        AND (
+          (i.reference_kind = 'sales_order' AND (i.reference_id = v_order.id::text OR (v_order.payment_code IS NOT NULL AND i.reference_id = v_order.payment_code)))
+          OR (v_order.quote_id IS NOT NULL AND i.reference_kind = 'quote' AND i.reference_id = v_order.quote_id::text)
+        )
+        AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
+    ) INTO v_has_partial_collection;
+
     SELECT pg_catalog.jsonb_build_object(
       'provider', i.provider,
       'status', i.status,
@@ -504,26 +566,16 @@ BEGIN
         i.status = 'paid'
         OR (
           i.status = 'pending'
-          AND v_order.payment_status = 'unpaid'
+          AND v_effective_payment_status = 'unpaid'
+          AND NOT v_has_partial_collection
           AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now())
         )
       )
     ORDER BY (i.status = 'paid') DESC, (i.reference_kind = 'sales_order') DESC, i.created_at DESC
     LIMIT 1;
 
-    SELECT EXISTS (
-      SELECT 1 FROM ludy_finance.payment_collection_intent i
-      WHERE i.org_id = v_order.org_id
-        AND (v_order.issuer_entity_id IS NULL OR i.legal_entity_id = v_order.issuer_entity_id)
-        AND (
-          (i.reference_kind = 'sales_order' AND (i.reference_id = v_order.id::text OR (v_order.payment_code IS NOT NULL AND i.reference_id = v_order.payment_code)))
-          OR (v_order.quote_id IS NOT NULL AND i.reference_kind = 'quote' AND i.reference_id = v_order.quote_id::text)
-        )
-        AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
-    ) INTO v_has_partial_collection;
-
     IF v_order.currency = 'VND' AND v_order.payment_code IS NOT NULL THEN
-      IF v_order.payment_status = 'paid' THEN
+      IF v_effective_payment_status = 'paid' THEN
         v_vietqr := pg_catalog.jsonb_build_object(
           'status', 'paid',
           'transferCode', v_order.payment_code,
@@ -535,7 +587,7 @@ BEGIN
             THEN pg_catalog.to_char(v_order.payment_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
             ELSE NULL END
         );
-      ELSIF v_order.payment_status = 'unpaid'
+      ELSIF v_effective_payment_status = 'unpaid'
         AND NOT v_has_partial_collection
         AND v_order.issuer_entity_id IS NOT NULL THEN
         SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('bankCode', c.bank_code, 'accountNumber', c.account_number))
@@ -636,7 +688,7 @@ BEGIN
       'vatAmount', pg_catalog.trim_scale(v_order.vat_amount)::text,
       'total', pg_catalog.trim_scale(v_order.total)::text,
       'paymentCode', CASE WHEN v_order.currency = 'VND' THEN v_order.payment_code ELSE NULL END,
-      'paymentStatus', v_order.payment_status,
+      'paymentStatus', v_effective_payment_status,
       'paymentPaidAt', CASE WHEN v_order.payment_paid_at IS NOT NULL
         THEN pg_catalog.to_char(v_order.payment_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         ELSE NULL END,
@@ -777,7 +829,7 @@ GRANT EXECUTE ON FUNCTION ludy_crm.sales_order_link_logo(text) TO ludy_app;
 -- ---------------------------------------------------------------------------
 -- 6. Restate ludy_kernel.org_purge(integer) adding ludy_crm.sales_order_link ahead of ludy_crm.sales_order
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module #12303 org_purge restates the full cross-module table list from 20270606180000_ludy_social_landing_pages.sql to delete ludy_crm.sales_order_link ahead of ludy_crm.sales_order
+-- migration-lint: cross-module #12303 org_purge restates the full cross-module table list from 20270606190000_ludy_projects_site_logs.sql to delete ludy_crm.sales_order_link ahead of ludy_crm.sales_order
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1394,16 +1446,3 @@ BEGIN
 END $$;
 -- migration-lint: cross-module #12303 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
-
--- ---------------------------------------------------------------------------
--- 7. Register zero-PII engage.order_unpaid wake event in ludy_kernel.mcp_wake_event_type (#12303)
--- ---------------------------------------------------------------------------
--- migration-lint: cross-module #12303 register zero-PII engage.order_unpaid wake event in ludy_kernel.mcp_wake_event_type (ADR-0051 decision 13)
-INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, fields, adr) VALUES
-  (
-    'engage.order_unpaid',
-    'ludy.engage.write',
-    '{"order_id":"id","confirmed_on":"date","amount":"amount","currency":["vnd","usd","eur","gbp","jpy","krw","cny","thb","sgd","myr","idr","php","aud","twd","other"]}'::jsonb,
-    'ADR-0051'
-  )
-ON CONFLICT (type) DO NOTHING;

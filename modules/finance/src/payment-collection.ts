@@ -577,7 +577,7 @@ const recordWebhookPayment = defineCommand({
     }
 
     let matchedIntentId: string | null = null;
-    let matchedReferenceKind: 'invoice' | 'quote' | 'deposit' | 'manual' | null = null;
+    let matchedReferenceKind: 'invoice' | 'quote' | 'sales_order' | 'deposit' | 'manual' | null = null;
     if (matchedReferenceId || input.accountNumber) {
       let candidateQuery = ctx.trx
         .selectFrom('ludy_finance.payment_collection_intent')

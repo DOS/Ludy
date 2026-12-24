@@ -271,6 +271,8 @@ const ABOUT_KEYS = [
   "orderStockLinks",
   "customFieldTarget",
   "customFieldUpdates",
+  "paymentStatus",
+  "paymentCode",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]

@@ -82,6 +82,7 @@ export async function draftOrderPaymentReminderForOrder(
     currency: source.currency,
     paymentCode: source.paymentCode,
     paymentStatus: source.paymentStatus,
+    hasVietQr: source.hasVietQr,
     sellerName: source.sellerName,
     publicUrl,
   };
@@ -105,7 +106,7 @@ export async function draftOrderPaymentReminderForOrder(
         locale,
         paymentStatus: source.paymentStatus,
         hasPublicUrl: publicUrl !== null,
-        hasVietQr: source.paymentCode !== null,
+        hasVietQr: source.hasVietQr,
       },
       [source.sellerName],
     );

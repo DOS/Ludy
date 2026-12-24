@@ -40,6 +40,7 @@ export interface OrderPaymentReminderFacts {
   currency: string;
   paymentCode: string | null;
   paymentStatus: 'unpaid' | 'proposed' | 'paid';
+  hasVietQr?: boolean;
   sellerName: string;
   publicUrl: string | null;
 }
@@ -56,6 +57,11 @@ export const ORDER_PAYMENT_REMINDER_TEMPLATE: Readonly<Record<OrderPaymentRemind
     lead: 'Here are the details and payment link for your order for convenient tracking.',
     closing: 'Please open the link to review your order and complete payment when convenient. Thank you.',
   },
+};
+
+export const ORDER_PAYMENT_REMINDER_NO_QR_CLOSING: Readonly<Record<OrderPaymentReminderLocale, string>> = {
+  vi: 'Anh/chị bấm vào đường dẫn để xem chi tiết đơn và hướng dẫn thanh toán khi tiện nhé. Cảm ơn anh/chị nhiều ạ.',
+  en: 'Please open the link to review your order details and payment instructions when convenient. Thank you.',
 };
 
 export function orderPaymentReminderInstructions(locale: OrderPaymentReminderLocale): string {
@@ -104,14 +110,15 @@ export function checkOrderPaymentReminderWords(
     hasPromptMarkupLeak(lead) ||
     hasPromptMarkupLeak(closing) ||
     hasAutonomousActionDirective(lead) ||
-    hasAutonomousActionDirective(closing) ||
-    hasObfuscatedContactOrLink(lead, []) ||
-    hasObfuscatedContactOrLink(closing, [])
+    hasAutonomousActionDirective(closing)
   ) {
     return { kind: 'none', code: 'TAINTED' };
   }
   const problem = reminderTextProblem(lead, '') ?? reminderTextProblem(closing, '');
   if (problem) return { kind: 'none', code: problem };
+  if (hasObfuscatedContactOrLink(lead, []) || hasObfuscatedContactOrLink(closing, [])) {
+    return { kind: 'none', code: 'TAINTED' };
+  }
   if (saysName(lead, names) || saysName(closing, names)) {
     return { kind: 'none', code: 'NAME' };
   }
@@ -156,5 +163,10 @@ export function composeOrderPaymentReminder(facts: OrderPaymentReminderFacts, wo
 }
 
 export function buildFallbackOrderPaymentReminder(facts: OrderPaymentReminderFacts): string {
-  return composeOrderPaymentReminder(facts, ORDER_PAYMENT_REMINDER_TEMPLATE[facts.locale]);
+  const template = ORDER_PAYMENT_REMINDER_TEMPLATE[facts.locale];
+  const words =
+    facts.hasVietQr === false
+      ? { lead: template.lead, closing: ORDER_PAYMENT_REMINDER_NO_QR_CLOSING[facts.locale] }
+      : template;
+  return composeOrderPaymentReminder(facts, words);
 }

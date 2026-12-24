@@ -22834,6 +22834,8 @@ export const vi = {
       bankLabel: 'Ngân hàng',
       accountLabel: 'Số tài khoản',
       openPayLink: 'Thanh toán trực tuyến',
+      awaitingConfirmHeading: 'Đang chờ xác nhận thanh toán',
+      awaitingConfirmNote: 'Chúng tôi đã ghi nhận dấu hiệu thanh toán cho đơn hàng này và đang chờ người bán xác nhận. Bạn không cần chuyển khoản lại.',
       contactSellerHint: 'Hãy liên hệ người bán để được hướng dẫn thanh toán cho đơn hàng này.',
     },
     copy: {
@@ -32124,6 +32126,8 @@ export const vi = {
       orderStockLinks: 'Mặt hàng kho liên kết',
       customFieldTarget: 'Bản ghi CRM mục tiêu',
       customFieldUpdates: 'Giá trị trường tùy chỉnh sẽ điền',
+      paymentStatus: 'Trạng thái thanh toán',
+      paymentCode: 'Mã chuyển khoản',
     },
     engageAboutValue: {
       stockLinkWarning: 'Có dòng hàng gắn mặt hàng kho không hợp lệ, ngừng dùng, khác pháp nhân hoặc lệch đơn vị; duyệt sẽ bị từ chối.',

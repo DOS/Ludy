@@ -578,19 +578,52 @@ export const customFieldFillApproved = defineCommand({
 // server-constructed public URL to the message, and sends via `kernel.conversation.reply`.
 // NEVER returns the raw token or customer text in proposal.result (non-sensitive IDs only).
 function buildPublicOrderUrl(path: string): string {
-  const rawBase = process.env.PUBLIC_URL?.trim();
-  if (rawBase) {
+  const candidates = [process.env.APP_URL?.trim(), process.env.PUBLIC_URL?.trim()];
+  for (const rawBase of candidates) {
+    if (!rawBase) continue;
     try {
       const parsed = new URL(rawBase);
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-        const origin = rawBase.replace(/\/+$/, '');
-        return `${origin}${path}`;
+        return `${parsed.origin}${path}`;
       }
     } catch {
-      // Fall back to relative path when PUBLIC_URL is invalid.
+      // Try next configured base URL.
     }
   }
-  return path;
+  throw new DomainError(
+    'PUBLIC_URL_UNCONFIGURED',
+    503,
+    'Chưa cấu hình địa chỉ ứng dụng công khai (APP_URL/PUBLIC_URL) để gửi liên kết thanh toán',
+  );
+}
+
+const PAYMENT_LINK_MESSAGE_BIDI_ZERO_WIDTH_RE = /[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+const PAYMENT_LINK_MESSAGE_URL_RE = /(?:https?:\/\/|www\.|\/-\/order\b|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/i;
+const PAYMENT_LINK_MESSAGE_ACCOUNT_RE = /\d[\d\s.-]{5,}\d/;
+
+function hasStealthControlChar(value: string): boolean {
+  if (PAYMENT_LINK_MESSAGE_BIDI_ZERO_WIDTH_RE.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if ((code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function assertSafePaymentLinkProposalMessage(message: string): string {
+  const trimmed = message.trim();
+  if (!trimmed || hasStealthControlChar(trimmed)) {
+    throw new DomainError('VALIDATION', 422, 'Nội dung tin nhắn nhắc thanh toán chứa ký tự không hợp lệ');
+  }
+  if (PAYMENT_LINK_MESSAGE_URL_RE.test(trimmed)) {
+    throw new DomainError('VALIDATION', 422, 'Nội dung nhắc thanh toán không được chứa liên kết ngoài; hệ thống sẽ tự gắn liên kết đơn hàng chính thức');
+  }
+  if (PAYMENT_LINK_MESSAGE_ACCOUNT_RE.test(trimmed)) {
+    throw new DomainError('VALIDATION', 422, 'Nội dung nhắc thanh toán không được tự điền số tài khoản, số điện thoại hoặc số tiền; hệ thống lấy từ đơn hàng');
+  }
+  return trimmed;
 }
 
 export const salesOrderSendPaymentLinkApproved = defineCommand({
@@ -604,49 +637,62 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
-    if (input.payload.message.includes('\u0000')) {
-      throw new DomainError('VALIDATION', 400, 'Nội dung tin nhắn nhắc thanh toán không hợp lệ');
-    }
-    const { rows } = await sql<{
-      order_id: string | null;
-      order_status: string | null;
-      order_payment_status: string | null;
-      order_party_id: string | null;
-      conv_id: string | null;
-      conv_party_id: string | null;
-      conv_linked_by: string | null;
-      conv_last_seq: number | null;
+    const safeMessage = assertSafePaymentLinkProposalMessage(input.payload.message);
+
+    // Lock order first, then conversation (consistent lock order, no nullable LEFT JOIN FOR UPDATE),
+    // so concurrent payment confirmation or party re-linking cannot slip between check and send.
+    const { rows: orderRows } = await sql<{
+      id: string;
+      status: string;
+      payment_status: string;
+      party_id: string;
+      quote_id: string | null;
     }>`
-      SELECT o.id AS order_id,
-             o.status AS order_status,
-             o.payment_status AS order_payment_status,
-             o.party_id AS order_party_id,
-             c.id AS conv_id,
-             c.party_id AS conv_party_id,
-             c.party_linked_by AS conv_linked_by,
-             c.last_seq AS conv_last_seq
-      FROM ludy_crm.sales_order o
-      LEFT JOIN ludy_kernel.conversation c
-        ON c.org_id = o.org_id AND c.id = ${input.payload.conversationId}::uuid
-      WHERE o.org_id = ${ctx.orgId}::uuid AND o.id = ${input.payload.orderId}::uuid
-      LIMIT 1`.execute(ctx.trx);
-    const row = rows[0];
-    if (!row?.order_id) {
+      SELECT id, status, payment_status, party_id, quote_id
+      FROM ludy_crm.sales_order
+      WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.payload.orderId}::uuid
+      FOR UPDATE`.execute(ctx.trx);
+    const order = orderRows[0];
+    if (!order) {
       throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
     }
-    if (row.order_status !== 'confirmed') {
+    if (order.status !== 'confirmed') {
       throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ gửi liên kết thanh toán cho đơn hàng đang xác nhận');
     }
-    if (row.order_payment_status === 'paid') {
+    if (order.payment_status === 'paid') {
       throw new DomainError('ORDER_ALREADY_PAID', 409, 'Đơn hàng này đã được xác nhận thanh toán nên không gửi nhắc thanh toán nữa');
     }
-    if (!row.conv_id || row.conv_last_seq === null) {
+    if (order.payment_status === 'proposed') {
+      throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Đơn hàng này đã có khoản khớp thanh toán đang chờ xác nhận');
+    }
+    if (order.quote_id) {
+      const { rows: quoteRows } = await sql<{ payment_status: string }>`
+        SELECT payment_status FROM ludy_crm.quote
+        WHERE org_id = ${ctx.orgId}::uuid AND id = ${order.quote_id}::uuid
+        FOR SHARE`.execute(ctx.trx);
+      if (quoteRows[0] && quoteRows[0].payment_status !== 'unpaid') {
+        throw new DomainError('ORDER_PAYMENT_PROPOSED', 409, 'Báo giá gốc của đơn hàng này đã ghi nhận thanh toán');
+      }
+    }
+
+    const { rows: convRows } = await sql<{
+      id: string;
+      party_id: string | null;
+      party_linked_by: string | null;
+      last_seq: number;
+    }>`
+      SELECT id, party_id, party_linked_by, last_seq
+      FROM ludy_kernel.conversation
+      WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.payload.conversationId}::uuid
+      FOR UPDATE`.execute(ctx.trx);
+    const conv = convRows[0];
+    if (!conv) {
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện để gửi liên kết thanh toán');
     }
-    if (!row.order_party_id || !row.conv_party_id || row.order_party_id !== row.conv_party_id) {
+    if (!order.party_id || !conv.party_id || order.party_id !== conv.party_id) {
       throw new DomainError('CONVERSATION_PARTY_MISMATCH', 422, 'Cuộc trò chuyện này không thuộc về khách hàng của đơn hàng');
     }
-    if (row.conv_linked_by !== 'person') {
+    if (conv.party_linked_by !== 'person') {
       throw new DomainError(
         'CONVERSATION_PARTY_UNVERIFIED',
         422,
@@ -654,15 +700,16 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
       );
     }
 
+    // Validate public origin before minting a capability link so a misconfigured host never orphans a link.
     const link = await createSalesOrderLinkInTx(ctx, {
       orderId: input.payload.orderId,
     });
     const orderUrl = buildPublicOrderUrl(link.path);
-    const body = `${input.payload.message.trim()}\n${orderUrl}`;
+    const body = `${safeMessage}\n${orderUrl}`;
     const reply = await ctx.run<{ messageId: string; seq: number }>('kernel.conversation.reply', {
       conversationId: input.payload.conversationId,
       body,
-      lastSeenSeq: input.payload.lastSeenSeq ?? row.conv_last_seq,
+      lastSeenSeq: input.payload.lastSeenSeq ?? conv.last_seq,
     });
     ctx.audit({
       approved_command: 'crm.sales_order.send_payment_link_approved',

@@ -22812,6 +22812,8 @@ export const en = {
       bankLabel: 'Bank',
       accountLabel: 'Account number',
       openPayLink: 'Pay online',
+      awaitingConfirmHeading: 'Payment pending confirmation',
+      awaitingConfirmNote: 'We have detected a payment for this order and are waiting for the seller to confirm. Please do not pay again.',
       contactSellerHint: 'Please contact the seller for payment instructions for this order.',
     },
     copy: {
@@ -32104,6 +32106,8 @@ export const en = {
       orderStockLinks: 'Linked stock items',
       customFieldTarget: 'Target CRM record',
       customFieldUpdates: 'Custom field values to fill',
+      paymentStatus: 'Payment status',
+      paymentCode: 'Transfer code',
     },
     engageAboutValue: {
       stockLinkWarning: 'A line links an invalid, inactive, wrong-entity, or unit-mismatched stock item; approving will be refused.',

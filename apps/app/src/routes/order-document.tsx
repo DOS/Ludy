@@ -146,7 +146,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
       <main className="mx-auto max-w-2xl space-y-4 px-4 py-12" data-testid="order-document-error">
         <ScreenTitle name={t('pageTitle')} />
         <div className="rounded-xl border border-border bg-card p-6 text-center space-y-3">
-          <Logo className="mx-auto" />
+          <div className="flex justify-center"><Logo /></div>
           <ErrorText>{errorMessage(page.error)}</ErrorText>
           <Button type="button" variant="outline" className={PHONE_TARGET} onClick={() => void page.refetch()}>
             {t('retry')}
@@ -161,7 +161,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
       <main className="mx-auto max-w-2xl space-y-4 px-4 py-12" data-testid="order-document-invalid">
         <ScreenTitle name={t('pageTitle')} />
         <div className="rounded-xl border border-border bg-card p-6 text-center space-y-2">
-          <Logo className="mx-auto" />
+          <div className="flex justify-center"><Logo /></div>
           <h1 className="text-lg font-semibold text-foreground">{t('invalid')}</h1>
           <p className="text-sm text-muted-foreground">{t('invalidNext')}</p>
         </div>
@@ -177,13 +177,14 @@ function OrderDocumentView({ token }: { token: string | null }) {
   const isConfirmed = doc.status === 'confirmed';
   const isPaid = doc.paymentStatus === 'paid';
   const pc = doc.paymentCollection;
+  const isAwaitingConfirm = isConfirmed && !isPaid && (doc.paymentStatus === 'proposed' || pc?.status === 'paid');
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
-  const showPc = Boolean(pc && (pc.status === 'paid' || (isConfirmed && !isPaid)));
+  const showPc = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl));
   const vietQr = doc.vietQr;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
-  const showVietQr = Boolean(!showPc && vietQr && (vietQr.status === 'paid' || (isConfirmed && !isPaid && vietQrSvg?.ok)));
-  const showBankNoteFallback = Boolean(isConfirmed && !isPaid && !showPc && !showVietQr && (doc.seller.bankNote || doc.paymentCode));
+  const showVietQr = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && !showPc && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
+  const showBankNoteFallback = Boolean(isConfirmed && !isPaid && !isAwaitingConfirm && !showPc && !showVietQr && (doc.seller.bankNote || doc.paymentCode));
   const phoneDial = doc.seller.phone ? dialOf(doc.seller.phone) : null;
   const phoneZalo = doc.seller.phone ? zaloOf(doc.seller.phone) : null;
   const sellerMail = doc.seller.email ? mailOf(doc.seller.email) : null;
@@ -285,6 +286,16 @@ function OrderDocumentView({ token }: { token: string | null }) {
             <p className="rounded-lg border border-border bg-muted/20 p-3.5 text-sm text-muted-foreground">
               {t('payment.cancelledNote')}
             </p>
+          ) : isAwaitingConfirm ? (
+            <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-1" data-testid="order-document-awaiting-confirm">
+              <p className="text-sm font-medium text-foreground">{t('payment.awaitingConfirmHeading')}</p>
+              <p className="text-xs text-muted-foreground">{t('payment.awaitingConfirmNote')}</p>
+              {doc.paymentCode && (
+                <p className="text-xs font-mono text-muted-foreground">
+                  {t('payment.transferCodeLabel')}: {doc.paymentCode}
+                </p>
+              )}
+            </div>
           ) : showPc && pc ? (
             <div
               className="grid gap-4 rounded-lg border border-border bg-muted/20 p-4 sm:grid-cols-[auto_1fr]"
@@ -313,23 +324,23 @@ function OrderDocumentView({ token }: { token: string | null }) {
                     <dt className="text-muted-foreground">{t('payment.amountLabel')}</dt>
                     <dd className="font-semibold text-foreground tabular-nums">{money(pc.amount)}</dd>
                   </div>
-                  {pc.bankName && (
+                  {pc.bankCode && (
                     <div className="flex flex-wrap justify-between gap-2">
                       <dt className="text-muted-foreground">{t('payment.bankLabel')}</dt>
-                      <dd className="font-medium text-foreground">{pc.bankName}</dd>
+                      <dd className="font-medium text-foreground">{pc.bankCode}</dd>
                     </div>
                   )}
-                  {pc.vaAccountNumber && (
+                  {pc.virtualAccountNumber && (
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <dt className="text-muted-foreground">{t('payment.accountLabel')}</dt>
                       <dd className="flex items-center gap-2">
-                        <span className="font-mono font-medium text-foreground">{pc.vaAccountNumber}</span>
+                        <span className="font-mono font-medium text-foreground">{pc.virtualAccountNumber}</span>
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
                           className={PHONE_TARGET}
-                          onClick={() => void handleCopy(pc.vaAccountNumber as string, 'copiedAccount')}
+                          onClick={() => void handleCopy(pc.virtualAccountNumber as string, 'copiedAccount')}
                         >
                           {t('copy.button')}
                         </Button>

@@ -214,8 +214,8 @@ const CRM_SCREENS = {
     { path: 'crm/contacts', app: 'crm' },
     { path: 'crm/contacts/import', app: 'crm' },
   ],
-  // The public booking page (#1318) and a sent quote's page (#2694), no account.
-  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }],
+  // The public booking page (#1318), sent quote page (#2694), and public sales order tracking/payment page (#12303), no account.
+  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }],
   nav: [
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
     { app: 'crm', group: 'crm', path: 'contacts', label: 'contacts' },

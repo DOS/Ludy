@@ -328,11 +328,11 @@ export const financeOrderVietQrInfo = defineQuery({
     );
 
     const eligibleIntents = intentRows
-      .filter((i) => {
+      .filter((i): i is (typeof intentRows)[number] & { status: 'pending' | 'paid' } => {
         if (i.currency !== input.currency) return false;
         if (!money(i.amount).equals(money(orderTotal))) return false;
         if (i.status === 'paid') return true;
-        if (i.status === 'pending' && input.paymentStatus === 'unpaid') {
+        if (i.status === 'pending' && input.paymentStatus === 'unpaid' && !hasPartialCollection) {
           return i.expires_at === null || new Date(i.expires_at).getTime() > nowMs;
         }
         return false;

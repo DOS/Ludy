@@ -106,8 +106,7 @@ export function sanitizePublicOrderVietQr(
 export async function orderView(runtime: Runtime, body: unknown): Promise<OrderPublicDocument | null> {
   const input = zView.safeParse(body);
   if (!input.success) return null;
-  const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'order_link' }, input.data.token);
-  if (!orgId) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'order_link' }, input.data.token))) return null;
   const raw = await runtime.orgless(async (db) => {
     const { rows } = await sql<{
       page: (Omit<OrderPublicDocument, 'paymentCollection' | 'vietQr'> & { paymentCollection?: unknown; vietQr?: unknown }) | null;
@@ -118,8 +117,9 @@ export async function orderView(runtime: Runtime, body: unknown): Promise<OrderP
   });
   if (!raw) return null;
   const { paymentCollection: rawPc, vietQr: rawVietQr, ...rest } = raw;
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'order_link' }, input.data.token);
   const financeEntitled =
-    runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
+    orgId !== null && runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
   if (!financeEntitled) {
     return {
       ...rest,

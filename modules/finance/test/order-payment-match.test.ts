@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { matchOrderBankCredits, type OrderMatchBankLine, type OrderMatchPaidIntent } from '../src/order-payment-match.ts';
-import type { FinanceOrderPaymentMatchCandidate } from '@ludy/kernel-contract';
+import { zFinanceOrderPaymentMatchCandidate, type FinanceOrderPaymentMatchCandidate } from '@ludy/kernel-contract';
 
 const LE = '01900000-0000-7000-8000-000000000010';
 const OTHER_LE = '01900000-0000-7000-8000-000000000011';
@@ -104,7 +104,8 @@ describe('matchOrderBankCredits (#12303)', () => {
       },
     ]);
 
-    const nonVndOrder: FinanceOrderPaymentMatchCandidate = { ...baseOrder, orderId: ORDER_B, currency: 'USD' };
+    expect(zFinanceOrderPaymentMatchCandidate.safeParse({ ...baseOrder, orderId: ORDER_B, currency: 'USD' }).success).toBe(false);
+    const nonVndOrder = { ...baseOrder, orderId: ORDER_B, currency: 'USD' } as unknown as FinanceOrderPaymentMatchCandidate;
     expect(matchOrderBankCredits([nonVndOrder], [], [salesOrderIntent])).toEqual([]);
   });
 });

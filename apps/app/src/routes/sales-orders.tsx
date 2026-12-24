@@ -26,8 +26,7 @@ import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
 import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { orpc } from '../lib/api.ts';
-import { client } from '../lib/api.ts';
+import { client, errorMessage, orpc } from '../lib/api.ts';
 import { copyTextToClipboard } from '../lib/sign-hash.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
@@ -212,6 +211,7 @@ export function SalesOrdersPage() {
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [copyingOrderId, setCopyingOrderId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<{ orderId: string; message: string } | null>(null);
+  const [cachedLinkPaths, setCachedLinkPaths] = useState<Record<string, string>>({});
   const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
     slug: string;
     items: readonly SalesOrderSummary[];
@@ -224,9 +224,17 @@ export function SalesOrdersPage() {
     setSearch(urlQuery);
   }, [slug, urlStatus, urlQuery]);
 
+  useEffect(() => {
+    setCachedLinkPaths({});
+    setCopiedOrderId(null);
+    setCopyError(null);
+  }, [slug]);
+
   useModulesVersion();
   const withFinance = financeModuleEnabled();
   const org = useQuery(orpc.org.get.queryOptions());
+  const role = org.data?.role;
+  const canEdit = role === 'owner' || role === 'admin' || role === 'member';
   const orgBaseCurrency = org.data?.baseCurrency ?? 'VND';
 
   const listOptions = orpc.crm.salesOrders.list.infiniteOptions({
@@ -620,7 +628,7 @@ export function SalesOrdersPage() {
                           {t('orders.paymentLink.proposedBadge')}
                         </Badge>
                       )}
-                      {order.status === 'confirmed' && (
+                      {order.status === 'confirmed' && canEdit && (
                         <Button
                           type="button"
                           size="sm"
@@ -632,15 +640,20 @@ export function SalesOrdersPage() {
                             setCopyingOrderId(order.id);
                             setCopyError(null);
                             try {
-                              const created = await client.crm.salesOrders.createLink({ orderId: order.id });
-                              const ok = await copyTextToClipboard(`${window.location.origin}${created.path}`);
+                              let path = cachedLinkPaths[order.id];
+                              if (!path) {
+                                const created = await client.crm.salesOrders.createLink({ orderId: order.id });
+                                path = created.path;
+                                setCachedLinkPaths((prev) => ({ ...prev, [order.id]: created.path }));
+                              }
+                              const ok = await copyTextToClipboard(`${window.location.origin}${path}`);
                               if (ok) {
                                 setCopiedOrderId(order.id);
                               } else {
                                 setCopyError({ orderId: order.id, message: t('orders.paymentLink.copyFailed') });
                               }
-                            } catch {
-                              setCopyError({ orderId: order.id, message: t('orders.paymentLink.copyFailed') });
+                            } catch (err) {
+                              setCopyError({ orderId: order.id, message: errorMessage(err) });
                             } finally {
                               setCopyingOrderId(null);
                             }
