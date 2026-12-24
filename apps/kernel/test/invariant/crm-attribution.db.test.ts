@@ -386,7 +386,7 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
       );
       await c.query(
         `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, attribution)
-         VALUES ($1, $2, $3, 'dm', $4, NULL, $5::jsonb)`,
+         VALUES ($1, $2, $3, 'direct', $4, NULL, $5::jsonb)`,
         [
           orgA.orgId,
           unlinkedConvId,
