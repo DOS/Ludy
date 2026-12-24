@@ -205,6 +205,9 @@ const PENDING_TABLES = new Set<string>([
   // #12122 (Wave D2, graduated from Step 0 #12140): ludy_crm.custom_field_definition and ludy_crm.custom_field_value graduated to active RLS checks.
   // #12304 (Wave E2, graduated from Step 0 #12317): ludy_crm.retainer and ludy_crm.retainer_cycle graduated to active RLS checks.
   // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link graduated to active RLS checks.
+  // #12387 (Wave F1, Step 0): CRM/Marketing promo codes and atomic quote/order redemptions. Land before their migration.
+  'ludy_crm.promo_code',
+  'ludy_crm.promo_redemption',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -3043,6 +3046,67 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
     update: { set: 'updated_at = updated_at' },
+  },
+  // #12387 (Wave F1, Step 0): CRM/Marketing promotional voucher/coupon codes (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(20,4) amounts, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.promo_code': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        code: `RLS_${tag().toUpperCase()}`,
+        name: 'RLS matrix promo code',
+        discount_kind: 'percent',
+        discount_value: '10.0000',
+        status: 'active',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+    update: { set: 'name = name' },
+  },
+  // #12387 (Wave F1, Step 0): CRM promo code redemption tracking for Quotes and Sales Orders (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.promo_redemption': {
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const promo = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS promo deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_crm.quote', values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner } },
+          {
+            table: 'ludy_crm.promo_code',
+            values: {
+              org_id: o.id,
+              id: promo,
+              code: `RLS_${tag().toUpperCase()}`,
+              name: 'RLS matrix promo code',
+              discount_kind: 'percent',
+              discount_value: '10.0000',
+              status: 'active',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          promo_code_id: promo,
+          target_kind: 'quote',
+          quote_id: quote,
+          party_id: o.party,
+          currency: 'VND',
+          order_subtotal: '1000000.0000',
+          discount_amount: '100000.0000',
+          status: 'applied',
+          applied_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'status = status' },
   },
   // A quote of a deal (Q1 of docs/plan/crm-quotes.md, #2693): a draft of the org's, for a deal and its party, with the money columns at their zero defaults.
   // Tenant roles update the mutable columns only (a column grant), so the update probes assign the remarks to themselves. Who may write is the command's access
