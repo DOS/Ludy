@@ -50,7 +50,8 @@ const DECIMAL_AMOUNT_RE = /^\d{1,16}(?:\.\d+)?$/;
 
 export function openingInvoiceMinorUnits(bookCurrency: string): number {
   const code = bookCurrency.trim().toUpperCase();
-  return CURRENCY_MINOR_UNITS[code] ?? 0;
+  if (code === '') return 0;
+  return CURRENCY_MINOR_UNITS[code] ?? 2;
 }
 
 export function isValidOpeningInvoiceAmount(raw: string, bookCurrency: string): boolean {
@@ -70,13 +71,15 @@ export function isValidOpeningInvoiceAmount(raw: string, bookCurrency: string): 
 export function sanitizeOpeningInvoiceAmountInput(raw: string, bookCurrency: string): string {
   const units = openingInvoiceMinorUnits(bookCurrency);
   if (units === 0) return raw.replace(/[^\d]/g, '').slice(0, 16);
-  // Keep commas intact so locale-comma input like "1250,50" fails validation instead of silently becoming "125050".
+  // Keep commas and repeated dots intact so locale-grouped text ("1250,50" or "1.250.000") fails validation instead of silently changing magnitude.
   const cleaned = raw.replace(/[^\d.,]/g, '');
-  if (cleaned.includes(',')) return cleaned.slice(0, 22);
+  if (cleaned.includes(',') || cleaned.indexOf('.') !== cleaned.lastIndexOf('.')) {
+    return cleaned.slice(0, 22);
+  }
   const dot = cleaned.indexOf('.');
   if (dot === -1) return cleaned.slice(0, 16);
   const intPart = cleaned.slice(0, dot).slice(0, 16);
-  const fracPart = cleaned.slice(dot + 1).replace(/\./g, '').slice(0, units);
+  const fracPart = cleaned.slice(dot + 1).slice(0, units);
   return `${intPart}.${fracPart}`;
 }
 
@@ -524,6 +527,7 @@ export function OpeningInvoiceDraftPanelView({
                       <TableCell>
                         <Input
                           aria-label={t('rowInputAria.amount', { row: idx + 1 })}
+                          aria-invalid={(row.amount.trim() !== '' && !isValidOpeningInvoiceAmount(row.amount, effectiveCurrency)) || undefined}
                           inputMode={minorUnits > 0 ? 'decimal' : 'numeric'}
                           value={row.amount}
                           onChange={(e) => handleUpdateRow(row.key, 'amount', sanitizeOpeningInvoiceAmountInput(e.target.value, effectiveCurrency))}

@@ -274,14 +274,44 @@ function canonicalAmount(d: InstanceType<typeof Decimal>): string {
   return normalized === '-0' ? '0' : normalized;
 }
 
+const SYMBOL_CURRENCIES: Readonly<Record<string, ReadonlySet<string>>> = {
+  $: new Set(['USD', 'CAD', 'AUD', 'SGD', 'HKD', 'NZD']),
+  '€': new Set(['EUR']),
+  '£': new Set(['GBP']),
+  '¥': new Set(['JPY', 'CNY']),
+  '₫': new Set(['VND']),
+  '₩': new Set(['KRW']),
+  '฿': new Set(['THB']),
+  '₹': new Set(['INR']),
+};
+
+function labelMatchesCurrency(label: string, currency: string): boolean {
+  const normalized = label.trim().toUpperCase();
+  if (normalized === '') return true;
+  if (normalized === currency) return true;
+  if (currency === 'VND' && (normalized === 'VNĐ' || normalized === 'Đ' || normalized === 'D')) return true;
+  const symbolSet = SYMBOL_CURRENCIES[normalized];
+  if (symbolSet) return symbolSet.has(currency);
+  return false;
+}
+
 /** Normalize a tainted amount string into a positive book-currency decimal string via decimal.js, or null. */
 export function normalizeBookCurrencyAmount(raw: string, bookCurrency = 'VND'): string | null {
-  const { units } = minorUnitsOf(bookCurrency);
+  const { currency, units } = minorUnitsOf(bookCurrency);
   let text = raw.trim().replace(/\s+/g, '');
   if (text === '') return null;
-  // Strip leading/trailing currency symbols or 3-letter ISO / VN currency labels if the model included them.
-  text = text.replace(/^(?:[$€£¥₫]|(?:vnd|vnđ|usd|eur|gbp|jpy|krw|sgd|aud|cad|cny|thb|hkd|aed|nzd|inr|kwd|bhd|clf))/i, '');
-  text = text.replace(/(?:[$€£¥₫]|(?:vnd|vnđ|usd|eur|gbp|jpy|krw|sgd|aud|cad|cny|thb|hkd|aed|nzd|inr|kwd|bhd|clf|đ|d))$/i, '').trim();
+  // Extract any leading/trailing currency symbol or code and refuse amounts labeled in a different currency.
+  const leadMatch = /^([$€£¥₫₩฿₹]|[a-zA-Z]{3}|vnđ)/i.exec(text);
+  if (leadMatch) {
+    if (!labelMatchesCurrency(leadMatch[1] ?? '', currency)) return null;
+    text = text.slice(leadMatch[0].length);
+  }
+  const trailMatch = /([$€£¥₫₩฿₹]|vnđ|[a-zA-Z]{3}|đ|d)$/i.exec(text);
+  if (trailMatch) {
+    if (!labelMatchesCurrency(trailMatch[1] ?? '', currency)) return null;
+    text = text.slice(0, -trailMatch[0].length);
+  }
+  text = text.trim();
   if (text === '' || text.startsWith('-')) return null;
 
   if (units === 0) {
@@ -295,15 +325,15 @@ export function normalizeBookCurrencyAmount(raw: string, bookCurrency = 'VND'): 
     }
   } else {
     // Decimal currencies (USD/EUR/GBP 2dp, KWD/BHD 3dp, CLF 4dp):
-    // Never treat a lone dot+3-digits ("1.250") as a thousands group (for 3dp currencies it is 1.250; for 2dp it fails precision).
+    // Never treat a lone dot+3-digits ("1.250") as a thousands group (for 3dp currencies it is 1.250; for 2dp it is rejected as ambiguous).
     if (/^\d{1,3}(?:,\d{3})+\.\d+$/.test(text)) {
       // Unambiguous comma-grouped thousands with dot decimal (e.g. "1,250.50", "1,250,000.125").
       text = text.replaceAll(',', '');
     } else if (/^\d{1,3}(?:,\d{3}){2,}$/.test(text)) {
       // Two or more comma groups (e.g. "1,250,000"): unambiguous thousands.
       text = text.replaceAll(',', '');
-    } else if (/^\d{1,3},\d{3}$/.test(text)) {
-      // Single comma + 3 digits: ambiguous for 3+-decimal currencies (KWD/BHD/CLF), thousands for 2-decimal (USD/EUR/GBP).
+    } else if (/^[1-9]\d{0,2},\d{3}$/.test(text)) {
+      // Single non-zero comma + 3 digits: ambiguous for 3+-decimal currencies (KWD/BHD/CLF), thousands for 2-decimal (USD/EUR/GBP).
       if (units >= 3) return null;
       text = text.replaceAll(',', '');
     } else if (/^\d{1,3}(?:\.\d{3})+,\d+$/.test(text)) {
@@ -313,7 +343,7 @@ export function normalizeBookCurrencyAmount(raw: string, bookCurrency = 'VND'): 
       // Two or more dot groups (e.g. "1.250.000"): unambiguous thousands.
       text = text.replaceAll('.', '');
     } else if (/^\d+,\d+$/.test(text)) {
-      // Plain comma decimal (e.g. "1250,50").
+      // Plain comma decimal (e.g. "1250,50", "0,500").
       text = text.replace(',', '.');
     } else if (units < 3 && /^\d{1,3}\.\d{3}$/.test(text)) {
       // Ambiguous lone dot + 3 digits (e.g. "1.250" or "5.000") on 2-decimal currencies: could be European thousands (1250)

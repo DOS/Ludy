@@ -338,7 +338,7 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
                                   <li key={code}>
                                     {code === 'AMOUNT_FRACTION' && bookCurrency !== 'VND'
                                       ? t('rowErrors.AMOUNT_FRACTION_GLOBAL', { currency: bookCurrency })
-                                      : t(`rowErrors.${code}`, { ar: arAccount, ap: apAccount, currency: bookCurrency })}
+                                      : t(`rowErrors.${code}`, { ar: arAccount, ap: apAccount })}
                                   </li>
                                 ))}
                               </ul>

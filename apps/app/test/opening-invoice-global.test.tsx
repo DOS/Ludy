@@ -142,14 +142,15 @@ describe('Opening Invoice decimal validation & sanitization (#12512)', () => {
     expect(isValidOpeningInvoiceAmount('1000.5', 'JPY')).toBe(false);
   });
 
-  it('sanitizes amount input according to bookCurrency minor units without silently stripping decimal commas', () => {
+  it('sanitizes amount input according to bookCurrency minor units without silently stripping decimal commas or repeated dots', () => {
     expect(sanitizeOpeningInvoiceAmountInput('125.567', 'USD')).toBe('125.56');
-    expect(sanitizeOpeningInvoiceAmountInput('12.3.4', 'USD')).toBe('12.34');
     expect(sanitizeOpeningInvoiceAmountInput('12.3456', 'KWD')).toBe('12.345');
     expect(sanitizeOpeningInvoiceAmountInput('125.50', 'VND')).toBe('12550');
-    // Comma decimal input in USD is preserved so validation rejects it instead of silently multiplying by 100.
+    // Comma and repeated-dot inputs in USD are preserved so validation rejects them instead of silently changing magnitude.
     expect(sanitizeOpeningInvoiceAmountInput('1250,50', 'USD')).toBe('1250,50');
     expect(isValidOpeningInvoiceAmount(sanitizeOpeningInvoiceAmountInput('1250,50', 'USD'), 'USD')).toBe(false);
+    expect(sanitizeOpeningInvoiceAmountInput('1.250.000', 'USD')).toBe('1.250.000');
+    expect(isValidOpeningInvoiceAmount(sanitizeOpeningInvoiceAmountInput('1.250.000', 'USD'), 'USD')).toBe(false);
   });
 });
 
