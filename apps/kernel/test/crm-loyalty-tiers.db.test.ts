@@ -244,10 +244,15 @@ suite('Customer Loyalty Tiers & Repeat-Buyer LTV Product Flows (#12391)', () => 
     expect(afterUnmerge.ltvTotal).toBe('18000000');
     expect(afterUnmerge.orderCount).toBe(1);
 
-    // Re-merge, cancel order2 -> downgrades to silver and clears tierUpgradedAt.
+    // Re-merge, persist gold via recompute, then cancel order2 -> downgrades gold->silver and clears tierUpgradedAt.
     await rt.execute(
       'kernel.party.mark_duplicate',
       { partyId: dupA, keepId: buyerA },
+      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.loyalty.recompute',
+      { partyId: buyerA },
       { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     await rt.execute(
