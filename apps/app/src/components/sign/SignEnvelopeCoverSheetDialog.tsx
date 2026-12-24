@@ -24,6 +24,10 @@ import {
   TableRow,
 } from '@ludy/ui/components/table';
 import {
+  formatActingDelegateBaseTitle,
+  formatActingDelegateMemoSummary,
+} from '../../features/sign/acting-delegate.ts';
+import {
   buildEnvelopeCoverSheet,
   type CoverSheetDepositLike,
   type CoverSheetDocumentLike,
@@ -247,6 +251,11 @@ function SignEnvelopeCoverSheetDialogBody({
                 {model.isConfidential ? (
                   <Badge variant="warning" data-testid="sign-cover-sheet-confidential-badge">
                     {t('confidentialBadge')}
+                  </Badge>
+                ) : null}
+                {model.actingDelegateCount > 0 ? (
+                  <Badge variant="warning" data-testid="sign-cover-sheet-acting-delegate-badge">
+                    {t('actingDelegateBadge')}
                   </Badge>
                 ) : null}
               </div>
@@ -477,6 +486,12 @@ function SignEnvelopeCoverSheetDialogBody({
                         ? tSign(`signer.statuses.${signer.status}`)
                         : signer.status;
 
+                      const acting = signer.actingDelegate;
+                      const actingMemo = acting ? formatActingDelegateMemoSummary(acting, locale) : null;
+                      const displayRoleLabel = acting
+                        ? formatActingDelegateBaseTitle(acting)
+                        : fullRoleLabel;
+
                       return (
                         <TableRow key={signer.id} data-testid={`sign-cover-sheet-signer-${signer.id}`}>
                           <TableCell className="text-xs font-medium text-muted-foreground">
@@ -491,7 +506,31 @@ function SignEnvelopeCoverSheetDialogBody({
                             ) : null}
                           </TableCell>
                           <TableCell className="whitespace-normal text-xs text-foreground [overflow-wrap:anywhere]">
-                            {fullRoleLabel}
+                            {acting ? (
+                              <div className="space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Badge
+                                    variant="warning"
+                                    data-testid={`sign-cover-sheet-acting-badge-${signer.id}`}
+                                  >
+                                    {acting.mode === 'tl'
+                                      ? tSign('signer.actingDelegate.badgeTl')
+                                      : tSign('signer.actingDelegate.badgeKt')}
+                                  </Badge>
+                                  <span className="font-medium">{displayRoleLabel}</span>
+                                </div>
+                                {actingMemo ? (
+                                  <span
+                                    className="block text-xs text-muted-foreground"
+                                    data-testid={`sign-cover-sheet-acting-memo-${signer.id}`}
+                                  >
+                                    {actingMemo}
+                                  </span>
+                                ) : null}
+                              </div>
+                            ) : (
+                              displayRoleLabel
+                            )}
                           </TableCell>
                           <TableCell className="text-xs">
                             <div className="flex flex-wrap items-center gap-1">
