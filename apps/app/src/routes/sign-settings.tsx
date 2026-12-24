@@ -59,6 +59,10 @@ import {
   type SignOrgStampItem,
 } from '../lib/sign-api.ts';
 import {
+  SIGNATURE_CAPTION_MAX_CHARS,
+  sanitizeSignatureCaption,
+} from '../features/sign/signature-caption.ts';
+import {
   SIGNATURE_PHOTO_ACCEPT,
   cleanupSignatureOrStampImageFile,
   inspectPngDataUrlMetrics,
@@ -740,6 +744,7 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
   const [editingKind, setEditingKind] = useState<'signature' | 'initials' | null>(null);
   const [deletingKind, setDeletingKind] = useState<'signature' | 'initials' | null>(null);
   const [archivingStamp, setArchivingStamp] = useState<SignOrgStampItem | null>(null);
+  const [signatureCaption, setSignatureCaption] = useState('');
 
   const [stampSourceTab, setStampSourceTab] = useState<'generate' | 'upload'>('generate');
   const [stampTitle, setStampTitle] = useState('');
@@ -757,6 +762,7 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
     setEditingKind(null);
     setDeletingKind(null);
     setArchivingStamp(null);
+    setSignatureCaption('');
     setStampTitle('');
     setStampSubtitle('');
     setStampUploadFile(null);
@@ -1005,6 +1011,7 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
 
   const canManageStamps = stampsQuery.data?.canManage ?? false;
   const stamps = stampsQuery.data?.items ?? [];
+  const sanitizedSignatureCaption = sanitizeSignatureCaption(signatureCaption);
 
   return (
     <div className="space-y-6" data-testid="sign-settings-profiles-section">
@@ -1013,7 +1020,8 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
           <CardTitle>{t('memberSectionTitle')}</CardTitle>
           <CardDescription>{t('memberSectionHint')}</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-2">
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 md:grid-cols-2">
           {memberSigQuery.isLoading ? (
             <ListSkeleton rows={2} />
           ) : memberSigQuery.error ? (
@@ -1122,6 +1130,44 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
               );
             })
           )}
+          </div>
+
+          <div
+            className="space-y-2 rounded-lg border border-border bg-muted/20 p-4"
+            data-testid="member-signature-caption-settings"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="member-signature-caption-input">{t('signatureCaptionLabel')}</Label>
+              <span
+                className="text-xs text-muted-foreground tabular-nums"
+                data-testid="member-signature-caption-counter"
+              >
+                {Array.from(sanitizedSignatureCaption).length}/{SIGNATURE_CAPTION_MAX_CHARS}
+              </span>
+            </div>
+            <Input
+              id="member-signature-caption-input"
+              className="min-h-11"
+              maxLength={SIGNATURE_CAPTION_MAX_CHARS}
+              placeholder={t('signatureCaptionPlaceholder')}
+              aria-describedby="member-signature-caption-hint"
+              value={signatureCaption}
+              onChange={(e) => setSignatureCaption(e.target.value)}
+              data-testid="member-signature-caption-input"
+            />
+            <p id="member-signature-caption-hint" className="text-xs text-muted-foreground">
+              {t('signatureCaptionHint')}
+            </p>
+            {sanitizedSignatureCaption ? (
+              <div
+                className="flex flex-wrap items-center gap-2 rounded-md border border-field-border bg-image-surface px-3 py-2 text-xs text-foreground"
+                data-testid="member-signature-caption-preview"
+              >
+                <span className="text-muted-foreground">{t('signatureCaptionPreviewLabel')}</span>
+                <span className="font-medium">{sanitizedSignatureCaption}</span>
+              </div>
+            ) : null}
+          </div>
         </CardContent>
       </Card>
 
@@ -1401,9 +1447,13 @@ export function SignMemberSignaturesAndStampsSection({ slug }: { slug: string | 
       <SignaturePadModal
         open={editingKind !== null}
         mode={editingKind ?? 'signature'}
+        defaultCaption={editingKind === 'signature' ? sanitizedSignatureCaption : ''}
         onOpenChange={(next) => !next && setEditingKind(null)}
-        onConfirm={({ pngDataUrl, kind, typedText }) => {
+        onConfirm={({ pngDataUrl, kind, typedText, caption }) => {
           if (!editingKind) return;
+          if (editingKind === 'signature') {
+            setSignatureCaption(caption ?? '');
+          }
           upsertSigMutation.mutate({
             kind: editingKind,
             signatureKind: kind === 'typed' ? 'type' : 'draw',
