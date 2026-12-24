@@ -4,6 +4,10 @@
 // quantity is a decimal string, never a number. No agent holds a command of this file.
 import { z } from 'zod';
 import {
+  zChatOrderSuggestedPromo,
+  zPromoCodeValue,
+} from './crm-promo-codes.ts';
+import {
   QUOTE_DESCRIPTION_MAX,
   QUOTE_LINE_KINDS,
   QUOTE_LINES_MAX,
@@ -175,6 +179,9 @@ export const zSalesOrderSummary = z.strictObject({
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),
+  promoCodeId: zId.nullable().optional(),
+  promoCode: z.string().nullable().optional(),
+  promoDiscountAmount: z.string().optional(),
   lineCount: z.number().int(),
   version: z.number().int(),
   confirmedAt: z.string(),
@@ -254,6 +261,7 @@ const zSalesOrderCreateDirectShape = z.strictObject({
   orderDate: zDate.optional(),
   currency: zBaseCurrency.optional(),
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
+  promoCode: zPromoCodeValue.nullable().optional(),
   lines: z.array(zDirectOrderLineInput).min(1).max(QUOTE_LINES_MAX),
 });
 
@@ -317,6 +325,7 @@ export const zSalesOrderCreateDirectProposal = z
     orderDate: zDate.optional(),
     currency: zBaseCurrency.optional(),
     acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
+    promoCode: zPromoCodeValue.nullable().optional(),
     lines: z.array(zDirectOrderLineInput).min(1).max(DIRECT_ORDER_PROPOSAL_LINES_MAX),
   })
   .superRefine((v, ctx) => {
@@ -361,6 +370,7 @@ export const zChatOrderSuggested = z.strictObject({
   buyerAddress: z.string().max(500).nullable(),
   citedMessageId: z.string().nullable(),
   lines: z.array(zChatOrderSuggestedLine),
+  suggestedPromo: zChatOrderSuggestedPromo.nullable().optional(),
 });
 export type ChatOrderSuggested = z.infer<typeof zChatOrderSuggested>;
 
@@ -392,6 +402,8 @@ export const zSalesOrderHandoff = z.strictObject({
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),
+  promoCode: z.string().nullable().optional(),
+  promoDiscountAmount: z.string().optional(),
 });
 export type SalesOrderHandoff = z.infer<typeof zSalesOrderHandoff>;
 export type SalesOrderHandoffLine = z.infer<typeof zSalesOrderHandoffLine>;

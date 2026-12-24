@@ -181,6 +181,9 @@ export const zQuoteSummary = z.strictObject({
   subtotal: z.string(),
   vatAmount: z.string(),
   total: z.string(),
+  promoCodeId: zId.nullable().optional(),
+  promoCode: z.string().nullable().optional(),
+  promoDiscountAmount: z.string().optional(),
   lineCount: z.number().int(),
   // When and how the quote was sent, and the first time the customer opened a link (null until then).
   sentAt: z.string().nullable(),

@@ -8544,6 +8544,7 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
           ...(typeof rawPayload?.company === 'string' ? { company: rawPayload.company } : {}),
           ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
           ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
             ? { consent: true }
             : {}),

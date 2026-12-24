@@ -20,6 +20,7 @@ import { ProofreadChangedError, proofreadChanges } from './proofread.ts';
 import { SUMMARY_MAX, SummaryFigureError, summaryAsk, summaryNumbersOutside, type SummaryRequest } from './summary.ts';
 import { triageSocialListeningWithUy, type SocialListeningAiTriageCheckResult, type SocialListeningAiTriageInput } from './social-listening.ts';
 import { draftLandingPageWithUy, type LandingPageAiDraftCheckResult, type LandingPageAiDraftInput } from './social-landing-page.ts';
+import { draftPromoCopyWithUy, type PromoCopyAiDraftCheckResult, type PromoCopyAiDraftInput } from './social-promo-copy.ts';
 import {
   analyzeInboxBottlenecksWithUy,
   type InboxBottleneckDigestCheckResult,
@@ -544,6 +545,12 @@ export class SocialWriter {
   // social.landing_page_draft, fail-closed on prompt injection or unsafe outputs, always tainted until a human publishes.
   draftLandingPage(input: LandingPageAiDraftInput): Promise<LandingPageAiDraftCheckResult> {
     return draftLandingPageWithUy(this.aiConfig, input);
+  }
+
+  // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1): strictly outside DB transactions, metered
+  // under social.promo_copy_draft, fail-closed on prompt injection or unsafe outputs, always tainted until human review.
+  draftPromoCopy(input: PromoCopyAiDraftInput): Promise<PromoCopyAiDraftCheckResult> {
+    return draftPromoCopyWithUy(this.aiConfig, input);
   }
 
   // Uy's optional label suggestions for a draft or existing post (#10318): strictly outside DB transactions, metered

@@ -18,11 +18,12 @@ import {
   zBaseCurrency,
   type ChatOrderSuggested,
   type DirectOrderLineInput,
+  type PromoCodePreviewResult,
   type QuoteStockCatalogItem,
   type SalesOrderSourceChannel,
   type SalesOrderSummary,
 } from '@ludy/kernel-contract';
-import { sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
+import { Decimal, sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
@@ -63,6 +64,7 @@ type CreateDirectBody = {
   buyerPhone?: string;
   buyerAddress?: string;
   currency?: string;
+  promoCode?: string;
   lines: DirectOrderLineInput[];
 };
 
@@ -421,6 +423,7 @@ export function InboxDirectOrderSection({
         ...(payload.buyerName ? { buyerName: payload.buyerName } : {}),
         ...(payload.buyerPhone ? { buyerPhone: payload.buyerPhone } : {}),
         ...(payload.buyerAddress ? { buyerAddress: payload.buyerAddress } : {}),
+        ...(payload.promoCode ? { promoCode: payload.promoCode } : {}),
         ...(parsedCurrency?.success ? { currency: parsedCurrency.data } : {}),
         lines: payload.lines,
         idempotencyKey: payload.idempotencyKey,
@@ -437,6 +440,8 @@ export function InboxDirectOrderSection({
       setLines([emptyLine(defaultVat)]);
       setBuyerPhone('');
       setBuyerAddress('');
+      setPromoCode('');
+      setPromoPreview(null);
       setSuggestion(null);
       setSuggestionApplied(false);
       setValidationError(null);
@@ -455,6 +460,32 @@ export function InboxDirectOrderSection({
   });
 
   const totals = useMemo(() => computeDraftTotals(lines, orgCurrency), [lines, orgCurrency]);
+  const [promoCode, setPromoCode] = useState('');
+  const [promoPreview, setPromoPreview] = useState<PromoCodePreviewResult | null>(null);
+  const previewPromoMutation = useMutation({
+    mutationFn: () =>
+      client.crm.promoCodes.preview({
+        code: promoCode.trim().toUpperCase(),
+        subtotal: totals.subtotal,
+        vatAmount: totals.vatAmount,
+        currency: orgCurrency,
+        ...(partyId ? { partyId } : {}),
+      }),
+    onSuccess: (res) => setPromoPreview(res),
+  });
+  const displayTotals = useMemo(() => {
+    if (!promoPreview?.valid || promoPreview.code !== promoCode.trim().toUpperCase()) {
+      return { discountAmount: '0', total: totals.total };
+    }
+    const sub = new Decimal(totals.subtotal);
+    const vat = new Decimal(totals.vatAmount);
+    const disc = Decimal.min(new Decimal(promoPreview.discountAmount), sub);
+    const net = sub.plus(vat).minus(disc);
+    return {
+      discountAmount: disc.toFixed(),
+      total: net.greaterThan(0) ? net.toFixed() : '0',
+    };
+  }, [promoCode, promoPreview, totals.subtotal, totals.total, totals.vatAmount]);
 
   const updateLine = (key: number, patch: Partial<DirectLineDraft>) => {
     linesTouchedRef.current = true;
@@ -519,6 +550,10 @@ export function InboxDirectOrderSection({
         })),
       );
     }
+    if (suggestion.suggestedPromo?.valid) {
+      setPromoCode(suggestion.suggestedPromo.code);
+      setPromoPreview(null);
+    }
     setSuggestionApplied(true);
     setValidationError(null);
   };
@@ -561,11 +596,13 @@ export function InboxDirectOrderSection({
     setValidationError(null);
     // Fingerprint only user-entered fields (excluding server-refetched partyId) so a retry after a lost response
     // on an auto-linked thread replays the exact original body + idempotencyKey without creating a duplicate order.
+    const normalizedPromo = promoCode.trim().toUpperCase();
     const formFingerprint = JSON.stringify({
       conversationId,
       buyerName: cleanedName,
       buyerPhone: buyerPhone.trim(),
       buyerAddress: buyerAddress.trim(),
+      promoCode: normalizedPromo,
       currency: orgCurrency,
       lines: prepared,
     });
@@ -579,6 +616,7 @@ export function InboxDirectOrderSection({
       ...(cleanedName ? { buyerName: cleanedName } : {}),
       ...(partyId === null && buyerPhone.trim() ? { buyerPhone: buyerPhone.trim() } : {}),
       ...(buyerAddress.trim() ? { buyerAddress: buyerAddress.trim() } : {}),
+      ...(normalizedPromo ? { promoCode: normalizedPromo } : {}),
       currency: orgCurrency,
       lines: prepared,
     };
@@ -666,6 +704,36 @@ export function InboxDirectOrderSection({
                 <p className="text-xs text-foreground" role="status" data-testid="inbox-order-suggest-state" data-state={suggestion.ai}>
                   {t(`suggest.state.${suggestion.ai}`)}
                 </p>
+              )}
+              {suggestion?.suggestedPromo && (
+                <div className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-border/70 bg-background p-2 text-xs" data-testid="inbox-order-suggested-promo">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant={suggestion.suggestedPromo.valid ? 'success' : 'warning'}>
+                        {suggestion.suggestedPromo.code}
+                      </Badge>
+                      <span className="font-medium text-foreground">{suggestion.suggestedPromo.name}</span>
+                    </div>
+                    {!suggestion.suggestedPromo.valid && suggestion.suggestedPromo.reason && (
+                      <p className="text-muted-foreground">{suggestion.suggestedPromo.reason}</p>
+                    )}
+                  </div>
+                  {suggestion.suggestedPromo.valid && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={TOUCH_BUTTON}
+                      onClick={() => {
+                        setPromoCode(suggestion.suggestedPromo!.code);
+                        setPromoPreview(null);
+                      }}
+                      data-testid="inbox-order-apply-suggested-promo"
+                    >
+                      {t('promoUseSuggested')}
+                    </Button>
+                  )}
+                </div>
               )}
               {suggestion !== null && suggestion.ai === 'used' && (
                 <div className="space-y-1.5 text-xs" data-testid="inbox-order-suggest-card">
@@ -913,6 +981,49 @@ export function InboxDirectOrderSection({
               ))}
             </div>
 
+            <div className="space-y-1.5" data-testid="inbox-order-promo-box">
+              <div className="flex items-center gap-1.5">
+                <Input
+                  aria-label={t('promoLabel')}
+                  placeholder={t('promoPlaceholder')}
+                  maxLength={32}
+                  value={promoCode}
+                  onChange={(e) => {
+                    setPromoCode(e.target.value.toUpperCase());
+                    setPromoPreview(null);
+                  }}
+                  data-testid="inbox-order-promo-input"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={TOUCH_BUTTON}
+                  loading={previewPromoMutation.isPending}
+                  disabled={promoCode.trim().length < 3 || totals.subtotal === '0'}
+                  onClick={() => previewPromoMutation.mutate()}
+                  data-testid="inbox-order-promo-check"
+                >
+                  {t('promoCheck')}
+                </Button>
+              </div>
+              {previewPromoMutation.error && <ErrorText>{errorMessage(previewPromoMutation.error)}</ErrorText>}
+              {promoPreview && promoPreview.code === promoCode.trim().toUpperCase() && (
+                <p
+                  className={`text-xs ${promoPreview.valid ? 'text-foreground' : 'text-destructive'}`}
+                  role="status"
+                  data-testid="inbox-order-promo-preview"
+                >
+                  {promoPreview.valid
+                    ? t('promoValid', {
+                        code: promoPreview.code ?? promoCode,
+                        amount: formatMoney(promoPreview.discountAmount, locale, orgCurrency),
+                      })
+                    : promoPreview.reason}
+                </p>
+              )}
+            </div>
+
             <dl className="space-y-0.5 rounded-md border border-border bg-background p-2 text-xs" data-testid="inbox-order-totals">
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted-foreground">{t('subtotal')}</dt>
@@ -922,9 +1033,17 @@ export function InboxDirectOrderSection({
                 <dt className="text-muted-foreground">{t('vat')}</dt>
                 <dd data-testid="inbox-order-vat-value"><MoneyText>{formatMoney(totals.vatAmount, locale, orgCurrency)}</MoneyText></dd>
               </div>
+              {displayTotals.discountAmount !== '0' && (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted-foreground">{t('promoDiscount')}</dt>
+                  <dd data-testid="inbox-order-promo-discount">
+                    <MoneyText>-{formatMoney(displayTotals.discountAmount, locale, orgCurrency)}</MoneyText>
+                  </dd>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2 font-semibold text-foreground">
                 <dt>{t('total')}</dt>
-                <dd data-testid="inbox-order-total-value"><MoneyText>{formatMoney(totals.total, locale, orgCurrency)}</MoneyText></dd>
+                <dd data-testid="inbox-order-total-value"><MoneyText>{formatMoney(displayTotals.total, locale, orgCurrency)}</MoneyText></dd>
               </div>
             </dl>
 

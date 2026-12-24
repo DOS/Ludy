@@ -27,11 +27,13 @@ import {
   QUOTE_VALID_DAYS_DEFAULT,
   vietnamToday,
   zDealQuotesQuery,
+  zQuoteApplyPromo,
   zQuoteDefaultsQuery,
   zQuoteLinkRevoke,
   zQuoteLogoSet,
   zQuoteListQuery,
   zQuoteRef,
+  zQuoteRemovePromo,
   zQuoteSave,
   zQuoteSend,
   zQuoteSettingSet,
@@ -57,6 +59,7 @@ import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, zQuoteMail } from './quote-mail.ts';
+import { claimPromoRedemption, recomputeQuotePromoAfterSave, releasePromoRedemption } from './promo-codes.ts';
 import { allocateQuotePaymentCode } from './quote-payments.ts';
 import { sentQuotePdfSha256, type QuoteParty } from './pdf/quote-document.ts';
 
@@ -296,6 +299,9 @@ export interface SummaryRow {
   subtotal: string;
   vat_amount: string;
   total: string;
+  promo_code_id: string | null;
+  promo_code: string | null;
+  promo_discount_amount: string;
   version: number;
   created_by: string;
   created_at: Date | string;
@@ -361,6 +367,9 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.subtotal',
       'q.vat_amount',
       'q.total',
+      'q.promo_code_id',
+      'q.promo_code',
+      'q.promo_discount_amount',
       'q.version',
       'q.created_by',
       'q.created_at',
@@ -420,6 +429,9 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     subtotal: money(r.subtotal).toFixed(),
     vatAmount: money(r.vat_amount).toFixed(),
     total: money(r.total).toFixed(),
+    promoCodeId: r.promo_code_id ?? null,
+    promoCode: r.promo_code ?? null,
+    promoDiscountAmount: money(r.promo_discount_amount ?? '0').toFixed(),
     lineCount: r.line_count,
     sentAt: r.sent_at === null ? null : iso(r.sent_at),
     sentVia: r.sent_via as QuoteSummary['sentVia'],
@@ -693,7 +705,7 @@ export const quoteSave = defineCommand({
     }
     const before = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'remarks', 'terms'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'remarks', 'terms', 'promo_code_id', 'promo_code'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
@@ -705,6 +717,20 @@ export const quoteSave = defineCommand({
     if (locked.version !== input.version) throw stale();
     const currency = input.currency ?? before.currency;
     const computed = computeRows(input.lines, currency);
+    let promoDiscountAmount = '0';
+    let finalTotal = computed.total;
+    if (before.promo_code_id) {
+      const recomputed = await recomputeQuotePromoAfterSave(ctx, {
+        quoteId: before.id,
+        partyId: before.party_id,
+        currency,
+        subtotal: computed.subtotal,
+        vatAmount: computed.vatAmount,
+        promoCodeId: before.promo_code_id,
+      });
+      promoDiscountAmount = recomputed.discountAmount;
+      finalTotal = recomputed.total;
+    }
     await ctx.trx.deleteFrom('ludy_crm.quote_line').where('org_id', '=', ctx.orgId).where('quote_id', '=', before.id).execute();
     await insertLines(ctx, before.id, computed.rows);
     await ctx.trx
@@ -716,7 +742,8 @@ export const quoteSave = defineCommand({
         terms: terms === undefined ? before.terms : terms,
         subtotal: computed.subtotal,
         vat_amount: computed.vatAmount,
-        total: computed.total,
+        promo_discount_amount: promoDiscountAmount,
+        total: finalTotal,
         version: locked.version + 1,
         updated_by: userId,
         updated_at: ctx.now,
@@ -729,6 +756,119 @@ export const quoteSave = defineCommand({
   },
 });
 
+export const quoteApplyPromo = defineCommand({
+  name: 'crm.quote.apply_promo',
+  input: zQuoteApplyPromo,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  handler: async (ctx, input): Promise<Quote> => {
+    const userId = userOf(ctx.actor);
+    const before = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'subtotal', 'vat_amount', 'promo_code_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.quoteId)
+      .executeTakeFirst();
+    if (!before) throw notFound();
+    if (before.status !== 'draft') throw notDraft();
+    const locked = await lockDraft(ctx, before.id);
+    if (!locked) throw notFound();
+    if (locked.version !== input.version) throw stale();
+
+    // Release any previously applied promo code on this draft before claiming the new one.
+    if (before.promo_code_id) {
+      await releasePromoRedemption(ctx, {
+        targetKind: 'quote',
+        targetId: before.id,
+        releasedBy: userId,
+        reason: 'quote_promo_replaced',
+      });
+    }
+
+    const claimed = await claimPromoRedemption(ctx, {
+      code: input.code,
+      targetKind: 'quote',
+      quoteId: before.id,
+      salesOrderId: null,
+      partyId: before.party_id,
+      currency: before.currency,
+      subtotal: money(before.subtotal).toFixed(),
+      vatAmount: money(before.vat_amount).toFixed(),
+      appliedBy: userId,
+    });
+
+    await ctx.trx
+      .updateTable('ludy_crm.quote')
+      .set({
+        promo_code_id: claimed.promoCodeId,
+        promo_code: claimed.code,
+        promo_discount_amount: claimed.discountAmount,
+        total: claimed.total,
+        version: locked.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', before.id)
+      .execute();
+
+    ctx.audit({ quoteId: before.id, promoCodeId: claimed.promoCodeId, dealId: before.deal_id, partyId: before.party_id });
+    return loadQuote(ctx, before.id, ctx.now);
+  },
+});
+
+export const quoteRemovePromo = defineCommand({
+  name: 'crm.quote.remove_promo',
+  input: zQuoteRemovePromo,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  handler: async (ctx, input): Promise<Quote> => {
+    const userId = userOf(ctx.actor);
+    const before = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['id', 'deal_id', 'party_id', 'status', 'subtotal', 'vat_amount', 'promo_code_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.quoteId)
+      .executeTakeFirst();
+    if (!before) throw notFound();
+    if (before.status !== 'draft') throw notDraft();
+    const locked = await lockDraft(ctx, before.id);
+    if (!locked) throw notFound();
+    if (locked.version !== input.version) throw stale();
+    if (!before.promo_code_id) return loadQuote(ctx, before.id, ctx.now);
+
+    await releasePromoRedemption(ctx, {
+      targetKind: 'quote',
+      targetId: before.id,
+      releasedBy: userId,
+      reason: 'quote_promo_removed',
+    });
+
+    const restoredTotal = money(before.subtotal).plus(money(before.vat_amount)).toFixed();
+    await ctx.trx
+      .updateTable('ludy_crm.quote')
+      .set({
+        promo_code_id: null,
+        promo_code: null,
+        promo_discount_amount: '0',
+        total: restoredTotal,
+        version: locked.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', before.id)
+      .execute();
+
+    ctx.audit({ quoteId: before.id, promoCodeId: before.promo_code_id, dealId: before.deal_id, partyId: before.party_id, removed: true });
+    return loadQuote(ctx, before.id, ctx.now);
+  },
+});
+
 export const quoteDeleteDraft = defineCommand({
   name: 'crm.quote.delete_draft',
   input: zQuoteRef,
@@ -737,7 +877,7 @@ export const quoteDeleteDraft = defineCommand({
   access: EDITORS,
   target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
   handler: async (ctx, input): Promise<QuoteDeleted> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const quote = await ctx.trx
       .selectFrom('ludy_crm.quote')
       .select(['id', 'deal_id', 'party_id', 'status'])
@@ -748,6 +888,12 @@ export const quoteDeleteDraft = defineCommand({
     if (quote.status !== 'draft') throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Chỉ xóa được báo giá nháp');
     // A draft that was sent or removed between the read and the lock is refused, and nothing is audited for it.
     if (!(await lockDraft(ctx, quote.id))) throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Chỉ xóa được báo giá nháp');
+    await releasePromoRedemption(ctx, {
+      targetKind: 'quote',
+      targetId: quote.id,
+      releasedBy: userId,
+      reason: 'quote_deleted',
+    });
     // The lines go with the quote (the foreign key cascades).
     const removed = await ctx.trx.deleteFrom('ludy_crm.quote').where('org_id', '=', ctx.orgId).where('id', '=', quote.id).executeTakeFirst();
     if (removed.numDeletedRows !== 1n) throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Chỉ xóa được báo giá nháp');
@@ -1054,7 +1200,13 @@ export const quoteSend = defineCommand({
       });
     let revoked = 0;
     if (quote.revises_id) {
-      // The older quote is replaced, and no link of it opens any more.
+      // The older quote is replaced, its promo redemption is released, and no link of it opens any more.
+      await releasePromoRedemption(ctx, {
+        targetKind: 'quote',
+        targetId: quote.revises_id,
+        releasedBy: userId,
+        reason: 'quote_superseded',
+      });
       await ctx.trx.updateTable('ludy_crm.quote').set({ status: 'superseded', updated_by: userId, updated_at: sentAt }).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).execute();
       const links = await ctx.trx
         .updateTable('ludy_crm.quote_link')
@@ -1200,7 +1352,7 @@ export const quoteLiveLinks = defineQuery({
   },
 });
 
-export const quoteCommands = [quoteSave, quoteDeleteDraft, quoteRevise, quoteSend, quoteMailData, quoteLinkCreate, quoteLinkRevoke, quoteSettingSet, quoteLogoSet, quoteLogoRemove];
+export const quoteCommands = [quoteSave, quoteApplyPromo, quoteRemovePromo, quoteDeleteDraft, quoteRevise, quoteSend, quoteMailData, quoteLinkCreate, quoteLinkRevoke, quoteSettingSet, quoteLogoSet, quoteLogoRemove];
 export const quoteQueries = [quoteGet, quoteSignCheck, quoteList, dealQuotes, quoteDefaults, quoteSettingGet, quoteLiveLinks];
 
 // The quote reads' own rows for the MCP projection (crm.mcp.quotes, crm.mcp.quote), under names that do not clash with the deal reads'.

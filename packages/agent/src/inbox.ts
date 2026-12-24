@@ -1440,6 +1440,11 @@ const zChatOrderSuggestOut = z.object({
   buyerPhone: z.string().nullable().describe('Customer phone written verbatim in the messages or known contact, else null'),
   buyerAddress: z.string().nullable().describe('Shipping address written verbatim in the messages or known contact, else null'),
   citedMessageId: z.string().nullable().describe('Exact ID of the inbound customer message stating the order request, else null'),
+  mentionedPromoCode: z
+    .string()
+    .nullable()
+    .optional()
+    .describe('Promo or voucher code (3-32 letters/digits/_/-) written verbatim in the customer messages, else null'),
   lines: zQuoteLinesOut.shape.lines,
 });
 export type ChatOrderSuggestGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zChatOrderSuggestOut> | null; usage?: AiUsage }>;

@@ -69,6 +69,7 @@ export const zLandingPageSummary = z.strictObject({
   sourceTag: z.string().nullable(),
   emailSequenceId: zId.nullable(),
   webChatEnabled: z.boolean(),
+  allowPromoCode: z.boolean(),
   tainted: z.boolean(),
   publishedAt: z.string().nullable(),
   archivedAt: z.string().nullable(),
@@ -116,6 +117,7 @@ export const zLandingPageCreateInput = z.strictObject({
   emailSequenceId: zId.nullable().optional(),
   emailConsentLabel: zSafeText(0, 240).nullable().optional(),
   webChatEnabled: z.boolean().optional(),
+  allowPromoCode: z.boolean().optional(),
   tainted: z.boolean().optional(),
 });
 export type LandingPageCreateInput = z.infer<typeof zLandingPageCreateInput>;
@@ -142,6 +144,7 @@ export const zLandingPageUpdateInput = z.strictObject({
   emailSequenceId: zId.nullable().optional(),
   emailConsentLabel: zSafeText(0, 240).nullable().optional(),
   webChatEnabled: z.boolean().optional(),
+  allowPromoCode: z.boolean().optional(),
   tainted: z.boolean().optional(),
 });
 export type LandingPageUpdateInput = z.infer<typeof zLandingPageUpdateInput>;
@@ -181,6 +184,7 @@ export const zLandingPageSubmissionItem = z.strictObject({
   partyId: zId.nullable(),
   dealId: zId.nullable(),
   emailEnrollmentId: zId.nullable(),
+  promoCodeId: zId.nullable(),
   consentVersion: z.string(),
   consentedAt: z.string(),
   emailMarketingConsent: z.boolean(),

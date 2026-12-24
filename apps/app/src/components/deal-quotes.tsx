@@ -489,6 +489,7 @@ export function QuoteEditor({
   const [lines, setLines] = useState<LineDraft[]>(() => fromQuote(quote));
   const [invalid, setInvalid] = useState<number | null>(null);
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
   // What the form held when it opened: a send is of what was saved, so it waits while the form differs.
   const [opened] = useState(() =>
     JSON.stringify([initialCurrency, quote.validUntil, (quote.notes ?? '').trim(), (quote.terms ?? '').trim(), fromQuote(quote).map(toInput)]),
@@ -520,6 +521,21 @@ export function QuoteEditor({
       // The editor stays open, keyed by the quote's version, so it reopens on the saved quote and the send panel can follow.
       onSuccess: refreshQuotes,
       // A refused save (someone saved first) reads the quote again; the editor is keyed by the quote's version.
+      onError: refreshQuotes,
+    }),
+  );
+  const applyPromo = useMutation(
+    orpc.crm.quotes.applyPromo.mutationOptions({
+      onSuccess: () => {
+        setPromoCodeInput('');
+        void refreshQuotes();
+      },
+      onError: refreshQuotes,
+    }),
+  );
+  const removePromo = useMutation(
+    orpc.crm.quotes.removePromo.mutationOptions({
+      onSuccess: refreshQuotes,
       onError: refreshQuotes,
     }),
   );
@@ -587,6 +603,23 @@ export function QuoteEditor({
     return preview ?? { amount: '0', vatAmount: '0' };
   });
   const totals = sumLineTotals(computed.filter((_, i) => lines[i]?.kind === 'item' && lines[i]?.selected !== false));
+  const promoDiscount = useMemo(() => {
+    const raw = quote.promoDiscountAmount ?? '0';
+    try {
+      const dec = new Decimal(raw);
+      return dec.isFinite() && dec.greaterThan(0) ? dec : new Decimal(0);
+    } catch {
+      return new Decimal(0);
+    }
+  }, [quote.promoDiscountAmount]);
+  const displayTotal = useMemo(() => {
+    if (promoDiscount.lessThanOrEqualTo(0)) return totals.total;
+    const sub = new Decimal(totals.subtotal);
+    const vatDec = new Decimal(totals.vatAmount);
+    const capped = Decimal.min(promoDiscount, sub);
+    const net = sub.plus(vatDec).minus(capped);
+    return net.greaterThan(0) ? net.toFixed() : '0';
+  }, [promoDiscount, totals.subtotal, totals.total, totals.vatAmount]);
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -1031,11 +1064,79 @@ export function QuoteEditor({
                 <dd className="text-right text-foreground">
                   <MoneyText>{money(totals.vatAmount)}</MoneyText>
                 </dd>
+                {promoDiscount.greaterThan(0) && (
+                  <>
+                    <dt className="text-muted-foreground">
+                      {t('editor.promoDiscount')}
+                      {quote.promoCode ? ` (${quote.promoCode})` : ''}
+                    </dt>
+                    <dd className="text-right text-foreground" data-testid="quote-promo-discount">
+                      <MoneyText>-{money(promoDiscount.toFixed())}</MoneyText>
+                    </dd>
+                  </>
+                )}
                 <dt className="border-t border-border pt-2 font-semibold text-foreground">{t('editor.total')}</dt>
                 <dd className="border-t border-border pt-2 text-right font-semibold text-foreground">
-                  <MoneyText>{money(totals.total)}</MoneyText>
+                  <MoneyText>{money(displayTotal)}</MoneyText>
                 </dd>
               </dl>
+              {!readOnly && (
+                <div className="space-y-1.5 border-t border-border pt-2.5" data-testid="quote-promo-controls">
+                  {quote.promoCode ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <Badge variant="success" data-testid="quote-promo-badge">
+                        {quote.promoCode}
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={PHONE_TARGET}
+                        loading={removePromo.isPending}
+                        disabled={dirty || save.isPending}
+                        onClick={() => removePromo.mutate({ quoteId: quote.id, version: quote.version })}
+                        data-testid="quote-promo-remove"
+                      >
+                        {t('editor.promoRemove')}
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        aria-label={t('editor.promoLabel')}
+                        placeholder={t('editor.promoPlaceholder')}
+                        maxLength={32}
+                        disabled={dirty || applyPromo.isPending}
+                        value={promoCodeInput}
+                        onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                        data-testid="quote-promo-input"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className={PHONE_TARGET}
+                        loading={applyPromo.isPending}
+                        disabled={dirty || promoCodeInput.trim().length < 3}
+                        onClick={() =>
+                          applyPromo.mutate({
+                            quoteId: quote.id,
+                            version: quote.version,
+                            code: promoCodeInput.trim().toUpperCase(),
+                          })
+                        }
+                        data-testid="quote-promo-apply"
+                      >
+                        {t('editor.promoApply')}
+                      </Button>
+                    </div>
+                  )}
+                  {dirty && <p className="text-xs text-muted-foreground">{t('editor.promoSaveFirst')}</p>}
+                  {(applyPromo.error || removePromo.error) && (
+                    <ErrorText>{errorMessage(applyPromo.error ?? removePromo.error)}</ErrorText>
+                  )}
+                </div>
+              )}
               {invalid !== null && <ErrorText>{t('editor.lineInvalid', { n: String(invalid) })}</ErrorText>}
               {(save.error || copy.error) && <ErrorText>{errorMessage(save.error ?? copy.error)}</ErrorText>}
               <div className="flex flex-wrap items-center gap-2 pt-1">

@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// API-side orchestrator for Dy's Chat Commerce order draft suggestion (Wave D1, #12121):
+// API-side orchestrator for Dy's Chat Commerce order draft suggestion (Wave D1, #12121; promo detection #12387):
 // Runs crm.sales_order.chat_suggest_source in the member's transaction under RLS, then calls
 // InboxReader.chatOrderDraft outside any DB transaction through the AI budget meter.
-// Read-only, never stores or logs customer words or model answers; falls back cleanly with AI off.
-import { AiBudgetExhaustedError, type ChatOrderSuggestRequest, type InboxReader } from '@ludy/agent';
-import type { ChatOrderSuggested, ChatOrderSuggestInput } from '@ludy/kernel-contract';
+// Enforces AI kill switches (global AI, org, module='crm') and auto_draft; when AI is off or paused,
+// still runs deterministic active promo-code detection against the org's own active promo rows.
+// Read-only, never stores or logs customer words or model answers.
+import {
+  AiBudgetExhaustedError,
+  extractDeterministicPromoCode,
+  type ChatOrderSuggestRequest,
+  type InboxReader,
+} from '@ludy/agent';
+import type { ChatOrderSuggested, ChatOrderSuggestedPromo, ChatOrderSuggestInput } from '@ludy/kernel-contract';
+import { Decimal, money } from '@ludy/l10n-vn';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
-import type { ChatOrderSuggestSource } from '@ludy/mod-crm';
+import { validatePromoRow, type ChatOrderSuggestPromo, type ChatOrderSuggestSource } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface ChatOrderAi {
@@ -16,6 +24,109 @@ export interface ChatOrderAi {
 
 export function chatOrderAi(reader: ChatOrderAi['reader'], budget: DraftBudget): ChatOrderAi {
   return { reader, budget };
+}
+
+function estimateLinesSubtotal(lines: readonly { quantity: string; unitPrice: string | null }[]): Decimal {
+  let subtotal = new Decimal(0);
+  for (const line of lines) {
+    if (!line.unitPrice) continue;
+    try {
+      const qty = money(line.quantity);
+      const price = money(line.unitPrice);
+      if (qty.greaterThan(0) && price.greaterThan(0)) {
+        subtotal = subtotal.plus(qty.times(price));
+      }
+    } catch {
+      // Ignore unparseable preview line; server-side create_direct validates exact amounts.
+    }
+  }
+  return subtotal;
+}
+
+function evaluatePromoCandidate(
+  promo: ChatOrderSuggestPromo,
+  source: ChatOrderSuggestSource,
+  estimatedSubtotal: Decimal,
+): ChatOrderSuggestedPromo {
+  const now = new Date();
+  let valid = true;
+  let reason: string | null = null;
+  if (estimatedSubtotal.greaterThan(0)) {
+    const verdict = validatePromoRow(
+      {
+        status: 'active',
+        starts_at: promo.startsAt,
+        expires_at: promo.expiresAt,
+        currency: promo.currency,
+        min_order_amount: promo.minOrderAmount,
+        max_discount_amount: promo.maxDiscountAmount,
+        max_total_uses: promo.maxTotalUses,
+        max_uses_per_party: promo.maxUsesPerParty,
+        redemption_count: promo.redemptionCount,
+        discount_kind: promo.discountKind,
+        discount_value: promo.discountValue,
+      },
+      {
+        subtotal: estimatedSubtotal.toFixed(),
+        vatAmount: '0',
+        currency: source.currency,
+        partyActiveUses: promo.partyActiveUses,
+        now,
+      },
+    );
+    valid = verdict.ok;
+    reason = verdict.ok ? null : verdict.message;
+  } else {
+    if (promo.startsAt && new Date(promo.startsAt).getTime() > now.getTime()) {
+      valid = false;
+      reason = 'Mã ưu đãi chưa đến thời gian áp dụng';
+    } else if (promo.expiresAt && new Date(promo.expiresAt).getTime() < now.getTime()) {
+      valid = false;
+      reason = 'Mã ưu đãi đã hết hạn sử dụng';
+    } else if (promo.currency && promo.currency !== source.currency) {
+      valid = false;
+      reason = `Mã ưu đãi chỉ áp dụng cho đơn tiền tệ ${promo.currency}`;
+    } else if (promo.maxTotalUses !== null && promo.redemptionCount >= promo.maxTotalUses) {
+      valid = false;
+      reason = 'Mã ưu đãi đã hết lượt sử dụng';
+    } else if (promo.maxUsesPerParty !== null && promo.partyActiveUses >= promo.maxUsesPerParty) {
+      valid = false;
+      reason = 'Khách hàng này đã dùng hết số lượt cho phép của mã ưu đãi';
+    }
+  }
+  return {
+    promoCodeId: promo.id,
+    code: promo.code,
+    name: promo.name,
+    discountKind: promo.discountKind,
+    discountValue: promo.discountValue,
+    currency: promo.currency,
+    valid,
+    reason,
+  };
+}
+
+function resolveSuggestedPromo(
+  source: ChatOrderSuggestSource,
+  lines: readonly { quantity: string; unitPrice: string | null }[],
+  aiMentionedCode?: string | null,
+): ChatOrderSuggestedPromo | null {
+  if (!source.wordsAllowed || source.messages.length === 0 || source.activePromos.length === 0) {
+    return null;
+  }
+  const byCode = new Map(source.activePromos.map((p) => [p.code, p]));
+  const aiCode = aiMentionedCode?.trim().toUpperCase() ?? null;
+  const matched =
+    (aiCode ? byCode.get(aiCode) : undefined) ??
+    (() => {
+      const det = extractDeterministicPromoCode(
+        source.messages,
+        source.activePromos.map((p) => p.code),
+      );
+      return det ? byCode.get(det) : undefined;
+    })();
+  if (!matched) return null;
+  return evaluatePromoCandidate(matched, source, estimateLinesSubtotal(lines));
 }
 
 export async function suggestChatOrderForConversation(
@@ -35,6 +146,7 @@ export async function suggestChatOrderDraft(
   userId: string,
   source: ChatOrderSuggestSource,
 ): Promise<ChatOrderSuggested> {
+  const deterministicPromo = resolveSuggestedPromo(source, [], null);
   const empty = (state: ChatOrderSuggested['ai']): ChatOrderSuggested => ({
     ai: state,
     tainted: true,
@@ -43,9 +155,10 @@ export async function suggestChatOrderDraft(
     buyerAddress: source.contactAddress,
     citedMessageId: null,
     lines: [],
+    ...(deterministicPromo ? { suggestedPromo: deterministicPromo } : {}),
   });
   const ask = ai.reader?.chatOrderDraft;
-  if (!ask) return empty('off');
+  if (!ask || source.aiStopped) return empty('off');
   if (!source.wordsAllowed) return empty('words_off');
   if (source.messages.length === 0) return empty('no_text');
   const ticket = ai.budget.take(orgId, userId);
@@ -70,6 +183,7 @@ export async function suggestChatOrderDraft(
       console.error(`[chat-order-ai] suggestion refused: ${result.code}`);
       return empty('refused');
     }
+    const suggestedPromo = resolveSuggestedPromo(source, result.lines, result.mentionedPromoCode);
     return {
       ai: 'used',
       tainted: true,
@@ -78,6 +192,7 @@ export async function suggestChatOrderDraft(
       buyerAddress: result.buyerAddress,
       citedMessageId: result.citedMessageId,
       lines: result.lines,
+      ...(suggestedPromo ? { suggestedPromo } : {}),
     };
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) return empty('budget');
