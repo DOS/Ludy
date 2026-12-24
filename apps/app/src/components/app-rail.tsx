@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { Link, useLocation, useNavigate } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,6 +25,7 @@ import {
 } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
+import { ROUTE_PREFETCH_DELAY_MS } from '../lib/route-prefetch.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 
@@ -108,7 +109,25 @@ function PinnedRailItem({
   onReorderPin?: ((to: NavItem['to'], direction: 'up' | 'down') => void) | undefined;
 }) {
   const t = useTranslations('nav');
+  const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
+  const preloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelPreload = () => {
+    if (preloadTimerRef.current !== null) {
+      clearTimeout(preloadTimerRef.current);
+      preloadTimerRef.current = null;
+    }
+  };
+  const schedulePreload = () => {
+    cancelPreload();
+    preloadTimerRef.current = setTimeout(() => {
+      preloadTimerRef.current = null;
+      if (typeof router?.preloadRoute === 'function') {
+        void router.preloadRoute({ to: item.to, params: { slug } }).catch(() => {});
+      }
+    }, ROUTE_PREFETCH_DELAY_MS);
+  };
+  useEffect(() => cancelPreload, []);
   const label = t(MENU_JOB_NAME[item.label] ?? item.label);
   const hasBadge = badge != null && badge !== 0 && badge !== '';
   const fullAriaLabel = hasBadge ? `${label} (${badge})` : label;
@@ -132,11 +151,16 @@ function PinnedRailItem({
               href={href}
               aria-current={isSelected ? 'page' : undefined}
               aria-label={fullAriaLabel}
+              onMouseEnter={schedulePreload}
+              onMouseLeave={cancelPreload}
+              onFocus={schedulePreload}
+              onBlur={cancelPreload}
               onClick={(event) => {
                 if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
                   return;
                 }
                 event.preventDefault();
+                cancelPreload();
                 onSelect(item.to);
               }}
               onContextMenu={
