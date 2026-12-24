@@ -135,7 +135,7 @@ const EMAIL_RE =
 const SCHEME_URL_RE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]+/gi;
 const MEDIA_PATH_RE = /\/api\/[^\s<>]*/gi;
 const BARE_HOST_RE =
-  /\b((?:[a-z0-9-]{1,63}\.){1,10})([a-z]{2,24}|xn--[a-z0-9-]{1,59})(?::\d+)?([/?#][^\s<>]*)/gi;
+  /\b((?:[a-z0-9-]{1,63}\.){1,10})([a-z]{2,24}|xn--[a-z0-9-]{1,59})(:\d+)?([/?#][^\s<>]*)?/gi;
 const EMAIL_LIKE_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/;
 const VN_84_PHONE_RE =
   /(?:\(\+?84\)|\+84|\b84)(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9})\b/g;
@@ -175,17 +175,38 @@ const COUNTRY_TLDS = words(
     'sd se sg sh si sk sl sm sn so sr ss st su sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug uk us ' +
     'uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw',
 );
+const STANDALONE_SINGLE_LABEL_TLDS = words(
+  'com net org edu gov biz xyz vn io app dev cloud site online shop store tech info test example invalid localhost',
+);
 const ABBREVIATIONS = words('tp tt tx q p h kcn kdt mr mrs ms dr ts ths pgs gs');
 const FILE_EXTENSIONS = words('md sh py rs pl');
 const ACCENTED_RE = /[\u00c0-\u024f\u1e00-\u1eff]|[\u0300-\u036f]/;
 
-function isBareLink(labels: readonly string[], tld: string, tail: string, before: string): boolean {
-  if (/[?&][\w.-]+=/.test(tail)) return true;
+function isBareLink(
+  labels: readonly string[],
+  tld: string,
+  tail: string,
+  before: string,
+  hasPort: boolean,
+  after: string,
+): boolean {
+  if (before === '@' || before === '/' || before === '.') return false;
+  if (ACCENTED_RE.test(before)) return false;
   const lower = tld.toLowerCase();
   const isLower = tld === lower;
-  if (isLower && TLDS_COMMON.has(lower)) return true;
-  if (ACCENTED_RE.test(before)) return false;
   const single = labels.length === 1;
+  if (tail.length === 0 && !hasPort) {
+    if (ACCENTED_RE.test(after)) return false;
+    if (labels.every((l) => /^\d+$/.test(l))) return false;
+    if (ABBREVIATIONS.has((labels[0] ?? '').toLowerCase())) return false;
+    if (single) {
+      return isLower && (STANDALONE_SINGLE_LABEL_TLDS.has(lower) || lower.startsWith('xn--'));
+    }
+    if (TLDS_ANY_CASE.has(lower) || lower.startsWith('xn--')) return true;
+    return isLower && (TLDS_COMMON.has(lower) || TLDS_GENERIC.has(lower) || COUNTRY_TLDS.has(lower));
+  }
+  if (/[?&][\w.-]+=/.test(tail)) return true;
+  if (isLower && TLDS_COMMON.has(lower)) return true;
   if (!single && TLDS_ANY_CASE.has(lower)) return true;
   if ((single || !isLower) && ABBREVIATIONS.has((labels[0] ?? '').toLowerCase())) return false;
   if (TLDS_ANY_CASE.has(lower) || lower.startsWith('xn--')) return true;
@@ -203,13 +224,16 @@ function scrubBareLinks(text: string): string {
   let kept = 0;
   BARE_HOST_RE.lastIndex = 0;
   for (let match = BARE_HOST_RE.exec(text); match; match = BARE_HOST_RE.exec(text)) {
-    const [link, labels = '', tld = '', tail = ''] = match;
-    if (isBareLink(labels.slice(0, -1).split('.'), tld, tail, text.charAt(match.index - 1))) {
+    const [link, labels = '', tld = '', port = '', tail = ''] = match;
+    const before = text.charAt(match.index - 1);
+    const after = text.charAt(match.index + link.length);
+    if (isBareLink(labels.slice(0, -1).split('.'), tld, tail, before, port.length > 0, after)) {
       out += text.slice(kept, match.index);
       kept = match.index + link.length;
     } else {
-      const glued = ACCENTED_RE.test(text.charAt(match.index - 1));
-      BARE_HOST_RE.lastIndex = match.index + (glued ? labels.indexOf('.') + 1 : link.length - tail.length);
+      const glued = ACCENTED_RE.test(before);
+      const nextIdx = match.index + (glued ? labels.indexOf('.') + 1 : link.length - tail.length);
+      BARE_HOST_RE.lastIndex = Math.max(match.index + 1, nextIdx);
     }
   }
   return out + text.slice(kept);
@@ -1132,7 +1156,7 @@ const COPY_VI: SmartShareCopy = {
   copyFailedStatus: 'Không thể sao chép tự động. Vui lòng chọn đoạn văn bản ở trên để sao chép thủ công.',
   quickShareButton: 'Mở chia sẻ nhanh',
   vyPolishButton: 'Nhờ Vy chỉnh giọng văn',
-  vyPolishHint: 'Mở trợ lý Vy với bản đã lọc dữ liệu nhạy cảm. Không tự động gửi.',
+  vyPolishHint: 'Mở Vy với bản đã lọc dữ liệu nhạy cảm. Không tự động gửi.',
   manualSendNotice: 'Ludy không tự động gửi tin nhắn hay email. Bạn luôn kiểm tra và bấm gửi thủ công.',
   emptyNotice: 'Biên bản đã công bố hiện chưa có đủ nội dung để tạo bản chia sẻ.',
 };

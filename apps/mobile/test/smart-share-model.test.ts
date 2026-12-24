@@ -35,8 +35,8 @@ const DEAL_ID = '44444444-4444-4444-8444-444444444444';
 const PROJECT_ID = '55555555-5555-4555-8555-555555555555';
 
 const ORG_MEMBERS = [
-  { userId: USER_AN, displayName: 'Nguyễn Văn An', email: 'an@acme.vn' },
-  { userId: USER_BINH, displayName: 'Trần Thị Bình', email: 'binh@acme.vn' },
+  { userId: USER_AN, displayName: 'Nguyễn Văn An', email: 'an@example.com' },
+  { userId: USER_BINH, displayName: 'Trần Thị Bình', email: 'binh@example.com' },
 ] as unknown as OrgMemberSummary[];
 
 function makeItem(over: Partial<MeetingActionItem> = {}): MeetingActionItem {
@@ -157,16 +157,16 @@ describe('Mobile smart-share-model ADR-0047 & formatting', () => {
 
   it('scrubs PII, URLs, phones (incl. dotted +84 and adjacent numbers), emails, UUIDs, spelled-out/spaced IDs, and long dashes while keeping valid amounts, dates, and headcounts', () => {
     const raw =
-      'Gửi tới khach@demo.vn, https://files.example.com/a?ticket=1, www.site.vn/b, zalo.me/g/abc, ' +
+      'Gửi tới khach@example.net, https://files.example.com/a?ticket=1, www.site.vn/b, portal.example.com, zalo.me/g/abc, ' +
       '/api/meetings/x/audio?ticket=2, +84 912 345 678, +84.912.345.678 đã đổi, +84 (0)912 345 678, (+84) 912 345 678, (+84)912345678, (84) 912 345 678, +84 91 234 56 78, +84 9 1234 5678, 84912345678, 0912-345-678, ' +
       '+33 6 12 34 56 78, +49 30 12 34 56 78, 09 1234 5678, 028 38256789, 024 38256789, 091 2345678, 090 123 45 67, 0912\u00a0345\u00a0678, 11111111-1111-4111-8111-111111111111, ' +
-      '0912 345 678\n0987 654 321 và 0901 222 333 0909 888 777\n0912 345 678\n15 người tham dự, ' +
+      '0912 345 678\n0987 654 321 và 0901 234 567 0999 888 777\n0912 345 678\n15 người tham dự, ' +
       'CCCD: 079\u00a0123\u00a0456\u00a0789, CMND 012.345.678, STK 190.345.678 được dùng, STK 190.345.679 để chuyển, STK Vietcombank 1234567890, số tài khoản 19001234567, mã số thuế là 3701234567, căn cước công dân: 001095012345 \u2014 ' +
       'Gửi MST, thanh toán 50.000.000 đồng; gửi CCCD cọc 20.000.000đ; gửi CMND phí 10.000.000 VND, ' +
       'Doanh thu +500.000.000đ, họp ngày 05-01-2026 14:00, giao TP.HCM/Hà Nội 1.500.000/tháng';
     const clean = scrubMobileExternalShareText(raw);
     expect(clean).not.toMatch(
-      /khach@demo\.vn|https:\/\/|www\.|zalo\.me|\/api\/|912 345 678|912345678|912\.345\.678|\(0\)912|91 234 56 78|56 78|9 1234 5678|84912345678|\+33|\+49|09 1234 5678|0912-345-678|028 38256789|024 38256789|091 2345678|090 123 45 67|0987 654 321|0901 222 333|0909 888 777|11111111-1111|079|012\.345\.678|190\.345\.678|190\.345\.679|1234567890|19001234567|3701234567|001095012345|[\u2013\u2014]/,
+      /khach@example\.net|https:\/\/|www\.|portal\.example\.com|zalo\.me|\/api\/|912 345 678|912345678|912\.345\.678|\(0\)912|91 234 56 78|56 78|9 1234 5678|84912345678|\+33|\+49|09 1234 5678|0912-345-678|028 38256789|024 38256789|091 2345678|090 123 45 67|0987 654 321|0901 234 567|0999 888 777|11111111-1111|079|012\.345\.678|190\.345\.678|190\.345\.679|1234567890|19001234567|3701234567|001095012345|[\u2013\u2014]/,
     );
     expect(clean).toContain('đã đổi');
     expect(clean).toContain('được dùng');
@@ -226,21 +226,21 @@ describe('Mobile smart-share-model ADR-0047 & formatting', () => {
       format: 'followup_email',
       locale: 'vi',
       title: 'Họp triển khai dự án',
-      orgMembers: [{ userId: USER_AN, displayName: null, email: 'staff-only@acme.vn' } as unknown as OrgMemberSummary],
+      orgMembers: [{ userId: USER_AN, displayName: null, email: 'staff-only@example.com' } as unknown as OrgMemberSummary],
       selectedAudiences: [
         {
           id: `reader:${USER_BINH}`,
           kind: 'reader',
           category: 'internal',
-          label: 'binh@acme.vn',
+          label: 'binh@example.com',
           recommendedFormat: 'internal_team',
         },
       ],
     });
     expect(emailPack.ok).toBe(true);
     if (emailPack.ok) {
-      expect(emailPack.text).not.toContain('staff-only@acme.vn');
-      expect(emailPack.text).not.toContain('binh@acme.vn');
+      expect(emailPack.text).not.toContain('staff-only@example.com');
+      expect(emailPack.text).not.toContain('binh@example.com');
       expect(emailPack.text).toContain('An');
     }
 

@@ -16,7 +16,6 @@ import {
   type MeetingResults,
 } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
-import { setOrgModules } from '../src/lib/org-modules.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const MEETING_ID = '00000000-0000-4000-8000-000000012525';
@@ -28,6 +27,8 @@ const PROJECT_ID = '44444444-4444-4444-8444-444444444444';
 
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
+  modules: ['meetings', 'crm', 'projects'] as string[],
+  modulesVersion: 0,
   queryFnsCalled: [] as Array<{ route: string; input: Record<string, unknown> }>,
   linksResponse: [] as MeetingLink[],
   linksShouldFail: false,
@@ -36,6 +37,15 @@ const state = vi.hoisted(() => ({
   followupResponse: null as FollowupDraft | null,
   vyEvents: [] as Array<{ prompt?: string }>,
   clipboardWrites: [] as string[],
+}));
+
+vi.mock('../src/lib/org-modules.ts', () => ({
+  installedModules: () => [...state.modules],
+  useModulesVersion: () => state.modulesVersion,
+  setOrgModules: (next: readonly string[] | null) => {
+    state.modules = next ? [...next] : ['meetings', 'crm', 'projects'];
+    state.modulesVersion += 1;
+  },
 }));
 
 vi.mock('../src/lib/home-vy.ts', async (importOriginal) => {
@@ -158,7 +168,7 @@ function makePublishedResults(over: Partial<MeetingResults> = {}): MeetingResult
       updatedAt: '2026-12-24T09:00:00.000Z',
       feature: 'meetings.summary',
       stage: 'published',
-      summary: 'Chốt tiến độ bàn giao sản phẩm với khách hàng. Liên hệ an@acme.vn hoặc 0912 345 678.',
+      summary: 'Chốt tiến độ bàn giao sản phẩm với khách hàng. Liên hệ an@example.com hoặc 0912 345 678.',
       decisions: ['Khởi động dự án từ 02/01'],
       tainted: false,
     },
@@ -192,7 +202,8 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     state.linksShouldFail = false;
     state.vyEvents = [];
     state.clipboardWrites = [];
-    setOrgModules(['meetings', 'crm', 'projects']);
+    state.modules = ['meetings', 'crm', 'projects'];
+    state.modulesVersion += 1;
     state.dealsById = {
       [DEAL_ID]: { title: 'Gói ERP Q1', partyName: 'Công ty Minh Anh' },
     };
@@ -252,7 +263,7 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
           kind: 'party',
           id: PARTY_ID,
           name: 'Công ty Minh Anh',
-          email: 'lan@minhanh.vn',
+          email: 'lan@example.org',
           alreadySent: true,
           external: true,
         },
@@ -278,7 +289,8 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     for (const root of mountedRoots.splice(0)) {
       act(() => root.unmount());
     }
-    setOrgModules(null);
+    state.modules = ['meetings', 'crm', 'projects'];
+    state.modulesVersion += 1;
     if (prevNavigator) {
       Object.defineProperty(globalThis, 'navigator', prevNavigator);
     } else {
@@ -311,8 +323,8 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
               orgRole="owner"
               readers={[USER_AN, USER_BINH]}
               orgMembers={[
-                { userId: USER_AN, displayName: 'Nguyễn Văn An', email: 'an@acme.vn' },
-                { userId: USER_BINH, displayName: 'Trần Thị Bình', email: 'binh@acme.vn' },
+                { userId: USER_AN, displayName: 'Nguyễn Văn An', email: 'an@example.com' },
+                { userId: USER_BINH, displayName: 'Trần Thị Bình', email: 'binh@example.com' },
               ]}
               results={makePublishedResults()}
               {...props}
@@ -367,7 +379,8 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
   });
 
   it('skips crm.deals.get and projects.get when crm/projects modules are not enabled', async () => {
-    setOrgModules(['meetings']);
+    state.modules = ['meetings'];
+    state.modulesVersion += 1;
     const { container } = renderCard();
     await flushAsync();
 
@@ -403,7 +416,7 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     // Default format is client_safe because external party exists; PII scrubbed and drafts never leak.
     const preview = container.querySelector('[data-testid="smart-share-preview"]') as FakeDomNode | null;
     expect(preview).not.toBeNull();
-    expect(preview!.value).not.toContain('an@acme.vn');
+    expect(preview!.value).not.toContain('an@example.com');
     expect(preview!.value).not.toContain('0912 345 678');
     expect(preview!.value).not.toContain('DRAFT_NEVER_LEAK');
     expect(preview!.value).not.toContain('DRAFT_ITEM_NEVER_LEAK');
@@ -448,7 +461,7 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
       clickNode(container.querySelector('[data-testid="smart-share-vy-polish-btn"]'));
     });
     expect(state.vyEvents).toHaveLength(1);
-    expect(state.vyEvents[0]?.prompt).not.toContain('an@acme.vn');
+    expect(state.vyEvents[0]?.prompt).not.toContain('an@example.com');
     expect(state.vyEvents[0]?.prompt).not.toContain('0912 345 678');
     expect(state.vyEvents[0]?.prompt).not.toContain('DRAFT_NEVER_LEAK');
   });

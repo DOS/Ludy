@@ -67,6 +67,17 @@ const hookDriver = vi.hoisted(() => ({
 const queryHarness = vi.hoisted(() => ({
   registered: [] as RegisteredQuery[],
   linksData: undefined as readonly ResolvedMeetingLink[] | undefined,
+  rawLinksResponse: [] as Array<{
+    id: string;
+    meetingId: string;
+    kind: 'party' | 'deal' | 'project' | 'calendar_event';
+    targetId: string;
+    label: string | null;
+    createdBy: string;
+    createdAt: string;
+  }>,
+  dealsById: {} as Record<string, { title?: string; partyName?: string }>,
+  projectsById: {} as Record<string, { name?: string }>,
   isPending: false,
   isError: false,
   refetchCalls: 0,
@@ -215,9 +226,17 @@ vi.mock('../src/runtime.ts', () => ({
       links: {
         list: async (input: { meetingId: string }) => {
           queryHarness.linksListCalls.push(input);
-          return [];
+          return queryHarness.rawLinksResponse ?? [];
         },
       },
+    },
+    crm: {
+      deals: {
+        get: async (input: { dealId: string }) => queryHarness.dealsById?.[input.dealId] ?? null,
+      },
+    },
+    projects: {
+      get: async (input: { id: string }) => queryHarness.projectsById?.[input.id] ?? null,
     },
   }),
   meetingsCache: {
@@ -271,8 +290,8 @@ const USER_BINH = '22222222-2222-4222-8222-222222222222';
 const PARTY_ID = '33333333-3333-4333-8333-333333333333';
 
 const ORG_MEMBERS = [
-  { userId: USER_AN, displayName: 'Nguyễn Văn An', email: 'an@acme.vn' },
-  { userId: USER_BINH, displayName: 'Trần Thị Bình', email: 'binh@acme.vn' },
+  { userId: USER_AN, displayName: 'Nguyễn Văn An', email: 'an@example.com' },
+  { userId: USER_BINH, displayName: 'Trần Thị Bình', email: 'binh@example.com' },
 ] as unknown as OrgMemberSummary[];
 
 function makePublishedResults(over: Partial<MeetingResults> = {}): MeetingResults {
@@ -291,7 +310,7 @@ function makePublishedResults(over: Partial<MeetingResults> = {}): MeetingResult
       id: 'pppppppp-pppp-4ppp-8ppp-pppppppppppp',
       feature: 'meetings.summary',
       stage: 'published',
-      summary: 'Chốt tiến độ dự án với khách hàng. Liên hệ an@acme.vn hoặc 0912 345 678.',
+      summary: 'Chốt tiến độ dự án với khách hàng. Liên hệ an@example.com hoặc 0912 345 678.',
       decisions: ['Bàn giao đợt 1 ngày 30/12'],
       tainted: false,
     },
@@ -408,6 +427,9 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
     runtimeHarness.reportKernelError.mockReset();
     queryHarness.registered = [];
     queryHarness.linksListCalls = [];
+    queryHarness.rawLinksResponse = [];
+    queryHarness.dealsById = {};
+    queryHarness.projectsById = {};
     queryHarness.isPending = false;
     queryHarness.isError = false;
     queryHarness.refetchCalls = 0;
@@ -492,7 +514,11 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
       },
     };
 
-    const props = baseProps({ isReadOnly: true, sharePort });
+    const props = baseProps({
+      isReadOnly: true,
+      meetingTitle: 'Họp chốt hợp đồng an@example.com 0912 345 678 portal.example.com',
+      sharePort,
+    });
     let tree = renderCard(props);
 
     // Offline disables network links fetch while still rendering card and readers/cached links.
@@ -501,14 +527,14 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
     expect(fullText).toContain('Chia sẻ thông minh sau họp');
     expect(fullText).toContain('Công ty Minh Anh');
     expect(fullText).not.toContain('DRAFT_NEVER_LEAK');
-    expect(fullText).not.toContain('an@acme.vn');
+    expect(fullText).not.toContain('an@example.com');
     expect(fullText).not.toContain('0912 345 678');
 
     // Never auto-shares on mount.
     expect(shareCalls).toHaveLength(0);
     expect(copyCalls).toHaveLength(0);
 
-    // Tap Native Share explicitly.
+    // Tap Native Share explicitly; external format scrubs both message and share title.
     const shareBtn = findElements(
       tree,
       (el) => el.type === stub.PrimaryButton && el.props['label'] === 'Chia sẻ qua ứng dụng',
@@ -517,7 +543,11 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
     await (shareBtn!.props['onPress'] as () => Promise<void>)();
     tree = renderCard(props);
     expect(shareCalls).toHaveLength(1);
-    expect(shareCalls[0]?.message).not.toContain('an@acme.vn');
+    expect(shareCalls[0]?.message).not.toContain('an@example.com');
+    expect(shareCalls[0]?.title).toContain('Họp chốt hợp đồng');
+    expect(shareCalls[0]?.title).not.toContain('an@example.com');
+    expect(shareCalls[0]?.title).not.toContain('0912 345 678');
+    expect(shareCalls[0]?.title).not.toContain('portal.example.com');
     expect(collectText(tree)).toContain('Đã mở bảng chia sẻ của thiết bị.');
 
     // Tap Copy explicitly.
@@ -706,5 +736,37 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
       });
     }
     expect(queryHarness.removedKeys.some((k) => k[1] === 'smart-share-links' && k[5] === MEETING_ID)).toBe(true);
+  });
+
+  it('resolves all unlabeled deal and project links concurrently via Promise.allSettled', async () => {
+    const deal1 = '55555555-5555-4555-8555-555555555551';
+    const deal2 = '55555555-5555-4555-8555-555555555552';
+    const proj1 = '66666666-6666-4666-8666-666666666661';
+    const proj2 = '66666666-6666-4666-8666-666666666662';
+    queryHarness.rawLinksResponse = [
+      { id: 'l-d1', meetingId: MEETING_ID, kind: 'deal', targetId: deal1, label: null, createdBy: USER_AN, createdAt: '2026-12-24T08:00:00.000Z' },
+      { id: 'l-d2', meetingId: MEETING_ID, kind: 'deal', targetId: deal2, label: '', createdBy: USER_AN, createdAt: '2026-12-24T08:00:00.000Z' },
+      { id: 'l-p1', meetingId: MEETING_ID, kind: 'project', targetId: proj1, label: null, createdBy: USER_AN, createdAt: '2026-12-24T08:00:00.000Z' },
+      { id: 'l-p2', meetingId: MEETING_ID, kind: 'project', targetId: proj2, label: '', createdBy: USER_AN, createdAt: '2026-12-24T08:00:00.000Z' },
+    ];
+    queryHarness.dealsById = {
+      [deal1]: { title: 'Gói A', partyName: 'Minh Anh' },
+      [deal2]: { title: 'Gói B' },
+    };
+    queryHarness.projectsById = {
+      [proj1]: { name: 'Dự án 1' },
+      [proj2]: { name: 'Dự án 2' },
+    };
+
+    renderCard(baseProps());
+    const q = queryHarness.registered[0];
+    expect(q).toBeDefined();
+    const resolved = (await q!.queryFn({ signal: new AbortController().signal })) as ResolvedMeetingLink[];
+    expect(resolved.map((r) => r.displayName)).toEqual([
+      'Gói A (Minh Anh)',
+      'Gói B',
+      'Dự án 1',
+      'Dự án 2',
+    ]);
   });
 });

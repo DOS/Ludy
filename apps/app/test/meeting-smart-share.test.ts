@@ -36,8 +36,8 @@ const PROJECT_ID = '55555555-5555-4555-8555-555555555555';
 const CAL_ID = '66666666-6666-4666-8666-666666666666';
 
 const MEMBERS: readonly SmartShareMember[] = [
-  { userId: USER_AN, displayName: 'Nguyễn Văn An', email: 'an@acme.vn' },
-  { userId: USER_BINH, displayName: 'Trần Thị Bình', email: 'binh@acme.vn' },
+  { userId: USER_AN, displayName: 'Nguyễn Văn An', email: 'an@example.com' },
+  { userId: USER_BINH, displayName: 'Trần Thị Bình', email: 'binh@example.com' },
 ];
 
 function makeItem(over: Partial<ActionItemView> = {}): ActionItemView {
@@ -185,11 +185,11 @@ describe('meeting-smart-share ADR-0047 safety gate', () => {
 describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
   it('scrubs URLs, bare links, /api paths, emails, phones, UUIDs, CCCD/MST, and long dashes while keeping valid prose', () => {
     const dirty = [
-      'Liên hệ khach@congty.vn hoặc https://files.example.com/bao-gia?ticket=abc và www.demo.vn/x',
+      'Liên hệ khach@example.net hoặc https://files.example.com/bao-gia?ticket=abc và www.demo.vn/x cùng portal.example.com',
       'Link nội bộ /api/meetings/123/audio?ticket=xyz và zalo.me/g/room123',
       'SĐT: +84 912 345 678 hoặc +84.912.345.678 đã đổi hoặc +84 (0)912 345 678 hoặc (+84) 912 345 678 hoặc (+84)912345678 hoặc (84) 912 345 678 hoặc +84 91 234 56 78 hoặc +84 9 1234 5678 hoặc 84912345678 hoặc 0912.345.678 hoặc (028) 3822 1234',
       'Số quốc tế và nội địa: +33 6 12 34 56 78, +49 30 12 34 56 78, 09 1234 5678, 028 38256789, 024 38256789, 091 2345678, 090 123 45 67, 0912\u00a0345\u00a0678',
-      '0912 345 678\n0987 654 321 và 0901 222 333 0909 888 777',
+      '0912 345 678\n0987 654 321 và 0901 234 567 0999 888 777',
       '0912 345 678\n15 người tham dự',
       'UUID 11111111-1111-4111-8111-111111111111 và CCCD: 079\u00a0123\u00a0456\u00a0789 và CMND 012.345.678 và STK 190.345.678 được dùng và STK 190.345.679 để chuyển',
       'STK Vietcombank 1234567890, chuyển vào số tài khoản 19001234567, mã số thuế là 3701234567, căn cước công dân: 001095012345',
@@ -199,9 +199,10 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     ].join('\n');
 
     const cleaned = scrubExternalShareText(dirty);
-    expect(cleaned).not.toContain('khach@congty.vn');
+    expect(cleaned).not.toContain('khach@example.net');
     expect(cleaned).not.toContain('https://');
     expect(cleaned).not.toContain('www.demo.vn');
+    expect(cleaned).not.toContain('portal.example.com');
     expect(cleaned).not.toContain('/api/meetings');
     expect(cleaned).not.toContain('zalo.me');
     expect(cleaned).not.toContain('912 345 678');
@@ -222,8 +223,8 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).not.toContain('56 78');
     expect(cleaned).not.toContain('0912.345.678');
     expect(cleaned).not.toContain('0987 654 321');
-    expect(cleaned).not.toContain('0901 222 333');
-    expect(cleaned).not.toContain('0909 888 777');
+    expect(cleaned).not.toContain('0901 234 567');
+    expect(cleaned).not.toContain('0999 888 777');
     expect(cleaned).not.toContain('3822 1234');
     expect(cleaned).not.toContain('11111111-1111-4111-8111-111111111111');
     expect(cleaned).not.toContain('079');
@@ -363,21 +364,21 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
       format: 'followup_email',
       locale: 'vi',
       title: 'Họp chốt kế hoạch tháng 1',
-      orgMembers: [{ userId: USER_AN, displayName: null, email: 'internal-staff@acme.vn' }],
+      orgMembers: [{ userId: USER_AN, displayName: null, email: 'internal-staff@example.com' }],
       selectedAudiences: [
         {
           id: `reader:${USER_BINH}`,
           kind: 'reader',
           category: 'internal',
-          label: 'binh@acme.vn',
+          label: 'binh@example.com',
           recommendedFormat: 'internal_team',
         },
       ],
     });
     expect(noDisplayPack.ok).toBe(true);
     if (noDisplayPack.ok) {
-      expect(noDisplayPack.body).not.toContain('internal-staff@acme.vn');
-      expect(noDisplayPack.body).not.toContain('binh@acme.vn');
+      expect(noDisplayPack.body).not.toContain('internal-staff@example.com');
+      expect(noDisplayPack.body).not.toContain('binh@example.com');
       expect(noDisplayPack.body).toContain('An');
     }
   });
@@ -457,7 +458,7 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
         kind: 'party',
         id: PARTY_ID,
         name: 'Công ty Minh Anh',
-        email: 'lan@minhanh.vn',
+        email: 'lan@example.org',
         alreadySent: true,
         external: true,
       },
@@ -465,7 +466,7 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
         kind: 'attendee',
         id: USER_AN,
         name: 'Nguyễn Văn An',
-        email: 'an@acme.vn',
+        email: 'an@example.com',
         alreadySent: false,
         external: false,
       },
@@ -491,7 +492,7 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
     const partyChip = chips.find((c) => c.kind === 'party');
     expect(partyChip?.label).toBe('Công ty Minh Anh');
     expect(partyChip?.alreadySent).toBe(true);
-    expect(partyChip?.secondaryLabel).toBe('lan@minhanh.vn');
+    expect(partyChip?.secondaryLabel).toBe('lan@example.org');
     expect(chips.find((c) => c.kind === 'deal')?.isFallbackLabel).toBe(true);
     expect(chips.find((c) => c.kind === 'project')?.isFallbackLabel).toBe(true);
     expect(chips.find((c) => c.kind === 'reader')?.label).toBe('Trần Thị Bình');
@@ -531,7 +532,7 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
       results: makeResults({
         published: {
           ...makeResults().published!,
-          summary: 'Trao đổi với lan@minhanh.vn qua 0912 345 678 về dự án https://internal.example.com/doc',
+          summary: 'Trao đổi với lan@example.org qua 0912 345 678 về dự án https://internal.example.com/doc và portal.example.com',
         },
       }),
       format: 'internal_team',
@@ -543,9 +544,10 @@ describe('meeting-smart-share redaction detection, audiences, and Vy prompt safe
     if (!pack.ok) return;
 
     const prompt = buildSmartShareVyPolishPrompt({ pack, title: 'Họp dự án', locale: 'vi' });
-    expect(prompt).not.toContain('lan@minhanh.vn');
+    expect(prompt).not.toContain('lan@example.org');
     expect(prompt).not.toContain('0912 345 678');
     expect(prompt).not.toContain('https://internal.example.com/doc');
+    expect(prompt).not.toContain('portal.example.com');
     expect(prompt).not.toContain('SECRET_DRAFT_SUMMARY');
     expect(prompt).not.toMatch(/\b(?:Hỏi|Ask)\s+(?:Ly|Uy|Dy|My|Ty)\b/);
 

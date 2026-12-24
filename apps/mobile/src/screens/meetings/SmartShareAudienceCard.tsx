@@ -37,6 +37,7 @@ import {
   isMobileSmartShareSessionValid,
   isStrictSmartShareUserMatch,
   recommendMobileSmartShareFormat,
+  scrubMobileExternalShareText,
   type MobileSmartShareAudienceChip,
   type MobileSmartShareAudienceKind,
   type MobileSmartShareFormat,
@@ -338,13 +339,13 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
           throw new Error('stale-session');
         }
         const safeRawLinks = Array.isArray(rawLinks) ? rawLinks : [];
-        const dealLink = safeRawLinks.find(
+        const dealLinks = safeRawLinks.filter(
           (link) =>
             link.kind === 'deal' &&
             (!link.label || link.label.trim().length === 0) &&
             UUID_EXACT_RE.test(link.targetId),
         );
-        const projectLink = safeRawLinks.find(
+        const projectLinks = safeRawLinks.filter(
           (link) =>
             link.kind === 'project' &&
             (!link.label || link.label.trim().length === 0) &&
@@ -354,40 +355,52 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
           crm?: { deals?: { get?: (args: { dealId: string }) => Promise<{ title?: string; partyName?: string }> } };
           projects?: { get?: (args: { id: string }) => Promise<{ name?: string }> };
         };
-        const [dealRes, projectRes] = await Promise.allSettled([
-          dealLink && typeof optionalClient.crm?.deals?.get === 'function'
-            ? optionalClient.crm.deals.get({ dealId: dealLink.targetId })
-            : Promise.resolve(null),
-          projectLink && typeof optionalClient.projects?.get === 'function'
-            ? optionalClient.projects.get({ id: projectLink.targetId })
-            : Promise.resolve(null),
+        const [dealsRes, projectsRes] = await Promise.all([
+          Promise.allSettled(
+            dealLinks.map((link) =>
+              typeof optionalClient.crm?.deals?.get === 'function'
+                ? optionalClient.crm.deals.get({ dealId: link.targetId })
+                : Promise.resolve(null),
+            ),
+          ),
+          Promise.allSettled(
+            projectLinks.map((link) =>
+              typeof optionalClient.projects?.get === 'function'
+                ? optionalClient.projects.get({ id: link.targetId })
+                : Promise.resolve(null),
+            ),
+          ),
         ]);
         if (signal.aborted || !isScopeSessionAlive(startScope, startEpoch, false)) {
           throw new Error('stale-session');
         }
-        let resolvedDealName: string | null = null;
-        if (dealRes.status === 'fulfilled' && dealRes.value) {
-          const title = typeof dealRes.value.title === 'string' ? dealRes.value.title.trim() : '';
-          const partyName = typeof dealRes.value.partyName === 'string' ? dealRes.value.partyName.trim() : '';
-          if (title.length > 0) {
-            resolvedDealName = partyName.length > 0 ? `${title} (${partyName})` : title;
+        const dealNames = new Map<string, string>();
+        dealsRes.forEach((res, idx) => {
+          if (res.status === 'fulfilled' && res.value) {
+            const title = typeof res.value.title === 'string' ? res.value.title.trim() : '';
+            const partyName = typeof res.value.partyName === 'string' ? res.value.partyName.trim() : '';
+            if (title.length > 0) {
+              dealNames.set(dealLinks[idx]!.targetId, partyName.length > 0 ? `${title} (${partyName})` : title);
+            }
           }
-        }
-        let resolvedProjectName: string | null = null;
-        if (projectRes.status === 'fulfilled' && projectRes.value) {
-          const name = typeof projectRes.value.name === 'string' ? projectRes.value.name.trim() : '';
-          if (name.length > 0) {
-            resolvedProjectName = name;
+        });
+        const projectNames = new Map<string, string>();
+        projectsRes.forEach((res, idx) => {
+          if (res.status === 'fulfilled' && res.value) {
+            const name = typeof res.value.name === 'string' ? res.value.name.trim() : '';
+            if (name.length > 0) {
+              projectNames.set(projectLinks[idx]!.targetId, name);
+            }
           }
-        }
+        });
         return safeRawLinks.map((link) => {
           const rawLabel = typeof link.label === 'string' && link.label.trim().length > 0 ? link.label.trim() : null;
           const displayName =
             rawLabel ??
-            (link.kind === 'deal' && dealLink && link.id === dealLink.id
-              ? resolvedDealName
-              : link.kind === 'project' && projectLink && link.id === projectLink.id
-                ? resolvedProjectName
+            (link.kind === 'deal'
+              ? (dealNames.get(link.targetId) ?? null)
+              : link.kind === 'project'
+                ? (projectNames.get(link.targetId) ?? null)
                 : null);
           return {
             id: link.id,
@@ -513,8 +526,12 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
     setSharing(true);
     setFeedback(null);
     try {
+      const isExternalFormat = format === 'client_safe' || format === 'zalo_quick';
+      const fallbackTitle = isExternalFormat
+        ? (meetingTitle ? scrubMobileExternalShareText(meetingTitle).trim() : '')
+        : (meetingTitle?.trim() ?? '');
       const outcome = await activeSharePort.shareText({
-        title: pack.subject ?? (meetingTitle?.trim() || undefined),
+        title: pack.subject ?? (fallbackTitle.length > 0 ? fallbackTitle : undefined),
         message: pack.text,
       });
       if (!isScopeSessionAlive(startScope, startEpoch, true) || shareSeqRef.current !== seq) {

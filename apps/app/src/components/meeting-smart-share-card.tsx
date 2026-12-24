@@ -490,7 +490,7 @@ export function MeetingSmartShareCard({
           {linksError ? (
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
               data-testid="smart-share-audiences-error"
             >
               <span>
@@ -529,11 +529,11 @@ export function MeetingSmartShareCard({
                       data-audience-id={chip.id}
                     >
                       <span>{chip.label}</span>
-                      <span className="rounded bg-background/20 px-1.5 py-0.5 text-[11px] font-normal">
+                      <span className="rounded bg-background/20 px-1.5 py-0.5 text-xs font-normal">
                         {audienceKindBadge(chip.kind, copy)}
                       </span>
                       {chip.alreadySent && (
-                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-normal">
+                        <span className="rounded bg-warning/20 px-1.5 py-0.5 text-xs font-normal">
                           {copy.alreadySentBadge}
                         </span>
                       )}
@@ -632,7 +632,7 @@ export function MeetingSmartShareCard({
             </div>
 
             {pack.truncated && (
-              <p className="text-xs text-amber-700 dark:text-amber-400" role="status" data-testid="smart-share-zalo-truncated">
+              <p className="text-xs text-warning" role="status" data-testid="smart-share-zalo-truncated">
                 {copy.zaloTruncatedNotice}
               </p>
             )}
@@ -686,7 +686,7 @@ export function MeetingSmartShareCard({
             variant="secondary"
             disabled={!pack.ok}
             onClick={handlePolishWithVy}
-            title={copy.vyPolishHint}
+            aria-label={`${copy.vyPolishButton}. ${copy.vyPolishHint}`}
             className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="smart-share-vy-polish-btn"
           >
@@ -701,7 +701,7 @@ export function MeetingSmartShareCard({
             className={
               copyState === 'failed'
                 ? 'text-xs font-medium text-destructive'
-                : 'text-xs font-medium text-emerald-700 dark:text-emerald-400'
+                : 'text-xs font-medium text-success'
             }
             data-testid="smart-share-copy-status"
           >
@@ -709,7 +709,7 @@ export function MeetingSmartShareCard({
           </p>
         )}
 
-        <p className="text-[11px] text-muted-foreground">{copy.manualSendNotice}</p>
+        <p className="text-xs text-muted-foreground">{copy.manualSendNotice}</p>
       </CardContent>
     </Card>
   );
