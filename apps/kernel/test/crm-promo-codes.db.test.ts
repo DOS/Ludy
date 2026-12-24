@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { money } from '@ludy/l10n-vn';
 import {
   LANDING_PAGE_CONSENT_VERSION,
   type ConversationEvent,
@@ -17,6 +18,7 @@ import {
   type LandingPageSubmissionItem,
   type OrderLinkCreated,
   type PipelineStage,
+  type ProjectCreateFromCrmQuoteResult,
   type PromoCodeDetail,
   type PromoCodePreviewResult,
   type PromoCodeSummary,
@@ -31,6 +33,7 @@ import {
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries, sentQuotePdfSha256, type ChatOrderSuggestSource, type QuoteDocumentData } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from '../src/chat-order-ai.ts';
@@ -171,8 +174,8 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
     workerDb = createDb(workerPool);
 
     const reg = {
-      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...socialCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries, ...socialQueries],
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...projectsCommands, ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries, ...projectsQueries, ...socialQueries],
     };
     rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(reg);
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(reg);
@@ -441,6 +444,26 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       acceptedNote: null,
     });
     expect(acceptedPub?.total).toBe('2000000');
+
+    // Project kickoff from a promo-discounted quote allocates net subtotal (1,800,000) to budget & milestones.
+    const kickoff = await rt.execute<ProjectCreateFromCrmQuoteResult>(
+      'projects.project.create_from_crm_quote',
+      {
+        quoteId: sentV2.quote.id,
+        createMilestonesFromLines: true,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(money(kickoff.budgetAmount ?? '0').toFixed()).toBe('1800000');
+    const msRows = await admin(async (c) => {
+      const ms = await c.query<{ billable_amount: string }>(
+        `SELECT billable_amount::text FROM ludy_projects.project_milestone WHERE org_id = $1::uuid AND project_id = $2::uuid ORDER BY id`,
+        [org.orgId, kickoff.projectId],
+      );
+      return ms.rows.map((r) => r.billable_amount);
+    });
+    const milestoneSum = msRows.reduce((acc, v) => acc.plus(money(v)), money('0'));
+    expect(milestoneSum.toFixed()).toBe('1800000');
   });
 
   it('enforces atomic max_total_uses under concurrent direct sales order checkouts', async () => {

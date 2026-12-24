@@ -22725,6 +22725,7 @@ export const en = {
       promoApply: 'Apply',
       promoRemove: 'Remove',
       promoSaveFirst: 'Save quote changes before applying or removing a promo code.',
+      promoRemoveAndSave: 'Remove promo code & save',
       detailsTitle: 'Quote details',
       notesSection: 'Notes & terms',
       loading: 'Loading quote...',

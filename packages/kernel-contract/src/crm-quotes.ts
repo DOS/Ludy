@@ -110,6 +110,7 @@ export const zQuoteSave = z
     currency: zBaseCurrency.optional(),
     notes: zText.nullable().optional(),
     terms: zText.nullable().optional(),
+    removePromo: z.boolean().optional(),
     lines: z.array(zQuoteLineInput).max(QUOTE_LINES_MAX),
   })
   .superRefine((v, ctx) => {

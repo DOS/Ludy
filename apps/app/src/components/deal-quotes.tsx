@@ -622,6 +622,17 @@ export function QuoteEditor({
     return net.greaterThan(0) ? net.toFixed() : '0';
   }, [dirty, promoDiscount, totals.subtotal, totals.total, totals.vatAmount]);
 
+  const buildSavePayload = (removePromoFlag?: boolean) => ({
+    quoteId: quote.id,
+    version: quote.version,
+    currency: quoteCurrency,
+    validUntil,
+    notes: notes.trim() || null,
+    terms: terms.trim() || null,
+    ...(removePromoFlag ? { removePromo: true } : {}),
+    lines: lines.map(toInput),
+  });
+
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (readOnly) return;
@@ -632,16 +643,12 @@ export function QuoteEditor({
     const bad = lines.findIndex((l) => !zQuoteLineInput.safeParse(toInput(l)).success);
     setInvalid(bad < 0 ? null : bad + 1);
     if (bad >= 0) return;
-    save.mutate({
-      quoteId: quote.id,
-      version: quote.version,
-      currency: quoteCurrency,
-      validUntil,
-      notes: notes.trim() || null,
-      terms: terms.trim() || null,
-      lines: lines.map(toInput),
-    });
+    save.mutate(buildSavePayload());
   };
+  const saveErrorCode = typeof (save.error as { code?: unknown } | null)?.code === 'string'
+    ? (save.error as { code: string }).code
+    : '';
+  const canRemovePromoAndSave = !readOnly && Boolean(quote.promoCode) && saveErrorCode.startsWith('PROMO_');
   const others = (earlier.data?.items ?? []).filter(
     (q) => q.id !== quote.id && q.lineCount > 0 && (q.currency ?? orgBaseCurrency) === quoteCurrency,
   );
@@ -1139,6 +1146,24 @@ export function QuoteEditor({
               )}
               {invalid !== null && <ErrorText>{t('editor.lineInvalid', { n: String(invalid) })}</ErrorText>}
               {(save.error || copy.error) && <ErrorText>{errorMessage(save.error ?? copy.error)}</ErrorText>}
+              {canRemovePromoAndSave && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={cn('w-full', PHONE_TARGET)}
+                  loading={save.isPending}
+                  onClick={() => {
+                    const bad = lines.findIndex((l) => !zQuoteLineInput.safeParse(toInput(l)).success);
+                    setInvalid(bad < 0 ? null : bad + 1);
+                    if (bad >= 0) return;
+                    save.mutate(buildSavePayload(true));
+                  }}
+                  data-testid="quote-promo-remove-and-save"
+                >
+                  {t('editor.promoRemoveAndSave')}
+                </Button>
+              )}
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {!readOnly && (
                   <Button type="submit" className={cn('flex-1', PHONE_TARGET)} loading={save.isPending}>

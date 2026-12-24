@@ -722,7 +722,15 @@ export const quoteSave = defineCommand({
     const computed = computeRows(input.lines, currency);
     let promoDiscountAmount = '0';
     let finalTotal = computed.total;
-    if (before.promo_code_id) {
+    const clearingPromo = Boolean(input.removePromo && before.promo_code_id);
+    if (clearingPromo) {
+      await releasePromoRedemption(ctx, {
+        targetKind: 'quote',
+        targetId: before.id,
+        releasedBy: userId,
+        reason: 'quote_saved_remove_promo',
+      });
+    } else if (before.promo_code_id) {
       const recomputed = await recomputeQuotePromoAfterSave(ctx, {
         quoteId: before.id,
         partyId: before.party_id,
@@ -746,6 +754,7 @@ export const quoteSave = defineCommand({
         terms: terms === undefined ? before.terms : terms,
         subtotal: computed.subtotal,
         vat_amount: computed.vatAmount,
+        ...(clearingPromo ? { promo_code_id: null, promo_code: null } : {}),
         promo_discount_amount: promoDiscountAmount,
         total: finalTotal,
         version: locked.version + 1,
@@ -1090,17 +1099,6 @@ export const quoteSend = defineCommand({
     const sentAt = ctx.now;
     const today = vietnamToday(sentAt);
     if (day(quote.valid_until) < today) throw new DomainError('QUOTE_VALIDITY_PAST', 422, 'Ngày hiệu lực đã qua; hãy chọn ngày hiệu lực mới rồi gửi');
-    if (quote.promo_code_id) {
-      await assertQuotePromoStillValid(ctx, {
-        quoteId: quote.id,
-        partyId: quote.party_id,
-        currency: quote.currency,
-        subtotal: money(quote.subtotal).toFixed(),
-        vatAmount: money(quote.vat_amount).toFixed(),
-        promoCodeId: quote.promo_code_id,
-        excludeQuoteId: quote.revises_id,
-      });
-    }
     const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['name', 'tax_code', 'address', 'email']).where('org_id', '=', ctx.orgId).where('id', '=', quote.party_id).executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
     const recipient = (input.to ?? party.email ?? '').trim();
@@ -1113,6 +1111,8 @@ export const quoteSend = defineCommand({
     if (!issuer) throw new DomainError('QUOTE_ISSUER_MISSING', 422, 'Tổ chức chưa có pháp nhân để phát hành báo giá');
     let number: string;
     if (quote.revises_id) {
+      // Lock the superseded quote BEFORE locking promo_code so our lock order (quote -> promo_code -> number_series)
+      // matches quoteDecline and quotePublicDeclineFinalize without AB-BA deadlocks.
       const source = await ctx.trx
         .selectFrom('ludy_crm.quote')
         .select(['number', 'status', 'payment_status', 'issuer_entity_id'])
@@ -1134,7 +1134,29 @@ export const quoteSend = defineCommand({
         const sourceIssuer = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select(['id', 'name', 'tax_code']).where('org_id', '=', ctx.orgId).where('id', '=', source.issuer_entity_id).executeTakeFirst();
         if (sourceIssuer) issuer = sourceIssuer;
       }
+      if (quote.promo_code_id) {
+        await assertQuotePromoStillValid(ctx, {
+          quoteId: quote.id,
+          partyId: quote.party_id,
+          currency: quote.currency,
+          subtotal: money(quote.subtotal).toFixed(),
+          vatAmount: money(quote.vat_amount).toFixed(),
+          promoCodeId: quote.promo_code_id,
+          excludeQuoteId: quote.revises_id,
+        });
+      }
     } else {
+      if (quote.promo_code_id) {
+        await assertQuotePromoStillValid(ctx, {
+          quoteId: quote.id,
+          partyId: quote.party_id,
+          currency: quote.currency,
+          subtotal: money(quote.subtotal).toFixed(),
+          vatAmount: money(quote.vat_amount).toFixed(),
+          promoCodeId: quote.promo_code_id,
+          excludeQuoteId: null,
+        });
+      }
       // The kernel's gapless yearly series of this entity: one number for this quote, given back if the command fails.
       const allocated = await ctx.numbering.allocate({ legalEntityId: issuer.id, docType: 'crm.quote', documentDate: today, targetType: 'crm.quote', targetId: quote.id });
       const year = /^\d{4}/.test(allocated.periodKey) ? allocated.periodKey.slice(0, 4) : today.slice(0, 4);

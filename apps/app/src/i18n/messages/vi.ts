@@ -22747,6 +22747,7 @@ export const vi = {
       promoApply: 'Áp dụng',
       promoRemove: 'Gỡ mã',
       promoSaveFirst: 'Lưu các thay đổi của báo giá trước khi áp dụng hoặc gỡ mã ưu đãi.',
+      promoRemoveAndSave: 'Gỡ mã ưu đãi & lưu báo giá',
       detailsTitle: 'Thông tin báo giá',
       notesSection: 'Ghi chú và điều khoản',
       loading: 'Đang tải báo giá...',

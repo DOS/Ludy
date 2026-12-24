@@ -5,6 +5,7 @@
 // Reads CRM quotes, sales orders, and eSign envelopes exclusively through caller-scoped ctx.query gated by module enablement.
 import { sql } from 'kysely';
 import {
+  CURRENCY_MINOR_UNITS,
   DEFAULT_TIME_ZONE,
   PROJECT_BUDGET_CURRENCIES,
   PROJECT_BUDGET_LINES_ACTIVE_MAX,
@@ -184,10 +185,11 @@ function dedupeBudgetLineCode(lineNo: number, usedLower: Set<string>): string {
 function normalizeQuoteLineBudgetLine(
   line: QuoteLine,
   usedLowerCodes: Set<string>,
+  amountOverride?: string,
 ): PendingBudgetLine {
   let amountDec: ReturnType<typeof money>;
   try {
-    amountDec = money(line.amount);
+    amountDec = money(amountOverride ?? line.amount);
   } catch {
     throw new DomainError(
       'PROJECT_CRM_QUOTE_INVALID_AMOUNT',
@@ -307,14 +309,88 @@ function normalizeQuoteLineBillableAmount(rawAmount: string): string | null {
 }
 
 function resolveQuoteBudgetAmount(quote: Quote): string | null {
+  if (typeof quote.subtotal === 'string' && quote.subtotal.trim().length > 0) {
+    const sub = money(quote.subtotal.trim());
+    const discount =
+      typeof quote.promoDiscountAmount === 'string' && quote.promoDiscountAmount.trim().length > 0
+        ? money(quote.promoDiscountAmount.trim())
+        : money('0');
+    const net = sub.minus(discount);
+    return normalizeBudgetAmountInput((net.lt(0) ? money('0') : net).toFixed()) ?? null;
+  }
   const candidate =
-    typeof quote.subtotal === 'string' && quote.subtotal.trim().length > 0
-      ? quote.subtotal.trim()
-      : typeof quote.total === 'string' && quote.total.trim().length > 0
-        ? quote.total.trim()
-        : null;
+    typeof quote.total === 'string' && quote.total.trim().length > 0 ? quote.total.trim() : null;
   if (candidate === null) return null;
   return normalizeBudgetAmountInput(candidate) ?? null;
+}
+
+// Allocates a quote-level promo discount proportionally across selected item lines using decimal.js,
+// placing any rounding remainder on the last positive-amount line so net line amounts sum cleanly.
+function allocatePromoDiscountAcrossLines(
+  lines: readonly QuoteLine[],
+  rawDiscount: string | undefined,
+  currency: string,
+): Map<number, string> {
+  const result = new Map<number, string>();
+  const discount =
+    typeof rawDiscount === 'string' && rawDiscount.trim().length > 0 ? money(rawDiscount.trim()) : money('0');
+  if (!discount.isFinite() || discount.lte(0) || lines.length === 0) {
+    for (const line of lines) result.set(line.lineNo, line.amount);
+    return result;
+  }
+  const minorUnits =
+    CURRENCY_MINOR_UNITS[currency as keyof typeof CURRENCY_MINOR_UNITS] ?? (currency === 'VND' ? 0 : 2);
+  const amounts = lines.map((line) => {
+    const dec = money(line.amount);
+    return { lineNo: line.lineNo, gross: dec.isFinite() && dec.gt(0) ? dec : money('0'), raw: line.amount };
+  });
+  const grossSum = amounts.reduce((acc, item) => acc.plus(item.gross), money('0'));
+  if (grossSum.lte(0)) {
+    for (const line of lines) result.set(line.lineNo, line.amount);
+    return result;
+  }
+  const effectiveDiscount = Decimal.min(discount, grossSum).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
+  const positiveIndices = amounts
+    .map((item, idx) => (item.gross.gt(0) ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const lineDiscounts = amounts.map(() => money('0'));
+  let allocated = money('0');
+
+  for (let i = 0; i < positiveIndices.length; i += 1) {
+    const idx = positiveIndices[i]!;
+    const item = amounts[idx]!;
+    if (i === positiveIndices.length - 1) {
+      let rem = effectiveDiscount.minus(allocated);
+      if (rem.lt(0)) rem = money('0');
+      const applied = Decimal.min(rem, item.gross);
+      lineDiscounts[idx] = applied;
+      allocated = allocated.plus(applied);
+    } else {
+      const share = effectiveDiscount.times(item.gross).div(grossSum).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
+      const applied = Decimal.min(share.lt(0) ? money('0') : share, item.gross);
+      lineDiscounts[idx] = applied;
+      allocated = allocated.plus(applied);
+    }
+  }
+
+  // If clamping the last line left a small unallocated remainder, carry it backward over earlier positive lines.
+  let leftover = effectiveDiscount.minus(allocated);
+  for (let i = positiveIndices.length - 2; i >= 0 && leftover.gt(0); i -= 1) {
+    const idx = positiveIndices[i]!;
+    const room = amounts[idx]!.gross.minus(lineDiscounts[idx]!);
+    if (room.gt(0)) {
+      const add = Decimal.min(leftover, room);
+      lineDiscounts[idx] = lineDiscounts[idx]!.plus(add);
+      leftover = leftover.minus(add);
+    }
+  }
+
+  for (let idx = 0; idx < amounts.length; idx += 1) {
+    const item = amounts[idx]!;
+    const net = item.gross.minus(lineDiscounts[idx]!);
+    result.set(item.lineNo, (net.lt(0) ? money('0') : net).toFixed());
+  }
+  return result;
 }
 
 async function resolveCrmSalesOrderId(
@@ -542,6 +618,10 @@ export const projectCreateFromCrmQuote = defineCommand({
       input.createMilestonesFromLines === true || input.createBudgetLinesFromQuote === true
         ? selectQuoteItemLines(quote, input.selectedLineNos)
         : [];
+    const netLineAmounts =
+      selectedQuoteLines.length > 0
+        ? allocatePromoDiscountAcrossLines(selectedQuoteLines, quote.promoDiscountAmount, budgetCurrency)
+        : new Map<number, string>();
 
     if (input.createMilestonesFromLines === true) {
       for (const line of selectedQuoteLines) {
@@ -555,7 +635,7 @@ export const projectCreateFromCrmQuote = defineCommand({
           name: msName,
           description: msDescription,
           targetOn: input.targetOn ?? null,
-          billableAmount: normalizeQuoteLineBillableAmount(line.amount),
+          billableAmount: normalizeQuoteLineBillableAmount(netLineAmounts.get(line.lineNo) ?? line.amount),
           billingCurrency: budgetCurrency,
           sourceQuoteLineNo: line.lineNo,
         });
@@ -573,7 +653,9 @@ export const projectCreateFromCrmQuote = defineCommand({
       }
       const usedBudgetCodes = new Set<string>();
       for (const line of selectedQuoteLines) {
-        pendingBudgetLines.push(normalizeQuoteLineBudgetLine(line, usedBudgetCodes));
+        pendingBudgetLines.push(
+          normalizeQuoteLineBudgetLine(line, usedBudgetCodes, netLineAmounts.get(line.lineNo) ?? line.amount),
+        );
       }
     }
 
