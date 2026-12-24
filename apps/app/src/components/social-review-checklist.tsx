@@ -52,9 +52,11 @@ export function ReviewChecklistCard({ channels, canEdit }: { channels: readonly 
   });
   const names = new Map(channels.map((c) => [c.id, `${providerName(c.provider)} · ${c.displayName}`]));
   const editing = draft ?? draftOf(saved);
-  // Wait for the initial checklist query to succeed before enabling edits or saves so an admin on a
-  // slow or failed connection cannot start a draft from [] and overwrite existing saved items (#12433).
-  const ready = list.isSuccess;
+  // Wait for the initial checklist query to resolve with data before enabling edits or saves so an
+  // admin on a slow or failed initial load cannot start a draft from [] and overwrite existing saved
+  // items (#12433). Checking `list.data !== undefined` keeps editing and saving available if a later
+  // background refetch fails while the loaded list is already present.
+  const ready = list.data !== undefined;
   const problem = draftProblem(editing);
   const changed = draft !== null && !sameAsSaved(draft, saved);
   const change = (next: DraftItem[]) => {

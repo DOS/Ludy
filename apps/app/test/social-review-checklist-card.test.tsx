@@ -65,6 +65,13 @@ await bootstrapDom.teardownScopedDom();
 const { ReviewChecklistCard } = await import('../src/components/social-review-checklist.tsx');
 
 const CHANNELS = [{ id: '10000000-0000-4000-8000-000000000001', provider: 'sandbox', displayName: 'Trang thử' }] as const;
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+
+function setInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  fakeValueSetter?.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
 
 describe('ReviewChecklistCard slow-network and draft stability (#12433)', () => {
   const domHarness = createScopedDomHarness();
@@ -182,5 +189,67 @@ describe('ReviewChecklistCard slow-network and draft stability (#12433)', () => 
       .querySelectorAll('button')
       .find((b) => b.textContent.trim() === viMessages.social.reviewChecklist.add);
     expect(addButton?.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('keeps Thêm mục and Lưu danh sách enabled when a background refetch fails after initial load', async () => {
+    let callCount = 0;
+    state.fetchChecklist = () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return Promise.resolve({
+          items: [{ id: 'c1', connectionId: null, position: 0, label: 'Đã soát chính tả' }],
+        });
+      }
+      return Promise.reject(new Error('transient refresh failure'));
+    };
+
+    const { container, root } = mountCard();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <ReviewChecklistCard channels={CHANNELS} canEdit />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const addButton = () =>
+      container.querySelectorAll('button').find((b) => b.textContent.trim() === viMessages.social.reviewChecklist.add);
+    const saveButton = () =>
+      container.querySelectorAll('button').find((b) => b.textContent.trim() === viMessages.social.reviewChecklist.save);
+
+    await waitUntil(() => addButton()?.hasAttribute('disabled') === false, 'Add button enabled');
+
+    await act(async () => {
+      addButton()!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => container.querySelectorAll('input').length === 2, 'second input added');
+
+    await act(async () => {
+      setInputValue(container.querySelectorAll('input')[1]!, 'Liên kết mở được');
+    });
+
+    // Trigger a failing background refetch after initial data was already loaded.
+    await act(async () => {
+      await state.qc.invalidateQueries({ queryKey: ['social', 'reviewChecklist', 'list'] });
+    });
+    await waitUntil(() => container.textContent.includes('transient refresh failure'), 'refetch error shown');
+
+    expect(addButton()?.hasAttribute('disabled')).toBe(false);
+    expect(saveButton()?.hasAttribute('disabled')).toBe(false);
+
+    const form = container.querySelector('form');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => state.setCalls.length === 1, 'checklist saved despite background refetch error');
+    expect(state.setCalls[0]).toEqual({
+      items: [
+        { connectionId: null, label: 'Đã soát chính tả' },
+        { connectionId: null, label: 'Liên kết mở được' },
+      ],
+    });
   });
 });

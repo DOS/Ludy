@@ -80,7 +80,7 @@ function DisclosureCard({
         keepMounted={keepMounted}
         className="ludy-disclosure-content text-sm"
       >
-        <div className="min-h-0 overflow-clip">
+        <div className="min-h-0 min-w-0 overflow-clip">
           <div className="border-t border-border px-4 py-3">
             {children}
           </div>
