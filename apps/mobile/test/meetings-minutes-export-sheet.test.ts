@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { describe, expect, it } from 'vitest';
+import { REEL_EXPORT_MESSAGES } from '../src/screens/meetings/i18n-reel-export.ts';
+import { buildMinutesExport, formatHighlightsIndex, scrubExportText } from '../src/screens/meetings/minutes-export-sheet.ts';
+import type { MeetingResults } from '../src/screens/meetings/model.ts';
+
+function results(over: { tainted?: boolean; summary?: string } = {}): MeetingResults {
+  return {
+    published: { summary: over.summary ?? 'Chốt giá với khách', decisions: ['Gửi báo giá'], tainted: over.tainted ?? false },
+    draft: { summary: 'DRAFT ONLY', decisions: [], tainted: true },
+    items: [
+      { id: 'a', stage: 'published', title: 'Gọi lại khách', who: null, tainted: false },
+      { id: 'b', stage: 'draft', title: 'DRAFT TASK', who: null, tainted: true },
+    ],
+  } as unknown as MeetingResults;
+}
+
+const base = { title: 'Họp khách', heldAtLabel: '20/12', locale: 'vi' as const };
+
+describe('buildMinutesExport', () => {
+  it('formats the three presets from published content only', () => {
+    const texts = (['executive', 'formal', 'checklist'] as const).map((preset) => {
+      const outcome = buildMinutesExport({ ...base, preset, results: results() });
+      if (!outcome.ok) throw new Error(outcome.reason);
+      expect(outcome.text).not.toContain('DRAFT');
+      return outcome.text;
+    });
+    expect(texts[0]).not.toContain('Gọi lại khách');
+    expect(texts[1]).toContain('Gọi lại khách');
+    expect(texts[2]).toContain('[ ] Gọi lại khách');
+    expect(texts[2]).not.toContain('Chốt giá');
+  });
+
+  it('blocks unpublished and tainted minutes', () => {
+    expect(buildMinutesExport({ ...base, preset: 'formal', results: null })).toEqual({ ok: false, reason: 'unpublished' });
+    expect(buildMinutesExport({ ...base, preset: 'formal', results: results({ tainted: true }) })).toEqual({
+      ok: false,
+      reason: 'tainted',
+    });
+  });
+
+  it('strips emails, media links and long dashes', () => {
+    expect(scrubExportText('a@b.co https://x.test/a?ticket=1 www.y.test \u2013 \u2014')).not.toMatch(/@|ticket|www|\u2013|\u2014/);
+  });
+
+  it('indexes published transcript lines only and appends them', () => {
+    const index = formatHighlightsIndex(
+      [{ startSeconds: 5, endSeconds: 9 }],
+      [
+        { startSeconds: 5, speakerLabel: 'An', text: 'Đồng ý', stage: 'published' },
+        { startSeconds: 6, speakerLabel: 'An', text: 'DRAFT', stage: 'draft' },
+      ],
+    );
+    expect(index).toBe('[00:05] An: Đồng ý');
+    const outcome = buildMinutesExport({ ...base, preset: 'executive', results: results(), highlightsIndex: index });
+    expect(outcome.ok && outcome.text).toContain('Đoạn nổi bật:\n[00:05] An: Đồng ý');
+  });
+
+  it('has VI and EN strings without long dashes', () => {
+    expect(Object.keys(REEL_EXPORT_MESSAGES.en)).toEqual(Object.keys(REEL_EXPORT_MESSAGES.vi));
+    expect(JSON.stringify(REEL_EXPORT_MESSAGES)).not.toMatch(/[\u2013\u2014]/);
+  });
+});

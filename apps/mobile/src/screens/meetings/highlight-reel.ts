@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure model of the mobile multi-meeting Highlight Reel (issue #12394): clip shape, bounded composition from
+// published transcript lines, clip navigation and the internal link. No media URL or ticket is ever held.
+
+import { resolveMobileHighlightClipRange } from './clips.ts';
+import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
+import { linesOf, type MeetingHighlight } from './highlights.ts';
+
+export const REEL_MEETINGS_MAX = 8;
+export const REEL_CLIPS_MAX = 30;
+export const REEL_CAPTIONS_MAX = 20;
+
+export const REEL_TARGET_KINDS = ['party', 'deal', 'project'] as const;
+export type ReelTargetKind = (typeof REEL_TARGET_KINDS)[number];
+export interface ReelTarget {
+  kind: ReelTargetKind;
+  id: string;
+  name: string;
+}
+export type ReelScope = { type: 'all' } | { type: 'mine' } | { type: 'linked'; target: ReelTarget };
+
+export interface ReelCaption {
+  startSeconds: number;
+  endSeconds: number;
+  speakerLabel: string;
+  text: string;
+}
+
+export interface ReelClip {
+  highlightId: string;
+  meetingId: string;
+  meetingTitle: string;
+  startSeconds: number;
+  clipEndSeconds: number;
+  captions: ReelCaption[];
+  hasAudio: boolean;
+}
+
+export function toReelCaption(raw: {
+  startSeconds: number;
+  endSeconds: number;
+  speakerLabel: string | null;
+  text: string;
+}): ReelCaption {
+  return {
+    startSeconds: raw.startSeconds,
+    endSeconds: raw.endSeconds,
+    speakerLabel: sanitizeHermesDisplayLine(raw.speakerLabel ?? ''),
+    text: sanitizeHermesDisplayLine(raw.text),
+  };
+}
+
+export function composeMeetingClips(input: {
+  meeting: { id: string; title: string; hasAudio?: boolean; durationSeconds?: number | null };
+  highlights: readonly MeetingHighlight[];
+  segments: readonly (ReelCaption & { stage: string })[];
+  mineOnly: boolean;
+}): ReelClip[] {
+  const published = input.segments.filter((segment) => segment.stage === 'published');
+  return input.highlights
+    .filter((highlight) => !input.mineOnly || highlight.mine)
+    .sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds)
+    .map((highlight) => {
+      const range = resolveMobileHighlightClipRange({
+        highlight,
+        segments: published,
+        durationSeconds: input.meeting.durationSeconds ?? null,
+      });
+      return {
+        highlightId: highlight.id,
+        meetingId: input.meeting.id,
+        meetingTitle: sanitizeHermesDisplayLine(input.meeting.title),
+        startSeconds: range.startSeconds,
+        clipEndSeconds: range.endSeconds,
+        captions: linesOf(highlight, published).slice(0, REEL_CAPTIONS_MAX).map(toReelCaption),
+        hasAudio: input.meeting.hasAudio === true,
+      };
+    });
+}
+
+/** The caption line at this playback second, else the first line of the clip. */
+export function captionAt(clip: ReelClip, seconds: number): ReelCaption | null {
+  let current: ReelCaption | null = clip.captions[0] ?? null;
+  for (const caption of clip.captions) {
+    if (caption.startSeconds <= seconds) current = caption;
+  }
+  return current;
+}
+
+/** The next clip with audio after `from` in `direction`, or null at either end. */
+export function nextPlayableIndex(clips: readonly ReelClip[], from: number, direction: 1 | -1): number | null {
+  for (let i = from + direction; i >= 0 && i < clips.length; i += direction) {
+    if (clips[i]?.hasAudio) return i;
+  }
+  return null;
+}
+
+/** Entities the loaded meetings are linked to, for the scope chips. */
+export function reelTargetsOf(
+  meetings: readonly { links?: readonly { kind: string; id: string; name: string }[] }[],
+): ReelTarget[] {
+  const seen = new Map<string, ReelTarget>();
+  for (const meeting of meetings) {
+    for (const link of meeting.links ?? []) {
+      const kind = REEL_TARGET_KINDS.find((value) => value === link.kind);
+      const name = sanitizeHermesDisplayLine(link.name);
+      if (kind && name && !seen.has(`${kind}:${link.id}`)) seen.set(`${kind}:${link.id}`, { kind, id: link.id, name });
+    }
+  }
+  return [...seen.values()].slice(0, 12);
+}

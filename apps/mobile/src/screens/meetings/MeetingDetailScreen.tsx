@@ -104,6 +104,8 @@ import { MeetingRedactionModal } from './MeetingRedactionModal.tsx';
 import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
 import { MeetingTrackerHitsCard } from './MeetingTrackerHitsCard.tsx';
 import { MeetingTranscriptEditModal } from './MeetingTranscriptEditModal.tsx';
+import { MinutesExportShareModal } from './MinutesExportShareModal.tsx';
+import { reelText } from './i18n-reel-export.ts';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { MinutesTranslationCard } from './MinutesTranslationCard.tsx';
 import { NextMeetingCard } from './NextMeetingCard.tsx';
@@ -868,6 +870,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   } | null>(null);
   const [redactionModalOpen, setRedactionModalOpen] = useState(false);
   const [chatRecapModalOpen, setChatRecapModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [followupModalOpen, setFollowupModalOpen] = useState(false);
   const [followupSentNotice, setFollowupSentNotice] = useState<string | null>(null);
   const [lastRedactedSummary, setLastRedactedSummary] =
@@ -5249,6 +5252,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </Banner>
                 )}
 
+                {minutesView.hasPublished && !accessRevoked ? (
+                  <SecondaryButton label={reelText(locale, 'exportOpen')} onPress={() => setExportModalOpen(true)} />
+                ) : null}
+
                 {shareText !== null || canShowChatRecap || canShowFollowupEmail ? (
                   <View style={{ gap: 8, paddingTop: 4 }}>
                     <View style={styles.actionsRow}>
@@ -7029,6 +7036,22 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         onClose={() => setChatRecapModalOpen(false)}
         onScopeRevoked={handleScopeRevokedFromDraft}
         onMeetingNotFound={handleMeetingNotFoundFromDraft}
+      />
+
+      <MinutesExportShareModal
+        key={`minutes-export:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+        visible={exportModalOpen && !accessRevoked && !resultsRestricted}
+        meetingId={meetingId}
+        meetingTitle={meeting?.title ?? ''}
+        heldAtLabel={dateLabel || null}
+        results={results}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        locale={locale}
+        isReadOnly={effectiveReadOnly}
+        sharePort={activeSharePort}
+        onClose={() => setExportModalOpen(false)}
       />
 
       <FollowupEmailModal

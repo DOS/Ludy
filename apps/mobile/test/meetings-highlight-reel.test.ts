@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { LudyClient } from '@ludy/client';
+import { describe, expect, it } from 'vitest';
+import { loadHighlightReel } from '../src/screens/meetings/highlight-reel-loader.ts';
+import { captionAt, nextPlayableIndex, reelTargetsOf, type ReelClip } from '../src/screens/meetings/highlight-reel.ts';
+
+const meeting = { id: 'm1', title: 'Họp', hasAudio: true, durationSeconds: 100 };
+const segments = [
+  { startSeconds: 5, endSeconds: 9, speakerLabel: 'An', text: 'Một', stage: 'published' },
+  { startSeconds: 7, endSeconds: 90, speakerLabel: 'An', text: 'DRAFT', stage: 'draft' },
+];
+
+function fakeClient(listReel?: () => Promise<unknown>): LudyClient {
+  return {
+    meetings: {
+      list: async () => [meeting, { ...meeting, id: 'm2' }],
+      highlight: {
+        ...(listReel ? { listReel } : {}),
+        list: async ({ meetingId }: { meetingId: string }) => ({
+          meetingId,
+          highlights: meetingId === 'm1' ? [{ id: 'h1', startSeconds: 5, endSeconds: 7, mine: false, markedBy: null }] : [],
+        }),
+      },
+      transcript: {
+        get: async ({ meetingId }: { meetingId: string }) => {
+          if (meetingId !== 'm1') throw new Error('transcript read for a meeting without highlights');
+          return { segments };
+        },
+      },
+    },
+  } as unknown as LudyClient;
+}
+
+const notFound = async () => {
+  throw Object.assign(new Error('nope'), { code: 'NOT_FOUND' });
+};
+
+describe('loadHighlightReel', () => {
+  it('composes from published lines when the server has no listReel', async () => {
+    const loaded = await loadHighlightReel({ client: fakeClient(notFound), scope: { type: 'all' }, isStale: () => false });
+    expect(loaded?.source).toBe('composed');
+    expect(loaded?.clips).toHaveLength(1);
+    expect(loaded?.clips[0]).toMatchObject({ meetingId: 'm1', startSeconds: 5, clipEndSeconds: 9 });
+    expect(loaded?.clips[0]?.captions.map((c) => c.text)).toEqual(['Một']);
+  });
+
+  it('filters to the caller marks and drops a stale scope', async () => {
+    const mine = await loadHighlightReel({ client: fakeClient(), scope: { type: 'mine' }, isStale: () => false });
+    expect(mine?.clips).toEqual([]);
+    expect(await loadHighlightReel({ client: fakeClient(), scope: { type: 'all' }, isStale: () => true })).toBeNull();
+  });
+
+  it('uses listReel when present and passes other errors through', async () => {
+    const served = await loadHighlightReel({
+      client: fakeClient(async () => ({ items: [] })),
+      scope: { type: 'all' },
+      isStale: () => false,
+    });
+    expect(served?.source).toBe('server');
+    const denied = async () => {
+      throw Object.assign(new Error('no'), { code: 'FORBIDDEN' });
+    };
+    await expect(loadHighlightReel({ client: fakeClient(denied), scope: { type: 'all' }, isStale: () => false })).rejects.toThrow('no');
+  });
+});
+
+describe('reel model', () => {
+  const clip = (hasAudio: boolean): ReelClip => ({
+    highlightId: 'h',
+    meetingId: 'm',
+    meetingTitle: 't',
+    startSeconds: 0,
+    clipEndSeconds: 9,
+    captions: [
+      { startSeconds: 0, endSeconds: 2, speakerLabel: '', text: 'a' },
+      { startSeconds: 3, endSeconds: 9, speakerLabel: '', text: 'b' },
+    ],
+    hasAudio,
+  });
+
+  it('skips clips without audio and follows the caption', () => {
+    expect(nextPlayableIndex([clip(true), clip(false), clip(true)], 0, 1)).toBe(2);
+    expect(nextPlayableIndex([clip(true)], 0, 1)).toBeNull();
+    expect(captionAt(clip(true), 4)?.text).toBe('b');
+  });
+
+  it('collects each linked entity once', () => {
+    const links = [{ kind: 'deal', id: 'd1', name: 'Hợp đồng' }];
+    expect(reelTargetsOf([{ links }, { links }])).toEqual([{ kind: 'deal', id: 'd1', name: 'Hợp đồng' }]);
+  });
+});
