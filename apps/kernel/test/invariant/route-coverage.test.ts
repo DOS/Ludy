@@ -316,6 +316,10 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/customer-portal/view':
+    'public Unified Customer Self-Service Hub JSON read (#12389, Wave F3 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), 1 KB body cap, per-IP rate limit, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, no-store, no-referrer, and noindex headers, returning strictly allowlisted summaries of the canonical non-erased party Quotes, Sales Orders, Retainers, and Bookings',
+  '/api/customer-portal/logo':
+    'public Unified Customer Self-Service Hub seller letterhead logo fetch (#12389, Wave F3 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), 1 KB body cap, per-IP rate limit and bounded concurrency cap, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, streaming only the seller logo blob with nosniff, no-store, no-referrer, and noindex headers',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

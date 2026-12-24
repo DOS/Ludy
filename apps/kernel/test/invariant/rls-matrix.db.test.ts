@@ -213,6 +213,8 @@ const PENDING_TABLES = new Set<string>([
   // #12387 (Wave F1, Step 0): CRM/Marketing promo codes and atomic quote/order redemptions. Land before their migration.
   'ludy_crm.promo_code',
   'ludy_crm.promo_redemption',
+  // #12389 (Wave F3 Step 0): unified customer self-service hub capability-token link table (SHA-256 hash only, apply_tenant_rls, column-level GRANT UPDATE (revoked_at, revoked_by)).
+  'ludy_crm.customer_portal_link',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -658,6 +660,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
 const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>([
   ['ludy_ads.ad_flag_setting', ['update', 'delete']],
   ['ludy_crm.activity_log', ['update']],
+  ['ludy_crm.customer_portal_link', ['update']],
   ['ludy_crm.deal_next_step', ['update', 'delete']],
   ['ludy_crm.deal_setting', ['update', 'delete']],
   ['ludy_crm.enrichment_run', ['update']],
@@ -2781,6 +2784,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
     update: { set: 'updated_at = updated_at' },
+  },
+  // #12389 (Wave F3 Step 0): public capability-token link for the unified Customer Self-Service Hub (/-/customer#<token>),
+  // storing SHA-256 token hash only, column-level GRANT UPDATE (revoked_at, revoked_by), and RESTRICTIVE human/system insert and update policies.
+  'ludy_crm.customer_portal_link': {
+    update: { set: 'revoked_at = revoked_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        party_id: o.party,
+        token_sha256: hex64(),
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        created_by: o.owner,
+      },
+    }),
   },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.
