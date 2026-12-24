@@ -853,6 +853,7 @@ export const bookingExpireDeposits = defineCommand({
   sideEffect: 'external',
   access: 'system',
   handler: async (ctx): Promise<{ expired: number; bookingIds: string[]; proposed?: number; truncated?: boolean }> => {
+    const financeInstalled = ctx.installed('finance');
     const financeOn = await isFinanceActive(ctx);
     const legalEntityId = financeOn ? await resolveQuoteIssuerEntityId(ctx) : null;
 
@@ -981,6 +982,33 @@ export const bookingExpireDeposits = defineCommand({
               await ctx.activity('kernel.party', row.party_id, 'crm.booking.deposit_proposed', 'Đề xuất xác nhận đặt cọc lịch hẹn từ giao dịch khớp mã');
             }
             proposedIds.push(row.id);
+          }
+        }
+      } else if (financeInstalled) {
+        // When Finance is switched off for the org mid-hold (or no issuer entity resolved), ctx.query into Finance
+        // returns `not_installed`. Still protect bookings that already received a Tingee collection or bank-feed credit
+        // via the SECURITY INVOKER guard `ludy_crm.booking_deposit_has_collection` (#12537, #12388), failing closed on NULL.
+        const candidateIds = due
+          .filter(
+            (row) =>
+              row.deposit_currency === 'VND' &&
+              row.deposit_payment_code &&
+              row.deposit_amount !== null &&
+              money(row.deposit_amount).greaterThan(0),
+          )
+          .map((row) => row.id);
+        if (candidateIds.length > 0) {
+          const { rows } = await sql<{ id: string; collected: boolean | null }>`
+            SELECT u.id::text AS id, ludy_crm.booking_deposit_has_collection(${ctx.orgId}::uuid, u.id) AS collected
+            FROM pg_catalog.unnest(${candidateIds}::uuid[]) AS u(id)
+          `.execute(ctx.trx);
+          const seen = new Set<string>();
+          for (const r of rows) {
+            seen.add(r.id);
+            if (r.collected !== false) protectedIds.add(r.id);
+          }
+          for (const id of candidateIds) {
+            if (!seen.has(id)) protectedIds.add(id);
           }
         }
       }

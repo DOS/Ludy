@@ -38,7 +38,7 @@ import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { bookingDepositAi, draftBookingDepositReminderForBooking } from '../../src/booking-deposit-ai.ts';
 import { renderBookingMail } from '../../src/booking-mail.ts';
-import { bookingRequest, bookingStatus, bookingView } from '../../src/booking-page.ts';
+import { bookingManageView, bookingRequest, bookingStatus, bookingView } from '../../src/booking-page.ts';
 import { toolsFor } from '../../src/mcp-endpoint.ts';
 import { makeWakeSecret } from '../../src/mcp-wake-setup.ts';
 import { McpWriteBudget } from '../../src/mcp-write-limit.ts';
@@ -1762,5 +1762,128 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
       { source: 'bank_feed', amount: '50000' },
       { source: 'payment_collection', amount: '100000' },
     ]);
+  });
+
+  it('keeps booking deposit partial-payment guards active in booking_status, booking_manage_view, and bookingExpireDeposits when Finance is off (#12537)', async () => {
+    const o = await seedOrg('finance-off-guard');
+    const from = new Date(Date.now() + 3 * 86_400_000);
+    const to = new Date(from.getTime() + 14 * 86_400_000);
+    const page = await bookingView(rt, o.orgSlug, o.depositType.slug, { from: from.toISOString(), to: to.toISOString() });
+    expect(page).not.toBeNull();
+    expect(page!.slots.length).toBeGreaterThanOrEqual(3);
+
+    const makeHold = async (slotIdx: number, suffix: string) => {
+      const req = await bookingRequest(rt, o.orgSlug, o.depositType.slug, {
+        startsAt: page!.slots[slotIdx]!.start,
+        name: `Visitor ${suffix}`,
+        email: `visitor-${suffix}@example.com`,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      });
+      expect(req).not.toBeNull();
+      const bookingId = await admin((c) =>
+        c
+          .query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND email = $2 ORDER BY created_at DESC LIMIT 1', [
+            o.orgId,
+            `visitor-${suffix}@example.com`,
+          ])
+          .then((r) => r.rows[0]!.id),
+      );
+      await worker.execute('crm.booking.confirm', { bookingId }, { actor: SYSTEM, orgId: o.orgId });
+      const st = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: req!.token });
+      expect(st?.status).toBe('awaiting_deposit');
+      const manageToken = await admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+        const r = await c.query<{ tok: string | null }>('SELECT ludy_crm.booking_manage_token($1::uuid) AS tok', [bookingId]);
+        await c.query('ROLLBACK');
+        return r.rows[0]!.tok!;
+      });
+      expect(manageToken).toBeTruthy();
+      return { bookingId, token: req!.token, manageToken, paymentCode: st!.deposit!.paymentCode! };
+    };
+
+    const bPartial = await makeHold(0, 'fin-off-partial');
+    const bBank = await makeHold(1, 'fin-off-bank');
+    const bUnpaid = await makeHold(2, 'fin-off-unpaid');
+
+    // Seed a live Tingee partial payment on bPartial and a bank-feed credit on bBank while Finance is on.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+           (org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, description, qr_data, payment_url)
+         VALUES ($1, $2, $3, 'tingee', 'deposit', $4, 250000, 100000, 'VND', 'partial', 'Partial before finance off', 'QR_HIDDEN', 'https://pay.tingee.vn/fo')`,
+        [o.orgId, randomUUID(), o.legalEntityId, bPartial.bookingId],
+      ),
+    );
+    const bankLineId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, $3, '1121', $4, 1, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $5, 100000, NULL, $6, false)`,
+        [o.orgId, bankLineId, o.legalEntityId, randomUUID(), `DAT COC ${bBank.paymentCode}`, `dedupe-${bankLineId}`],
+      ),
+    );
+
+    // Turn Finance OFF for the org mid-hold.
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance'] WHERE org_id = $1", [o.orgId]));
+
+    // 1. booking_status and booking_manage_view must STILL hide bankNote / vietQr / paymentCollection for bPartial and bBank.
+    const stPartial = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: bPartial.token });
+    expect(stPartial?.deposit?.hasPartialCollection).toBe(true);
+    expect(stPartial?.deposit?.bankNote).toBeNull();
+    expect(stPartial?.deposit?.vietQr).toBeNull();
+    expect(stPartial?.deposit?.paymentCollection).toBeNull();
+
+    const mgPartial = await bookingManageView(rt, o.orgSlug, o.depositType.slug, { manage: bPartial.manageToken });
+    expect(mgPartial?.deposit?.hasPartialCollection).toBe(true);
+    expect(mgPartial?.deposit?.bankNote).toBeNull();
+    expect(mgPartial?.deposit?.vietQr).toBeNull();
+    expect(mgPartial?.deposit?.paymentCollection).toBeNull();
+
+    const stBank = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: bBank.token });
+    expect(stBank?.deposit?.hasPartialCollection).toBe(true);
+    expect(stBank?.deposit?.bankNote).toBeNull();
+
+    const mgBank = await bookingManageView(rt, o.orgSlug, o.depositType.slug, { manage: bBank.manageToken });
+    expect(mgBank?.deposit?.hasPartialCollection).toBe(true);
+    expect(mgBank?.deposit?.bankNote).toBeNull();
+
+    // Unpaid hold with Finance off still shows manual bankNote (no VietQR/paymentCollection).
+    const stUnpaid = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: bUnpaid.token });
+    expect(stUnpaid?.deposit?.hasPartialCollection).toBe(false);
+    expect(stUnpaid?.deposit?.bankNote).toContain('0071009998888');
+    expect(stUnpaid?.deposit?.vietQr).toBeNull();
+    expect(stUnpaid?.deposit?.paymentCollection).toBeNull();
+
+    // 2. Backdate deposit_expires_at on all three holds and run bookingExpireDeposits with Finance off.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_crm.booking
+            SET deposit_expires_at = now() - interval '5 minutes'
+          WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [o.orgId, [bPartial.bookingId, bBank.bookingId, bUnpaid.bookingId]],
+      ),
+    );
+    const exp = await worker.execute<{ expired: number; bookingIds: string[] }>(
+      'crm.booking.expire_deposits',
+      {},
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(exp.bookingIds).toContain(bUnpaid.bookingId);
+    expect(exp.bookingIds).not.toContain(bPartial.bookingId);
+    expect(exp.bookingIds).not.toContain(bBank.bookingId);
+
+    const states = await admin((c) =>
+      c
+        .query<{ id: string; status: string; deposit_status: string }>(
+          'SELECT id, status, deposit_status FROM ludy_crm.booking WHERE org_id = $1 AND id = ANY($2::uuid[])',
+          [o.orgId, [bPartial.bookingId, bBank.bookingId, bUnpaid.bookingId]],
+        )
+        .then((r) => new Map(r.rows.map((row) => [row.id, row]))),
+    );
+    expect(states.get(bPartial.bookingId)).toMatchObject({ status: 'awaiting_deposit', deposit_status: 'pending' });
+    expect(states.get(bBank.bookingId)).toMatchObject({ status: 'awaiting_deposit', deposit_status: 'pending' });
+    expect(states.get(bUnpaid.bookingId)).toMatchObject({ status: 'deposit_expired', deposit_status: 'expired' });
   });
 });
