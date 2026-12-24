@@ -21,6 +21,7 @@ import {
   type ManagerialPnlCustomerRow,
   type ManagerialPnlOut,
   type ManagerialPnlSkuRow,
+  type MonthClose,
   type MonthCloseItem,
   type TaxFilingLifecycleState,
   type TaxFilingReceiptListOut,
@@ -53,6 +54,7 @@ import {
   SheetTitle,
 } from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -90,13 +92,20 @@ import {
   RowsSkeleton,
   TableSkeleton,
 } from '../components/ui.tsx';
-import { useOrgCurrency } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { apiFetch, client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { syncTabToUrl } from '../lib/finance-nav-prefs.ts';
 import { formatMoney } from '../lib/format.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
-import { COUNTED_ITEMS, closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
+import {
+  COUNTED_ITEMS,
+  closeMonths,
+  defaultCloseMonth,
+  filterMonthCloseItems,
+  monthClosePhaseStates,
+  orderItems,
+} from '../lib/month-close.ts';
 import {
   MANAGERIAL_PNL_DIMENSIONS,
   MANAGERIAL_PNL_SORT_KEYS,
@@ -2233,6 +2242,11 @@ export function InternationalMonthEndHubView({
   regime,
   fiscalYearEndMonth,
   chartVersion,
+  checklist,
+  checklistLoading = false,
+  checklistError = null,
+  checklistFetching = false,
+  onRetryChecklist,
   onExportExcel,
   isExportingExcel = false,
   exportExcelError = null,
@@ -2246,18 +2260,41 @@ export function InternationalMonthEndHubView({
   regime: InternationalAccountingRegime | null;
   fiscalYearEndMonth: number;
   chartVersion?: string | null | undefined;
+  checklist?: MonthClose | undefined;
+  checklistLoading?: boolean | undefined;
+  checklistError?: unknown;
+  checklistFetching?: boolean | undefined;
+  onRetryChecklist?: (() => void) | undefined;
   onExportExcel?: (() => void) | undefined;
   isExportingExcel?: boolean | undefined;
   exportExcelError?: string | null | undefined;
 }) {
   const t = useTranslations('financeMonthEndHub');
   const tg = useTranslations('globalBooks');
+  const tChecklist = useTranslations('financeOverview.monthClose');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const orgCurrency = useOrgCurrency();
+  const resolvedCurrency = normalizeOrgCurrency(baseCurrency?.trim() ? baseCurrency : orgCurrency);
   const periodSelectId = useId();
   const checklistHeadingId = useId();
+  const toolsHeadingId = useId();
   const normalizedCountry = (countryCode ?? '').trim().toUpperCase();
   const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
   const statementsSearch = { report: 'statements' as const, period: month };
   const trialBalanceSearch = { report: 'trialBalance' as const, period: month };
+  const liveItems = checklist
+    ? orderItems(filterMonthCloseItems(checklist.items, { isGlobal: true }), [])
+    : [];
+  const openCount = liveItems.filter(
+    (item) => item.count > 0 || (item.key === 'bank' && Boolean(item.bankBalanceMismatch)),
+  ).length;
+  const stepperSteps: StepperStep[] = checklist
+    ? monthClosePhaseStates(liveItems, { isGlobal: true }).map((phase) => ({
+        id: phase.id,
+        label: phase.id === 'taxAssets' ? tChecklist('stepper.stockAssets') : tChecklist(`stepper.${phase.id}`),
+        status: phase.status,
+      }))
+    : [];
 
   return (
     <PageCanvas>
@@ -2376,139 +2413,206 @@ export function InternationalMonthEndHubView({
           </dl>
         </Card>
 
-        <section aria-labelledby={checklistHeadingId} className="space-y-3" data-testid="intl-month-end-checklist">
-          <div>
-            <h2 id={checklistHeadingId} className="text-sm font-semibold text-foreground">
-              {t('intl.checklistTitle')}
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">{t('intl.checklistSubtitle')}</p>
-          </div>
-          <ol className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <li>
-              <Card className="flex h-full flex-col justify-between gap-3 p-4">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-foreground">{t('intl.steps.bank.title')}</h3>
-                    <Badge variant="outline" className="font-mono text-xs">
-                      1000 / 1010
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{t('intl.steps.bank.body')}</p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Link
-                    to="/$slug/bank"
-                    params={{ slug }}
-                    search={{ month }}
-                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
-                    data-testid="intl-month-end-step-bank"
-                  >
-                    {t('intl.steps.bank.action')}
-                  </Link>
-                </div>
-              </Card>
-            </li>
+        <section aria-labelledby={checklistHeadingId} className="space-y-4" data-testid="intl-month-end-checklist">
+          <Card className="p-4" data-testid="intl-month-end-live-checklist">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 id={checklistHeadingId} className="text-sm font-semibold text-foreground">
+                  {t('intl.checklistTitle')}
+                </h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">{t('intl.checklistSubtitle')}</p>
+              </div>
+              {checklist && (
+                <Badge
+                  variant={openCount === 0 ? 'success' : 'warning'}
+                  className="font-mono tabular-nums"
+                  data-testid="intl-month-end-checklist-ratio"
+                >
+                  {t('stats.checklistRatio', {
+                    done: String(liveItems.length - openCount),
+                    total: String(liveItems.length),
+                  })}
+                </Badge>
+              )}
+            </div>
 
-            <li>
-              <Card className="flex h-full flex-col justify-between gap-3 p-4">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-foreground">{t('intl.steps.fx.title')}</h3>
-                    <Badge variant="outline" className="font-mono text-xs">
-                      7050 / 7150
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{t('intl.steps.fx.body')}</p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Link
-                    to="/$slug/accounting"
-                    params={{ slug }}
-                    hash="books"
-                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
-                    data-testid="intl-month-end-step-fx"
-                  >
-                    {t('intl.steps.fx.actionFx')}
-                  </Link>
-                  <Link
-                    to="/$slug/fixed-assets"
-                    params={{ slug }}
-                    className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
-                    data-testid="intl-month-end-step-assets"
-                  >
-                    {t('intl.steps.fx.actionAssets')}
-                  </Link>
-                </div>
-              </Card>
-            </li>
+            {Boolean(checklistError) && (
+              <LoadError
+                error={checklistError}
+                refetch={onRetryChecklist ?? (() => undefined)}
+                isFetching={checklistFetching}
+              />
+            )}
 
-            <li>
-              <Card className="flex h-full flex-col justify-between gap-3 p-4">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-foreground">{t('intl.steps.trialBalance.title')}</h3>
-                    <Badge variant="outline" className="font-mono text-xs">
-                      1000-8999
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{t('intl.steps.trialBalance.body')}</p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Link
-                    to="/$slug/ledger"
-                    params={{ slug }}
-                    search={trialBalanceSearch}
-                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
-                    data-testid="intl-month-end-step-trial-balance"
-                  >
-                    {t('intl.steps.trialBalance.action')}
-                  </Link>
-                </div>
-              </Card>
-            </li>
+            {!checklist && checklistLoading && !checklistError && (
+              <div aria-busy="true" className="mt-2" data-testid="intl-month-end-checklist-skeleton">
+                <RowsSkeleton rows={5} />
+              </div>
+            )}
 
-            <li>
-              <Card className="flex h-full flex-col justify-between gap-3 p-4">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-foreground">{t('intl.steps.statements.title')}</h3>
-                    <Badge variant="outline" className="font-mono text-xs">
-                      {meta ? meta.shortLabel : 'BS · IS · CF'}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {meta
-                      ? t('intl.steps.statements.body', {
-                          balanceSheet: meta.statementTitles.balanceSheet,
-                          incomeStatement: meta.statementTitles.incomeStatement,
-                          cashFlow: meta.statementTitles.cashFlow,
-                          period: month,
-                        })
-                      : t('intl.steps.statements.bodyGeneric', { period: month })}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Link
-                    to="/$slug/ledger"
-                    params={{ slug }}
-                    search={statementsSearch}
-                    className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
-                    data-testid="intl-month-end-step-statements"
-                  >
-                    {t('intl.steps.statements.actionStatements')}
-                  </Link>
-                  <Link
-                    to="/$slug/accounting/reports"
-                    params={{ slug }}
-                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
-                    data-testid="intl-month-end-step-reports"
-                  >
-                    {t('intl.steps.statements.actionReports')}
-                  </Link>
-                </div>
-              </Card>
-            </li>
-          </ol>
+            {/* Always mounted so screen readers announce checklist counts once data loads. */}
+            <p
+              className="text-xs text-subtle-foreground"
+              role="status"
+              aria-live="polite"
+              data-testid="intl-month-end-checklist-status"
+            >
+              {checklist
+                ? openCount === 0
+                  ? tChecklist('allDone')
+                  : tChecklist('summary', { open: String(openCount), total: String(liveItems.length) })
+                : ''}
+            </p>
+
+            {checklist && stepperSteps.length > 0 && (
+              <Stepper
+                tabIndex={0}
+                className="mt-3"
+                steps={stepperSteps}
+                ariaLabel={tChecklist('stepper.label')}
+                completedLabel={tChecklist('stepper.completed')}
+                data-testid="intl-month-end-stepper"
+              />
+            )}
+
+            {checklist && (
+              <ul className="mt-2 divide-y divide-border" data-testid="intl-month-end-live-items">
+                {liveItems.map((item) => {
+                  const open = item.count > 0;
+                  const counted = COUNTED_ITEMS.includes(item.key);
+                  const bankMismatch = item.key === 'bank' ? item.bankBalanceMismatch : undefined;
+                  const label = open
+                    ? item.key === 'cash' || item.key === 'advances' || item.key === 'opening_depreciation'
+                      ? tChecklist(`items.${item.key}.openGlobal`, { count: item.count })
+                      : tChecklist(`items.${item.key}.open`, { count: item.count })
+                    : tChecklist(`items.${item.key}.done`);
+                  return (
+                    <li
+                      key={item.key}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2"
+                      data-testid={`intl-month-close-item-${item.key}`}
+                      data-open={open || Boolean(bankMismatch) ? 'true' : 'false'}
+                    >
+                      <span
+                        className={cn(
+                          'inline-flex min-h-11 min-w-16 items-center justify-center rounded-md px-2 text-xs font-medium',
+                          open || bankMismatch ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success',
+                        )}
+                      >
+                        {counted && open ? (
+                          <span className="font-mono text-sm tabular-nums" data-testid={`intl-month-close-count-${item.key}`}>
+                            {item.count}
+                          </span>
+                        ) : open || bankMismatch ? (
+                          tChecklist('status.open')
+                        ) : (
+                          tChecklist('status.done')
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <span className="text-sm text-foreground">{label}</span>
+                        {bankMismatch && (
+                          <p className="mt-0.5 text-xs text-warning" data-testid="intl-month-close-bank-balance-mismatch">
+                            {tChecklist('items.bank.balanceMismatch', {
+                              count: bankMismatch.count,
+                              difference: formatMoney(bankMismatch.difference, locale, resolvedCurrency),
+                            })}
+                          </p>
+                        )}
+                      </div>
+                      {(open || bankMismatch) && (
+                        <ChecklistItemLink item={item} month={month} slug={slug}>
+                          {tChecklist(`items.${item.key}.link`)}
+                        </ChecklistItemLink>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Card>
+
+          <Card
+            role="region"
+            className="space-y-3 p-4"
+            aria-labelledby={toolsHeadingId}
+            data-testid="intl-month-end-close-tools"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 id={toolsHeadingId} className="text-sm font-semibold text-foreground">
+                  {t('intl.closeToolsTitle')}
+                </h3>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {meta
+                    ? t('intl.closeToolsSubtitle', {
+                        balanceSheet: meta.statementTitles.balanceSheet,
+                        incomeStatement: meta.statementTitles.incomeStatement,
+                        cashFlow: meta.statementTitles.cashFlow,
+                        period: month,
+                      })
+                    : t('intl.closeToolsSubtitleGeneric', { period: month })}
+                </p>
+              </div>
+              <Badge variant="outline" className="font-mono text-xs">
+                {meta ? meta.shortLabel : 'BS · IS · CF'}
+              </Badge>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                to="/$slug/bank"
+                params={{ slug }}
+                search={{ month }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-bank"
+              >
+                {t('intl.steps.bank.action')}
+              </Link>
+              <Link
+                to="/$slug/accounting"
+                params={{ slug }}
+                hash="books"
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-fx"
+              >
+                {t('intl.steps.fx.actionFx')}
+              </Link>
+              <Link
+                to="/$slug/fixed-assets"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-assets"
+              >
+                {t('intl.steps.fx.actionAssets')}
+              </Link>
+              <Link
+                to="/$slug/ledger"
+                params={{ slug }}
+                search={trialBalanceSearch}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-trial-balance"
+              >
+                {t('intl.steps.trialBalance.action')}
+              </Link>
+              <Link
+                to="/$slug/ledger"
+                params={{ slug }}
+                search={statementsSearch}
+                className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-statements"
+              >
+                {t('intl.steps.statements.actionStatements')}
+              </Link>
+              <Link
+                to="/$slug/accounting/reports"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-reports"
+              >
+                {t('intl.steps.statements.actionReports')}
+              </Link>
+            </div>
+          </Card>
         </section>
 
         <p className="mt-4 text-xs text-subtle-foreground" data-testid="intl-month-end-ai-off-note">
@@ -2532,11 +2636,19 @@ export function MonthEndHubView({
   const tg = useTranslations('globalBooks');
   const tChecklist = useTranslations('financeOverview.monthClose');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const bookCurrency = useOrgCurrency();
+  const orgCurrency = useOrgCurrency();
   const entity = useChosenEntity();
   const location = useLocation();
   const [month, setMonth] = useState(() => resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today));
   const [receiptArchivePeriod, setReceiptArchivePeriod] = useState<string>(month);
+  // Reset selected period state immediately when switching tenant or legal entity.
+  const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId: entity.legalEntityId }));
+  if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
+    const resetMonth = resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today);
+    setSeenScope({ slug, legalEntityId: entity.legalEntityId });
+    setMonth(resetMonth);
+    setReceiptArchivePeriod(resetMonth);
+  }
   useEffect(() => {
     setReceiptArchivePeriod(month);
   }, [month]);
@@ -2559,7 +2671,11 @@ export function MonthEndHubView({
 
   const orgMatchesSlug = orgQuery.data?.slug === slug;
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(orgQuery.data);
+  const bookCurrency = normalizeOrgCurrency(
+    orgMatchesSlug && orgQuery.data?.baseCurrency ? orgQuery.data.baseCurrency : orgCurrency,
+  );
   const queriesEnabled = entity.ready && !orgQuery.isPending && orgMatchesSlug && !isGlobalOrg;
+  const intlChecklistEnabled = entity.ready && !orgQuery.isPending && orgMatchesSlug && isGlobalOrg;
 
   const booksEffectiveQuery = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
@@ -2582,11 +2698,22 @@ export function MonthEndHubView({
       URL.revokeObjectURL(url);
     },
   });
+  const prevExportScopeRef = useRef({ slug, legalEntityId: entity.legalEntityId });
+  const resetExportIntlXlsx = exportIntlXlsx.reset;
+  useEffect(() => {
+    if (prevExportScopeRef.current.slug !== slug || prevExportScopeRef.current.legalEntityId !== entity.legalEntityId) {
+      prevExportScopeRef.current = { slug, legalEntityId: entity.legalEntityId };
+      resetExportIntlXlsx();
+    }
+  }, [slug, entity.legalEntityId, resetExportIntlXlsx]);
 
   const checklistQuery = useQuery({
     ...orpc.financeMonthClose.get.queryOptions({ input }),
-    enabled: queriesEnabled && activeTab === 'checklist',
-    refetchInterval: !isGlobalOrg && activeTab === 'checklist' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: (queriesEnabled && activeTab === 'checklist') || intlChecklistEnabled,
+    refetchInterval:
+      (queriesEnabled && activeTab === 'checklist') || intlChecklistEnabled
+        ? pollEvery(live, 60_000, SAFETY_POLL_MS)
+        : false,
   });
 
   const crossAuditQuery = useQuery({
@@ -2670,7 +2797,9 @@ export function MonthEndHubView({
 
   const regime = audit?.regime ?? pnl?.regime ?? 'tt133';
   const checklistTotal = checklist?.items.length ?? 0;
-  const checklistDone = checklist ? checklist.items.filter((i) => i.count === 0).length : 0;
+  const checklistDone = checklist
+    ? checklist.items.filter((i) => i.count === 0 && !(i.key === 'bank' && Boolean(i.bankBalanceMismatch))).length
+    : 0;
   const checklistOpen = checklistTotal - checklistDone;
   const filingStatus = receipts?.filingStatus ?? null;
   const orgLoaded = orgQuery.isSuccess && Boolean(orgQuery.data);
@@ -2733,10 +2862,15 @@ export function MonthEndHubView({
         monthOptions={monthOptions}
         onMonthChange={setMonth}
         countryCode={orgQuery.data?.countryCode ?? booksEffectiveQuery.data?.countryPreset.countryCode}
-        baseCurrency={orgQuery.data?.baseCurrency ?? booksEffectiveQuery.data?.countryPreset.defaultCurrency}
+        baseCurrency={orgQuery.data?.baseCurrency?.trim() || booksEffectiveQuery.data?.countryPreset.defaultCurrency}
         regime={activeIntlRegime}
         fiscalYearEndMonth={fyEndMonth}
         chartVersion={booksEffectiveQuery.data?.version}
+        checklist={checklistQuery.data}
+        checklistLoading={checklistQuery.isPending}
+        checklistError={checklistQuery.isError ? checklistQuery.error : null}
+        checklistFetching={checklistQuery.isFetching}
+        onRetryChecklist={() => void checklistQuery.refetch()}
         onExportExcel={() => exportIntlXlsx.mutate()}
         isExportingExcel={exportIntlXlsx.isPending}
         exportExcelError={exportIntlXlsx.isError ? errorMessage(exportIntlXlsx.error) : null}
@@ -3131,6 +3265,14 @@ export function MonthEndHubView({
                                   ? tChecklist(`items.${item.key}.open`, { count: item.count })
                                   : tChecklist(`items.${item.key}.done`)}
                               </span>
+                              {bankMismatch && (
+                                <p className="mt-0.5 text-xs text-warning">
+                                  {tChecklist('items.bank.balanceMismatch', {
+                                    count: bankMismatch.count,
+                                    difference: formatMoney(bankMismatch.difference, locale, bookCurrency),
+                                  })}
+                                </p>
+                              )}
                             </div>
                             {(open || bankMismatch) && (
                               <ChecklistItemLink item={item} month={month} slug={slug}>
