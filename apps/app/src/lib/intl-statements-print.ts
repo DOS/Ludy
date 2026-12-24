@@ -12,8 +12,12 @@ import {
   type IntlReportLineOut,
   type IntlReportSectionOut,
   type IntlUnmappedRowOut,
+  type StatementsVariance,
+  type StatementVarianceMap,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import type { StatementComparison } from './ledger.ts';
+import { computeFallbackLineVariance } from './statement-variance.ts';
 
 function escapeHtml(value: string | null | undefined): string {
   return (value ?? '')
@@ -71,13 +75,113 @@ const TD_CELL = 'border-b border-border px-2 py-1.5 text-left align-top break-wo
 const TD_MONO = 'mono border-b border-border px-2 py-1.5 font-mono text-[11px] text-muted-foreground align-top break-words';
 const TD_NUM = 'num border-b border-border px-2 py-1.5 text-right tabular-nums whitespace-nowrap align-top';
 
+interface PrintComparisonColumn {
+  readonly header: string;
+  readonly amounts: Readonly<Record<string, string>>;
+  readonly variance?: StatementVarianceMap | null | undefined;
+  readonly varianceSuffix?: string | undefined;
+  readonly balanced?: boolean | undefined;
+  readonly unmapped: number;
+}
+
+function formatIntlPrintDelta(deltaVnd: string, currency: string): string {
+  const exact = money(deltaVnd);
+  if (exact.isZero()) return formatIntlPrintAmount('0', currency);
+  const formatted = formatIntlPrintAmount(deltaVnd, currency);
+  return exact.isPositive() ? `+${formatted}` : formatted;
+}
+
+function formatIntlPrintPct(deltaPct: string | null): string {
+  if (deltaPct === null) return 'N/A';
+  const exact = money(deltaPct);
+  if (exact.isZero()) return '0.00%';
+  const fixed = exact.toFixed(2);
+  return exact.isPositive() ? `+${fixed}%` : `${fixed}%`;
+}
+
+function renderComparisonCells(
+  lineKey: string,
+  currentAmount: string,
+  currency: string,
+  comparisons: readonly PrintComparisonColumn[],
+): string {
+  if (comparisons.length === 0) return '';
+  return comparisons
+    .map((c) => {
+      const prior = c.amounts[lineKey] ?? '0';
+      const v = c.variance?.[lineKey] ?? computeFallbackLineVariance(currentAmount, prior, currency);
+      const toneClass =
+        v.direction === 'up'
+          ? 'text-success'
+          : v.direction === 'down'
+            ? 'text-destructive'
+            : 'text-muted-foreground';
+      return `<td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(prior, currency))}</td><td class="${TD_NUM} ${toneClass}">${escapeHtml(formatIntlPrintDelta(v.deltaVnd, currency))}</td><td class="${TD_NUM} ${toneClass}">${escapeHtml(formatIntlPrintPct(v.deltaPct))}</td>`;
+    })
+    .join('');
+}
+
+function renderTableHead(
+  colLine: string,
+  colAccounts: string,
+  colAmount: string,
+  currency: string,
+  comparisons: readonly PrintComparisonColumn[],
+  locale: 'en' | 'vi',
+  thBase: string,
+  thAcct: string,
+  thAmt: string,
+): string {
+  const isEn = locale === 'en';
+  const cmpCols = comparisons
+    .map((c) => {
+      const suffix = comparisons.length > 1 && c.varianceSuffix ? ` ${c.varianceSuffix}` : '';
+      const deltaAmtHead = isEn ? `Change${suffix} (${currency})` : `Chênh lệch${suffix} (${currency})`;
+      const deltaPctHead = isEn ? `Change${suffix} (%)` : `Chênh lệch${suffix} (%)`;
+      return `<th class="${thAmt}">${escapeHtml(c.header)}</th><th class="${thAmt}">${escapeHtml(deltaAmtHead)}</th><th class="${thAmt}">${escapeHtml(deltaPctHead)}</th>`;
+    })
+    .join('');
+  return `<thead><tr><th class="${thBase}">${escapeHtml(colLine)}</th><th class="${thAcct}">${escapeHtml(colAccounts)}</th><th class="${thAmt}">${escapeHtml(colAmount)}</th>${cmpCols}</tr></thead>`;
+}
+
+function renderComparisonWarnings(comparisons: readonly PrintComparisonColumn[], locale: 'en' | 'vi'): string {
+  const isEn = locale === 'en';
+  const notes: string[] = [];
+  for (const c of comparisons) {
+    if (c.balanced === false) {
+      notes.push(
+        isEn
+          ? `Warning: Balance Sheet for column ${c.header} is out of balance.`
+          : `Cảnh báo: Bảng cân đối kế toán của cột ${c.header} chưa cân đối.`,
+      );
+    }
+    if (c.unmapped > 0) {
+      notes.push(
+        isEn
+          ? `Warning: Column ${c.header} has ${c.unmapped} unmapped account balance(s); figures may be incomplete.`
+          : `Cảnh báo: Cột ${c.header} có ${c.unmapped} số dư tài khoản chưa ánh xạ; số liệu có thể chưa đầy đủ.`,
+      );
+    }
+  }
+  if (notes.length === 0) return '';
+  return notes
+    .map(
+      (msg) =>
+        `<div class="warning-box mb-2.5 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-warning" role="status">${escapeHtml(msg)}</div>`,
+    )
+    .join('\n');
+}
+
 function renderSectionRows(
   section: IntlReportSectionOut,
+  totalKey: string,
   currency: string,
   locale: 'en' | 'vi',
+  comparisons: readonly PrintComparisonColumn[],
   includeTotal = true,
 ): string {
   const isEn = locale === 'en';
+  const colSpan = 3 + comparisons.length * 3;
   const sectionLabel = isEn ? section.labelEn : section.labelVi;
   const totalLabel = isEn ? `Total ${sectionLabel}` : `Cộng ${sectionLabel}`;
   const lineRows = section.lines
@@ -85,19 +189,40 @@ function renderSectionRows(
       const label = isEn ? line.labelEn : line.labelVi;
       const codes = line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : '';
       const cls = line.total ? 'subtotal font-semibold border-t border-border' : '';
-      return `<tr class="${cls}"><td class="indent ${TD_CELL} pl-5">${escapeHtml(label)}</td><td class="${TD_MONO}">${escapeHtml(codes)}</td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(line.amount, currency))}</td></tr>`;
+      return `<tr class="${cls}"><td class="indent ${TD_CELL} pl-5">${escapeHtml(label)}</td><td class="${TD_MONO}">${escapeHtml(codes)}</td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(line.amount, currency))}</td>${renderComparisonCells(line.key, line.amount, currency, comparisons)}</tr>`;
     })
     .join('\n');
   const rows = [
-    `<tr class="section-head bg-muted/40 font-semibold"><td colspan="3" class="${TD_CELL} pt-2">${escapeHtml(sectionLabel)}</td></tr>`,
+    `<tr class="section-head bg-muted/40 font-semibold"><td colspan="${colSpan}" class="${TD_CELL} pt-2">${escapeHtml(sectionLabel)}</td></tr>`,
     lineRows,
   ];
   if (includeTotal) {
     rows.push(
-      `<tr class="subtotal font-semibold border-t border-border"><td class="${TD_CELL}">${escapeHtml(totalLabel)}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(section.total, currency))}</td></tr>`,
+      `<tr class="subtotal font-semibold border-t border-border"><td class="${TD_CELL}">${escapeHtml(totalLabel)}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(section.total, currency))}</td>${renderComparisonCells(totalKey, section.total, currency, comparisons)}</tr>`,
     );
   }
   return rows.join('\n');
+}
+
+function renderKeyVariancesSummary(
+  variance: StatementsVariance | undefined,
+  currency: string,
+  locale: 'en' | 'vi',
+): string {
+  const movers = variance?.topMovers.combined ?? [];
+  if (movers.length === 0) return '';
+  const isEn = locale === 'en';
+  const title = isEn ? 'Key variances this period' : 'Điểm biến động chính kỳ này';
+  const badgeFor = (stmt: 'b01' | 'b02' | 'b03') => (stmt === 'b01' ? 'BS' : stmt === 'b02' ? 'IS' : 'CF');
+  const items = movers
+    .slice(0, 5)
+    .map((m) => {
+      const deltaText = `${formatIntlPrintDelta(m.deltaVnd, currency)} ${currency}`;
+      const pctText = m.deltaPct !== null ? ` (${formatIntlPrintPct(m.deltaPct)})` : isEn ? ' (new vs 0 prior)' : ' (mới phát sinh)';
+      return `<li><strong>${badgeFor(m.statement)}</strong> ${escapeHtml(m.label)}: <span class="num tabular-nums">${escapeHtml(deltaText)}${escapeHtml(pctText)}</span></li>`;
+    })
+    .join('\n');
+  return `<section class="mb-5 rounded-md border border-border bg-muted/20 p-3" data-print-section="key-variances"><h2 class="m-0 mb-1.5 text-sm font-semibold">${escapeHtml(title)}</h2><ul class="m-0 list-disc space-y-1 pl-5">${items}</ul></section>`;
 }
 
 function renderUnmapped(unmapped: readonly IntlUnmappedRowOut[], currency: string, locale: 'en' | 'vi'): string {
@@ -117,9 +242,20 @@ function renderUnmapped(unmapped: readonly IntlUnmappedRowOut[], currency: strin
 
 export interface InternationalStatementsPrintInput {
   readonly international: InternationalStatementsPayload;
-  readonly period: { readonly period?: string; readonly from: string; readonly to: string };
+  readonly period: {
+    readonly period?: string;
+    readonly kind?: 'month' | 'quarter' | 'year';
+    readonly from: string;
+    readonly to: string;
+  };
   readonly orgName?: string | undefined;
   readonly mixedCharts?: boolean | undefined;
+  readonly comparison?: StatementComparison | undefined;
+  readonly cashFlowLastYear?:
+    | { readonly period: string; readonly from: string; readonly to: string; readonly amounts: Record<string, string> }
+    | null
+    | undefined;
+  readonly variance?: StatementsVariance | undefined;
   readonly locale: 'en' | 'vi';
   readonly printHint: string;
   /** Same-origin stylesheet URLs filtered with sameOriginStylesheetHrefs for blob: tab CSP support. */
@@ -195,6 +331,63 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
   const bsTitle = isEn ? bs.titleEn : bs.titleVi;
   const isTitle = isEn ? is.titleEn : is.titleVi;
   const cfTitle = cf ? (isEn ? cf.titleEn : cf.titleVi) : '';
+  const isYear = period.kind === 'year';
+
+  const bsComparisons: PrintComparisonColumn[] = input.comparison?.startOfYear
+    ? [
+        {
+          header: isEn
+            ? `Start of Year (${input.comparison.startOfYear.asOf})`
+            : `Số đầu năm (${input.comparison.startOfYear.asOf})`,
+          amounts: input.comparison.startOfYear.amounts,
+          variance: input.variance?.b01StartOfYear ?? null,
+          balanced: input.comparison.startOfYear.balanced,
+          unmapped: input.comparison.startOfYear.unmapped,
+        },
+      ]
+    : [];
+
+  const isComparisons: PrintComparisonColumn[] = [
+    ...(input.comparison?.previous
+      ? [
+          {
+            header: isEn
+              ? `Prior Period (${input.comparison.previous.period})`
+              : `Kỳ trước (${input.comparison.previous.period})`,
+            amounts: input.comparison.previous.amounts,
+            varianceSuffix: isEn ? 'PoP' : 'kỳ trước',
+            variance: input.variance?.b02Previous ?? null,
+            unmapped: input.comparison.previous.unmapped,
+          },
+        ]
+      : []),
+    ...(input.comparison?.lastYear
+      ? [
+          {
+            header: isEn
+              ? `${isYear ? 'Prior Year' : 'Prior Year Period'} (${input.comparison.lastYear.period})`
+              : `${isYear ? 'Năm trước' : 'Cùng kỳ năm trước'} (${input.comparison.lastYear.period})`,
+            amounts: input.comparison.lastYear.amounts,
+            varianceSuffix: isEn ? 'YoY' : 'cùng kỳ',
+            variance: input.variance?.b02LastYear ?? null,
+            unmapped: input.comparison.lastYear.unmapped,
+          },
+        ]
+      : []),
+  ];
+
+  const cfComparisons: PrintComparisonColumn[] = input.cashFlowLastYear
+    ? [
+        {
+          header: isEn
+            ? `${isYear ? 'Prior Year' : 'Prior Year Period'} (${input.cashFlowLastYear.period})`
+            : `${isYear ? 'Năm trước' : 'Cùng kỳ năm trước'} (${input.cashFlowLastYear.period})`,
+          amounts: input.cashFlowLastYear.amounts,
+          variance: input.variance?.b03LastYear ?? null,
+          unmapped: 0,
+        },
+      ]
+    : [];
 
   const bsBadgeCls = bs.balanced
     ? 'badge badge-ok inline-block rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-[11px] font-semibold text-success'
@@ -210,18 +403,19 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
     <span class="${bsBadgeCls}">${escapeHtml(bs.balanced ? copy.balanced : copy.outOfBalance(bs.diff))}</span>
   </div>
   ${renderUnmapped(bs.unmapped, currency, locale)}
+  ${renderComparisonWarnings(bsComparisons, locale)}
   <table class="w-full table-fixed border-collapse">
-    <thead><tr><th class="${thBase}">${escapeHtml(copy.colLine)}</th><th class="${thAcct}">${escapeHtml(copy.colAccounts)}</th><th class="${thAmt}">${escapeHtml(copy.colAmount)}</th></tr></thead>
+    ${renderTableHead(copy.colLine, copy.colAccounts, copy.colAmount, currency, bsComparisons, locale, thBase, thAcct, thAmt)}
     <tbody>
-      ${renderSectionRows(bs.currentAssets, currency, locale)}
-      ${renderSectionRows(bs.nonCurrentAssets, currency, locale)}
-      <tr class="${grandRow}"><td class="${TD_CELL}">${escapeHtml(pick(bs.totalLabels.totalAssets))}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(bs.totalAssets, currency))}</td></tr>
-      ${renderSectionRows(bs.currentLiabilities, currency, locale)}
-      ${renderSectionRows(bs.nonCurrentLiabilities, currency, locale)}
-      <tr class="${grandRow}"><td class="${TD_CELL}">${escapeHtml(pick(bs.totalLabels.totalLiabilities))}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(bs.totalLiabilities, currency))}</td></tr>
-      ${renderSectionRows(bs.equity, currency, locale, false)}
-      <tr class="${grandRow}"><td class="${TD_CELL}">${escapeHtml(pick(bs.totalLabels.totalEquity))}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(bs.totalEquity, currency))}</td></tr>
-      <tr class="${grandRow}"><td class="${TD_CELL}">${escapeHtml(pick(bs.totalLabels.totalLiabilitiesAndEquity))}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(bs.totalLiabilitiesAndEquity, currency))}</td></tr>
+      ${renderSectionRows(bs.currentAssets, 'current_assets_total', currency, locale, bsComparisons)}
+      ${renderSectionRows(bs.nonCurrentAssets, 'non_current_assets_total', currency, locale, bsComparisons)}
+      <tr class="${grandRow}"><td class="${TD_CELL}">${escapeHtml(pick(bs.totalLabels.totalAssets))}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(bs.totalAssets, currency))}</td>${renderComparisonCells('total_assets', bs.totalAssets, currency, bsComparisons)}</tr>
+      ${renderSectionRows(bs.currentLiabilities, 'current_liabilities_total', currency, locale, bsComparisons)}
+      ${renderSectionRows(bs.nonCurrentLiabilities, 'non_current_liabilities_total', currency, locale, bsComparisons)}
+      <tr class="${grandRow}"><td class="${TD_CELL}">${escapeHtml(pick(bs.totalLabels.totalLiabilities))}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(bs.totalLiabilities, currency))}</td>${renderComparisonCells('total_liabilities', bs.totalLiabilities, currency, bsComparisons)}</tr>
+      ${renderSectionRows(bs.equity, 'total_equity', currency, locale, bsComparisons, false)}
+      <tr class="${grandRow}"><td class="${TD_CELL}">${escapeHtml(pick(bs.totalLabels.totalEquity))}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(bs.totalEquity, currency))}</td>${renderComparisonCells('total_equity', bs.totalEquity, currency, bsComparisons)}</tr>
+      <tr class="${grandRow}"><td class="${TD_CELL}">${escapeHtml(pick(bs.totalLabels.totalLiabilitiesAndEquity))}</td><td class="${TD_CELL}"></td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(bs.totalLiabilitiesAndEquity, currency))}</td>${renderComparisonCells('total_liabilities_and_equity', bs.totalLiabilitiesAndEquity, currency, bsComparisons)}</tr>
     </tbody>
   </table>
 </section>`;
@@ -231,7 +425,7 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
       const label = isEn ? line.labelEn : line.labelVi;
       const codes = line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : '';
       const cls = line.total ? grandRow : '';
-      return `<tr class="${cls}"><td class="${TD_CELL}">${escapeHtml(label)}</td><td class="${TD_MONO}">${escapeHtml(codes)}</td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(line.amount, currency))}</td></tr>`;
+      return `<tr class="${cls}"><td class="${TD_CELL}">${escapeHtml(label)}</td><td class="${TD_MONO}">${escapeHtml(codes)}</td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(line.amount, currency))}</td>${renderComparisonCells(line.key, line.amount, currency, isComparisons)}</tr>`;
     })
     .join('\n');
 
@@ -244,8 +438,9 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
     </div>
   </div>
   ${renderUnmapped(is.unmapped, currency, locale)}
+  ${renderComparisonWarnings(isComparisons, locale)}
   <table class="w-full table-fixed border-collapse">
-    <thead><tr><th class="${thBase}">${escapeHtml(copy.colLine)}</th><th class="${thAcct}">${escapeHtml(copy.colAccounts)}</th><th class="${thAmt}">${escapeHtml(copy.colAmount)}</th></tr></thead>
+    ${renderTableHead(copy.colLine, copy.colAccounts, copy.colAmount, currency, isComparisons, locale, thBase, thAcct, thAmt)}
     <tbody>
       ${isRows}
     </tbody>
@@ -267,23 +462,25 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
     <span class="${cfBadgeCls}">${escapeHtml(cf.balanced ? copy.balanced : copy.outOfBalance(cf.diff))}</span>
   </div>
   <table class="w-full table-fixed border-collapse">
-    <thead><tr><th class="${thBase}">${escapeHtml(copy.colLine)}</th><th class="${thAcct}">${escapeHtml(copy.colAccounts)}</th><th class="${thAmt}">${escapeHtml(copy.colAmount)}</th></tr></thead>
+    ${renderTableHead(copy.colLine, copy.colAccounts, copy.colAmount, currency, cfComparisons, locale, thBase, thAcct, thAmt)}
     <tbody>
-      ${renderSectionRows(cf.operating, currency, locale)}
-      ${renderSectionRows(cf.investing, currency, locale)}
-      ${renderSectionRows(cf.financing, currency, locale)}
+      ${renderSectionRows(cf.operating, 'operating_total', currency, locale, cfComparisons)}
+      ${renderSectionRows(cf.investing, 'investing_total', currency, locale, cfComparisons)}
+      ${renderSectionRows(cf.financing, 'financing_total', currency, locale, cfComparisons)}
       ${cf.summaryLines
         .map((line) => {
           const label = isEn ? line.labelEn : line.labelVi;
           const codes = line.accountCodes && line.accountCodes.length > 0 ? line.accountCodes.join(', ') : '';
           const cls = line.total ? grandRow : '';
-          return `<tr class="${cls}"><td class="${TD_CELL}">${escapeHtml(label)}</td><td class="${TD_MONO}">${escapeHtml(codes)}</td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(line.amount, currency))}</td></tr>`;
+          return `<tr class="${cls}"><td class="${TD_CELL}">${escapeHtml(label)}</td><td class="${TD_MONO}">${escapeHtml(codes)}</td><td class="${TD_NUM}">${escapeHtml(formatIntlPrintAmount(line.amount, currency))}</td>${renderComparisonCells(line.key, line.amount, currency, cfComparisons)}</tr>`;
         })
         .join('\n')}
     </tbody>
   </table>
 </section>`
     : '';
+
+  const keyVariancesHtml = renderKeyVariancesSummary(input.variance, currency, locale);
 
   const mixedNoticeHtml = input.mixedCharts
     ? `<div class="warning-box mb-4 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-warning" role="status">${escapeHtml(copy.mixedChartsNotice)}</div>`
@@ -352,6 +549,7 @@ ${mixedNoticeHtml}
     <dt class="text-muted-foreground">${escapeHtml(copy.currencyLabel)}</dt><dd class="mono font-mono">${escapeHtml(currency)}</dd>
   </dl>
 </header>
+${keyVariancesHtml}
 ${bsHtml}
 ${isHtml}
 ${cfHtml}

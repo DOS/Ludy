@@ -4,7 +4,7 @@
 // Balance Sheet / Statement of Financial Position, Income Statement / Profit and Loss Account / Statement
 // of Profit or Loss, and Direct Cash Flow Statement in org baseCurrency with balanced/diff status badges
 // and a deterministic Ly active-standard context card (100% AI-off, zero "Hoi Ly" buttons, zero HTKK XML).
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ACCOUNTING_STANDARD_META,
@@ -14,11 +14,15 @@ import {
   type InternationalStatementsPayload,
   type IntlReportSectionOut,
   type IntlUnmappedRowOut,
+  type StatementsVariance,
+  type StatementVarianceMap,
 } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { formatMoney } from '../../lib/format.ts';
 import {
@@ -27,10 +31,19 @@ import {
   openPrintableInternationalStatements,
   sameOriginStylesheetHrefs,
 } from '../../lib/intl-statements-print.ts';
+import { columnAmount, type StatementCompare, type StatementComparison } from '../../lib/ledger.ts';
+import {
+  computeFallbackLineVariance,
+  formatDeltaMoney,
+  varianceAmountToneClass,
+} from '../../lib/statement-variance.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { DataTable, ErrorText, MoneyText, TOTAL_RULE } from '../ui.tsx';
+import { StatementVarianceCommentaryCard, VariancePctBadge } from './statement-drilldown-sheet.tsx';
 
 const NUM = 'text-right tabular-nums';
+
+export type InternationalCompareMode = 'both' | StatementCompare;
 
 export interface InternationalStatementLineClick {
   statement: 'b01' | 'b02';
@@ -40,15 +53,101 @@ export interface InternationalStatementLineClick {
 
 export interface InternationalStatementsPanelProps {
   international: InternationalStatementsPayload;
-  period: { from: string; to: string; period?: string };
+  period: { from: string; to: string; period?: string; kind?: 'month' | 'quarter' | 'year' };
   orgName?: string | undefined;
+  legalEntityId?: string | undefined;
+  orgMatchesSlug?: boolean | undefined;
   mixedCharts?: boolean | undefined;
+  comparison?: StatementComparison | undefined;
+  cashFlowLastYear?: { period: string; from: string; to: string; amounts: Record<string, string> } | null | undefined;
+  variance?: StatementsVariance | undefined;
+  compareMode?: InternationalCompareMode | undefined;
+  onCompareModeChange?: ((next: InternationalCompareMode) => void) | undefined;
   onExportExcel?: (() => void) | undefined;
   isExportingExcel?: boolean | undefined;
   exportExcelError?: string | null | undefined;
   activeDrilldown?: { statement: 'b01' | 'b02'; lineCode: string } | null | undefined;
   drilldownSheetId?: string | undefined;
   onLineClick?: ((line: InternationalStatementLineClick, trigger: HTMLButtonElement) => void) | undefined;
+}
+
+interface IntlPanelComparisonColumn {
+  key: 'startOfYear' | 'previous' | 'lastYear';
+  head: string;
+  deltaAmountHead: string;
+  deltaPctHead: string;
+  amounts: Record<string, string>;
+  variance?: StatementVarianceMap | null | undefined;
+  balanced?: boolean | undefined;
+  unmapped: number;
+}
+
+function ComparisonCells({
+  statement,
+  lineCode,
+  amount,
+  currency,
+  locale,
+  comparisons,
+}: {
+  statement: 'b01' | 'b02' | 'b03';
+  lineCode: string;
+  amount: string;
+  currency: string;
+  locale: 'vi' | 'en';
+  comparisons: readonly IntlPanelComparisonColumn[];
+}) {
+  if (comparisons.length === 0) return null;
+  return (
+    <>
+      {comparisons.map((col) => {
+        const prior = columnAmount(col.amounts, lineCode);
+        const lineVariance = col.variance?.[lineCode] ?? computeFallbackLineVariance(amount, prior, currency);
+        return (
+          <Fragment key={col.key}>
+            <TableCell className={NUM} data-testid={`intl-prior-${statement}-${col.key}-${lineCode}`}>
+              <MoneyText>{formatMoney(prior, locale, currency)}</MoneyText>
+            </TableCell>
+            <TableCell
+              className={cn(NUM, varianceAmountToneClass(lineVariance.direction))}
+              data-testid={`intl-delta-amt-${statement}-${col.key}-${lineCode}`}
+            >
+              <MoneyText>{formatDeltaMoney(lineVariance.deltaVnd, locale, currency)}</MoneyText>
+            </TableCell>
+            <TableCell className={NUM}>
+              <VariancePctBadge
+                deltaPct={lineVariance.deltaPct}
+                direction={lineVariance.direction}
+                testId={`intl-delta-pct-${statement}-${col.key}-${lineCode}`}
+              />
+            </TableCell>
+          </Fragment>
+        );
+      })}
+    </>
+  );
+}
+
+function ComparisonWarnings({ comparisons }: { comparisons: readonly IntlPanelComparisonColumn[] }) {
+  const t = useTranslations('globalBooks');
+  return (
+    <>
+      {comparisons.map((col) => (
+        <Fragment key={col.key}>
+          {col.balanced === false && (
+            <Alert className="border-warning/30 bg-warning/10 text-warning" role="status">
+              {t('statements.compareUnbalanced', { column: col.head })}
+            </Alert>
+          )}
+          {col.unmapped > 0 && (
+            <Alert className="border-warning/30 bg-warning/10 text-warning" role="status">
+              {t('statements.compareUnmapped', { column: col.head, count: String(col.unmapped) })}
+            </Alert>
+          )}
+        </Fragment>
+      ))}
+    </>
+  );
 }
 
 function DrilldownLineCell({
@@ -148,19 +247,25 @@ function UnmappedAlert({
 
 function SectionRows({
   section,
+  totalKey,
+  includeTotal = true,
   currency,
   locale,
   isEn,
   statement,
+  comparisons = [],
   activeLineCode,
   drilldownSheetId,
   onLineClick,
 }: {
   section: IntlReportSectionOut;
+  totalKey?: string | undefined;
+  includeTotal?: boolean | undefined;
   currency: string;
   locale: 'vi' | 'en';
   isEn: boolean;
-  statement?: 'b01' | 'b02' | undefined;
+  statement?: 'b01' | 'b02' | 'b03' | undefined;
+  comparisons?: readonly IntlPanelComparisonColumn[] | undefined;
   activeLineCode?: string | null | undefined;
   drilldownSheetId?: string | undefined;
   onLineClick?: ((line: InternationalStatementLineClick, trigger: HTMLButtonElement) => void) | undefined;
@@ -168,19 +273,28 @@ function SectionRows({
   const t = useTranslations('globalBooks');
   const sectionLabel = isEn ? section.labelEn : section.labelVi;
   const sectionTotalLabel = t('statements.sectionTotal', { section: sectionLabel });
-  const sectionTotalCode = `${section.key}_total`;
+  const sectionTotalCode = totalKey ?? `${section.key}_total`;
+  const drillStatement = statement === 'b01' || statement === 'b02' ? statement : undefined;
+  const varianceStatement = statement ?? 'b01';
   return (
     <Fragment>
       <TableRow className="bg-muted/40 font-semibold">
         <TableCell className="text-foreground">{sectionLabel}</TableCell>
         <TableCell />
         <TableCell />
+        {comparisons.map((col) => (
+          <Fragment key={col.key}>
+            <TableCell />
+            <TableCell />
+            <TableCell />
+          </Fragment>
+        ))}
       </TableRow>
       {section.lines.map((line) => (
         <TableRow key={`${section.key}:${line.key}`} className={line.total ? `font-medium ${TOTAL_RULE}` : ''}>
           <DrilldownLineCell
             label={isEn ? line.labelEn : line.labelVi}
-            statement={statement}
+            statement={drillStatement}
             lineCode={line.key}
             indent
             activeLineCode={activeLineCode}
@@ -193,22 +307,40 @@ function SectionRows({
           <TableCell className={NUM}>
             <MoneyText>{formatMoney(line.amount, locale, currency)}</MoneyText>
           </TableCell>
+          <ComparisonCells
+            statement={varianceStatement}
+            lineCode={line.key}
+            amount={line.amount}
+            currency={currency}
+            locale={locale}
+            comparisons={comparisons}
+          />
         </TableRow>
       ))}
-      <TableRow className={`font-medium ${TOTAL_RULE}`}>
-        <DrilldownLineCell
-          label={sectionTotalLabel}
-          statement={statement}
-          lineCode={sectionTotalCode}
-          activeLineCode={activeLineCode}
-          drilldownSheetId={drilldownSheetId}
-          onLineClick={onLineClick}
-        />
-        <TableCell />
-        <TableCell className={NUM}>
-          <MoneyText>{formatMoney(section.total, locale, currency)}</MoneyText>
-        </TableCell>
-      </TableRow>
+      {includeTotal ? (
+        <TableRow className={`font-medium ${TOTAL_RULE}`}>
+          <DrilldownLineCell
+            label={sectionTotalLabel}
+            statement={drillStatement}
+            lineCode={sectionTotalCode}
+            activeLineCode={activeLineCode}
+            drilldownSheetId={drilldownSheetId}
+            onLineClick={onLineClick}
+          />
+          <TableCell />
+          <TableCell className={NUM}>
+            <MoneyText>{formatMoney(section.total, locale, currency)}</MoneyText>
+          </TableCell>
+          <ComparisonCells
+            statement={varianceStatement}
+            lineCode={sectionTotalCode}
+            amount={section.total}
+            currency={currency}
+            locale={locale}
+            comparisons={comparisons}
+          />
+        </TableRow>
+      ) : null}
     </Fragment>
   );
 }
@@ -218,6 +350,7 @@ function InternationalBalanceSheetSection({
   asOf,
   locale,
   isEn,
+  comparisons,
   activeLineCode,
   drilldownSheetId,
   onLineClick,
@@ -226,6 +359,7 @@ function InternationalBalanceSheetSection({
   asOf: string;
   locale: 'vi' | 'en';
   isEn: boolean;
+  comparisons: readonly IntlPanelComparisonColumn[];
   activeLineCode?: string | null | undefined;
   drilldownSheetId?: string | undefined;
   onLineClick?: ((line: InternationalStatementLineClick, trigger: HTMLButtonElement) => void) | undefined;
@@ -234,6 +368,13 @@ function InternationalBalanceSheetSection({
   const f = useFormat();
   const title = isEn ? bs.titleEn : bs.titleVi;
   const pickLabel = (pair: { en: string; vi: string }) => (isEn ? pair.en : pair.vi);
+  const head = [
+    t('statements.columns.lineItem'),
+    t('statements.columns.accounts'),
+    t('statements.columns.amount', { currency: bs.currency }),
+    ...comparisons.flatMap((c) => [c.head, c.deltaAmountHead, c.deltaPctHead]),
+  ];
+  const numeric = [2, ...comparisons.flatMap((_, i) => [3 + i * 3, 4 + i * 3, 5 + i * 3])];
 
   return (
     <section className="space-y-3" aria-label={title} data-testid="intl-balance-sheet">
@@ -253,29 +394,29 @@ function InternationalBalanceSheetSection({
       </div>
 
       <UnmappedAlert unmapped={bs.unmapped} currency={bs.currency} locale={locale} />
+      <ComparisonWarnings comparisons={comparisons} />
 
-      <DataTable
-        scrollFade
-        stickyFirstCol
-        numeric={[2]}
-        head={[t('statements.columns.lineItem'), t('statements.columns.accounts'), t('statements.columns.amount', { currency: bs.currency })]}
-      >
+      <DataTable scrollFade stickyFirstCol numeric={numeric} head={head}>
         <SectionRows
           section={bs.currentAssets}
+          totalKey="current_assets_total"
           currency={bs.currency}
           locale={locale}
           isEn={isEn}
           statement="b01"
+          comparisons={comparisons}
           activeLineCode={activeLineCode}
           drilldownSheetId={drilldownSheetId}
           onLineClick={onLineClick}
         />
         <SectionRows
           section={bs.nonCurrentAssets}
+          totalKey="non_current_assets_total"
           currency={bs.currency}
           locale={locale}
           isEn={isEn}
           statement="b01"
+          comparisons={comparisons}
           activeLineCode={activeLineCode}
           drilldownSheetId={drilldownSheetId}
           onLineClick={onLineClick}
@@ -293,24 +434,36 @@ function InternationalBalanceSheetSection({
           <TableCell className={NUM}>
             <MoneyText>{formatMoney(bs.totalAssets, locale, bs.currency)}</MoneyText>
           </TableCell>
+          <ComparisonCells
+            statement="b01"
+            lineCode="total_assets"
+            amount={bs.totalAssets}
+            currency={bs.currency}
+            locale={locale}
+            comparisons={comparisons}
+          />
         </TableRow>
 
         <SectionRows
           section={bs.currentLiabilities}
+          totalKey="current_liabilities_total"
           currency={bs.currency}
           locale={locale}
           isEn={isEn}
           statement="b01"
+          comparisons={comparisons}
           activeLineCode={activeLineCode}
           drilldownSheetId={drilldownSheetId}
           onLineClick={onLineClick}
         />
         <SectionRows
           section={bs.nonCurrentLiabilities}
+          totalKey="non_current_liabilities_total"
           currency={bs.currency}
           locale={locale}
           isEn={isEn}
           statement="b01"
+          comparisons={comparisons}
           activeLineCode={activeLineCode}
           drilldownSheetId={drilldownSheetId}
           onLineClick={onLineClick}
@@ -328,14 +481,25 @@ function InternationalBalanceSheetSection({
           <TableCell className={NUM}>
             <MoneyText>{formatMoney(bs.totalLiabilities, locale, bs.currency)}</MoneyText>
           </TableCell>
+          <ComparisonCells
+            statement="b01"
+            lineCode="total_liabilities"
+            amount={bs.totalLiabilities}
+            currency={bs.currency}
+            locale={locale}
+            comparisons={comparisons}
+          />
         </TableRow>
 
         <SectionRows
           section={bs.equity}
+          totalKey="total_equity"
+          includeTotal={false}
           currency={bs.currency}
           locale={locale}
           isEn={isEn}
           statement="b01"
+          comparisons={comparisons}
           activeLineCode={activeLineCode}
           drilldownSheetId={drilldownSheetId}
           onLineClick={onLineClick}
@@ -353,6 +517,14 @@ function InternationalBalanceSheetSection({
           <TableCell className={NUM}>
             <MoneyText>{formatMoney(bs.totalEquity, locale, bs.currency)}</MoneyText>
           </TableCell>
+          <ComparisonCells
+            statement="b01"
+            lineCode="total_equity"
+            amount={bs.totalEquity}
+            currency={bs.currency}
+            locale={locale}
+            comparisons={comparisons}
+          />
         </TableRow>
         <TableRow className={`font-semibold ${TOTAL_RULE}`}>
           <DrilldownLineCell
@@ -367,6 +539,14 @@ function InternationalBalanceSheetSection({
           <TableCell className={NUM}>
             <MoneyText>{formatMoney(bs.totalLiabilitiesAndEquity, locale, bs.currency)}</MoneyText>
           </TableCell>
+          <ComparisonCells
+            statement="b01"
+            lineCode="total_liabilities_and_equity"
+            amount={bs.totalLiabilitiesAndEquity}
+            currency={bs.currency}
+            locale={locale}
+            comparisons={comparisons}
+          />
         </TableRow>
       </DataTable>
     </section>
@@ -379,6 +559,8 @@ function InternationalIncomeStatementSection({
   to,
   locale,
   isEn,
+  comparisons,
+  control,
   activeLineCode,
   drilldownSheetId,
   onLineClick,
@@ -388,6 +570,8 @@ function InternationalIncomeStatementSection({
   to: string;
   locale: 'vi' | 'en';
   isEn: boolean;
+  comparisons: readonly IntlPanelComparisonColumn[];
+  control?: ReactNode;
   activeLineCode?: string | null | undefined;
   drilldownSheetId?: string | undefined;
   onLineClick?: ((line: InternationalStatementLineClick, trigger: HTMLButtonElement) => void) | undefined;
@@ -395,29 +579,31 @@ function InternationalIncomeStatementSection({
   const t = useTranslations('globalBooks');
   const f = useFormat();
   const title = isEn ? incomeStatement.titleEn : incomeStatement.titleVi;
+  const head = [
+    t('statements.columns.lineItem'),
+    t('statements.columns.accounts'),
+    t('statements.columns.amount', { currency: incomeStatement.currency }),
+    ...comparisons.flatMap((c) => [c.head, c.deltaAmountHead, c.deltaPctHead]),
+  ];
+  const numeric = [2, ...comparisons.flatMap((_, i) => [3 + i * 3, 4 + i * 3, 5 + i * 3])];
 
   return (
     <section className="space-y-3" aria-label={title} data-testid="intl-income-statement">
-      <div className="space-y-0.5">
-        <h2 className="text-base font-semibold text-foreground">{title}</h2>
-        <p className="text-xs text-subtle-foreground">
-          {t('statements.periodRange', { from: f.date(from), to: f.date(to) })}
-        </p>
-        {onLineClick ? <p className="text-xs text-subtle-foreground">{t('statements.clickLineHint')}</p> : null}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-0.5">
+          <h2 className="text-base font-semibold text-foreground">{title}</h2>
+          <p className="text-xs text-subtle-foreground">
+            {t('statements.periodRange', { from: f.date(from), to: f.date(to) })}
+          </p>
+          {onLineClick ? <p className="text-xs text-subtle-foreground">{t('statements.clickLineHint')}</p> : null}
+        </div>
+        {control}
       </div>
 
       <UnmappedAlert unmapped={incomeStatement.unmapped} currency={incomeStatement.currency} locale={locale} />
+      <ComparisonWarnings comparisons={comparisons} />
 
-      <DataTable
-        scrollFade
-        stickyFirstCol
-        numeric={[2]}
-        head={[
-          t('statements.columns.lineItem'),
-          t('statements.columns.accounts'),
-          t('statements.columns.amount', { currency: incomeStatement.currency }),
-        ]}
-      >
+      <DataTable scrollFade stickyFirstCol numeric={numeric} head={head}>
         {incomeStatement.lines.map((line) => (
           <TableRow key={line.key} className={line.total ? `font-semibold ${TOTAL_RULE}` : ''}>
             <DrilldownLineCell
@@ -434,6 +620,14 @@ function InternationalIncomeStatementSection({
             <TableCell className={NUM}>
               <MoneyText>{formatMoney(line.amount, locale, incomeStatement.currency)}</MoneyText>
             </TableCell>
+            <ComparisonCells
+              statement="b02"
+              lineCode={line.key}
+              amount={line.amount}
+              currency={incomeStatement.currency}
+              locale={locale}
+              comparisons={comparisons}
+            />
           </TableRow>
         ))}
       </DataTable>
@@ -447,16 +641,25 @@ function InternationalCashFlowSection({
   to,
   locale,
   isEn,
+  comparisons,
 }: {
   cashFlow: InternationalCashFlowDirectOut;
   from: string;
   to: string;
   locale: 'vi' | 'en';
   isEn: boolean;
+  comparisons: readonly IntlPanelComparisonColumn[];
 }) {
   const t = useTranslations('globalBooks');
   const f = useFormat();
   const title = isEn ? cashFlow.titleEn : cashFlow.titleVi;
+  const head = [
+    t('statements.columns.lineItem'),
+    t('statements.columns.accounts'),
+    t('statements.columns.amount', { currency: cashFlow.currency }),
+    ...comparisons.flatMap((c) => [c.head, c.deltaAmountHead, c.deltaPctHead]),
+  ];
+  const numeric = [2, ...comparisons.flatMap((_, i) => [3 + i * 3, 4 + i * 3, 5 + i * 3])];
 
   return (
     <section className="space-y-3" aria-label={title} data-testid="intl-cash-flow">
@@ -476,19 +679,34 @@ function InternationalCashFlowSection({
         />
       </div>
 
-      <DataTable
-        scrollFade
-        stickyFirstCol
-        numeric={[2]}
-        head={[
-          t('statements.columns.lineItem'),
-          t('statements.columns.accounts'),
-          t('statements.columns.amount', { currency: cashFlow.currency }),
-        ]}
-      >
-        <SectionRows section={cashFlow.operating} currency={cashFlow.currency} locale={locale} isEn={isEn} />
-        <SectionRows section={cashFlow.investing} currency={cashFlow.currency} locale={locale} isEn={isEn} />
-        <SectionRows section={cashFlow.financing} currency={cashFlow.currency} locale={locale} isEn={isEn} />
+      <DataTable scrollFade stickyFirstCol numeric={numeric} head={head}>
+        <SectionRows
+          section={cashFlow.operating}
+          totalKey="operating_total"
+          currency={cashFlow.currency}
+          locale={locale}
+          isEn={isEn}
+          statement="b03"
+          comparisons={comparisons}
+        />
+        <SectionRows
+          section={cashFlow.investing}
+          totalKey="investing_total"
+          currency={cashFlow.currency}
+          locale={locale}
+          isEn={isEn}
+          statement="b03"
+          comparisons={comparisons}
+        />
+        <SectionRows
+          section={cashFlow.financing}
+          totalKey="financing_total"
+          currency={cashFlow.currency}
+          locale={locale}
+          isEn={isEn}
+          statement="b03"
+          comparisons={comparisons}
+        />
         {cashFlow.summaryLines.map((line) => (
           <TableRow key={line.key} className={line.total ? `font-semibold ${TOTAL_RULE}` : ''}>
             <TableCell className="text-foreground">{isEn ? line.labelEn : line.labelVi}</TableCell>
@@ -498,6 +716,14 @@ function InternationalCashFlowSection({
             <TableCell className={NUM}>
               <MoneyText>{formatMoney(line.amount, locale, cashFlow.currency)}</MoneyText>
             </TableCell>
+            <ComparisonCells
+              statement="b03"
+              lineCode={line.key}
+              amount={line.amount}
+              currency={cashFlow.currency}
+              locale={locale}
+              comparisons={comparisons}
+            />
           </TableRow>
         ))}
       </DataTable>
@@ -509,7 +735,14 @@ export function InternationalStatementsPanel({
   international,
   period,
   orgName,
+  legalEntityId,
+  orgMatchesSlug = true,
   mixedCharts = false,
+  comparison,
+  cashFlowLastYear,
+  variance,
+  compareMode: controlledCompareMode,
+  onCompareModeChange,
   onExportExcel,
   isExportingExcel = false,
   exportExcelError = null,
@@ -518,11 +751,113 @@ export function InternationalStatementsPanel({
   onLineClick,
 }: InternationalStatementsPanelProps) {
   const t = useTranslations('globalBooks');
+  const f = useFormat();
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const isEn = locale === 'en';
   const standardMeta = ACCOUNTING_STANDARD_META[international.regime];
   const { balanceSheet, incomeStatement, cashFlow } = international;
   const [pdfFallbackNotice, setPdfFallbackNotice] = useState(false);
+  const [uncontrolledCompareMode, setUncontrolledCompareMode] = useState<InternationalCompareMode>('both');
+
+  useEffect(() => {
+    setPdfFallbackNotice(false);
+    setUncontrolledCompareMode('both');
+  }, [international.regime, legalEntityId, period.period]);
+
+  const activeCompareMode = controlledCompareMode ?? uncontrolledCompareMode;
+  const setCompareMode = (next: InternationalCompareMode) => {
+    if (onCompareModeChange) onCompareModeChange(next);
+    else setUncontrolledCompareMode(next);
+  };
+
+  const isYear = period.kind === 'year';
+
+  const bsComparisons: IntlPanelComparisonColumn[] = comparison?.startOfYear
+    ? [
+        {
+          key: 'startOfYear',
+          head: t('statements.columns.startOfYear', { date: f.date(comparison.startOfYear.asOf) }),
+          deltaAmountHead: t('statements.columns.deltaAmount', { currency: balanceSheet.currency }),
+          deltaPctHead: t('statements.columns.deltaPct'),
+          amounts: comparison.startOfYear.amounts,
+          variance: variance?.b01StartOfYear,
+          balanced: comparison.startOfYear.balanced,
+          unmapped: comparison.startOfYear.unmapped,
+        },
+      ]
+    : [];
+
+  const hasBothIsComparisons = Boolean(comparison?.previous && comparison?.lastYear);
+  const showPrevious =
+    Boolean(comparison?.previous) && (activeCompareMode === 'both' || activeCompareMode === 'previous' || !comparison?.lastYear);
+  const showLastYear =
+    Boolean(comparison?.lastYear) && (activeCompareMode === 'both' || activeCompareMode === 'last_year' || !comparison?.previous);
+  const useSuffixedIsDeltas = showPrevious && showLastYear;
+
+  const isComparisons: IntlPanelComparisonColumn[] = [
+    ...(showPrevious && comparison?.previous
+      ? [
+          {
+            key: 'previous' as const,
+            head: t('statements.columns.priorPeriod', { period: comparison.previous.period }),
+            deltaAmountHead: t(
+              useSuffixedIsDeltas ? 'statements.columns.deltaAmountPoP' : 'statements.columns.deltaAmount',
+              { currency: incomeStatement.currency },
+            ),
+            deltaPctHead: t(
+              useSuffixedIsDeltas ? 'statements.columns.deltaPctPoP' : 'statements.columns.deltaPct',
+            ),
+            amounts: comparison.previous.amounts,
+            variance: variance?.b02Previous,
+            unmapped: comparison.previous.unmapped,
+          },
+        ]
+      : []),
+    ...(showLastYear && comparison?.lastYear
+      ? [
+          {
+            key: 'lastYear' as const,
+            head: t(isYear ? 'statements.columns.priorYear' : 'statements.columns.priorYearPeriod', {
+              period: comparison.lastYear.period,
+            }),
+            deltaAmountHead: t(
+              useSuffixedIsDeltas ? 'statements.columns.deltaAmountYoY' : 'statements.columns.deltaAmount',
+              { currency: incomeStatement.currency },
+            ),
+            deltaPctHead: t(
+              useSuffixedIsDeltas ? 'statements.columns.deltaPctYoY' : 'statements.columns.deltaPct',
+            ),
+            amounts: comparison.lastYear.amounts,
+            variance: variance?.b02LastYear,
+            unmapped: comparison.lastYear.unmapped,
+          },
+        ]
+      : []),
+  ];
+
+  const cfComparisons: IntlPanelComparisonColumn[] =
+    cashFlow && cashFlowLastYear
+      ? [
+          {
+            key: 'lastYear',
+            head: t(isYear ? 'statements.columns.priorYear' : 'statements.columns.priorYearPeriod', {
+              period: cashFlowLastYear.period,
+            }),
+            deltaAmountHead: t('statements.columns.deltaAmount', { currency: cashFlow.currency }),
+            deltaPctHead: t('statements.columns.deltaPct'),
+            amounts: cashFlowLastYear.amounts,
+            variance: variance?.b03LastYear,
+            unmapped: 0,
+          },
+        ]
+      : [];
+
+  const commentaryB02Period =
+    variance?.topMovers.b02Basis === 'previous'
+      ? (comparison?.previous?.period ?? null)
+      : variance?.topMovers.b02Basis === 'lastYear'
+        ? (comparison?.lastYear?.period ?? null)
+        : null;
 
   const handleExportPdf = () => {
     const rawHrefs =
@@ -538,6 +873,9 @@ export function InternationalStatementsPanel({
       period,
       orgName,
       mixedCharts,
+      comparison,
+      cashFlowLastYear,
+      variance,
       locale,
       printHint: t('statements.pdfPrintHint'),
       stylesheetHrefs,
@@ -635,11 +973,26 @@ export function InternationalStatementsPanel({
         </ul>
       </ProposalSurface>
 
+      {variance !== undefined && period.period ? (
+        <StatementVarianceCommentaryCard
+          period={period.period}
+          legalEntityId={legalEntityId}
+          regime={international.regime}
+          currency={international.currency}
+          orgMatchesSlug={orgMatchesSlug}
+          b01Balanced={balanceSheet.balanced}
+          compareB02Period={commentaryB02Period}
+          compareB01AsOf={comparison?.startOfYear?.asOf ?? null}
+          variance={variance}
+        />
+      ) : null}
+
       <InternationalBalanceSheetSection
         bs={balanceSheet}
         asOf={period.to}
         locale={locale}
         isEn={isEn}
+        comparisons={bsComparisons}
         activeLineCode={activeDrilldown?.statement === 'b01' ? activeDrilldown.lineCode : null}
         drilldownSheetId={drilldownSheetId}
         onLineClick={onLineClick}
@@ -650,6 +1003,25 @@ export function InternationalStatementsPanel({
         to={period.to}
         locale={locale}
         isEn={isEn}
+        comparisons={isComparisons}
+        control={
+          hasBothIsComparisons ? (
+            <label className="block text-xs">
+              <span className="text-subtle-foreground">{t('statements.compareWith')}</span>
+              <NativeSelect
+                aria-label={t('statements.compareWith')}
+                className="mt-1 min-h-11 w-60 max-w-full"
+                value={activeCompareMode}
+                onChange={(e) => setCompareMode(e.target.value as InternationalCompareMode)}
+                data-testid="intl-compare-select"
+              >
+                <NativeSelectOption value="both">{t('statements.compareBoth')}</NativeSelectOption>
+                <NativeSelectOption value="previous">{t('statements.comparePrevious')}</NativeSelectOption>
+                <NativeSelectOption value="last_year">{t('statements.compareLastYear')}</NativeSelectOption>
+              </NativeSelect>
+            </label>
+          ) : null
+        }
         activeLineCode={activeDrilldown?.statement === 'b02' ? activeDrilldown.lineCode : null}
         drilldownSheetId={drilldownSheetId}
         onLineClick={onLineClick}
@@ -661,6 +1033,7 @@ export function InternationalStatementsPanel({
           to={period.to}
           locale={locale}
           isEn={isEn}
+          comparisons={cfComparisons}
         />
       )}
     </div>

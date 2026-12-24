@@ -15,7 +15,11 @@ import {
   type InboxReader,
   type StatementVarianceCommentaryFacts,
 } from '@ludy/agent';
-import type { StatementVarianceCommentaryOut } from '@ludy/kernel-contract';
+import {
+  isAccountingRegime,
+  type AccountingRegime,
+  type StatementVarianceCommentaryOut,
+} from '@ludy/kernel-contract';
 import type { FinancialStatements } from '@ludy/mod-finance';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -41,9 +45,10 @@ export function statementVarianceAi(
  * and zero entity names or UUIDs ever cross this boundary.
  */
 export function buildStatementVarianceCommentaryFacts(
-  statements: Pick<FinancialStatements, 'period' | 'regime' | 'b01' | 'comparison' | 'variance'>,
+  statements: Pick<FinancialStatements, 'period' | 'regime' | 'b01' | 'comparison' | 'variance'> &
+    Partial<Pick<FinancialStatements, 'currency' | 'international'>>,
   language: 'vi' | 'en',
-  currency: string = 'VND',
+  currency?: string,
 ): StatementVarianceCommentaryFacts {
   const b02Basis = statements.variance?.topMovers.b02Basis ?? null;
   const compareB02Period =
@@ -63,14 +68,21 @@ export function buildStatementVarianceCommentaryFacts(
       deltaPct: m.deltaPct,
     }));
 
+  const resolvedRegime: AccountingRegime =
+    statements.international?.regime ??
+    (statements.regime && isAccountingRegime(statements.regime) ? statements.regime : 'tt133');
+  const resolvedCurrency = (currency ?? statements.international?.currency ?? statements.currency ?? 'VND')
+    .trim()
+    .toUpperCase() || 'VND';
+
   return {
     period: statements.period.period,
     compareB02Period,
     compareB01AsOf,
-    regime: statements.regime === 'tt99' ? 'tt99' : 'tt133',
-    b01Balanced: statements.b01.balanced,
+    regime: resolvedRegime,
+    b01Balanced: statements.international?.balanceSheet.balanced ?? statements.b01.balanced,
     movers,
-    ...(currency !== 'VND' ? { currency } : {}),
+    ...(resolvedCurrency !== 'VND' ? { currency: resolvedCurrency } : {}),
     language,
   };
 }
@@ -84,10 +96,11 @@ export async function explainStatementVariance(
   orgId: string,
   legalEntityId: string,
   userId: string,
-  statements: Pick<FinancialStatements, 'legalEntityId' | 'period' | 'regime' | 'b01' | 'comparison' | 'variance'>,
+  statements: Pick<FinancialStatements, 'legalEntityId' | 'period' | 'regime' | 'b01' | 'comparison' | 'variance'> &
+    Partial<Pick<FinancialStatements, 'currency' | 'international'>>,
   language: 'vi' | 'en',
   now: () => number = Date.now,
-  currency: string = 'VND',
+  currency?: string,
 ): Promise<StatementVarianceCommentaryOut> {
   const facts = buildStatementVarianceCommentaryFacts(statements, language, currency);
   const fallback = deterministicStatementVarianceFallback(facts);

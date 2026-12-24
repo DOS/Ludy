@@ -475,7 +475,9 @@ export function StatementDrilldownSheet({
 export interface StatementVarianceCommentaryCardProps {
   period: string;
   legalEntityId?: string | undefined;
-  regime: 'tt133' | 'tt99';
+  regime: AccountingRegime;
+  currency?: string | undefined;
+  orgMatchesSlug?: boolean | undefined;
   b01Balanced: boolean;
   compareB02Period: string | null;
   compareB01AsOf: string | null;
@@ -487,10 +489,28 @@ function buildDeterministicHighlight(
   locale: 'vi' | 'en',
   t: ReturnType<typeof useTranslations<'ledger'>>,
   currency: string = 'VND',
+  isIntl: boolean = false,
 ): string {
-  const statementCode = mover.statement.toUpperCase();
+  const statementCode = isIntl
+    ? t(`drilldown.intlStatementBadge.${mover.statement}`)
+    : mover.statement.toUpperCase();
   const deltaVnd = formatDeltaMoney(mover.deltaVnd, locale, currency);
   const deltaPct = formatDeltaPct(mover.deltaPct, locale);
+  if (isIntl) {
+    if (deltaPct === null) {
+      return t('commentary.deterministicItemIntlNew', {
+        statement: statementCode,
+        label: mover.label,
+        deltaVnd,
+      });
+    }
+    return t('commentary.deterministicItemIntl', {
+      statement: statementCode,
+      label: mover.label,
+      deltaVnd,
+      deltaPct,
+    });
+  }
   if (deltaPct === null) {
     return t('commentary.deterministicItemNew', {
       statement: statementCode,
@@ -519,6 +539,8 @@ export function StatementVarianceCommentaryCard({
   period,
   legalEntityId,
   regime,
+  currency,
+  orgMatchesSlug = true,
   b01Balanced,
   compareB02Period,
   compareB01AsOf,
@@ -526,9 +548,11 @@ export function StatementVarianceCommentaryCard({
 }: StatementVarianceCommentaryCardProps) {
   const t = useTranslations('ledger');
   const f = useFormat();
-  const bookCurrency = useOrgCurrency();
+  const orgCurrency = useOrgCurrency();
+  const bookCurrency = currency ?? orgCurrency;
+  const isIntl = isInternationalRegime(regime);
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
-  const ai = useAiAvailability('finance');
+  const ai = useAiAvailability('finance', { enabled: orgMatchesSlug });
   const [requestedFingerprint, setRequestedFingerprint] = useState<string | null>(null);
 
   const movers = useMemo(() => (variance?.topMovers.combined ?? []).slice(0, 5), [variance]);
@@ -537,10 +561,18 @@ export function StatementVarianceCommentaryCard({
 
   const basisSummary = useMemo(() => {
     const parts: string[] = [];
-    if (compareB01AsOf) parts.push(t('commentary.basisB01', { date: f.date(compareB01AsOf) }));
-    if (compareB02Period) parts.push(t('commentary.basisB02', { period: compareB02Period }));
+    if (compareB01AsOf) {
+      parts.push(
+        t(isIntl ? 'commentary.basisIntlBs' : 'commentary.basisB01', { date: f.date(compareB01AsOf) }),
+      );
+    }
+    if (compareB02Period) {
+      parts.push(
+        t(isIntl ? 'commentary.basisIntlIs' : 'commentary.basisB02', { period: compareB02Period }),
+      );
+    }
     return parts.length > 0 ? parts.join(' · ') : null;
-  }, [compareB01AsOf, compareB02Period, f, t]);
+  }, [compareB01AsOf, compareB02Period, f, isIntl, t]);
 
   const fingerprint = useMemo(
     () =>
@@ -548,6 +580,7 @@ export function StatementVarianceCommentaryCard({
         legalEntityId,
         period,
         regime,
+        currency: bookCurrency,
         b01Balanced,
         b02Basis,
         compareB02Period,
@@ -555,11 +588,11 @@ export function StatementVarianceCommentaryCard({
         locale,
         variance,
       }),
-    [legalEntityId, period, regime, b01Balanced, b02Basis, compareB02Period, compareB01AsOf, locale, variance],
+    [legalEntityId, period, regime, bookCurrency, b01Balanced, b02Basis, compareB02Period, compareB01AsOf, locale, variance],
   );
 
-  // Stale-scope guard: only queries and displays AI commentary when the active scope fingerprint matches.
-  const optedInForScope = requestedFingerprint === fingerprint;
+  // Stale-scope & fail-closed slug guard: only queries and displays AI commentary when the active scope matches.
+  const optedInForScope = orgMatchesSlug && requestedFingerprint === fingerprint;
 
   const baseOptions = orpc.ledger.statementVarianceCommentary.queryOptions({
     input: {
@@ -587,14 +620,14 @@ export function StatementVarianceCommentaryCard({
     if (!hasMovers) {
       return {
         headline: t('commentary.quietHeadline', { period }),
-        highlights: [t('commentary.quietHint')],
+        highlights: [t(isIntl ? 'commentary.quietHintIntl' : 'commentary.quietHint')],
       };
     }
     return {
       headline: t('commentary.deterministicHeadline', { count: String(movers.length), period }),
-      highlights: movers.map((mover) => buildDeterministicHighlight(mover, locale, t, bookCurrency)),
+      highlights: movers.map((mover) => buildDeterministicHighlight(mover, locale, t, bookCurrency, isIntl)),
     };
-  }, [hasMovers, movers, period, locale, t, bookCurrency]);
+  }, [hasMovers, movers, period, locale, t, bookCurrency, isIntl]);
 
   const headline = activeData?.headline.trim() ? activeData.headline : deterministic.headline;
   const highlights =
@@ -610,6 +643,7 @@ export function StatementVarianceCommentaryCard({
   }, [optedInForScope, commentaryQuery.isFetching, commentaryQuery.isError, activeData, t]);
 
   const canTriggerAi =
+    orgMatchesSlug &&
     ai.status === 'ready' &&
     hasMovers &&
     !aiUsed &&
