@@ -706,8 +706,9 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_crm.quote_link_view(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ludy_crm.quote_link_view(text) TO ludy_app;
 
--- Restate ludy_crm.sales_order_link_view (from 20270607020000) to expose promoCode and promoDiscountAmount on the public order page.
--- migration-lint: cross-module #12387 restate audited ludy_crm.sales_order_link_view from 20270607020000 to include applied promoCode and promoDiscountAmount
+-- Restate ludy_crm.sales_order_link_view (from 20270607080000) to expose promoCode and promoDiscountAmount on the public order page
+-- while preserving the Finance-off partial-collection guard and shipment filter from #12423.
+-- migration-lint: cross-module #12387 restate audited ludy_crm.sales_order_link_view from 20270607080000 to include applied promoCode and promoDiscountAmount
 CREATE OR REPLACE FUNCTION ludy_crm.sales_order_link_view(p_token text)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -783,7 +784,9 @@ BEGIN
     ELSE v_order.payment_status
   END;
 
-  IF v_order.status = 'confirmed' AND v_finance_on THEN
+  -- Money already collected blocks a second transfer whether or not Finance is on now (#12423): the bank note below is
+  -- shown with Finance off, so this check must not depend on v_finance_on.
+  IF v_order.status = 'confirmed' THEN
     SELECT EXISTS (
       SELECT 1 FROM ludy_finance.payment_collection_intent i
       WHERE i.org_id = v_order.org_id
@@ -795,7 +798,9 @@ BEGIN
         )
         AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
     ) INTO v_has_partial_collection;
+  END IF;
 
+  IF v_order.status = 'confirmed' AND v_finance_on THEN
     SELECT pg_catalog.jsonb_build_object(
       'provider', i.provider,
       'status', i.status,
@@ -930,6 +935,9 @@ BEGIN
     WHERE sh.org_id = v_order.org_id
       AND sh.order_id = v_order.id
       AND sh.status NOT IN ('quoting', 'quoted')
+      -- A quote that failed or was cancelled before the carrier took the parcel has no tracking code; it must not use
+      -- up the five rows and hide a real shipment (#12423).
+      AND NOT (sh.status IN ('failed', 'cancelled') AND sh.tracking_code IS NULL)
     ORDER BY sh.created_at DESC
     LIMIT 5
   ) s;
