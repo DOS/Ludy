@@ -202,14 +202,18 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       subtotal: string;
       vatAmount: string;
       total: string;
+      currency?: string;
       debitAccount?: string;
+      creditAccount?: string;
       lineDescription?: string;
     },
   ): Promise<string> {
     if (!adminPool) throw new Error('adminPool not initialized');
     const docId = randomUUID();
     const entryId = randomUUID();
+    const currency = opts.currency ?? 'VND';
     const debitAccount = opts.debitAccount ?? '6422';
+    const creditAccount = opts.creditAccount ?? '331';
     const periodMonth = `${opts.invoiceDate.slice(0, 7)}-01`;
     const client = await adminPool.connect();
     try {
@@ -217,7 +221,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       await client.query(
         `INSERT INTO ludy_finance.purchase_document
            (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::date, 'VND', $7::numeric, $8::numeric, $9::numeric, 'purchase', $10::uuid)`,
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::date, $7, $8::numeric, $9::numeric, $10::numeric, 'purchase', $11::uuid)`,
         [
           org.orgId,
           docId,
@@ -225,6 +229,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
           opts.series,
           opts.number,
           opts.invoiceDate,
+          currency,
           opts.subtotal,
           opts.vatAmount,
           opts.total,
@@ -265,7 +270,7 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
       if (opts.vatAmount !== '0') {
         lines.push({ accountCode: '1331', debit: opts.vatAmount, credit: '0', partyId: null });
       }
-      lines.push({ accountCode: '331', debit: '0', credit: opts.total, partyId: opts.partyId });
+      lines.push({ accountCode: creditAccount, debit: '0', credit: opts.total, partyId: opts.partyId });
       for (let i = 0; i < lines.length; i += 1) {
         const l = lines[i]!;
         await client.query(
@@ -1234,23 +1239,18 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     });
 
     // Domestic USD purchase service invoice in 2026-10 (must NOT trigger VN import customs or VN CIT exposure!)
-    const domesticDocId = randomUUID();
-    await adminQuery(
-      `INSERT INTO ludy_finance.purchase_document
-         (org_id, id, legal_entity_id, direction, party_id, invoice_date, invoice_series, invoice_number, currency, subtotal, vat_amount, total, payment_method)
-       VALUES
-         ($1::uuid, $2::uuid, $3::uuid, 'purchase', $4::uuid, '2026-10-12'::date, 'INV', 'US-0042', 'USD', 2500.00, 0, 2500.00, 'ACH')`,
-      [orgId, domesticDocId, entity, vendor],
-    );
-    await seedBalancedEntry(globalOrg, entity, {
-      entryDate: '2026-10-12',
-      description: 'Domestic US cloud consulting invoice',
-      sourceType: 'finance.purchase_document',
-      sourceId: domesticDocId,
-      lines: [
-        { accountCode: '6200', debit: '2500.00', credit: '0' },
-        { accountCode: '2000', debit: '0', credit: '2500.00', partyId: vendor },
-      ],
+    await seedPurchaseDoc(globalOrg, entity, {
+      partyId: vendor,
+      series: 'INV',
+      number: 'US-0042',
+      invoiceDate: '2026-10-12',
+      currency: 'USD',
+      subtotal: '2500.00',
+      vatAmount: '0',
+      total: '2500.00',
+      debitAccount: '6200',
+      creditAccount: '2000',
+      lineDescription: 'Domestic US cloud consulting invoice',
     });
 
     // 1. Roll-forward query reads real balances on 1100, 2000, and combined 2400 + 2500 in USD
