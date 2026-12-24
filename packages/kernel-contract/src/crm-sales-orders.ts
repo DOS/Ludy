@@ -485,7 +485,7 @@ export const zSalesOrderCommissionFact = z.strictObject({
   createdBy: z.uuid().nullable(),
   orderDate: z.string(),
   status: z.enum(SALES_ORDER_STATUSES),
-  sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).optional(),
+  sourceChannel: z.enum(SALES_ORDER_SOURCE_CHANNELS).nullable().optional(),
   currency: z.string().optional(),
   subtotal: z.string(),
   vatAmount: z.string(),

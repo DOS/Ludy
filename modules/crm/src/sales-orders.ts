@@ -2249,7 +2249,9 @@ export const salesOrderCommissionFacts = defineQuery({
     }
     if (input.ownerUserIds && input.ownerUserIds.length > 0) {
       const uniqueOwners = [...new Set(input.ownerUserIds)];
-      q = q.where(sql<boolean>`coalesce(d.owner_user_id, o.created_by) = ANY(${sql.val(uniqueOwners)}::uuid[])`);
+      q = q.where(
+        sql<boolean>`coalesce(d.owner_user_id, CASE WHEN o.source_channel = 'landing_page' THEN NULL ELSE o.created_by END) = ANY(${sql.val(uniqueOwners)}::uuid[])`,
+      );
     }
     if (input.cursor) {
       const { orderDate: cursorDate, orderId: cursorId } = input.cursor;
@@ -2261,8 +2263,8 @@ export const salesOrderCommissionFacts = defineQuery({
       );
     }
     q = input.includeCancelled
-      ? q.where('o.status', 'in', ['confirmed', 'cancelled']).where('o.confirmed_at', 'is not', null)
-      : q.where('o.status', '=', 'confirmed').where('o.confirmed_at', 'is not', null);
+      ? q.where('o.status', 'in', ['confirmed', 'cancelled'])
+      : q.where('o.status', '=', 'confirmed');
 
     const rows = await q
       .orderBy('o.order_date', 'asc')
@@ -2283,7 +2285,7 @@ export const salesOrderCommissionFacts = defineQuery({
         createdBy: r.created_by ?? null,
         orderDate: day(r.order_date),
         status: r.status as SalesOrderStatus,
-        sourceChannel: (r.source_channel as SalesOrderSourceChannel) ?? 'quote',
+        sourceChannel: (r.source_channel as SalesOrderSourceChannel | null) ?? null,
         currency: r.currency,
         subtotal: (netSubtotal.lessThan(0) ? money('0') : netSubtotal).toFixed(),
         vatAmount: r.vat_amount,

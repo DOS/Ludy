@@ -515,7 +515,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     expect(confirmed.status).toBe('confirmed');
 
     // Once confirmed, the order becomes eligible in crm.sales_order.commission_facts (with sourceChannel: 'landing_page') and WhatsApp send succeeds
-    const confirmedFacts = await rt.query<{ items: Array<{ orderId: string; status: string; sourceChannel?: string }> }>(
+    const confirmedFacts = await rt.query<{ items: Array<{ orderId: string; status: string; sourceChannel?: string | null }> }>(
       'crm.sales_order.commission_facts',
       { orderIds: [createdOrder.orderId], includeCancelled: true },
       { actor: asUser(org.owner), orgId: org.orgId },
