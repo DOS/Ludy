@@ -16,7 +16,8 @@ export type MinutesExportOutcome =
   | { ok: false; reason: 'unpublished' | 'tainted' | 'empty' };
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/g;
-const URL_RE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>()]+/gi;
+// A scheme or `www.` link, a bare `domain.tld/path`, or a server media path.
+const URL_RE = /(?:\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/|\/api\/)[^\s<>()]*/gi;
 
 /** Removes email addresses and URLs (media links and tickets included) and replaces long dashes. */
 export function scrubExportText(text: string): string {
@@ -58,7 +59,7 @@ export function buildMinutesExport(input: {
 
   const results: MeetingResults = {
     ...input.results,
-    items: input.results.items.filter((item) => item.stage === 'published' && item.tainted !== true),
+    items: input.results.items.filter((item) => item.stage === 'published' && item.tainted !== true && item.status !== 'dismissed'),
   };
   const title = sanitizeHermesDisplayLine(input.title);
   const format = (part: MeetingResults, withTitle: boolean) =>

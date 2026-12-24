@@ -51,6 +51,7 @@ export function MinutesExportShareModal(props: {
     queryKey: ['meetings', 'export-highlights', serverUrl, orgSlug, userId ?? '', meetingId, meetingsCache.epoch()],
     enabled: wantsIndex,
     gcTime: 0,
+    staleTime: 0,
     retry: false,
     queryFn: async () => {
       const client = clientFor(serverUrl);
@@ -70,7 +71,7 @@ export function MinutesExportShareModal(props: {
   if (!visible) return null;
 
   // With the index asked for but not yet loaded, nothing is shared: the text would differ from the preview.
-  const indexPending = wantsIndex && index.data === undefined;
+  const indexPending = wantsIndex && (index.data === undefined || index.isFetching || index.isError);
   const outcome = buildMinutesExport({
     preset,
     title: props.meetingTitle,

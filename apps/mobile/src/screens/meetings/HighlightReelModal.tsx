@@ -53,6 +53,7 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
   const [wantsPlay, setWantsPlay] = useState(false);
   const [feedback, setFeedback] = useState<ReelExportKey | null>(null);
   const armedRef = useRef(false);
+  const pausedRef = useRef<{ key: string; seconds: number } | null>(null);
 
   const clips: ReelClip[] = reel?.clips ?? [];
   const clip = clips[index] ?? null;
@@ -98,9 +99,12 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
   useEffect(() => {
     armedRef.current = false;
     if (playKey === null || !clip) return;
+    // Resume where this same clip was paused; any other clip starts from its beginning.
+    const paused = pausedRef.current;
+    pausedRef.current = null;
     void audio.play({
       target: { serverUrl, orgSlug, meetingId: clip.meetingId },
-      startAtSeconds: clip.startSeconds,
+      startAtSeconds: paused?.key === playKey ? paused.seconds : clip.startSeconds,
       autoplay: true,
     });
   }, [playKey]);
@@ -109,6 +113,12 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
 
   useEffect(() => {
     if (!wantsPlay || !clip || snapshot.meetingId !== clip.meetingId) return;
+    if (snapshot.status === 'error') {
+      // The button goes back to Play, so one tap retries.
+      setWantsPlay(false);
+      setFeedback('audioError');
+      return;
+    }
     // Arm only once the player is inside this clip, so the previous clip's position never ends it.
     if (!armedRef.current) {
       armedRef.current =
@@ -144,9 +154,14 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
   };
   const togglePlay = () => {
     if (wantsPlay) {
+      const at = snapshot.currentSeconds;
+      if (clip && snapshot.meetingId === clip.meetingId && at > clip.startSeconds && at < clip.clipEndSeconds) {
+        pausedRef.current = { key: `${clip.meetingId}:${clip.highlightId}`, seconds: at };
+      }
       audio.pause();
       setWantsPlay(false);
     } else {
+      setFeedback(null);
       setWantsPlay(true);
     }
   };
@@ -213,7 +228,6 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
               </View>
             ) : null}
             {!clip.hasAudio ? <Body tone="muted">{say('noAudio')}</Body> : null}
-            {wantsPlay && snapshot.status === 'error' ? <Body tone="danger">{say('audioError')}</Body> : null}
             <PrimaryButton label={say(wantsPlay ? 'pause' : 'play')} disabled={!clip.hasAudio} onPress={togglePlay} />
             <SecondaryButton label={say('previous')} disabled={index === 0} onPress={() => move(-1)} />
             <SecondaryButton label={say('next')} disabled={index >= clips.length - 1} onPress={() => move(1)} />

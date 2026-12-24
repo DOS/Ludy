@@ -10,6 +10,7 @@ function results(over: { tainted?: boolean; summary?: string } = {}): MeetingRes
     draft: { summary: 'DRAFT ONLY', decisions: [], tainted: true },
     items: [
       { id: 'a', stage: 'published', title: 'Gọi lại khách', who: '', when: '', whenDate: null, tainted: false },
+      { id: 'c', stage: 'published', status: 'dismissed', title: 'DRAFT DISMISSED', who: '', when: '', whenDate: null, tainted: false },
       { id: 'b', stage: 'draft', title: 'DRAFT TASK', who: '', when: '', whenDate: null, tainted: true },
     ],
   } as unknown as MeetingResults;
@@ -40,7 +41,7 @@ describe('buildMinutesExport', () => {
   });
 
   it('strips emails, media links and long dashes', () => {
-    expect(scrubExportText('a@b.co https://x.test/a?ticket=1 www.y.test \u2013 \u2014')).not.toMatch(/@|ticket|www|\u2013|\u2014/);
+    expect(scrubExportText('a@b.co https://x.test/a?ticket=1 www.y.test meet.host.test/abc /api/meetings/x/audio?ticket=2 \u2013 \u2014')).not.toMatch(/@|ticket|www|meet\.|\u2013|\u2014/);
   });
 
   it('indexes published transcript lines only and appends them', () => {
