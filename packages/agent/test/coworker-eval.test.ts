@@ -1116,7 +1116,7 @@ function createStubRuntime() {
           'PN-001 thiếu nhật ký công trường và đơn giá 125000.00 VND tăng 31.58% so với 95000.00 VND.',
         ],
         clarificationChecklistDraft:
-          'Danh mục làm rõ PN-001: đề nghị bổ sung nhật ký công trường, đối chiếu đơn giá 125000.00 VND và giải trình phần vượt BOQ MAT-01 3000000.00 VND.',
+          'Danh mục làm rõ PN-001: đề nghị bổ sung nhật ký công trường, đối chiếu đơn giá 125000.00 VND và giải trình phần vượt BOQ MAT-01 là 3000000.00 VND.',
         proposals: [
           {
             kind: 'create_audit_note',

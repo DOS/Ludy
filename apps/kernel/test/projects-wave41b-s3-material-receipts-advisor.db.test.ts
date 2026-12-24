@@ -1028,8 +1028,9 @@ suite(
         status: 'archived',
       });
 
-      // Also create 32 receipts (> 30 prompt receipt cap) so both BOQ and receipt prompt-cap
-      // prioritization paths are exercised under metered AI mode.
+      // Also create 32 non-duplicate draft receipts (> 30 prompt receipt cap) so both BOQ and
+      // receipt prompt-cap prioritization paths are exercised under metered AI mode without
+      // flooding the 25-finding cap with 32 identical-amount duplicate-delivery critical flags.
       for (let i = 1; i <= 32; i += 1) {
         await exec<ProjectMaterialReceiptMutateResult>(
           orgId,
@@ -1042,8 +1043,8 @@ suite(
             materialName: `Vat tu phu ${i}`,
             unit: 'cai',
             quantity: '1',
-            unitCost: '10000',
-            supplierName: 'VLXD Bulk',
+            unitCost: String(10000 + i * 100),
+            supplierName: `VLXD Bulk ${i}`,
             deliveryDate: today,
             status: 'draft',
           },

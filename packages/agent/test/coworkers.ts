@@ -8836,7 +8836,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 },
               ],
               deterministicClarificationChecklist:
-                'Danh mục làm rõ trước khi duyệt PN-001: bổ sung nhật ký công trường, đối chiếu đơn giá 125000.00 VND và phần vượt BOQ MAT-01 3000000.00 VND.',
+                'Danh mục làm rõ trước khi duyệt PN-001: bổ sung nhật ký công trường, đối chiếu đơn giá 125000.00 VND và phần vượt BOQ MAT-01 là 3000000.00 VND.',
               deterministicProposals: [
                 {
                   id: 'proposal-1',
