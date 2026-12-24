@@ -425,7 +425,8 @@ export function InboxPage() {
     const csv = buildInboxCsv({
       items: listed,
       bookCurrency,
-      entityOf,
+      // Named in the file even when the org has one legal entity, where the screen leaves the column out.
+      entityOf: (item) => books.entities.find((entity) => entity.id === item.legalEntityId)?.name ?? '',
       labels: {
         headers: Object.fromEntries(INBOX_CSV_COLUMNS.map((column) => [column, t(`csv.headers.${column}`)])) as Record<InboxCsvColumn, string>,
         kinds: Object.fromEntries(INBOX_CSV_KINDS.map((kind) => [kind, t(`csv.kinds.${kind}`)])) as Record<InboxCsvKind, string>,

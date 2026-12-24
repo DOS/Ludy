@@ -58,7 +58,7 @@ function InboxQueue({ slug, current }: { slug: string; current: string }) {
                   className={`block px-3 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 ${open ? 'bg-primary/10 font-medium text-foreground' : 'text-muted-foreground'}`}
                 >
                   <span className="block truncate">{proposalName(item)}</span>
-                  {item.total ? <span className="block text-xs tabular-nums text-subtle-foreground">{f.money(item.total)}</span> : null}
+                  {item.total ? <span className="block text-xs tabular-nums text-subtle-foreground">{f.money(item.total, item.currency ?? undefined)}</span> : null}
                 </Link>
               </li>
             );
