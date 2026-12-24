@@ -5,7 +5,7 @@
 // - Embedded FilterBar (accent-insensitive search + status pills), stacked mobile-friendly DataTable with deal and
 //   customer links, OrderSettlementChip, conditional Finance invoice status badge (gracefully hidden when Finance is
 //   off or unavailable), and cursor pagination. Works fully with Finance off and AI off; zero coworker chat buttons.
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -25,11 +25,12 @@ import { Input } from '@ludy/ui/components/input';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
+import { LoyaltyTierBadge } from '../components/loyalty-badge.tsx';
 import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
 import { OrderRetainerTrigger } from '../components/retainer-drawer.tsx';
 import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { copyTextToClipboard } from '../lib/sign-hash.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
@@ -159,6 +160,34 @@ export function summarizeSalesOrdersByCurrency(
   };
 }
 
+function summarizePendingSalesOrdersByCurrency(
+  items: readonly SalesOrderSummary[],
+  fallbackCurrency = 'VND',
+): { count: number; byCurrency: SalesOrderCurrencyBucket[] } {
+  const pending = new Map<string, { count: number; total: InstanceType<typeof Decimal> }>();
+  let count = 0;
+  for (const order of items) {
+    if (order.status !== 'pending_confirmation') continue;
+    count += 1;
+    const currency = order.currency ?? fallbackCurrency;
+    let amount: InstanceType<typeof Decimal> | null = null;
+    try {
+      const parsed = new Decimal(order.total);
+      if (parsed.isFinite()) amount = parsed;
+    } catch {
+      amount = null;
+    }
+    const entry = pending.get(currency) ?? { count: 0, total: new Decimal(0) };
+    entry.count += 1;
+    if (amount !== null) entry.total = entry.total.plus(amount);
+    pending.set(currency, entry);
+  }
+  const byCurrency = [...pending.entries()]
+    .sort(([a], [b]) => (a === fallbackCurrency ? -1 : b === fallbackCurrency ? 1 : a.localeCompare(b)))
+    .map(([currency, entry]) => ({ currency, count: entry.count, total: entry.total.toFixed() }));
+  return { count, byCurrency };
+}
+
 function formatOrderCurrencyBuckets(buckets: readonly SalesOrderCurrencyBucket[], locale: Locale, fallbackCurrency: string): string {
   if (buckets.length === 0) return formatMoney('0', locale, fallbackCurrency);
   return buckets.map((b) => formatMoney(b.total, locale, b.currency)).join(' · ');
@@ -214,6 +243,19 @@ export function SalesOrdersPage() {
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [copyingOrderId, setCopyingOrderId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<{ orderId: string; message: string } | null>(null);
+  const [confirmError, setConfirmError] = useState<{ orderId: string; message: string } | null>(null);
+  const confirmOrderMutation = useMutation({
+    mutationFn: (vars: { orderId: string; version: number }) =>
+      client.crm.salesOrders.confirm({ orderId: vars.orderId, version: vars.version }),
+    onMutate: () => setConfirmError(null),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+    },
+    onError: (err, vars) => {
+      setConfirmError({ orderId: vars.orderId, message: errorMessage(err) });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+    },
+  });
   const [cachedLinkPaths, setCachedLinkPaths] = useState<Record<string, { linkId: string; path: string }>>({});
   const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
     slug: string;
@@ -305,6 +347,14 @@ export function SalesOrdersPage() {
   const activeUnfiltered = currentUnfiltered ?? (snapshotFresh ? unfilteredSnapshot : null);
   const kpiSource = activeUnfiltered ? activeUnfiltered.items : loadedRows;
   const kpi = useMemo(() => summarizeSalesOrdersByCurrency(kpiSource, orgBaseCurrency), [kpiSource, orgBaseCurrency]);
+  const pendingKpi = useMemo(
+    () => summarizePendingSalesOrdersByCurrency(kpiSource, orgBaseCurrency),
+    [kpiSource, orgBaseCurrency],
+  );
+  const pendingComplete = activeUnfiltered
+    ? !activeUnfiltered.hasMore
+    : statusFilter === 'pending_confirmation' && Boolean(ordersQuery.data) && !ordersQuery.isPlaceholderData && !ordersQuery.hasNextPage;
+  const pendingKnown = Boolean(activeUnfiltered) || statusFilter === 'pending_confirmation';
   const confirmedComplete = activeUnfiltered
     ? !activeUnfiltered.hasMore
     : statusFilter === 'confirmed' && Boolean(ordersQuery.data) && !ordersQuery.isPlaceholderData && !ordersQuery.hasNextPage;
@@ -390,7 +440,28 @@ export function SalesOrdersPage() {
         </div>
       </header>
 
-      <StatStrip columns={2} className="mb-4" aria-label={t('ordersWorkspace.kpiLabel')} data-testid="orders-stat-strip">
+      <StatStrip columns={3} className="mb-4" aria-label={t('ordersWorkspace.kpiLabel')} data-testid="orders-stat-strip">
+        <StatCard
+          density="compact"
+          data-testid="orders-stat-pending"
+          label={t('ordersWorkspace.pendingConfirmation')}
+          value={
+            !pendingKnown
+              ? t('ordersWorkspace.notLoaded')
+              : pendingComplete
+                ? pendingKpi.count
+                : t('ordersWorkspace.loadedCountPlus', { count: String(pendingKpi.count) })
+          }
+          hint={
+            !pendingKnown
+              ? t('ordersWorkspace.selectAllToView')
+              : pendingComplete
+                ? formatOrderCurrencyBuckets(pendingKpi.byCurrency, locale, orgBaseCurrency)
+                : t('ordersWorkspace.loadAllForTotal')
+          }
+          active={statusFilter === 'pending_confirmation'}
+          onClick={() => toggleStatus('pending_confirmation')}
+        />
         <StatCard
           density="compact"
           data-testid="orders-stat-confirmed"
@@ -620,34 +691,59 @@ export function SalesOrdersPage() {
                     )}
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.customer')} className="text-sm">
-                    <Link
-                      to="/$slug/contacts/$contactId"
-                      params={{ slug, contactId: order.partyId }}
-                      className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
-                      data-testid="order-workspace-party-link"
-                    >
-                      {order.buyerName}
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Link
+                        to="/$slug/contacts/$contactId"
+                        params={{ slug, contactId: order.partyId }}
+                        className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                        data-testid="order-workspace-party-link"
+                      >
+                        {order.buyerName}
+                      </Link>
+                      {order.partyLoyalty && (
+                        <LoyaltyTierBadge loyalty={order.partyLoyalty} testId={`order-workspace-loyalty-${order.id}`} />
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.status')} className="text-sm">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge
-                        variant={order.status === 'confirmed' ? 'success' : 'outline'}
+                        variant={
+                          order.status === 'confirmed'
+                            ? 'success'
+                            : order.status === 'pending_confirmation'
+                              ? 'warning'
+                              : 'outline'
+                        }
                         data-testid="order-workspace-status"
                       >
                         {t(`orders.status.${order.status}`)}
                       </Badge>
-                      {order.status === 'confirmed' && order.paymentStatus === 'paid' && (
+                      {order.status === 'pending_confirmation' && canEdit && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="default"
+                          className={PHONE_TARGET}
+                          loading={confirmOrderMutation.isPending && confirmOrderMutation.variables?.orderId === order.id}
+                          disabled={confirmOrderMutation.isPending && confirmOrderMutation.variables?.orderId === order.id}
+                          onClick={() => confirmOrderMutation.mutate({ orderId: order.id, version: order.version })}
+                          data-testid="order-workspace-confirm-btn"
+                        >
+                          {t('orders.confirmOrder')}
+                        </Button>
+                      )}
+                      {(order.status === 'confirmed' || order.status === 'pending_confirmation') && order.paymentStatus === 'paid' && (
                         <Badge variant="success" data-testid="order-workspace-payment-paid">
                           {t('orders.paymentLink.paidBadge')}
                         </Badge>
                       )}
-                      {order.status === 'confirmed' && order.paymentStatus === 'proposed' && (
+                      {(order.status === 'confirmed' || order.status === 'pending_confirmation') && order.paymentStatus === 'proposed' && (
                         <Badge variant="warning" data-testid="order-workspace-payment-proposed">
                           {t('orders.paymentLink.proposedBadge')}
                         </Badge>
                       )}
-                      {order.status === 'confirmed' && canEdit && (
+                      {(order.status === 'confirmed' || order.status === 'pending_confirmation') && canEdit && (
                         <Button
                           type="button"
                           size="sm"
@@ -703,6 +799,11 @@ export function SalesOrdersPage() {
                         />
                       )}
                     </div>
+                    {confirmError?.orderId === order.id && (
+                      <p className="mt-1 text-xs text-destructive" role="alert">
+                        {confirmError.message}
+                      </p>
+                    )}
                     {copyError?.orderId === order.id && copyingOrderId !== order.id && (
                       <p className="mt-1 text-xs text-destructive" role="alert">
                         {copyError.message}

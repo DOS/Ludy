@@ -101,6 +101,7 @@ export {
   quoteAcceptApproved,
   quoteSendApproved,
   salesOrderCancelApproved,
+  salesOrderConfirmApproved,
   salesOrderCreateDirectApproved,
   salesOrderDeliverApproved,
   salesOrderSendPaymentLinkApproved,
@@ -287,7 +288,7 @@ export { meetingBriefQueries, meetingBriefSourceQuery, type MeetingBriefSource }
 export { BOOKING_PREP_LEAD_HOURS, BOOKING_PREP_MIN_MINUTES, BOOKING_PREP_PER_ORG, bookingPrepCommands, bookingPrepDue, bookingPrepGet, bookingPrepQueries, bookingPrepSetEnabled, bookingPrepSettings, bookingPrepSource, bookingPrepStore, type BookingPrepDue, type BookingPrepSource } from './booking-prep.ts';
 export { quoteReport } from './quote-report.ts';
 
-export { dealSalesOrders, quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCancel, salesOrderCommands, salesOrderCreateDirect, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver, type CrmQuotePublicDeclineFinalizeResult, type CrmQuoteSelfAcceptFinalizeResult } from './sales-orders.ts';
+export { dealSalesOrders, quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, quotePublicDeclineFinalize, salesOrderCancel, salesOrderCommands, salesOrderConfirm, salesOrderCreateDirect, salesOrderDeliver, salesOrderFinalizeSelfService, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver, type CrmQuotePublicDeclineFinalizeResult, type CrmQuoteSelfAcceptFinalizeResult, type CrmSelfServiceOrderFinalizeResult } from './sales-orders.ts';
 export { chatOrderSuggestSource, type ChatOrderSuggestMessage, type ChatOrderSuggestPromo, type ChatOrderSuggestSource } from './chat-order-suggest.ts';
 export { crmSegmentBehaviourParties, crmSegmentDealParties, segmentBehaviourQueries } from './segment-behaviour.ts';
 

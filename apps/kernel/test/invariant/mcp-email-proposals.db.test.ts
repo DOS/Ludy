@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 45 + Number(hasSalesOrderConfirmProposal) + Number(hasServicePackRenewalProposal) (#12504 Wave G1 Step 0 + #12506 Wave G2 Step 0).
+    // Approval audit records APPROVAL_POLICY_VERSION = 46 + Number(hasServicePackRenewalProposal) (graduated #12504 + pending #12506 Wave G2 Step 0).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -450,9 +450,9 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.retainer.renewal_approve')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.send_payment_link_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.booking.send_deposit_reminder_approved')).toBe(true);
-    const hasSalesOrderConfirmProposal = registeredPolicies.some((p) => p.command === 'crm.sales_order.confirm_approved');
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.confirm_approved')).toBe(true);
     const hasServicePackRenewalProposal = registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved');
-    expect(approveAudit[0]?.detail.policy_version).toBe(45 + Number(hasSalesOrderConfirmProposal) + Number(hasServicePackRenewalProposal));
+    expect(approveAudit[0]?.detail.policy_version).toBe(46 + Number(hasServicePackRenewalProposal));
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));

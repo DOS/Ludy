@@ -11,6 +11,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { MediaField, Thumb, type MediaItem } from '../components/social-media.tsx';
@@ -18,6 +19,7 @@ import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { bioUrl, slugFrom } from '../lib/social-bio.ts';
+import { landingPageUrl } from '../lib/social-landing-pages.ts';
 
 type Page = NonNullable<Awaited<ReturnType<typeof client.social.bio.get>>>;
 type Draft = { slug: string; title: string; about: string; avatar: MediaItem[]; buttons: { label: string; url: string }[]; showPosts: boolean; published: boolean; inquiryEnabled: boolean; webChatEnabled: boolean };
@@ -88,6 +90,13 @@ function Editor({
 }) {
   const t = useTranslations('social.bio');
   const [d, setD] = useState<Draft>(() => draftOf(page, orgName));
+  const [selectedLandingSlug, setSelectedLandingSlug] = useState('');
+  const landingPagesQuery = useQuery({
+    ...orpc.social.landingPages.list.queryOptions({ input: {} }),
+    enabled: canManage,
+    retry: false,
+  });
+  const publishedLandingPages = (landingPagesQuery.data?.pages ?? []).filter((p) => p.status === 'published');
   const save = useMutation({
     mutationFn: () =>
       client.social.bio.save({
@@ -143,9 +152,50 @@ function Editor({
                 </div>
               ))}
               {d.buttons.length < 12 && (
-                <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={off} onClick={() => setD({ ...d, buttons: [...d.buttons, { label: '', url: '' }] })}>
-                  {t('addButton')}
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={off} onClick={() => setD({ ...d, buttons: [...d.buttons, { label: '', url: '' }] })}>
+                    {t('addButton')}
+                  </Button>
+                  {canManage && publishedLandingPages.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5" data-testid="bio-landing-page-picker">
+                      <NativeSelect
+                        size="sm"
+                        aria-label={t('landingPagePickerLabel')}
+                        disabled={off}
+                        value={selectedLandingSlug}
+                        onChange={(e) => setSelectedLandingSlug(e.target.value)}
+                      >
+                        <NativeSelectOption value="">{t('landingPagePickerPlaceholder')}</NativeSelectOption>
+                        {publishedLandingPages.map((lp) => (
+                          <NativeSelectOption key={lp.id} value={lp.slug}>
+                            {lp.title} (/p/{lp.slug})
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        disabled={off || !selectedLandingSlug}
+                        data-testid="bio-add-landing-page-btn"
+                        onClick={() => {
+                          const target = publishedLandingPages.find((lp) => lp.slug === selectedLandingSlug);
+                          if (!target) return;
+                          const nextBtn = { label: target.title.slice(0, 60), url: landingPageUrl(target.slug) };
+                          setD((prev) => {
+                            const onlyEmpty = prev.buttons.length === 1 && !prev.buttons[0]?.label.trim() && !prev.buttons[0]?.url.trim();
+                            const nextButtons = onlyEmpty ? [nextBtn] : [...prev.buttons, nextBtn].slice(0, 12);
+                            return { ...prev, buttons: nextButtons };
+                          });
+                          setSelectedLandingSlug('');
+                        }}
+                      >
+                        {t('addLandingPageButton')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </TabsContent>

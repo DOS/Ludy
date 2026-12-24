@@ -9,12 +9,16 @@ import {
   COWORKER_ROSTER,
   LANDING_PAGE_ACCENTS,
   LANDING_PAGE_BENEFITS_MAX,
+  LANDING_PAGE_CATALOG_ITEMS_MAX,
+  LANDING_PAGE_CATALOG_VAT_RATES,
   LANDING_PAGE_DEFAULT_FORM_FIELDS,
   LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
   LANDING_PAGE_FAQS_MAX,
   LANDING_PAGE_FIELD_MODES,
   LANDING_PAGE_SLUG,
   type LandingPageAccent,
+  type LandingPageCatalogSourceKind,
+  type LandingPageCatalogVatRate,
   type LandingPageDetail,
   type LandingPageFaq,
   type LandingPageFieldMode,
@@ -55,7 +59,21 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { buildUtmUrl, landingPageUrl, slugFromTitle } from '../lib/social-landing-pages.ts';
 
-type EditorTab = 'content' | 'form' | 'share';
+type EditorTab = 'content' | 'catalog' | 'form' | 'share';
+
+interface CatalogItemDraft {
+  sourceKind: LandingPageCatalogSourceKind;
+  sourceId: string | null;
+  displayTitle: string;
+  description: string;
+  unit: string;
+  unitPrice: string;
+  currency: string;
+  vatRate: LandingPageCatalogVatRate;
+  maxQty: number;
+  media: MediaItem[];
+  active: boolean;
+}
 
 interface FormDraft {
   slug: string;
@@ -79,6 +97,9 @@ interface FormDraft {
   emailConsentLabel: string;
   allowPromoCode: boolean;
   webChatEnabled: boolean;
+  catalogEnabled: boolean;
+  checkoutCtaLabel: string;
+  catalogItems: CatalogItemDraft[];
 }
 
 const STATUS_TONE: Record<LandingPageStatus, 'secondary' | 'success' | 'outline'> = {
@@ -110,6 +131,21 @@ function draftFromDetail(page: LandingPageDetail): FormDraft {
     emailConsentLabel: page.emailConsentLabel ?? LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
     allowPromoCode: page.allowPromoCode ?? false,
     webChatEnabled: page.webChatEnabled,
+    catalogEnabled: page.catalogEnabled ?? false,
+    checkoutCtaLabel: page.checkoutCtaLabel ?? 'Đặt hàng ngay',
+    catalogItems: (page.catalogItems ?? []).map((item) => ({
+      sourceKind: item.sourceKind,
+      sourceId: item.sourceId,
+      displayTitle: item.displayTitle,
+      description: item.description ?? '',
+      unit: item.unit ?? '',
+      unitPrice: item.unitPrice,
+      currency: item.currency,
+      vatRate: item.vatRate,
+      maxQty: item.maxQty,
+      media: item.mediaFileId ? [{ fileId: item.mediaFileId, altText: '', mime: 'image/jpeg', sizeBytes: 0 }] : [],
+      active: item.active,
+    })),
   };
 }
 
@@ -137,13 +173,18 @@ function emptyDraft(orgName: string): FormDraft {
     emailConsentLabel: LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
     allowPromoCode: false,
     webChatEnabled: true,
+    catalogEnabled: false,
+    checkoutCtaLabel: 'Đặt hàng ngay',
+    catalogItems: [],
   };
 }
 
 function LivePreview({ draft }: { draft: FormDraft }) {
   const t = useTranslations('social.landingPages');
+  const f = useFormat();
   const visibleBenefits = draft.benefits.map((b) => b.trim()).filter(Boolean);
-  const visibleFaqs = draft.faqs.filter((f) => f.question.trim() && f.answer.trim());
+  const visibleFaqs = draft.faqs.filter((item) => item.question.trim() && item.answer.trim());
+  const visibleCatalog = draft.catalogEnabled ? draft.catalogItems.filter((item) => item.active && item.displayTitle.trim()) : [];
   const visibleFields = (['name', 'phone', 'email', 'company', 'note'] as const).filter(
     (k) => draft.formFields[k] !== 'hidden',
   );
@@ -178,6 +219,32 @@ function LivePreview({ draft }: { draft: FormDraft }) {
             {draft.offerTitle.trim() && <p className="text-xs font-semibold text-foreground">{draft.offerTitle.trim()}</p>}
             {draft.offerHighlight.trim() && <p className="text-base font-bold text-primary">{draft.offerHighlight.trim()}</p>}
             {draft.offerNote.trim() && <p className="text-xs text-muted-foreground">{draft.offerNote.trim()}</p>}
+          </div>
+        )}
+        {visibleCatalog.length > 0 && (
+          <div className="space-y-2 border-t border-border pt-2" data-testid="landing-page-preview-catalog">
+            <p className="text-xs font-semibold text-foreground">{t('catalogPreviewHeading')}</p>
+            <ul className="space-y-1.5">
+              {visibleCatalog.map((item, i) => (
+                <li key={i} className="flex items-center gap-2 rounded-lg border border-border p-2 text-xs">
+                  {item.media[0] && (
+                    <Thumb fileId={item.media[0].fileId} alt="" className="size-10 shrink-0 rounded object-cover" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium text-foreground">{item.displayTitle.trim()}</p>
+                    <p className="text-muted-foreground tabular-nums">
+                      {/^\d+(?:\.\d+)?$/.test(item.unitPrice.trim())
+                        ? f.money(item.unitPrice.trim(), item.currency || 'VND')
+                        : item.unitPrice}
+                      {item.unit.trim() ? ` / ${item.unit.trim()}` : ''}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <div className="rounded-lg bg-primary px-3 py-2 text-center text-sm font-medium text-primary-foreground">
+              {draft.checkoutCtaLabel.trim() || t('checkoutCtaPlaceholder')}
+            </div>
           </div>
         )}
         {visibleFaqs.length > 0 && (
@@ -252,6 +319,11 @@ function LandingPageEditor({
   const [aiAudience, setAiAudience] = useState('');
   const [aiMessage, setAiMessage] = useState<string | null>(null);
 
+  // Uy catalog copy draft state
+  const [catalogAiMessage, setCatalogAiMessage] = useState<string | null>(null);
+  const [selectedPresetId, setSelectedPresetId] = useState('');
+  const [selectedStockId, setSelectedStockId] = useState('');
+
   // UTM builder state
   const [utmSource, setUtmSource] = useState('');
   const [utmMedium, setUtmMedium] = useState('');
@@ -271,6 +343,11 @@ function LandingPageEditor({
   });
   const sequencesQuery = useQuery({
     ...orpc.email.sequences.queryOptions({ input: { status: 'active' } }),
+    retry: false,
+  });
+  const catalogSourcesQuery = useQuery({
+    ...orpc.social.landingPages.catalogSources.queryOptions({ input: {} }),
+    enabled: canManage,
     retry: false,
   });
   const submissionsQuery = useQuery({
@@ -310,19 +387,54 @@ function LandingPageEditor({
     emailConsentLabel: draft.emailSequenceId ? draft.emailConsentLabel.trim() || null : null,
     allowPromoCode: draft.allowPromoCode,
     webChatEnabled: draft.webChatEnabled,
+    catalogEnabled: draft.catalogEnabled,
+    checkoutCtaLabel: draft.checkoutCtaLabel.trim() || null,
     tainted: taintedByAi,
   });
+
+  const buildCatalogItemsPayload = () =>
+    draft.catalogItems
+      .map((item, idx) => ({
+        sourceKind: item.sourceKind,
+        sourceId: item.sourceKind === 'custom' ? null : item.sourceId,
+        displayTitle: item.displayTitle.trim(),
+        description: item.description.trim() || null,
+        unit: item.unit.trim() || null,
+        unitPrice: item.unitPrice.trim(),
+        currency: item.currency.trim().toUpperCase() || 'VND',
+        vatRate: item.vatRate,
+        maxQty: Math.min(99, Math.max(1, Math.trunc(item.maxQty || 10))),
+        mediaFileId: item.media[0]?.fileId ?? null,
+        sortOrder: idx,
+        active: item.active,
+      }))
+      .filter((item) => item.displayTitle.length > 0);
+
+  const catalogValid = draft.catalogItems.every(
+    (item) =>
+      item.displayTitle.trim().length > 0 &&
+      /^\d{1,16}(?:\.\d{1,4})?$/.test(item.unitPrice.trim()),
+  );
 
   const saveMutation = useMutation({
     mutationFn: async () => {
       const payload = buildPayload();
-      const targetId = page?.id ?? createdDraftIdRef.current;
+      let targetId = page?.id ?? createdDraftIdRef.current;
+      let res;
       if (targetId) {
-        return client.social.landingPages.update({ id: targetId, ...payload });
+        res = await client.social.landingPages.update({ id: targetId, ...payload });
+      } else {
+        res = await client.social.landingPages.create(payload);
+        targetId = res.page.id;
+        createdDraftIdRef.current = targetId;
       }
-      const created = await client.social.landingPages.create(payload);
-      createdDraftIdRef.current = created.page.id;
-      return created;
+      if (targetId && (draft.catalogItems.length > 0 || (page?.catalogItems.length ?? 0) > 0)) {
+        await client.social.landingPages.catalogSave({
+          pageId: targetId,
+          items: buildCatalogItemsPayload(),
+        });
+      }
+      return res;
     },
     onSuccess: (res) => {
       createdDraftIdRef.current = null;
@@ -343,6 +455,12 @@ function LandingPageEditor({
         createdDraftIdRef.current = targetId;
         invalidateAll();
       }
+      if (draft.catalogItems.length > 0 || (page?.catalogItems.length ?? 0) > 0) {
+        await client.social.landingPages.catalogSave({
+          pageId: targetId,
+          items: buildCatalogItemsPayload(),
+        });
+      }
       return client.social.landingPages.publish({ id: targetId, publish: true });
     },
     onSuccess: (res) => {
@@ -350,6 +468,63 @@ function LandingPageEditor({
       setTaintedByAi(false);
       invalidateAll();
       if (!page) onCreated(res.page.id);
+    },
+  });
+
+  const catalogSaveMutation = useMutation({
+    mutationFn: async () => {
+      const targetId = page?.id ?? createdDraftIdRef.current;
+      if (!targetId) {
+        const created = await client.social.landingPages.create(buildPayload());
+        createdDraftIdRef.current = created.page.id;
+        await client.social.landingPages.catalogSave({
+          pageId: created.page.id,
+          items: buildCatalogItemsPayload(),
+        });
+        return { pageId: created.page.id, created: true };
+      }
+      await client.social.landingPages.update({ id: targetId, ...buildPayload() });
+      await client.social.landingPages.catalogSave({
+        pageId: targetId,
+        items: buildCatalogItemsPayload(),
+      });
+      return { pageId: targetId, created: false };
+    },
+    onSuccess: (res) => {
+      createdDraftIdRef.current = null;
+      invalidateAll();
+      if (res.created && !page) onCreated(res.pageId);
+    },
+  });
+
+  const catalogCopyDraftMutation = useMutation({
+    mutationFn: async () => {
+      const targetId = page?.id ?? createdDraftIdRef.current;
+      if (!targetId) throw new Error('Save page first');
+      await client.social.landingPages.catalogSave({
+        pageId: targetId,
+        items: buildCatalogItemsPayload(),
+      });
+      return client.social.landingPages.catalogCopyDraft({
+        pageId: targetId,
+        language: 'vi',
+      });
+    },
+    onSuccess: (res) => {
+      if (res.state === 'ok' && res.draft) {
+        setDraft((prev) => ({
+          ...prev,
+          offerTitle: res.draft!.offerTitle,
+          offerHighlight: res.draft!.offerHighlight,
+          offerNote: res.draft!.offerNote,
+          checkoutCtaLabel: res.draft!.checkoutCtaLabel,
+          faqs: res.draft!.faqs.map((item) => ({ ...item })),
+        }));
+        setTaintedByAi(true);
+        setCatalogAiMessage(t('catalogAiApplied', { coworker }));
+      } else {
+        setCatalogAiMessage(t(`aiState.${res.state}`, { coworker }));
+      }
     },
   });
 
@@ -400,11 +575,19 @@ function LandingPageEditor({
     saveMutation.isPending ||
     publishMutation.isPending ||
     archiveMutation.isPending ||
-    deleteMutation.isPending;
+    deleteMutation.isPending ||
+    catalogSaveMutation.isPending;
   const disabled = !canManage || busy;
   const slugValid = LANDING_PAGE_SLUG.test(draft.slug.trim().toLowerCase());
-  const canSave = !disabled && slugValid && draft.title.trim().length > 0 && draft.headline.trim().length > 0 && draft.ctaLabel.trim().length > 0;
-  const activeError = saveMutation.error ?? publishMutation.error ?? archiveMutation.error ?? deleteMutation.error ?? aiDraftMutation.error;
+  const canSave = !disabled && slugValid && catalogValid && draft.title.trim().length > 0 && draft.headline.trim().length > 0 && draft.ctaLabel.trim().length > 0;
+  const activeError =
+    saveMutation.error ??
+    publishMutation.error ??
+    archiveMutation.error ??
+    deleteMutation.error ??
+    aiDraftMutation.error ??
+    catalogSaveMutation.error ??
+    catalogCopyDraftMutation.error;
   const publicUrl = landingPageUrl(draft.slug.trim().toLowerCase());
   const utmUrl = buildUtmUrl(publicUrl, { utmSource, utmMedium, utmCampaign, utmContent, utmTerm });
 
@@ -450,6 +633,10 @@ function LandingPageEditor({
           <TabsList variant="line" className="w-full justify-start border-b border-border">
             <TabsTrigger value="content" className="flex-none px-3 max-md:min-h-11">
               {t('tabContent')}
+            </TabsTrigger>
+            <TabsTrigger value="catalog" className="flex-none px-3 max-md:min-h-11" data-testid="landing-page-tab-catalog">
+              {t('tabCatalog')}
+              {draft.catalogItems.length > 0 ? ` (${draft.catalogItems.length})` : ''}
             </TabsTrigger>
             <TabsTrigger value="form" className="flex-none px-3 max-md:min-h-11">
               {t('tabForm')}
@@ -803,6 +990,437 @@ function LandingPageEditor({
             </div>
           </TabsContent>
 
+          <TabsContent value="catalog" keepMounted className="space-y-4" data-testid="landing-page-catalog-panel">
+            <div className="space-y-2 rounded-lg border border-border p-3">
+              <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-foreground">
+                <Checkbox
+                  checked={draft.catalogEnabled}
+                  disabled={disabled}
+                  onCheckedChange={(checked) => setDraft((prev) => ({ ...prev, catalogEnabled: checked === true }))}
+                  data-testid="landing-page-catalog-enabled"
+                />
+                <span>{t('catalogEnabled')}</span>
+              </label>
+              <p className="text-xs text-muted-foreground">{t('catalogEnabledHint')}</p>
+              <div className="space-y-1.5 pt-1">
+                <Label htmlFor="lp-checkout-cta">{t('checkoutCtaLabel')}</Label>
+                <Input
+                  id="lp-checkout-cta"
+                  maxLength={60}
+                  disabled={disabled}
+                  placeholder={t('checkoutCtaPlaceholder')}
+                  value={draft.checkoutCtaLabel}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, checkoutCtaLabel: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            {canManage && draft.catalogItems.length < LANDING_PAGE_CATALOG_ITEMS_MAX && (
+              <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+                <p className="text-xs font-semibold text-foreground">
+                  {t('catalogAddTitle', { count: String(draft.catalogItems.length), limit: String(LANDING_PAGE_CATALOG_ITEMS_MAX) })}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(catalogSourcesQuery.data?.quotePresets.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <NativeSelect
+                        size="sm"
+                        aria-label={t('catalogPickPreset')}
+                        disabled={disabled}
+                        value={selectedPresetId}
+                        onChange={(e) => setSelectedPresetId(e.target.value)}
+                      >
+                        <NativeSelectOption value="">{t('catalogPickPreset')}</NativeSelectOption>
+                        {(catalogSourcesQuery.data?.quotePresets ?? []).map((p) => (
+                          <NativeSelectOption key={p.id} value={p.id}>
+                            {p.name} ({f.money(p.unitPrice, p.currency)})
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        disabled={disabled || !selectedPresetId}
+                        onClick={() => {
+                          const p = (catalogSourcesQuery.data?.quotePresets ?? []).find((x) => x.id === selectedPresetId);
+                          if (!p) return;
+                          setDraft((prev) => ({
+                            ...prev,
+                            catalogEnabled: true,
+                            catalogItems: [
+                              ...prev.catalogItems,
+                              {
+                                sourceKind: 'quote_preset',
+                                sourceId: p.id,
+                                displayTitle: p.name,
+                                description: p.description ?? '',
+                                unit: p.unit ?? '',
+                                unitPrice: p.unitPrice,
+                                currency: p.currency,
+                                vatRate: p.vatRate,
+                                maxQty: 10,
+                                media: [],
+                                active: true,
+                              },
+                            ].slice(0, LANDING_PAGE_CATALOG_ITEMS_MAX),
+                          }));
+                          setSelectedPresetId('');
+                        }}
+                      >
+                        {t('catalogAddButton')}
+                      </Button>
+                    </div>
+                  )}
+                  {(catalogSourcesQuery.data?.stockItems.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <NativeSelect
+                        size="sm"
+                        aria-label={t('catalogPickStock')}
+                        disabled={disabled}
+                        value={selectedStockId}
+                        onChange={(e) => setSelectedStockId(e.target.value)}
+                      >
+                        <NativeSelectOption value="">{t('catalogPickStock')}</NativeSelectOption>
+                        {(catalogSourcesQuery.data?.stockItems ?? []).map((s) => (
+                          <NativeSelectOption key={s.id} value={s.id}>
+                            {s.name} ({f.money(s.unitPrice, s.currency)})
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        disabled={disabled || !selectedStockId}
+                        onClick={() => {
+                          const s = (catalogSourcesQuery.data?.stockItems ?? []).find((x) => x.id === selectedStockId);
+                          if (!s) return;
+                          setDraft((prev) => ({
+                            ...prev,
+                            catalogEnabled: true,
+                            catalogItems: [
+                              ...prev.catalogItems,
+                              {
+                                sourceKind: 'stock_item',
+                                sourceId: s.id,
+                                displayTitle: s.name,
+                                description: s.description ?? '',
+                                unit: s.unit ?? '',
+                                unitPrice: s.unitPrice,
+                                currency: s.currency,
+                                vatRate: s.vatRate,
+                                maxQty: 10,
+                                media: [],
+                                active: true,
+                              },
+                            ].slice(0, LANDING_PAGE_CATALOG_ITEMS_MAX),
+                          }));
+                          setSelectedStockId('');
+                        }}
+                      >
+                        {t('catalogAddButton')}
+                      </Button>
+                    </div>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    disabled={disabled}
+                    data-testid="landing-page-catalog-add-custom"
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        catalogEnabled: true,
+                        catalogItems: [
+                          ...prev.catalogItems,
+                          {
+                            sourceKind: 'custom',
+                            sourceId: null,
+                            displayTitle: '',
+                            description: '',
+                            unit: '',
+                            unitPrice: '0',
+                            currency: 'VND',
+                            vatRate: '0%',
+                            maxQty: 10,
+                            media: [],
+                            active: true,
+                          },
+                        ].slice(0, LANDING_PAGE_CATALOG_ITEMS_MAX),
+                      }))
+                    }
+                  >
+                    {t('catalogAddCustom')}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {draft.catalogItems.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{t('catalogEmpty')}</p>
+            ) : (
+              <div className="space-y-3">
+                {draft.catalogItems.map((item, idx) => (
+                  <div key={idx} className="space-y-2.5 rounded-lg border border-border p-3" data-testid={`catalog-item-row-${idx}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline">{t(`catalogSource.${item.sourceKind}`)}</Badge>
+                        <label className="flex min-h-9 items-center gap-1.5 text-xs text-foreground">
+                          <Checkbox
+                            checked={item.active}
+                            disabled={disabled}
+                            onCheckedChange={(checked) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                catalogItems: prev.catalogItems.map((row, j) => (j === idx ? { ...row, active: checked === true } : row)),
+                              }))
+                            }
+                          />
+                          <span>{t('catalogItemActive')}</span>
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="max-md:min-h-11"
+                          disabled={disabled || idx === 0}
+                          aria-label={t('catalogMoveUp')}
+                          onClick={() =>
+                            setDraft((prev) => {
+                              const next = [...prev.catalogItems];
+                              const current = next[idx];
+                              const above = next[idx - 1];
+                              if (!current || !above) return prev;
+                              next[idx - 1] = current;
+                              next[idx] = above;
+                              return { ...prev, catalogItems: next };
+                            })
+                          }
+                        >
+                          ↑
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="max-md:min-h-11"
+                          disabled={disabled || idx === draft.catalogItems.length - 1}
+                          aria-label={t('catalogMoveDown')}
+                          onClick={() =>
+                            setDraft((prev) => {
+                              const next = [...prev.catalogItems];
+                              const current = next[idx];
+                              const below = next[idx + 1];
+                              if (!current || !below) return prev;
+                              next[idx + 1] = current;
+                              next[idx] = below;
+                              return { ...prev, catalogItems: next };
+                            })
+                          }
+                        >
+                          ↓
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="max-md:min-h-11"
+                          disabled={disabled}
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              catalogItems: prev.catalogItems.filter((_, j) => j !== idx),
+                            }))
+                          }
+                        >
+                          {t('remove')}
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor={`cat-title-${idx}`}>{t('catalogItemTitle')}</Label>
+                        <Input
+                          id={`cat-title-${idx}`}
+                          maxLength={160}
+                          disabled={disabled}
+                          value={item.displayTitle}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              catalogItems: prev.catalogItems.map((row, j) => (j === idx ? { ...row, displayTitle: e.target.value } : row)),
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <Label htmlFor={`cat-price-${idx}`}>{t('catalogItemPrice')}</Label>
+                          <Input
+                            id={`cat-price-${idx}`}
+                            inputMode="decimal"
+                            disabled={disabled}
+                            value={item.unitPrice}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                catalogItems: prev.catalogItems.map((row, j) => (j === idx ? { ...row, unitPrice: e.target.value } : row)),
+                              }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor={`cat-vat-${idx}`}>{t('catalogItemVat')}</Label>
+                          <NativeSelect
+                            id={`cat-vat-${idx}`}
+                            className="w-full"
+                            disabled={disabled}
+                            value={item.vatRate}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                catalogItems: prev.catalogItems.map((row, j) => (j === idx ? { ...row, vatRate: e.target.value as LandingPageCatalogVatRate } : row)),
+                              }))
+                            }
+                          >
+                            {LANDING_PAGE_CATALOG_VAT_RATES.map((rate) => (
+                              <NativeSelectOption key={rate} value={rate}>
+                                {rate}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      <div className="space-y-1">
+                        <Label htmlFor={`cat-unit-${idx}`}>{t('catalogItemUnit')}</Label>
+                        <Input
+                          id={`cat-unit-${idx}`}
+                          maxLength={30}
+                          disabled={disabled}
+                          value={item.unit}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              catalogItems: prev.catalogItems.map((row, j) => (j === idx ? { ...row, unit: e.target.value } : row)),
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor={`cat-maxqty-${idx}`}>{t('catalogItemMaxQty')}</Label>
+                        <Input
+                          id={`cat-maxqty-${idx}`}
+                          type="number"
+                          min={1}
+                          max={99}
+                          disabled={disabled}
+                          value={String(item.maxQty)}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              catalogItems: prev.catalogItems.map((row, j) =>
+                                j === idx ? { ...row, maxQty: Math.min(99, Math.max(1, Number(e.target.value) || 1)) } : row,
+                              ),
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor={`cat-desc-${idx}`}>{t('catalogItemDesc')}</Label>
+                        <Input
+                          id={`cat-desc-${idx}`}
+                          maxLength={300}
+                          disabled={disabled}
+                          value={item.description}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              catalogItems: prev.catalogItems.map((row, j) => (j === idx ? { ...row, description: e.target.value } : row)),
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-muted-foreground">{t('catalogItemImage')}</p>
+                      <MediaField
+                        media={item.media}
+                        disabled={disabled}
+                        onChange={(media) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            catalogItems: prev.catalogItems.map((row, j) =>
+                              j === idx ? { ...row, media: media.filter((m) => m.mime.startsWith('image/')).slice(-1) } : row,
+                            ),
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {canManage && page && draft.catalogItems.some((item) => item.active && item.displayTitle.trim()) && (
+              <div className="space-y-2 rounded-xl border border-border bg-muted/30 p-3.5" data-testid="uy-catalog-copy-panel">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">{t('catalogAiTitle', { coworker })}</p>
+                    <p className="text-xs text-muted-foreground">{t('catalogAiHint', { coworker })}</p>
+                  </div>
+                  {(aiStopped || aiBudgetSpent) && (
+                    <Badge variant="outline">
+                      {aiStopped ? t('aiBadgePaused') : t('aiBadgeBudget')}
+                    </Badge>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    loading={catalogCopyDraftMutation.isPending}
+                    disabled={disabled || !catalogValid || catalogCopyDraftMutation.isPending}
+                    data-testid="uy-catalog-copy-btn"
+                    onClick={() => {
+                      setCatalogAiMessage(null);
+                      catalogCopyDraftMutation.mutate();
+                    }}
+                  >
+                    {t('catalogAiButton', { coworker })}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="max-md:min-h-11"
+                    loading={catalogSaveMutation.isPending}
+                    disabled={disabled || !catalogValid || !canSave}
+                    data-testid="landing-page-catalog-save-btn"
+                    onClick={() => catalogSaveMutation.mutate()}
+                  >
+                    {t('catalogSaveButton')}
+                  </Button>
+                  {catalogAiMessage && (
+                    <span className="text-xs text-muted-foreground" role="status">
+                      {catalogAiMessage}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </TabsContent>
+
           <TabsContent value="form" keepMounted className="space-y-4">
             <div className="space-y-2">
               <p className="text-sm font-medium text-foreground">{t('formFieldsTitle')}</p>
@@ -1028,25 +1646,41 @@ function LandingPageEditor({
                             {f.dateTime(item.createdAt)}
                           </TableCell>
                           <TableCell>
-                            <Badge variant={item.status === 'processed' ? 'success' : item.status === 'failed' ? 'destructive' : 'secondary'}>
-                              {t(`submissionStatus.${item.status}`)}
-                            </Badge>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge variant={item.status === 'processed' ? 'success' : item.status === 'failed' ? 'destructive' : 'secondary'}>
+                                {t(`submissionStatus.${item.status}`)}
+                              </Badge>
+                              {item.submissionKind === 'order' && (
+                                <Badge variant="brand">{t('submissionKindOrder')}</Badge>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell className="text-xs text-foreground">
                             {[item.utmSource, item.utmCampaign, item.referrerHost].filter(Boolean).join(' / ') || '-'}
                           </TableCell>
                           <TableCell className="text-xs">
-                            {item.dealId ? (
-                              <Link
-                                to="/$slug/deals/$dealId"
-                                params={{ slug: orgSlug, dealId: item.dealId }}
-                                className="font-medium text-primary hover:underline"
-                              >
-                                {t('viewDeal')}
-                              </Link>
-                            ) : (
-                              <span className="text-muted-foreground">-</span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              {item.dealId ? (
+                                <Link
+                                  to="/$slug/deals/$dealId"
+                                  params={{ slug: orgSlug, dealId: item.dealId }}
+                                  className="font-medium text-primary hover:underline"
+                                >
+                                  {t('viewDeal')}
+                                </Link>
+                              ) : !item.salesOrderId ? (
+                                <span className="text-muted-foreground">-</span>
+                              ) : null}
+                              {item.salesOrderId && (
+                                <Link
+                                  to="/$slug/orders"
+                                  params={{ slug: orgSlug }}
+                                  className="font-medium text-primary hover:underline"
+                                >
+                                  {t('viewOrder')}
+                                </Link>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
                             {item.emailMarketingConsent ? t('yes') : t('no')}
@@ -1248,7 +1882,9 @@ export function SocialLandingPagesPage() {
                         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                           <span className="truncate">/p/{item.slug}</span>
                           <span className="shrink-0 tabular-nums">
-                            {t('leadCount', { count: f.number(item.submissionCount) })}
+                            {item.orderCount > 0
+                              ? t('leadAndOrderCount', { leads: f.number(item.submissionCount), orders: f.number(item.orderCount) })
+                              : t('leadCount', { count: f.number(item.submissionCount) })}
                           </span>
                         </div>
                       </button>

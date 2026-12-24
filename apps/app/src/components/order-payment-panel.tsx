@@ -162,7 +162,8 @@ export function OrderPaymentPanel({
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
   const currency = info?.currency ?? 'VND';
-  const confirmed = (info?.status ?? orderStatus) === 'confirmed';
+  const activeStatus = info?.status ?? orderStatus;
+  const confirmed = activeStatus === 'confirmed' || activeStatus === 'pending_confirmation';
 
   return (
     <section

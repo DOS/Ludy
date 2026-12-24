@@ -56,6 +56,7 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'crm.whatsapp.template_send_approved', wraps: 'crm.whatsapp.template_send', kind: 'crm.whatsapp_template_send', scope: 'ludy.engage.write' },
   { command: 'crm.order.shipment_create_approved', wraps: 'crm.order.shipment_create', kind: 'crm.order_shipment_create', scope: 'ludy.engage.write' },
   { command: 'crm.sales_order.deliver_approved', wraps: 'crm.sales_order.deliver', kind: 'crm.sales_order_deliver', scope: 'ludy.engage.write' },
+  { command: 'crm.sales_order.confirm_approved', wraps: 'crm.sales_order.confirm', kind: 'crm.sales_order_confirm', scope: 'ludy.engage.write' },
   { command: 'crm.sales_order.cancel_approved', wraps: 'crm.sales_order.cancel', kind: 'crm.sales_order_cancel', scope: 'ludy.engage.write' },
   { command: 'crm.sales_order.send_payment_link_approved', wraps: 'kernel.conversation.reply', kind: 'crm.order_payment_link_send', scope: 'ludy.engage.write' },
   { command: 'crm.custom_field.fill_approved', wraps: 'crm.custom_field.set_values', kind: 'crm.custom_field_fill', scope: 'ludy.engage.write' },

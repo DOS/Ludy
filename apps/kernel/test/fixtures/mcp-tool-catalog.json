@@ -901,7 +901,7 @@
         "status"
       ],
       "required": [],
-      "inputSchemaSha256": "c699b99642e5ec4b7fa1f3711f86ffb5da87621cda29f8b9e660334761de5cd9",
+      "inputSchemaSha256": "e4969987f9beea03ea110d19db87125f3e9a86bc5598d504d1b492ef2000a380",
       "outputSchemaSha256": "4e498f7c7f2702c045c75b5ba059afb6a2bb24b3550b086207362575574ce7fe"
     },
     {
@@ -3605,6 +3605,27 @@
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
+      "name": "ludy_sales_order_confirm",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "orderId",
+        "version"
+      ],
+      "required": [
+        "orderId",
+        "version"
+      ],
+      "inputSchemaSha256": "f3b9b1e8c1a295067062e34bb6360b376eb32b439aa2841a3be714ba0bd55d83",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
       "name": "ludy_sales_order_create_direct",
       "module": "crm",
       "writeScope": "ludy.engage.write",
@@ -3679,7 +3700,7 @@
         "status"
       ],
       "required": [],
-      "inputSchemaSha256": "c699b99642e5ec4b7fa1f3711f86ffb5da87621cda29f8b9e660334761de5cd9",
+      "inputSchemaSha256": "e4969987f9beea03ea110d19db87125f3e9a86bc5598d504d1b492ef2000a380",
       "outputSchemaSha256": "4e498f7c7f2702c045c75b5ba059afb6a2bb24b3550b086207362575574ce7fe"
     },
     {
@@ -4495,7 +4516,7 @@
         "status"
       ],
       "required": [],
-      "inputSchemaSha256": "c699b99642e5ec4b7fa1f3711f86ffb5da87621cda29f8b9e660334761de5cd9",
+      "inputSchemaSha256": "e4969987f9beea03ea110d19db87125f3e9a86bc5598d504d1b492ef2000a380",
       "outputSchemaSha256": "4e498f7c7f2702c045c75b5ba059afb6a2bb24b3550b086207362575574ce7fe"
     },
     {
@@ -4896,7 +4917,7 @@
         "status"
       ],
       "required": [],
-      "inputSchemaSha256": "c699b99642e5ec4b7fa1f3711f86ffb5da87621cda29f8b9e660334761de5cd9",
+      "inputSchemaSha256": "e4969987f9beea03ea110d19db87125f3e9a86bc5598d504d1b492ef2000a380",
       "outputSchemaSha256": "4e498f7c7f2702c045c75b5ba059afb6a2bb24b3550b086207362575574ce7fe"
     },
     {

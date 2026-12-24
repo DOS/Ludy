@@ -217,6 +217,8 @@ function InboxOrderItem({
   const { locale } = useLocaleSetting();
   const [panel, setPanel] = useState<InboxOrderActionPanel>(null);
   const confirmed = order.status === 'confirmed';
+  const pendingConfirmation = order.status === 'pending_confirmation';
+  const activeOrder = confirmed || pendingConfirmation;
   const channelLabel = sourceChannelBadgeLabel(tOrders, order.sourceChannel);
   const toggle = (next: Exclude<InboxOrderActionPanel, null>) => {
     setPanel((cur) => (cur === next ? null : next));
@@ -227,14 +229,16 @@ function InboxOrderItem({
         <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1">
             <span className="font-semibold text-foreground">{order.number}</span>
-            <Badge variant={confirmed ? 'success' : 'destructive'}>{tOrders(`status.${order.status}`)}</Badge>
+            <Badge variant={confirmed ? 'success' : pendingConfirmation ? 'warning' : 'destructive'}>
+              {tOrders(`status.${order.status}`)}
+            </Badge>
             {channelLabel && <Badge variant="outline">{channelLabel}</Badge>}
-            {confirmed && order.paymentStatus === 'paid' && (
+            {activeOrder && order.paymentStatus === 'paid' && (
               <Badge variant="success" data-testid="inbox-order-payment-paid">
                 {tOrders('paymentLink.paidBadge')}
               </Badge>
             )}
-            {confirmed && order.paymentStatus === 'proposed' && (
+            {activeOrder && order.paymentStatus === 'proposed' && (
               <Badge variant="warning" data-testid="inbox-order-payment-proposed">
                 {tOrders('paymentLink.proposedBadge')}
               </Badge>
