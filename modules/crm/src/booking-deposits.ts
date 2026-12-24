@@ -921,8 +921,12 @@ export const bookingExpireDeposits = defineCommand({
             const existingOwner = claimedByRef.get(refKey);
             if (existingOwner && existingOwner !== row.id) continue;
             claimedByRef.set(refKey, row.id);
-            const mate = paired.get(refKey);
-            if (mate && !claimedByRef.has(mate)) claimedByRef.set(mate, row.id);
+            const mates = paired.get(refKey);
+            if (mates) {
+              for (const mate of mates) {
+                if (!claimedByRef.has(mate)) claimedByRef.set(mate, row.id);
+              }
+            }
             protectedIds.add(row.id);
             await ctx.trx
               .updateTable('ludy_crm.booking')
@@ -1911,6 +1915,11 @@ export const bookingDismissDepositProposal = defineCommand({
       }
     }
 
+    const dismissedSource =
+      booking.deposit_proposed_source === 'bank_feed' || booking.deposit_proposed_source === 'payment_collection'
+        ? booking.deposit_proposed_source
+        : null;
+
     await ctx.trx
       .updateTable('ludy_crm.booking')
       .set({
@@ -1919,9 +1928,9 @@ export const bookingDismissDepositProposal = defineCommand({
         deposit_proposed_source: null,
         deposit_proposed_ref_id: null,
         deposit_proposed_amount: null,
-        deposit_dismissed_source: booking.deposit_proposed_source,
-        deposit_dismissed_ref_id: booking.deposit_proposed_ref_id,
-        deposit_dismissed_paired_ref_id: dismissedPairedRefId,
+        deposit_dismissed_source: dismissedSource,
+        deposit_dismissed_ref_id: dismissedSource ? booking.deposit_proposed_ref_id : null,
+        deposit_dismissed_paired_ref_id: dismissedSource ? dismissedPairedRefId : null,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', booking.id)
