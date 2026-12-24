@@ -17,6 +17,7 @@ import {
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { accountFor } from './domain/account-map.ts';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -109,6 +110,7 @@ export const financeDebtOffsetCandidatesQuery = defineQuery({
 });
 
 export async function debtOffsetPropose(ctx: QueryContext, input: DebtOffsetProposeInput): Promise<JournalVoucherRequest> {
+  const bookCurrency = await orgBookCurrency(ctx);
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
@@ -127,7 +129,7 @@ export async function debtOffsetPropose(ctx: QueryContext, input: DebtOffsetProp
   if (!partyRow) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tượng');
   const keptPartyId = partyRow.kept_id;
 
-  const balRes = await sql<{ open131: string; open331: string }>`
+  const balRes = await sql<{ open131: string | null; open331: string | null }>`
     SELECT
       sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), accounts.receivable)} THEN l.debit - l.credit ELSE 0 END) AS open131,
       sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), accounts.payable)} THEN l.credit - l.debit ELSE 0 END) AS open331
@@ -145,7 +147,8 @@ export async function debtOffsetPropose(ctx: QueryContext, input: DebtOffsetProp
   const raw331 = new Decimal(balRes.rows[0]?.open331 ?? '0');
   const maxOffsetable = raw131.lessThan(raw331) ? raw131 : raw331;
 
-  const amount = new Decimal(input.amount);
+  const amountStr = assertBookAmount(input.amount, bookCurrency);
+  const amount = new Decimal(amountStr);
   const international = isInternationalRegime(regime);
   if (amount.lessThanOrEqualTo(0)) {
     throw new DomainError(

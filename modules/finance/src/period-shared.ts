@@ -3,7 +3,7 @@
 // and books-health reuse one portal reconciliation, bank balance check, open bank line count,
 // negative cash day count, and open staff advance count per transaction (#9672).
 import { sql } from 'kysely';
-import { isInternationalRegime, type BankAccountBalanceCheck, type VatFilingPeriod } from '@ludy/kernel-contract';
+import type { BankAccountBalanceCheck, VatFilingPeriod } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
@@ -141,9 +141,7 @@ export async function readSharedPeriodReads(
   const cashUpTo = bounds.last < today ? bounds.last : today;
   const { regime } = await effectiveBooksRegime(ctx, entity, bounds.last);
   const advanceAccount = accountFor(regime, 'employee_advances');
-  const cashOpts = isInternationalRegime(regime)
-    ? { account: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo }
-    : { upTo: cashUpTo };
+  const cashOpts = { prefix: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo };
 
   const [portalCheck, bankChecks, unbookedBankLines, cashNets, openStaffAdvances] = await Promise.all([
     readSharedPortalCheck(ctx, entity, bounds.month, filingPeriod),

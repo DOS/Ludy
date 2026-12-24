@@ -15,7 +15,7 @@ import {
 } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import type { Database } from '@ludy/db';
-import type { AccountingRegime } from '@ludy/kernel-contract';
+import { zDebtOffsetProposeInput, type AccountingRegime } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { staffAdvanceAccountForRegime, staffAdvances } from '../src/advance-list.ts';
 import {
@@ -110,7 +110,10 @@ function makeFakeContext(opts: FakeQueryOpts): {
           rows: [{ base_currency: baseCurrency, vat_filing_period: 'month' }] as R[],
         };
       }
-      if (lower.includes('as kept_id') && lower.includes('from "ludy_kernel"."party"')) {
+      if (
+        (lower.includes('as "kept_id"') || lower.includes('as kept_id')) &&
+        lower.includes('from "ludy_kernel"."party"')
+      ) {
         return {
           rows: [{ kept_id: PARTY_ID, kept_name: 'Alex Morgan' }] as R[],
         };
@@ -466,11 +469,12 @@ describe('Bilateral Debt Offset Global parity (#12381)', () => {
         debtProposeBalance: { open131: '1250.75', open331: '840.25' },
       });
 
-      const proposal = await debtOffsetPropose(propCtx, {
+      const parsedProposeInput = zDebtOffsetProposeInput.parse({
         partyId: PARTY_ID,
         legalEntityId: ENTITY_ID,
         amount: '840.25',
       });
+      const proposal = await debtOffsetPropose(propCtx, parsedProposeInput);
       expect(proposal.description).toBe('Bilateral debt offset');
       expect(proposal.lines).toEqual([
         { account: '2000', partyId: PARTY_ID, debit: '840.25', credit: '0' },
@@ -496,10 +500,24 @@ describe('Bilateral Debt Offset Global parity (#12381)', () => {
           amount: '840.26',
         }),
       ).rejects.toThrow(/maximum offsetable balance/);
+
+      // Scale enforcement: rejects 3 decimals on 2-decimal USD book currency
+      const { ctx: scaleCtx } = makeFakeContext({
+        regime,
+        baseCurrency: 'USD',
+        debtProposeBalance: { open131: '1250.75', open331: '840.25' },
+      });
+      await expect(
+        debtOffsetPropose(scaleCtx, {
+          partyId: PARTY_ID,
+          legalEntityId: ENTITY_ID,
+          amount: '100.123',
+        }),
+      ).rejects.toThrow(/USD/);
     }
   });
 
-  it('keeps VN TT133/TT99 debt offset strictly on 131/331 and Dr 331 / Cr 131', async () => {
+  it('keeps VN TT133/TT99 debt offset strictly on 131/331, Dr 331 / Cr 131, and rejects fractional VND', async () => {
     for (const regime of VN_REGIMES) {
       const { ctx, queries } = makeFakeContext({
         regime,
@@ -523,18 +541,31 @@ describe('Bilateral Debt Offset Global parity (#12381)', () => {
       expect(propSql).toContain("'331%'");
       expect(propSql).not.toContain("'1100%'");
       expect(propSql).not.toContain("'2000%'");
+
+      const { ctx: vndFracCtx } = makeFakeContext({
+        regime,
+        baseCurrency: 'VND',
+        debtProposeBalance: { open131: '1000000', open331: '400000' },
+      });
+      await expect(
+        debtOffsetPropose(vndFracCtx, {
+          partyId: PARTY_ID,
+          legalEntityId: ENTITY_ID,
+          amount: '400000.5',
+        }),
+      ).rejects.toThrow(/VND/);
     }
   });
 });
 
 describe('Period Close & Year-End Close open-balance checks Global parity (#12381)', () => {
-  it('detects open 1130 staff advances and 1000 negative cash days in month-close and period-shared for Global orgs', async () => {
+  it('detects open 1130 staff advances and 1000/1000.* negative cash days in month-close and period-shared for Global orgs', async () => {
     const { ctx: mcCtx, queries: mcQueries } = makeFakeContext({
       regime: 'us_gaap',
       baseCurrency: 'USD',
       today: '2026-12-20',
       openAdvanceCount: '3',
-      dailyCashRows: [{ account_code: '1000', day: '2026-11-28', net: '-120.50' }],
+      dailyCashRows: [{ account_code: '1000.USD', day: '2026-11-28', net: '-120.50' }],
     });
 
     const checklist = await financeMonthClose(mcCtx, { month: '2026-11', legalEntityId: ENTITY_ID });
@@ -546,10 +577,10 @@ describe('Period Close & Year-End Close open-balance checks Global parity (#1238
     expect(advSql).not.toContain("'141%'");
 
     const cashQuery = mcQueries.find((q) => q.sql.toLowerCase().includes('sum(l.debit - l.credit)::text as "net"'));
+    expect(cashQuery?.sql).toContain("'1000%'");
     expect(cashQuery?.sql).not.toContain("'111%'");
-    expect(cashQuery?.parameters).toContain('1000');
 
-    // Shared period reads use the same regime-resolved accounts (1130 and 1000).
+    // Shared period reads use the same regime-resolved account prefixes (1130% and 1000%).
     const { ctx: sharedCtx, queries: sharedQueries } = makeFakeContext({
       regime: 'ifrs_sme',
       baseCurrency: 'EUR',
@@ -567,8 +598,8 @@ describe('Period Close & Year-End Close open-balance checks Global parity (#1238
     expect(sharedAdvSql).not.toContain("'141%'");
 
     const sharedCashQuery = sharedQueries.find((q) => q.sql.toLowerCase().includes('sum(l.debit - l.credit)::text as "net"'));
+    expect(sharedCashQuery?.sql).toContain("'1000%'");
     expect(sharedCashQuery?.sql).not.toContain("'111%'");
-    expect(sharedCashQuery?.parameters).toContain('1000');
 
     // Direct readSharedOpenStaffAdvances resolves regime itself when advanceAccount is omitted.
     const { ctx: directCtx, queries: directQueries } = makeFakeContext({
@@ -601,7 +632,7 @@ describe('Period Close & Year-End Close open-balance checks Global parity (#1238
 
     const cashQuery = queries.find((q) => q.sql.toLowerCase().includes('sum(l.debit - l.credit)::text as "net"'));
     expect(cashQuery?.sql).toContain("'111%'");
-    expect(cashQuery?.parameters).not.toContain('1000');
+    expect(cashQuery?.sql).not.toContain("'1000%'");
   });
 
   it('queries 1100/2000/2300/1130 in year-end balancesToReview for Global regimes and 131/331/3387/141 for VN', async () => {

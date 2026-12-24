@@ -6,7 +6,6 @@
 // model elsewhere (apps/kernel finance-month-close-ai.ts); nothing here writes or posts.
 import { sql } from 'kysely';
 import {
-  isInternationalRegime,
   zFinanceMonthCloseInput,
   type FinanceMonthCloseInput,
   type MonthClose,
@@ -346,8 +345,8 @@ export async function financeMonthClose(
   const regime = shared === undefined ? (await effectiveBooksRegime(ctx, entity, b.last)).regime : null;
   const advanceAccount = regime !== null ? accountFor(regime, 'employee_advances') : null;
   const cashOpts =
-    regime !== null && isInternationalRegime(regime)
-      ? { account: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo }
+    regime !== null
+      ? { prefix: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo }
       : { upTo: cashUpTo };
   return buildMonthClose(entity, b, {
     proposals: await pendingProposals(ctx, entity, b),

@@ -33,8 +33,8 @@ export const zDebtOffsetProposeInput = z.strictObject({
   legalEntityId: zId.optional(),
   amount: zMoney,
 }).superRefine((val, ctx) => {
-  if (!/^\d{1,15}$/.test(val.amount)) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Số tiền không hợp lệ", path: ["amount"] });
+  if (!/^\d{1,15}(\.\d{1,4})?$/.test(val.amount) || !/[1-9]/.test(val.amount)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Số tiền không hợp lệ', path: ['amount'] });
   }
 });
 export type DebtOffsetProposeInput = z.infer<typeof zDebtOffsetProposeInput>;
