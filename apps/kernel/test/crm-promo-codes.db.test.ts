@@ -312,7 +312,7 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
 
     // Public order tracking link exposes promoCode and promoDiscountAmount.
     const orderLink = await rt.execute<OrderLinkCreated>(
-      'crm.sales_order.create_link',
+      'crm.sales_order.link_create',
       { orderId: order.id },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
