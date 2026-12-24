@@ -1072,7 +1072,7 @@ export const quoteSend = defineCommand({
     if (locked.version !== input.version) throw stale();
     const quote = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'currency', 'remarks', 'terms', 'subtotal', 'vat_amount', 'total', 'revises_id', 'revision'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'currency', 'remarks', 'terms', 'subtotal', 'vat_amount', 'promo_code', 'promo_discount_amount', 'total', 'revises_id', 'revision'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirstOrThrow();

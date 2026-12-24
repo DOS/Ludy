@@ -154,7 +154,7 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
   const trimmedSearch = search.trim().slice(0, 64);
   const listQuery = useInfiniteQuery({
     queryKey: [...orpc.crm.promoCodes.key(), 'list', statusFilter, trimmedSearch],
-    initialPageParam: undefined as string | undefined,
+    initialPageParam: undefined as { createdAt: string; id: string } | undefined,
     queryFn: ({ pageParam }) =>
       client.crm.promoCodes.list({
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
@@ -293,7 +293,8 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
     }
     const startsAt = fromDatetimeLocal(form.startsAt);
     const expiresAt = fromDatetimeLocal(form.expiresAt);
-    const currency = form.discountKind === 'fixed' ? form.currency || baseCurrency : form.currency || null;
+    const currencyRequired = form.discountKind === 'fixed' || minOrderAmount !== null || maxDiscountAmount !== null;
+    const currency = currencyRequired ? form.currency || baseCurrency : form.currency || null;
 
     if (editing) {
       const inUse = editing.redemptionCount > 0;
@@ -799,10 +800,16 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
                     {...c}
                     className="w-full"
                     disabled={Boolean(editing && editing.redemptionCount > 0)}
-                    value={form.currency}
+                    value={
+                      form.discountKind === 'fixed' || form.minOrderAmount.trim() || form.maxDiscountAmount.trim()
+                        ? form.currency || baseCurrency
+                        : form.currency
+                    }
                     onChange={(e) => setForm((prev) => ({ ...prev, currency: e.target.value }))}
                   >
-                    {form.discountKind === 'percent' && <NativeSelectOption value="">{t('currencyAny')}</NativeSelectOption>}
+                    {form.discountKind === 'percent' && !form.minOrderAmount.trim() && !form.maxDiscountAmount.trim() && (
+                      <NativeSelectOption value="">{t('currencyAny')}</NativeSelectOption>
+                    )}
                     {currencyOptions.map((cur) => (
                       <NativeSelectOption key={cur} value={cur}>
                         {cur}
@@ -821,7 +828,14 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
                     disabled={Boolean(editing && editing.redemptionCount > 0)}
                     placeholder="0"
                     value={form.minOrderAmount}
-                    onChange={(e) => setForm((prev) => ({ ...prev, minOrderAmount: e.target.value }))}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        minOrderAmount: next,
+                        currency: next.trim() ? prev.currency || baseCurrency : prev.currency,
+                      }));
+                    }}
                   />
                 )}
               </Field>
@@ -833,7 +847,14 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
                     disabled={Boolean(editing && editing.redemptionCount > 0)}
                     placeholder=""
                     value={form.maxDiscountAmount}
-                    onChange={(e) => setForm((prev) => ({ ...prev, maxDiscountAmount: e.target.value }))}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        maxDiscountAmount: next,
+                        currency: next.trim() ? prev.currency || baseCurrency : prev.currency,
+                      }));
+                    }}
                   />
                 )}
               </Field>

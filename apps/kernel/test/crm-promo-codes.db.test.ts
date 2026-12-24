@@ -27,7 +27,7 @@ import {
   type SalesOrderHandoff,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { crmCommands, crmQueries, type ChatOrderSuggestSource } from '@ludy/mod-crm';
+import { crmCommands, crmQueries, sentQuotePdfSha256, type ChatOrderSuggestSource, type QuoteDocumentData } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -255,6 +255,12 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       { quoteId: qApplied.id, version: qApplied.version, via: 'link' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
+    const sentDoc = await rt.query<QuoteDocumentData>(
+      'crm.quote.document',
+      { quoteId: sent.quote.id },
+      { actor: asUser(orgA.viewer), orgId: orgA.orgId },
+    );
+    expect(sent.quote.sentPdfSha256).toBe(sentQuotePdfSha256(sentDoc));
     const decided = await rt.execute<QuoteDecided>(
       'crm.quote.accept',
       { quoteId: sent.quote.id, version: sent.quote.version },

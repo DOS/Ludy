@@ -70,6 +70,13 @@ export const zPromoCodeCreate = z
     if (v.discountKind === 'fixed' && !v.currency) {
       ctx.addIssue({ code: 'custom', message: 'fixed discount requires currency', path: ['currency'] });
     }
+    if ((v.minOrderAmount != null || v.maxDiscountAmount != null) && !v.currency) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'currency is required when minOrderAmount or maxDiscountAmount is set',
+        path: ['currency'],
+      });
+    }
     if (v.startsAt && v.expiresAt && new Date(v.expiresAt).getTime() <= new Date(v.startsAt).getTime()) {
       ctx.addIssue({ code: 'custom', message: 'expiresAt must be after startsAt', path: ['expiresAt'] });
     }

@@ -256,7 +256,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
           ? subDec.times(decMoney(terms.discountValue)).div(100).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP)
           : decMoney(terms.discountValue).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
       if (terms.maxDiscountAmount) {
-        discDec = Decimal.min(discDec, decMoney(terms.maxDiscountAmount));
+        discDec = Decimal.min(discDec, decMoney(terms.maxDiscountAmount).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP));
       }
     }
     discDec = Decimal.min(discDec, subDec);

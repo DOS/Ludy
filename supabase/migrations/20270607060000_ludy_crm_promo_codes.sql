@@ -36,8 +36,10 @@ CREATE TABLE IF NOT EXISTS ludy_crm.promo_code (
   CONSTRAINT promo_code_org_code_uq UNIQUE (org_id, code),
   CONSTRAINT promo_code_percent_bounds_ck CHECK (discount_kind <> 'percent' OR discount_value <= 100),
   CONSTRAINT promo_code_fixed_currency_ck CHECK (discount_kind <> 'fixed' OR currency IS NOT NULL),
-  CONSTRAINT promo_code_window_ck CHECK (starts_at IS NULL OR expires_at IS NULL OR expires_at > starts_at),
-  CONSTRAINT promo_code_redemption_cap_ck CHECK (max_total_uses IS NULL OR redemption_count <= max_total_uses)
+  CONSTRAINT promo_code_amount_currency_ck CHECK ((min_order_amount IS NULL AND max_discount_amount IS NULL) OR currency IS NOT NULL),
+  CONSTRAINT promo_code_window_ck CHECK (starts_at IS NULL OR expires_at IS NULL OR expires_at > starts_at)
+  -- max_total_uses is enforced atomically under FOR UPDATE + conditional UPDATE in reservePromoCode()
+  -- so a quote revision draft can temporarily hold the superseded quote's slot until send or delete.
 );
 
 CREATE INDEX IF NOT EXISTS promo_code_org_status_idx
@@ -859,8 +861,8 @@ BEGIN
       ELSE
         v_promo_discount := pg_catalog.round(v_promo.discount_value, v_minor_units);
       END IF;
-      IF v_promo.max_discount_amount IS NOT NULL AND v_promo_discount > v_promo.max_discount_amount THEN
-        v_promo_discount := v_promo.max_discount_amount;
+      IF v_promo.max_discount_amount IS NOT NULL THEN
+        v_promo_discount := LEAST(v_promo_discount, pg_catalog.round(v_promo.max_discount_amount, v_minor_units));
       END IF;
       IF v_promo_discount > v_subtotal THEN
         v_promo_discount := v_subtotal;

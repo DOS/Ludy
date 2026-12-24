@@ -9,6 +9,7 @@ import {
   CRM_PROMO_CODE_RE,
   CRM_PROMO_PAGE_SIZE,
   CURRENCY_MINOR_UNITS,
+  vietnamToday,
   zId,
   zPromoCodeCreate,
   zPromoCodeListQuery,
@@ -231,24 +232,87 @@ async function countPartyActiveUses(
   ctx: Reader,
   promoCodeId: string,
   partyId: string,
-  excludeQuoteId?: string,
+  now: Date,
+  excludeQuoteId?: string | null,
 ): Promise<number> {
-  let q = ctx.trx
-    .selectFrom('ludy_crm.promo_redemption')
-    .select((eb) => eb.fn.countAll<string>().as('n'))
-    .where('org_id', '=', ctx.orgId)
-    .where('promo_code_id', '=', promoCodeId)
-    .where('party_id', '=', partyId)
-    .where('status', '=', 'applied');
-  if (excludeQuoteId) {
-    q = q.where((eb) => eb.or([eb('quote_id', 'is', null), eb('quote_id', '!=', excludeQuoteId)]));
-  }
-  const row = await q.executeTakeFirstOrThrow();
-  return Number(row.n);
+  const today = vietnamToday(now);
+  const res = await sql<{ n: string }>`
+    SELECT pg_catalog.count(*)::text AS n
+      FROM ludy_crm.promo_redemption r
+      LEFT JOIN ludy_crm.quote q
+        ON q.org_id = r.org_id AND q.id = r.quote_id
+     WHERE r.org_id = ${ctx.orgId}::uuid
+       AND r.promo_code_id = ${promoCodeId}::uuid
+       AND r.party_id = ${partyId}::uuid
+       AND r.status = 'applied'
+       AND NOT (r.target_kind = 'quote' AND q.status = 'sent' AND q.valid_until < ${today}::date)
+       AND (${excludeQuoteId ?? null}::uuid IS NULL OR r.quote_id IS NULL OR r.quote_id <> ${excludeQuoteId ?? null}::uuid)
+  `.execute(ctx.trx);
+  return Number(res.rows[0]?.n ?? 0);
 }
 
-// Step 1 of atomic redemption claim: locks promo_code FOR UPDATE, validates limits/dates/currency/min_order,
-// computes discount via decimal.js, and atomically increments redemption_count via conditional UPDATE.
+async function countExpiredQuoteHolds(
+  ctx: Reader,
+  promoCodeId: string,
+  now: Date,
+): Promise<number> {
+  const today = vietnamToday(now);
+  const res = await sql<{ n: string }>`
+    SELECT pg_catalog.count(*)::text AS n
+      FROM ludy_crm.promo_redemption r
+      JOIN ludy_crm.quote q
+        ON q.org_id = r.org_id AND q.id = r.quote_id
+     WHERE r.org_id = ${ctx.orgId}::uuid
+       AND r.promo_code_id = ${promoCodeId}::uuid
+       AND r.target_kind = 'quote'
+       AND r.status = 'applied'
+       AND q.status = 'sent'
+       AND q.valid_until < ${today}::date
+  `.execute(ctx.trx);
+  return Number(res.rows[0]?.n ?? 0);
+}
+
+// Releases applied redemptions held by sent quotes whose validity date has already passed in Vietnam time.
+// Call only while holding FOR UPDATE on ludy_crm.promo_code so redemption_count stays consistent.
+async function releaseExpiredQuoteRedemptions(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  promoCodeId: string,
+): Promise<number> {
+  const today = vietnamToday(ctx.now);
+  const released = await sql<{ id: string }>`
+    UPDATE ludy_crm.promo_redemption r
+       SET status = 'released',
+           released_at = ${ctx.now},
+           release_reason = 'quote_expired'
+      FROM ludy_crm.quote q
+     WHERE r.org_id = ${ctx.orgId}::uuid
+       AND r.promo_code_id = ${promoCodeId}::uuid
+       AND r.target_kind = 'quote'
+       AND r.status = 'applied'
+       AND q.org_id = r.org_id
+       AND q.id = r.quote_id
+       AND q.status = 'sent'
+       AND q.valid_until < ${today}::date
+     RETURNING r.id
+  `.execute(ctx.trx);
+  const count = released.rows.length;
+  if (count > 0) {
+    await ctx.trx
+      .updateTable('ludy_crm.promo_code')
+      .set({
+        redemption_count: sql`GREATEST(0, redemption_count - ${count})`,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', promoCodeId)
+      .execute();
+  }
+  return count;
+}
+
+// Step 1 of atomic redemption claim: locks promo_code FOR UPDATE, releases any lapsed quote holds,
+// validates limits/dates/currency/min_order, computes discount via decimal.js, and atomically increments
+// redemption_count via conditional UPDATE.
 // Callers insert the target row (e.g. sales_order) if needed, then call insertPromoRedemptionRow in the same transaction.
 export async function reservePromoCode(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
@@ -275,6 +339,8 @@ export async function reservePromoCode(
   if (!promo) {
     throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi này');
   }
+  const expiredReleased = await releaseExpiredQuoteRedemptions(ctx, promo.id);
+  const currentRedemptionCount = Math.max(0, promo.redemption_count - expiredReleased);
   let revisesHold = 0;
   if (params.excludeQuoteId) {
     const heldBySuperseded = await ctx.trx
@@ -291,10 +357,11 @@ export async function reservePromoCode(
     ctx,
     promo.id,
     params.partyId,
+    ctx.now,
     revisesHold > 0 ? params.excludeQuoteId : null,
   );
   const verdict = validatePromoRow(
-    revisesHold > 0 ? { ...promo, redemption_count: Math.max(0, promo.redemption_count - revisesHold) } : promo,
+    { ...promo, redemption_count: Math.max(0, currentRedemptionCount - revisesHold) },
     {
       subtotal: params.subtotal,
       vatAmount: params.vatAmount,
@@ -489,7 +556,7 @@ export async function recomputeQuotePromoAfterSave(
   if (!promo) {
     throw new DomainError('PROMO_CODE_NOT_FOUND', 404, 'Không tìm thấy mã ưu đãi đang áp dụng trên báo giá');
   }
-  const partyOtherUses = await countPartyActiveUses(ctx, promo.id, params.partyId, params.quoteId);
+  const partyOtherUses = await countPartyActiveUses(ctx, promo.id, params.partyId, ctx.now, params.quoteId);
   const verdict = validatePromoRow(promo, {
     subtotal: params.subtotal,
     vatAmount: params.vatAmount,
@@ -694,6 +761,9 @@ export const promoCodeUpdate = defineCommand({
     }
     if (nextKind === 'fixed' && !nextCurrency) {
       throw new DomainError('VALIDATION', 422, 'Giảm theo số tiền cố định cần chọn đơn vị tiền tệ');
+    }
+    if ((nextMinOrder !== null || nextMaxDiscount !== null) && !nextCurrency) {
+      throw new DomainError('VALIDATION', 422, 'Cần chọn đơn vị tiền tệ khi đặt giá trị đơn tối thiểu hoặc mức giảm tối đa');
     }
     if (nextCurrency !== null && nextCurrency !== existing.currency) {
       const exists = await ctx.trx
@@ -925,14 +995,21 @@ export const promoCodePreview = defineQuery({
         netSubtotal: sub,
       };
     }
-    const partyActiveUses = input.partyId ? await countPartyActiveUses(ctx, promo.id, input.partyId) : 0;
-    const verdict = validatePromoRow(promo, {
-      subtotal: sub,
-      vatAmount: input.vatAmount ? money(input.vatAmount).toFixed() : '0',
-      currency: input.currency,
-      partyActiveUses,
-      now: new Date(),
-    });
+    const now = new Date();
+    const [partyActiveUses, expiredQuoteHolds] = await Promise.all([
+      input.partyId ? countPartyActiveUses(ctx, promo.id, input.partyId, now) : Promise.resolve(0),
+      countExpiredQuoteHolds(ctx, promo.id, now),
+    ]);
+    const verdict = validatePromoRow(
+      { ...promo, redemption_count: Math.max(0, promo.redemption_count - expiredQuoteHolds) },
+      {
+        subtotal: sub,
+        vatAmount: input.vatAmount ? money(input.vatAmount).toFixed() : '0',
+        currency: input.currency,
+        partyActiveUses,
+        now,
+      },
+    );
     if (!verdict.ok) {
       return {
         valid: false,
