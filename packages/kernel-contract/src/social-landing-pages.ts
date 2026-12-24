@@ -8,6 +8,9 @@ export const LANDING_PAGE_SLUG = /^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/;
 export const LANDING_PAGE_MAX_PUBLISHED = 25;
 export const LANDING_PAGE_BENEFITS_MAX = 8;
 export const LANDING_PAGE_FAQS_MAX = 8;
+export const LANDING_PAGE_CATALOG_ITEMS_MAX = 12;
+export const LANDING_PAGE_CATALOG_MAX_QTY_MIN = 1;
+export const LANDING_PAGE_CATALOG_MAX_QTY_MAX = 999;
 
 export const LANDING_PAGE_STATUSES = ['draft', 'published', 'archived'] as const;
 export type LandingPageStatus = (typeof LANDING_PAGE_STATUSES)[number];
@@ -17,6 +20,15 @@ export type LandingPageAccent = (typeof LANDING_PAGE_ACCENTS)[number];
 
 export const LANDING_PAGE_SUBMISSION_STATUSES = ['queued', 'processed', 'failed'] as const;
 export type LandingPageSubmissionStatus = (typeof LANDING_PAGE_SUBMISSION_STATUSES)[number];
+
+export const LANDING_PAGE_SUBMISSION_KINDS = ['lead', 'order'] as const;
+export type LandingPageSubmissionKind = (typeof LANDING_PAGE_SUBMISSION_KINDS)[number];
+
+export const LANDING_PAGE_CATALOG_SOURCE_KINDS = ['quote_preset', 'stock_item', 'custom'] as const;
+export type LandingPageCatalogSourceKind = (typeof LANDING_PAGE_CATALOG_SOURCE_KINDS)[number];
+
+export const LANDING_PAGE_CATALOG_VAT_RATES = ['0%', '5%', '8%', '10%', 'exempt'] as const;
+export type LandingPageCatalogVatRate = (typeof LANDING_PAGE_CATALOG_VAT_RATES)[number];
 
 export const LANDING_PAGE_FIELD_MODES = ['required', 'optional', 'hidden'] as const;
 export type LandingPageFieldMode = (typeof LANDING_PAGE_FIELD_MODES)[number];
@@ -57,6 +69,112 @@ export const zLandingPageFaq = z.strictObject({
 });
 export type LandingPageFaq = z.infer<typeof zLandingPageFaq>;
 
+const zPositiveUnitPrice = z
+  .string()
+  .trim()
+  .regex(/^\d{1,16}(?:\.\d{1,4})?$/, 'positive decimal price with up to 4 decimals')
+  .refine((v) => /^(?:0*[1-9]\d*(?:\.\d+)?|0+\.0*[1-9]\d*)$/.test(v), 'unitPrice must be greater than 0');
+
+export const zLandingPageCatalogItem = z.strictObject({
+  id: zId,
+  sortOrder: z.number().int().min(0).max(LANDING_PAGE_CATALOG_ITEMS_MAX - 1),
+  sourceKind: z.enum(LANDING_PAGE_CATALOG_SOURCE_KINDS),
+  sourceId: zId.nullable(),
+  displayTitle: zSafeText(1, 160),
+  description: zSafeText(0, 400).nullable(),
+  unit: zSafeText(1, 30).nullable(),
+  mediaFileId: zId.nullable(),
+  unitPrice: zPositiveUnitPrice,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  vatRate: z.enum(LANDING_PAGE_CATALOG_VAT_RATES),
+  maxQty: z.number().int().min(LANDING_PAGE_CATALOG_MAX_QTY_MIN).max(LANDING_PAGE_CATALOG_MAX_QTY_MAX),
+  active: z.boolean(),
+});
+export type LandingPageCatalogItem = z.infer<typeof zLandingPageCatalogItem>;
+
+export const zLandingPageCatalogItemInput = z
+  .strictObject({
+    id: zId.optional(),
+    sourceKind: z.enum(LANDING_PAGE_CATALOG_SOURCE_KINDS),
+    sourceId: zId.nullable().optional(),
+    displayTitle: zSafeText(1, 160),
+    description: zSafeText(0, 400).nullable().optional(),
+    unit: zSafeText(1, 30).nullable().optional(),
+    mediaFileId: zId.nullable().optional(),
+    unitPrice: zPositiveUnitPrice,
+    currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default('VND'),
+    vatRate: z.enum(LANDING_PAGE_CATALOG_VAT_RATES).default('0%'),
+    maxQty: z.number().int().min(LANDING_PAGE_CATALOG_MAX_QTY_MIN).max(LANDING_PAGE_CATALOG_MAX_QTY_MAX).default(10),
+    active: z.boolean().default(true),
+  })
+  .superRefine((v, ctx) => {
+    if (v.sourceKind === 'custom' && v.sourceId != null) {
+      ctx.addIssue({ code: 'custom', message: 'custom catalog items must not set sourceId', path: ['sourceId'] });
+    }
+    if (v.sourceKind !== 'custom' && v.sourceId == null) {
+      ctx.addIssue({ code: 'custom', message: 'sourceId is required for quote_preset or stock_item', path: ['sourceId'] });
+    }
+  });
+export type LandingPageCatalogItemInput = z.infer<typeof zLandingPageCatalogItemInput>;
+
+export const zLandingPageCatalogSaveInput = z
+  .strictObject({
+    pageId: zId,
+    catalogEnabled: z.boolean().optional(),
+    checkoutCtaLabel: zSafeText(0, 60).nullable().optional(),
+    items: z.array(zLandingPageCatalogItemInput).max(LANDING_PAGE_CATALOG_ITEMS_MAX),
+  })
+  .superRefine((v, ctx) => {
+    const currencies = new Set(v.items.filter((i) => i.active).map((i) => i.currency));
+    if (currencies.size > 1) {
+      ctx.addIssue({ code: 'custom', message: 'all active catalog items on a page must share one currency', path: ['items'] });
+    }
+  });
+export type LandingPageCatalogSaveInput = z.infer<typeof zLandingPageCatalogSaveInput>;
+
+export const zLandingPageCatalogSourceItem = z.strictObject({
+  sourceKind: z.enum(['quote_preset', 'stock_item']),
+  sourceId: zId,
+  displayTitle: z.string(),
+  description: z.string().nullable(),
+  unit: z.string().nullable(),
+  unitPrice: z.string().nullable(),
+  currency: z.string(),
+  vatRate: z.enum(LANDING_PAGE_CATALOG_VAT_RATES),
+  sku: z.string().nullable(),
+});
+export type LandingPageCatalogSourceItem = z.infer<typeof zLandingPageCatalogSourceItem>;
+
+export const zLandingPageCatalogSourcesOutput = z.strictObject({
+  crmEnabled: z.boolean(),
+  financeEnabled: z.boolean(),
+  presets: z.array(zLandingPageCatalogSourceItem),
+  stockItems: z.array(zLandingPageCatalogSourceItem),
+});
+export type LandingPageCatalogSourcesOutput = z.infer<typeof zLandingPageCatalogSourcesOutput>;
+
+export const zLandingPageCatalogCopyDraftInput = z.strictObject({
+  pageId: zId,
+  language: z.enum(['vi', 'en']).default('vi'),
+});
+export type LandingPageCatalogCopyDraftInput = z.infer<typeof zLandingPageCatalogCopyDraftInput>;
+
+export const zLandingPageCatalogCopyDraftContent = z.strictObject({
+  offerTitle: zSafeText(1, 120),
+  offerHighlight: zSafeText(1, 120),
+  offerNote: zSafeText(1, 300),
+  checkoutCtaLabel: zSafeText(1, 60),
+  faqs: z.array(zLandingPageFaq).min(2).max(4),
+  tainted: z.literal(true),
+});
+export type LandingPageCatalogCopyDraftContent = z.infer<typeof zLandingPageCatalogCopyDraftContent>;
+
+export const zLandingPageCatalogCopyDraftOutput = z.strictObject({
+  state: z.enum(LANDING_PAGE_AI_STATES),
+  draft: zLandingPageCatalogCopyDraftContent.nullable(),
+});
+export type LandingPageCatalogCopyDraftOutput = z.infer<typeof zLandingPageCatalogCopyDraftOutput>;
+
 export const zLandingPageSummary = z.strictObject({
   id: zId,
   slug: z.string(),
@@ -70,12 +188,16 @@ export const zLandingPageSummary = z.strictObject({
   emailSequenceId: zId.nullable(),
   webChatEnabled: z.boolean(),
   allowPromoCode: z.boolean(),
+  catalogEnabled: z.boolean(),
+  checkoutCtaLabel: z.string().nullable(),
+  catalogItemCount: z.number().int().min(0),
   tainted: z.boolean(),
   publishedAt: z.string().nullable(),
   archivedAt: z.string().nullable(),
   updatedAt: z.string(),
   createdAt: z.string(),
   submissionCount: z.number().int().min(0),
+  orderCount: z.number().int().min(0),
   dealCount: z.number().int().min(0),
   emailEnrolledCount: z.number().int().min(0),
 });
@@ -93,6 +215,7 @@ export const zLandingPageDetail = zLandingPageSummary.extend({
   thankYouMessage: z.string().nullable(),
   formFields: zLandingPageFormFields,
   emailConsentLabel: z.string().nullable(),
+  catalogItems: z.array(zLandingPageCatalogItem),
 });
 export type LandingPageDetail = z.infer<typeof zLandingPageDetail>;
 
@@ -118,6 +241,8 @@ export const zLandingPageCreateInput = z.strictObject({
   emailConsentLabel: zSafeText(0, 240).nullable().optional(),
   webChatEnabled: z.boolean().optional(),
   allowPromoCode: z.boolean().optional(),
+  catalogEnabled: z.boolean().optional(),
+  checkoutCtaLabel: zSafeText(0, 60).nullable().optional(),
   tainted: z.boolean().optional(),
 });
 export type LandingPageCreateInput = z.infer<typeof zLandingPageCreateInput>;
@@ -145,6 +270,8 @@ export const zLandingPageUpdateInput = z.strictObject({
   emailConsentLabel: zSafeText(0, 240).nullable().optional(),
   webChatEnabled: z.boolean().optional(),
   allowPromoCode: z.boolean().optional(),
+  catalogEnabled: z.boolean().optional(),
+  checkoutCtaLabel: zSafeText(0, 60).nullable().optional(),
   tainted: z.boolean().optional(),
 });
 export type LandingPageUpdateInput = z.infer<typeof zLandingPageUpdateInput>;
@@ -170,6 +297,7 @@ export const zLandingPageSubmissionLinkInput = z.strictObject({
   conversationId: zId.nullable().optional(),
   partyId: zId.nullable().optional(),
   dealId: zId.nullable().optional(),
+  salesOrderId: zId.nullable().optional(),
   emailContactPointId: zId.nullable().optional(),
   emailEnrollmentId: zId.nullable().optional(),
   status: z.enum(LANDING_PAGE_SUBMISSION_STATUSES).optional(),
@@ -179,10 +307,12 @@ export type LandingPageSubmissionLinkInput = z.infer<typeof zLandingPageSubmissi
 export const zLandingPageSubmissionItem = z.strictObject({
   id: zId,
   pageId: zId,
+  submissionKind: z.enum(LANDING_PAGE_SUBMISSION_KINDS),
   status: z.enum(LANDING_PAGE_SUBMISSION_STATUSES),
   conversationId: zId.nullable(),
   partyId: zId.nullable(),
   dealId: zId.nullable(),
+  salesOrderId: zId.nullable(),
   emailEnrollmentId: zId.nullable(),
   promoCodeId: zId.nullable(),
   consentVersion: z.string(),
@@ -248,5 +378,8 @@ export const socialLandingPagesContract = {
   submissions: oc
     .input(z.strictObject({ pageId: zId, limit: z.number().int().min(1).max(100).optional() }))
     .output(z.strictObject({ items: z.array(zLandingPageSubmissionItem) })),
+  catalogSave: oc.input(zLandingPageCatalogSaveInput).output(z.strictObject({ page: zLandingPageDetail })),
+  catalogSources: oc.input(z.strictObject({})).output(zLandingPageCatalogSourcesOutput),
+  catalogCopyDraft: oc.input(zLandingPageCatalogCopyDraftInput).output(zLandingPageCatalogCopyDraftOutput),
   draft: oc.input(zLandingPageDraftInput).output(zLandingPageDraftOutput),
 };

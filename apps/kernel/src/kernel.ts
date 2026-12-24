@@ -260,7 +260,7 @@ export interface KernelAdapters {
   // The AI invoice reader; null runs without AI (e-invoice XML still works, PDF and images do not).
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
-  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'draftLandingPage' | 'draftPromoCopy'>>) | null;
+  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftPromoCopy'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, dynamic segment filters, and sequence funnel summaries (Email plan E9, #546, #8770, #8944, #8946, #10762); null runs without AI drafting.
   emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
@@ -2005,6 +2005,7 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.summary ? { summary: writer.summary.bind(writer) } : {}),
     ...(writer.triageListening ? { triageListening: writer.triageListening.bind(writer) } : {}),
     ...(writer.draftLandingPage ? { draftLandingPage: writer.draftLandingPage.bind(writer) } : {}),
+    ...(writer.draftLandingCatalogCopy ? { draftLandingCatalogCopy: writer.draftLandingCatalogCopy.bind(writer) } : {}),
     ...(writer.draftPromoCopy ? { draftPromoCopy: writer.draftPromoCopy.bind(writer) } : {}),
     ...(writer.suggestLabels ? { suggestLabels: writer.suggestLabels.bind(writer) } : {}),
     ...(writer.analyzeInboxBottlenecks ? { analyzeInboxBottlenecks: writer.analyzeInboxBottlenecks.bind(writer) } : {}),

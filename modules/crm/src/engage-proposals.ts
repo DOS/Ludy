@@ -28,7 +28,7 @@ import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 import { assertNothingCollected, createSalesOrderLinkInTx } from './order-payments.ts';
-import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
+import { salesOrderCancel, salesOrderConfirm, salesOrderDeliver } from './sales-orders.ts';
 
 export const quoteSendApproved = defineCommand({
   name: 'crm.quote.send_approved',
@@ -511,7 +511,26 @@ export const salesOrderDeliverApproved = defineCommand({
   },
 });
 
-// Proposal-only twin for cancelling a confirmed sales order (#8176, e.g. after GHN returned/cancelled/lost):
+// Proposal-only twin for confirming a self-service landing-page sales order (#12504, Wave G1):
+// Dy proposes confirmation with the order's version; a human approves before crm.sales_order.confirm runs.
+export const salesOrderConfirmApproved = defineCommand({
+  name: 'crm.sales_order.confirm_approved',
+  input: zApprovedCall(salesOrderConfirm.input),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'crm.sales_order_confirm',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const confirmed = await ctx.run<Record<string, unknown>>('crm.sales_order.confirm', input.payload);
+    ctx.audit({ approved_command: 'crm.sales_order.confirm' });
+    return confirmed;
+  },
+});
+
+// Proposal-only twin for cancelling a confirmed or pending sales order (#8176, #12504):
 // Dy proposes with a reason; a person approves before crm.sales_order.cancel runs with the order's version check.
 export const salesOrderCancelApproved = defineCommand({
   name: 'crm.sales_order.cancel_approved',
@@ -778,6 +797,7 @@ export const crmEngageProposalCommands = [
   whatsappTemplateSendApproved,
   orderShipmentCreateApproved,
   salesOrderDeliverApproved,
+  salesOrderConfirmApproved,
   salesOrderCancelApproved,
   customFieldFillApproved,
 ];

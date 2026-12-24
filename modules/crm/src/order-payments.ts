@@ -158,7 +158,7 @@ function buildLocalOrderVietQr(params: {
     });
     return parsed.success ? parsed.data : null;
   }
-  if (params.status !== 'confirmed') return null;
+  if (params.status !== 'confirmed' && params.status !== 'pending_confirmation') return null;
   if (!params.financeInfo || params.financeInfo.hasPartialCollection) return null;
   for (const candidate of params.financeInfo.bankCandidates) {
     const bankCode = candidate.bankCode.trim().toUpperCase();
@@ -200,8 +200,8 @@ export async function createSalesOrderLinkInTx(
     .forUpdate()
     .executeTakeFirst();
   if (!order) throw orderNotFound();
-  if (order.status !== 'confirmed') {
-    throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ tạo được liên kết thanh toán và theo dõi cho đơn hàng đang xác nhận');
+  if (order.status !== 'confirmed' && order.status !== 'pending_confirmation') {
+    throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ tạo được liên kết thanh toán và theo dõi cho đơn hàng đang hoạt động');
   }
 
   // Lazily allocate a unique LDYDH transfer code for legacy VND confirmed orders created before #12303.
@@ -463,7 +463,7 @@ export const salesOrderPaymentInfo = defineQuery({
       paymentPaidSource: (order.payment_paid_source as SalesOrderPaymentPaidSource | null) ?? null,
       paymentPaidAmount: order.payment_paid_amount !== null ? money(order.payment_paid_amount).toFixed() : null,
       bankNote:
-        order.status === 'confirmed' && effectiveStatusForQr === 'unpaid' && mayAskToPay
+        (order.status === 'confirmed' || order.status === 'pending_confirmation') && effectiveStatusForQr === 'unpaid' && mayAskToPay
           ? (setting?.bank_note ?? null)
           : null,
       vietQr,
@@ -498,9 +498,9 @@ export const salesOrderSyncPaymentMatches = defineCommand({
     for (let page = 0; page < maxPages; page += 1) {
       let query = ctx.trx
         .selectFrom('ludy_crm.sales_order')
-        .select(['id', 'issuer_entity_id', 'quote_id', 'payment_code', 'total', 'currency', 'confirmed_at'])
+        .select(['id', 'issuer_entity_id', 'quote_id', 'payment_code', 'total', 'currency', 'confirmed_at', 'created_at', 'source_channel'])
         .where('org_id', '=', ctx.orgId)
-        .where('status', '=', 'confirmed')
+        .where('status', 'in', ['pending_confirmation', 'confirmed'])
         .where('currency', '=', 'VND')
         .where('payment_code', 'is not', null)
         .where('payment_status', '=', 'unpaid');
@@ -556,7 +556,7 @@ export const salesOrderSyncPaymentMatches = defineCommand({
             ...(quotePaymentCode ? { quotePaymentCode } : {}),
             total,
             currency: 'VND' as const,
-            confirmedOn: vietnamDayOf(row.confirmed_at),
+            confirmedOn: vietnamDayOf(row.source_channel === 'landing_page' ? row.created_at : row.confirmed_at),
           },
         ];
       });
@@ -588,7 +588,7 @@ export const salesOrderSyncPaymentMatches = defineCommand({
             .forUpdate()
             .executeTakeFirst();
           if (!locked) continue;
-          if (locked.status !== 'confirmed' || locked.payment_status !== 'unpaid') continue;
+          if ((locked.status !== 'confirmed' && locked.status !== 'pending_confirmation') || locked.payment_status !== 'unpaid') continue;
           if (locked.currency !== 'VND' || locked.payment_code === null) continue;
           if (!money(match.amount).equals(money(locked.total))) continue;
           if (
@@ -769,8 +769,8 @@ export const salesOrderDismissPaymentProposal = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw orderNotFound();
-    if (order.status !== 'confirmed') {
-      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Chỉ xử lý đề xuất thanh toán trên đơn hàng đang xác nhận');
+    if (order.status !== 'confirmed' && order.status !== 'pending_confirmation') {
+      throw new DomainError('ORDER_PAYMENT_NOT_ALLOWED', 409, 'Chỉ xử lý đề xuất thanh toán trên đơn hàng đang hoạt động');
     }
     if (order.version !== input.version) {
       throw new DomainError('STALE_VERSION', 409, 'Đơn hàng này vừa được người khác cập nhật; hãy tải lại để xem bản mới');
@@ -848,6 +848,9 @@ export const salesOrderPaymentReminderSource = defineQuery({
       .where('id', '=', input.orderId)
       .executeTakeFirst();
     if (!order) throw orderNotFound();
+    if (order.status === 'pending_confirmation') {
+      throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Đơn hàng đang chờ xác nhận; hãy xác nhận đơn hàng trước khi soạn nhắc thanh toán');
+    }
     if (order.status !== 'confirmed') {
       throw new DomainError('ORDER_CANCELLED', 409, 'Không soạn nhắc thanh toán cho đơn hàng đã hủy');
     }
