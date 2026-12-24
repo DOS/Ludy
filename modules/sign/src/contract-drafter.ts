@@ -413,6 +413,14 @@ export function addMonthsToIsoDate(isoDate: string, months: number): string | nu
   return target.toISOString().slice(0, 10);
 }
 
+const INTERNAL_TEAM_KINDS: ReadonlySet<SignStarterTemplateKind> = new Set([
+  'internal_advance_request',
+  'employee_asset_handover',
+  'internal_employee_nda',
+  'company_handbook_ack',
+  'internal_signing_auth',
+]);
+
 export function buildDeterministicStarterVariables(
   input: DeterministicStarterVariablesInput,
 ): SignContractDraftVariables {
@@ -430,7 +438,10 @@ export function buildDeterministicStarterVariables(
   const contactCompanyClean = input.crmContact?.companyName
     ? neutralizeContractInputText(input.crmContact.companyName)
     : '';
-  const partyBName = contactCompanyClean || contactNameClean || 'Đối tác / Khách hàng (Bên B)';
+  const defaultPartyBFallback = INTERNAL_TEAM_KINDS.has(input.kind)
+    ? 'Nhân viên (Bên B)'
+    : 'Đối tác / Khách hàng (Bên B)';
+  const partyBName = contactCompanyClean || contactNameClean || defaultPartyBFallback;
   const partyBRep = contactCompanyClean && contactNameClean ? contactNameClean : null;
   const partyBTaxCode = input.crmContact?.taxCode ? neutralizeContractInputText(input.crmContact.taxCode) : null;
   const partyBAddress = input.crmContact?.address ? neutralizeContractInputText(input.crmContact.address) : null;
@@ -438,16 +449,15 @@ export function buildDeterministicStarterVariables(
   const defaultExpiryMonths =
     input.kind === 'office_house_lease' || input.kind === 'business_cooperation'
       ? 12
-      : input.kind === 'internal_employee_nda'
-        ? 24
-        : input.kind === 'acceptance_minutes' ||
-            input.kind === 'liquidation_minutes' ||
-            input.kind === 'combined_acceptance_liquidation' ||
-            input.kind === 'internal_advance_request' ||
-            input.kind === 'employee_asset_handover' ||
-            input.kind === 'company_handbook_ack'
-          ? null
-          : 6;
+      : input.kind === 'acceptance_minutes' ||
+          input.kind === 'liquidation_minutes' ||
+          input.kind === 'combined_acceptance_liquidation' ||
+          input.kind === 'internal_advance_request' ||
+          input.kind === 'employee_asset_handover' ||
+          input.kind === 'internal_employee_nda' ||
+          input.kind === 'company_handbook_ack'
+        ? null
+        : 6;
   const expiryDate = defaultExpiryMonths ? addMonthsToIsoDate(todayIso, defaultExpiryMonths) : null;
 
   return {
@@ -1184,9 +1194,11 @@ export function renderStarterContractPdf(
   const nameStartY = boxBottom - 14;
   leftNameLines.forEach((line, idx) => drawCenteredColLine(leftX, nameStartY - idx * 12, line, 'bold', 9));
   rightNameLines.forEach((line, idx) => drawCenteredColLine(rightX, nameStartY - idx * 12, line, 'bold', 9));
-  const textTagY = Math.max(MARGIN + 20, nameStartY - maxNameRows * 12);
-  cursor.page.text(leftX + 16, textTagY, '{{text, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
-  cursor.page.text(rightX + 16, textTagY, '{{text, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+  if (INTERNAL_TEAM_KINDS.has(input.templateKind)) {
+    const textTagY = Math.max(MARGIN + 20, nameStartY - maxNameRows * 12);
+    cursor.page.text(leftX + 16, textTagY, '{{text, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+    cursor.page.text(rightX + 16, textTagY, '{{text, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
+  }
 
   const totalPages = cursor.doc.pages.length;
   const footerLeft = `${partyAName} - ${meta.labelVi} (${contractRef})`;
@@ -1561,9 +1573,6 @@ export function renderFollowupContractPdf(
   const nameStartY = boxBottom - 14;
   leftNameLines.forEach((line, idx) => drawCenteredColLine(leftX, nameStartY - idx * 12, line, 'bold', 9));
   rightNameLines.forEach((line, idx) => drawCenteredColLine(rightX, nameStartY - idx * 12, line, 'bold', 9));
-  const textTagY = Math.max(MARGIN + 20, nameStartY - maxNameRows * 12);
-  cursor.page.text(leftX + 16, textTagY, '{{text, r1}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
-  cursor.page.text(rightX + 16, textTagY, '{{text, r2}}', { weight: 'regular', size: 8, color: SIGN_TAG_INK });
 
   const totalPages = cursor.doc.pages.length;
   const footerLeft = `${orgName} - ${meta.labelVi} (${docRef})`;

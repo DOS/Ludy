@@ -716,28 +716,27 @@ export function ContractDrafterDialog({
             ) : null}
           </div>
 
-          <div className="space-y-2">
-            <div
-              className="flex flex-wrap gap-1.5"
-              role="group"
-              aria-label={t('categoryFilterLabel')}
-              data-testid="drafter-category-bar"
-            >
-              {DRAFTER_CATEGORY_ORDER.map((cat) => (
-                <Button
-                  key={cat}
-                  type="button"
-                  size="sm"
-                  variant={categoryFilter === cat ? 'default' : 'outline'}
-                  className="min-h-11 shrink-0 md:min-h-9"
-                  aria-pressed={categoryFilter === cat}
-                  onClick={() => handleCategoryChange(cat)}
-                  data-testid={`drafter-category-${cat}`}
-                >
-                  {t(drafterCategoryLabelKey(cat))}
-                </Button>
-              ))}
-            </div>
+          <div
+            className="flex flex-wrap gap-1.5"
+            role="group"
+            aria-label={t('categoryFilterLabel')}
+            data-testid="drafter-category-bar"
+          >
+            {DRAFTER_CATEGORY_ORDER.map((cat) => (
+              <Button
+                key={cat}
+                type="button"
+                size="sm"
+                variant={categoryFilter === cat ? 'default' : 'outline'}
+                className="min-h-11 shrink-0 md:min-h-9"
+                aria-pressed={categoryFilter === cat}
+                onClick={() => handleCategoryChange(cat)}
+                data-testid={`drafter-category-${cat}`}
+              >
+                {t(drafterCategoryLabelKey(cat))}
+              </Button>
+            ))}
+          </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
@@ -818,7 +817,6 @@ export function ContractDrafterDialog({
                 </p>
               ) : null}
             </div>
-          </div>
           </div>
 
           <CrmPartyAutofillBar

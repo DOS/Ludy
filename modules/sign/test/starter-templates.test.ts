@@ -275,7 +275,8 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
         expect(fullText).toContain('Bộ luật Lao động 2019');
       } else if (kind === 'internal_employee_nda') {
         expect(fullText).toContain('bảo mật');
-        expect(vars.expiryDate).toBe('2028-12-24');
+        expect(fullText).toContain('24 tháng');
+        expect(vars.expiryDate).toBeNull();
       } else if (kind === 'company_handbook_ack') {
         expect(fullText).toContain('Nội quy');
       } else if (kind === 'internal_signing_auth') {
