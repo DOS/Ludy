@@ -645,9 +645,10 @@ export function QuoteEditor({
     if (bad >= 0) return;
     save.mutate(buildSavePayload());
   };
-  const saveErrorCode = typeof (save.error as { code?: unknown } | null)?.code === 'string'
-    ? (save.error as { code: string }).code
-    : '';
+  const saveErrorCode =
+    save.error && typeof save.error === 'object' && 'code' in save.error && typeof save.error.code === 'string'
+      ? save.error.code
+      : '';
   const canRemovePromoAndSave = !readOnly && Boolean(quote.promoCode) && saveErrorCode.startsWith('PROMO_');
   const others = (earlier.data?.items ?? []).filter(
     (q) => q.id !== quote.id && q.lineCount > 0 && (q.currency ?? orgBaseCurrency) === quoteCurrency,

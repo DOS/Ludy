@@ -146,7 +146,7 @@ export function computePromoDiscount(params: {
 
 type PromoValidationResult =
   | { ok: true; computed: ComputedPromoDiscount }
-  | { ok: false; code: string; status: number; message: string };
+  | { ok: false; code: string; status: DomainError['status']; message: string };
 
 export function validatePromoRow(
   promo: Pick<
@@ -323,7 +323,7 @@ export async function reservePromoCode(
     currency: string;
     subtotal: string;
     vatAmount: string;
-    excludeQuoteId?: string | null;
+    excludeQuoteId?: string | null | undefined;
   },
 ): Promise<{ promoCodeId: string; code: string; discountAmount: string; total: string }> {
   const normalized = normalizePromoCode(params.code);
@@ -453,7 +453,7 @@ export async function claimPromoRedemption(
     subtotal: string;
     vatAmount: string;
     appliedBy: string;
-    excludeQuoteId?: string | null;
+    excludeQuoteId?: string | null | undefined;
   },
 ): Promise<{ promoCodeId: string; code: string; discountAmount: string; total: string }> {
   const reserved = await reservePromoCode(ctx, {
@@ -545,7 +545,7 @@ export async function recomputeQuotePromoAfterSave(
     subtotal: string;
     vatAmount: string;
     promoCodeId: string;
-    excludeQuoteId?: string | null;
+    excludeQuoteId?: string | null | undefined;
   },
 ): Promise<{ promoCodeId: string; code: string; discountAmount: string; total: string }> {
   const promo = await ctx.trx
@@ -607,7 +607,7 @@ export async function assertQuotePromoStillValid(
     subtotal: string;
     vatAmount: string;
     promoCodeId: string;
-    excludeQuoteId?: string | null;
+    excludeQuoteId?: string | null | undefined;
   },
 ): Promise<void> {
   const promo = await ctx.trx

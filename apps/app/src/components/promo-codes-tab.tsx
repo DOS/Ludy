@@ -481,13 +481,13 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
               size="sm"
               className={PHONE_TARGET}
               loading={draftCopyMutation.isPending}
-              disabled={aiGoal.trim().length < 3 || listQuery.data?.aiStopped}
+              disabled={aiGoal.trim().length < 3 || listQuery.data?.pages[0]?.aiStopped}
               onClick={() => draftCopyMutation.mutate()}
               data-testid="promo-ai-submit"
             >
               {t('aiGenerate')}
             </Button>
-            {listQuery.data?.aiStopped && (
+            {listQuery.data?.pages[0]?.aiStopped && (
               <span className="text-xs text-muted-foreground">{t('aiState.paused')}</span>
             )}
           </div>
