@@ -1147,8 +1147,31 @@ describe('click-only @Vy compliance, mobile hygiene, runtime wipe, and VI/EN i18
       'utf8',
     );
 
-    // Must not call runProjectSubcontractsAdvisorOnServer inside useEffect
-    expect(advisorSrc).not.toMatch(/useEffect\([\s\S]*?runProjectSubcontractsAdvisorOnServer/);
+    // Must not call runProjectSubcontractsAdvisorOnServer or handleRunAdvisor inside any useEffect block
+    const useEffectBlocks: string[] = [];
+    for (const match of advisorSrc.matchAll(/\buseEffect\s*\(/g)) {
+      const start = match.index ?? 0;
+      let depth = 0;
+      let end = start;
+      for (let i = start; i < advisorSrc.length; i += 1) {
+        const ch = advisorSrc[i];
+        if (ch === '(') depth += 1;
+        else if (ch === ')') {
+          depth -= 1;
+          if (depth === 0) {
+            end = i + 1;
+            break;
+          }
+        }
+      }
+      useEffectBlocks.push(advisorSrc.slice(start, end));
+    }
+    expect(useEffectBlocks.length).toBeGreaterThan(0);
+    for (const block of useEffectBlocks) {
+      expect(block).not.toContain('runProjectSubcontractsAdvisorOnServer');
+      expect(block).not.toContain('handleRunAdvisor');
+    }
+    expect(advisorSrc.match(/runProjectSubcontractsAdvisorOnServer\s*\(/g)).toHaveLength(1);
     expect(sheetSrc).not.toContain('runProjectSubcontractsAdvisorOnServer');
     expect(advisorSrc).toContain('sharePort.copyText(');
 
