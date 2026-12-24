@@ -431,6 +431,8 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       ['Cam kết thanh toán 50 triệu 2 bên thống nhất', '50000000', 'VND', false],
       ['Thanh toán 1 triệu 500 nghìn đồng', '1500000', 'VND', false],
       ['Cam kết thanh toán 1 tỷ rưỡi', '1500000000', 'VND', false],
+      ['Cam kết thanh toán 2 triệu rưởi', '2500000', 'VND', false],
+      ['Khách cam kết thanh toán 1 tỷ 2 sau khi nghiệm thu', '1200000000', 'VND', false],
       ['Khách đợt 1 đồng ý thanh toán 50 triệu', '50000000', 'VND', false],
       ['Khách cam kết thanh toán đợt 1 500 triệu', '500000000', 'VND', false],
       ['Khách cam kết thanh toán đợt 2 300 triệu', '300000000', 'VND', false],
@@ -462,6 +464,9 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(parseMeetingMoneyAmount('Đặt cọc 2tr50')).toBeNull();
       expect(parseMeetingMoneyAmount('Đặt cọc 1,5tr2')).toBeNull();
       expect(parseMeetingMoneyAmount('Cam kết thanh toán 1 tỷ 250')).toBeNull();
+      expect(parseMeetingMoneyAmount('Cam kết thanh toán 1 tỷ 250 sau khi nghiệm thu')).toBeNull();
+      expect(parseMeetingMoneyAmount('Cam kết thanh toán 1 tỷ hai trăm triệu')).toBeNull();
+      expect(parseMeetingMoneyAmount('Cam kết thanh toán 1 tỷ 2 trăm triệu')).toBeNull();
       expect(parseMeetingMoneyAmount('Cam kết thanh toán 1,250 triệu')).toBeNull();
       expect(parseMeetingMoneyAmount('Thanh toán 1e6 VND')).toBeNull();
       expect(parseMeetingMoneyAmount('Thanh toán 25..000 đ')).toBeNull();
@@ -494,6 +499,9 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(extractPaymentDueDate('Thanh toán trước 10/12-2026', '2026-12-24')).toBeNull();
       expect(extractPaymentDueDate('Thanh toán đợt 1/3 giá trị hợp đồng', '2026-12-24')).toBeNull();
       expect(extractPaymentDueDate('Đặt cọc 1/2 giá trị hợp đồng', '2026-12-24')).toBeNull();
+      expect(extractPaymentDueDate('Khách sẽ trả trước 1/3 giá trị hợp đồng', '2026-12-24')).toBeNull();
+      expect(extractPaymentDueDate('Khách sẽ trả trước 1/3', '2026-12-24')).toBeNull();
+      expect(extractPaymentDueDate('Khách sẽ trả trước ngày 1/3', '2026-12-24')).toBe('2027-03-01');
     });
   });
 
@@ -889,6 +897,44 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(dongAndServiceFees.promises[2]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
       expect(dongAndServiceFees.promises[3]).toMatchObject({ amount: '50000000', currency: 'VND', dueDate: '2026-12-30' });
       expect(dongAndServiceFees.promises[4]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+
+      // Cross-clause additive fee fails closed, per-clause reminder does not drop real commitment,
+      // conditional "mới" keeps future commitment, and prepayment fraction "trả trước 1/3" never overrides whenDate.
+      const clauseGuards = extractMeetingPaymentPromises({
+        results: makeResults({
+          published: {
+            id: RESULT_ID_PUB,
+            feature: 'meetings.summary',
+            stage: 'published',
+            summary: '',
+            decisions: [
+              'Khách cam kết thanh toán 50 triệu, phí vận chuyển 2 triệu trước 30/12/2026',
+              'Khách cam kết thanh toán 50 triệu trước 30/12/2026; gửi email nhắc nợ',
+              'Khách nghiệm thu xong mới thanh toán 50 triệu trước 30/12/2026',
+              'Khách sẽ trả trước 1/3 giá trị hợp đồng',
+            ],
+            tainted: false,
+            updatedAt: '2026-12-24T03:00:00.000Z',
+          },
+          items: [
+            makeItem({
+              id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9',
+              stage: 'published',
+              status: 'suggested',
+              title: 'Khách sẽ trả trước 1/3 giá trị hợp đồng',
+              whenDate: '2026-12-29',
+            }),
+          ],
+        }),
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(clauseGuards.promises).toHaveLength(4);
+      expect(clauseGuards.promises[0]).toMatchObject({ amount: null, dueDate: null });
+      expect(clauseGuards.promises[1]).toMatchObject({ amount: '50000000', dueDate: '2026-12-30' });
+      expect(clauseGuards.promises[2]).toMatchObject({ amount: '50000000', dueDate: '2026-12-30' });
+      // Deduplicated decision + action item with whenDate: fraction 1/3 is ignored so whenDate '2026-12-29' wins
+      expect(clauseGuards.promises[3]).toMatchObject({ amount: null, dueDate: '2026-12-29' });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {

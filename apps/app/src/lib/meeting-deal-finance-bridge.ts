@@ -782,12 +782,24 @@ const BANG_NON_CURRENCY_WORDS = new Set([
   'chu', 'so',
 ]);
 
-// Allowlisted deadline/connector words that may follow a spaced single-digit tenth shorthand ("1 tỷ 2 trước 30/12").
-// Fail-closed: any other following word (e.g. "50 triệu 2 bên thống nhất" or "50 triệu 2 ngày nữa") is NOT parsed as tenths.
+// Allowlisted deadline/connector words that may follow a spaced single-digit tenth shorthand ("1 tỷ 2 trước 30/12", "1 tỷ 2 sau khi nghiệm thu").
+// Fail-closed: any other following word that is not a count noun ("bên", "ngày", "đợt", "lần", "tháng") rejects the candidate rather than truncating.
 const SHORTHAND_ALLOWED_AFTER_DIGIT = new Set([
-  'truoc', 'vao', 'han', 'den', 'toi', 'cho', 'de', 'trong',
-  'khi', 'theo', 'by', 'before', 'on', 'due', 'until', 'for',
+  'truoc', 'sau', 'vao', 'han', 'den', 'toi', 'cho', 'de', 'trong',
+  'khi', 'theo', 'by', 'before', 'after', 'on', 'due', 'until', 'for',
 ]);
+
+// Count nouns that legitimately follow a standalone count after a scaled amount
+// (e.g. "50 triệu 2 bên thống nhất", "50 triệu 2 ngày nữa", "50 triệu 2 đợt") so the preceding amount stays intact.
+const COUNT_NOUN_AFTER_NUMBER = new Set([
+  'ben', 'ngay', 'dot', 'lan', 'thang', 'tuan', 'nam', 'quy',
+  'nguoi', 'goi', 'hang', 'muc', 'phan', 'buoi', 'cuoc', 'hop',
+  'sides', 'parties', 'days', 'months', 'weeks', 'years', 'installments', 'times',
+]);
+
+// Unresolved Vietnamese spelled-out number tails after a scale unit (e.g. "1 tỷ hai trăm triệu", "1 triệu năm trăm").
+const VI_NUMBER_WORD_TAIL_RE =
+  /^\s+(?:(?:m[oộ]t|hai|ba|b[oố]n|t[uư]|n[aă]m|l[aă]m|s[aá]u|b[aả]y|t[aá]m|ch[ií]n|m[uư][oờ]i)\s+(?:tr[aă]m|ch[uụ]c|m[uư][oơ]i|tri[eệ]u|ngh[iì]n|ng[aà]n)|(?:l[eẻ]|linh)\s+(?:m[oộ]t|hai|ba|b[oố]n|n[aă]m|s[aá]u|b[aả]y|t[aá]m|ch[ií]n|\d))(?![a-zA-Z\u00C0-\u024F\u1E00-\u1EFF])/iu;
 
 const TENTH_MULTIPLIER = money('0.1');
 
@@ -852,7 +864,7 @@ const COMPOUND_SEGMENT_RE = new RegExp(
   `^\\s*(?<segNum>${NUMBER_CORE})${NOT_NUM_CONT_AFTER}\\s*(?<segScale>${SCALE_UNIT_SRC})${NOT_LETTER_AFTER}`,
   'iu',
 );
-const COMPOUND_HALF_RE = /^\s+(?:rưỡi|ruoi)(?![a-zA-Z\u00C0-\u024F\u1E00-\u1EFF])/iu;
+const COMPOUND_HALF_RE = /^\s+(?:rư[ỡở]i|ruoi)(?![a-zA-Z\u00C0-\u024F\u1E00-\u1EFF])/iu;
 const TRAILING_CURRENCY_RE = new RegExp(`^\\s*(?<cur>${SUFFIX_CURRENCY_SRC})${NOT_LETTER_AFTER}`, 'iu');
 const TRAILING_UNKNOWN_ISO_RE = /^\s+([A-Z]{3})(?![a-zA-Z\u00C0-\u024F\u1E00-\u1EFF])/u;
 const TRAILING_SPACE_THOUSANDS_RE = /^\s+\d{3}(?!\d)/;
@@ -1037,23 +1049,39 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
             return Boolean(nextWord?.[1] && SHORTHAND_ALLOWED_AFTER_DIGIT.has(normalizeAsciiCorpus(nextWord[1])));
           };
 
+          const isCountNounFollower = (afterText: string): boolean => {
+            const nextWord = NEXT_WORD_RE.exec(afterText);
+            return Boolean(nextWord?.[1] && COUNT_NOUN_AFTER_NUMBER.has(normalizeAsciiCorpus(nextWord[1])));
+          };
+
           const spacedSingle = /^\s+(\d)(?!\d|[.,]\d|\/|:|%|h\b)/i.exec(rest);
-          if (base.isInteger() && spacedSingle) {
+          if (spacedSingle) {
             const afterDigit = rest.slice(spacedSingle[0].length);
-            if (isAllowedShorthandFollower(afterDigit)) {
+            if (base.isInteger() && isAllowedShorthandFollower(afterDigit)) {
               total = total.plus(money(spacedSingle[1]).times(TENTH_MULTIPLIER).times(lastMultiplier));
               cursor += spacedSingle[0].length;
               rest = text.slice(cursor);
               consumedCompound = true;
+            } else if (!isCountNounFollower(afterDigit)) {
+              // Reject unresolved spaced single-digit tails (e.g. "1 tỷ 2 trăm triệu", "1,5 tỷ 2") instead of truncating.
+              cursor += spacedSingle[0].length;
+              unresolvableScaleTail = true;
             }
           } else {
-            // Reject ambiguous spaced 2-3 digit tail after a scale unit when followed by end/punctuation/currency/deadline
-            // (e.g. "1 tỷ 250", "1 tỷ 250 trước 30/12") so we never emit a truncated partial amount.
+            // Reject unresolved spaced 2-3 digit tails (e.g. "1 tỷ 250 sau khi nghiệm thu", "1 tỷ 250")
+            // unless followed by a count noun ("50 triệu 15 ngày nữa"), so we never emit a truncated amount.
             const spacedAmbiguous = /^\s+(\d{2,3})(?!\d|[.,]\d|\/|-|:|%)/.exec(rest);
             if (spacedAmbiguous) {
               const afterNum = rest.slice(spacedAmbiguous[0].length);
-              if (isAllowedShorthandFollower(afterNum)) {
+              if (!isCountNounFollower(afterNum)) {
                 cursor += spacedAmbiguous[0].length;
+                unresolvableScaleTail = true;
+              }
+            } else {
+              // Reject unresolved spelled-out Vietnamese number tails (e.g. "1 tỷ hai trăm triệu") instead of truncating.
+              const wordTail = VI_NUMBER_WORD_TAIL_RE.exec(rest);
+              if (wordTail) {
+                cursor += wordTail[0].length;
                 unresolvableScaleTail = true;
               }
             }
@@ -1179,6 +1207,40 @@ function resolveYearForDayMonth(day: number, month: number, referenceDay: string
   return null;
 }
 
+const FRACTION_AFTER_DM_RE =
+  /^\s*(?:gia tri|hop dong|tong(?:\s+(?:gia tri|hop dong|so tien|don hang))?|so tien|don hang|of(?:\s+the)?|total|contract)\b/;
+const PREPAYMENT_VERB_BEFORE_TRUOC_RE =
+  /\b(?:tra|thanh toan|dat coc|tam ung|dong|nop|chuyen|coc)\s*$/;
+
+function isFractionNotDayMonthDate(
+  text: string,
+  matchIndex: number,
+  matchEnd: number,
+  matchedText: string,
+  day: number,
+  month: number,
+): boolean {
+  const after = normalizeAsciiCorpus(text.slice(matchEnd, Math.min(text.length, matchEnd + 36)));
+  if (FRACTION_AFTER_DM_RE.test(after)) return true;
+
+  const before = normalizeAsciiCorpus(text.slice(Math.max(0, matchIndex - 24), matchIndex));
+  if (/\b(?:dot|lan|phan|ty le|giai doan|ky)$/.test(before)) return true;
+
+  // In "trả trước 1/3", "thanh toán trước 1/2", "đặt cọc trước 1/3" (without "ngày"),
+  // "trước" is part of the prepayment verb ("prepay 1/3"), not a deadline preposition ("before March 1").
+  const normMatch = normalizeAsciiCorpus(matchedText);
+  if (
+    /^truoc\s+\d+\/\d+$/.test(normMatch) &&
+    PREPAYMENT_VERB_BEFORE_TRUOC_RE.test(before) &&
+    day >= 1 &&
+    day < month &&
+    month <= 10
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function extractDeadlineCuedDueDate(text: string, referenceDay: string): string | null {
   DEADLINE_FULL_OR_DM_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
@@ -1196,7 +1258,12 @@ function extractDeadlineCuedDueDate(text: string, referenceDay: string): string 
         : resolveYearForDayMonth(Number(g.viD), Number(g.viM), referenceDay);
       if (valid) return valid;
     } else if (g.dmD && g.dmM) {
-      const resolved = resolveYearForDayMonth(Number(g.dmD), Number(g.dmM), referenceDay);
+      const day = Number(g.dmD);
+      const month = Number(g.dmM);
+      if (isFractionNotDayMonthDate(text, m.index, m.index + m[0].length, m[0], day, month)) {
+        continue;
+      }
+      const resolved = resolveYearForDayMonth(day, month, referenceDay);
       if (resolved) return resolved;
     }
   }
@@ -1237,12 +1304,11 @@ function extractCuedDayMonthDueDate(text: string, referenceDay: string): string 
   CUED_DM_DATE_IN_TEXT_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = CUED_DM_DATE_IN_TEXT_RE.exec(text)) !== null) {
-    const before = normalizeAsciiCorpus(text.slice(Math.max(0, m.index - 20), m.index));
-    if (/\b(?:dot|lan|phan|ty le|giai doan|ky)$/.test(before)) {
-      continue;
-    }
     const day = Number(m.groups?.day);
     const month = Number(m.groups?.month);
+    if (isFractionNotDayMonthDate(text, m.index, m.index + m[0].length, m[0], day, month)) {
+      continue;
+    }
     const resolved = resolveYearForDayMonth(day, month, referenceDay);
     if (resolved) return resolved;
   }
@@ -1349,7 +1415,7 @@ const PAYMENT_COMMITMENT_PATTERNS: readonly RegExp[] = [
 
 // Detects percentage or fractional deposit/payment expressions referencing a base value (e.g. "đặt cọc 30% giá trị hợp đồng 500 triệu").
 const PROPORTIONAL_PAYMENT_RE =
-  /(?:\d+(?:[.,]\d+)?\s*%|\b\d+\/\d+\s+(?:gia tri|hop dong|tong|total|contract)\b|\b(?:dat coc|tam ung)\s+\d+\/\d+\b)/;
+  /(?:\d+(?:[.,]\d+)?\s*%|\b\d+\/\d+\s+(?:gia tri|hop dong|tong|total|contract)\b|\b(?:dat coc|tam ung|tra truoc)\s+\d+\/\d+\b)/;
 
 // Detects amounts labeled as contract/order/total base value rather than the promised payment amount
 // (e.g. "Với hợp đồng 500 triệu khách sẽ đặt cọc trước 30/12").
@@ -1381,12 +1447,37 @@ const AMOUNT_RANGE_RE = new RegExp(
   `(?:\\btu\\s+)?(?<![\\d/.-])(?:(?:(?:us|hk|nz|nt|au|sg|ca)?[$€£¥₩₹]\\s*)${RANGE_NUM_PATTERN}|\\b${RANGE_NUM_PATTERN})(?:\\s*${RANGE_UNIT_PATTERN}\\b)?\\s*(?:[-\\u2013\\u2212]|\\b(?:den|toi|to|hoac|hay|or)\\b)\\s*(?:(?:(?:us|hk|nz|nt|au|sg|ca)?[$€£¥₩₹]\\s*)${RANGE_NUM_PATTERN}(?:\\s*${RANGE_UNIT_PATTERN}\\b)?|${RANGE_NUM_PATTERN}\\s*${RANGE_UNIT_PATTERN}\\b)`,
 );
 
+function findCompletedPaymentIndexInNormClause(normClause: string): number {
+  let best = -1;
+  for (const re of COMPLETED_PAYMENT_PATTERNS) {
+    const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
+    const globalRe = new RegExp(re.source, flags);
+    let m: RegExpExecArray | null;
+    while ((m = globalRe.exec(normClause)) !== null) {
+      // In Vietnamese, "mới" after a condition ("nghiệm thu xong mới thanh toán", "sau khi ký mới chuyển khoản")
+      // means "only then" (future), not "just completed" (past).
+      if (/^moi\s/.test(m[0])) {
+        const prefix = normClause.slice(0, m.index);
+        if (/\b(?:xong|roi|thi)\s*$/.test(prefix) || /\b(?:sau\s+khi|khi|neu)\b/.test(prefix)) {
+          continue;
+        }
+      }
+      if (best === -1 || m.index < best) {
+        best = m.index;
+      }
+      break;
+    }
+  }
+  return best;
+}
+
 function isExcludedClause(rawClause: string, normClause: string): boolean {
   if (DIACRITIC_CANCEL_PAYMENT_RE.test(rawClause)) return true;
+  if (INTERNAL_REMINDER_EXCLUSION_PATTERNS.some((re) => re.test(normClause))) return true;
   if (NEGATION_EXCLUSION_PATTERNS.some((re) => re.test(normClause))) return true;
   if (OUTGOING_PAYMENT_EXCLUSION_PATTERNS.some((re) => re.test(normClause))) return true;
   if (
-    COMPLETED_PAYMENT_PATTERNS.some((re) => re.test(normClause)) &&
+    findCompletedPaymentIndexInNormClause(normClause) >= 0 &&
     !EXPLICIT_FUTURE_COMMITMENT_PATTERNS.some((re) => re.test(normClause))
   ) {
     return true;
@@ -1446,7 +1537,6 @@ function filterNonPaymentAmounts(
 function analyzePaymentCommitmentLine(text: string): AnalyzedCommitmentLine | null {
   const fullNorm = normalizeAsciiCorpus(text);
   if (!fullNorm) return null;
-  if (INTERNAL_REMINDER_EXCLUSION_PATTERNS.some((re) => re.test(fullNorm))) return null;
 
   const clauses = splitPromiseClauses(text);
   const committedClauses: string[] = [];
@@ -1460,15 +1550,20 @@ function analyzePaymentCommitmentLine(text: string): AnalyzedCommitmentLine | nu
     if (PAYMENT_COMMITMENT_PATTERNS.some((re) => re.test(normClause))) {
       committedClauses.push(clause);
       fallbackDeadlineClauses.push(clause);
-    } else if (
-      committedClauses.length > 0 &&
-      (filterNonPaymentAmounts(clause, collectMeetingMoneyAmounts(clause)).length > 0 ||
-        PROPORTIONAL_PAYMENT_RE.test(normClause))
-    ) {
-      // Later non-committed clause carrying another non-base-value amount (e.g. comma-separated installment
-      // "Khách cam kết thanh toán 50 triệu đợt 1, 100 triệu đợt 2 trước 30/12/2026"): fail closed on amount
-      // and skip borrowing its deadline for the earlier installment.
-      hasContinuationAmountClause = true;
+    } else if (committedClauses.length > 0) {
+      const clauseAmounts = collectMeetingMoneyAmounts(clause);
+      if (
+        filterNonPaymentAmounts(clause, clauseAmounts).length > 0 ||
+        clauseAmounts.some((m) => isAdditiveAuxiliaryFeeAmount(clause, m)) ||
+        PROPORTIONAL_PAYMENT_RE.test(normClause)
+      ) {
+        // Later non-committed clause carrying another payment amount or additive auxiliary fee
+        // (e.g. "50 triệu đợt 1, 100 triệu đợt 2" or "50 triệu, phí vận chuyển 2 triệu"):
+        // fail closed on amount and skip borrowing its deadline for the earlier installment.
+        hasContinuationAmountClause = true;
+      } else {
+        fallbackDeadlineClauses.push(clause);
+      }
     } else {
       fallbackDeadlineClauses.push(clause);
     }
@@ -1516,7 +1611,7 @@ function selectCommittedMoneyAmount(committedClauses: readonly string[]): Parsed
     // the clause also mentions an already-completed payment). Also exclude amounts governed by a completed-payment
     // phrase appearing after the future verb, or amounts separated from the commitment verb by a contract/package
     // base-value noun ("cam kết đặt cọc cho hợp đồng ERP 500 triệu").
-    const completedIdx = findFirstPatternIndexInClause(clause, COMPLETED_PAYMENT_PATTERNS);
+    const completedIdx = findCompletedPaymentIndexInNormClause(normClause);
     const anchorVerbIdx = completedIdx >= 0
       ? findFirstExplicitFutureIndexInClause(clause)
       : findFirstCommitmentIndexInClause(clause);
