@@ -83,6 +83,10 @@ vi.mock('../src/lib/api.ts', async () => {
       org: { get: { queryOptions: () => queryOptions(['org', 'get']) } },
       ai: { meter: { queryOptions: () => queryOptions(['ai', 'meter']) } },
       bookEntities: { list: { queryOptions: () => queryOptions(['bookEntities', 'list']) } },
+      tasks: {
+        key: () => ['tasks'],
+        list: { queryOptions: () => queryOptions(['tasks', 'list']) },
+      },
     },
   };
 });
