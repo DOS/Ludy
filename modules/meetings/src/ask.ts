@@ -48,6 +48,7 @@ const LIVE_BRIEF_DRAFTS_MAX = 20;
 const LIVE_BRIEF_LINES_MAX = 200;
 const LIVE_FALLBACK_NOTES_QUOTA = 16;
 const LIVE_FALLBACK_BRIEF_QUOTA = 8;
+const LIVE_BROAD_MATCH_CAP = 16;
 const LEADING_CLOCK_RE = /^\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\](?:\s|$)/;
 const BROAD_LIVE_QUESTION_RE =
   /\b(?:tom tat|tong hop|recap|summar\w*|nhac viec|viec can lam|action items?|cam ket|commitments?|phan hoi|lam ro|tiep theo|clarify|respond|so far|den luc nay|den gio|nay gio|tu dau)\b/;
@@ -534,18 +535,22 @@ export function selectLiveAskLines(
   if (notes.length === 0 && live.length === 0 && brief.length === 0) return [];
 
   if (words.length > 0) {
-    const matched = [...notes, ...live, ...brief].filter((h) => askRank(h.text, words) > 0);
+    // Break equal keyword-rank ties in favor of the newest notes and live lines (recency bias), then pre-meeting brief.
+    const candidates = [...[...notes].reverse(), ...[...live].reverse(), ...brief];
+    const matched = candidates.filter((h) => askRank(h.text, words) > 0);
     if (matched.length > 0) {
       const picked = pickLines(matched, words);
-      if (!options.broad || picked.length >= ASK_LINES_MAX) {
+      if (!options.broad) {
         return picked.sort(compareSegmentPosition);
       }
-      const seen = new Set(picked.map((h) => h.segmentId));
-      const backfill = pickBalancedLiveFallback(sources, ASK_LINES_MAX - picked.length, seen);
+      // On broad mid-call prompts, cap keyword picks so balanced recent live lines, notes, and pre-meeting brief always keep quota.
+      const cappedPicked = picked.slice(0, LIVE_BROAD_MATCH_CAP);
+      const seen = new Set(cappedPicked.map((h) => h.segmentId));
+      const backfill = pickBalancedLiveFallback(sources, ASK_LINES_MAX - cappedPicked.length, seen);
       const briefBackfill = backfill.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF);
       const timelineBackfill = backfill.filter((h) => h.speakerLabel !== LIVE_ASK_SPEAKER_BRIEF);
-      const briefPicked = picked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF);
-      const timelinePicked = picked.filter((h) => h.speakerLabel !== LIVE_ASK_SPEAKER_BRIEF);
+      const briefPicked = cappedPicked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF);
+      const timelinePicked = cappedPicked.filter((h) => h.speakerLabel !== LIVE_ASK_SPEAKER_BRIEF);
       return [
         ...briefPicked,
         ...briefBackfill,

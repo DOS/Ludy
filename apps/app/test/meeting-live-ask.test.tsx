@@ -388,4 +388,45 @@ describe('MeetingLiveAsk mid-call copilot (#12364)', () => {
       'brief',
     ]);
   });
+
+  it('awaits onBeforeAsk scratchpad flush before querying and warns when unsaved notes could not be saved', async () => {
+    let resolveFlush!: (ok: boolean) => void;
+    const onBeforeAsk = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFlush = resolve;
+        }),
+    );
+    state.nextAnswer = {
+      state: 'none',
+      errorCode: null,
+      sentences: [],
+      sources: [],
+      hits: [],
+      dropped: 0,
+    };
+
+    const { container } = await mount(
+      <MeetingLiveAsk meetingId={MEETING_ID_A} liveNotes={true} onBeforeAsk={onBeforeAsk} />,
+      'vi',
+    );
+    await waitUntil(() => container.querySelector('[data-testid="meeting-live-ask"]') !== null, 'live ask mounted');
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="live-ask-chip-summary"]'));
+    });
+    expect(onBeforeAsk).toHaveBeenCalledTimes(1);
+    // Ask call waits until scratchpad flush settles.
+    expect(state.askCalls).toHaveLength(0);
+
+    await act(async () => {
+      resolveFlush(false);
+      await flushMicrotasks();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="live-ask-empty-hint"]') !== null, 'ask settled after flush');
+    expect(state.askCalls).toHaveLength(1);
+    expect(container.querySelector('[data-testid="live-ask-unsaved-warning"]')?.textContent).toBe(
+      viMessages.meetings.liveAsk.unsavedNotesWarning,
+    );
+  });
 });

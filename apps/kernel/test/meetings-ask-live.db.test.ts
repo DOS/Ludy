@@ -331,8 +331,16 @@ suite('Live Ask Vy mid-call copilot (ADR-0047, #12364)', () => {
     const partyId = randomUUID();
     expect(zAskInput.safeParse({ question: 'Tóm tắt nhanh', live: true }).success).toBe(false);
     expect(zAskInput.safeParse({ question: 'Tóm tắt nhanh', meetingId, target: { kind: 'party', targetId: partyId }, live: true }).success).toBe(false);
-    expect(zAskInput.safeParse({ question: 'Tóm tắt nhanh', meetingId, window: 'week', live: true }).success).toBe(false);
-    expect(zAskMeetingLinesInput.safeParse({ question: 'Tóm tắt nhanh', meetingId, window: 'week', live: true }).success).toBe(false);
+    const askWindowResult = zAskInput.safeParse({ question: 'Tóm tắt nhanh', meetingId, window: 'days30', live: true });
+    expect(askWindowResult.success).toBe(false);
+    if (!askWindowResult.success) {
+      expect(askWindowResult.error.issues.some((issue) => issue.path.includes('window'))).toBe(true);
+    }
+    const linesWindowResult = zAskMeetingLinesInput.safeParse({ question: 'Tóm tắt nhanh', meetingId, window: 'days30', live: true });
+    expect(linesWindowResult.success).toBe(false);
+    if (!linesWindowResult.success) {
+      expect(linesWindowResult.error.issues.some((issue) => issue.path.includes('window'))).toBe(true);
+    }
     expect(zAskMeetingLinesInput.safeParse({ question: 'Tóm tắt nhanh', meetingId, live: true }).success).toBe(true);
   });
 });

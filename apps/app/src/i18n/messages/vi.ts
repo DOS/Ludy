@@ -16471,6 +16471,7 @@ export const vi = {
       shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
       charCount: '{count}/{max} ký tự',
       private: 'Chỉ bạn thấy câu trả lời này. Ludy không lưu câu hỏi hay câu trả lời và không tự gửi đi đâu.',
+      unsavedNotesWarning: 'Ghi chú mới nhất chưa lưu kịp nên câu trả lời hiện tại chưa bao gồm phần ghi chú chưa lưu.',
       plainNote: 'AI đang tắt hoặc tạm dừng: hiển thị các dòng khớp trực tiếp từ cuộc họp này (không gọi AI).',
       emptyHint: 'Chưa có đủ nội dung từ bản chép lời trực tiếp, ghi chú hoặc tóm tắt trước họp để trả lời. Hãy ghi thêm vài dòng hoặc chờ bản nháp trực tiếp xuất hiện.',
       emptyHintNoLive: 'Bản chép lời trực tiếp đang tắt và chưa có ghi chú hay tóm tắt trước họp khớp câu hỏi. Hãy thêm vài dòng ghi chú nhanh hoặc đánh dấu mốc rồi thử lại.',

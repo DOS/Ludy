@@ -55,7 +55,7 @@ describe('live ask contract schema refinement (#12364)', () => {
     const withWindow = {
       question: 'Tóm tắt cuộc họp giúp tôi',
       meetingId: MEETING_ID,
-      window: 'month',
+      window: 'days30',
       live: true,
     };
     const liveFalse = {
@@ -67,7 +67,11 @@ describe('live ask contract schema refinement (#12364)', () => {
     for (const schema of [zAskInput, zAskMeetingLinesInput]) {
       expect(schema.safeParse(missingMeeting).success).toBe(false);
       expect(schema.safeParse(withTarget).success).toBe(false);
-      expect(schema.safeParse(withWindow).success).toBe(false);
+      const windowResult = schema.safeParse(withWindow);
+      expect(windowResult.success).toBe(false);
+      if (!windowResult.success) {
+        expect(windowResult.error.issues.some((issue) => issue.path.includes('window'))).toBe(true);
+      }
       expect(schema.safeParse(liveFalse).success).toBe(false);
     }
   });
@@ -172,6 +176,30 @@ describe('selectLiveAskLines (#12364)', () => {
     expect(picked.some((h) => h.text.includes('120 triệu'))).toBe(true);
     expect(picked.some((h) => h.text.includes('triển khai trước Tết'))).toBe(true);
     expect(picked.some((h) => h.text.includes('thử nghiệm 30 ngày'))).toBe(true);
+
+    // Long call (>40 matching live lines): broad prompt caps keyword picks and preserves newest live line, notes, and brief.
+    const manyMatchingLive = Array.from({ length: 50 }, (_, i) =>
+      makeHit('live', i + 1, `Nội dung đúng điểm trao đổi số ${i + 1}`, 100 + i * 10),
+    );
+    const longCallPicked = selectLiveAskLines(
+      {
+        notes: [makeHit('note', 1, '[05:00] [Giá/Chốt] Chốt mức 95 triệu', 300)],
+        live: manyMatchingLive,
+        brief: [makeHit('brief', 1, 'Khách ưu tiên thanh toán theo quý', 0)],
+      },
+      ['dung', 'diem', 'trao'],
+      { broad: true },
+    );
+    expect(longCallPicked).toHaveLength(ASK_LINES_MAX);
+    expect(longCallPicked.some((h) => h.text.includes('trao đổi số 50'))).toBe(true);
+    expect(longCallPicked.some((h) => h.text.includes('Chốt mức 95 triệu'))).toBe(true);
+    expect(longCallPicked.some((h) => h.text.includes('thanh toán theo quý'))).toBe(true);
+
+    // Non-broad keyword query on >40 matching live lines breaks rank ties in favor of the newest lines.
+    const focusedLongCall = selectLiveAskLines({ notes: [], live: manyMatchingLive, brief: [] }, ['dung']);
+    expect(focusedLongCall).toHaveLength(ASK_LINES_MAX);
+    expect(focusedLongCall.some((h) => h.text.includes('trao đổi số 50'))).toBe(true);
+    expect(focusedLongCall.some((h) => h.text.endsWith('trao đổi số 1'))).toBe(false);
   });
 
   it('redistributes unused quotas when liveNotes is off (notes + brief only)', () => {

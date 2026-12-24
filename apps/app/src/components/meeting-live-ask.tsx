@@ -253,7 +253,15 @@ export function LiveAskResult({
   );
 }
 
-export function MeetingLiveAsk({ meetingId, liveNotes }: { meetingId: string; liveNotes: boolean }) {
+export function MeetingLiveAsk({
+  meetingId,
+  liveNotes,
+  onBeforeAsk,
+}: {
+  meetingId: string;
+  liveNotes: boolean;
+  onBeforeAsk?: () => Promise<boolean>;
+}) {
   const queryClient = useQueryClient();
   const baseId = useId();
   const inputId = `${baseId}-input`;
@@ -278,6 +286,7 @@ export function MeetingLiveAsk({ meetingId, liveNotes }: { meetingId: string; li
   const [answerState, setAnswerState] = useState<{ meetingId: string; answer: AskAnswer } | null>(null);
   const [askError, setAskError] = useState<{ meetingId: string; error: unknown } | null>(null);
   const [pendingState, setPendingState] = useState<{ meetingId: string; seq: number } | null>(null);
+  const [unsavedNotesWarning, setUnsavedNotesWarning] = useState(false);
   const [prevMeetingId, setPrevMeetingId] = useState(meetingId);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -329,6 +338,7 @@ export function MeetingLiveAsk({ meetingId, liveNotes }: { meetingId: string; li
     setAnswerState(null);
     setAskError(null);
     setPendingState(null);
+    setUnsavedNotesWarning(false);
   }
 
   useEffect(() => {
@@ -377,28 +387,57 @@ export function MeetingLiveAsk({ meetingId, liveNotes }: { meetingId: string; li
     }
     setTooShort(false);
     setAsked(question);
+    setUnsavedNotesWarning(false);
     const targetMeetingId = meetingId;
     const seq = ++reqSeqRef.current;
+    const proceed = () => {
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeMeetingIdRef.current !== targetMeetingId) return;
+      if (blocked === null) {
+        ask.mutate({ question, meetingId: targetMeetingId, seq });
+      } else {
+        // Vy is off, paused, forbidden, or out of budget: search live transcript + bookmarks + brief locally with zero model call.
+        inFlightRef.current = false;
+        ask.reset();
+        setPendingState(null);
+        setAnswerState(null);
+        setAskError(null);
+        if (plain === question) {
+          if (!lines.isFetching) void lines.refetch();
+        } else {
+          setPlain(question);
+        }
+      }
+    };
+
     if (blocked === null) {
       inFlightRef.current = true;
       setPlain(null);
       setAnswerState(null);
       setAskError(null);
       setPendingState({ meetingId: targetMeetingId, seq });
-      ask.mutate({ question, meetingId: targetMeetingId, seq });
     } else {
-      // Vy is off, paused, forbidden, or out of budget: search live transcript + bookmarks + brief locally with zero model call.
-      inFlightRef.current = false;
-      ask.reset();
-      setPendingState(null);
-      setAnswerState(null);
-      setAskError(null);
-      if (plain === question) {
-        if (!lines.isFetching) void lines.refetch();
-      } else {
-        setPlain(question);
-      }
+      inFlightRef.current = true;
+      setPendingState({ meetingId: targetMeetingId, seq });
     }
+
+    if (!onBeforeAsk) {
+      proceed();
+      return;
+    }
+    void Promise.resolve()
+      .then(() => onBeforeAsk())
+      .then(
+        (flushed) => {
+          if (!mountedRef.current || reqSeqRef.current !== seq || activeMeetingIdRef.current !== targetMeetingId) return;
+          if (!flushed) setUnsavedNotesWarning(true);
+          proceed();
+        },
+        () => {
+          if (!mountedRef.current || reqSeqRef.current !== seq || activeMeetingIdRef.current !== targetMeetingId) return;
+          setUnsavedNotesWarning(true);
+          proceed();
+        },
+      );
   };
 
   const submit = (e: FormEvent) => {
@@ -417,6 +456,7 @@ export function MeetingLiveAsk({ meetingId, liveNotes }: { meetingId: string; li
     setPlain(null);
     setText('');
     setTooShort(false);
+    setUnsavedNotesWarning(false);
     textareaRef.current?.focus();
   };
 
@@ -584,6 +624,11 @@ export function MeetingLiveAsk({ meetingId, liveNotes }: { meetingId: string; li
 
         <div aria-live="polite" className="space-y-2">
           {tooShort && <ErrorText id={tooShortId}>{ta('tooShort', { min: String(ASK_QUESTION_MIN) })}</ErrorText>}
+          {unsavedNotesWarning && (
+            <p className="text-xs text-warning" role="status" data-testid="live-ask-unsaved-warning">
+              {t('unsavedNotesWarning')}
+            </p>
+          )}
           {isAskPending && (
             <p className="text-xs" role="status" data-testid="live-ask-running">
               {ta('running')}

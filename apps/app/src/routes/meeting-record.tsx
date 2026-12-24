@@ -198,7 +198,7 @@ function LiveScratchpad({
 }: {
   meetingId: string;
   elapsedMs: number;
-  flushRef: MutableRefObject<(() => void) | null>;
+  flushRef: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
   const t = useTranslations('meetings');
   const locale = resolveQuickTitleLocale(useLocale());
@@ -336,19 +336,22 @@ function LiveScratchpad({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, dirty, stale]);
 
-  // Expose a safe, fire-and-forget flush called on Stop or unmount (when leaving /meetings/record or stopping from RecordingChip) so final edits persist without duplicate requests.
-  const flushedKeyRef = useRef<string | null>(null);
+  // Expose an awaitable flush called before Live Ask Vy (so brand-new bookmarks/notes are persisted first) and on Stop/unmount without duplicate requests.
+  const inFlightFlushRef = useRef<{ key: string; promise: Promise<boolean> } | null>(null);
   useEffect(() => {
-    const flush = () => {
+    const flush = (): Promise<boolean> => {
       clearDebounce();
       const cur = latestRef.current;
-      if (!cur.dirty || cur.stale) return;
+      if (cur.stale) return Promise.resolve(false);
+      const pending = inFlightPromiseRef.current;
+      if (!cur.dirty) {
+        if (pending) return pending.promise.then((prev) => prev !== null, () => false);
+        return Promise.resolve(true);
+      }
       const bodyToSave = cur.text.trim();
       const dedupeKey = `${cur.basedOn ?? ''}:${bodyToSave}`;
-      if (flushedKeyRef.current === dedupeKey) return;
-      flushedKeyRef.current = dedupeKey;
-      const pending = inFlightPromiseRef.current;
-      const runSave = (stamp: string | null) =>
+      if (inFlightFlushRef.current?.key === dedupeKey) return inFlightFlushRef.current.promise;
+      const runSave = (stamp: string | null): Promise<boolean> =>
         orpc.meetings.results.notesSave
           .call(notesSaveInput(meetingId, cur.text, stamp))
           .then((done) => {
@@ -356,7 +359,7 @@ function LiveScratchpad({
               orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
               { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
             );
-            // Still on screen (Stop flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
+            // Still on screen (Stop or Live Ask flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
             // or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
             if (mountedRef.current) {
               setDraft((d) => {
@@ -367,29 +370,31 @@ function LiveScratchpad({
             }
             void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
             void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
+            return true;
           })
-          .catch(() => {
-            if (flushedKeyRef.current === dedupeKey) flushedKeyRef.current = null;
-          });
+          .catch(() => false);
 
+      let promise: Promise<boolean>;
       if (pending && pending.body === bodyToSave) {
         // The autosave already sends this exact body: wait for it and only retry when it failed.
-        void pending.promise.then((prev) => {
-          if (prev === null) return runSave(cur.basedOn);
-          return undefined;
-        });
+        promise = pending.promise.then((prev) => (prev === null ? runSave(cur.basedOn) : true), () => runSave(cur.basedOn));
       } else if (pending) {
-        void pending.promise.then((prev) => {
-          if (prev !== null) return runSave(prev.updatedAt);
-          return runSave(cur.basedOn);
-        });
+        promise = pending.promise.then(
+          (prev) => runSave(prev !== null ? prev.updatedAt : cur.basedOn),
+          () => runSave(cur.basedOn),
+        );
       } else {
-        void runSave(cur.basedOn);
+        promise = runSave(cur.basedOn);
       }
+      const tracked = promise.finally(() => {
+        if (inFlightFlushRef.current?.key === dedupeKey) inFlightFlushRef.current = null;
+      });
+      inFlightFlushRef.current = { key: dedupeKey, promise: tracked };
+      return tracked;
     };
     flushRef.current = flush;
     return () => {
-      flush();
+      void flush();
       flushRef.current = null;
     };
   }, [flushRef, meetingId]);
@@ -809,7 +814,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const [recoverable, setRecoverable] = useState<RecordingMeta[]>([]);
   const busyId = recorder.busyId;
   const activeMeetingId = typeof recorder.meetingId === 'string' && recorder.meetingId !== '' ? recorder.meetingId : null;
-  const flushScratchpadRef = useRef<(() => void) | null>(null);
+  const flushScratchpadRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const store = useMemo<ChunkStore | null>(() => {
     try {
@@ -1143,7 +1148,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                     variant="destructive"
                     className={TOUCH_BUTTON}
                     onClick={() => {
-                      flushScratchpadRef.current?.();
+                      void flushScratchpadRef.current?.();
                       stop();
                     }}
                   >
@@ -1467,7 +1472,11 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
           {recorder.liveNotes === true && (
             <MeetingLive meetingId={activeMeetingId} liveNotes={true} isRecorder={true} />
           )}
-          <MeetingLiveAsk meetingId={activeMeetingId} liveNotes={recorder.liveNotes === true} />
+          <MeetingLiveAsk
+            meetingId={activeMeetingId}
+            liveNotes={recorder.liveNotes === true}
+            onBeforeAsk={() => flushScratchpadRef.current?.() ?? Promise.resolve(true)}
+          />
           <RecordPrepContext slug={slug} meetingId={activeMeetingId} prefill={effectivePrefill} />
         </div>
       )}

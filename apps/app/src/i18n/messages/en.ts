@@ -16450,6 +16450,7 @@ export const en = {
       shortcutHint: 'Press Ctrl+Enter (or Cmd+Enter) to submit, Esc to clear.',
       charCount: '{count}/{max} characters',
       private: 'Only you see this answer. Ludy does not save the question or answer and sends nothing out.',
+      unsavedNotesWarning: 'Your latest notes could not be saved yet, so this result excludes unsaved note edits.',
       plainNote: 'AI is off or paused: showing matching lines locally from this meeting (zero AI calls).',
       emptyHint: 'Not enough live transcript, notes, or pre-meeting brief content yet to answer. Jot a quick note or wait for live lines to appear.',
       emptyHintNoLive: 'Live transcript preview is off and no notes or pre-meeting brief matched yet. Add a quick note or moment bookmark and try again.',
