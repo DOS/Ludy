@@ -75,6 +75,7 @@ function isPlausibleMonth(value: string): boolean {
 
 export const HR_GUIDED_PAYROLL_MODES = ['guided', 'advanced'] as const;
 export type HrGuidedPayrollMode = (typeof HR_GUIDED_PAYROLL_MODES)[number];
+export type { HrGuidedPayrollStep };
 
 export const HR_GUIDED_VARIANCE_FILTERS = ['all', 'outliers', 'flagged', 'joiners_leavers'] as const;
 export type HrGuidedVarianceFilter = (typeof HR_GUIDED_VARIANCE_FILTERS)[number];
@@ -121,10 +122,14 @@ export function resolveDefaultPayrollMode(
 }
 
 export function isGuidedVarianceOutlier(row: HrPayrollGuidedVarianceRow): boolean {
-  if (row.reasons.includes('net_jump_over_20pct')) return true;
-  if (row.deltaPercent === null) return false;
+  if (row.reasons.includes('net_jump_over_20pct') || row.reasons.includes('refused_line')) {
+    return true;
+  }
   try {
-    return money(row.deltaPercent).abs().greaterThanOrEqualTo(20);
+    const priorNet = money(row.priorNet);
+    if (priorNet.isZero()) return false;
+    const deltaNet = money(row.deltaNet);
+    return deltaNet.abs().mul(100).greaterThanOrEqualTo(priorNet.abs().mul(20));
   } catch {
     return false;
   }
@@ -384,6 +389,7 @@ export function HrGuidedPayrollWizard({
   const deferredVarianceSearch = useDeferredValue(varianceSearch);
   const [varianceFilter, setVarianceFilter] = useState<HrGuidedVarianceFilter>('all');
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
+  const editingLineIdRef = useRef<string | null>(null);
   const [quickForm, setQuickForm] = useState<QuickAdjustFormValues | null>(null);
   const [quickInitial, setQuickInitial] = useState<QuickAdjustFormValues | null>(null);
   const [quickInvalid, setQuickInvalid] = useState(false);
@@ -561,7 +567,7 @@ export function HrGuidedPayrollWizard({
       setSyncResult(null);
       setSyncConflictError(false);
       onScopeChange?.(res.runId);
-      toast.success(t('step1.openDraftToast', { month: ctx.month }));
+      toast(t('step1.openDraftToast', { month: ctx.month }));
       await invalidateAll();
     },
   });
@@ -588,6 +594,7 @@ export function HrGuidedPayrollWizard({
         return;
       }
       quickInitKeyRef.current = null;
+      editingLineIdRef.current = null;
       setEditingLineId(null);
       setQuickForm(null);
       setQuickInitial(null);
@@ -637,20 +644,23 @@ export function HrGuidedPayrollWizard({
       if (userStep === null) setUserStep(activeStep);
       return { token: scopeTokenRef.current };
     },
-    onSuccess: async (employeeName, _vars, ctx) => {
+    onSuccess: async (employeeName, vars, ctx) => {
       if (ctx?.token !== scopeTokenRef.current) {
         await invalidateAll();
         return;
       }
-      quickInitKeyRef.current = null;
-      setEditingLineId(null);
-      setQuickForm(null);
-      setQuickInitial(null);
-      setQuickInvalid(false);
+      if (editingLineIdRef.current === vars.lineId) {
+        quickInitKeyRef.current = null;
+        editingLineIdRef.current = null;
+        setEditingLineId(null);
+        setQuickForm(null);
+        setQuickInitial(null);
+        setQuickInvalid(false);
+      }
       setAcceptFlags(false);
       setBrief(null);
       const msg = t('step2.quickAdjustSavedToast', { name: employeeName });
-      toast.success(msg);
+      toast(msg);
       setAnnouncement(msg);
       await invalidateAll();
     },
@@ -673,7 +683,7 @@ export function HrGuidedPayrollWizard({
       setPublishResult(res);
       setRetryPublishRunId(null);
       const msg = t('step3.publishedToast');
-      toast.success(msg);
+      toast(msg);
       setAnnouncement(msg);
       await invalidateAll();
     },
@@ -695,16 +705,18 @@ export function HrGuidedPayrollWizard({
     },
     onSuccess: async (approvedRunId, _vars, ctx) => {
       const sameScope = ctx?.token === scopeTokenRef.current;
-      if (sameScope) {
-        setStepUpOpen(false);
-        toast.success(t('step3.approvedToast', { month: ctx.month }));
+      if (!sameScope) {
+        await invalidateAll();
+        return;
       }
+      setStepUpOpen(false);
+      toast(t('step3.approvedToast', { month: ctx.month }));
       if (autoPublish && (publishReceipts || sendEmails || effectiveNotifyChat)) {
         try {
           await publishMut.mutateAsync(approvedRunId);
         } catch {
           // Approve already succeeded and froze the run: always notify and surface inline idempotent retry.
-          toast.error(t('step3.publishPartialErrorTitle'));
+          toast(t('step3.publishPartialErrorTitle'), 'error');
           if (ctx?.token === scopeTokenRef.current) {
             setRetryPublishRunId(approvedRunId);
           }
@@ -782,6 +794,7 @@ export function HrGuidedPayrollWizard({
     setSyncResult(null);
     setSyncConflictError(false);
     setBrief(null);
+    editingLineIdRef.current = null;
     setEditingLineId(null);
     setQuickForm(null);
     setQuickInitial(null);
@@ -1068,7 +1081,7 @@ export function HrGuidedPayrollWizard({
                   <span className="flex w-full items-center justify-between gap-2 text-xs font-medium">
                     <span>{t('stepper.stepLabel', { step: String(s.num) })}</span>
                     {isRecommended && (
-                      <Badge variant="brand" className="text-[11px]">
+                      <Badge variant="brand" className="text-xs">
                         {t('stepper.recommendedBadge')}
                       </Badge>
                     )}
@@ -1773,16 +1786,20 @@ export function HrGuidedPayrollWizard({
                                     variant="outline"
                                     size="sm"
                                     className={PHONE_TARGET}
+                                    disabled={quickAdjustMut.isPending}
                                     aria-expanded={isEditingThis}
                                     onClick={() => {
+                                      if (quickAdjustMut.isPending) return;
                                       quickInitKeyRef.current = null;
                                       setQuickForm(null);
                                       setQuickInitial(null);
                                       setQuickInvalid(false);
                                       quickAdjustMut.reset();
                                       if (isEditingThis) {
+                                        editingLineIdRef.current = null;
                                         setEditingLineId(null);
                                       } else {
+                                        editingLineIdRef.current = row.lineId;
                                         setEditingLineId(row.lineId);
                                       }
                                     }}
@@ -1970,10 +1987,15 @@ export function HrGuidedPayrollWizard({
                                             variant="ghost"
                                             size="sm"
                                             className={PHONE_TARGET}
+                                            disabled={quickAdjustMut.isPending}
                                             onClick={() => {
+                                              if (quickAdjustMut.isPending) return;
+                                              quickInitKeyRef.current = null;
+                                              editingLineIdRef.current = null;
                                               setEditingLineId(null);
                                               setQuickForm(null);
                                               setQuickInitial(null);
+                                              setQuickInvalid(false);
                                             }}
                                           >
                                             {t('step2.closeAdjustBtn')}
@@ -1984,6 +2006,7 @@ export function HrGuidedPayrollWizard({
                                               variant="outline"
                                               size="sm"
                                               className={PHONE_TARGET}
+                                              disabled={anyMutationPending}
                                               onClick={() => onSwitchToAdvanced({ runId: activeRunId })}
                                             >
                                               {t('step2.openFullSheetBtn')}

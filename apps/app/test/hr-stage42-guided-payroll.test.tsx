@@ -74,6 +74,36 @@ vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['hr', 'finance'] }),
 }));
 
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      id,
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: {
+      id?: string;
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (checked: boolean) => void;
+      [k: string]: unknown;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        id,
+        'aria-checked': Boolean(checked),
+        disabled,
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   cache.current = new QC({ defaultOptions: { queries: { retry: false } } });
@@ -624,7 +654,7 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
   beforeEach(() => {
     cache.current.clear();
     apiMocks.pendingQueries.clear();
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
   describe('1. Pure helpers (URL deep-link, default mode, variance filters, decimal math, quick adjust)', () => {
@@ -667,6 +697,8 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
       expect(
         isGuidedVarianceOutlier({
           ...row2!,
+          priorNet: '10000',
+          deltaNet: '-2000',
           deltaPercent: '-20.0',
           reasons: [],
         }),
@@ -674,10 +706,21 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
       expect(
         isGuidedVarianceOutlier({
           ...row2!,
-          deltaPercent: '19.99',
+          priorNet: '10000',
+          deltaNet: '1999',
+          deltaPercent: '20.0',
           reasons: [],
         }),
       ).toBe(false);
+      expect(
+        isGuidedVarianceOutlier({
+          ...row2!,
+          priorNet: '0',
+          deltaNet: '1000',
+          deltaPercent: null,
+          reasons: ['refused_line'],
+        }),
+      ).toBe(true);
 
       expect(filterGuidedVarianceRows(state.variance.rows, 'all', '')).toHaveLength(2);
       expect(filterGuidedVarianceRows(state.variance.rows, 'outliers', '')).toHaveLength(1);
@@ -689,9 +732,9 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
     it('formats signed money and percent strings without JS float math', () => {
       const fmtUsd = (v: string | null | undefined, c?: string) =>
         formatHrMoney(v ?? '0', { currency: c ?? 'USD', locale: 'en' });
-      expect(formatGuidedSignedMoney(fmtUsd, '2500.50', 'USD')).toBe('+$2,500.50');
-      expect(formatGuidedSignedMoney(fmtUsd, '-150.25', 'USD')).toBe('-$150.25');
-      expect(formatGuidedSignedMoney(fmtUsd, '0', 'USD')).toBe('$0.00');
+      expect(formatGuidedSignedMoney(fmtUsd, '2500.50', 'USD')).toBe(`+${fmtUsd('2500.50', 'USD')}`);
+      expect(formatGuidedSignedMoney(fmtUsd, '-150.25', 'USD')).toBe(`-${fmtUsd('150.25', 'USD')}`);
+      expect(formatGuidedSignedMoney(fmtUsd, '0', 'USD')).toBe(fmtUsd('0', 'USD'));
       expect(formatGuidedSignedPercent('22.5')).toBe('+22.5%');
       expect(formatGuidedSignedPercent('-12.0')).toBe('-12.0%');
       expect(formatGuidedSignedPercent('0')).toBe('0.0%');
@@ -908,7 +951,7 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
       expect(html).toContain('data-testid="hr-guided-kpi-strip"');
       expect(html).toContain('$12,500.00');
       expect(html).toContain('$11,250.00');
-      expect(html).toContain('Voluntary Deductions &amp; Withholding');
+      expect(html).toContain('Withholding tax');
       expect(html).toContain('data-testid="hr-guided-ly-ai-off-badge"');
       expect(html).toContain('data-testid="hr-guided-check-guided_unsynced_inputs"');
       expect(html).toContain('data-testid="hr-guided-check-guided_onboarding_payroll_blockers"');
@@ -998,9 +1041,13 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         await act(async () => {
           typeFakeInput(bonusInput!, '8000000');
         });
-        const form = container.querySelector('[data-testid="hr-guided-quick-adjust-form"] form');
+        const form = container
+          .querySelector('[data-testid="hr-guided-quick-adjust-form"]')
+          ?.querySelector('form');
+        expect(form).toBeTruthy();
         await act(async () => {
           form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+          for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
         });
 
         expect(apiMocks.linesSetInputs).toHaveBeenCalledTimes(1);
@@ -1304,6 +1351,7 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         const approveBtn = container.querySelector('[data-testid="hr-guided-approve-btn"]');
         await act(async () => {
           approveBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+          for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
         });
 
         // While approve is pending, both month and legal entity selectors AND switch-to-advanced MUST be disabled
@@ -1322,6 +1370,7 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         // Finish approve -> chained publish fails -> retry targets RUN_VN specifically
         await act(async () => {
           resolveApprove?.({ runId: RUN_VN });
+          for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
         });
         const retryBtn = container.querySelector('[data-testid="hr-guided-retry-publish-btn"]');
         expect(retryBtn).toBeTruthy();

@@ -4672,7 +4672,7 @@ export const vi = {
         headcountSummary: 'Tổng {current} nhân sự · {joiners} vào mới · {leavers} nghỉ việc · {flagged} dòng có cảnh báo',
         kpiGross: 'Tổng thu nhập (Gross)',
         kpiDeductionsVn: 'BHXH NLĐ & Thuế TNCN',
-        kpiDeductionsGlobal: 'Khấu trừ & giữ lại tự nguyện',
+        kpiDeductionsGlobal: 'Thuế khấu trừ',
         kpiNet: 'Tổng thực lĩnh (Net)',
         kpiEmployerCost: 'Tổng chi phí doanh nghiệp',
         lySectionTitle: 'Bộ kiểm tra rủi ro bảng lương của {finance}',

@@ -4643,7 +4643,7 @@ export const en = {
         headcountSummary: '{current} employees · {joiners} joiners · {leavers} leavers · {flagged} flagged lines',
         kpiGross: 'Total Gross',
         kpiDeductionsVn: 'Employee SI & PIT',
-        kpiDeductionsGlobal: 'Voluntary Deductions & Withholding',
+        kpiDeductionsGlobal: 'Withholding tax',
         kpiNet: 'Total Net Pay',
         kpiEmployerCost: 'Total Employer Cost',
         lySectionTitle: '{finance} payroll risk checks',
