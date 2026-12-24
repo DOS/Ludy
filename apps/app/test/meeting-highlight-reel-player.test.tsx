@@ -541,6 +541,34 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     mounted.unmount();
   });
 
+  it('refetches live redactions on MeetingReelPage remount and surfaces missing linked clip notice', async () => {
+    state.orgRole = 'member';
+    state.search = { clip: HL_3 };
+    state.reelData = {
+      items: [makeReelItem({ highlightId: HL_1, meetingId: MEETING_1, quote: 'Original unredacted quote.' })],
+      truncated: false,
+    };
+
+    const first = mount(<MeetingReelPage />);
+    await flushMicrotasks();
+    expect(state.reelCalls).toHaveLength(1);
+    expect(first.container.textContent).toContain('Original unredacted quote.');
+    expect(findByTestId(first.container, 'reel-clip-missing-notice')).not.toBeNull();
+    first.unmount();
+
+    // Simulate returning from the source meeting after redacting the transcript: remount MUST refetch immediately.
+    state.reelData = {
+      items: [makeReelItem({ highlightId: HL_1, meetingId: MEETING_1, quote: '[REDACTED] quote.' })],
+      truncated: false,
+    };
+    const second = mount(<MeetingReelPage />);
+    await flushMicrotasks();
+    expect(state.reelCalls).toHaveLength(2);
+    expect(second.container.textContent).toContain('[REDACTED] quote.');
+    expect(second.container.textContent).not.toContain('Original unredacted quote.');
+    second.unmount();
+  });
+
   it('renders reel entry link in LinkedMeetings and preserves project-meetings-empty-card when ProjectMeetingsCard has zero rows', async () => {
     // 1. ProjectMeetingsCard empty state MUST preserve data-testid="project-meetings-empty-card" and omit reel button.
     state.projectRows = [];

@@ -22,8 +22,14 @@ import {
 } from '../lib/meeting-reel.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
-// Sensitive audited query: avoid redundant audit rows on window focus or quick remount.
-const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+// Sensitive audited query: always refetch on mount so live redactions and added/removed highlights
+// appear immediately when returning from a meeting detail page, while avoiding redundant audit rows on tab focus.
+const REEL_QUERY_POLICY = {
+  staleTime: 0,
+  refetchOnMount: 'always',
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
 
 export function MeetingReelPage() {
   const locale = resolveReelLocale(useLocale());
@@ -42,7 +48,7 @@ export function MeetingReelPage() {
 
   const reelQuery = useQuery({
     ...orpc.meetings.highlight.listReel.queryOptions({ input: rpcInput }),
-    ...READ_ONCE,
+    ...REEL_QUERY_POLICY,
     enabled: allowed,
   });
 

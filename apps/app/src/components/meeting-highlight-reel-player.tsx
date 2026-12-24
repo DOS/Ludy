@@ -80,8 +80,14 @@ export function MeetingHighlightReelPlayer({
   const [loadedMeetingId, setLoadedMeetingId] = useState<string | null>(null);
   const [mediaLoading, setMediaLoading] = useState<boolean>(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [mediaReloadNonce, setMediaReloadNonce] = useState<number>(0);
   const [playlistOpen, setPlaylistOpen] = useState<boolean>(false);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [requestedClipMissing, setRequestedClipMissing] = useState<boolean>(() => {
+    if (!initialClipId || items.length === 0) return false;
+    const normalized = initialClipId.trim().toLowerCase();
+    return !items.some((item) => item.highlightId.trim().toLowerCase() === normalized);
+  });
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -135,11 +141,16 @@ export function MeetingHighlightReelPlayer({
     const clipIdChanged = prevInitialClipIdRef.current !== initialClipId;
     prevInitialClipIdRef.current = initialClipId;
     if (clipIdChanged && initialClipId) {
+      const normalized = initialClipId.trim().toLowerCase();
+      const found = items.some((item) => item.highlightId.trim().toLowerCase() === normalized);
+      setRequestedClipMissing(!found);
       const idx = resolveInitialReelIndex(items, initialClipId);
       if (idx >= 0) {
         setActiveIndex(idx);
         return;
       }
+    } else if (clipIdChanged && !initialClipId) {
+      setRequestedClipMissing(false);
     }
     setActiveIndex((prev) => (prev >= 0 && prev < items.length ? prev : 0));
   }, [items, initialClipId]);
@@ -206,10 +217,38 @@ export function MeetingHighlightReelPlayer({
         });
     } else if (activeMediaKind === 'audio') {
       setMediaLoading(true);
-      apiFetch(`/api/meetings/${encodeURIComponent(activeMeetingId)}/audio`, {
-        signal: audioController.signal,
-      })
-        .then((res) => (active ? res.blob() : null))
+      const fetchAudioWithRetry = async (): Promise<Blob | null> => {
+        const audioPath = `/api/meetings/${encodeURIComponent(activeMeetingId)}/audio`;
+        const maxAttempts = 3;
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          if (!active || audioController.signal.aborted) return null;
+          try {
+            const res = await apiFetch(audioPath, { signal: audioController.signal });
+            return active ? await res.blob() : null;
+          } catch (err: unknown) {
+            if (!active || audioController.signal.aborted) return null;
+            const status =
+              typeof err === 'object' && err !== null && 'status' in err
+                ? Number((err as { status?: unknown }).status)
+                : null;
+            const retryable = (status === 429 || status === 503) && attempt < maxAttempts - 1;
+            if (!retryable) throw err;
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, 250 * (attempt + 1));
+              audioController.signal.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+          }
+        }
+        return null;
+      };
+      fetchAudioWithRetry()
         .then((blob) => {
           if (active && blob) {
             createdAudioUrl = URL.createObjectURL(blob);
@@ -257,7 +296,7 @@ export function MeetingHighlightReelPlayer({
         }
       }
     };
-  }, [activeMeetingId, activeMediaKind]);
+  }, [activeMeetingId, activeMediaKind, mediaReloadNonce]);
 
   // When switching between two highlights in the SAME meeting (media metadata already ready), seek immediately.
   // For a brand-new meeting source (readyState === 0), defer seek + auto-play to onLoadedMetadata.
@@ -314,13 +353,25 @@ export function MeetingHighlightReelPlayer({
       }
       const clip = activeItemRef.current;
       if (clip) {
-        try {
-          el.currentTime = clip.startSeconds;
-        } catch {
-          // Ignore unready media elements.
+        const alignToClip = () => {
+          const latest = activeItemRef.current;
+          if (!latest) return;
+          const pos = Number.isFinite(el.currentTime) ? el.currentTime : -1;
+          if (pos < latest.startSeconds - 0.5 || pos >= latest.clipEndSeconds) {
+            try {
+              el.currentTime = latest.startSeconds;
+            } catch {
+              // Ignore unready media elements.
+            }
+          }
+          seekedHighlightIdRef.current = latest.highlightId;
+          setCurrentTime(latest.startSeconds);
+        };
+        alignToClip();
+        // Guard against a video-ticket refresh listener restoring a pre-switch timestamp after ours.
+        if (activeMediaKind === 'video') {
+          queueMicrotask(alignToClip);
         }
-        seekedHighlightIdRef.current = clip.highlightId;
-        setCurrentTime(clip.startSeconds);
       }
       applyRate(rateRef.current, [el]);
       if (pendingAutoPlayRef.current) {
@@ -624,10 +675,20 @@ export function MeetingHighlightReelPlayer({
               {mediaError !== null && (
                 <div
                   role="alert"
-                  className="border-t border-border bg-muted/90 p-3 text-xs text-foreground"
+                  className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/90 p-3 text-xs text-foreground"
                   data-testid="reel-media-error"
                 >
-                  {copy.mediaErrorDesc}
+                  <span>{copy.mediaErrorDesc}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={PHONE_TARGET}
+                    onClick={() => setMediaReloadNonce((n) => n + 1)}
+                    data-testid="reel-media-retry"
+                  >
+                    {copy.retryMedia}
+                  </Button>
                 </div>
               )}
             </div>
@@ -647,9 +708,19 @@ export function MeetingHighlightReelPlayer({
                 </p>
               )}
               {mediaError !== null && (
-                <p role="alert" className="text-xs text-destructive" data-testid="reel-media-error">
-                  {copy.mediaErrorDesc}
-                </p>
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-xs text-destructive" data-testid="reel-media-error">
+                  <span>{copy.mediaErrorDesc}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={PHONE_TARGET}
+                    onClick={() => setMediaReloadNonce((n) => n + 1)}
+                    data-testid="reel-media-retry"
+                  >
+                    {copy.retryMedia}
+                  </Button>
+                </div>
               )}
               <blockquote className="space-y-1 text-sm leading-relaxed">
                 {cleanSpeaker !== '' && <p className="text-xs font-semibold text-muted-foreground">{cleanSpeaker}</p>}
@@ -793,6 +864,12 @@ export function MeetingHighlightReelPlayer({
               ))}
             </div>
           </div>
+
+          {requestedClipMissing && (
+            <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="reel-clip-missing-notice">
+              {copy.clipNotFoundNotice}
+            </p>
+          )}
 
           {truncated && (
             <p className="text-xs text-muted-foreground" data-testid="reel-truncated-notice">

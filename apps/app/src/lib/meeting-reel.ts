@@ -68,6 +68,8 @@ export interface MeetingReelCopy {
   expiredMediaTitle: string;
   expiredMediaDesc: string;
   mediaErrorDesc: string;
+  retryMedia: string;
+  clipNotFoundNotice: string;
   truncatedNotice: (count: number) => string;
   emptyTitle: string;
   emptyDesc: string;
@@ -119,6 +121,8 @@ export const MEETING_REEL_COPY: Record<ReelLocale, MeetingReelCopy> = {
     expiredMediaTitle: 'Chỉ còn văn bản trích dẫn',
     expiredMediaDesc: 'Bản ghi âm thanh hoặc video của cuộc họp này đã hết hạn lưu giữ. Bạn vẫn có thể đọc đoạn trích dẫn bên dưới.',
     mediaErrorDesc: 'Không thể phát bản ghi của cuộc họp này. Bạn vẫn có thể đọc trích dẫn bên dưới hoặc chuyển sang đoạn khác.',
+    retryMedia: 'Thử tải lại',
+    clipNotFoundNotice: 'Đoạn nổi bật được liên kết không nằm trong danh sách hiện tại; đang hiển thị từ đoạn đầu tiên.',
     truncatedNotice: (count) => `Đang hiển thị ${count} đoạn nổi bật gần nhất.`,
     emptyTitle: 'Chưa có đoạn nổi bật nào',
     emptyDesc: 'Hãy đánh dấu những dòng quan trọng trong bản ghi cuộc họp để tạo tuyển tập phát lại.',
@@ -168,6 +172,8 @@ export const MEETING_REEL_COPY: Record<ReelLocale, MeetingReelCopy> = {
     expiredMediaTitle: 'Text-only highlight',
     expiredMediaDesc: 'Audio and video retention for this meeting has expired. The published transcript quote remains available below.',
     mediaErrorDesc: 'Could not load media for this meeting. You can still read the quote below or skip to another clip.',
+    retryMedia: 'Retry media',
+    clipNotFoundNotice: 'The linked highlight is not in this reel; starting from the first clip.',
     truncatedNotice: (count) => `Showing the latest ${count} highlights.`,
     emptyTitle: 'No highlights yet',
     emptyDesc: 'Mark key transcript lines in your meetings to compile a playable highlight reel.',
