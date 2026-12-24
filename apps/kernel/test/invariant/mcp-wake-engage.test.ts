@@ -17,6 +17,8 @@ const DECISION_EVENTS: Record<string, string> = {
   'engage.quote_accepted': 'ludy.engage.write',
   'engage.quote_declined': 'ludy.engage.write',
   'engage.quote_revision_requested': 'ludy.engage.write',
+  // #12504 (Wave G1, Step 0): zero-PII immediate wake when a customer places a self-service landing-page order.
+  'engage.self_service_order_placed': 'ludy.engage.write',
 };
 const REGISTERED: { type: string; scope: string }[] = [
   ...ENGAGE_WAKE_RULES.map((r) => ({ type: r.type, scope: r.scope })),
