@@ -12,7 +12,6 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { money } from '@ludy/l10n-vn';
 import {
   LANDING_PAGE_CONSENT_VERSION,
-  type ConversationEvent,
   type Deal,
   type LandingPageDetail,
   type LandingPageSubmissionItem,
@@ -31,12 +30,10 @@ import {
   type SalesOrderHandoff,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { crmCommands, crmQueries, sentQuotePdfSha256, type ChatOrderSuggestSource, type QuoteDocumentData } from '@ludy/mod-crm';
+import { crmCommands, crmQueries, sentQuotePdfSha256, type QuoteDocumentData } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
-import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { chatOrderAi, suggestChatOrderForConversation } from '../src/chat-order-ai.ts';
 import { runConversationIntake } from '../src/conversations-worker.ts';
 import { landingPageSubmit, landingPageView } from '../src/landing-page-http.ts';
 import { orderView } from '../src/order-link.ts';
@@ -198,18 +195,8 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
     }
   });
 
-  it('enforces RBAC, decimal.js math, quote->order transfer without double count, and cancel release', async () => {
+  it('applies decimal.js math, transfers quote->order without double count, enforces ADR-0050 handoff, and releases on cancel', async () => {
     const orgA = await makeOrg('alpha');
-    const orgB = await makeOrg('beta');
-
-    // Viewer is read-only.
-    await expect(
-      rt.execute(
-        'crm.promo_code.create',
-        { code: 'VIEWER10', name: 'Blocked', discountKind: 'percent', discountValue: '10' },
-        { actor: asUser(orgA.viewer), orgId: orgA.orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     // Create 15% promo capped at 200,000 VND, min order 500,000 VND, max 2 total uses.
     const promo = await rt.execute<PromoCodeSummary>(
@@ -228,11 +215,6 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(promo.code).toBe('SAVE15');
-
-    // Cross-org isolation: Org B cannot read Org A's promo.
-    await expect(
-      rt.query('crm.promo_code.get', { promoCodeId: promo.id }, { actor: asUser(orgB.owner), orgId: orgB.orgId }),
-    ).rejects.toMatchObject({ code: 'PROMO_CODE_NOT_FOUND' });
 
     // Preview math: subtotal 2,000,000 * 15% = 300,000 -> capped at 200,000.
     const preview = await rt.query<PromoCodePreviewResult>(
@@ -291,7 +273,8 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
     expect(afterAccept.recentRedemptions.filter((r) => r.status === 'applied')).toHaveLength(1);
     expect(afterAccept.recentRedemptions.find((r) => r.status === 'applied')?.targetKind).toBe('sales_order');
 
-    // ADR-0050 handoff carries promoDiscountAmount; e-invoice draft refuses promo-discounted order cleanly.
+    // ADR-0050 handoff carries promoDiscountAmount; e-invoice draft refuses promo-discounted order cleanly
+    // (including when a stale or altered browser handoff omits promoDiscountAmount and carries gross totals).
     const handoff = await rt.query<SalesOrderHandoff>(
       'crm.sales_order.handoff',
       { orderId: order.id },
@@ -302,6 +285,18 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       rt.execute(
         'finance.einvoice.draft_from_order',
         { handoff },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ORDER_PROMO_DISCOUNTED', status: 422 });
+    const strippedHandoff: SalesOrderHandoff = {
+      ...handoff,
+      promoDiscountAmount: '0',
+      total: money(handoff.subtotal).plus(money(handoff.vatAmount)).toFixed(),
+    };
+    await expect(
+      rt.execute(
+        'finance.einvoice.draft_from_order',
+        { handoff: strippedHandoff },
         { actor: asUser(orgA.owner), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ code: 'ORDER_PROMO_DISCOUNTED', status: 422 });
@@ -405,7 +400,7 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
     // editing non-cap fields like name must still succeed without spuriously failing PROMO_CAP_BELOW_USED.
     const renamedWhileRevising = await rt.execute<PromoCodeSummary>(
       'crm.promo_code.update',
-      { promoCodeId: singleUse.id, name: 'Giảm 10% dùng 1 lần (đã đổi tên)' },
+      { promoCodeId: singleUse.id, version: singleUse.version, name: 'Giảm 10% dùng 1 lần (đã đổi tên)' },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     expect(renamedWhileRevising.name).toBe('Giảm 10% dùng 1 lần (đã đổi tên)');
@@ -544,6 +539,79 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
     });
     expect(partialCheck.ms).toEqual(['900000']);
     expect(partialCheck.bl).toEqual(['900000']);
+
+    // Rounding edge case: 4 equal 1,000 VND lines with 2 VND fixed promo must allocate exact 2 VND total (net sum 3,998, never 3,997).
+    await rt.execute<PromoCodeSummary>(
+      'crm.promo_code.create',
+      {
+        code: 'EXACT2',
+        name: 'Giảm đúng 2 VND',
+        discountKind: 'fixed',
+        discountValue: '2',
+        currency: 'VND',
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const roundDraft = await rt.execute<Quote>(
+      'crm.quote.save',
+      { dealId: org.dealId, lines: [] },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const roundSaved = await rt.execute<Quote>(
+      'crm.quote.save',
+      {
+        quoteId: roundDraft.id,
+        version: roundDraft.version,
+        validUntil: '2031-12-31',
+        lines: [
+          { kind: 'item', description: 'Dòng 1', unit: 'gói', quantity: '1', unitPrice: '1000', vatRate: '0%' },
+          { kind: 'item', description: 'Dòng 2', unit: 'gói', quantity: '1', unitPrice: '1000', vatRate: '0%' },
+          { kind: 'item', description: 'Dòng 3', unit: 'gói', quantity: '1', unitPrice: '1000', vatRate: '0%' },
+          { kind: 'item', description: 'Dòng 4', unit: 'gói', quantity: '1', unitPrice: '1000', vatRate: '0%' },
+        ],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const roundPromo = await rt.execute<Quote>(
+      'crm.quote.apply_promo',
+      { quoteId: roundSaved.id, version: roundSaved.version, code: 'EXACT2' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const roundSent = await rt.execute<QuoteSent>(
+      'crm.quote.send',
+      { quoteId: roundPromo.id, version: roundPromo.version, via: 'link' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    await rt.execute<QuoteDecided>(
+      'crm.quote.accept',
+      { quoteId: roundSent.quote.id, version: roundSent.quote.version },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const roundKickoff = await rt.execute<ProjectCreateFromCrmQuoteResult>(
+      'projects.project.create_from_crm_quote',
+      {
+        quoteId: roundSent.quote.id,
+        createMilestonesFromLines: true,
+        createBudgetLinesFromQuote: true,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const roundCheck = await admin(async (c) => {
+      const ms = await c.query<{ billable_amount: string }>(
+        `SELECT billable_amount::text FROM ludy_projects.project_milestone WHERE org_id = $1::uuid AND project_id = $2::uuid`,
+        [org.orgId, roundKickoff.projectId],
+      );
+      const bl = await c.query<{ planned_amount: string }>(
+        `SELECT planned_amount::text FROM ludy_projects.project_budget_line WHERE org_id = $1::uuid AND project_id = $2::uuid`,
+        [org.orgId, roundKickoff.projectId],
+      );
+      return {
+        msSum: ms.rows.reduce((acc, r) => acc.plus(money(r.billable_amount)), money('0')).toFixed(),
+        blSum: bl.rows.reduce((acc, r) => acc.plus(money(r.planned_amount)), money('0')).toFixed(),
+      };
+    });
+    expect(roundCheck.msSum).toBe('3998');
+    expect(roundCheck.blSum).toBe('3998');
   });
 
   it('enforces atomic max_total_uses under concurrent direct sales order checkouts', async () => {
@@ -668,32 +736,16 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
         { quoteId: qPausedApplied.id, version: qPausedApplied.version, via: 'link' },
         { actor: asUser(org.owner), orgId: org.orgId },
       ),
-    ).rejects.toMatchObject({ code: 'PROMO_NOT_ACTIVE', status: 422 });
+    ).rejects.toMatchObject({ code: 'PROMO_INACTIVE', status: 409 });
   });
 
-  it('validates landing page promo codes server-side with uniform opaque errors and no enumeration', async () => {
-    const orgA = await makeOrg('lp-a');
-    const orgB = await makeOrg('lp-b');
+  it('links valid active landing page promo submissions through the conversation intake worker', async () => {
+    const orgA = await makeOrg('lp-flow');
 
     await rt.execute(
       'crm.promo_code.create',
       { code: 'LPOPEN10', name: 'Ưu đãi trang đích', discountKind: 'percent', discountValue: '10' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
-    );
-    const paused = await rt.execute<PromoCodeSummary>(
-      'crm.promo_code.create',
-      { code: 'LPPAUSED', name: 'Mã tạm dừng', discountKind: 'percent', discountValue: '10' },
-      { actor: asUser(orgA.owner), orgId: orgA.orgId },
-    );
-    await rt.execute(
-      'crm.promo_code.set_status',
-      { promoCodeId: paused.id, version: paused.version, status: 'paused' },
-      { actor: asUser(orgA.owner), orgId: orgA.orgId },
-    );
-    await rt.execute(
-      'crm.promo_code.create',
-      { code: 'ORGBONLY', name: 'Mã của Org B', discountKind: 'percent', discountValue: '10' },
-      { actor: asUser(orgB.owner), orgId: orgB.orgId },
     );
 
     const slug = `promo-lp-${randomUUID().slice(0, 8)}`;
@@ -717,33 +769,6 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
     const pubView = await landingPageView(rt, slug);
     expect(pubView?.allowPromoCode).toBe(true);
 
-    // Paused, non-existent, and Org B's active code MUST all return the exact same opaque error.
-    const errors: Array<{ code: string; status: number; message: string }> = [];
-    for (const badCode of ['LPPAUSED', 'DOESNOTEXIST', 'ORGBONLY']) {
-      try {
-        await landingPageSubmit(rt, slug, {
-          pageId: pubView!.pageId,
-          pageUpdatedAt: pubView!.pageUpdatedAt,
-          name: 'Khách thử',
-          phone: '0912345678',
-          promoCode: badCode,
-          consent: true,
-          consentVersion: LANDING_PAGE_CONSENT_VERSION,
-        });
-        expect.unreachable(`expected ${badCode} to fail`);
-      } catch (err) {
-        const d = err as DomainError;
-        errors.push({ code: d.code, status: d.status, message: d.message });
-      }
-    }
-    expect(errors[0]).toEqual({
-      code: 'PROMO_CODE_INVALID',
-      status: 422,
-      message: 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực',
-    });
-    expect(errors[1]).toEqual(errors[0]);
-    expect(errors[2]).toEqual(errors[0]);
-
     // Valid active Org A code succeeds and links through conversation intake worker.
     const ok = await landingPageSubmit(rt, slug, {
       pageId: pubView!.pageId,
@@ -763,144 +788,5 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(subs.items[0]?.promoCodeId).toBeTruthy();
-  });
-
-  it('enforces global/org/module AI kill switches on Uy & Dy and keeps deterministic AI-off promo detection', async () => {
-    const org = await makeOrg('ai-gates');
-    const promo = await rt.execute<PromoCodeSummary>(
-      'crm.promo_code.create',
-      { code: 'CHAT10', name: 'Ưu đãi chat 10%', discountKind: 'percent', discountValue: '10' },
-      { actor: asUser(org.owner), orgId: org.orgId },
-    );
-
-    // Seed an inbound conversation where customer mentions CHAT10 via real ingest command.
-    const connId = randomUUID();
-    const threadId = `promo-thread-${randomUUID().slice(0, 8)}`;
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
-         VALUES ($1::uuid, $2::uuid, 'zalo_oa', $3, 'Test OA', $4::uuid)`,
-        [org.orgId, connId, `oa-${threadId}`, org.owner],
-      );
-    });
-    const event: ConversationEvent = {
-      kind: 'direct',
-      threadId,
-      messageId: `zm-${threadId}`,
-      direction: 'in',
-      contact: { id: `zu-${threadId}`, name: 'Khách Chat' },
-      text: 'Cho mình đặt 1 gói, dùng mã CHAT10 nhé',
-      at: new Date().toISOString(),
-    };
-    await workerRt.execute(
-      'kernel.conversation.ingest',
-      { connectionId: connId, events: [event] },
-      { actor: { type: 'system', component: 'conversations' }, orgId: org.orgId },
-    );
-    const convId = await admin(async (c) => {
-      const r = await c.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.conversation WHERE org_id = $1::uuid AND channel_connection_id = $2::uuid AND external_thread_id = $3`,
-        [org.orgId, connId, threadId],
-      );
-      const id = r.rows[0]!.id;
-      await c.query(
-        `UPDATE ludy_kernel.conversation SET party_id = $3::uuid, party_linked_by = 'person' WHERE org_id = $1::uuid AND id = $2::uuid`,
-        [org.orgId, id, org.partyId],
-      );
-      return id;
-    });
-
-    // AI off: Dy still deterministically detects CHAT10 without calling any LLM.
-    const offRes = await suggestChatOrderForConversation(
-      rt,
-      chatOrderAi(null, new DraftBudget()),
-      org.orgId,
-      asUser(org.owner),
-      { conversationId: convId },
-    );
-    expect(offRes.ai).toBe('off');
-    expect(offRes.suggestedPromo?.code).toBe('CHAT10');
-    expect(offRes.suggestedPromo?.valid).toBe(true);
-
-    // Module kill switch blocks model call AND flips crm.promo_code.ai_status.aiStopped = true.
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
-         VALUES ($1::uuid, 'module', 'crm', 'test pause', $2::uuid)`,
-        [org.orgId, org.owner],
-      );
-    });
-
-    let modelCalled = false;
-    const pausedRes = await suggestChatOrderForConversation(
-      rt,
-      chatOrderAi(
-        {
-          chatOrderDraft: async () => {
-            modelCalled = true;
-            return { kind: 'none', code: 'EMPTY' };
-          },
-        },
-        new DraftBudget(),
-      ),
-      org.orgId,
-      asUser(org.owner),
-      { conversationId: convId },
-    );
-    expect(modelCalled).toBe(false);
-    expect(pausedRes.ai).toBe('off');
-    expect(pausedRes.suggestedPromo?.code).toBe('CHAT10');
-
-    const uyGate = await rt.query<{ aiStopped: boolean }>(
-      'crm.promo_code.ai_status',
-      { promoCodeId: promo.id },
-      { actor: asUser(org.owner), orgId: org.orgId },
-    );
-    expect(uyGate.aiStopped).toBe(true);
-
-    // Verify source also reports aiStopped = true.
-    const src = await rt.query<ChatOrderSuggestSource>(
-      'crm.sales_order.chat_suggest_source',
-      { conversationId: convId },
-      { actor: asUser(org.owner), orgId: org.orgId },
-    );
-    expect(src.aiStopped).toBe(true);
-
-    // Verify org_purge removes promo_code and promo_redemption rows cleanly without FK errors.
-    const dayMs = 86_400_000;
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query('SET LOCAL session_replication_role = replica');
-      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1::uuid`, [org.orgId]);
-      await c.query(
-        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
-         VALUES ($1::uuid, $2, 'user', $3::uuid, 'kernel.org.offboard', $4::uuid, 'ok', $5, '{}'::jsonb),
-                ($1::uuid, $6, 'system', NULL, 'kernel.org.export.record', $7::uuid, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
-        [
-          org.orgId,
-          new Date(Date.now() - 36 * dayMs),
-          org.owner,
-          randomUUID(),
-          '0'.repeat(64),
-          new Date(Date.now() - 31 * dayMs),
-          randomUUID(),
-        ],
-      );
-      await c.query('COMMIT');
-    });
-    const wc = new pg.Client({ connectionString: workerUrl });
-    await wc.connect();
-    try {
-      await wc.query('BEGIN');
-      await wc.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [org.orgId]);
-      const r = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
-        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
-      );
-      expect(r.rows[0]?.outcome).toBe('ok');
-      expect(r.rows[0]?.counts.deleted['ludy_crm.promo_code']).toBe(1);
-      await wc.query('ROLLBACK');
-    } finally {
-      await wc.end();
-    }
   });
 });

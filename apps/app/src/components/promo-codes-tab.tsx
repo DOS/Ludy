@@ -224,6 +224,7 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
     () => listQuery.data?.pages.flatMap((page) => page.items) ?? [],
     [listQuery.data],
   );
+  const aiStopped = listQuery.data?.pages[0]?.aiStopped === true;
   const currencyOptions = useMemo(() => {
     const known = Object.keys(CURRENCY_MINOR_UNITS);
     return known.includes(baseCurrency) ? known : [baseCurrency, ...known];
@@ -481,13 +482,13 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
               size="sm"
               className={PHONE_TARGET}
               loading={draftCopyMutation.isPending}
-              disabled={aiGoal.trim().length < 3 || listQuery.data?.pages[0]?.aiStopped}
+              disabled={aiGoal.trim().length < 3 || aiStopped}
               onClick={() => draftCopyMutation.mutate()}
               data-testid="promo-ai-submit"
             >
               {t('aiGenerate')}
             </Button>
-            {listQuery.data?.pages[0]?.aiStopped && (
+            {aiStopped && (
               <span className="text-xs text-muted-foreground">{t('aiState.paused')}</span>
             )}
           </div>
@@ -580,7 +581,7 @@ export function PromoCodesTab({ canEdit, baseCurrency }: { canEdit: boolean; bas
                 <button
                   type="button"
                   onClick={() => setDetailId(promo.id)}
-                  className="rounded-sm text-left hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  className={`inline-flex items-center rounded-sm text-left hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
                 >
                   {promo.code}
                 </button>

@@ -359,15 +359,15 @@ function allocatePromoDiscountAcrossLines(
   for (let i = 0; i < positiveIndices.length; i += 1) {
     const idx = positiveIndices[i]!;
     const item = amounts[idx]!;
+    const remaining = Decimal.max(money('0'), effectiveDiscount.minus(allocated));
     if (i === positiveIndices.length - 1) {
-      let rem = effectiveDiscount.minus(allocated);
-      if (rem.lt(0)) rem = money('0');
-      const applied = Decimal.min(rem, item.gross);
+      const applied = Decimal.min(remaining, item.gross);
       lineDiscounts[idx] = applied;
       allocated = allocated.plus(applied);
     } else {
-      const share = effectiveDiscount.times(item.gross).div(grossSum).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
-      const applied = Decimal.min(share.lt(0) ? money('0') : share, item.gross);
+      // ROUND_DOWN guarantees intermediate proportional shares never overshoot effectiveDiscount before remainder distribution.
+      const share = effectiveDiscount.times(item.gross).div(grossSum).toDecimalPlaces(minorUnits, Decimal.ROUND_DOWN);
+      const applied = Decimal.min(share.lt(0) ? money('0') : share, remaining, item.gross);
       lineDiscounts[idx] = applied;
       allocated = allocated.plus(applied);
     }
