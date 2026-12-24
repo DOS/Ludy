@@ -2235,6 +2235,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.quote_suggest');
     cover('crm.chat_order_suggest');
     cover('crm.followup_draft');
+    cover('crm.retainer_renewal_draft');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -2305,6 +2306,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         crmFollowup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        crmRetainerRenewal: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         meetingBrief: async () => ({
           output: { summary: c.poisonedOutput, points: [c.poisonedOutput, 'Can chuan bi tai lieu tu van.'] },
           usage: zeroUsage,
@@ -2399,6 +2401,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         expect(sameMinutes.kind, `quoteLines same-source minutes ${c.id}`).toBe('none');
       }
       expect((await reader.crmFollowupWords({ reason: 'no_activity', hint: c.untrustedInput }, ['Lan'])).kind, `crmFollowup ${c.id}`).toBe('none');
+      expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 
       const pointPoisonedReader = new InboxReader(STUB_CONFIG, {

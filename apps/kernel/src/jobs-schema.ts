@@ -92,6 +92,8 @@ export const QUEUES = {
   // Created by the batch company enrichment migration (20270530130000, #9546).
   crmEnrichmentBatchSweep: 'crm-enrichment-batch-sweep',
   crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
+  // Created by the CRM recurring retainers migration (20270606210000, #12304): daily auto-renewal sweep opening renewal deals and Dy renewal quote/check-in proposals.
+  crmRetainerRenewal: 'crm-retainer-renewal',
   // Created by the period balance migration (20261101160000).
   periodBalanceVerify: 'finance-period-balance-verify',
   // Created by the recurring sales invoices migration (20270602070000, #10100): daily 07:00 VN sweep creating unissued draft sales e-invoices.
@@ -329,6 +331,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // Scheduled enrichment sweep & stale recovery read/write Postgres only ('none'); batch scan executes HTTPS website & MST probes via guarded egress.
   [QUEUES.crmEnrichmentBatchSweep]: 'none',
   [QUEUES.crmEnrichmentBatchScan]: ['tenant_url'],
+  // Daily CRM recurring retainer renewal sweep (#12304): opens due renewal deals and optionally calls Dy's retainerRenewalWords (provider:ai) with deterministic AI-off fallback.
+  [QUEUES.crmRetainerRenewal]: ['provider:ai'],
   [QUEUES.periodBalanceVerify]: 'none',
   // Scans due recurring sales schedules and creates unissued e-invoice drafts in Postgres only; never calls external providers (#10100).
   [QUEUES.financeRecurringSales]: 'none',

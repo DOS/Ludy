@@ -203,9 +203,7 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_daily_usage graduated to active MACHINERY RLS checks.
   // #11938 Step 0 -> Step 1: ludy_crm.pipeline graduated to active RLS checks.
   // #12122 (Wave D2, graduated from Step 0 #12140): ludy_crm.custom_field_definition and ludy_crm.custom_field_value graduated to active RLS checks.
-  // #12304 (Wave E2, step 0): recurring CRM retainers and per-cycle auto-renewal tracking (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their tables.
-  'ludy_crm.retainer',
-  'ludy_crm.retainer_cycle',
+  // #12304 (Wave E2, graduated from Step 0 #12317): ludy_crm.retainer and ludy_crm.retainer_cycle graduated to active RLS checks.
   // #12303 (Wave E1, Step 0): public capability-token link table for confirmed Sales Order tracking/payment page (/-/order#<token>); SHA-256 token hash only, column-level UPDATE (revoked_at, revoked_by), RESTRICTIVE insert/update policies. Lands before its migration.
   'ludy_crm.sales_order_link',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
@@ -3117,7 +3115,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'salutation = salutation' },
   },
-  // #12304 (Wave E2, step 0): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12304 (Wave E2, graduated from Step 0 #12317): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.retainer': {
     make: (o) => {
       const stage = randomUUID();
@@ -3150,7 +3148,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'title = title' },
   },
-  // #12304 (Wave E2, step 0): idempotent per-cycle renewal deal and Dy proposal tracking for a CRM retainer (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12304 (Wave E2, graduated from Step 0 #12317): idempotent per-cycle renewal deal and Dy proposal tracking for a CRM retainer (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.retainer_cycle': {
     make: (o) => {
       const sourceStage = randomUUID();

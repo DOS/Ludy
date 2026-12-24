@@ -191,6 +191,7 @@ export * from './einvoice-reason.ts';
 export * from './quote-lines.ts';
 export * from './chat-order-suggest.ts';
 export * from './crm-followup.ts';
+export * from './crm-retainer-renewal.ts';
 export * from './meeting-brief.ts';
 export * from './meeting-research.ts';
 export * from './contact-profile.ts';

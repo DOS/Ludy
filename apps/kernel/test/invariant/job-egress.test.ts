@@ -249,9 +249,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, and startWorker -> kernel-conversation-faq-mine in #12306 Step 1.
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  [otherSendKey('startWorker', 'crm-retainer-renewal')]: '#12304',
-};
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {

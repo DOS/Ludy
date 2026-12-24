@@ -712,6 +712,26 @@ export const dealDelete = defineCommand({
     if (deal.version !== input.version) throw stale();
     // A quote the customer holds is a document: a deal with one is kept (plan docs/plan/crm-quotes.md 4.1).
     if (await dealHasQuotes(ctx, input.dealId)) throw new DomainError('DEAL_HAS_QUOTES', 409, 'Cơ hội này đã có báo giá nên không xóa được');
+    // A deal linked to a recurring retainer (source or renewal cycle) is kept so retainer history stays intact (#12304).
+    const linkedRetainer = await ctx.trx
+      .selectFrom('ludy_crm.retainer')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('source_deal_id', '=', input.dealId)
+      .limit(1)
+      .executeTakeFirst();
+    const linkedCycle = linkedRetainer
+      ? null
+      : await ctx.trx
+          .selectFrom('ludy_crm.retainer_cycle')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('renewal_deal_id', '=', input.dealId)
+          .limit(1)
+          .executeTakeFirst();
+    if (linkedRetainer || linkedCycle) {
+      throw new DomainError('DEAL_HAS_RETAINER', 409, 'Cơ hội này đang gắn với lịch gia hạn định kỳ nên không xóa được');
+    }
     await ctx.trx.deleteFrom('ludy_crm.deal').where('org_id', '=', ctx.orgId).where('id', '=', input.dealId).execute();
     ctx.audit({ dealId: input.dealId, partyId: deal.party_id });
     await ctx.activity('kernel.party', deal.party_id, 'deal.deleted', 'Xóa một cơ hội bán hàng');

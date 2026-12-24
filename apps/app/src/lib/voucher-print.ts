@@ -5,6 +5,7 @@
 // never laid out from memory (the question is on #61). The signature lines are chosen as the usual roles of a cash voucher and live in ONE list, VOUCHER_SIGNATURES below: when #61 answers, that list and its strings
 // (`vouchers.print.signatures`) are the only places to change.
 import type { CashVoucherPrintView, VoucherType } from '@ludy/kernel-contract';
+import { AMOUNT_IN_WORDS_MAX_DIGITS, dongInWords } from '@ludy/l10n-vn';
 
 // The vouchers that have a paper: money handed over in cash. A bank credit or debit (báo Có, báo Nợ) is the bank's notice and needs no signatures of ours.
 export const PRINTABLE_VOUCHER_TYPES = ['cash_receipt', 'cash_payment'] as const;
@@ -58,4 +59,160 @@ export function printedLines(entry: EntryLines): PrintedLine[] {
       debit: isZero(l.debit) ? null : l.debit,
       credit: isZero(l.credit) ? null : l.credit,
     }));
+}
+
+interface CurrencyWordUnit {
+  majorSingular: string;
+  majorPlural: string;
+  minorSingular?: string | undefined;
+  minorPlural?: string | undefined;
+  minorDigits: number;
+}
+
+const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
+const NON_NEGATIVE_DECIMAL_RE = /^(\d+)(?:\.(\d+))?$/;
+
+const ENGLISH_ONES = [
+  'zero',
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+  'eleven',
+  'twelve',
+  'thirteen',
+  'fourteen',
+  'fifteen',
+  'sixteen',
+  'seventeen',
+  'eighteen',
+  'nineteen',
+] as const;
+
+const ENGLISH_TENS = [
+  '',
+  '',
+  'twenty',
+  'thirty',
+  'forty',
+  'fifty',
+  'sixty',
+  'seventy',
+  'eighty',
+  'ninety',
+] as const;
+
+const ENGLISH_SCALES = ['', 'thousand', 'million', 'billion', 'trillion', 'quadrillion'] as const;
+
+const ENGLISH_CURRENCY_UNITS: Readonly<Record<string, CurrencyWordUnit>> = {
+  USD: { majorSingular: 'US dollar', majorPlural: 'US dollars', minorSingular: 'cent', minorPlural: 'cents', minorDigits: 2 },
+  EUR: { majorSingular: 'euro', majorPlural: 'euros', minorSingular: 'cent', minorPlural: 'cents', minorDigits: 2 },
+  SGD: { majorSingular: 'Singapore dollar', majorPlural: 'Singapore dollars', minorSingular: 'cent', minorPlural: 'cents', minorDigits: 2 },
+  GBP: { majorSingular: 'pound sterling', majorPlural: 'pounds sterling', minorSingular: 'penny', minorPlural: 'pence', minorDigits: 2 },
+  AUD: { majorSingular: 'Australian dollar', majorPlural: 'Australian dollars', minorSingular: 'cent', minorPlural: 'cents', minorDigits: 2 },
+  CAD: { majorSingular: 'Canadian dollar', majorPlural: 'Canadian dollars', minorSingular: 'cent', minorPlural: 'cents', minorDigits: 2 },
+  JPY: { majorSingular: 'Japanese yen', majorPlural: 'Japanese yen', minorDigits: 0 },
+  KRW: { majorSingular: 'South Korean won', majorPlural: 'South Korean won', minorDigits: 0 },
+  VND: { majorSingular: 'VND', majorPlural: 'VND', minorDigits: 0 },
+};
+
+function readEnglishUnder1000(n: number): string {
+  const parts: string[] = [];
+  const hundreds = Math.floor(n / 100);
+  const remainder = n % 100;
+  if (hundreds > 0) {
+    parts.push(`${ENGLISH_ONES[hundreds]!} hundred`);
+  }
+  if (remainder > 0) {
+    if (remainder < 20) {
+      parts.push(ENGLISH_ONES[remainder]!);
+    } else {
+      const tens = Math.floor(remainder / 10);
+      const ones = remainder % 10;
+      parts.push(ones > 0 ? `${ENGLISH_TENS[tens]!}-${ENGLISH_ONES[ones]!}` : ENGLISH_TENS[tens]!);
+    }
+  }
+  return parts.join(' ');
+}
+
+function readEnglishWholeDigits(digits: string): string {
+  if (digits === '0') return 'zero';
+  const padded = digits.padStart(Math.ceil(digits.length / 3) * 3, '0');
+  const groupCount = padded.length / 3;
+  const parts: string[] = [];
+  for (let i = 0; i < groupCount; i += 1) {
+    const chunk = Number(padded.slice(i * 3, i * 3 + 3));
+    if (chunk === 0) continue;
+    const scaleIndex = groupCount - 1 - i;
+    const scale = ENGLISH_SCALES[scaleIndex] ?? '';
+    const words = readEnglishUnder1000(chunk);
+    parts.push(scale ? `${words} ${scale}` : words);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Formats a non-negative decimal amount string in English currency words, reading digits purely as
+ * text (zero JS float math on the amount) for Global / non-VND printed vouchers (#12345).
+ */
+export function englishAmountInWords(amount: string, currency: string): string | null {
+  const code = currency.trim().toUpperCase();
+  if (!ISO_CURRENCY_RE.test(code)) return null;
+  const match = NON_NEGATIVE_DECIMAL_RE.exec(amount.trim());
+  if (!match) return null;
+  const rawWhole = match[1] as string;
+  const rawFrac = match[2] ?? '';
+  const wholeDigits = rawWhole.replace(/^0+(?=\d)/, '');
+  if (wholeDigits.length > AMOUNT_IN_WORDS_MAX_DIGITS) return null;
+  const fracDigits = rawFrac.replace(/0+$/, '');
+
+  const unit: CurrencyWordUnit = ENGLISH_CURRENCY_UNITS[code] ?? {
+    majorSingular: code,
+    majorPlural: code,
+    minorDigits: 0,
+  };
+  const wholeWords = readEnglishWholeDigits(wholeDigits);
+  const capitalized = `${wholeWords.charAt(0).toUpperCase()}${wholeWords.slice(1)}`;
+  const majorLabel = wholeDigits === '1' ? unit.majorSingular : unit.majorPlural;
+
+  if (fracDigits === '') {
+    return `${capitalized} ${majorLabel} only`;
+  }
+
+  if (unit.minorDigits === 2 && fracDigits.length <= 2 && unit.minorSingular && unit.minorPlural) {
+    const cents = Number(fracDigits.padEnd(2, '0'));
+    const centsWords = readEnglishUnder1000(cents);
+    const minorLabel = cents === 1 ? unit.minorSingular : unit.minorPlural;
+    return `${capitalized} ${majorLabel} and ${centsWords} ${minorLabel}`;
+  }
+
+  const numerator = fracDigits.replace(/^0+/, '');
+  const denominator = `1${'0'.repeat(fracDigits.length)}`;
+  return `${capitalized} ${majorLabel} and ${numerator}/${denominator}`;
+}
+
+/**
+ * Formats the printed voucher's "In words" line:
+ * - Vietnam VND vouchers preserve 100% of `dongInWords(amount)` output.
+ * - Global or non-VND vouchers emit English currency-aware words and never output Vietnamese "đồng".
+ */
+export function formatVoucherAmountInWords(
+  amount: string,
+  options?: {
+    currency?: string | null | undefined;
+    isGlobal?: boolean | undefined;
+  },
+): string | null {
+  const rawCurrency = options?.currency?.trim().toUpperCase() ?? '';
+  const currency = ISO_CURRENCY_RE.test(rawCurrency) ? rawCurrency : 'VND';
+  if (!options?.isGlobal && currency === 'VND') {
+    return dongInWords(amount);
+  }
+  return englishAmountInWords(amount, currency);
 }

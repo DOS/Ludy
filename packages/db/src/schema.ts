@@ -1875,6 +1875,27 @@ export type CrmCustomFieldValueTable = Refine<
     source: Generated<(typeof CRM_CUSTOM_FIELD_VALUE_SOURCES)[number]>;
   }
 >;
+// Recurring CRM retainers and auto-renewal cycle tracking (#12304, Wave E2).
+export const CRM_RETAINER_SOURCE_KINDS = ['deal', 'sales_order'] as const;
+export const CRM_RETAINER_CADENCES = ['monthly', 'quarterly', 'annual'] as const;
+export const CRM_RETAINER_STATUSES = ['active', 'paused', 'cancelled'] as const;
+export const CRM_RETAINER_CYCLE_STATUSES = ['open', 'proposal_pending', 'quoted', 'won', 'lost', 'skipped'] as const;
+export const CRM_RETAINER_CYCLE_AI_ORIGINS = ['ai', 'deterministic'] as const;
+export type CrmRetainerTable = Refine<
+  G.CrmRetainerTable,
+  {
+    source_kind: (typeof CRM_RETAINER_SOURCE_KINDS)[number];
+    cadence: (typeof CRM_RETAINER_CADENCES)[number];
+    status: Generated<(typeof CRM_RETAINER_STATUSES)[number]>;
+  }
+>;
+export type CrmRetainerCycleTable = Refine<
+  G.CrmRetainerCycleTable,
+  {
+    status: Generated<(typeof CRM_RETAINER_CYCLE_STATUSES)[number]>;
+    ai_origin: Generated<(typeof CRM_RETAINER_CYCLE_AI_ORIGINS)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -5126,6 +5147,8 @@ type Refined = Tables<{
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
+  'ludy_crm.retainer': CrmRetainerTable;
+  'ludy_crm.retainer_cycle': CrmRetainerCycleTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
