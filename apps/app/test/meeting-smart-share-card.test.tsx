@@ -204,8 +204,6 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
       hasDraft: false,
       factsKey: 'k1',
       facts: {
-        title: 'Họp triển khai',
-        date: '2026-12-24',
         summary: 'Chốt tiến độ',
         decisions: ['Khởi động dự án từ 02/01'],
         items: [],
@@ -324,6 +322,14 @@ describe('<MeetingSmartShareCard /> (#12525)', () => {
     const routes = state.queryFnsCalled.map((c) => c.route);
     expect(routes).toContain('meetings.links.list');
     expect(routes).not.toContain('meetings.followup.draft');
+  });
+
+  it('defers links and audited followup.draft RPCs while tab is inactive (keepMounted)', async () => {
+    const { container } = renderCard({ isActive: false });
+    await flushAsync();
+
+    expect(container.querySelector('[data-testid="meeting-smart-share-card"]')).not.toBeNull();
+    expect(state.queryFnsCalled).toHaveLength(0);
   });
 
   it('renders audience chips, switches 4 formats & VI/EN, scrubs PII, copies, opens Quick Share, and dispatches Vy polish', async () => {

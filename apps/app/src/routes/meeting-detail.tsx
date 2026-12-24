@@ -2072,6 +2072,7 @@ export function MeetingDetailPage() {
               readers={meeting.readers}
               orgMembers={orgMembers}
               results={resultsData}
+              isActive={activeTab === 'followup'}
               {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
             />
             <MeetingEcosystemHub

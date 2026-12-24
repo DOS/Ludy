@@ -76,7 +76,6 @@ const runtimeHarness = vi.hoisted(() => ({
     status: 'active',
     serverUrl: 'https://api.example.test',
     orgSlug: 'org-alpha',
-    readOnly: false,
   } as SessionState,
   boundUserId: '11111111-1111-4111-8111-111111111111' as string | null,
   listeners: new Set<() => void>(),
@@ -373,7 +372,6 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
       status: 'active',
       serverUrl: 'https://api.example.test',
       orgSlug: 'org-alpha',
-      readOnly: false,
     } as SessionState;
     runtimeHarness.boundUserId = USER_AN;
     runtimeHarness.listeners.clear();
@@ -559,7 +557,6 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
       status: 'active',
       serverUrl: 'https://api.example.test',
       orgSlug: 'org-beta',
-      readOnly: false,
     } as SessionState;
     for (const listener of runtimeHarness.listeners) listener();
 
@@ -571,5 +568,43 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
     const textAfterSwitch = collectText(tree);
     expect(textAfterSwitch).not.toContain('Đã mở bảng chia sẻ của thiết bị.');
     expect(textAfterSwitch).not.toContain('Xin chào Công ty Minh Anh,');
+  });
+
+  it('keeps independent share and copy sequences so overlapping copy never jams share busy state', async () => {
+    let resolveShare!: (val: 'shared' | 'dismissed' | 'unavailable') => void;
+    const sharePort: SharePort = {
+      shareText: () =>
+        new Promise((res) => {
+          resolveShare = res;
+        }),
+      copyText: async () => true,
+    };
+
+    const props = baseProps({ sharePort });
+    let tree = renderCard(props);
+
+    const shareBtn = findElements(
+      tree,
+      (el) => el.type === stub.PrimaryButton && el.props['label'] === 'Chia sẻ qua ứng dụng',
+    )[0];
+    const copyBtn = findElements(
+      tree,
+      (el) => el.type === stub.SecondaryButton && el.props['label'] === 'Sao chép nội dung',
+    )[0];
+
+    const sharePending = (shareBtn!.props['onPress'] as () => Promise<void>)();
+    await (copyBtn!.props['onPress'] as () => Promise<void>)();
+    tree = renderCard(props);
+    expect(collectText(tree)).toContain('Đã sao chép nội dung vào bộ nhớ tạm.');
+
+    resolveShare('shared');
+    await sharePending;
+    tree = renderCard(props);
+
+    const shareBtnAfter = findElements(
+      tree,
+      (el) => el.type === stub.PrimaryButton && el.props['label'] === 'Chia sẻ qua ứng dụng',
+    )[0];
+    expect(shareBtnAfter?.props['disabled']).toBe(false);
   });
 });

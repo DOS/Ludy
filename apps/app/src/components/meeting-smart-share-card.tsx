@@ -7,7 +7,6 @@ import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale } from 'use-intl';
 import type {
-  FollowupDraft,
   MeetingLanguage,
   MeetingLink,
   MeetingResults,
@@ -52,6 +51,7 @@ export interface MeetingSmartShareCardProps {
   readers: readonly string[];
   orgMembers: readonly SmartShareMember[];
   results: MeetingResults | undefined;
+  isActive?: boolean | undefined;
   onOpenQuickShare?: ((tab: QuickShareTab) => void) | undefined;
 }
 
@@ -99,6 +99,7 @@ export function MeetingSmartShareCard({
   readers,
   orgMembers,
   results,
+  isActive = true,
   onOpenQuickShare,
 }: MeetingSmartShareCardProps) {
   const uiLocaleRaw = useLocale();
@@ -112,21 +113,21 @@ export function MeetingSmartShareCard({
     [orgRole, results],
   );
 
-  // Strictly 0 RPCs when gate is closed (viewer, unpublished, or tainted).
-  const linksQuery = useQuery<readonly MeetingLink[]>({
+  // Strictly 0 RPCs when gate is closed (viewer, unpublished, or tainted) or tab is inactive.
+  const linksQuery = useQuery({
     ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }),
-    enabled: gate.allowed,
+    enabled: gate.allowed && isActive,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
     retry: false,
   });
 
-  // Recorder-only published follow-up recipients: NEVER fetched for non-recorders or viewers.
-  const followupDraftQuery = useQuery<FollowupDraft>({
+  // Recorder-only published follow-up recipients: NEVER fetched for non-recorders, viewers, or while tab is hidden (sensitive audited read).
+  const followupDraftQuery = useQuery({
     ...orpc.meetings.followup.draft.queryOptions({
       input: { meetingId, stage: 'published' },
     }),
-    enabled: gate.allowed && isRecorder,
+    enabled: gate.allowed && isRecorder && isActive,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
     retry: false,

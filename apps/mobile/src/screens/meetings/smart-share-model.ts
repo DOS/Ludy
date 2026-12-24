@@ -201,7 +201,18 @@ function stripUnsafeCharsPreserveNewlines(raw: string): string {
       continue;
     }
     if (code >= 0xdc00 && code <= 0xdfff) continue;
-    if (code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029) {
+    if (code === 0x0a) {
+      out += '\n';
+      continue;
+    }
+    if (code === 0x0d) {
+      if (i + 1 < raw.length && raw.charCodeAt(i + 1) === 0x0a) {
+        i += 1;
+      }
+      out += '\n';
+      continue;
+    }
+    if (code === 0x2028 || code === 0x2029) {
       out += '\n';
       continue;
     }

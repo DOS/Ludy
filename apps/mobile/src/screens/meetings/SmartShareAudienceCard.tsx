@@ -67,6 +67,10 @@ const ALERT_A11Y = {
   accessibilityLiveRegion: 'assertive',
 } as const;
 
+const BIND_WAIT_INTERVAL_MS = 250;
+const BIND_WAIT_ATTEMPTS = 40;
+const UUID_EXACT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 type FeedbackState = {
   readonly tone: 'info' | 'danger';
   readonly text: string;
@@ -130,7 +134,10 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
   const currentScope = buildMobileSmartShareScope(serverUrl, orgSlug, userId, meetingId);
   const mountedRef = useRef(true);
   const scopeRef = useRef(currentScope);
-  const actionSeqRef = useRef(0);
+  const shareSeqRef = useRef(0);
+  const copySeqRef = useRef(0);
+  const sharingRef = useRef(false);
+  const copyingRef = useRef(false);
 
   const [sessionRevision, setSessionRevision] = useState(0);
   const [outputLocale, setOutputLocale] = useState<MobileSmartShareLocale>(locale);
@@ -162,9 +169,9 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
         startEpoch,
         currentEpoch: meetingsCache.epoch(),
         sessionStatus: cur.status,
-        sessionReadOnly: cur.readOnly,
-        sessionServerUrl: cur.serverUrl,
-        sessionOrgSlug: cur.orgSlug,
+        sessionReadOnly: cur.status === 'active' ? cur.readOnly : undefined,
+        sessionServerUrl: cur.status === 'active' ? cur.serverUrl : null,
+        sessionOrgSlug: cur.status === 'active' ? cur.orgSlug : null,
         boundUserId: session.boundUserId(),
         serverUrl,
         orgSlug,
@@ -175,7 +182,10 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
   }
 
   function resetCardState() {
-    actionSeqRef.current += 1;
+    shareSeqRef.current += 1;
+    copySeqRef.current += 1;
+    sharingRef.current = false;
+    copyingRef.current = false;
     if (!mountedRef.current) return;
     setOutputLocale(locale);
     setFormat('client_safe');
@@ -190,7 +200,10 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      actionSeqRef.current += 1;
+      shareSeqRef.current += 1;
+      copySeqRef.current += 1;
+      sharingRef.current = false;
+      copyingRef.current = false;
     };
   }, []);
 
@@ -234,8 +247,33 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
     [serverUrl, orgSlug, userId, sessionRevision],
   );
 
+  const hasUserId = typeof userId === 'string' && userId.trim() !== '';
+  const awaitingBind = gate.allowed && !isReadOnly && hasLiveDetail && hasUserId && !hasStrictOnlineBinding;
+
+  useEffect(() => {
+    if (!awaitingBind) return;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const check = () => {
+      timer = null;
+      if (!mountedRef.current || scopeRef.current !== currentScope) return;
+      if (isBoundOnlineSessionActive()) {
+        setSessionRevision((n) => n + 1);
+        return;
+      }
+      attempts += 1;
+      if (attempts < BIND_WAIT_ATTEMPTS) {
+        timer = setTimeout(check, BIND_WAIT_INTERVAL_MS);
+      }
+    };
+    timer = setTimeout(check, 0);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [awaitingBind, currentScope]);
+
   // Share the exact cache key with MeetingLinksCard so online renders do zero duplicate RPCs,
-  // and offline renders still read cached links without firing network calls.
+  // and resolve deal/project names if this query runs standalone so shared cache is never poisoned.
   const linksQueryKey = useMemo(
     () => ['meetings', 'links', serverUrl, orgSlug, userId ?? '', meetingId] as const,
     [serverUrl, orgSlug, userId, meetingId],
@@ -254,18 +292,75 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
         if (signal.aborted || !isScopeSessionAlive(startScope, startEpoch, false)) {
           throw new Error('stale-session');
         }
-        const resolved: ResolvedMeetingLink[] = Array.isArray(rawLinks)
-          ? rawLinks.map((link) => ({
-              id: link.id,
-              meetingId: link.meetingId,
-              kind: link.kind,
-              targetId: link.targetId,
-              displayName: link.label ?? null,
-              createdBy: link.createdBy,
-              createdAt: link.createdAt,
-            }))
-          : [];
-        return { links: resolved, crmUnavailable: false, projectsUnavailable: false };
+        const safeRawLinks = Array.isArray(rawLinks) ? rawLinks : [];
+        const dealLink = safeRawLinks.find(
+          (link) =>
+            link.kind === 'deal' &&
+            (!link.label || link.label.trim().length === 0) &&
+            UUID_EXACT_RE.test(link.targetId),
+        );
+        const projectLink = safeRawLinks.find(
+          (link) =>
+            link.kind === 'project' &&
+            (!link.label || link.label.trim().length === 0) &&
+            UUID_EXACT_RE.test(link.targetId),
+        );
+        const optionalClient = client as {
+          crm?: { deals?: { get?: (args: { dealId: string }) => Promise<{ title?: string; partyName?: string }> } };
+          projects?: { get?: (args: { id: string }) => Promise<{ name?: string }> };
+        };
+        const [dealRes, projectRes] = await Promise.allSettled([
+          dealLink && typeof optionalClient.crm?.deals?.get === 'function'
+            ? optionalClient.crm.deals.get({ dealId: dealLink.targetId })
+            : Promise.resolve(null),
+          projectLink && typeof optionalClient.projects?.get === 'function'
+            ? optionalClient.projects.get({ id: projectLink.targetId })
+            : Promise.resolve(null),
+        ]);
+        if (signal.aborted || !isScopeSessionAlive(startScope, startEpoch, false)) {
+          throw new Error('stale-session');
+        }
+        let resolvedDealName: string | null = null;
+        let crmUnavailable = false;
+        if (dealRes.status === 'fulfilled' && dealRes.value) {
+          const title = typeof dealRes.value.title === 'string' ? dealRes.value.title.trim() : '';
+          const partyName = typeof dealRes.value.partyName === 'string' ? dealRes.value.partyName.trim() : '';
+          if (title.length > 0) {
+            resolvedDealName = partyName.length > 0 ? `${title} (${partyName})` : title;
+          }
+        } else if (dealRes.status === 'rejected') {
+          crmUnavailable = true;
+        }
+        let resolvedProjectName: string | null = null;
+        let projectsUnavailable = false;
+        if (projectRes.status === 'fulfilled' && projectRes.value) {
+          const name = typeof projectRes.value.name === 'string' ? projectRes.value.name.trim() : '';
+          if (name.length > 0) {
+            resolvedProjectName = name;
+          }
+        } else if (projectRes.status === 'rejected') {
+          projectsUnavailable = true;
+        }
+        const resolved: ResolvedMeetingLink[] = safeRawLinks.map((link) => {
+          const rawLabel = typeof link.label === 'string' && link.label.trim().length > 0 ? link.label.trim() : null;
+          const displayName =
+            rawLabel ??
+            (link.kind === 'deal' && dealLink && link.id === dealLink.id
+              ? resolvedDealName
+              : link.kind === 'project' && projectLink && link.id === projectLink.id
+                ? resolvedProjectName
+                : null);
+          return {
+            id: link.id,
+            meetingId: link.meetingId,
+            kind: link.kind,
+            targetId: link.targetId,
+            displayName,
+            createdBy: link.createdBy,
+            createdAt: link.createdAt,
+          };
+        });
+        return { links: resolved, crmUnavailable, projectsUnavailable };
       } catch (error) {
         if (!signal.aborted && isScopeSessionAlive(startScope, startEpoch, false)) {
           void session.reportKernelError(error);
@@ -369,8 +464,9 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
   }
 
   async function handleShareNative() {
-    if (!pack.ok || sharing) return;
-    const seq = ++actionSeqRef.current;
+    if (!pack.ok || sharingRef.current) return;
+    sharingRef.current = true;
+    const seq = ++shareSeqRef.current;
     const startScope = currentScope;
     const startEpoch = meetingsCache.epoch();
     setSharing(true);
@@ -380,7 +476,7 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
         title: pack.subject ?? (meetingTitle?.trim() || undefined),
         message: pack.text,
       });
-      if (!isScopeSessionAlive(startScope, startEpoch, true) || actionSeqRef.current !== seq) {
+      if (!isScopeSessionAlive(startScope, startEpoch, true) || shareSeqRef.current !== seq) {
         return;
       }
       if (outcome === 'shared') {
@@ -391,22 +487,26 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
         setFeedback({ tone: 'danger', text: copy.shareFailedStatus });
       }
     } finally {
-      if (mountedRef.current && actionSeqRef.current === seq) {
-        setSharing(false);
+      if (shareSeqRef.current === seq) {
+        sharingRef.current = false;
+        if (mountedRef.current) {
+          setSharing(false);
+        }
       }
     }
   }
 
   async function handleCopy() {
-    if (!pack.ok || copying) return;
-    const seq = ++actionSeqRef.current;
+    if (!pack.ok || copyingRef.current) return;
+    copyingRef.current = true;
+    const seq = ++copySeqRef.current;
     const startScope = currentScope;
     const startEpoch = meetingsCache.epoch();
     setCopying(true);
     setFeedback(null);
     try {
       const ok = await activeSharePort.copyText(pack.text);
-      if (!isScopeSessionAlive(startScope, startEpoch, true) || actionSeqRef.current !== seq) {
+      if (!isScopeSessionAlive(startScope, startEpoch, true) || copySeqRef.current !== seq) {
         return;
       }
       setFeedback(
@@ -415,8 +515,11 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
           : { tone: 'danger', text: copy.copyFailedStatus },
       );
     } finally {
-      if (mountedRef.current && actionSeqRef.current === seq) {
-        setCopying(false);
+      if (copySeqRef.current === seq) {
+        copyingRef.current = false;
+        if (mountedRef.current) {
+          setCopying(false);
+        }
       }
     }
   }
