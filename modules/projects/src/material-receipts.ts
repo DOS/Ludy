@@ -969,6 +969,13 @@ export const projectMaterialReceiptUpdate = defineCommand({
     const nextDeliveryDate =
       input.deliveryDate !== undefined ? input.deliveryDate : toDateString(existing.delivery_date);
     const nextStatus = input.status !== undefined ? input.status : existing.status;
+    if (nextStatus !== 'draft' && nextStatus !== 'submitted') {
+      throw new DomainError(
+        'PROJECT_MATERIAL_RECEIPT_LOCKED',
+        409,
+        'Chỉ có thể đặt trạng thái nháp hoặc chờ duyệt khi cập nhật phiếu nhập vật tư',
+      );
+    }
     const nextNotes = input.notes !== undefined ? input.notes : existing.notes;
 
     const amounts = computeMaterialReceiptAmounts({

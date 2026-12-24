@@ -32,12 +32,12 @@ import {
   type UserActor,
 } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
-import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
-import { contextToken } from './invariant/fixtures/context-token.ts';
-import { TEST_MANIFESTS } from './manifests.ts';
+import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
+import { contextToken } from './fixtures/context-token.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
-const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
 class MemoryStore implements BlobStore {

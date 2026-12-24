@@ -57432,6 +57432,15 @@ export const vi = {
         sync_finance_costs: 'Đồng bộ đơn giá xuất kho sau khi chốt kỳ kho Tài chính',
         update_manual: 'Cập nhật phiếu xuất vật tư ghi nhận thủ công của dự án',
       },
+      material_receipt: {
+        create: 'Tạo phiếu nhập vật tư công trường cho dự án',
+        decide: 'Phê duyệt hoặc từ chối phiếu nhập vật tư công trường',
+        delete: 'Xóa phiếu nhập vật tư công trường chưa duyệt',
+        get: 'Xem chi tiết phiếu nhập vật tư công trường',
+        list: 'Xem danh sách phiếu nhập vật tư công trường của dự án',
+        summary: 'Xem tổng hợp nhập vật tư công trường và chênh lệch dự toán BOQ',
+        update: 'Cập nhật phiếu nhập vật tư công trường ở trạng thái nháp hoặc chờ duyệt',
+      },
       work_order: {
         accept: 'Nghiệm thu lệnh giao việc thầu phụ và ghi nhận chi phí',
         attachment: {

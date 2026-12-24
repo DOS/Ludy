@@ -126,6 +126,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS project_material_receipt_expense_uq
   WHERE expense_id IS NOT NULL;
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_projects.project_material_receipt');
+ALTER TABLE ludy_projects.project_material_receipt FORCE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE ludy_projects.project_material_receipt FROM PUBLIC;
 DO $$

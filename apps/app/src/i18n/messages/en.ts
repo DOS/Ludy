@@ -57399,6 +57399,15 @@ export const en = {
         sync_finance_costs: 'Sync finalized unit costs after Finance month-end stock close',
         update_manual: 'Update a manual project material issue',
       },
+      material_receipt: {
+        create: 'Create a project site material delivery receipt',
+        decide: 'Approve or reject a project site material delivery receipt',
+        delete: 'Delete a non-approved project site material delivery receipt',
+        get: 'View a project site material delivery receipt detail',
+        list: 'List project site material delivery receipts',
+        summary: 'View project site material receipt totals and BOQ consumption variance',
+        update: 'Update a draft or submitted project site material delivery receipt',
+      },
       work_order: {
         accept: 'Accept a subcontractor work order and record project cost',
         attachment: {
