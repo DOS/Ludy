@@ -80,6 +80,7 @@ export interface PreMeetingBriefActionRow {
 
 export interface PreMeetingBriefViewModel {
   source: 'live' | 'offline-cache';
+  matchedMeetingId: string | null;
   customerName: string | null;
   inviteesCount: number;
   previousMeetingTitle: string | null;
@@ -213,9 +214,10 @@ function isCurrencyAmountRun(text: string, start: number, last: number): boolean
     }
   }
   if (digits.length > 12) return false;
-  if (digits.length >= 9) return run.includes('.') && (digits.endsWith('000000') || hasCurrency);
-  if (digits.length >= 7) return run.includes('.') && (hasCurrency || digits.endsWith('000'));
-  return run.includes('.') || hasCurrency;
+  if (hasCurrency) return true;
+  if (digits.length >= 9) return run.includes('.') && digits.endsWith('000000');
+  if (digits.length >= 7) return run.includes('.') && digits.endsWith('000');
+  return run.includes('.');
 }
 
 function hasExternalPhoneNumber(text: string): boolean {
@@ -484,6 +486,7 @@ export function buildPreMeetingBriefFromFacts(input: {
   if (!input.facts) {
     return {
       source: 'live',
+      matchedMeetingId: null,
       customerName: fallbackCustomer,
       inviteesCount,
       previousMeetingTitle: null,
@@ -634,6 +637,7 @@ export function buildPreMeetingBriefFromFacts(input: {
 
   return {
     source: 'live',
+    matchedMeetingId: facts.previous?.meetingId ?? null,
     customerName,
     inviteesCount,
     previousMeetingTitle,
@@ -717,6 +721,7 @@ export function buildOfflinePreMeetingBriefFromCache(input: {
 
   const emptyResult: PreMeetingBriefViewModel = {
     source: 'offline-cache',
+    matchedMeetingId: null,
     customerName: cleanCustomer,
     inviteesCount,
     previousMeetingTitle: null,
@@ -802,6 +807,7 @@ export function buildOfflinePreMeetingBriefFromCache(input: {
 
   return {
     source: 'offline-cache',
+    matchedMeetingId: latest.meetingId,
     customerName: cleanCustomer,
     inviteesCount,
     previousMeetingTitle: prevTitle,

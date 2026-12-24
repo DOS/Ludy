@@ -89,7 +89,8 @@ const runtimeHarness = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   briefFactsMock: vi.fn(),
   cacheLoadMock: vi.fn(),
-  cacheClearScopeMock: vi.fn(async () => undefined),
+  cacheClearScopeMock: vi.fn((..._args: unknown[]) => Promise.resolve()),
+  cacheEvictMeetingMock: vi.fn((..._args: unknown[]) => Promise.resolve()),
   reportKernelError: vi.fn(),
 }));
 
@@ -201,6 +202,7 @@ vi.mock('../src/runtime.ts', async () => {
       epoch: () => runtimeHarness.epoch,
       load: (...args: unknown[]) => runtimeHarness.cacheLoadMock(...args),
       clearScope: (...args: unknown[]) => runtimeHarness.cacheClearScopeMock(...args),
+      evictMeeting: (...args: unknown[]) => runtimeHarness.cacheEvictMeetingMock(...args),
     },
     session: {
       state: () => runtimeHarness.sessionState,
@@ -1031,6 +1033,7 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
         summary: 'Liên hệ anh Hùng 0912 345 678 để xác nhận',
         decisions: [
           'Chốt giá 150.000.000 VND trước 24/12/2026',
+          'Chốt ngân sách 150000000 VND cho năm 2027',
           'Họp lại lúc 14:00 24/12/2026 để chốt triển khai 05/12 - 10/12/2026',
           'Gọi hotline 0912 345 678 ngay hôm nay',
         ],
@@ -1116,10 +1119,11 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
     });
     expect(out.status).toBe('ready');
     if (out.status !== 'ready') return;
-    expect(out.decisionsCount).toBe(2);
+    expect(out.decisionsCount).toBe(3);
     expect(out.openActionsCount).toBe(1);
     expect(out.text).toContain('Thời gian: 14:00 24/12/2026');
     expect(out.text).toContain('Chốt giá 150.000.000 VND trước 24/12/2026');
+    expect(out.text).toContain('Chốt ngân sách 150000000 VND cho năm 2027');
     expect(out.text).toContain('Họp lại lúc 14:00 24/12/2026 để chốt triển khai 05/12 - 10/12/2026');
     expect(out.text).toContain('- [ ] Gửi hợp đồng bản mềm');
     expect(out.text).not.toContain('Mục đã bỏ qua không được chia sẻ');
@@ -1190,6 +1194,7 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     runtimeHarness.briefFactsMock.mockReset();
     runtimeHarness.cacheLoadMock.mockReset();
     runtimeHarness.cacheClearScopeMock.mockReset();
+    runtimeHarness.cacheEvictMeetingMock.mockReset();
     runtimeHarness.reportKernelError.mockReset();
   });
 
@@ -1223,7 +1228,8 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     expect(Number(style['minHeight'])).toBeGreaterThanOrEqual(48);
     expect(Number(style['minWidth'])).toBeGreaterThanOrEqual(48);
 
-    (briefBtn?.props['onPress'] as () => void)();
+    if (!briefBtn) throw new Error('Expected briefBtn');
+    (briefBtn.props['onPress'] as () => void)();
     expect(onOpenBrief).toHaveBeenCalledTimes(1);
     expect(onOpenBrief).toHaveBeenCalledWith(event);
     driver.unmount();
@@ -1347,7 +1353,8 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     driver.unmount();
   });
 
-  it('PreRecordBriefCard loads cached published party context when partyId is active without agendaId and toggles >= 48px', async () => {
+  it('PreRecordBriefCard revalidates cached party brief online via brief.facts, evicts denied cache, and renders cached fallback offline', async () => {
+    // 1. Offline mode: uses cached published party context directly and toggles >= 48px
     runtimeHarness.cacheLoadMock.mockResolvedValue(makeCachedSnapshot());
     const driver = createDriver(PreRecordBriefCard);
     let tree = driver.render({
@@ -1360,7 +1367,7 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
       userId: USER_1,
       role: 'member',
       locale: 'vi',
-      isReadOnly: false,
+      isReadOnly: true,
     });
     tree = await driver.settle();
 
@@ -1376,6 +1383,38 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     expect(Number(style['minHeight'])).toBeGreaterThanOrEqual(48);
     expect(Number(style['minWidth'])).toBeGreaterThanOrEqual(48);
     driver.unmount();
+
+    // 2. Online party-only mode: revalidates matched cached meeting on server; if denied (403/404),
+    // evicts the stale meeting and never renders revoked cached decisions
+    runtimeHarness.briefFactsMock.mockRejectedValueOnce(
+      Object.assign(new Error('Forbidden'), { status: 403 }),
+    );
+    const onlineDriver = createDriver(PreRecordBriefCard);
+    tree = onlineDriver.render({
+      agendaId: null,
+      partyId: PARTY_1,
+      partyName: 'Công ty Minh Anh',
+      meetingTitle: '',
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+    });
+    tree = await onlineDriver.settle();
+    expect(runtimeHarness.briefFactsMock).toHaveBeenCalledWith({
+      meetingId: MEETING_1,
+      agendaId: null,
+    });
+    expect(runtimeHarness.cacheEvictMeetingMock).toHaveBeenCalledWith({
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      meetingId: MEETING_1,
+    });
+    expect(collectAllText(tree).join(' ')).not.toContain('Chốt giá 150 triệu');
+    onlineDriver.unmount();
   });
 
   it('PreRecordBriefCard does not re-fetch brief.facts when typing in meetingTitle and PreMeetingBriefSheet ignores cachedSnapshot churn', async () => {
@@ -1437,7 +1476,7 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
       locale: 'vi',
       isReadOnly: false,
       isRecordingActive: false,
-      cachedSnapshot: { ...makeCachedSnapshot(), cachedAt: Date.now() + 1000 },
+      cachedSnapshot: { ...makeCachedSnapshot(), savedAt: Date.now() + 1000 },
       onClose,
       onRecordNow,
     });
@@ -1513,8 +1552,9 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     );
     expect(shareDraftBtn?.props['disabled']).toBe(true);
     expect(copyDraftBtn?.props['disabled']).toBe(true);
-    (shareDraftBtn?.props['onPress'] as () => void)();
-    (copyDraftBtn?.props['onPress'] as () => void)();
+    if (!shareDraftBtn || !copyDraftBtn) throw new Error('Expected draft buttons');
+    (shareDraftBtn.props['onPress'] as () => void)();
+    (copyDraftBtn.props['onPress'] as () => void)();
     expect(shareText).not.toHaveBeenCalled();
     expect(copyText).not.toHaveBeenCalled();
 
@@ -1544,7 +1584,8 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     }
     const copyBtn = buttons.find((p) => p.props['testID'] === 'followup-copy-button');
     const approvalsBtn = buttons.find((p) => p.props['testID'] === 'followup-approvals-button');
-    (copyBtn?.props['onPress'] as () => void)();
+    if (!copyBtn || !approvalsBtn) throw new Error('Expected copy and approvals buttons');
+    (copyBtn.props['onPress'] as () => void)();
     tree = await driver.settle();
     expect(copyText).toHaveBeenCalledTimes(1);
     const copiedPayload = copyText.mock.calls[0]?.[0] ?? '';
@@ -1553,7 +1594,7 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     expect(copiedPayload).not.toContain('https://evil.test');
     expect(collectAllText(tree)).toContain('Đã sao chép nội dung theo sát.');
 
-    (approvalsBtn?.props['onPress'] as () => void)();
+    (approvalsBtn.props['onPress'] as () => void)();
     expect(onOpenApprovals).toHaveBeenCalledTimes(1);
 
     // 3. Viewer role hides "Mở hàng đợi duyệt"
@@ -1600,7 +1641,8 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     const copyBtn2 = findByType(tree, stubComponents.Pressable).find(
       (p) => p.props['testID'] === 'followup-copy-button',
     );
-    (copyBtn2?.props['onPress'] as () => void)();
+    if (!copyBtn2) throw new Error('Expected copyBtn2');
+    (copyBtn2.props['onPress'] as () => void)();
     runtimeHarness.epoch += 1;
     for (const listener of runtimeHarness.listeners) listener();
     resolvePendingCopy(true);

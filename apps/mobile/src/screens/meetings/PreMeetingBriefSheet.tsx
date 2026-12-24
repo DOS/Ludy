@@ -11,7 +11,7 @@ import { Badge, Banner, Body, PrimaryButton, SecondaryButton, SectionHeading, Ti
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
-import { loadAgendaBriefFacts } from './actions.ts';
+import { loadAgendaBriefFacts, loadMeetingBriefFacts } from './actions.ts';
 import type { CachedMeetingsSnapshot } from './cache.ts';
 import { preBriefText } from './i18n-pre-brief-followup.ts';
 import {
@@ -287,6 +287,7 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
   scopeRef.current = scopeKey;
   const seqRef = useRef(0);
   const recordTapLockedRef = useRef(false);
+  const recordTapUnlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const onScopeRevokedRef = useRef(onScopeRevoked);
@@ -300,6 +301,10 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
       mountedRef.current = false;
       seqRef.current += 1;
       recordTapLockedRef.current = false;
+      if (recordTapUnlockTimerRef.current !== null) {
+        clearTimeout(recordTapUnlockTimerRef.current);
+        recordTapUnlockTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -390,9 +395,23 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
       setLoading(false);
     };
 
-    if (isReadOnly || role === 'viewer' || !agendaId) {
+    if (isReadOnly) {
       setLoading(true);
-      void loadOfflineFallback(isReadOnly);
+      void loadOfflineFallback(true);
+      return;
+    }
+
+    if (role === 'viewer' || !agendaId) {
+      setModel(
+        buildPreMeetingBriefFromFacts({
+          facts: null,
+          locale,
+          inviteesCount: event.invitees,
+        }),
+      );
+      setOfflineFallback(false);
+      setLoadError(false);
+      setLoading(false);
       return;
     }
 
@@ -481,9 +500,13 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
       onClose();
       onRecordNow(target);
     } finally {
-      queueMicrotask(() => {
+      if (recordTapUnlockTimerRef.current !== null) {
+        clearTimeout(recordTapUnlockTimerRef.current);
+      }
+      recordTapUnlockTimerRef.current = setTimeout(() => {
+        recordTapUnlockTimerRef.current = null;
         recordTapLockedRef.current = false;
-      });
+      }, 500);
     }
   }
 
@@ -704,6 +727,21 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
       isSessionActiveForScope({ serverUrl, orgSlug, userId });
 
     const loadCacheFallback = async (markOffline: boolean) => {
+      if (!markOffline && role === 'viewer') {
+        if (!isStillCurrent()) return;
+        setModel(
+          buildPreMeetingBriefFromFacts({
+            facts: null,
+            locale,
+            fallbackCustomerName: partyNameRef.current,
+          }),
+        );
+        setOfflineFallback(false);
+        setLoadError(false);
+        setLoading(false);
+        return;
+      }
+
       let snap: CachedMeetingsSnapshot | null = null;
       if (userId && typeof meetingsCache?.load === 'function') {
         try {
@@ -714,14 +752,110 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
         }
       }
       if (!isStillCurrent()) return;
-      setModel(
-        buildOfflinePreMeetingBriefFromCache({
-          snapshot: snap,
-          eventTitle: meetingTitleRef.current,
-          customerName: partyNameRef.current,
-          locale,
-        }),
-      );
+      const offlineModel = buildOfflinePreMeetingBriefFromCache({
+        snapshot: snap,
+        eventTitle: meetingTitleRef.current,
+        customerName: partyNameRef.current,
+        locale,
+      });
+
+      // Security: when online (!markOffline), revalidate the matched cached meeting against the
+      // server via meetings.brief.facts before displaying any prior decisions/actions so a member
+      // removed from that meeting's readers cannot view revoked cached content online.
+      if (!markOffline) {
+        if (!offlineModel.matchedMeetingId) {
+          setModel(
+            buildPreMeetingBriefFromFacts({
+              facts: null,
+              locale,
+              fallbackCustomerName: partyNameRef.current,
+            }),
+          );
+          setOfflineFallback(false);
+          setLoadError(false);
+          setLoading(false);
+          return;
+        }
+
+        const matchedId = offlineModel.matchedMeetingId;
+        try {
+          const outcome = await loadMeetingBriefFacts(
+            {
+              client,
+              isOffline: false,
+              onKernelError: (err) => {
+                if (isStillCurrent()) {
+                  void session.reportKernelError(err);
+                }
+              },
+            },
+            { meetingId: matchedId, role },
+          );
+          if (!isStillCurrent()) return;
+          if (outcome.ok) {
+            setModel(
+              buildPreMeetingBriefFromFacts({
+                facts: outcome.value,
+                locale,
+                fallbackCustomerName: partyNameRef.current,
+              }),
+            );
+            setOfflineFallback(false);
+            setLoadError(false);
+            setLoading(false);
+            return;
+          }
+          if (outcome.reason === 'offline') {
+            setModel(offlineModel);
+            setOfflineFallback(true);
+            setLoadError(false);
+            setLoading(false);
+            return;
+          }
+          if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
+            if (typeof meetingsCache?.clearScope === 'function') {
+              void meetingsCache.clearScope({ serverUrl, orgSlug, userId }).catch(() => undefined);
+            }
+            setModel(null);
+            setRevoked(true);
+            setLoading(false);
+            onScopeRevokedRef.current?.(outcome.reason);
+            return;
+          }
+          // Server denied or removed the cached meeting: evict it and never render unverified cache.
+          if (typeof meetingsCache?.evictMeeting === 'function') {
+            void meetingsCache
+              .evictMeeting({ serverUrl, orgSlug, userId, meetingId: matchedId })
+              .catch(() => undefined);
+          }
+          setModel(
+            buildPreMeetingBriefFromFacts({
+              facts: null,
+              locale,
+              fallbackCustomerName: partyNameRef.current,
+            }),
+          );
+          setOfflineFallback(false);
+          setLoadError(false);
+          setLoading(false);
+          return;
+        } catch {
+          if (!isStillCurrent()) return;
+          setModel(
+            buildPreMeetingBriefFromFacts({
+              facts: null,
+              locale,
+              fallbackCustomerName: partyNameRef.current,
+            }),
+          );
+          setOfflineFallback(false);
+          setLoadError(false);
+          setLoading(false);
+          return;
+        }
+      }
+
+      setModel(offlineModel);
       setOfflineFallback(markOffline);
       setLoadError(false);
       setLoading(false);

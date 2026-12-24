@@ -89,6 +89,7 @@ export function PostMeetingQuickFollowupBar(props: PostMeetingQuickFollowupBarPr
   accessRevokedRef.current = accessRevoked;
   const busyRef = useRef(false);
   const approvalsTapLockedRef = useRef(false);
+  const approvalsUnlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionSeqRef = useRef(0);
 
   useEffect(() => {
@@ -97,6 +98,10 @@ export function PostMeetingQuickFollowupBar(props: PostMeetingQuickFollowupBarPr
       mountedRef.current = false;
       busyRef.current = false;
       approvalsTapLockedRef.current = false;
+      if (approvalsUnlockTimerRef.current !== null) {
+        clearTimeout(approvalsUnlockTimerRef.current);
+        approvalsUnlockTimerRef.current = null;
+      }
       actionSeqRef.current += 1;
     };
   }, []);
@@ -105,6 +110,10 @@ export function PostMeetingQuickFollowupBar(props: PostMeetingQuickFollowupBarPr
     actionSeqRef.current += 1;
     busyRef.current = false;
     approvalsTapLockedRef.current = false;
+    if (approvalsUnlockTimerRef.current !== null) {
+      clearTimeout(approvalsUnlockTimerRef.current);
+      approvalsUnlockTimerRef.current = null;
+    }
     setBusyMode(null);
     setFeedback(null);
   }, [scopeKey, accessRevoked]);
@@ -237,9 +246,13 @@ export function PostMeetingQuickFollowupBar(props: PostMeetingQuickFollowupBarPr
     try {
       onOpenApprovals();
     } finally {
-      queueMicrotask(() => {
+      if (approvalsUnlockTimerRef.current !== null) {
+        clearTimeout(approvalsUnlockTimerRef.current);
+      }
+      approvalsUnlockTimerRef.current = setTimeout(() => {
+        approvalsUnlockTimerRef.current = null;
         approvalsTapLockedRef.current = false;
-      });
+      }, 500);
     }
   }
 
