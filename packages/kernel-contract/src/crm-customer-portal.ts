@@ -7,8 +7,10 @@ import { z } from 'zod';
 import { CRM_PROMO_DISCOUNT_KINDS } from './crm-promo-codes.ts';
 import { REFERRAL_VOUCHER_STATUSES } from './crm-referrals.ts';
 import { zPublicOrderVietQr, ORDER_FULFILLMENT_STATUSES } from './crm-sales-orders.ts';
+import { zCustomerPortalPublicFeedbackStatus } from './crm-feedback.ts';
 import { QUOTE_PAYMENT_STATUSES } from './crm-quotes.ts';
 import { RETAINER_CADENCES } from './crm-retainers.ts';
+import { SESSION_CREDIT_ENTRY_KINDS } from './crm-service-packs.ts';
 import { zId, zLocalizationPack } from './schemas.ts';
 
 export const CUSTOMER_PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -141,6 +143,7 @@ export const zCustomerPortalPublicOrder = z.strictObject({
     totalLines: z.number().int(),
     shipments: z.array(zCustomerPortalPublicShipment),
   }),
+  feedback: zCustomerPortalPublicFeedbackStatus.optional(),
 });
 export type CustomerPortalPublicOrder = z.infer<typeof zCustomerPortalPublicOrder>;
 
@@ -162,6 +165,7 @@ export const zCustomerPortalPublicBooking = z.strictObject({
   timeZone: z.string(),
   status: z.enum(['confirmed', 'pending', 'cancelled']),
   locationKind: z.string(),
+  feedback: zCustomerPortalPublicFeedbackStatus.optional(),
 });
 export type CustomerPortalPublicBooking = z.infer<typeof zCustomerPortalPublicBooking>;
 
@@ -196,6 +200,25 @@ export const zCustomerPortalPublicReferral = z.strictObject({
 });
 export type CustomerPortalPublicReferral = z.infer<typeof zCustomerPortalPublicReferral>;
 
+export const zCustomerPortalPublicServicePackHistoryEntry = z.strictObject({
+  entryKind: z.enum(SESSION_CREDIT_ENTRY_KINDS),
+  delta: z.number().int(),
+  balanceAfter: z.number().int().min(0),
+  occurredAt: z.string(),
+});
+export type CustomerPortalPublicServicePackHistoryEntry = z.infer<typeof zCustomerPortalPublicServicePackHistoryEntry>;
+
+export const zCustomerPortalPublicServicePack = z.strictObject({
+  name: z.string(),
+  totalSessions: z.number().int().min(1),
+  remainingSessions: z.number().int().min(0),
+  status: z.enum(['active', 'exhausted', 'expired']),
+  grantedAt: z.string(),
+  expiresAt: z.string().nullable(),
+  recentHistory: z.array(zCustomerPortalPublicServicePackHistoryEntry),
+});
+export type CustomerPortalPublicServicePack = z.infer<typeof zCustomerPortalPublicServicePack>;
+
 export const zCustomerPortalPublicHub = z.strictObject({
   localizationPack: zLocalizationPack,
   seller: zCustomerPortalPublicSeller,
@@ -205,6 +228,7 @@ export const zCustomerPortalPublicHub = z.strictObject({
   retainers: z.array(zCustomerPortalPublicRetainer),
   bookings: z.array(zCustomerPortalPublicBooking),
   referral: zCustomerPortalPublicReferral.nullable().optional(),
+  servicePacks: z.array(zCustomerPortalPublicServicePack).default([]),
 });
 export type CustomerPortalPublicHub = z.infer<typeof zCustomerPortalPublicHub>;
 

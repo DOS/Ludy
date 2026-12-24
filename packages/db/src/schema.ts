@@ -1939,6 +1939,18 @@ export type CrmRetainerCycleTable = Refine<
     ai_origin: Generated<(typeof CRM_RETAINER_CYCLE_AI_ORIGINS)[number]>;
   }
 >;
+// Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4).
+export const CRM_FEEDBACK_SOURCE_KINDS = ['order', 'booking'] as const;
+export const CRM_FEEDBACK_MODERATION_STATUSES = ['pending', 'approved', 'hidden'] as const;
+export const CRM_FEEDBACK_RECOVERY_STATUSES = ['none', 'open', 'resolved'] as const;
+export type CrmCustomerFeedbackTable = Refine<
+  G.CrmCustomerFeedbackTable,
+  {
+    source_kind: (typeof CRM_FEEDBACK_SOURCE_KINDS)[number];
+    moderation_status: Generated<(typeof CRM_FEEDBACK_MODERATION_STATUSES)[number]>;
+    recovery_status: Generated<(typeof CRM_FEEDBACK_RECOVERY_STATUSES)[number]>;
+  }
+>;
 // Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5).
 export const CRM_LOYALTY_WINDOW_MODES = ['rolling_12m', 'lifetime'] as const;
 export const CRM_LOYALTY_ACCENT_COLORS = ['slate', 'sky', 'amber', 'violet', 'emerald', 'rose'] as const;
@@ -1950,6 +1962,41 @@ export type CrmLoyaltyTierTable = Refine<
   }
 >;
 export type CrmPartyLoyaltyTable = G.CrmPartyLoyaltyTable;
+// Prepaid service packages and append-only session credit ledger (#12506, Wave G2).
+export const CRM_SERVICE_PACK_STATUSES = ['active', 'exhausted', 'expired', 'cancelled'] as const;
+export const CRM_SESSION_CREDIT_ENTRY_KINDS = ['grant', 'redeem', 'undo', 'expire', 'adjust'] as const;
+export const CRM_SESSION_CREDIT_REASON_CODES = [
+  'manual_grant',
+  'order_grant',
+  'quote_grant',
+  'booking_attended',
+  'staff_checkin',
+  'staff_undo',
+  'pack_expired',
+  'manual_adjustment',
+] as const;
+export type CrmServicePackTemplateTable = G.CrmServicePackTemplateTable;
+export type CrmCustomerServicePackTable = Refine<
+  G.CrmCustomerServicePackTable,
+  {
+    status: Generated<(typeof CRM_SERVICE_PACK_STATUSES)[number]>;
+  }
+>;
+export type CrmSessionCreditLedgerTable = Refine<
+  G.CrmSessionCreditLedgerTable,
+  {
+    entry_kind: ColumnType<
+      (typeof CRM_SESSION_CREDIT_ENTRY_KINDS)[number],
+      (typeof CRM_SESSION_CREDIT_ENTRY_KINDS)[number],
+      G.NotGranted
+    >;
+    reason_code: ColumnType<
+      (typeof CRM_SESSION_CREDIT_REASON_CODES)[number] | null,
+      (typeof CRM_SESSION_CREDIT_REASON_CODES)[number] | null,
+      G.NotGranted
+    >;
+  }
+>;
 // Customer-group & loyalty-tier price lists and multi-line combo bundles (#12509, Wave G5).
 export const CRM_PRICE_LIST_STATUSES = ['active', 'archived'] as const;
 export const CRM_PRICE_LIST_ITEM_TARGET_KINDS = ['stock_item', 'quote_preset', 'description'] as const;
@@ -3633,6 +3680,36 @@ export type HrGlobalDeductionRuleTable = Refine<
     legal_entity_id: LegalEntityColumn;
     kind: HrGlobalDeductionRuleKind;
     calc_mode: HrGlobalDeductionCalcMode;
+  },
+  'legal_entity_id'
+>;
+export const HR_LIFECYCLE_CHANGE_KINDS = [
+  'raise',
+  'promotion',
+  'transfer',
+  'title_change',
+  'manager_change',
+  'location_change',
+  'pay_adjustment',
+  'probation_conversion',
+] as const;
+export type HrLifecycleChangeKind = (typeof HR_LIFECYCLE_CHANGE_KINDS)[number];
+export const HR_LIFECYCLE_CHANGE_STATUSES = [
+  'pending_approval',
+  'scheduled',
+  'applied',
+  'cancelled',
+  'rejected',
+] as const;
+export type HrLifecycleChangeStatus = (typeof HR_LIFECYCLE_CHANGE_STATUSES)[number];
+export type HrEmployeeLifecycleChangeTable = Refine<
+  G.HrEmployeeLifecycleChangeTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    change_kind: ColumnType<HrLifecycleChangeKind, HrLifecycleChangeKind, G.NotGranted>;
+    status: Generated<HrLifecycleChangeStatus>;
+    previous_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
+    new_pay_basis: ColumnType<(typeof HR_PAY_BASES)[number] | null, (typeof HR_PAY_BASES)[number] | null, G.NotGranted>;
   },
   'legal_entity_id'
 >;
@@ -5321,7 +5398,9 @@ type Refined = Tables<{
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
+  'ludy_crm.customer_feedback': CrmCustomerFeedbackTable;
   'ludy_crm.customer_referral_code': CrmCustomerReferralCodeTable;
+  'ludy_crm.customer_service_pack': CrmCustomerServicePackTable;
   'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
@@ -5361,6 +5440,8 @@ type Refined = Tables<{
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
+  'ludy_crm.service_pack_template': CrmServicePackTemplateTable;
+  'ludy_crm.session_credit_ledger': CrmSessionCreditLedgerTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
   'ludy_crm.whatsapp_template': CrmWhatsappTemplateTable;
   'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
@@ -5391,6 +5472,7 @@ type Refined = Tables<{
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
   'ludy_hr.employee_document': HrEmployeeDocumentTable;
+  'ludy_hr.employee_lifecycle_change': HrEmployeeLifecycleChangeTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;

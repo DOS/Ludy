@@ -306,6 +306,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['social'],
     why: 'orgless public campaign landing page /p/:slug view, hero image, and lead submit routes (#12123): calls ludy_social.landing_page_view, landing_page_file, and landing_page_submit behind publicPageAllowed, registered only when social is installed (http.ts)',
   },
+  'apps/kernel/src/feedback-link.ts': {
+    modules: ['crm'],
+    why: 'orgless public CSAT feedback collector view and submit routes (#12508, Wave G4): calls ludy_crm.feedback_link_view and feedback_link_submit behind publicPageAllowed, registered only when crm is installed (http.ts)',
+  },
   'apps/kernel/src/quote-link.ts': { modules: ['crm'], why: 'the public quote page route (the definer crove_crm.quote_link_view), registered only when crm is installed (http.ts)' },
   'apps/kernel/src/report-link.ts': { modules: ['social'], why: 'public report link routes, registered only when social is installed (http.ts)' },
   'apps/kernel/src/review-link.ts': { modules: ['social'], why: 'public review link routes, registered only when social is installed (http.ts)' },

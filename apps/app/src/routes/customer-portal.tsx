@@ -4,12 +4,25 @@
 // POST /api/customer-portal/logo in a JSON body only with credentials: 'omit' and referrerPolicy: 'no-referrer'.
 // Displays ONLY customer-facing summaries of Quotes, Sales Orders (with expandable VietQR & zero-PII shipping),
 // Recurring Retainers, and verified Bookings: mobile-first, bilingual VI/EN, 44 px touch targets.
-import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { CustomerPortalPublicHub, CustomerPortalPublicOrder } from '@ludy/kernel-contract';
+import {
+  FEEDBACK_COMMENT_MAX,
+  FEEDBACK_DISPLAY_NAME_MAX,
+  isSafeFeedbackDisplayName,
+  type CustomerPortalPublicFeedbackStatus,
+  type CustomerPortalPublicHub,
+  type CustomerPortalPublicOrder,
+  type FeedbackPublicSubmitResult,
+  type FeedbackSourceKind,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, isEmailAddress, Logo, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiUrl } from '../lib/api-base.ts';
@@ -103,19 +116,198 @@ type ShipmentStatusKey = (typeof SHIPMENT_STATUS_KEYS)[number];
 const SHIPMENT_STATUS_SET = new Set<string>(SHIPMENT_STATUS_KEYS);
 const isShipmentStatusKey = (status: string): status is ShipmentStatusKey => SHIPMENT_STATUS_SET.has(status);
 
-type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'bookings' | 'referrals';
+type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'packages' | 'bookings' | 'referrals';
 
 export function CustomerPortalPage() {
   const token = useSyncExternalStore(subscribeToHash, customerPortalTokenOfHash, customerPortalTokenOfHash);
   return <CustomerPortalView key={token ?? 'empty'} token={token} />;
 }
 
+async function submitCustomerPortalFeedback(payload: {
+  token: string;
+  sourceKind: FeedbackSourceKind;
+  targetRef: string;
+  rating: number;
+  comment: string | null;
+  publicConsent: boolean;
+  displayName: string | null;
+}): Promise<FeedbackPublicSubmitResult> {
+  const res = await fetch(apiUrl('/api/customer-portal/feedback'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return (await res.json()) as FeedbackPublicSubmitResult;
+}
+
+function InlinePortalCsat({
+  token,
+  sourceKind,
+  feedback,
+  onSubmitted,
+}: {
+  token: string;
+  sourceKind: FeedbackSourceKind;
+  feedback?: CustomerPortalPublicFeedbackStatus | undefined;
+  onSubmitted: () => void;
+}) {
+  const t = useTranslations('customerPortal.feedback');
+  const [open, setOpen] = useState(false);
+  const [rating, setRating] = useState<number | null>(null);
+  const [comment, setComment] = useState('');
+  const [publicConsent, setPublicConsent] = useState(false);
+  const [displayName, setDisplayName] = useState('');
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [doneRating, setDoneRating] = useState<number | null>(null);
+
+  const submitMutation = useMutation({
+    mutationFn: submitCustomerPortalFeedback,
+    onSuccess: (res) => {
+      setDoneRating(res.rating);
+      setOpen(false);
+      setValidationError(null);
+      onSubmitted();
+    },
+  });
+
+  if (!feedback) return null;
+
+  const rated = doneRating ?? (feedback.submitted ? feedback.rating : null);
+  if (rated !== null) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5 text-xs" data-testid="customer-portal-csat-done">
+        <Badge variant="success">
+          {t('ratedBadge', { rating: String(rated) })}
+        </Badge>
+      </div>
+    );
+  }
+
+  if (!feedback.eligible || !feedback.targetRef) return null;
+  const targetRef = feedback.targetRef;
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (rating === null) {
+      setValidationError(t('ratingRequired'));
+      return;
+    }
+    const cleanName = displayName.trim();
+    if (cleanName.length > 0 && !isSafeFeedbackDisplayName(cleanName)) {
+      setValidationError(t('displayNameUnsafe'));
+      return;
+    }
+    setValidationError(null);
+    submitMutation.mutate({
+      token,
+      sourceKind,
+      targetRef,
+      rating,
+      comment: comment.trim() || null,
+      publicConsent: rating >= 4 ? publicConsent : false,
+      displayName: cleanName || null,
+    });
+  };
+
+  return (
+    <div className="space-y-2.5 border-t border-border/60 pt-2.5" data-testid="customer-portal-csat-box">
+      {!open ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={PHONE_TARGET}
+          onClick={() => setOpen(true)}
+          data-testid="customer-portal-csat-trigger"
+        >
+          {t('rateButton')}
+        </Button>
+      ) : (
+        <form className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3" noValidate onSubmit={handleSubmit}>
+          <p className="text-xs font-medium text-foreground">{t('prompt')}</p>
+          <div className="grid grid-cols-5 gap-1.5" role="radiogroup" aria-label={t('prompt')}>
+            {([1, 2, 3, 4, 5] as const).map((stars) => (
+              <button
+                key={stars}
+                type="button"
+                role="radio"
+                aria-checked={rating === stars}
+                aria-label={t('starAria', { count: String(stars) })}
+                onClick={() => {
+                  setRating(stars);
+                  if (stars < 4) setPublicConsent(false);
+                  setValidationError(null);
+                }}
+                className={`flex min-h-11 items-center justify-center rounded-md border text-sm font-medium ${
+                  rating === stars
+                    ? 'border-warning bg-warning/10 text-warning'
+                    : 'border-border bg-background text-foreground'
+                }`}
+              >
+                {stars}★
+              </button>
+            ))}
+          </div>
+          <Textarea
+            rows={2}
+            maxLength={FEEDBACK_COMMENT_MAX}
+            placeholder={t('commentPlaceholder')}
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+          />
+          {rating !== null && rating >= 4 && (
+            <div className="space-y-2">
+              <label className="flex min-h-11 cursor-pointer items-start gap-2 text-xs text-foreground">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={publicConsent}
+                  onCheckedChange={(checked) => setPublicConsent(checked === true)}
+                />
+                <span>{t('publicConsent')}</span>
+              </label>
+              {publicConsent && (
+                <div className="space-y-1">
+                  <Label htmlFor={`portal-csat-name-${targetRef}`} className="text-xs">{t('displayNameLabel')}</Label>
+                  <Input
+                    id={`portal-csat-name-${targetRef}`}
+                    maxLength={FEEDBACK_DISPLAY_NAME_MAX}
+                    placeholder={t('displayNamePlaceholder')}
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+          {validationError && <ErrorText>{validationError}</ErrorText>}
+          {submitMutation.error && <ErrorText>{errorMessage(submitMutation.error)}</ErrorText>}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" size="sm" className={PHONE_TARGET} loading={submitMutation.isPending}>
+              {t('submit')}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={() => setOpen(false)}>
+              {t('cancel')}
+            </Button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
 function OrderHubCard({
   order,
+  token,
   onCopy,
+  onFeedbackSubmitted,
 }: {
   order: CustomerPortalPublicOrder;
+  token: string;
   onCopy: (value: string, labelKey: 'copiedAccount' | 'copiedAmount' | 'copiedCode' | 'copiedTracking') => void;
+  onFeedbackSubmitted: () => void;
 }) {
   const t = useTranslations('customerPortal');
   const f = useFormat();
@@ -309,6 +501,13 @@ function OrderHubCard({
           ))}
         </div>
       )}
+
+      <InlinePortalCsat
+        token={token}
+        sourceKind="order"
+        feedback={order.feedback}
+        onSubmitted={onFeedbackSubmitted}
+      />
     </li>
   );
 }
@@ -316,6 +515,7 @@ function OrderHubCard({
 function CustomerPortalView({ token }: { token: string | null }) {
   const t = useTranslations('customerPortal');
   const f = useFormat();
+  const queryClient = useQueryClient();
   const [section, setSection] = useState<HubSection>('all');
   const [copyStatus, setCopyStatus] = useState('');
 
@@ -386,10 +586,12 @@ function CustomerPortalView({ token }: { token: string | null }) {
   const phoneZalo = hub.seller.phone ? zaloOf(hub.seller.phone) : null;
   const sellerMail = hub.seller.email ? mailOf(hub.seller.email) : null;
   const hasReferral = Boolean(hub.referral);
+  const servicePacks = hub.servicePacks ?? [];
   const totalCount =
     hub.orders.length +
     hub.quotes.length +
     hub.retainers.length +
+    servicePacks.length +
     hub.bookings.length +
     (hub.referral ? hub.referral.earnedVouchers.length : 0);
 
@@ -398,6 +600,7 @@ function CustomerPortalView({ token }: { token: string | null }) {
     { id: 'orders', label: t('tabs.orders'), count: hub.orders.length },
     { id: 'quotes', label: t('tabs.quotes'), count: hub.quotes.length },
     { id: 'retainers', label: t('tabs.retainers'), count: hub.retainers.length },
+    { id: 'packages', label: t('tabs.packages'), count: servicePacks.length },
     { id: 'bookings', label: t('tabs.bookings'), count: hub.bookings.length },
     ...(hub.referral
       ? [{ id: 'referrals' as const, label: t('tabs.referrals'), count: hub.referral.earnedVouchers.length }]
@@ -622,7 +825,13 @@ function CustomerPortalView({ token }: { token: string | null }) {
           ) : (
             <ul className="space-y-3">
               {hub.orders.map((order) => (
-                <OrderHubCard key={`${order.number}-${order.confirmedAt}`} order={order} onCopy={handleCopy} />
+                <OrderHubCard
+                  key={`${order.number}-${order.confirmedAt}`}
+                  order={order}
+                  token={token}
+                  onCopy={handleCopy}
+                  onFeedbackSubmitted={() => void queryClient.invalidateQueries({ queryKey: ['customer-portal', token] })}
+                />
               ))}
             </ul>
           )}
@@ -722,6 +931,97 @@ function CustomerPortalView({ token }: { token: string | null }) {
         </section>
       )}
 
+      {showSection('packages') && (servicePacks.length > 0 || section === 'packages') && (
+        <section aria-labelledby="portal-packages-heading" className="space-y-3" data-testid="customer-portal-packages-section">
+          <h2 id="portal-packages-heading" className="text-sm font-semibold text-foreground">
+            {t('sections.packages')}
+          </h2>
+          {servicePacks.length === 0 ? (
+            <p className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">{t('packages.empty')}</p>
+          ) : (
+            <ul className="space-y-3">
+              {servicePacks.map((pack, idx) => {
+                const pct =
+                  pack.totalSessions > 0
+                    ? Math.min(100, Math.round((pack.remainingSessions / pack.totalSessions) * 100))
+                    : 0;
+                return (
+                  <li
+                    key={`${pack.name}-${pack.grantedAt}-${idx}`}
+                    className="space-y-3 rounded-xl border border-border bg-card p-4"
+                    data-testid="customer-portal-service-pack"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-semibold text-foreground">{pack.name}</p>
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          {t('packages.remainingOfTotal', {
+                            remaining: f.number(pack.remainingSessions),
+                            total: f.number(pack.totalSessions),
+                          })}
+                          {' · '}
+                          {pack.expiresAt
+                            ? t('packages.expiresOn', { date: f.date(pack.expiresAt) })
+                            : t('packages.noExpiry')}
+                        </p>
+                      </div>
+                      <Badge
+                        variant={
+                          pack.status === 'active'
+                            ? 'success'
+                            : pack.status === 'exhausted'
+                              ? 'warning'
+                              : 'outline'
+                        }
+                      >
+                        {t(`packageStatus.${pack.status}`)}
+                      </Badge>
+                    </div>
+
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                      role="progressbar"
+                      aria-valuenow={pack.remainingSessions}
+                      aria-valuemin={0}
+                      aria-valuemax={pack.totalSessions}
+                      aria-label={t('packages.progressAria', {
+                        name: pack.name,
+                        remaining: f.number(pack.remainingSessions),
+                        total: f.number(pack.totalSessions),
+                      })}
+                    >
+                      <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pct}%` }} />
+                    </div>
+
+                    {pack.recentHistory.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border/60 pt-2.5" data-testid="customer-portal-service-pack-history">
+                        <p className="text-xs font-medium text-muted-foreground">{t('packages.recentHistory')}</p>
+                        <ul className="space-y-1">
+                          {pack.recentHistory.map((entry, hIdx) => (
+                            <li
+                              key={`${entry.occurredAt}-${entry.entryKind}-${hIdx}`}
+                              className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="text-muted-foreground tabular-nums">
+                                {f.dateTime(entry.occurredAt)} · {t(`packageEntryKind.${entry.entryKind}`)}
+                              </span>
+                              <span className="font-medium tabular-nums text-foreground">
+                                {entry.delta > 0 ? `+${entry.delta}` : String(entry.delta)}{' '}
+                                ({t('packages.balanceShort', { balance: f.number(entry.balanceAfter) })})
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
       {showSection('bookings') && (hub.bookings.length > 0 || section === 'bookings') && (
         <section aria-labelledby="portal-bookings-heading" className="space-y-3" data-testid="customer-portal-bookings-section">
           <h2 id="portal-bookings-heading" className="text-sm font-semibold text-foreground">
@@ -734,26 +1034,34 @@ function CustomerPortalView({ token }: { token: string | null }) {
               {hub.bookings.map((booking, idx) => (
                 <li
                   key={`${booking.eventTitle}-${booking.startsAt}-${idx}`}
-                  className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-border bg-card p-4"
+                  className="space-y-2 rounded-xl border border-border bg-card p-4"
                   data-testid="customer-portal-booking"
                 >
-                  <div className="space-y-0.5">
-                    <p className="text-sm font-semibold text-foreground">{booking.eventTitle}</p>
-                    <p className="text-xs text-muted-foreground tabular-nums">
-                      {f.dateTime(booking.startsAt)} · {t('bookings.durationMin', { minutes: f.number(booking.durationMin) })}
-                    </p>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-semibold text-foreground">{booking.eventTitle}</p>
+                      <p className="text-xs text-muted-foreground tabular-nums">
+                        {f.dateTime(booking.startsAt)} · {t('bookings.durationMin', { minutes: f.number(booking.durationMin) })}
+                      </p>
+                    </div>
+                    <Badge
+                      variant={
+                        booking.status === 'confirmed'
+                          ? 'success'
+                          : booking.status === 'cancelled'
+                            ? 'destructive'
+                            : 'outline'
+                      }
+                    >
+                      {t(`bookingStatus.${booking.status}`)}
+                    </Badge>
                   </div>
-                  <Badge
-                    variant={
-                      booking.status === 'confirmed'
-                        ? 'success'
-                        : booking.status === 'cancelled'
-                          ? 'destructive'
-                          : 'outline'
-                    }
-                  >
-                    {t(`bookingStatus.${booking.status}`)}
-                  </Badge>
+                  <InlinePortalCsat
+                    token={token}
+                    sourceKind="booking"
+                    feedback={booking.feedback}
+                    onSubmitted={() => void queryClient.invalidateQueries({ queryKey: ['customer-portal', token] })}
+                  />
                 </li>
               ))}
             </ul>

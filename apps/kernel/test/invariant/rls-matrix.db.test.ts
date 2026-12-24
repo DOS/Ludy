@@ -212,15 +212,10 @@ const PENDING_TABLES = new Set<string>([
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link graduated to active RLS checks.
   // #12391 (Wave F5, graduated from Step 0 #12405): ludy_crm.loyalty_tier and ludy_crm.party_loyalty graduated to active RLS checks.
   // #12387 (Wave F1, graduated from Step 0 #12397): ludy_crm.promo_code and ludy_crm.promo_redemption graduated to active RLS checks.
-  // #12508 (Wave G4, Step 0): post-order and post-booking CSAT feedback links, ratings, consent-gated verified testimonials, and 1-3 star churn recovery state. Lands before its table.
-  'ludy_crm.customer_feedback',
+  // #12506 (Wave G2, graduated from Step 0 #12528): ludy_crm.service_pack_template, ludy_crm.customer_service_pack, and append-only ludy_crm.session_credit_ledger graduated to active RLS checks.
+  // #12508 (Wave G4, graduated from Step 0 #12532): ludy_crm.customer_feedback graduated to active RLS checks.
   // #12507 (Wave G3, graduated from Step 0 #12529): ludy_crm.customer_referral_code, ludy_crm.referral_conversion, and ludy_crm.referral_program graduated to active RLS checks.
-  // #12506 (Wave G2, Step 0): customer prepaid service package table (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
-  'ludy_crm.customer_service_pack',
   // #12509 (Wave G5, graduated from Step 0 #12527): ludy_crm.item_bundle, ludy_crm.item_bundle_line, ludy_crm.price_list, and ludy_crm.price_list_item graduated to active RLS checks.
-  // #12506 (Wave G2, Step 0): prepaid service package template and append-only session credit ledger (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
-  'ludy_crm.service_pack_template',
-  'ludy_crm.session_credit_ledger',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -2803,9 +2798,9 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'updated_at = updated_at' },
   },
-  // #12508 (Wave G4, Step 0): post-order and post-booking CSAT feedback links, ratings, consent-gated verified testimonials,
+  // #12508 (Wave G4, graduated from Step 0 #12532): post-order and post-booking CSAT feedback links, ratings, consent-gated verified testimonials,
   // and 1-3 star churn recovery state (org_id, PRIMARY KEY (org_id, id), SHA-256 token_hash only, apply_tenant_rls,
-  // column-level GRANT UPDATE, and RESTRICTIVE human/system insert and update policies). Lands in PENDING_TABLES before its migration.
+  // column-level GRANT UPDATE, and RESTRICTIVE human/system insert and update policies).
   'ludy_crm.customer_feedback': {
     update: { set: 'revoked_at = revoked_at' },
     make: (o) => {

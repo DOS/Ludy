@@ -143,8 +143,12 @@ import {
   type LandingCatalogCopyAiDraftInput,
   type LandingPageAiDraftCheckResult,
   type LandingPageAiDraftInput,
+  type LandingTestimonialsCheckResult,
+  type LandingTestimonialsSuggestInput,
   type PromoCopyAiDraftCheckResult,
   type PromoCopyAiDraftInput,
+  type TestimonialQuoteCheckResult,
+  type TestimonialQuoteDraftInput,
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
@@ -650,7 +654,14 @@ import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
 import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
+import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
+import {
+  crmFeedbackAi,
+  draftRecoveryForFeedback,
+  draftSocialQuoteForTestimonial,
+  suggestTestimonialsForLandingPage,
+} from './crm-feedback-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -930,6 +941,10 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftLandingCatalogCopy?: (input: LandingCatalogCopyAiDraftInput) => Promise<LandingCatalogCopyAiDraftCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
+    // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
+    draftTestimonialQuote?: (input: TestimonialQuoteDraftInput) => Promise<TestimonialQuoteCheckResult>;
+    // Uy's top verified testimonials picker for the Landing Page editor (#12508, Wave G4).
+    suggestLandingTestimonials?: (input: LandingTestimonialsSuggestInput) => Promise<LandingTestimonialsCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -2228,10 +2243,30 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const servicePackCoworker = servicePackAi(
+    conversationReader?.servicePackRenewalWords
+      ? { servicePackRenewalWords: conversationReader.servicePackRenewalWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const customerPortalCoworker = customerPortalAi(
     conversationReader?.customerPortalSuggestWords
       ? { customerPortalSuggestWords: conversationReader.customerPortalSuggestWords.bind(conversationReader) }
       : null,
+    suggestionBudget(),
+  );
+  const crmFeedbackCoworker = crmFeedbackAi(
+    {
+      draftCsatRecovery: conversationReader?.draftCsatRecovery
+        ? conversationReader.draftCsatRecovery.bind(conversationReader)
+        : null,
+      draftTestimonialQuote: socialWriter?.draftTestimonialQuote
+        ? socialWriter.draftTestimonialQuote.bind(socialWriter)
+        : null,
+      suggestLandingTestimonials: socialWriter?.suggestLandingTestimonials
+        ? socialWriter.suggestLandingTestimonials.bind(socialWriter)
+        : null,
+    },
     suggestionBudget(),
   );
 
@@ -4664,6 +4699,15 @@ export function createRpcHandler(
           archive: os.hr.globalDeduction.rule.archive.handler(hrCommand('hr.globalDeduction.rule.archive')),
         },
       },
+      jobPayChange: {
+        preview: os.hr.jobPayChange.preview.handler(hrQuery('hr.job_pay_change.preview')),
+        create: os.hr.jobPayChange.create.handler(hrCommand('hr.job_pay_change.create')),
+        approve: os.hr.jobPayChange.approve.handler(hrCommand('hr.job_pay_change.approve')),
+        reject: os.hr.jobPayChange.reject.handler(hrCommand('hr.job_pay_change.reject')),
+        cancel: os.hr.jobPayChange.cancel.handler(hrCommand('hr.job_pay_change.cancel')),
+        applyDue: os.hr.jobPayChange.applyDue.handler(hrCommand('hr.job_pay_change.apply_due')),
+        list: os.hr.jobPayChange.list.handler(hrQuery('hr.job_pay_change.list')),
+      },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),
         draftSummary: os.hr.probation.draftSummary.handler(({ context, input }) =>
@@ -6541,6 +6585,29 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => suggestReferralCampaignForOrg(runtime, referralCoworker, orgId, actor, input)),
         ),
       },
+      servicePacks: {
+        listTemplates: os.crm.servicePacks.listTemplates.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.service_pack.template.list', input, { actor, orgId })),
+        ),
+        createTemplate: os.crm.servicePacks.createTemplate.handler(crmCommand('crm.service_pack.template.create')),
+        updateTemplate: os.crm.servicePacks.updateTemplate.handler(crmCommand('crm.service_pack.template.update')),
+        toggleTemplate: os.crm.servicePacks.toggleTemplate.handler(crmCommand('crm.service_pack.template.toggle')),
+        list: os.crm.servicePacks.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.service_pack.list', input, { actor, orgId })),
+        ),
+        get: os.crm.servicePacks.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.service_pack.get', input, { actor, orgId })),
+        ),
+        grant: os.crm.servicePacks.grant.handler(crmCommand('crm.service_pack.grant')),
+        redeem: os.crm.servicePacks.redeem.handler(crmCommand('crm.service_pack.redeem')),
+        undo: os.crm.servicePacks.undo.handler(crmCommand('crm.service_pack.undo')),
+        adjust: os.crm.servicePacks.adjust.handler(crmCommand('crm.service_pack.adjust')),
+        cancel: os.crm.servicePacks.cancel.handler(crmCommand('crm.service_pack.cancel')),
+        draftRenewal: os.crm.servicePacks.draftRenewal.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftServicePackRenewalForPack(runtime, servicePackCoworker, orgId, actor, input)),
+        ),
+        sendRenewal: os.crm.servicePacks.sendRenewal.handler(crmCommand('crm.service_pack.send_renewal')),
+      },
       customerPortal: {
         listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.customer_portal.links_list', input, { actor, orgId })),
@@ -6551,6 +6618,27 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) =>
             suggestCustomerPortalForConversation(runtime, customerPortalCoworker, orgId, actor, input),
           ),
+        ),
+      },
+      feedback: {
+        linkCreate: os.crm.feedback.linkCreate.handler(crmCommand('crm.feedback.link_create')),
+        linkRevoke: os.crm.feedback.linkRevoke.handler(crmCommand('crm.feedback.link_revoke')),
+        list: os.crm.feedback.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.feedback.list', input, { actor, orgId })),
+        ),
+        summary: os.crm.feedback.summary.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.feedback.summary', {}, { actor, orgId })),
+        ),
+        moderate: os.crm.feedback.moderate.handler(crmCommand('crm.feedback.moderate')),
+        recoveryResolve: os.crm.feedback.recoveryResolve.handler(crmCommand('crm.feedback.recovery_resolve')),
+        testimonialsList: os.crm.feedback.testimonialsList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.feedback.testimonials_list', input, { actor, orgId })),
+        ),
+        draftRecovery: os.crm.feedback.draftRecovery.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftRecoveryForFeedback(runtime, crmFeedbackCoworker, orgId, actor, input)),
+        ),
+        draftSocialQuote: os.crm.feedback.draftSocialQuote.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftSocialQuoteForTestimonial(runtime, crmFeedbackCoworker, orgId, actor, input)),
         ),
       },
       dealSetting: {
@@ -7404,6 +7492,7 @@ export function createRpcHandler(
         confirmContact: os.crm.bookings.confirmContact.handler(crmCommand('crm.booking.confirm_contact')),
         confirmZnsConsent: os.crm.bookings.confirmZnsConsent.handler(crmCommand('crm.booking.confirm_zns_consent')),
         markNoShow: os.crm.bookings.markNoShow.handler(crmCommand('crm.booking.mark_no_show')),
+        markAttended: os.crm.bookings.markAttended.handler(crmCommand('crm.booking.mark_attended')),
         rebookInvite: os.crm.bookings.rebookInvite.handler(crmCommand('crm.booking.rebook_invite')),
         depositInfo: os.crm.bookings.depositInfo.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.booking.deposit_info', input, { actor, orgId })),
@@ -8234,6 +8323,15 @@ export function createRpcHandler(
             } finally {
               ticket.release();
             }
+          }),
+        ),
+        suggestTestimonials: os.social.landingPages.suggestTestimonials.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được gợi ý đánh giá nổi bật');
+            }
+            return suggestTestimonialsForLandingPage(runtime, crmFeedbackCoworker, orgId, actor, input);
           }),
         ),
       },

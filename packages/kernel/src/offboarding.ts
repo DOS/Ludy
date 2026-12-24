@@ -267,6 +267,10 @@ export const EXPORT_TABLES = {
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
   'crm.loyalty_tier': { from: 'ludy_crm.loyalty_tier', omit: [] },
   'crm.party_loyalty': { from: 'ludy_crm.party_loyalty', omit: [] },
+  // Prepaid service packages and append-only session credit ledger (#12506, Wave G2).
+  'crm.service_pack_template': { from: 'ludy_crm.service_pack_template', omit: [] },
+  'crm.customer_service_pack': { from: 'ludy_crm.customer_service_pack', omit: [] },
+  'crm.session_credit_ledger': { from: 'ludy_crm.session_credit_ledger', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.price_list': { from: 'ludy_crm.price_list', omit: [] },
   'crm.price_list_item': { from: 'ludy_crm.price_list_item', omit: [] },
@@ -319,6 +323,8 @@ export const EXPORT_TABLES = {
   'crm.sales_order_link': { from: 'ludy_crm.sales_order_link', omit: ['token_sha256'] },
   // Unified Customer Self-Service Hub capability links (#12389, Wave F3); token_sha256 is the visitor's credential and stays out.
   'crm.customer_portal_link': { from: 'ludy_crm.customer_portal_link', omit: ['token_sha256'] },
+  // Post-order and post-booking CSAT collector and verified testimonials (#12508, Wave G4); token_hash is the visitor's credential and stays out.
+  'crm.customer_feedback': { from: 'ludy_crm.customer_feedback', omit: ['token_hash'] },
   'crm.sales_order_delivery': { from: 'ludy_crm.sales_order_delivery', omit: [] },
   'crm.shipping_carrier_config': { from: 'ludy_crm.shipping_carrier_config', omit: [] },
   'crm.sales_order_shipment': { from: 'ludy_crm.sales_order_shipment', omit: [] },
@@ -966,6 +972,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },
   'hr.employee_document': { from: 'ludy_hr.employee_document', omit: [] },
+  'hr.employee_lifecycle_change': { from: 'ludy_hr.employee_lifecycle_change', omit: [] },
   'hr.employee_profile_change_request': { from: 'ludy_hr.employee_profile_change_request', omit: ['proposed_bank_account_sealed'] },
   'hr.employee_recognition_discipline': { from: 'ludy_hr.employee_recognition_discipline', omit: [] },
   'hr.employment_letter_request': { from: 'ludy_hr.employment_letter_request', omit: [] },

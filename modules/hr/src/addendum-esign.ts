@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 23 (S23-2, #8479): 1-click salary addendum eSign bridge & auto-sync into payroll_employment.
+import { sql } from 'kysely';
 import {
   tableWrite,
   vietnamToday,
@@ -9,8 +10,9 @@ import {
   type HrAddendumEsignSyncResult,
   type HrAddendumSyncItem,
   type HrAddendumView,
+  type HrJobPayChangePayBasis,
 } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { analyzeContractRenewalHistory, money } from '@ludy/l10n-vn';
 import {
   DomainError,
   defineCommand,
@@ -30,6 +32,7 @@ import {
   requireActive,
   userOf,
 } from './employees.ts';
+import { assertValidManagerAssignment, lockManagerGraph, resolvePayrollEffectiveMonth } from './job-pay-changes.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { assertDraftOrNoPayrollRun, assertStage6bNotSelfApprover, requireStage6bRole } from './stage6b-shared.ts';
@@ -227,6 +230,12 @@ async function applyCompletedAddendum(
     created_by: string | null;
   },
   nextPdfFileId: string | null,
+  linkedPayOverride?: {
+    payBasis: HrJobPayChangePayBasis | null;
+    baseWage: string | null;
+    hourlyRate: string | null;
+    pieceRate: string | null;
+  } | null,
 ): Promise<string> {
   const employee = await loadEmployee(ctx, addendum.employee_id);
   requireActive(employee);
@@ -241,7 +250,11 @@ async function applyCompletedAddendum(
   );
 
   const effectiveOn = iso(addendum.effective_on);
-  await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, addendum.legal_entity_id, effectiveOn.slice(0, 7));
+  const payrollLockMonth =
+    linkedPayOverride !== null && linkedPayOverride !== undefined
+      ? resolvePayrollEffectiveMonth(effectiveOn).payrollEffectiveMonth
+      : effectiveOn.slice(0, 7);
+  await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, addendum.legal_entity_id, payrollLockMonth);
 
   const empRows = await ctx.trx
     .selectFrom('ludy_hr.payroll_employment')
@@ -254,6 +267,7 @@ async function applyCompletedAddendum(
       'term_months',
       'contract_end_on',
       'fixed_term_sequence',
+      'probation_end_on',
       'region',
       'base_wage',
       'pay_function',
@@ -292,11 +306,25 @@ async function applyCompletedAddendum(
     );
   }
 
+  let payBasis: HrJobPayChangePayBasis = base.pay_basis;
   let baseWage = base.base_wage;
   let hourlyRate = base.hourly_rate;
   let pieceRate = base.piece_rate;
 
-  if (addendum.new_pay_rate !== null) {
+  const hasLinkedPayOverride =
+    linkedPayOverride !== null &&
+    linkedPayOverride !== undefined &&
+    (linkedPayOverride.payBasis !== null ||
+      linkedPayOverride.baseWage !== null ||
+      linkedPayOverride.hourlyRate !== null ||
+      linkedPayOverride.pieceRate !== null);
+
+  if (hasLinkedPayOverride) {
+    payBasis = linkedPayOverride.payBasis ?? base.pay_basis;
+    baseWage = linkedPayOverride.baseWage ?? base.base_wage;
+    hourlyRate = linkedPayOverride.hourlyRate ?? base.hourly_rate;
+    pieceRate = linkedPayOverride.pieceRate ?? base.piece_rate;
+  } else if (addendum.new_pay_rate !== null) {
     const nextRateDec = money(addendum.new_pay_rate).toDecimalPlaces(2);
     if (nextRateDec.lte(0)) {
       throw new DomainError(
@@ -316,6 +344,23 @@ async function applyCompletedAddendum(
   }
 
   const contractEndOn = base.contract_end_on !== null ? iso(base.contract_end_on) : null;
+  let contractAnchorStart: string | undefined;
+  if (contractEndOn !== null) {
+    const historyUpToBase = empRows
+      .filter((r) => r.legal_entity_id === addendum.legal_entity_id && iso(r.effective_from) <= iso(base.effective_from))
+      .map((r) => ({
+        effectiveFrom: iso(r.effective_from),
+        contractType: r.contract_type,
+        contractForm: r.contract_form,
+        termMonths: r.term_months,
+        contractEndOn: r.contract_end_on !== null ? iso(r.contract_end_on) : null,
+        fixedTermSequence: r.fixed_term_sequence,
+        probationEndOn: r.probation_end_on !== null ? iso(r.probation_end_on) : null,
+      }));
+    const art20 =
+      historyUpToBase.length > 0 ? analyzeContractRenewalHistory(historyUpToBase) : null;
+    contractAnchorStart = art20?.activeContractStartDate ?? iso(base.effective_from);
+  }
   const prepared = prepareEmploymentTerms(
     {
       effectiveFrom: effectiveOn,
@@ -323,7 +368,7 @@ async function applyCompletedAddendum(
       region: base.region,
       baseWage,
       payFunction: base.pay_function,
-      payBasis: base.pay_basis,
+      payBasis,
       ...(hourlyRate !== null ? { hourlyRate } : {}),
       ...(pieceRate !== null ? { pieceRate } : {}),
       ...(base.scheduled_hours_per_day !== null ? { scheduledHoursPerDay: base.scheduled_hours_per_day } : {}),
@@ -337,7 +382,7 @@ async function applyCompletedAddendum(
       probationWage: null,
     },
     base.pay_function,
-    contractEndOn !== null ? { contractAnchorStart: iso(base.effective_from) } : undefined,
+    contractAnchorStart !== undefined ? { contractAnchorStart } : undefined,
   );
 
   const inserted = await ctx.trx
@@ -368,9 +413,20 @@ async function applyCompletedAddendum(
         .where('effective_on', '>', effectiveOn)
         .where('effective_on', '<=', todayVn)
         .execute();
-      const hasNewerEffectiveTitle = newerTitles.some(
-        (row) => row.new_title !== null && row.new_title.trim().length > 0,
-      );
+      const hasNewerEffectiveTitle =
+        newerTitles.some((row) => row.new_title !== null && row.new_title.trim().length > 0) ||
+        (
+          await ctx.trx
+            .selectFrom('ludy_hr.employee_lifecycle_change')
+            .select(['new_job_title'])
+            .where('org_id', '=', ctx.orgId)
+            .where('employee_id', '=', addendum.employee_id)
+            .where('status', '=', 'applied')
+            .where('new_job_title', 'is not', null)
+            .where('effective_on', '>', effectiveOn)
+            .where('effective_on', '<=', todayVn)
+            .execute()
+        ).some((row) => row.new_job_title !== null && row.new_job_title.trim().length > 0);
       if (!hasNewerEffectiveTitle) {
         const currentEmp = await ctx.trx
           .selectFrom('ludy_hr.payroll_employee')
@@ -421,9 +477,19 @@ export const addendumEsignSync = defineCommand({
       'synced_at',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_lifecycle_change', [
+      'status',
+      'applied_employment_id',
+      'applied_by',
+      'applied_at',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', [
       'job_title',
+      'department_id',
+      'home_location_id',
+      'manager_employee_id',
       'advance_terms_snapshot',
       'updated_at',
     ]),
@@ -517,8 +583,68 @@ export const addendumEsignSync = defineCommand({
     const items: HrAddendumSyncItem[] = [];
     const singleTargeted = input.addendumId !== undefined;
 
+    // Pre-acquire ALL coarse manager-graph locks across the batch in canonical sorted
+    // legal_entity_id order BEFORE acquiring any per-employee lockEmployeeErasure lock
+    // (matches modules/hr/src/job-pay-changes.ts to prevent lock-order deadlocks).
+    const linkedByAddendumId = new Map<string, { id: string; new_manager_employee_id: string | null }>();
+    if (candidates.length > 0) {
+      const linkedRowsPre = await ctx.trx
+        .selectFrom('ludy_hr.employee_lifecycle_change')
+        .select(['id', 'contract_addendum_id', 'legal_entity_id', 'new_manager_employee_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('contract_addendum_id', 'in', candidates.map((c) => c.id))
+        .execute();
+      const managerLockEntities = Array.from(
+        new Set(
+          linkedRowsPre
+            .filter((r) => r.new_manager_employee_id !== null)
+            .map((r) => r.legal_entity_id),
+        ),
+      ).sort();
+      for (const row of linkedRowsPre) {
+        if (row.contract_addendum_id !== null) {
+          linkedByAddendumId.set(row.contract_addendum_id, {
+            id: row.id,
+            new_manager_employee_id: row.new_manager_employee_id,
+          });
+        }
+      }
+      for (const entityId of managerLockEntities) {
+        await lockManagerGraph(ctx.trx, ctx.orgId, entityId);
+      }
+    }
+
     for (const candidate of candidates) {
+      // Canonical lock order matching modules/hr/src/job-pay-changes.ts:
+      //   1. lockManagerGraph (already acquired for all relevant legal entities above)
+      //   2. lockEmployeeErasure (fine, per employee)
+      //   3. employee_lifecycle_change FOR UPDATE
+      //   4. contract_addendum FOR UPDATE
       await lockEmployeeErasure(ctx.trx, ctx.orgId, candidate.employee_id);
+      const linkedChangePre = linkedByAddendumId.get(candidate.id);
+      const linkedChange = linkedChangePre
+        ? await ctx.trx
+            .selectFrom('ludy_hr.employee_lifecycle_change')
+            .select([
+              'id',
+              'effective_on',
+              'status',
+              'applied_employment_id',
+              'new_job_title',
+              'new_department_id',
+              'new_home_location_id',
+              'new_manager_employee_id',
+              'new_pay_basis',
+              'new_base_wage',
+              'new_hourly_rate',
+              'new_piece_rate',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', linkedChangePre.id)
+            .forUpdate()
+            .executeTakeFirst()
+        : undefined;
+
       const locked = await ctx.trx
         .selectFrom('ludy_hr.contract_addendum')
         .select([
@@ -618,14 +744,157 @@ export const addendumEsignSync = defineCommand({
 
       completedCount += 1;
       const nextPdfFileId = env.sealedFileId ?? locked.signed_pdf_file_id;
+      await sql`SAVEPOINT s43_addendum_sync_item`.execute(ctx.trx);
       try {
-        const syncedEmploymentId = await applyCompletedAddendum(
-          ctx,
-          callerUserId,
-          role,
-          locked,
-          nextPdfFileId,
-        );
+        if (linkedChange && iso(linkedChange.effective_on) !== effectiveOn) {
+          throw new DomainError(
+            'HR_ADDENDUM_SYNC_CONFLICT',
+            409,
+            'Ngày hiệu lực của phụ lục không khớp với yêu cầu thay đổi công việc hoặc lương liên kết',
+          );
+        }
+        let syncedEmploymentId: string;
+        if (linkedChange && linkedChange.applied_employment_id !== null) {
+          // Anti-double-sync guard: linked employee_lifecycle_change already inserted the
+          // payroll_employment row. Reuse its ID and stamp contract_addendum as completed/synced.
+          syncedEmploymentId = linkedChange.applied_employment_id;
+          await ctx.trx
+            .updateTable('ludy_hr.contract_addendum')
+            .set({
+              esign_status: 'completed',
+              signed_pdf_file_id: nextPdfFileId,
+              synced_employment_id: syncedEmploymentId,
+              synced_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', locked.id)
+            .execute();
+        } else {
+          if (linkedChange && (linkedChange.status === 'cancelled' || linkedChange.status === 'rejected')) {
+            throw new DomainError(
+              'HR_ADDENDUM_LINKED_CHANGE_CLOSED',
+              409,
+              'Yêu cầu thay đổi công việc hoặc lương liên kết với phụ lục này đã bị hủy hoặc từ chối',
+            );
+          }
+          if (linkedChange && linkedChange.status === 'pending_approval') {
+            throw new DomainError(
+              'HR_ADDENDUM_LINKED_CHANGE_NOT_APPROVED',
+              409,
+              'Yêu cầu thay đổi công việc hoặc lương liên kết với phụ lục này chưa được phê duyệt',
+            );
+          }
+          const todayVn = vietnamToday();
+          const isDueNow = effectiveOn <= todayVn;
+          // Validate manager assignment BEFORE any writes when a due linked change updates manager.
+          if (
+            linkedChange &&
+            linkedChange.status === 'scheduled' &&
+            isDueNow &&
+            linkedChange.new_manager_employee_id !== null
+          ) {
+            await assertValidManagerAssignment(
+              ctx.trx,
+              ctx.orgId,
+              locked.legal_entity_id,
+              locked.employee_id,
+              linkedChange.new_manager_employee_id,
+            );
+          }
+          syncedEmploymentId = await applyCompletedAddendum(
+            ctx,
+            callerUserId,
+            role,
+            locked,
+            nextPdfFileId,
+            linkedChange
+              ? {
+                  payBasis: linkedChange.new_pay_basis as HrJobPayChangePayBasis | null,
+                  baseWage: linkedChange.new_base_wage,
+                  hourlyRate: linkedChange.new_hourly_rate,
+                  pieceRate: linkedChange.new_piece_rate,
+                }
+              : null,
+          );
+          if (linkedChange && linkedChange.status === 'scheduled') {
+            const hasDeferredProfileFields =
+              linkedChange.new_job_title !== null ||
+              linkedChange.new_department_id !== null ||
+              linkedChange.new_home_location_id !== null ||
+              linkedChange.new_manager_employee_id !== null;
+            if (isDueNow) {
+              const wantsDept = linkedChange.new_department_id !== null;
+              const wantsLoc = linkedChange.new_home_location_id !== null;
+              const wantsMgr = linkedChange.new_manager_employee_id !== null;
+              if (wantsDept || wantsLoc || wantsMgr) {
+                const newerApplied = await ctx.trx
+                  .selectFrom('ludy_hr.employee_lifecycle_change')
+                  .select([
+                    'new_department_id',
+                    'new_home_location_id',
+                    'new_manager_employee_id',
+                  ])
+                  .where('org_id', '=', ctx.orgId)
+                  .where('employee_id', '=', locked.employee_id)
+                  .where('id', '!=', linkedChange.id)
+                  .where('status', '=', 'applied')
+                  .where('effective_on', '>', effectiveOn)
+                  .where('effective_on', '<=', todayVn)
+                  .execute();
+                const hasNewerDept = newerApplied.some((r) => r.new_department_id !== null);
+                const hasNewerLoc = newerApplied.some((r) => r.new_home_location_id !== null);
+                const hasNewerMgr = newerApplied.some((r) => r.new_manager_employee_id !== null);
+
+                const jobPatch: {
+                  department_id?: string;
+                  home_location_id?: string;
+                  manager_employee_id?: string;
+                  updated_at: Date;
+                } = { updated_at: ctx.now };
+                let hasJobPatch = false;
+                if (wantsDept && !hasNewerDept) {
+                  jobPatch.department_id = linkedChange.new_department_id!;
+                  hasJobPatch = true;
+                }
+                if (wantsLoc && !hasNewerLoc) {
+                  jobPatch.home_location_id = linkedChange.new_home_location_id!;
+                  hasJobPatch = true;
+                }
+                if (wantsMgr && !hasNewerMgr) {
+                  jobPatch.manager_employee_id = linkedChange.new_manager_employee_id!;
+                  hasJobPatch = true;
+                }
+                if (hasJobPatch) {
+                  await ctx.trx
+                    .updateTable('ludy_hr.payroll_employee')
+                    .set(jobPatch)
+                    .where('org_id', '=', ctx.orgId)
+                    .where('id', '=', locked.employee_id)
+                    .execute();
+                }
+              }
+            }
+            // If future-dated and profile mutations remain pending for effectiveOn, keep status = 'scheduled'
+            // so hr.job_pay_change.apply_due applies job_title/department/location/manager on effectiveOn
+            // while reusing contract_addendum.synced_employment_id without double-inserting payroll_employment.
+            if (isDueNow || !hasDeferredProfileFields) {
+              await ctx.trx
+                .updateTable('ludy_hr.employee_lifecycle_change')
+                .set({
+                  status: 'applied',
+                  applied_employment_id: syncedEmploymentId,
+                  applied_by: callerUserId,
+                  applied_at: ctx.now,
+                  updated_at: ctx.now,
+                })
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', linkedChange.id)
+                .execute();
+            }
+          }
+        }
+        await sql`RELEASE SAVEPOINT s43_addendum_sync_item`.execute(ctx.trx);
         syncedCount += 1;
         items.push({
           addendumId: locked.id,
@@ -640,6 +909,8 @@ export const addendumEsignSync = defineCommand({
           errorMessage: null,
         });
       } catch (err) {
+        await sql`ROLLBACK TO SAVEPOINT s43_addendum_sync_item`.execute(ctx.trx);
+        await sql`RELEASE SAVEPOINT s43_addendum_sync_item`.execute(ctx.trx);
         if (!(err instanceof DomainError)) throw err;
         if (singleTargeted) throw err;
         skippedConflictCount += 1;

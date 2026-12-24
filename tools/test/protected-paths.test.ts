@@ -99,6 +99,7 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/quote-link.ts',
       'apps/kernel/src/order-link.ts',
       'apps/kernel/src/customer-portal-link.ts',
+      'apps/kernel/src/feedback-link.ts',
       'apps/kernel/src/report-link.ts',
       'apps/kernel/src/minutes-link.ts',
       'apps/kernel/src/notes-share-link.ts',

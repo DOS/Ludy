@@ -245,6 +245,11 @@ const LazyProjectSubcontractsAdvisor = lazy(() =>
     default: m.ProjectSubcontractsAdvisor,
   })),
 );
+const LazyProjectMaterialReceiptsPanel = lazy(() =>
+  import('../components/projects/project-material-receipts-panel.tsx').then((m) => ({
+    default: m.ProjectMaterialReceiptsPanel,
+  })),
+);
 const LazyProjectPortalDocReminderVyCard = lazy(() =>
   import('../components/projects/project-portal-doc-reminder-vy-card.tsx').then((m) => ({
     default: m.ProjectPortalDocReminderVyCard,
@@ -2820,7 +2825,11 @@ export function ProjectDetailView({
   });
 
   const handleViewChange = (next: ProjectViewMode, opts?: { animate?: boolean | undefined }) => {
-    if (next === 'subcontracts' && boardQuery.data && !boardQuery.data.project.canManage) {
+    if (
+      (next === 'subcontracts' || next === 'material-receipts') &&
+      boardQuery.data &&
+      !boardQuery.data.project.canManage
+    ) {
       return;
     }
     const commitViewState = () => {
@@ -3040,7 +3049,10 @@ export function ProjectDetailView({
 
   useEffect(() => {
     if (!boardQuery.data || boardQuery.isPlaceholderData) return;
-    if (view === 'subcontracts' && !boardQuery.data.project.canManage) {
+    if (
+      (view === 'subcontracts' || view === 'material-receipts') &&
+      !boardQuery.data.project.canManage
+    ) {
       const fallback = lastWorkViewRef.current || 'board';
       setView(fallback);
       if (
@@ -3318,7 +3330,9 @@ export function ProjectDetailView({
   };
 
   const effectiveView: ProjectViewMode =
-    view === 'subcontracts' && !project.canManage ? lastWorkView : view;
+    (view === 'subcontracts' || view === 'material-receipts') && !project.canManage
+      ? lastWorkView
+      : view;
 
   const isWorkItemsView =
     effectiveView === 'board' ||
@@ -3353,7 +3367,9 @@ export function ProjectDetailView({
                     ? t('detail.viewSnagsWarranty')
                     : effectiveView === 'subcontracts'
                       ? t('detail.viewSubcontracts')
-                      : effectiveView === 'notes'
+                      : effectiveView === 'material-receipts'
+                        ? t('detail.viewMaterialReceipts')
+                        : effectiveView === 'notes'
                         ? t('detail.viewNotes')
                         : effectiveView === 'automations'
                           ? t('detail.viewAutomations')
@@ -3620,6 +3636,7 @@ export function ProjectDetailView({
     effectiveView === 'site_logs' ||
     effectiveView === 'snags_warranty' ||
     (effectiveView === 'subcontracts' && project.canManage) ||
+    (effectiveView === 'material-receipts' && project.canManage) ||
     effectiveView === 'automations';
   const moreTabBadgeCount =
     projectTriagePendingCount + (automationsTabEnabled ? pendingAutomationProposalsCount : 0);
@@ -3968,6 +3985,22 @@ export function ProjectDetailView({
                     >
                       <span>{t('detail.viewSubcontracts')}</span>
                       {effectiveView === 'subcontracts' && <ProjectIcon name="check" className="size-3.5" />}
+                    </DropdownMenuItem>
+                  )}
+                  {project.canManage && (
+                    <DropdownMenuItem
+                      onClick={() => handleViewChange('material-receipts')}
+                      data-testid="view-toggle-material-receipts"
+                      aria-current={effectiveView === 'material-receipts' ? 'page' : undefined}
+                      className={cn(
+                        'justify-between max-md:min-h-11',
+                        effectiveView === 'material-receipts' && 'bg-primary/10 font-medium text-primary',
+                      )}
+                    >
+                      <span>{t('detail.viewMaterialReceipts')}</span>
+                      {effectiveView === 'material-receipts' && (
+                        <ProjectIcon name="check" className="size-3.5" />
+                      )}
                     </DropdownMenuItem>
                   )}
                   {automationsTabEnabled && (
@@ -5178,6 +5211,20 @@ export function ProjectDetailView({
                 </Suspense>
               ) : null
             }
+          />
+        </Suspense>
+      ) : effectiveView === 'material-receipts' && project.canManage ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectMaterialReceiptsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={project.budgetCurrency}
+            canManage={project.canManage}
+            onOpenTimeTab={() => handleViewChange('time')}
+            onOpenSiteLogsTab={() => handleViewChange('site_logs')}
           />
         </Suspense>
       ) : view === 'automations' ? (

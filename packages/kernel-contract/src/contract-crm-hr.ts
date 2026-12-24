@@ -151,6 +151,19 @@ import {
   zHrPayslipPdfResult,
 } from './hr-stage40.ts';
 import {
+  zHrJobPayChangeApplyDueInput,
+  zHrJobPayChangeApplyDueResult,
+  zHrJobPayChangeApproveInput,
+  zHrJobPayChangeCancelInput,
+  zHrJobPayChangeCreateInput,
+  zHrJobPayChangeListInput,
+  zHrJobPayChangeListResult,
+  zHrJobPayChangePreviewInput,
+  zHrJobPayChangePreviewResult,
+  zHrJobPayChangeRejectInput,
+  zHrJobPayChangeView,
+} from './hr-stage43.ts';
+import {
   zHrPayrollGuidedAiStatusInput,
   zHrPayrollGuidedAiStatusResult,
   zHrPayrollGuidedBriefAsk,
@@ -414,6 +427,29 @@ import {
   zReferralRoiSummary,
 } from './crm-referrals.ts';
 import {
+  zCustomerServicePackDetail,
+  zCustomerServicePackView,
+  zServicePackAdjustInput,
+  zServicePackCancelInput,
+  zServicePackGetInput,
+  zServicePackGrantInput,
+  zServicePackListInput,
+  zServicePackListResult,
+  zServicePackRedeemInput,
+  zServicePackRedeemResult,
+  zServicePackRenewalDraftInput,
+  zServicePackRenewalDraftResult,
+  zServicePackSendRenewalInput,
+  zServicePackSendRenewalResult,
+  zServicePackTemplateCreateInput,
+  zServicePackTemplateListInput,
+  zServicePackTemplateListResult,
+  zServicePackTemplateToggleInput,
+  zServicePackTemplateUpdateInput,
+  zServicePackTemplateView,
+  zServicePackUndoInput,
+} from './crm-service-packs.ts';
+import {
   zPartyBulkUpdate,
   zPartyBulkUpdateResult,
   zPartyProfile,
@@ -521,6 +557,24 @@ import {
   zRetainerUpdate,
   zRetainerView,
 } from './crm-retainers.ts';
+import {
+  zApprovedTestimonialsListInput,
+  zApprovedTestimonialsListResult,
+  zFeedbackItem,
+  zFeedbackLinkCreated,
+  zFeedbackLinkCreateInput,
+  zFeedbackLinkRevoked,
+  zFeedbackLinkRevokeInput,
+  zFeedbackListInput,
+  zFeedbackListResult,
+  zFeedbackModerateInput,
+  zFeedbackRecoveryDraftInput,
+  zFeedbackRecoveryDraftOutput,
+  zFeedbackRecoveryResolveInput,
+  zFeedbackSummary,
+  zTestimonialSocialDraftInput,
+  zTestimonialSocialDraftOutput,
+} from './crm-feedback.ts';
 import {
   zCustomerPortalInboxSuggestInput,
   zCustomerPortalInboxSuggestion,
@@ -641,6 +695,8 @@ import {
   zBookingDepositSyncMatchesResult,
   zBookingItem,
   zBookingListQuery,
+  zBookingMarkAttended,
+  zBookingMarkAttendedResult,
   zBookingMarkNoShow,
   zBookingMove,
   zBookingRebookInvite,
@@ -1560,6 +1616,7 @@ export const crmContract = {
     confirmZnsConsent: oc.input(zBookingConfirmZnsConsent).output(z.strictObject({ bookingId: z.string(), consentProven: z.literal(true), znsConsentSource: z.literal('manual') })),
     // Booking no-show mark/undo (within 24h) and single rebook invite email (#8185).
     markNoShow: oc.input(zBookingMarkNoShow).output(z.strictObject({ bookingId: z.string(), status: z.enum(['confirmed', 'no_show']), noShowAt: z.string().nullable() })),
+    markAttended: oc.input(zBookingMarkAttended).output(zBookingMarkAttendedResult),
     rebookInvite: oc.input(zBookingRebookInvite).output(z.strictObject({ bookingId: z.string(), mailId: z.string(), rebookInvitedAt: z.string() })),
     // Booking deposits & VietQR pre-payment holds (#12388, Wave F2).
     depositInfo: oc.input(zBookingDepositInfoQuery).output(zBookingDepositInfo),
@@ -1898,6 +1955,22 @@ export const crmContract = {
     suggestMessage: oc.input(zLoyaltyMessageSuggestInput).output(zLoyaltyMessageSuggestOutput),
     suggestCampaign: oc.input(zLoyaltyCampaignSuggestInput).output(zLoyaltyCampaignSuggestOutput),
   },
+  // Prepaid Service Packages and Session Credit Packs (#12506, Wave G2).
+  servicePacks: {
+    listTemplates: oc.input(zServicePackTemplateListInput).output(zServicePackTemplateListResult),
+    createTemplate: oc.input(zServicePackTemplateCreateInput).output(zServicePackTemplateView),
+    updateTemplate: oc.input(zServicePackTemplateUpdateInput).output(zServicePackTemplateView),
+    toggleTemplate: oc.input(zServicePackTemplateToggleInput).output(zServicePackTemplateView),
+    list: oc.input(zServicePackListInput).output(zServicePackListResult),
+    get: oc.input(zServicePackGetInput).output(zCustomerServicePackDetail),
+    grant: oc.input(zServicePackGrantInput).output(zCustomerServicePackView),
+    redeem: oc.input(zServicePackRedeemInput).output(zServicePackRedeemResult),
+    undo: oc.input(zServicePackUndoInput).output(zServicePackRedeemResult),
+    adjust: oc.input(zServicePackAdjustInput).output(zServicePackRedeemResult),
+    cancel: oc.input(zServicePackCancelInput).output(zCustomerServicePackView),
+    draftRenewal: oc.input(zServicePackRenewalDraftInput).output(zServicePackRenewalDraftResult),
+    sendRenewal: oc.input(zServicePackSendRenewalInput).output(zServicePackSendRenewalResult),
+  },
   // Unified Customer Self-Service Hub links (/-/customer#<token>) and Dy inbox suggestion (#12389, Wave F3).
   customerPortal: {
     listLinks: oc.input(zCustomerPortalLinkListInput).output(zCustomerPortalLinkListResult),
@@ -1917,6 +1990,18 @@ export const crmContract = {
     roi: oc.input(zReferralRoiInput).output(zReferralRoiSummary),
     suggestMessage: oc.input(zReferralMessageSuggestInput).output(zReferralMessageSuggestOutput),
     suggestCampaign: oc.input(zReferralCampaignSuggestInput).output(zReferralCampaignSuggestOutput),
+  },
+  // Post-Order and Post-Booking CSAT Collector & Verified Testimonials Moderation (#12508, Wave G4).
+  feedback: {
+    linkCreate: oc.input(zFeedbackLinkCreateInput).output(zFeedbackLinkCreated),
+    linkRevoke: oc.input(zFeedbackLinkRevokeInput).output(zFeedbackLinkRevoked),
+    list: oc.input(zFeedbackListInput).output(zFeedbackListResult),
+    summary: oc.input(z.strictObject({})).output(zFeedbackSummary),
+    moderate: oc.input(zFeedbackModerateInput).output(zFeedbackItem),
+    recoveryResolve: oc.input(zFeedbackRecoveryResolveInput).output(zFeedbackItem),
+    testimonialsList: oc.input(zApprovedTestimonialsListInput).output(zApprovedTestimonialsListResult),
+    draftRecovery: oc.input(zFeedbackRecoveryDraftInput).output(zFeedbackRecoveryDraftOutput),
+    draftSocialQuote: oc.input(zTestimonialSocialDraftInput).output(zTestimonialSocialDraftOutput),
   },
   // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
   promoCodes: {
@@ -2410,6 +2495,15 @@ export const hrContract = {
       upsert: oc.input(zHrGlobalDeductionRuleUpsert).output(zHrGlobalDeductionRuleActionResult),
       archive: oc.input(zHrGlobalDeductionRuleArchive).output(zHrGlobalDeductionRuleActionResult),
     },
+  },
+  jobPayChange: {
+    preview: oc.input(zHrJobPayChangePreviewInput).output(zHrJobPayChangePreviewResult),
+    create: oc.input(zHrJobPayChangeCreateInput).output(zHrJobPayChangeView),
+    approve: oc.input(zHrJobPayChangeApproveInput).output(zHrJobPayChangeView),
+    reject: oc.input(zHrJobPayChangeRejectInput).output(zHrJobPayChangeView),
+    cancel: oc.input(zHrJobPayChangeCancelInput).output(zHrJobPayChangeView),
+    applyDue: oc.input(zHrJobPayChangeApplyDueInput).output(zHrJobPayChangeApplyDueResult),
+    list: oc.input(zHrJobPayChangeListInput).output(zHrJobPayChangeListResult),
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),

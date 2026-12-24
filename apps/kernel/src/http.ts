@@ -1,4 +1,4 @@
-import { randomUUID, type X509Certificate } from 'node:crypto';
+import { createHash, randomUUID, type X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -396,11 +396,19 @@ import {
 import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { orderLogo, orderView, ORDER_LOGO_READS_MAX, ORDER_VIEWS_PER_MINUTE } from './order-link.ts';
 import {
+  customerPortalFeedbackSubmit,
   customerPortalLogo,
   customerPortalView,
+  CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE,
   CUSTOMER_PORTAL_LOGO_READS_MAX,
   CUSTOMER_PORTAL_VIEWS_PER_MINUTE,
 } from './customer-portal-link.ts';
+import {
+  feedbackLinkSubmit,
+  feedbackLinkView,
+  FEEDBACK_SUBMITS_PER_MINUTE,
+  FEEDBACK_VIEWS_PER_MINUTE,
+} from './feedback-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -1018,10 +1026,16 @@ export interface HttpDeps {
   orderLimit?: RateLimiter;
   orderLogoLimit?: RateLimiter;
   orderLogoReads?: ConcurrencyLimiter;
-  // The public Unified Customer Self-Service Hub page's budgets per client (#12389). Unset: CUSTOMER_PORTAL_VIEWS_PER_MINUTE / CUSTOMER_PORTAL_LOGO_READS_MAX.
+  // The public Unified Customer Self-Service Hub page's budgets per client (#12389) and inline CSAT submit (#12508).
   customerPortalLimit?: RateLimiter;
   customerPortalLogoLimit?: RateLimiter;
   customerPortalLogoReads?: ConcurrencyLimiter;
+  customerPortalFeedbackLimit?: RateLimiter;
+  customerPortalFeedbackTokenLimit?: RateLimiter;
+  // The public CSAT feedback collector page's budgets per client and per token hash (#12508, Wave G4).
+  feedbackViewLimit?: RateLimiter;
+  feedbackSubmitLimit?: RateLimiter;
+  feedbackSubmitTokenLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -3827,6 +3841,128 @@ export function createHttpApp(deps: HttpDeps) {
         release();
       }
     });
+    // Inline CSAT feedback submit directly from the Unified Customer Self-Service Hub (/-/customer#<token>, #12508, Wave G4):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const customerPortalFeedbackLimit =
+      deps.customerPortalFeedbackLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE });
+    const customerPortalFeedbackTokenLimit =
+      deps.customerPortalFeedbackTokenLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/customer-portal/feedback',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = customerPortalFeedbackLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = customerPortalFeedbackTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await customerPortalFeedbackSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    // Public Post-Order & Post-Booking CSAT Collector (/-/feedback#<token>, #12508, Wave G4):
+    // fragment token in POST JSON body only, strict per-IP and per-token-hash rate limits, no-store/no-referrer/nosniff/noindex, uniform opaque 404.
+    const feedbackViewLimit = deps.feedbackViewLimit ?? new RateLimiter({ perMinute: FEEDBACK_VIEWS_PER_MINUTE });
+    app.post(
+      '/api/feedback/view',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = feedbackViewLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: 1024 }),
+      async (c) => {
+        try {
+          const view = await feedbackLinkView(runtime, await c.req.json().catch(() => null));
+          return view
+            ? c.json(view)
+            : c.json({ code: 'FEEDBACK_LINK_INVALID', message: 'Liên kết đánh giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    const feedbackSubmitLimit = deps.feedbackSubmitLimit ?? new RateLimiter({ perMinute: FEEDBACK_SUBMITS_PER_MINUTE });
+    const feedbackSubmitTokenLimit = deps.feedbackSubmitTokenLimit ?? new RateLimiter({ perMinute: FEEDBACK_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/feedback/submit',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = feedbackSubmitLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = feedbackSubmitTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await feedbackLinkSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'FEEDBACK_LINK_INVALID', message: 'Liên kết đánh giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     // Public quote direct customer self-accept (#9750): fragment token in POST JSON body (never URL), strict per-IP and
     // per-token-hash rate limits, 4 KB body cap, no-store/no-referrer headers, atomic quote_link_accept(...) recalculation,
     // and worker sales-order finalization inside Runtime.execute().

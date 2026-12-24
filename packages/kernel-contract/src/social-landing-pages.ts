@@ -2,6 +2,11 @@
 // One-page campaign landing pages and lead capture forms (/p/<slug>) feeding CRM pipelines with Uy draft (#12123).
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
+import {
+  FEEDBACK_PUBLIC_TESTIMONIALS_MAX,
+  zLandingPageTestimonialSuggestInput,
+  zLandingPageTestimonialSuggestOutput,
+} from './crm-feedback.ts';
 import { zId } from './schemas.ts';
 
 export const LANDING_PAGE_SLUG = /^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/;
@@ -11,6 +16,7 @@ export const LANDING_PAGE_FAQS_MAX = 8;
 export const LANDING_PAGE_CATALOG_ITEMS_MAX = 12;
 export const LANDING_PAGE_CATALOG_MAX_QTY_MIN = 1;
 export const LANDING_PAGE_CATALOG_MAX_QTY_MAX = 999;
+export const LANDING_PAGE_TESTIMONIALS_MAX = FEEDBACK_PUBLIC_TESTIMONIALS_MAX;
 
 export const LANDING_PAGE_STATUSES = ['draft', 'published', 'archived'] as const;
 export type LandingPageStatus = (typeof LANDING_PAGE_STATUSES)[number];
@@ -191,6 +197,7 @@ export const zLandingPageSummary = z.strictObject({
   catalogEnabled: z.boolean(),
   checkoutCtaLabel: z.string().nullable(),
   catalogItemCount: z.number().int().min(0),
+  showTestimonials: z.boolean(),
   tainted: z.boolean(),
   publishedAt: z.string().nullable(),
   archivedAt: z.string().nullable(),
@@ -216,6 +223,7 @@ export const zLandingPageDetail = zLandingPageSummary.extend({
   formFields: zLandingPageFormFields,
   emailConsentLabel: z.string().nullable(),
   catalogItems: z.array(zLandingPageCatalogItem),
+  testimonialIds: z.array(zId),
 });
 export type LandingPageDetail = z.infer<typeof zLandingPageDetail>;
 
@@ -243,6 +251,8 @@ export const zLandingPageCreateInput = z.strictObject({
   allowPromoCode: z.boolean().optional(),
   catalogEnabled: z.boolean().optional(),
   checkoutCtaLabel: zSafeText(0, 60).nullable().optional(),
+  showTestimonials: z.boolean().optional(),
+  testimonialIds: z.array(zId).max(LANDING_PAGE_TESTIMONIALS_MAX).optional(),
   tainted: z.boolean().optional(),
 });
 export type LandingPageCreateInput = z.infer<typeof zLandingPageCreateInput>;
@@ -272,6 +282,8 @@ export const zLandingPageUpdateInput = z.strictObject({
   allowPromoCode: z.boolean().optional(),
   catalogEnabled: z.boolean().optional(),
   checkoutCtaLabel: zSafeText(0, 60).nullable().optional(),
+  showTestimonials: z.boolean().optional(),
+  testimonialIds: z.array(zId).max(LANDING_PAGE_TESTIMONIALS_MAX).optional(),
   tainted: z.boolean().optional(),
 });
 export type LandingPageUpdateInput = z.infer<typeof zLandingPageUpdateInput>;
@@ -382,4 +394,5 @@ export const socialLandingPagesContract = {
   catalogSources: oc.input(z.strictObject({})).output(zLandingPageCatalogSourcesOutput),
   catalogCopyDraft: oc.input(zLandingPageCatalogCopyDraftInput).output(zLandingPageCatalogCopyDraftOutput),
   draft: oc.input(zLandingPageDraftInput).output(zLandingPageDraftOutput),
+  suggestTestimonials: oc.input(zLandingPageTestimonialSuggestInput).output(zLandingPageTestimonialSuggestOutput),
 };

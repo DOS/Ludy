@@ -167,6 +167,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.service_pack.send_renewal_approved',
+    tool: 'ludy_crm_service_pack_send_renewal',
+    title: 'Propose sending a prepaid service package renewal reminder email',
+    description:
+      'Proposes sending a grounded renewal reminder email (and optionally creating a draft renewal quote when `createQuote: true`) for a customer service pack (packId from `engage.pack_low_or_expiring` wake events or `ludy_crm_service_packs`; optional subject and body grounded strictly on exact remainingSessions and expiresAt, or omit to use Ludy\'s deterministic grounded template). When a person approves, Ludy refuses if the pack is cancelled, the customer is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',

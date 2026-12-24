@@ -122,6 +122,8 @@ export async function engageAboutOf(
       return crmCustomFieldFillAbout(trx, orgId, p);
     case 'crm.retainer.renewal_approve':
       return crmRetainerRenewalAbout(trx, orgId, p);
+    case 'crm.service_pack.send_renewal_approved':
+      return crmServicePackRenewalAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -1553,5 +1555,48 @@ async function crmRetainerRenewalAbout(trx: Transaction<Database>, orgId: string
   if (typeof p.checkinDraft === 'string' && p.checkinDraft.trim()) {
     push(out, 'renewalCheckin', p.checkinDraft, 1000);
   }
+  return out;
+}
+
+// Prepaid service pack renewal outreach (#12506, Wave G2): reads the authoritative pack name, remaining/total sessions,
+// expiry date, and customer contact directly from the database so the approver verifies grounded facts before sending.
+async function crmServicePackRenewalAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const packId = idOf(p.packId);
+  if (!packId) return [];
+  const { rows } = await sql<{
+    name: string;
+    remaining_sessions: number;
+    total_sessions: number;
+    status: string;
+    expires_at: string | null;
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: Date | string | null;
+  }>`
+    SELECT sp.name,
+           sp.remaining_sessions,
+           sp.total_sessions,
+           sp.status,
+           CASE WHEN sp.expires_at IS NOT NULL THEN to_char(sp.expires_at AT TIME ZONE 'UTC', ${ISO_UTC}) ELSE NULL END AS expires_at,
+           pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.customer_service_pack sp
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = sp.org_id AND pt0.id = sp.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE sp.org_id = ${orgId}::uuid
+       AND sp.id = ${packId}::uuid
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'servicePack', `${row.name}${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
+  push(out, 'servicePackRemaining', `${row.remaining_sessions}/${row.total_sessions}`, 40);
+  if (row.expires_at) push(out, 'servicePackExpiresAt', row.expires_at.slice(0, 10), 40);
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  push(out, 'partyEmail', row.party_email);
+  if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
   return out;
 }

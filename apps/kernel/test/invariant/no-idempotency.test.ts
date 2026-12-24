@@ -92,12 +92,8 @@ interface PendingNoIdempotency {
 // #11031 (Wave 36A Slice 1, graduated from Step 0 #10977): projects.work_order.create and projects.work_order.rotate_link graduated to active list below.
 // #12303 (Wave E1, graduated from Step 0 #12323): crm.sales_order.link_create graduated to active list below.
 // #12389 (Wave F3, graduated from Step 0 #12399): crm.customer_portal.link_create graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'crm.feedback.link_create': {
-    reason: 'returns a one-time 256-bit CSAT feedback link capability token stored only as SHA-256 (#12508, Wave G4 Step 0)',
-    expires: '2027-07-31',
-  },
-};
+// #12508 (Wave G4, graduated from Step 0 #12532): crm.feedback.link_create graduated to active list below.
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -127,6 +123,7 @@ function noIdempotencyListProblems(
 describe('commands that declare noIdempotency (#3428)', () => {
   const PINNED_NO_IDEMPOTENCY_COMMANDS = [
     'crm.customer_portal.link_create',
+    'crm.feedback.link_create',
     'crm.sales_order.link_create',
     'finance.balance_confirmation.create',
     'finance.balance_confirmation.link_rotate',

@@ -469,7 +469,7 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
       pageUpdatedAt: catPub.updatedAt,
       items: [{ itemId: catItem.id, quantity: 1 }],
       buyerName: 'Tran Thi JsonRef',
-      phone: '0900000002',
+      phone: '0900000003',
       consent: true,
       consentVersion: LANDING_PAGE_CONSENT_VERSION,
       ref: ensured.code!,

@@ -412,6 +412,10 @@ function createStubRuntime() {
       output: { lead: 'Da em gui anh/chi thong tin dat coc giu lich hen a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
     }),
+    servicePackRenewal: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin goi dich vu hien tai a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,

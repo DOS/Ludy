@@ -9,7 +9,7 @@
 --   7. Restate ludy_crm.customer_portal_link_view(text) preserving #12423 fixes + zero-UUID/zero-PII referral section.
 --   8. Restate ludy_social.landing_page_submit(text, jsonb) & ludy_social.bio_page_inquiry_submit(...) to capture
 --      non-enumerating ?ref=<code> and block party-restricted reward vouchers on public landing pages.
---   9. Restate ludy_kernel.org_purge(integer) verbatim from 20270607160000_ludy_sign_member_ca_connection.sql adding the
+--   9. Restate ludy_kernel.org_purge(integer) verbatim from 20270608010000_ludy_crm_csat_testimonials.sql adding the
 --      three referral tables ahead of ludy_crm.promo_redemption.
 SET LOCAL lock_timeout = '2s';
 
@@ -267,10 +267,12 @@ DECLARE
   v_creator_role text;
   v_finance_on boolean := false;
   v_social_on boolean := false;
+  v_token_mask bytea;
   v_quotes jsonb := '[]'::jsonb;
   v_orders jsonb := '[]'::jsonb;
   v_retainers jsonb := '[]'::jsonb;
   v_bookings jsonb := '[]'::jsonb;
+  v_service_packs jsonb := '[]'::jsonb;
   v_has_unpaid_order boolean := false;
   v_seller jsonb;
   v_has_logo boolean := false;
@@ -289,9 +291,11 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  v_token_mask := pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8'));
+
   SELECT l.* INTO v_link
   FROM ludy_crm.customer_portal_link l
-  WHERE l.token_sha256 = pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8')), 'hex');
+  WHERE l.token_sha256 = pg_catalog.encode(v_token_mask, 'hex');
   IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR (v_link.expires_at IS NOT NULL AND v_link.expires_at <= pg_catalog.now()) THEN
     RETURN NULL;
   END IF;
@@ -432,7 +436,7 @@ BEGIN
     LIMIT 20
   ) qx;
 
-  -- 2. Confirmed & cancelled Sales Orders (LIMIT 20): payment status, VND VietQR candidates, fulfillment & zero-PII shipping tracking.
+  -- 2. Confirmed & cancelled Sales Orders (LIMIT 20): payment status, VND VietQR candidates, fulfillment & zero-PII shipping tracking, plus zero-UUID inline CSAT feedback state.
   SELECT COALESCE(
     pg_catalog.jsonb_agg(
       pg_catalog.jsonb_build_object(
@@ -459,6 +463,17 @@ BEGIN
           'deliveredLines', ox.delivered_lines,
           'totalLines', ox.total_lines,
           'shipments', ox.shipments
+        ),
+        'feedback', pg_catalog.jsonb_build_object(
+          'eligible', ox.feedback_eligible,
+          'submitted', ox.feedback_submitted_at IS NOT NULL,
+          'rating', ox.feedback_rating,
+          'submittedAt', CASE WHEN ox.feedback_submitted_at IS NOT NULL
+            THEN pg_catalog.to_char(ox.feedback_submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END,
+          'targetRef', CASE WHEN ox.feedback_eligible AND ox.feedback_submitted_at IS NULL
+            THEN ox.feedback_target_ref
+            ELSE NULL END
         )
       ) ORDER BY ox.order_date DESC, ox.confirmed_at DESC, ox.id DESC
     ),
@@ -515,7 +530,17 @@ BEGIN
         WHEN ful.any_delivered THEN 'partial'
         ELSE 'pending'
       END AS fulfillment_status,
-      COALESCE(ship.shipments, '[]'::jsonb) AS shipments
+      COALESCE(ship.shipments, '[]'::jsonb) AS shipments,
+      (o.status = 'confirmed' AND (o.payment_status = 'paid' OR (ful.total_lines > 0 AND ful.delivered_lines >= ful.total_lines))) AS feedback_eligible,
+      fb.submitted_at AS feedback_submitted_at,
+      fb.rating AS feedback_rating,
+      (
+        SELECT pg_catalog.string_agg(
+          pg_catalog.lpad(pg_catalog.to_hex(pg_catalog.get_byte(pg_catalog.uuid_send(o.id), gs.i) # pg_catalog.get_byte(v_token_mask, gs.i)), 2, '0'),
+          '' ORDER BY gs.i
+        )
+        FROM pg_catalog.generate_series(0, 15) AS gs(i)
+      ) AS feedback_target_ref
     FROM (
       SELECT so.*
       FROM ludy_crm.sales_order so
@@ -618,6 +643,16 @@ BEGIN
         LIMIT 5
       ) s
     ) ship ON true
+    LEFT JOIN LATERAL (
+      SELECT cf.submitted_at, cf.rating
+      FROM ludy_crm.customer_feedback cf
+      WHERE cf.org_id = o.org_id
+        AND cf.sales_order_id = o.id
+        AND cf.submitted_at IS NOT NULL
+        AND cf.erased_at IS NULL
+      ORDER BY cf.submitted_at DESC
+      LIMIT 1
+    ) fb ON true
   ) ox;
 
   -- 3. Active & paused Recurring Retainers (LIMIT 20): zero internal title/notes, cancel_reason, owner, or UUIDs.
@@ -656,7 +691,18 @@ BEGIN
         'endsAt', pg_catalog.to_char(bx.ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
         'timeZone', bx.time_zone,
         'status', bx.status,
-        'locationKind', bx.location_kind
+        'locationKind', bx.location_kind,
+        'feedback', pg_catalog.jsonb_build_object(
+          'eligible', bx.feedback_eligible,
+          'submitted', bx.feedback_submitted_at IS NOT NULL,
+          'rating', bx.feedback_rating,
+          'submittedAt', CASE WHEN bx.feedback_submitted_at IS NOT NULL
+            THEN pg_catalog.to_char(bx.feedback_submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END,
+          'targetRef', CASE WHEN bx.feedback_eligible AND bx.feedback_submitted_at IS NULL
+            THEN bx.feedback_target_ref
+            ELSE NULL END
+        )
       ) ORDER BY (bx.starts_at >= pg_catalog.now()) DESC,
         CASE WHEN bx.starts_at >= pg_catalog.now() THEN bx.starts_at END ASC NULLS LAST,
         bx.starts_at DESC, bx.id DESC
@@ -665,10 +711,38 @@ BEGIN
   )
   INTO v_bookings
   FROM (
-    SELECT b.id, e.title AS event_title, e.duration_min, b.starts_at, b.ends_at, b.time_zone, b.status, e.location_kind
+    SELECT
+      b.id,
+      e.title AS event_title,
+      e.duration_min,
+      b.starts_at,
+      b.ends_at,
+      b.time_zone,
+      b.status,
+      e.location_kind,
+      (b.status = 'confirmed' AND b.ends_at <= pg_catalog.now()) AS feedback_eligible,
+      fb.submitted_at AS feedback_submitted_at,
+      fb.rating AS feedback_rating,
+      (
+        SELECT pg_catalog.string_agg(
+          pg_catalog.lpad(pg_catalog.to_hex(pg_catalog.get_byte(pg_catalog.uuid_send(b.id), gs.i) # pg_catalog.get_byte(v_token_mask, gs.i)), 2, '0'),
+          '' ORDER BY gs.i
+        )
+        FROM pg_catalog.generate_series(0, 15) AS gs(i)
+      ) AS feedback_target_ref
     FROM ludy_crm.booking b
     JOIN ludy_crm.event_type e ON e.org_id = b.org_id AND e.id = b.event_type_id
     LEFT JOIN ludy_kernel.calendar_event ev ON ev.org_id = b.org_id AND ev.id = b.calendar_event_id
+    LEFT JOIN LATERAL (
+      SELECT cf.submitted_at, cf.rating
+      FROM ludy_crm.customer_feedback cf
+      WHERE cf.org_id = b.org_id
+        AND cf.booking_id = b.id
+        AND cf.submitted_at IS NOT NULL
+        AND cf.erased_at IS NULL
+      ORDER BY cf.submitted_at DESC
+      LIMIT 1
+    ) fb ON true
     WHERE b.org_id = v_link.org_id
       AND b.party_id = ANY(v_party_ids)
       AND b.party_unverified = false
@@ -696,7 +770,72 @@ BEGIN
     LIMIT 20
   ) bx;
 
-  -- 5. Optional Customer Referral summary & earned single-use reward vouchers (#12507, Wave G3):
+  -- 5. Prepaid Service Packages and recent check-in history (LIMIT 20 packs, LIMIT 10 ledger rows per pack;
+  -- zero internal notes, actor names, booking notes, or internal UUIDs).
+  SELECT COALESCE(
+    pg_catalog.jsonb_agg(
+      pg_catalog.jsonb_build_object(
+        'name', spx.name,
+        'totalSessions', spx.total_sessions,
+        'remainingSessions', spx.remaining_sessions,
+        'status', spx.effective_status,
+        'grantedAt', pg_catalog.to_char(spx.granted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'expiresAt', CASE WHEN spx.expires_at IS NOT NULL
+          THEN pg_catalog.to_char(spx.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          ELSE NULL END,
+        'recentHistory', spx.recent_history
+      ) ORDER BY (spx.effective_status = 'active') DESC,
+        spx.expires_at ASC NULLS LAST,
+        spx.granted_at DESC, spx.id DESC
+    ),
+    '[]'::jsonb
+  )
+  INTO v_service_packs
+  FROM (
+    SELECT
+      sp.id,
+      sp.name,
+      sp.total_sessions,
+      sp.remaining_sessions,
+      CASE
+        WHEN sp.status = 'active' AND sp.expires_at IS NOT NULL AND sp.expires_at <= pg_catalog.now() THEN 'expired'
+        ELSE sp.status
+      END AS effective_status,
+      sp.granted_at,
+      sp.expires_at,
+      COALESCE(hist.entries, '[]'::jsonb) AS recent_history
+    FROM (
+      SELECT p.*
+      FROM ludy_crm.customer_service_pack p
+      WHERE p.org_id = v_link.org_id
+        AND p.party_id = ANY(v_party_ids)
+        AND p.status IN ('active', 'exhausted', 'expired')
+      ORDER BY (p.status = 'active' AND (p.expires_at IS NULL OR p.expires_at > pg_catalog.now())) DESC,
+        p.expires_at ASC NULLS LAST,
+        p.granted_at DESC, p.id DESC
+      LIMIT 20
+    ) sp
+    LEFT JOIN LATERAL (
+      SELECT pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'entryKind', h.entry_kind,
+          'delta', h.delta,
+          'balanceAfter', h.balance_after,
+          'occurredAt', pg_catalog.to_char(h.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ) ORDER BY h.occurred_at DESC, h.id DESC
+      ) AS entries
+      FROM (
+        SELECT l.id, l.entry_kind, l.delta, l.balance_after, l.occurred_at
+        FROM ludy_crm.session_credit_ledger l
+        WHERE l.org_id = sp.org_id
+          AND l.pack_id = sp.id
+        ORDER BY l.occurred_at DESC, l.id DESC
+        LIMIT 10
+      ) h
+    ) hist ON true
+  ) spx;
+
+  -- 6. Optional Customer Referral summary & earned single-use reward vouchers (#12507, Wave G3):
   -- zero UUIDs, zero referee PII, surfaced only when org referral program is enabled and customer has an active code.
   SELECT rp.* INTO v_program
   FROM ludy_crm.referral_program rp
@@ -837,6 +976,7 @@ BEGIN
     END IF;
   END IF;
 
+
   SELECT pg_catalog.jsonb_build_object(
     'name', COALESCE(e.name, v_tenant.name),
     'taxCode', e.tax_code,
@@ -875,6 +1015,7 @@ BEGIN
     'orders', v_orders,
     'retainers', v_retainers,
     'bookings', v_bookings,
+    'servicePacks', v_service_packs,
     'referral', v_referral
   );
 END $$;
@@ -2152,11 +2293,11 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_social.landing_page_checkout(text, jsonb, text) TO ludy_app;
 
 -- ============================================================================
--- 9. Restate ludy_kernel.org_purge(integer) verbatim from 20270607210000_ludy_projects_materials.sql
+-- 9. Restate ludy_kernel.org_purge(integer) verbatim from 20270608010000_ludy_crm_csat_testimonials.sql
 --    adding ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program
 --    ahead of ludy_crm.promo_redemption.
 -- ============================================================================
--- migration-lint: cross-module #12507 org_purge restates the full cross-module table list from 20270607210000_ludy_projects_materials.sql to delete ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program ahead of promo_redemption
+-- migration-lint: cross-module #12507 org_purge restates the full cross-module table list from 20270608010000_ludy_crm_csat_testimonials.sql adding ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program ahead of ludy_crm.promo_redemption
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -2246,7 +2387,7 @@ DECLARE
     'ludy_kernel.proposal_policy', 'ludy_kernel.refusal_tally', 'ludy_kernel.tax_lookup_cache', 'ludy_kernel.tax_obligation_done',
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
     'ludy_kernel.ai_step', 'ludy_kernel.coworker_provision_retry', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
-    'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.balance_confirmation_request', 'ludy_finance.document_request_item', 'ludy_finance.document_request', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_collection_webhook_event', 'ludy_finance.payment_collection_intent', 'ludy_finance.virtual_account_assignment', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_loyalty', 'ludy_crm.loyalty_tier', 'ludy_crm.party_profile', 'ludy_crm.price_list_item', 'ludy_crm.price_list', 'ludy_crm.item_bundle_line', 'ludy_crm.item_bundle', 'ludy_crm.sales_target', 'ludy_crm.rep_style_profile', 'ludy_crm.party_attention_seen', 'ludy_crm.party_whatsapp_consent', 'ludy_crm.whatsapp_template_send', 'ludy_crm.whatsapp_template', 'ludy_crm.whatsapp_template_config', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
+    'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.balance_confirmation_request', 'ludy_finance.document_request_item', 'ludy_finance.document_request', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_collection_webhook_event', 'ludy_finance.payment_collection_intent', 'ludy_finance.virtual_account_assignment', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_loyalty', 'ludy_crm.loyalty_tier', 'ludy_crm.party_profile', 'ludy_crm.price_list_item', 'ludy_crm.price_list', 'ludy_crm.item_bundle_line', 'ludy_crm.item_bundle', 'ludy_crm.sales_target', 'ludy_crm.rep_style_profile', 'ludy_crm.party_attention_seen', 'ludy_crm.party_whatsapp_consent', 'ludy_crm.whatsapp_template_send', 'ludy_crm.whatsapp_template', 'ludy_crm.whatsapp_template_config', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.session_credit_ledger', 'ludy_crm.customer_service_pack', 'ludy_crm.service_pack_template', 'ludy_crm.customer_feedback', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
     'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.customer_portal_link', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page',
@@ -2464,6 +2605,9 @@ BEGIN
   DELETE FROM ludy_hr.payroll_run r WHERE r.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_run', v_n);
+  DELETE FROM ludy_hr.employee_lifecycle_change elc WHERE elc.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_lifecycle_change', v_n);
   DELETE FROM ludy_hr.contract_addendum ca WHERE ca.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.contract_addendum', v_n);
@@ -2650,6 +2794,9 @@ BEGIN
   FROM ludy_kernel.org_coworker_entitlement e
   WHERE e.org_id = v_org AND e.coworker_key = 'gm' AND e.external_agent_id IS NOT NULL
   ON CONFLICT (org_id, external_agent_id) DO NOTHING;
+
+  UPDATE ludy_hr.payroll_employee pe SET manager_employee_id = NULL
+  WHERE pe.org_id = v_org AND pe.manager_employee_id IS NOT NULL;
 
   FOREACH v_t IN ARRAY v_kernel_first || v_social LOOP
     EXECUTE pg_catalog.format('DELETE FROM %s WHERE org_id = $1', v_t::regclass) USING v_org;

@@ -39,7 +39,7 @@ import {
   type HrTimelineEvent,
   type HrTimelineResult,
 } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { formatPayrollAmount, money, payrollCurrencyMinorUnits } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   addendumPdfFilename,
@@ -453,6 +453,28 @@ export const addendumUpdate = defineCommand({
       );
     }
 
+    const mutatesLockedTerms =
+      input.effectiveOn !== undefined ||
+      input.previousPayRate !== undefined ||
+      input.newPayRate !== undefined ||
+      input.previousTitle !== undefined ||
+      input.newTitle !== undefined;
+    if (mutatesLockedTerms) {
+      const linkedChange = await ctx.trx
+        .selectFrom('ludy_hr.employee_lifecycle_change')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('contract_addendum_id', '=', existing.id)
+        .executeTakeFirst();
+      if (linkedChange) {
+        throw new DomainError(
+          'HR_ADDENDUM_LINKED_TERMS_LOCKED',
+          409,
+          'Phụ lục gắn với yêu cầu thay đổi công việc hoặc lương không được sửa ngày hiệu lực, mức lương hoặc chức danh',
+        );
+      }
+    }
+
     const patch: {
       effective_on?: string;
       change_summary?: string;
@@ -743,55 +765,117 @@ export const timelineGet = defineQuery({
   sensitive: true,
   target: empTarget,
   handler: async (ctx, input): Promise<HrTimelineResult> => {
-    const employee = await assertEmployeeExists(ctx, input.employeeId);
-    const erased = employee.erased_at !== null;
-
-    const [employments, probations, addendums] = await Promise.all([
+    const [employee, tenant] = await Promise.all([
+      assertEmployeeExists(ctx, input.employeeId),
       ctx.trx
-        .selectFrom('ludy_hr.payroll_employment')
-        .select(['id', 'effective_from', 'contract_type', 'base_wage', 'created_at'])
+        .selectFrom('ludy_kernel.tenant')
+        .select('base_currency')
         .where('org_id', '=', ctx.orgId)
-        .where('employee_id', '=', input.employeeId)
-        .orderBy('effective_from', 'asc')
-        .orderBy('created_at', 'asc')
-        .limit(200)
-        .execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.probation_review')
-        .select(['id', 'probation_end_on', 'period_end', 'decision', 'extended_until', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('employee_id', '=', input.employeeId)
-        .orderBy('period_end', 'asc')
-        .orderBy('created_at', 'asc')
-        .limit(200)
-        .execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.contract_addendum')
-        .select([
-          'id',
-          'addendum_number',
-          'effective_on',
-          'change_summary',
-          'previous_pay_rate',
-          'new_pay_rate',
-          'previous_title',
-          'new_title',
-          'status',
-          'created_at',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('employee_id', '=', input.employeeId)
-        .where('status', '=', 'issued')
-        .orderBy('effective_on', 'asc')
-        .orderBy('created_at', 'asc')
-        .limit(200)
-        .execute(),
+        .executeTakeFirstOrThrow(),
     ]);
+    const erased = employee.erased_at !== null;
+    const orgCurrency = tenant.base_currency;
+    const canViewPayroll = ctx.role === 'owner' || ctx.role === 'admin';
+    const salaryVisible = canViewPayroll && input.includeSalary !== false;
+
+    const [employments, probations, addendums, lifecycleChanges, recognitions, offboardingTasks] =
+      await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_hr.payroll_employment')
+          .select(['id', 'effective_from', 'contract_type', 'base_wage', 'created_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', input.employeeId)
+          .orderBy('effective_from', 'asc')
+          .orderBy('created_at', 'asc')
+          .limit(200)
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_hr.probation_review')
+          .select(['id', 'probation_end_on', 'period_end', 'decision', 'extended_until', 'created_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', input.employeeId)
+          .orderBy('period_end', 'asc')
+          .orderBy('created_at', 'asc')
+          .limit(200)
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_hr.contract_addendum')
+          .select([
+            'id',
+            'addendum_number',
+            'effective_on',
+            'change_summary',
+            'previous_pay_rate',
+            'new_pay_rate',
+            'previous_title',
+            'new_title',
+            'status',
+            'esign_status',
+            'synced_employment_id',
+            'created_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', input.employeeId)
+          .where('status', '=', 'issued')
+          .orderBy('effective_on', 'asc')
+          .orderBy('created_at', 'asc')
+          .limit(200)
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_hr.employee_lifecycle_change')
+          .select([
+            'id',
+            'change_kind',
+            'effective_on',
+            'status',
+            'currency',
+            'previous_job_title',
+            'new_job_title',
+            'previous_pay_basis',
+            'new_pay_basis',
+            'previous_base_wage',
+            'new_base_wage',
+            'previous_hourly_rate',
+            'new_hourly_rate',
+            'previous_piece_rate',
+            'new_piece_rate',
+            'reason_code',
+            'contract_addendum_id',
+            'applied_employment_id',
+            'created_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', input.employeeId)
+          .orderBy('effective_on', 'asc')
+          .orderBy('created_at', 'asc')
+          .limit(200)
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_hr.employee_recognition_discipline')
+          .select(['id', 'entry_kind', 'discipline_form', 'title', 'issued_on', 'status', 'created_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', input.employeeId)
+          .where('status', '!=', 'revoked')
+          .orderBy('issued_on', 'asc')
+          .orderBy('created_at', 'asc')
+          .limit(200)
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_hr.offboarding_task')
+          .select(['id', 'title', 'category', 'status', 'due_on', 'completed_at', 'created_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', input.employeeId)
+          .where('status', '!=', 'cancelled')
+          .orderBy('created_at', 'asc')
+          .limit(200)
+          .execute(),
+      ]);
 
     const events: Array<{ event: HrTimelineEvent; rank: number; sortAt: string }> = [];
 
     for (const empRow of employments) {
       const occurredOn = iso(empRow.effective_from);
+      const wageFormatted = formatDecimalRate(empRow.base_wage);
       events.push({
         rank: 0,
         sortAt: isoTimestamp(empRow.created_at) ?? '',
@@ -800,12 +884,13 @@ export const timelineGet = defineQuery({
           kind: HR_TIMELINE_EVENT_KINDS[0],
           occurredOn,
           title: empRow.contract_type,
-          subtitle: `${formatDecimalRate(empRow.base_wage) ?? '0'} VND`,
+          subtitle: salaryVisible ? `${wageFormatted ?? '0'} ${orgCurrency}` : null,
           status: 'recorded',
           refId: empRow.id,
           metadata: {
             contractType: empRow.contract_type,
-            baseWage: formatDecimalRate(empRow.base_wage),
+            baseWage: salaryVisible ? wageFormatted : null,
+            currency: orgCurrency,
           },
         },
       });
@@ -842,16 +927,136 @@ export const timelineGet = defineQuery({
           kind: HR_TIMELINE_EVENT_KINDS[2],
           occurredOn,
           title: add.addendum_number,
-          subtitle: erased ? null : add.change_summary,
-          status: add.status,
+          subtitle: erased || !salaryVisible ? null : add.change_summary,
+          status: add.esign_status ?? add.status,
           refId: add.id,
           metadata: {
             addendumNumber: add.addendum_number,
-            previousPayRate: formatDecimalRate(add.previous_pay_rate),
-            newPayRate: formatDecimalRate(add.new_pay_rate),
+            currency: orgCurrency,
+            previousPayRate: salaryVisible ? formatDecimalRate(add.previous_pay_rate) : null,
+            newPayRate: salaryVisible ? formatDecimalRate(add.new_pay_rate) : null,
             previousTitle: erased ? null : add.previous_title,
             newTitle: erased ? null : add.new_title,
+            esignStatus: add.esign_status,
+            syncedEmploymentId: add.synced_employment_id,
           },
+        },
+      });
+    }
+
+    for (const chg of lifecycleChanges) {
+      const occurredOn = iso(chg.effective_on);
+      const prevPayBasis = chg.previous_pay_basis ?? chg.new_pay_basis ?? 'monthly';
+      const newPayBasis = chg.new_pay_basis ?? chg.previous_pay_basis ?? 'monthly';
+      const prevPayRaw =
+        prevPayBasis === 'monthly'
+          ? chg.previous_base_wage
+          : prevPayBasis === 'hourly'
+            ? chg.previous_hourly_rate
+            : chg.previous_piece_rate;
+      const newPayRaw =
+        newPayBasis === 'monthly'
+          ? chg.new_base_wage
+          : newPayBasis === 'hourly'
+            ? chg.new_hourly_rate
+            : chg.new_piece_rate;
+      const chgMinorUnits = payrollCurrencyMinorUnits(chg.currency);
+      const prevPay =
+        salaryVisible && prevPayRaw !== null ? formatPayrollAmount(money(prevPayRaw), chgMinorUnits) : null;
+      const newPay =
+        salaryVisible && newPayRaw !== null ? formatPayrollAmount(money(newPayRaw), chgMinorUnits) : null;
+
+      let subtitle: string | null = null;
+      if (!erased && chg.new_job_title) {
+        subtitle = chg.previous_job_title
+          ? `${chg.previous_job_title} -> ${chg.new_job_title}`
+          : chg.new_job_title;
+      } else if (salaryVisible && newPay !== null) {
+        subtitle = prevPay !== null ? `${prevPay} -> ${newPay} ${chg.currency}` : `${newPay} ${chg.currency}`;
+      }
+
+      events.push({
+        rank: 3,
+        sortAt: isoTimestamp(chg.created_at) ?? '',
+        event: {
+          id: `lifecycle:${chg.id}`,
+          kind: HR_TIMELINE_EVENT_KINDS[3],
+          occurredOn,
+          title: chg.change_kind,
+          subtitle,
+          status: chg.status,
+          refId: chg.id,
+          metadata: {
+            changeKind: chg.change_kind,
+            reasonCode: chg.reason_code,
+            currency: chg.currency,
+            previousTitle: erased ? null : chg.previous_job_title,
+            newTitle: erased ? null : chg.new_job_title,
+            previousPayRate: prevPay,
+            newPayRate: newPay,
+            contractAddendumId: chg.contract_addendum_id,
+            appliedEmploymentId: chg.applied_employment_id,
+          },
+        },
+      });
+    }
+
+    for (const rec of recognitions) {
+      const occurredOn = iso(rec.issued_on);
+      events.push({
+        rank: 4,
+        sortAt: isoTimestamp(rec.created_at) ?? '',
+        event: {
+          id: `recognition:${rec.id}`,
+          kind: HR_TIMELINE_EVENT_KINDS[4],
+          occurredOn,
+          title: erased ? '[erased]' : rec.title,
+          subtitle: rec.discipline_form ?? rec.entry_kind,
+          status: rec.status,
+          refId: rec.id,
+          metadata: {
+            entryKind: rec.entry_kind,
+            disciplineForm: rec.discipline_form,
+          },
+        },
+      });
+    }
+
+    if (employee.ended_on !== null) {
+      events.push({
+        rank: 5,
+        sortAt: `${iso(employee.ended_on)}T00:00:00.000Z`,
+        event: {
+          id: `offboarding:employee:${employee.id}`,
+          kind: HR_TIMELINE_EVENT_KINDS[5],
+          occurredOn: iso(employee.ended_on),
+          title: 'offboarding',
+          subtitle: null,
+          status: employee.status,
+          refId: employee.id,
+          metadata: {},
+        },
+      });
+    }
+
+    for (const task of offboardingTasks) {
+      const occurredOn = task.due_on
+        ? iso(task.due_on)
+        : task.completed_at
+          ? iso(task.completed_at)
+          : iso(task.created_at);
+      events.push({
+        rank: 6,
+        sortAt: isoTimestamp(task.created_at) ?? '',
+        event: {
+          id: `offboarding:task:${task.id}`,
+          kind: HR_TIMELINE_EVENT_KINDS[5],
+          occurredOn,
+          title: erased ? '[erased]' : task.title,
+          subtitle: task.category,
+          status: task.status,
+          refId: task.id,
+          metadata: {},
         },
       });
     }
@@ -867,6 +1072,8 @@ export const timelineGet = defineQuery({
 
     return {
       employeeId: input.employeeId,
+      currency: orgCurrency,
+      salaryVisible,
       events: events.map((item) => item.event),
     };
   },

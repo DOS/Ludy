@@ -290,6 +290,8 @@ async function loadPageDetail(ctx: Pick<QueryContext, 'trx' | 'orgId'>, id: stri
     allowPromoCode: row.allow_promo_code,
     catalogEnabled: row.catalog_enabled,
     checkoutCtaLabel: row.checkout_cta_label,
+    showTestimonials: row.show_testimonials,
+    testimonialIds: Array.isArray(row.testimonial_ids) ? row.testimonial_ids : [],
     tainted: row.tainted,
     publishedAt: isoOrNull(row.published_at),
     archivedAt: isoOrNull(row.archived_at),
@@ -353,6 +355,8 @@ export const landingPageCreate = defineCommand({
         allow_promo_code: input.allowPromoCode ?? false,
         catalog_enabled: input.catalogEnabled ?? false,
         checkout_cta_label: input.checkoutCtaLabel || null,
+        show_testimonials: input.showTestimonials ?? true,
+        testimonial_ids: input.testimonialIds ?? [],
         tainted: input.tainted ?? false,
         created_by: userId,
         updated_by: userId,
@@ -432,6 +436,8 @@ export const landingPageUpdate = defineCommand({
     if (input.allowPromoCode !== undefined) patch.allow_promo_code = input.allowPromoCode;
     if (input.catalogEnabled !== undefined) patch.catalog_enabled = input.catalogEnabled;
     if (input.checkoutCtaLabel !== undefined) patch.checkout_cta_label = input.checkoutCtaLabel || null;
+    if (input.showTestimonials !== undefined) patch.show_testimonials = input.showTestimonials;
+    if (input.testimonialIds !== undefined) patch.testimonial_ids = input.testimonialIds;
     if (input.tainted !== undefined) patch.tainted = input.tainted;
 
     await ctx.trx
@@ -929,6 +935,7 @@ export const landingPageList = defineQuery({
           'allow_promo_code',
           'catalog_enabled',
           'checkout_cta_label',
+          'show_testimonials',
           'tainted',
           'published_at',
           'archived_at',
@@ -977,6 +984,7 @@ export const landingPageList = defineQuery({
         allowPromoCode: row.allow_promo_code,
         catalogEnabled: row.catalog_enabled,
         checkoutCtaLabel: row.checkout_cta_label,
+        showTestimonials: row.show_testimonials,
         tainted: row.tainted,
         publishedAt: isoOrNull(row.published_at),
         archivedAt: isoOrNull(row.archived_at),

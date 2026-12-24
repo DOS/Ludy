@@ -14,6 +14,7 @@ import {
   normalizeSelfServiceOrderVipTier,
   vietnamToday,
   zEngageWakeCrm,
+  zEngageWakeCrmCsatLow,
   zEngageWakeCrmDueBack,
   zEngageWakeCrmInput,
   zEngageWakeCrmReferrals,
@@ -24,6 +25,7 @@ import {
   zEngageWakeOffsetInput,
   zEngageWakeSelfServiceOrders,
   type EngageWakeCrm,
+  type EngageWakeCrmCsatLow,
   type EngageWakeCrmDueBack,
   type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
@@ -574,4 +576,68 @@ const crmWakeSelfServiceOrders = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals, crmWakeZnsUnknown, crmWakeSelfServiceOrders];
+// Low CSAT alert wake facts (#12508, Wave G4, ADR-0051 decision 13):
+// ids, closed source enum ('order' | 'booking'), closed rating word ('one' | 'two' | 'three'), and Vietnam
+// submittedOn calendar day only for open 1-3 star customer feedback received in the last 7 days.
+// Never returns customer names, comments, display names, phones, emails, or recovery notes. Company grants alone.
+const RATING_WORDS: Record<number, 'one' | 'two' | 'three'> = {
+  1: 'one',
+  2: 'two',
+  3: 'three',
+};
+
+const crmWakeCsatLow = defineQuery({
+  name: 'crm.wake.csat_low',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmCsatLow> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const { rows } = await sql<{
+      feedback_id: string;
+      party_id: string;
+      source_kind: string;
+      source_id: string | null;
+      rating: number;
+      submitted_on: string;
+    }>`
+      SELECT cf.id AS feedback_id,
+             cf.party_id,
+             cf.source_kind,
+             COALESCE(cf.sales_order_id, cf.booking_id) AS source_id,
+             cf.rating,
+             (cf.submitted_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS submitted_on
+      FROM ludy_crm.customer_feedback cf
+      JOIN ludy_kernel.party p ON p.org_id = cf.org_id AND p.id = cf.party_id
+      WHERE cf.org_id = ${ctx.orgId}::uuid
+        AND cf.submitted_at IS NOT NULL
+        AND cf.submitted_at >= ${since}::timestamptz
+        AND cf.erased_at IS NULL
+        AND p.erased_at IS NULL
+        AND cf.rating BETWEEN 1 AND 3
+        AND cf.recovery_status = 'open'
+      ORDER BY cf.submitted_at DESC, cf.id DESC
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    return zEngageWakeCrmCsatLow.parse({
+      items: rows
+        .map((r) => {
+          const ratingWord = RATING_WORDS[Number(r.rating)];
+          if (!ratingWord || !r.source_id || (r.source_kind !== 'order' && r.source_kind !== 'booking')) return null;
+          return {
+            feedbackId: r.feedback_id,
+            partyId: r.party_id,
+            source: r.source_kind,
+            sourceId: r.source_id,
+            rating: ratingWord,
+            submittedOn: r.submitted_on,
+          };
+        })
+        .filter((item): item is EngageWakeCrmCsatLow['items'][number] => item !== null),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals, crmWakeZnsUnknown, crmWakeSelfServiceOrders, crmWakeCsatLow];
