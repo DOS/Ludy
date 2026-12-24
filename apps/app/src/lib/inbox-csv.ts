@@ -8,6 +8,7 @@ import {
   JOURNAL_VOUCHER_KIND,
   SUPPLIER_PAYMENT_KIND,
   type ConfidenceTier,
+  type SignatureStatus,
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import {
@@ -84,7 +85,7 @@ export interface InboxCsvItem {
   warnChecks: number;
   anomalyChecks?: number | undefined;
   unclassifiedLines: number;
-  signatureStatus: string | null;
+  signatureStatus: SignatureStatus | null;
   duplicateOf: string | null;
   createdAt: string;
   requestedByAgent: { name: string } | null;
@@ -201,9 +202,9 @@ export interface InboxCsvLabels {
   headers: Readonly<Record<InboxCsvColumn, string>>;
   kinds: Readonly<Record<InboxCsvKind, string>>;
   confidence: Readonly<Record<ConfidenceTier, string>>;
-  // The words for a proposal's status and its invoice's signature; null when there is none to state.
+  // An invoice read from a PDF or a photo has no signature to verify, which is not an unverified one.
+  signatures: Readonly<Record<SignatureStatus, string>>;
   status: (item: InboxCsvItem) => string;
-  signature: (item: InboxCsvItem) => string | null;
   yes: string;
   no: string;
 }
@@ -230,7 +231,7 @@ export function buildInboxCsv<T extends InboxCsvItem>(input: {
     total: decimalCell(item.total),
     currency: item.total === null ? '' : textCell(itemCurrency(item, input.bookCurrency)),
     confidence: item.confidenceTier ? textCell(labels.confidence[item.confidenceTier]) : '',
-    signature: textCell(labels.signature(item)),
+    signature: item.signatureStatus ? textCell(labels.signatures[item.signatureStatus]) : '',
     failedChecks: String(item.failedChecks),
     warnChecks: String(item.warnChecks),
     anomalyChecks: String(item.anomalyChecks ?? 0),

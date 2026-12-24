@@ -232,8 +232,8 @@ export function InboxPage() {
   }, [loaded, deferredQuery, financeInstalled]);
   // Each group of filters counts what the other filters leave, so a count is always what pressing its button shows.
   const triageBase = useMemo(() => searched.filter((item) => matchesInboxKind(item, activeKindFilter)), [searched, activeKindFilter]);
-  const unclassifiedCount = countUnclassified(triageBase);
-  const tierCounts = countByConfidenceTier(triageBase);
+  const unclassifiedCount = countUnclassified(triageBase.filter((item) => matchesConfidenceFilter(item, activeConfidenceFilter)));
+  const tierCounts = countByConfidenceTier(unclassifiedFilter ? triageBase.filter(hasUnclassifiedLines) : triageBase);
   const passesTriage = (item: InboxItem) =>
     (!unclassifiedFilter || hasUnclassifiedLines(item)) && (activeConfidenceFilter === 'all' || matchesConfidenceFilter(item, activeConfidenceFilter));
   const kindCounts = countInboxKinds(searched.filter(passesTriage));
@@ -318,8 +318,13 @@ export function InboxPage() {
   // Clean purchases grouped by vendor and learned rule (#2379), with the rules behind them of the entity chosen in the shell.
   const shellEntity = useChosenEntity();
   useModulesVersion(); // the apps of the org can change while this screen is open
-  // Another org or legal entity starts unfiltered, with nothing selected for approval.
+  // Another org or legal entity starts unfiltered, with nothing selected for approval. The entity becoming known on the
+  // first load is no switch: what was typed or ticked meanwhile stays.
+  const filteredFor = useRef({ slug, entityId: shellEntity.legalEntityId });
   useEffect(() => {
+    const before = filteredFor.current;
+    filteredFor.current = { slug, entityId: shellEntity.legalEntityId };
+    if (before.slug === slug && (before.entityId === undefined || before.entityId === shellEntity.legalEntityId)) return;
     setUnclassifiedOnly(false);
     setConfidenceFilter('all');
     setSearchQuery('');
@@ -426,8 +431,7 @@ export function InboxPage() {
         kinds: Object.fromEntries(INBOX_CSV_KINDS.map((kind) => [kind, t(`csv.kinds.${kind}`)])) as Record<InboxCsvKind, string>,
         confidence: { high: t('confidence.tiers.high'), medium: t('confidence.tiers.medium'), low: t('confidence.tiers.low') },
         status: (item) => (item.voided ? t('voided') : t(`tabs.${tab}`)),
-        signature: (item) =>
-          item.signatureStatus === null ? null : item.signatureStatus === 'verified' ? t('csv.signatureVerified') : t('signatureUnverified'),
+        signatures: { verified: t('csv.signatureVerified'), unverified: t('signatureUnverified'), not_applicable: t('csv.signatureNotApplicable') },
         yes: t('csv.yes'),
         no: t('csv.no'),
       },

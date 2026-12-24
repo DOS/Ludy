@@ -31402,8 +31402,8 @@ export const vi = {
       confidenceHigh: 'Tin cậy cao ({count, number})',
       confidenceMedium: 'Cần xem nhanh ({count, number})',
       confidenceLow: 'Cần kiểm tra kỹ ({count, number})',
-      searchLabel: 'Tìm đề xuất theo đối tác, số chứng từ hoặc nội dung',
-      searchPlaceholder: 'Tìm đối tác, số chứng từ...',
+      searchLabel: 'Tìm đối tác, số chứng từ hoặc nội dung',
+      searchPlaceholder: 'Tìm đối tác, số chứng từ',
       kindLabel: 'Lọc theo loại đề xuất',
       kinds: {
         all: 'Mọi loại ({count, number})',
@@ -31439,6 +31439,7 @@ export const vi = {
       exported: 'Đã xuất {count, number} đề xuất ra CSV',
       failed: 'Trình duyệt không lưu được tệp CSV. Hãy thử lại.',
       signatureVerified: 'Đã xác minh chữ ký số',
+      signatureNotApplicable: 'Không có chữ ký số (PDF hoặc ảnh)',
       yes: 'Có',
       no: 'Không',
       headers: {

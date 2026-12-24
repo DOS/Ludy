@@ -148,7 +148,7 @@ const labelsOf = (messages: typeof en | typeof viMessages): InboxCsvLabels => ({
   kinds: messages.inbox.csv.kinds,
   confidence: messages.inbox.confidence.tiers,
   status: (item) => item.status,
-  signature: (item) => item.signatureStatus,
+  signatures: { verified: messages.inbox.csv.signatureVerified, unverified: messages.inbox.signatureUnverified, not_applicable: messages.inbox.csv.signatureNotApplicable },
   yes: messages.inbox.csv.yes,
   no: messages.inbox.csv.no,
 });
@@ -232,6 +232,15 @@ describe('inbox CSV', () => {
       const quoted = /[\t\r]/.test(bad) ? `"'${bad}"` : `'${bad}`;
       expect(csv.split(quoted), JSON.stringify(bad)).toHaveLength(4);
     }
+  });
+
+  it('never calls a PDF or photo invoice, which has no signature, unverified', () => {
+    const at = INBOX_CSV_COLUMNS.indexOf('signature');
+    const cell = (signatureStatus: InboxCsvItem['signatureStatus']) => csvOf([row('a', { signatureStatus })]).split('\r\n')[1]!.split(',')[at];
+    expect(cell('not_applicable')).toBe(en.inbox.csv.signatureNotApplicable);
+    expect(cell('unverified')).toBe(en.inbox.signatureUnverified);
+    expect(cell('verified')).toBe(en.inbox.csv.signatureVerified);
+    expect(cell(null)).toBe('');
   });
 
   it('states no currency for a proposal with no amount', () => {

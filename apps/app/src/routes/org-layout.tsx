@@ -694,7 +694,7 @@ export function OrgLayout() {
         id: `proposal:${item.id}`,
         group: 'proposals' as const,
         label: proposalName(item),
-        detail: `${item.title}, ${f.money(item.total, bookCurrency)}`,
+        detail: `${item.title}, ${f.money(item.total, item.currency ?? bookCurrency)}`,
         run: () => void navigate({ to: '/$slug/inbox/$id', params: { slug, id: item.id } }),
       })),
       ...buildQuickActionEntries({

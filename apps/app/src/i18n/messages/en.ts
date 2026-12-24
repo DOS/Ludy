@@ -31381,8 +31381,8 @@ export const en = {
       confidenceHigh: 'High confidence ({count, number})',
       confidenceMedium: 'Quick review ({count, number})',
       confidenceLow: 'Careful review ({count, number})',
-      searchLabel: 'Search proposals by party, document number or description',
-      searchPlaceholder: 'Search party, document number...',
+      searchLabel: 'Search party, document number or description',
+      searchPlaceholder: 'Search party, document number',
       kindLabel: 'Filter by proposal kind',
       kinds: {
         all: 'All kinds ({count, number})',
@@ -31418,6 +31418,7 @@ export const en = {
       exported: 'Exported {count, plural, one {# proposal} other {# proposals}} to CSV',
       failed: 'The browser could not save the CSV file. Try again.',
       signatureVerified: 'Digital signature verified',
+      signatureNotApplicable: 'No digital signature (PDF or photo)',
       yes: 'Yes',
       no: 'No',
       headers: {
