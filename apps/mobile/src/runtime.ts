@@ -51,6 +51,7 @@ import {
   type TeamworkBoqCache,
 } from './screens/teamwork/boq-cache.ts';
 import { sharedBoqIdempotencyStore } from './screens/teamwork/boq-model.ts';
+import { sharedSubcontractsIdempotencyStore } from './screens/teamwork/subcontracts-model.ts';
 import {
   bindFieldOpsCacheSessionWipe,
   createTeamworkFieldOpsCache,
@@ -195,6 +196,7 @@ bindSnagsWarrantyCacheSessionWipe(session, teamworkSnagsWarrantyCache, () => {
 
 bindBoqCacheSessionWipe(session, teamworkBoqCache, () => {
   sharedBoqIdempotencyStore.clearAll();
+  sharedSubcontractsIdempotencyStore.clearAll();
 });
 
 bindProofsCacheSessionWipe(session, teamworkProofsCache, () => {
