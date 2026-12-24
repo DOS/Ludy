@@ -700,6 +700,7 @@ describe('Wave 42F QA (3): Audit timeline redaction, empty states, and large eve
       '/-/sign/d#directTok4',
       '/-/sign/d?t=directQueryTok5',
       '/-/sign/d?token=directQueryTok6&step=1',
+      '/-/sign?utm_campaign=a+b#rawTokPlus',
     ].join(' ');
 
     const cleaned = sanitizeAuditSummaryText(tainted);
@@ -722,6 +723,7 @@ describe('Wave 42F QA (3): Audit timeline redaction, empty states, and large eve
       'directTok4',
       'directQueryTok5',
       'directQueryTok6',
+      'rawTokPlus',
       '\n',
       '\t',
     ]) {
@@ -1024,7 +1026,7 @@ describe('Wave 42F QA (5): Monthly value rollup decimal.js edge cases, Preflight
     expect(normalizeSignRollupCurrency('usd')).toBe('USD');
     expect(normalizeSignRollupCurrency('invalid')).toBe('VND');
 
-    // Home adapter safely ignores prototype-like envelope IDs (e.g. "toString").
+    // Home adapter excludes confidential deposits even when envelopeId collides with Object.prototype keys ("__proto__").
     const homeRollup = computeSignHomeMonthlyValueRollup({
       now: '2026-12-15T10:00:00.000Z',
       renewals: [
@@ -1036,10 +1038,14 @@ describe('Wave 42F QA (5): Monthly value rollup decimal.js edge cases, Preflight
           currency: 'VND',
         }),
       ],
-      deposits: [makeDeposit({ envelopeId: 'toString', amount: '25000000', currency: 'VND' })],
-      envelopes: [{ id: 'env-1', sourceKind: 'standalone' }],
+      deposits: [makeDeposit({ envelopeId: '__proto__', amount: '25000000', currency: 'VND' })],
+      envelopes: [
+        { id: 'env-1', sourceKind: 'standalone' },
+        { id: '__proto__', sourceKind: 'hr_contract' },
+      ],
     });
-    expect(homeRollup.pendingDeposit).toEqual([{ currency: 'VND', total: '25000000', count: 1 }]);
+    expect(homeRollup.pendingDeposit).toEqual([]);
+    expect(homeRollup.excludedHrContractCount).toBe(1);
   });
 
   it('verifies Send Preflight decimal formatting & jump planning plus Post-Sign Receipt stage clarity', () => {
