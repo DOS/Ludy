@@ -5513,7 +5513,8 @@ async function findPersonalData(
     has_recovery_note: boolean;
     row: Record<string, unknown>;
   }>`
-    SELECT cf.id,
+    SELECT DISTINCT ON (cf.id)
+           cf.id,
            (cf.comment IS NOT NULL) AS has_comment,
            (cf.display_name IS NOT NULL) AS has_display_name,
            (cf.recovery_note IS NOT NULL) AS has_recovery_note,
@@ -5527,11 +5528,15 @@ async function findPersonalData(
              'recovery_note', cf.recovery_note
            ) AS row
       FROM ludy_crm.customer_feedback cf
-      JOIN ludy_kernel.party lp ON lp.org_id = cf.org_id AND lp.id = cf.party_id
+      LEFT JOIN ludy_crm.sales_order so ON so.org_id = cf.org_id AND so.id = cf.sales_order_id
+      LEFT JOIN ludy_crm.booking b ON b.org_id = cf.org_id AND b.id = cf.booking_id
+      JOIN ludy_kernel.party lp
+        ON lp.org_id = cf.org_id
+       AND lp.kind = 'person'
+       AND lp.id IN (cf.party_id, so.party_id, b.party_id)
      WHERE cf.org_id = ${orgId}::uuid
        AND cf.erased_at IS NULL
        AND (cf.comment IS NOT NULL OR cf.display_name IS NOT NULL OR cf.recovery_note IS NOT NULL)
-       AND lp.kind = 'person'
        AND EXISTS (
          SELECT 1
            FROM ludy_kernel.party p
@@ -5540,7 +5545,7 @@ async function findPersonalData(
             AND p.kind = 'person'
             AND ${partySignalFilter}
        )
-     ORDER BY cf.updated_at DESC, cf.id
+     ORDER BY cf.id, cf.updated_at DESC
      LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
   if (feedbackRows.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
   const feedbackCommentEntry = PERSONAL_DATA_COLUMNS['ludy_crm.customer_feedback.comment'];
@@ -6930,7 +6935,29 @@ export const personalDataErase = defineCommand({
             ) o
            WHERE cf.org_id = ${ctx.orgId}::uuid
              AND cf.id = o.id
-             AND cf.party_id IN (SELECT id FROM cluster)
+             AND (
+               cf.party_id IN (SELECT id FROM cluster)
+               OR (
+                 cf.sales_order_id IS NOT NULL
+                 AND EXISTS (
+                   SELECT 1
+                     FROM ludy_crm.sales_order so
+                    WHERE so.org_id = cf.org_id
+                      AND so.id = cf.sales_order_id
+                      AND so.party_id IN (SELECT id FROM cluster)
+                 )
+               )
+               OR (
+                 cf.booking_id IS NOT NULL
+                 AND EXISTS (
+                   SELECT 1
+                     FROM ludy_crm.booking b
+                    WHERE b.org_id = cf.org_id
+                      AND b.id = cf.booking_id
+                      AND b.party_id IN (SELECT id FROM cluster)
+                 )
+               )
+             )
              AND (
                cf.erased_at IS NULL
                OR cf.comment IS NOT NULL
@@ -6988,6 +7015,54 @@ export const personalDataErase = defineCommand({
            AND payload IS NOT NULL
         RETURNING id`.execute(ctx.trx);
       add('ludy_kernel.mail_message.payload', clearedRebookMails.length);
+      // Also scrub/unpublish any CSAT feedback tied directly to erased bookings (even when matched only by booking email/phone).
+      const bookingRevokedByUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+      await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', ${ctx.orgId}, true)`.execute(ctx.trx);
+      try {
+        const { rows: clearedBookingFeedback } = await sql<{
+          had_comment: boolean;
+          had_display_name: boolean;
+          had_recovery_note: boolean;
+        }>`
+          UPDATE ludy_crm.customer_feedback cf
+             SET comment = NULL,
+                 display_name = NULL,
+                 recovery_note = NULL,
+                 public_consent = false,
+                 moderation_status = 'hidden',
+                 recovery_status = 'none',
+                 recovery_resolved_by = NULL,
+                 recovery_resolved_at = NULL,
+                 revoked_at = COALESCE(cf.revoked_at, ${ctx.now}),
+                 revoked_by = COALESCE(cf.revoked_by, ${bookingRevokedByUserId}::uuid),
+                 erased_at = COALESCE(cf.erased_at, ${ctx.now}),
+                 updated_at = ${ctx.now}
+            FROM (
+              SELECT id, comment, display_name, recovery_note
+                FROM ludy_crm.customer_feedback
+               WHERE org_id = ${ctx.orgId}::uuid
+            ) o
+           WHERE cf.org_id = ${ctx.orgId}::uuid
+             AND cf.id = o.id
+             AND cf.booking_id = ANY(${bookings.map((b) => b.id)}::uuid[])
+             AND (
+               cf.erased_at IS NULL
+               OR cf.comment IS NOT NULL
+               OR cf.display_name IS NOT NULL
+               OR cf.recovery_note IS NOT NULL
+               OR cf.public_consent IS TRUE
+               OR cf.moderation_status <> 'hidden'
+               OR cf.revoked_at IS NULL
+             )
+           RETURNING (o.comment IS NOT NULL) AS had_comment,
+                     (o.display_name IS NOT NULL) AS had_display_name,
+                     (o.recovery_note IS NOT NULL) AS had_recovery_note`.execute(ctx.trx);
+        add('ludy_crm.customer_feedback.comment', clearedBookingFeedback.filter((r) => r.had_comment).length);
+        add('ludy_crm.customer_feedback.display_name', clearedBookingFeedback.filter((r) => r.had_display_name).length);
+        add('ludy_crm.customer_feedback.recovery_note', clearedBookingFeedback.filter((r) => r.had_recovery_note).length);
+      } finally {
+        await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
+      }
       // Clear optional UTM attribution snapshot on erased bookings (#12390).
       const { rows: clearedBookingAttribution } = await sql<{ id: string }>`
         UPDATE ludy_crm.booking

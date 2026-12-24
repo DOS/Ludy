@@ -295,10 +295,20 @@ function LandingPageEditor({
     enabled: Boolean(page?.id),
   });
   const approvedTestimonialsQuery = useQuery({
-    ...orpc.crm.feedback.testimonialsList.queryOptions({ input: { limit: 30 } }),
+    ...orpc.crm.feedback.testimonialsList.queryOptions({
+      input: {
+        limit: 30,
+        ...(draft.testimonialIds.length > 0 ? { includeIds: draft.testimonialIds } : {}),
+      },
+    }),
     retry: false,
   });
   const approvedTestimonials = approvedTestimonialsQuery.data?.items ?? [];
+  const unavailablePinnedIds = useMemo(() => {
+    if (!approvedTestimonialsQuery.isSuccess) return [];
+    const loadedIds = new Set(approvedTestimonials.map((item) => item.id));
+    return draft.testimonialIds.filter((id) => !loadedIds.has(id));
+  }, [approvedTestimonialsQuery.isSuccess, approvedTestimonials, draft.testimonialIds]);
 
   const openStages = useMemo(
     () => (stagesQuery.data ?? []).filter((s) => s.kind === 'open'),
@@ -1050,6 +1060,26 @@ function LandingPageEditor({
                     <p className="text-xs text-muted-foreground" role="status">
                       {testimonialSuggestNote}
                     </p>
+                  )}
+                  {unavailablePinnedIds.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
+                      <span>{t('testimonialsPinnedUnavailable', { count: unavailablePinnedIds.length })}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="max-md:min-h-11"
+                        disabled={disabled}
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            testimonialIds: prev.testimonialIds.filter((id) => !unavailablePinnedIds.includes(id)),
+                          }))
+                        }
+                      >
+                        {t('testimonialsUnpinUnavailable')}
+                      </Button>
+                    </div>
                   )}
                   {approvedTestimonials.length === 0 ? (
                     <p className="text-xs text-muted-foreground">{t('testimonialsPickerEmpty')}</p>

@@ -242,6 +242,7 @@ export type ApprovedTestimonialOption = z.infer<typeof zApprovedTestimonialOptio
 
 export const zApprovedTestimonialsListInput = z.strictObject({
   limit: z.number().int().min(1).max(50).default(30),
+  includeIds: z.array(zId).max(20).optional(),
 });
 export type ApprovedTestimonialsListInput = z.infer<typeof zApprovedTestimonialsListInput>;
 

@@ -365,6 +365,7 @@ function FeedbackRowCard({
               <Link
                 to="/$slug/social/inbox"
                 params={{ slug: orgSlug }}
+                search={{ c: recoveryDraft.conversationId }}
                 className="inline-flex min-h-11 items-center text-xs font-medium text-primary hover:underline"
               >
                 {t('openInbox')}
@@ -444,8 +445,16 @@ export function FeedbackPage() {
     }),
   );
 
-  const ordersQuery = useQuery({
-    ...orpc.crm.salesOrders.list.queryOptions({ input: { status: 'confirmed', limit: 50 } }),
+  const ordersQuery = useInfiniteQuery({
+    ...orpc.crm.salesOrders.list.infiniteOptions({
+      input: (cursor: { createdAt: string; id: string } | undefined) => ({
+        status: 'confirmed',
+        limit: 50,
+        ...(cursor ? { cursor } : {}),
+      }),
+      initialPageParam: undefined as { createdAt: string; id: string } | undefined,
+      getNextPageParam: (lastPage) => lastPage.next ?? undefined,
+    }),
     enabled: createOpen && canCreateLink && createKind === 'order',
   });
 
@@ -476,7 +485,18 @@ export function FeedbackPage() {
     toast(ok ? t('copied') : t('copyFailed'), ok ? 'success' : 'error');
   };
 
-  const orderOptions = ordersQuery.data?.items ?? [];
+  const orderOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: NonNullable<typeof ordersQuery.data>['pages'][number]['items'] = [];
+    for (const page of ordersQuery.data?.pages ?? []) {
+      for (const order of page.items) {
+        if (seen.has(order.id)) continue;
+        seen.add(order.id);
+        out.push(order);
+      }
+    }
+    return out;
+  }, [ordersQuery.data]);
   const bookingOptions = (bookingsQuery.data ?? []).filter((b) => b.status !== 'cancelled');
   const activeSourceId =
     createKind === 'order'
@@ -559,22 +579,36 @@ export function FeedbackPage() {
                     {ordersQuery.isPending ? '…' : t('createLinkNoOrders')}
                   </p>
                 ) : (
-                  <NativeSelect
-                    id="feedback-create-source"
-                    className={PHONE_TARGET}
-                    value={activeSourceId}
-                    onChange={(e) => {
-                      setSelectedSourceId(e.target.value);
-                      setCreatedUrl(null);
-                    }}
-                  >
-                    {orderOptions.map((o) => (
-                      <NativeSelectOption key={o.id} value={o.id}>
-                        {o.number}
-                        {o.buyerName ? ` · ${o.buyerName}` : ''}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
+                  <div className="space-y-2">
+                    <NativeSelect
+                      id="feedback-create-source"
+                      className={PHONE_TARGET}
+                      value={activeSourceId}
+                      onChange={(e) => {
+                        setSelectedSourceId(e.target.value);
+                        setCreatedUrl(null);
+                      }}
+                    >
+                      {orderOptions.map((o) => (
+                        <NativeSelectOption key={o.id} value={o.id}>
+                          {o.number}
+                          {o.buyerName ? ` · ${o.buyerName}` : ''}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                    {ordersQuery.hasNextPage && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={PHONE_TARGET}
+                        loading={ordersQuery.isFetchingNextPage}
+                        onClick={() => void ordersQuery.fetchNextPage()}
+                      >
+                        {t('loadMore')}
+                      </Button>
+                    )}
+                  </div>
                 )
               ) : bookingOptions.length === 0 ? (
                 <p className="text-xs text-muted-foreground pt-2">

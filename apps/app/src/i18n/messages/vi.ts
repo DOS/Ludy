@@ -46733,6 +46733,8 @@ export const vi = {
       showTestimonialsHint: 'Chỉ hiển thị đánh giá 4-5 sao mà khách đã đồng ý và chủ sở hữu đã duyệt (chỉ hiện tên an toàn, không hiện số điện thoại hay email).',
       testimonialsPickerLabel: 'Ghim các đánh giá đã duyệt (tùy chọn, tối đa 6)',
       testimonialsPickerEmpty: 'Chưa có đánh giá 4-5 sao nào được duyệt công khai. Hãy duyệt trong mục Đánh giá CSAT trước.',
+      testimonialsPinnedUnavailable: 'Có {count} đánh giá đã ghim hiện không còn ở trạng thái duyệt công khai và sẽ không hiển thị.',
+      testimonialsUnpinUnavailable: 'Bỏ mục không khả dụng',
       testimonialsSuggestButton: 'Gợi ý đánh giá nổi bật ({coworker})',
       testimonialsSuggestApplied: '{coworker} đã chọn {count} đánh giá xác thực phù hợp cho trang này.',
       testimonialsPreviewTitle: 'Đánh giá từ khách hàng đã xác thực',

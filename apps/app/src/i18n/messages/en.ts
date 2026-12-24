@@ -46700,6 +46700,8 @@ export const en = {
       showTestimonialsHint: 'Displays only 4-5 star reviews with explicit customer consent and owner approval (safe display name only, never phone or email).',
       testimonialsPickerLabel: 'Pin specific approved testimonials (optional, up to 6)',
       testimonialsPickerEmpty: 'No approved 4-5 star testimonials yet. Approve consented reviews in CSAT & Testimonials first.',
+      testimonialsPinnedUnavailable: '{count} pinned review(s) are no longer publicly approved and will not render.',
+      testimonialsUnpinUnavailable: 'Remove unavailable',
       testimonialsSuggestButton: 'Suggest best reviews ({coworker})',
       testimonialsSuggestApplied: '{coworker} selected {count} verified testimonials for this page.',
       testimonialsPreviewTitle: 'Verified customer testimonials',

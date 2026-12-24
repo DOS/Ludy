@@ -27,10 +27,13 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
+  ApprovedTestimonialsListResult,
   BookingPage,
   EngageWakeCrmCsatLow,
   FeedbackItem,
   FeedbackLinkCreated,
+  FeedbackListResult,
+  FeedbackSummary,
   LandingPageDetail,
   McpFeedbackListResult,
   SalesOrder,
@@ -806,5 +809,198 @@ suite('CSAT Collector & Verified Testimonials security invariants (#12508)', () 
       return { a: Number(rows[0]!.a), b: Number(rows[0]!.b) };
     });
     expect(remaining).toEqual({ a: 0, b: 1 });
+  });
+
+  it('scopes booking-backed feedback to hosts, erases unmerged-party feedback, enforces social app-off, and keeps pinned testimonials', async () => {
+    const s = await seedOrg('ScopeAndUnmerge');
+
+    // 1. Booking-backed feedback host scoping (owner hosts booking, member does NOT, viewer excluded from bookings).
+    const eventTypeId = randomUUID();
+    const calLowId = randomUUID();
+    const bookingLowId = randomUUID();
+    const calPendingId = randomUUID();
+    const bookingPendingId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.event_type (org_id, id, slug, title, duration_min, host_user_id, created_by)
+         VALUES ($1, $2, $3, 'Lich tu van rieng', 45, $4, $4)`,
+        [s.orgId, eventTypeId, `inv-et-${randomUUID().slice(0, 6)}`, s.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, status, created_by)
+         VALUES ($1, $2, $4, now() - interval '2 days', now() - interval '2 days' + interval '45 minutes', 'Asia/Ho_Chi_Minh', 'booking', 'active', $4),
+                ($1, $3, $4, now() - interval '1 day', now() - interval '1 day' + interval '45 minutes', 'Asia/Ho_Chi_Minh', 'booking', 'active', $4)`,
+        [s.orgId, calLowId, calPendingId, s.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.booking
+           (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, party_id, party_unverified, visitor_name, email, time_zone)
+         VALUES ($1, $2, $4, $5, now() - interval '2 days', now() - interval '2 days' + interval '45 minutes', 'confirmed', $7, false, 'Khach Lich 1', $8, 'Asia/Ho_Chi_Minh'),
+                ($1, $3, $4, $6, now() - interval '1 day', now() - interval '1 day' + interval '45 minutes', 'confirmed', $7, false, 'Khach Lich 2', $8, 'Asia/Ho_Chi_Minh')`,
+        [s.orgId, bookingLowId, bookingPendingId, eventTypeId, calLowId, calPendingId, s.partyId, BUYER_EMAIL_CANARY],
+      );
+    });
+
+    const bookingLinkLow = await rt.execute<FeedbackLinkCreated>(
+      'crm.feedback.link_create',
+      { sourceKind: 'booking', sourceId: bookingLowId },
+      { actor: asUser(s.owner), orgId: s.orgId },
+    );
+    const bookingLinkPending = await rt.execute<FeedbackLinkCreated>(
+      'crm.feedback.link_create',
+      { sourceKind: 'booking', sourceId: bookingPendingId },
+      { actor: asUser(s.owner), orgId: s.orgId },
+    );
+    await feedbackLinkSubmit(rt, {
+      token: bookingLinkLow.token,
+      rating: 2,
+      comment: 'Lich hen bat dau tre 20 phut',
+      publicConsent: false,
+    });
+
+    const viewerList = await rt.query<FeedbackListResult>(
+      'crm.feedback.list',
+      { view: 'all', limit: 20, offset: 0 },
+      { actor: asUser(s.viewer), orgId: s.orgId },
+    );
+    expect(viewerList.items).toEqual([]);
+    expect(viewerList.summary.submittedCount).toBe(0);
+
+    const memberList = await rt.query<FeedbackListResult>(
+      'crm.feedback.list',
+      { view: 'all', limit: 20, offset: 0 },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    expect(memberList.items).toEqual([]);
+    const memberSummary = await rt.query<FeedbackSummary>('crm.feedback.summary', {}, { actor: asUser(s.member), orgId: s.orgId });
+    expect(memberSummary.submittedCount).toBe(0);
+
+    await expect(
+      rt.execute('crm.feedback.link_revoke', { feedbackId: bookingLinkPending.feedbackId }, { actor: asUser(s.member), orgId: s.orgId }),
+    ).rejects.toMatchObject({ code: 'FEEDBACK_NOT_FOUND' });
+    await expect(
+      rt.execute('crm.feedback.recovery_resolve', { feedbackId: bookingLinkLow.feedbackId, recoveryNote: 'unauthorized' }, { actor: asUser(s.member), orgId: s.orgId }),
+    ).rejects.toMatchObject({ code: 'FEEDBACK_NOT_FOUND' });
+    await expect(
+      rt.query('crm.feedback.recovery_ai_source', { feedbackId: bookingLinkLow.feedbackId }, { actor: asUser(s.member), orgId: s.orgId }),
+    ).rejects.toMatchObject({ code: 'FEEDBACK_NOT_FOUND' });
+
+    const ownerList = await rt.query<FeedbackListResult>(
+      'crm.feedback.list',
+      { view: 'all', limit: 20, offset: 0 },
+      { actor: asUser(s.owner), orgId: s.orgId },
+    );
+    expect(ownerList.items.map((i) => i.id)).toContain(bookingLinkLow.feedbackId);
+
+    // 2. Unmerged party PDPL erase: feedback created while B was merged into A (stored with party_id = A)
+    // MUST still be scrubbed and unpublished when B is later unmerged and erased by B's email.
+    const partyAId = randomUUID();
+    const partyBId = randomUUID();
+    const splitEmail = 'split-party-b@inv-csat.test';
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+         VALUES ($1, $2, 'person', 'Party A Keeper', 'keeper-a@inv-csat.test'),
+                ($1, $3, 'person', 'Party B Split', $4)`,
+        [s.orgId, partyAId, partyBId, splitEmail],
+      ),
+    );
+    const orderB = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: partyBId,
+        currency: 'VND',
+        lines: [{ kind: 'item', description: 'Don cua B', unit: 'goi', quantity: '1', unitPrice: '500000', vatRate: '10%' }],
+      },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    await rt.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: partyBId, keepId: partyAId },
+      { actor: asUser(s.owner), orgId: s.orgId },
+    );
+    const linkMergedB = await rt.execute<FeedbackLinkCreated>(
+      'crm.feedback.link_create',
+      { sourceKind: 'order', sourceId: orderB.id },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    await feedbackLinkSubmit(rt, {
+      token: linkMergedB.token,
+      rating: 5,
+      comment: 'Danh gia tu don cua B khi dang gop vao A',
+      publicConsent: true,
+      displayName: 'Khach B',
+    });
+    await rt.execute(
+      'crm.feedback.moderate',
+      { feedbackId: linkMergedB.feedbackId, status: 'approved' },
+      { actor: asUser(s.owner), orgId: s.orgId },
+    );
+    await rt.execute(
+      'kernel.party.unmark_duplicate',
+      { partyId: partyBId },
+      { actor: asUser(s.owner), orgId: s.orgId },
+    );
+    await rt.execute(
+      'kernel.personal_data.erase',
+      { value: splitEmail },
+      { actor: asUser(s.owner, { mfa: true, sessionId: randomUUID() }), orgId: s.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterUnmergeErase = await admin((c) =>
+      c
+        .query<{ comment: string | null; display_name: string | null; public_consent: boolean; moderation_status: string; erased_at: Date | null }>(
+          'SELECT comment, display_name, public_consent, moderation_status, erased_at FROM ludy_crm.customer_feedback WHERE org_id = $1 AND id = $2',
+          [s.orgId, linkMergedB.feedbackId],
+        )
+        .then((r) => r.rows[0]!),
+    );
+    expect(afterUnmergeErase.comment).toBeNull();
+    expect(afterUnmergeErase.display_name).toBeNull();
+    expect(afterUnmergeErase.public_consent).toBe(false);
+    expect(afterUnmergeErase.moderation_status).toBe('hidden');
+    expect(afterUnmergeErase.erased_at).not.toBeNull();
+
+    // 3. Pinned testimonials outside limit are retained via includeIds, and Uy quote drafter respects Social app-off.
+    const orderT1 = await s.createOrder('Don T1');
+    const orderT2 = await s.createOrder('Don T2');
+    const linkT1 = await rt.execute<FeedbackLinkCreated>(
+      'crm.feedback.link_create',
+      { sourceKind: 'order', sourceId: orderT1.id },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    const linkT2 = await rt.execute<FeedbackLinkCreated>(
+      'crm.feedback.link_create',
+      { sourceKind: 'order', sourceId: orderT2.id },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    await feedbackLinkSubmit(rt, { token: linkT1.token, rating: 4, comment: 'Tot 4 sao', publicConsent: true, displayName: 'Khach 1' });
+    await feedbackLinkSubmit(rt, { token: linkT2.token, rating: 5, comment: 'Tuyet voi 5 sao', publicConsent: true, displayName: 'Khach 2' });
+    await rt.execute('crm.feedback.moderate', { feedbackId: linkT1.feedbackId, status: 'approved' }, { actor: asUser(s.owner), orgId: s.orgId });
+    await rt.execute('crm.feedback.moderate', { feedbackId: linkT2.feedbackId, status: 'approved' }, { actor: asUser(s.owner), orgId: s.orgId });
+
+    const withPinned = await rt.query<ApprovedTestimonialsListResult>(
+      'crm.feedback.testimonials_list',
+      { limit: 1, includeIds: [linkT1.feedbackId] },
+      { actor: asUser(s.owner), orgId: s.orgId },
+    );
+    expect(withPinned.items.map((i) => i.id)).toEqual([linkT1.feedbackId, linkT2.feedbackId]);
+
+    let quoteCalls = 0;
+    const socialAi = crmFeedbackAi(
+      {
+        draftTestimonialQuote: async () => {
+          quoteCalls += 1;
+          return { kind: 'ok', body: 'Should not run when social app is off', hashtags: ['test'], tainted: true };
+        },
+      },
+      new DraftBudget(),
+    );
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['social'] WHERE org_id = $1", [s.orgId]));
+    const socialOffRes = await draftSocialQuoteForTestimonial(rt, socialAi, s.orgId, asUser(s.owner), {
+      feedbackId: linkT2.feedbackId,
+    });
+    expect(socialOffRes.ai).toBe('off');
+    expect(socialOffRes.tainted).toBe(false);
+    expect(quoteCalls).toBe(0);
   });
 });

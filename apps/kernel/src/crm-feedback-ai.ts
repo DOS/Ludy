@@ -165,7 +165,8 @@ export async function draftSocialQuoteForTestimonial(
     };
   };
 
-  if (source.aiStopped || !ai.draftTestimonialQuote) return fallback('off');
+  const socialOn = await runtime.appOn(orgId, 'social', { fresh: true });
+  if (!socialOn || source.aiStopped || !ai.draftTestimonialQuote) return fallback('off');
   if (source.aiBudgetSpent) return fallback('budget');
   const ticket = ai.budget.take(orgId, actor.userId);
   if (!ticket.allowed) return fallback('busy');

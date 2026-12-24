@@ -188,7 +188,69 @@ async function loadFeedbackItem(ctx: Pick<QueryContext, 'trx' | 'orgId'>, feedba
   return rows[0] ? mapFeedbackRow(rows[0]) : null;
 }
 
-async function loadFeedbackSummary(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<FeedbackSummary> {
+function bookingFeedbackAccessFilter(ctx: Pick<QueryContext, 'role' | 'actor'>) {
+  if (ctx.role === 'owner' || ctx.role === 'admin') {
+    return sql<boolean>`true`;
+  }
+  if (ctx.role !== 'member' || ctx.actor.type !== 'user') {
+    return sql<boolean>`cf.source_kind <> 'booking'`;
+  }
+  const userId = ctx.actor.userId;
+  return sql<boolean>`(
+    cf.source_kind <> 'booking'
+    OR EXISTS (
+      SELECT 1
+      FROM ludy_crm.booking b_vis
+      JOIN ludy_crm.event_type e_vis ON e_vis.org_id = b_vis.org_id AND e_vis.id = b_vis.event_type_id
+      LEFT JOIN ludy_kernel.calendar_event ev_vis ON ev_vis.org_id = b_vis.org_id AND ev_vis.id = b_vis.calendar_event_id
+      WHERE b_vis.org_id = cf.org_id
+        AND b_vis.id = cf.booking_id
+        AND (
+          e_vis.host_user_id = ${userId}::uuid
+          OR ev_vis.user_id = ${userId}::uuid
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.calendar_event h_vis
+            WHERE h_vis.org_id = b_vis.org_id
+              AND h_vis.id = ANY(b_vis.hold_event_ids)
+              AND h_vis.user_id = ${userId}::uuid
+          )
+        )
+    )
+  )`;
+}
+
+async function canAccessBookingFeedback(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'role' | 'actor'>,
+  sourceKind: string,
+  bookingId: string | null,
+): Promise<boolean> {
+  if (sourceKind !== 'booking') return true;
+  if (ctx.role === 'owner' || ctx.role === 'admin') return true;
+  if (ctx.role !== 'member' || ctx.actor.type !== 'user' || !bookingId) return false;
+  const userId = ctx.actor.userId;
+  const { rows } = await sql<{ ok: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_crm.booking b
+      JOIN ludy_crm.event_type e ON e.org_id = b.org_id AND e.id = b.event_type_id
+      LEFT JOIN ludy_kernel.calendar_event ev ON ev.org_id = b.org_id AND ev.id = b.calendar_event_id
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.id = ${bookingId}::uuid
+        AND (
+          e.host_user_id = ${userId}::uuid
+          OR ev.user_id = ${userId}::uuid
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.calendar_event h
+            WHERE h.org_id = b.org_id
+              AND h.id = ANY(b.hold_event_ids)
+              AND h.user_id = ${userId}::uuid
+          )
+        )
+    ) AS ok`.execute(ctx.trx);
+  return rows[0]?.ok === true;
+}
+
+async function loadFeedbackSummary(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'role' | 'actor'>): Promise<FeedbackSummary> {
   const { rows } = await sql<{
     submitted_count: string;
     avg_rating: string | null;
@@ -198,14 +260,15 @@ async function loadFeedbackSummary(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Pr
     approved_count: string;
   }>`
     SELECT
-      pg_catalog.count(*) FILTER (WHERE submitted_at IS NOT NULL AND erased_at IS NULL)::text AS submitted_count,
-      pg_catalog.round(pg_catalog.avg(rating) FILTER (WHERE submitted_at IS NOT NULL AND erased_at IS NULL), 2)::text AS avg_rating,
-      pg_catalog.count(*) FILTER (WHERE submitted_at IS NOT NULL AND erased_at IS NULL AND rating <= 3)::text AS low_count,
-      pg_catalog.count(*) FILTER (WHERE submitted_at IS NOT NULL AND erased_at IS NULL AND rating <= 3 AND recovery_status = 'open')::text AS open_recovery_count,
-      pg_catalog.count(*) FILTER (WHERE submitted_at IS NOT NULL AND erased_at IS NULL AND rating >= 4 AND public_consent = true AND moderation_status = 'pending')::text AS pending_moderation_count,
-      pg_catalog.count(*) FILTER (WHERE submitted_at IS NOT NULL AND erased_at IS NULL AND rating >= 4 AND public_consent = true AND moderation_status = 'approved')::text AS approved_count
-    FROM ludy_crm.customer_feedback
-    WHERE org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
+      pg_catalog.count(*) FILTER (WHERE cf.submitted_at IS NOT NULL AND cf.erased_at IS NULL)::text AS submitted_count,
+      pg_catalog.round(pg_catalog.avg(cf.rating) FILTER (WHERE cf.submitted_at IS NOT NULL AND cf.erased_at IS NULL), 2)::text AS avg_rating,
+      pg_catalog.count(*) FILTER (WHERE cf.submitted_at IS NOT NULL AND cf.erased_at IS NULL AND cf.rating <= 3)::text AS low_count,
+      pg_catalog.count(*) FILTER (WHERE cf.submitted_at IS NOT NULL AND cf.erased_at IS NULL AND cf.rating <= 3 AND cf.recovery_status = 'open')::text AS open_recovery_count,
+      pg_catalog.count(*) FILTER (WHERE cf.submitted_at IS NOT NULL AND cf.erased_at IS NULL AND cf.rating >= 4 AND cf.public_consent = true AND cf.moderation_status = 'pending')::text AS pending_moderation_count,
+      pg_catalog.count(*) FILTER (WHERE cf.submitted_at IS NOT NULL AND cf.erased_at IS NULL AND cf.rating >= 4 AND cf.public_consent = true AND cf.moderation_status = 'approved')::text AS approved_count
+    FROM ludy_crm.customer_feedback cf
+    WHERE cf.org_id = ${ctx.orgId}::uuid
+      AND ${bookingFeedbackAccessFilter(ctx)}`.execute(ctx.trx);
   const r = rows[0];
   return {
     submittedCount: Number(r?.submitted_count ?? 0),
@@ -386,12 +449,12 @@ export const feedbackLinkRevoke = defineCommand({
     const userId = requireHumanUser(ctx);
     const existing = await ctx.trx
       .selectFrom('ludy_crm.customer_feedback')
-      .select(['id', 'submitted_at', 'revoked_at'])
+      .select(['id', 'source_kind', 'booking_id', 'submitted_at', 'revoked_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.feedbackId)
       .forUpdate()
       .executeTakeFirst();
-    if (!existing) {
+    if (!existing || !(await canAccessBookingFeedback(ctx, existing.source_kind, existing.booking_id))) {
       throw new DomainError('FEEDBACK_NOT_FOUND', 404, 'Không tìm thấy liên kết đánh giá này');
     }
     if (existing.submitted_at !== null) {
@@ -496,12 +559,12 @@ export const feedbackRecoveryResolve = defineCommand({
     const userId = requireHumanUser(ctx);
     const existing = await ctx.trx
       .selectFrom('ludy_crm.customer_feedback')
-      .select(['id', 'submitted_at', 'rating', 'erased_at', 'recovery_status', 'recovery_note'])
+      .select(['id', 'source_kind', 'booking_id', 'submitted_at', 'rating', 'erased_at', 'recovery_status', 'recovery_note'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.feedbackId)
       .forUpdate()
       .executeTakeFirst();
-    if (!existing) {
+    if (!existing || !(await canAccessBookingFeedback(ctx, existing.source_kind, existing.booking_id))) {
       throw new DomainError('FEEDBACK_NOT_FOUND', 404, 'Không tìm thấy đánh giá này');
     }
     if (existing.submitted_at === null || existing.erased_at !== null) {
@@ -601,6 +664,7 @@ export const feedbackList = defineQuery({
         LEFT JOIN ludy_crm.event_type et ON et.org_id = b.org_id AND et.id = b.event_type_id
         WHERE cf.org_id = ${ctx.orgId}::uuid
           AND ${viewFilter}
+          AND ${bookingFeedbackAccessFilter(ctx)}
           ${input.partyId ? sql`AND cf.party_id = ${input.partyId}::uuid` : sql``}
           ${input.sourceKind ? sql`AND cf.source_kind = ${input.sourceKind}` : sql``}
           ${input.sourceId ? sql`AND (cf.sales_order_id = ${input.sourceId}::uuid OR cf.booking_id = ${input.sourceId}::uuid)` : sql``}
@@ -633,6 +697,7 @@ export const feedbackTestimonialsList = defineQuery({
   input: zApprovedTestimonialsListInput,
   access: ALL,
   handler: async (ctx, input): Promise<ApprovedTestimonialsListResult> => {
+    const includeIds = input.includeIds ?? [];
     const { rows } = await sql<{
       id: string;
       rating: number;
@@ -641,21 +706,46 @@ export const feedbackTestimonialsList = defineQuery({
       source_kind: string;
       submitted_at: Date | string;
     }>`
-      SELECT cf.id,
-             cf.rating,
-             NULLIF(pg_catalog.btrim(COALESCE(cf.comment, '')), '') AS comment,
-             COALESCE(NULLIF(pg_catalog.btrim(COALESCE(cf.display_name, '')), ''), ${FEEDBACK_DEFAULT_DISPLAY_NAME}) AS display_name,
-             cf.source_kind,
-             cf.submitted_at
-      FROM ludy_crm.customer_feedback cf
-      WHERE cf.org_id = ${ctx.orgId}::uuid
-        AND cf.submitted_at IS NOT NULL
-        AND cf.rating >= 4
-        AND cf.public_consent = true
-        AND cf.moderation_status = 'approved'
-        AND cf.erased_at IS NULL
-      ORDER BY cf.rating DESC, (cf.comment IS NOT NULL) DESC, cf.submitted_at DESC, cf.id DESC
-      LIMIT ${input.limit}`.execute(ctx.trx);
+      WITH top_rows AS (
+        SELECT cf.id, cf.rating, cf.comment, cf.display_name, cf.source_kind, cf.submitted_at, 1 AS grp
+        FROM ludy_crm.customer_feedback cf
+        WHERE cf.org_id = ${ctx.orgId}::uuid
+          AND cf.submitted_at IS NOT NULL
+          AND cf.rating >= 4
+          AND cf.public_consent = true
+          AND cf.moderation_status = 'approved'
+          AND cf.erased_at IS NULL
+        ORDER BY cf.rating DESC, (cf.comment IS NOT NULL) DESC, cf.submitted_at DESC, cf.id DESC
+        LIMIT ${input.limit}
+      ),
+      pinned_rows AS (
+        SELECT cf.id, cf.rating, cf.comment, cf.display_name, cf.source_kind, cf.submitted_at, 0 AS grp
+        FROM ludy_crm.customer_feedback cf
+        WHERE cf.org_id = ${ctx.orgId}::uuid
+          AND cf.id = ANY(${includeIds}::uuid[])
+          AND cf.submitted_at IS NOT NULL
+          AND cf.rating >= 4
+          AND cf.public_consent = true
+          AND cf.moderation_status = 'approved'
+          AND cf.erased_at IS NULL
+      ),
+      combined AS (
+        SELECT DISTINCT ON (id) id, rating, comment, display_name, source_kind, submitted_at, grp
+        FROM (
+          SELECT * FROM pinned_rows
+          UNION ALL
+          SELECT * FROM top_rows
+        ) u
+        ORDER BY id, grp ASC
+      )
+      SELECT id,
+             rating,
+             NULLIF(pg_catalog.btrim(COALESCE(comment, '')), '') AS comment,
+             COALESCE(NULLIF(pg_catalog.btrim(COALESCE(display_name, '')), ''), ${FEEDBACK_DEFAULT_DISPLAY_NAME}) AS display_name,
+             source_kind,
+             submitted_at
+      FROM combined
+      ORDER BY grp ASC, rating DESC, (comment IS NOT NULL) DESC, submitted_at DESC, id DESC`.execute(ctx.trx);
 
     const items: ApprovedTestimonialOption[] = rows.map((r) => ({
       id: r.id,
@@ -728,6 +818,7 @@ export const feedbackRecoveryAiSource = defineQuery({
       LEFT JOIN ludy_crm.event_type et ON et.org_id = b.org_id AND et.id = b.event_type_id
       WHERE cf.org_id = ${ctx.orgId}::uuid
         AND cf.id = ${input.feedbackId}::uuid
+        AND ${bookingFeedbackAccessFilter(ctx)}
       LIMIT 1`.execute(ctx.trx);
 
     const row = rows[0];
