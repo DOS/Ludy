@@ -65,6 +65,8 @@ export interface EffectiveLoyaltyTier {
   windowMode: LoyaltyWindowMode;
   accentColor: LoyaltyAccentColor;
   position: number;
+  priceListId: string | null;
+  priceListName: string | null;
 }
 
 export interface EffectiveLoyaltyConfig {
@@ -220,11 +222,25 @@ export async function loadEffectiveLoyaltyConfig(ctx: DbReader): Promise<Effecti
   const [currency, rows] = await Promise.all([
     loadOrgBaseCurrency(ctx),
     ctx.trx
-      .selectFrom('ludy_crm.loyalty_tier')
-      .select(['id', 'code', 'name', 'min_spend', 'currency', 'window_mode', 'accent_color', 'position'])
-      .where('org_id', '=', ctx.orgId)
-      .orderBy('min_spend', 'asc')
-      .orderBy('position', 'asc')
+      .selectFrom('ludy_crm.loyalty_tier as lt')
+      .leftJoin('ludy_crm.price_list as pl', (join) =>
+        join.onRef('pl.org_id', '=', 'lt.org_id').onRef('pl.id', '=', 'lt.price_list_id'),
+      )
+      .select([
+        'lt.id',
+        'lt.code',
+        'lt.name',
+        'lt.min_spend',
+        'lt.currency',
+        'lt.window_mode',
+        'lt.accent_color',
+        'lt.position',
+        'lt.price_list_id',
+        'pl.name as price_list_name',
+      ])
+      .where('lt.org_id', '=', ctx.orgId)
+      .orderBy('lt.min_spend', 'asc')
+      .orderBy('lt.position', 'asc')
       .execute(),
   ]);
 
@@ -243,6 +259,8 @@ export async function loadEffectiveLoyaltyConfig(ctx: DbReader): Promise<Effecti
         windowMode: 'rolling_12m',
         accentColor: t.accentColor,
         position: t.position,
+        priceListId: null,
+        priceListName: null,
       })),
     };
   }
@@ -259,6 +277,8 @@ export async function loadEffectiveLoyaltyConfig(ctx: DbReader): Promise<Effecti
       windowMode: (r.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode,
       accentColor: r.accent_color as LoyaltyAccentColor,
       position: r.position,
+      priceListId: r.price_list_id ?? null,
+      priceListName: r.price_list_name ?? null,
     }))
     .sort(compareTiersBySpend);
 
@@ -294,6 +314,8 @@ export async function ensureLoyaltyTiersSeeded(
         windowMode: (r.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode,
         accentColor: r.accent_color as LoyaltyAccentColor,
         position: r.position,
+        priceListId: null,
+        priceListName: null,
       }))
       .sort(compareTiersBySpend);
   }
@@ -319,6 +341,8 @@ export async function ensureLoyaltyTiersSeeded(
         windowMode: (r.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode,
         accentColor: r.accent_color as LoyaltyAccentColor,
         position: r.position,
+        priceListId: null,
+        priceListName: null,
       }))
       .sort(compareTiersBySpend);
   }
@@ -365,6 +389,8 @@ export async function ensureLoyaltyTiersSeeded(
       windowMode: (r.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode,
       accentColor: r.accent_color as LoyaltyAccentColor,
       position: r.position,
+      priceListId: null,
+      priceListName: null,
     }))
     .sort(compareTiersBySpend);
 }
@@ -510,6 +536,7 @@ export async function recomputePartyLoyaltyInTrx(
     userId?: string | null;
     manualOverride?: { tierCode: string | null; reason: string | null };
     adoptDuplicatePartyId?: string;
+    adoptedPriceListIdRef?: { value: string | null };
     newOrderId?: string;
     recordUpgrades?: boolean;
   } = {},
@@ -681,6 +708,56 @@ export async function recomputePartyLoyaltyInTrx(
         .where('org_id', '=', ctx.orgId)
         .where('party_id', '=', opts.adoptDuplicatePartyId)
         .execute();
+    }
+  }
+
+  // Also adopt explicit customer price_list_id from the newly merged duplicate when the keeper has none (#12509).
+  if (canAdoptDuplicateOverride && opts.adoptDuplicatePartyId) {
+    const dupProfile = await ctx.trx
+      .selectFrom('ludy_crm.party_profile')
+      .select(['price_list_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', '=', opts.adoptDuplicatePartyId)
+      .where('price_list_id', 'is not', null)
+      .forUpdate()
+      .executeTakeFirst();
+    if (dupProfile?.price_list_id) {
+      const keeperProfile = await ctx.trx
+        .selectFrom('ludy_crm.party_profile')
+        .select(['price_list_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('party_id', '=', canonicalId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!keeperProfile?.price_list_id) {
+        await sql`
+          INSERT INTO ludy_crm.party_profile (
+            org_id, party_id, lifecycle_stage, price_list_id, updated_by, created_at, updated_at
+          )
+          VALUES (
+            ${ctx.orgId}::uuid,
+            ${canonicalId}::uuid,
+            'lead',
+            ${dupProfile.price_list_id}::uuid,
+            ${opts.userId ?? null}::uuid,
+            ${ctx.now},
+            ${ctx.now}
+          )
+          ON CONFLICT (org_id, party_id) DO UPDATE SET
+            price_list_id = COALESCE(ludy_crm.party_profile.price_list_id, EXCLUDED.price_list_id),
+            updated_by = COALESCE(EXCLUDED.updated_by, ludy_crm.party_profile.updated_by),
+            updated_at = EXCLUDED.updated_at
+        `.execute(ctx.trx);
+        await ctx.trx
+          .updateTable('ludy_crm.party_profile')
+          .set({ price_list_id: null, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('party_id', '=', opts.adoptDuplicatePartyId)
+          .execute();
+        if (opts.adoptedPriceListIdRef) {
+          opts.adoptedPriceListIdRef.value = dupProfile.price_list_id;
+        }
+      }
     }
   }
 
@@ -1173,6 +1250,8 @@ export const loyaltyTiersList = defineQuery({
           windowMode: t.windowMode,
           accentColor: t.accentColor,
           position: t.position,
+          priceListId: t.priceListId,
+          priceListName: t.priceListName,
         }),
       ),
     });
@@ -1198,6 +1277,7 @@ export const loyaltyTiersSave = defineCommand({
         name: t.name.trim(),
         minSpend: trimDecimalString(t.minSpend),
         accentColor: t.accentColor,
+        priceListId: t.priceListId,
         origIdx: idx,
       }))
       .sort((a, b) => {
@@ -1214,10 +1294,36 @@ export const loyaltyTiersSave = defineCommand({
 
     const existingRows = await ctx.trx
       .selectFrom('ludy_crm.loyalty_tier')
-      .select(['id', 'code'])
+      .select(['id', 'code', 'price_list_id'])
       .where('org_id', '=', ctx.orgId)
       .execute();
-    const existingByCode = new Map(existingRows.map((r) => [r.code, r.id]));
+    const existingByCode = new Map(existingRows.map((r) => [r.code, r]));
+
+    const requestedPriceListIds = [
+      ...new Set(sorted.map((t) => t.priceListId).filter((v): v is string => typeof v === 'string')),
+    ];
+    const newlyAssignedPriceListIds = new Set(
+      sorted
+        .filter((t) => typeof t.priceListId === 'string' && existingByCode.get(t.code)?.price_list_id !== t.priceListId)
+        .map((t) => t.priceListId as string),
+    );
+    if (requestedPriceListIds.length > 0) {
+      const ownedLists = await ctx.trx
+        .selectFrom('ludy_crm.price_list')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', requestedPriceListIds)
+        .execute();
+      if (ownedLists.length !== requestedPriceListIds.length) {
+        throw new DomainError('PRICE_LIST_NOT_FOUND', 404, 'Không tìm thấy bảng giá gắn cho hạng thành viên');
+      }
+      // Allow keeping an already-linked archived price list while editing unrelated tier fields,
+      // but never allow newly assigning an archived price list.
+      if (ownedLists.some((pl) => pl.status !== 'active' && newlyAssignedPriceListIds.has(pl.id))) {
+        throw new DomainError('PRICE_LIST_ARCHIVED', 422, 'Không thể gắn bảng giá đã lưu trữ cho hạng thành viên');
+      }
+    }
+
     const nextCodes = new Set(sorted.map((t) => t.code));
     const removedIds = existingRows.filter((r) => !nextCodes.has(r.code)).map((r) => r.id);
 
@@ -1237,8 +1343,9 @@ export const loyaltyTiersSave = defineCommand({
 
     for (let pos = 0; pos < sorted.length; pos += 1) {
       const t = sorted[pos]!;
-      const existingId = existingByCode.get(t.code);
-      if (existingId) {
+      const existingRow = existingByCode.get(t.code);
+      const nextPriceListId = t.priceListId !== undefined ? t.priceListId : (existingRow?.price_list_id ?? null);
+      if (existingRow) {
         await ctx.trx
           .updateTable('ludy_crm.loyalty_tier')
           .set({
@@ -1248,11 +1355,12 @@ export const loyaltyTiersSave = defineCommand({
             window_mode: input.windowMode,
             accent_color: t.accentColor,
             position: pos,
+            price_list_id: nextPriceListId,
             updated_by: userId,
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', existingId)
+          .where('id', '=', existingRow.id)
           .execute();
       } else {
         await ctx.trx
@@ -1267,6 +1375,7 @@ export const loyaltyTiersSave = defineCommand({
             window_mode: input.windowMode,
             accent_color: t.accentColor,
             position: pos,
+            price_list_id: nextPriceListId,
             created_by: userId,
             created_at: ctx.now,
             updated_by: userId,
@@ -1293,6 +1402,8 @@ export const loyaltyTiersSave = defineCommand({
         windowMode: t.windowMode,
         accentColor: t.accentColor,
         position: t.position,
+        priceListId: t.priceListId,
+        priceListName: t.priceListName,
       })),
     });
   },
@@ -1355,16 +1466,23 @@ export const loyaltyRecompute = defineCommand({
         }
         assertHumanManager(ctx.actor);
       }
+      const adoptedPriceListIdRef = { value: null as string | null };
       const res = await recomputePartyLoyaltyInTrx(ctx, input.partyId, {
         userId,
-        ...(input.adoptDuplicatePartyId !== undefined ? { adoptDuplicatePartyId: input.adoptDuplicatePartyId } : {}),
+        ...(input.adoptDuplicatePartyId !== undefined
+          ? { adoptDuplicatePartyId: input.adoptDuplicatePartyId, adoptedPriceListIdRef }
+          : {}),
       });
       if (!res) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
       ctx.audit({
         partyId: res.partyId,
         recomputedCount: 1,
         ...(input.adoptDuplicatePartyId !== undefined
-          ? { adoptedFromPartyId: input.adoptDuplicatePartyId, manualTierCode: res.manualTierCode }
+          ? {
+              adoptedFromPartyId: input.adoptDuplicatePartyId,
+              manualTierCode: res.manualTierCode,
+              ...(adoptedPriceListIdRef.value ? { adoptedPriceListId: adoptedPriceListIdRef.value } : {}),
+            }
           : {}),
       });
       return zLoyaltyRecomputeResult.parse({ recomputedCount: 1 });

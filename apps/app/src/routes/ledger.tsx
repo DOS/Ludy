@@ -18,6 +18,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import {
   InternationalStatementsPanel,
+  type InternationalCompareMode,
   type InternationalStatementLineClick,
 } from '../components/finance/international-statements-panel.tsx';
 import {
@@ -154,10 +155,20 @@ function PartyTable({
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [confirmParty, setConfirmParty] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    setConfirmParty(null);
+  }, [slug, legalEntityId, accountCode]);
+  useEffect(() => {
+    if (!canConfirm) setConfirmParty(null);
+  }, [canConfirm]);
   const taxColLabel = isGlobalOrg ? t('columns.taxId') : t('columns.taxCode');
-  // Party balance confirmation currently supports Vietnam 131 / 331 ledgers only.
+  // Map Vietnam (131/331) and Global (1100/2000) AR/AP control accounts to the confirmation direction ('131' | '331').
   const confirmAccountCode: '131' | '331' | null =
-    accountCode === '131' || accountCode === '331' ? accountCode : null;
+    accountCode === '131' || accountCode === '1100'
+      ? '131'
+      : accountCode === '331' || accountCode === '2000'
+        ? '331'
+        : null;
   const showConfirm = canConfirm && confirmAccountCode !== null;
   if (ledger.rows.length === 0) {
     if (isFiltered) {
@@ -243,7 +254,7 @@ function PartyTable({
           ))}
         </DataTable>
       </div>
-      {confirmParty && confirmAccountCode !== null && (
+      {showConfirm && confirmParty && confirmAccountCode !== null && (
         <PartyBalanceConfirmationDialog
           open={confirmParty !== null}
           onOpenChange={(open) => {
@@ -255,6 +266,7 @@ function PartyTable({
           defaultAccountCode={confirmAccountCode}
           defaultFromDate={periodFrom}
           defaultAsOfDate={periodTo}
+          isGlobalPack={isGlobalOrg}
         />
       )}
     </>
@@ -599,7 +611,8 @@ export function StatementTable({
               </TableCell>
               {extra.map((column) => {
                 const prior = columnAmount(column.amounts, line.code);
-                const lineVariance = column.variance?.[line.code] ?? computeFallbackLineVariance(line.amount, prior);
+                const lineVariance =
+                  column.variance?.[line.code] ?? computeFallbackLineVariance(line.amount, prior, bookCurrency);
                 return (
                   <Fragment key={column.head}>
                     <TableCell className={NUM}>
@@ -934,10 +947,15 @@ function Statements({
   });
   // B02 reads against the same period a year earlier unless the user picks the period before (a month or a quarter).
   const [compare, setCompare] = useState<StatementCompare>('last_year');
+  const [intlCompareMode, setIntlCompareMode] = useState<InternationalCompareMode>('both');
+  useEffect(() => {
+    setCompare('last_year');
+    setIntlCompareMode('both');
+  }, [slug, entity.legalEntityId]);
   useEffect(() => {
     setActiveDrilldown(null);
     drilldownTriggerRef.current = null;
-  }, [slug, entity.legalEntityId, period, compare]);
+  }, [slug, entity.legalEntityId, period, compare, intlCompareMode]);
 
   const openDrilldown = (target: StatementDrilldownTarget, trigger: HTMLButtonElement) => {
     if (!orgMatchesSlug) return;
@@ -968,7 +986,30 @@ function Statements({
       undefined;
     const intlStartOfYear = data.comparison.startOfYear;
     const intlLastYear = data.comparison.lastYear;
+    const intlPrevious = data.comparison.previous;
     const intlIsYear = data.period.kind === 'year';
+    const intlDrilldownIsCompare =
+      intlCompareMode === 'previous' && intlPrevious
+        ? {
+            from: intlPrevious.from,
+            to: intlPrevious.to,
+            label: tg('statements.columns.priorPeriod', { period: intlPrevious.period }),
+          }
+        : intlLastYear
+          ? {
+              from: intlLastYear.from,
+              to: intlLastYear.to,
+              label: tg(intlIsYear ? 'statements.columns.priorYear' : 'statements.columns.priorYearPeriod', {
+                period: intlLastYear.period,
+              }),
+            }
+          : intlPrevious
+            ? {
+                from: intlPrevious.from,
+                to: intlPrevious.to,
+                label: tg('statements.columns.priorPeriod', { period: intlPrevious.period }),
+              }
+            : null;
     const handleIntlLineClick = (line: InternationalStatementLineClick, trigger: HTMLButtonElement) => {
       if (line.statement === 'b01') {
         openDrilldown(
@@ -983,7 +1024,7 @@ function Statements({
             ...(intlStartOfYear
               ? {
                   compareToDate: intlStartOfYear.asOf,
-                  compareLabel: t('columns.startOfYear', { date: f.date(intlStartOfYear.asOf) }),
+                  compareLabel: tg('statements.columns.startOfYear', { date: f.date(intlStartOfYear.asOf) }),
                 }
               : {}),
           },
@@ -999,13 +1040,11 @@ function Statements({
             toDate: data.b02.to,
             regime: intlData.regime,
             currency: intlData.currency,
-            ...(intlLastYear?.from && intlLastYear.to
+            ...(intlDrilldownIsCompare?.from && intlDrilldownIsCompare.to
               ? {
-                  compareFromDate: intlLastYear.from,
-                  compareToDate: intlLastYear.to,
-                  compareLabel: t(intlIsYear ? 'columns.lastYear' : 'columns.sameLastYear', {
-                    period: intlLastYear.period,
-                  }),
+                  compareFromDate: intlDrilldownIsCompare.from,
+                  compareToDate: intlDrilldownIsCompare.to,
+                  compareLabel: intlDrilldownIsCompare.label,
                 }
               : {}),
           },
@@ -1019,7 +1058,14 @@ function Statements({
           international={intlData}
           period={data.period}
           orgName={chosenEntityName}
+          legalEntityId={entity.legalEntityId}
+          orgMatchesSlug={orgMatchesSlug}
           mixedCharts={data.mixedCharts === true}
+          comparison={data.comparison}
+          cashFlowLastYear={data.b03?.lastYear ?? null}
+          variance={data.variance}
+          compareMode={intlCompareMode}
+          onCompareModeChange={setIntlCompareMode}
           onExportExcel={() => exportXlsx.mutate()}
           isExportingExcel={exportXlsx.isPending}
           exportExcelError={exportXlsx.error ? errorMessage(exportXlsx.error) : null}
@@ -1142,6 +1188,7 @@ function Statements({
         period={period}
         legalEntityId={entity.legalEntityId}
         regime={tt99 ? 'tt99' : 'tt133'}
+        orgMatchesSlug={orgMatchesSlug}
         b01Balanced={data.b01.balanced}
         compareB02Period={commentaryB02Period}
         compareB01AsOf={startOfYear?.asOf ?? null}

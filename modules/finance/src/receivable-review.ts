@@ -13,6 +13,7 @@ import { defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runt
 import { Decimal } from '@ludy/l10n-vn';
 import { buildReceivableReview, type ReviewInvoice } from './domain/receivable-review.ts';
 import { canonical } from './domain/money.ts';
+import { orgLocale } from './book-currency.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { loadCustomers, receivableAccountPrefix } from './payment-reminders.ts';
@@ -21,7 +22,7 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export async function receivableReview(ctx: QueryContext, input: ReceivableReviewInput): Promise<ReceivableReview> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-  const today = await databaseToday(ctx.trx);
+  const [today, locale] = await Promise.all([databaseToday(ctx.trx), orgLocale(ctx)]);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
   const accountPrefix = await receivableAccountPrefix(ctx, entity, asOf);
   const seen = { documents: 0 };
@@ -43,7 +44,18 @@ export async function receivableReview(ctx: QueryContext, input: ReceivableRevie
   }
   const built = buildReceivableReview(invoices, asOf, input.rows);
   if (built.listed > built.invoices.length) truncated = true;
-  return { asOf, legalEntityId: entity, bands: built.bands, invoices: built.invoices, overdueTotal: built.overdueTotal, referenceTotal: built.referenceTotal, undated: canonical(undated), truncated };
+  return {
+    asOf,
+    legalEntityId: entity,
+    currency: locale.baseCurrency,
+    localizationPack: locale.localizationPack,
+    bands: built.bands,
+    invoices: built.invoices,
+    overdueTotal: built.overdueTotal,
+    referenceTotal: built.referenceTotal,
+    undated: canonical(undated),
+    truncated,
+  };
 }
 
 export const financeReceivableReviewQuery = defineQuery({

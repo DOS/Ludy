@@ -89,7 +89,7 @@ export interface ChatOrderModelOutput {
   lines: QuoteModelLine[];
 }
 
-export type ChatOrderPriceFrom = 'earlier' | 'preset' | 'message' | 'catalog';
+export type ChatOrderPriceFrom = 'earlier' | 'preset' | 'message' | 'catalog' | 'price_list';
 
 export interface ChatOrderProposedLine {
   description: string;
@@ -103,6 +103,10 @@ export interface ChatOrderProposedLine {
   stockOnHand?: string | null;
   stockWarning?: QuoteStockWarning | null;
   stockProvisional?: boolean;
+  // Deterministic Customer-Group / Loyalty-Tier Price List grounding (#12509, Wave G5).
+  floorUnitPrice?: string | null;
+  belowFloor?: boolean;
+  matchedMinQuantity?: string | null;
 }
 
 export type ChatOrderSuggestResult =

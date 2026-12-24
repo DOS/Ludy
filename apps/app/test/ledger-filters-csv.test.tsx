@@ -1003,7 +1003,7 @@ describe('LedgerPage mounted DOM: filters, WCAG 2.5.3 Label in Name, CSV exports
       });
       expect(testState.confirmDialogProps.at(-1)?.defaultAccountCode).toBe('131');
 
-      // Parties tab on Global org (1100 / 2000 + Tax ID): VN balance confirmation action is absent.
+      // Parties tab on Global org (1100 / 2000 + Tax ID): balance confirmation unlocks and maps 1100 -> '131' and 2000 -> '331' (#12568).
       testState.slug = 'global-co';
       testState.org = { slug: 'global-co', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' };
       testState.report = {
@@ -1028,10 +1028,25 @@ describe('LedgerPage mounted DOM: filters, WCAG 2.5.3 Label in Name, CSV exports
       });
       expect(rootNode.textContent).toContain('Accounts receivable (1100)');
       expect(rootNode.textContent).toContain('Accounts payable (2000)');
-      const globalConfirmBtn = rootNode.querySelectorAll('button').find((btn) =>
+      const globalArConfirmBtn = rootNode.querySelectorAll('button').find((btn) =>
         (btn.getAttribute('aria-label') ?? '').includes('Công ty TNHH Ánh Dương'),
       );
-      expect(globalConfirmBtn).toBeUndefined();
+      expect(globalArConfirmBtn).toBeDefined();
+      await act(async () => {
+        clickNode(globalArConfirmBtn!);
+        await flushDom();
+      });
+      expect(testState.confirmDialogProps.at(-1)?.defaultAccountCode).toBe('131');
+
+      const globalApConfirmBtn = rootNode.querySelectorAll('button').find((btn) =>
+        (btn.getAttribute('aria-label') ?? '').includes('Đoàn Minh Tuấn Logistics'),
+      );
+      expect(globalApConfirmBtn).toBeDefined();
+      await act(async () => {
+        clickNode(globalApConfirmBtn!);
+        await flushDom();
+      });
+      expect(testState.confirmDialogProps.at(-1)?.defaultAccountCode).toBe('331');
 
       const partiesBtnEn = rootNode.querySelector('[data-testid="parties-export-csv"]')!;
       expect(partiesBtnEn.textContent.trim()).toBe('Export CSV');

@@ -32,6 +32,7 @@ import {
 } from '../components/crm-hygiene-badge.tsx';
 import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
 import { LoyaltyTierBadge, PartyLoyaltyCard } from '../components/loyalty-badge.tsx';
+import { PartyPriceListCard } from '../components/party-price-list-card.tsx';
 import { EditParty } from '../components/party-edit.tsx';
 import {
   PartyDetailWorkspace,
@@ -533,6 +534,13 @@ export function ContactDetailPage() {
             canEdit={canEdit}
             canManage={canManage}
             initialLoyalty={contact.loyalty ?? null}
+          />
+
+          <PartyPriceListCard
+            key={`pricelist-${contact.id}`}
+            partyId={contact.id}
+            initialPriceListId={contact.profile?.priceListId ?? null}
+            canManage={canManage}
           />
 
           {!editing && (
