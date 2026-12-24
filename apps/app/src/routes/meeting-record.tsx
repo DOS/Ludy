@@ -32,6 +32,8 @@ import {
   type MeetingContextValue,
 } from '../components/meeting-context-pickers.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
+import { MeetingLive } from '../components/meeting-live.tsx';
+import { MeetingLiveAsk } from '../components/meeting-live-ask.tsx';
 import { editNotes, notesSaveInput, withinNotesLimit, type NotesDraft } from '../components/meeting-notes.tsx';
 import { MeetingSeries } from '../components/meeting-series.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
@@ -51,6 +53,7 @@ import {
 import {
   SCRATCHPAD_QUICK_TAGS,
   countCodePoints,
+  extractScratchpadBookmarks,
   formatRecordUpcomingCountdown,
   getRecordingStartBlocker,
   insertScratchpadQuickTag,
@@ -463,6 +466,7 @@ function LiveScratchpad({
 
   const stampLabel = formatElapsedTimestamp(elapsedMs);
   const codePointCount = useMemo(() => countCodePoints(text), [text]);
+  const bookmarks = useMemo(() => extractScratchpadBookmarks(text), [text]);
   const nearLimit = codePointCount >= Math.floor(NOTES_BODY_MAX * 0.9);
   const copyAnnouncement =
     copyState === 'copied'
@@ -474,9 +478,16 @@ function LiveScratchpad({
   return (
     <Card data-testid="record-scratchpad">
       <CardHeader>
-        <CardTitle role="heading" aria-level={2} className="text-base font-medium">
-          {t('record.scratchpad.title')}
-        </CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle role="heading" aria-level={2} className="text-base font-medium">
+            {t('record.scratchpad.title')}
+          </CardTitle>
+          {bookmarks.length > 0 && (
+            <Badge variant="secondary" className="tabular-nums" data-testid="scratchpad-bookmark-count">
+              {t('record.scratchpad.bookmarkCount', { count: String(bookmarks.length) })}
+            </Badge>
+          )}
+        </div>
         <CardDescription className="text-xs text-muted-foreground">
           {t('record.scratchpad.private')}
         </CardDescription>
@@ -1453,6 +1464,10 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       {recording && activeMeetingId !== null && (
         <div className="space-y-4">
           <LiveScratchpad key={activeMeetingId} meetingId={activeMeetingId} elapsedMs={elapsed} flushRef={flushScratchpadRef} />
+          {recorder.liveNotes === true && (
+            <MeetingLive meetingId={activeMeetingId} liveNotes={true} isRecorder={true} />
+          )}
+          <MeetingLiveAsk meetingId={activeMeetingId} liveNotes={recorder.liveNotes === true} />
           <RecordPrepContext slug={slug} meetingId={activeMeetingId} prefill={effectivePrefill} />
         </div>
       )}

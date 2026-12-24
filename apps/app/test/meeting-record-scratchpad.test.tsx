@@ -28,6 +28,8 @@ const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   phase: 'recording' as 'idle' | 'starting' | 'recording' | 'paused' | 'uploading',
   meetingId: '00000000-0000-4000-8000-000000000647' as string | null,
+  liveNotes: false,
+  askStatus: null as { enabled: boolean; reason: null | 'off'; estimate: null } | null,
   elapsedMs: 65_000,
   search: {} as { title?: string; partyId?: string; calendarEventId?: string; agendaId?: string },
   briefFacts: null as BriefFacts | null,
@@ -59,18 +61,24 @@ vi.mock('../src/lib/recording-controller.ts', () => {
     error: null as string | null,
     busyId: null as string | null,
     withVideo: false,
+    liveNotes: testState.liveNotes,
     slug: 'acme' as string | null,
     meetingId: testState.meetingId,
     stream: null as MediaStream | null,
   };
   return {
     getRecorderSnapshot: () => {
-      if (cachedSnapshot.phase !== testState.phase || cachedSnapshot.meetingId !== testState.meetingId) {
+      if (
+        cachedSnapshot.phase !== testState.phase ||
+        cachedSnapshot.meetingId !== testState.meetingId ||
+        cachedSnapshot.liveNotes !== testState.liveNotes
+      ) {
         cachedSnapshot = {
           phase: testState.phase,
           error: null,
           busyId: null,
           withVideo: false,
+          liveNotes: testState.liveNotes,
           slug: 'acme',
           meetingId: testState.meetingId,
           stream: null,
@@ -135,6 +143,22 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'meetings.brief.status') {
                   return { enabled: false, reason: 'off', estimate: null };
                 }
+                if (route === 'meetings.ask.status') {
+                  return testState.askStatus ?? {};
+                }
+                if (route === 'meetings.liveStatus') {
+                  return {
+                    meetingId: MEETING_ID,
+                    optedIn: true,
+                    enabled: true,
+                    state: 'running',
+                    runId: null,
+                    errorCode: null,
+                    lines: [],
+                    notesUpdatedAt: null,
+                    assemble: { available: false, reason: 'no_pieces', pieces: 0, missing: [] },
+                  };
+                }
                 if (route === 'crm.contacts.meetingFacts') {
                   return { targetKind: 'agenda', targetId: AGENDA_ID, wordsAllowed: true, contacts: [] };
                 }
@@ -161,6 +185,19 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'call') {
           return async (input: { meetingId: string; body: string; basedOn?: string | null }) => {
             const route = path.join('.');
+            if (route === 'meetings.liveStatus') {
+              return {
+                meetingId: MEETING_ID,
+                optedIn: true,
+                enabled: true,
+                state: 'stopped',
+                runId: null,
+                errorCode: null,
+                lines: [],
+                notesUpdatedAt: null,
+                assemble: { available: false, reason: 'no_pieces', pieces: 0, missing: [] },
+              };
+            }
             if (route === 'meetings.results.notesSave') {
               testState.saveCalls.push(input);
               if (testState.saveError) throw testState.saveError;
@@ -181,6 +218,7 @@ vi.mock('../src/lib/api.ts', async () => {
     errorMessage: (error: unknown) => describeError(error, translator(), activeLocale()),
     uploadMeetingMedia: vi.fn(),
     sendLiveChunk: vi.fn(),
+    assembleLivePieces: vi.fn(),
   };
 });
 
@@ -257,6 +295,8 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
     testState.queryClient.clear();
     testState.phase = 'recording';
     testState.meetingId = MEETING_ID;
+    testState.liveNotes = false;
+    testState.askStatus = null;
     testState.elapsedMs = 65_000;
     testState.search = {};
     testState.briefFacts = null;
@@ -447,5 +487,29 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
     });
     expect(onSeek).toHaveBeenNthCalledWith(1, 65);
     expect(onSeek).toHaveBeenNthCalledWith(2, 3725);
+  });
+
+  it('stamps 1-tap Moment Bookmarks, updates bookmark badge, and mounts MeetingLive (when liveNotes is on) + MeetingLiveAsk during recording (#12364)', async () => {
+    testState.liveNotes = true;
+    testState.askStatus = { enabled: true, reason: null, estimate: null };
+    const root = await mount(<MeetingRecordPage />, 'vi');
+
+    await waitUntil(() => root.querySelector('[data-testid="meeting-live-ask"]') !== null, 'MeetingLiveAsk mounted');
+    expect(root.querySelector('[data-testid="live-ask-mode-badge"]')?.textContent).toBe('Trực tiếp + Ghi chú');
+    await waitUntil(() => root.querySelector('[data-testid="live-pane"]') !== null, 'MeetingLive mounted when liveNotes=true');
+
+    await act(async () => {
+      clickNode(root.querySelector('[data-testid="scratchpad-tag-important"]')!);
+      clickNode(root.querySelector('[data-testid="scratchpad-tag-pricing"]')!);
+    });
+    const area = root.querySelector('[data-testid="scratchpad-textarea"]')!;
+    expect(area.value).toBe('[01:05] [Quan trọng] \n[01:05] [Giá/Chốt] ');
+    expect(root.querySelector('[data-testid="scratchpad-bookmark-count"]')?.textContent).toBe('2 mốc đánh dấu');
+
+    await act(async () => {
+      clickNode(root.querySelector('[data-testid="scratchpad-save"]')!);
+    });
+    await waitUntil(() => testState.saveCalls.length === 1, 'moment bookmarks saved');
+    expect(testState.saveCalls[0]?.body).toBe('[01:05] [Quan trọng] \n[01:05] [Giá/Chốt]');
   });
 });
