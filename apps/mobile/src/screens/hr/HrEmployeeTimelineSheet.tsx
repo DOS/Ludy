@@ -457,14 +457,9 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
           {visibleEvents.map((ev) => {
             const rawMeta = salaryShown ? (ev as HrTimelineEvent).metadata : null;
             const evCurrency = resolveHrCurrency(rawMeta?.currency, displayCurrency);
-            const prevPay =
-              salaryShown && rawMeta?.previousPayRate
-                ? formatJobPayOptionalMoney(rawMeta.previousPayRate, evCurrency, locale)
-                : null;
-            const nextPay =
-              salaryShown && rawMeta?.newPayRate
-                ? formatJobPayOptionalMoney(rawMeta.newPayRate, evCurrency, locale)
-                : null;
+            const hasPayRateMetadata = Boolean(
+              salaryShown && (rawMeta?.previousPayRate || rawMeta?.newPayRate),
+            );
             const baseWage =
               salaryShown && rawMeta?.baseWage
                 ? formatJobPayOptionalMoney(rawMeta.baseWage, evCurrency, locale)
@@ -476,9 +471,13 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
               ev.kind === 'job_pay_change' && isHrJobPayChangeStatus(ev.status)
                 ? ev.status
                 : null;
-            const hideDuplicateSubtitle =
-              (ev.kind === 'employment_started' || ev.kind === 'job_pay_change') &&
-              Boolean(ev.metadata.newTitle || (salaryShown && (prevPay || nextPay || baseWage)));
+            // Hide raw server subtitles when structured metadata already displays the change,
+            // or when job_pay_change/addendum pay figures lack pay-basis metadata (avoiding
+            // misleading unlabelled cross-basis comparisons or raw unformatted amounts).
+            const hideRawSubtitle =
+              (ev.kind === 'employment_started' && Boolean(baseWage)) ||
+              (ev.kind === 'job_pay_change' &&
+                Boolean(ev.metadata.newTitle || hasPayRateMetadata));
 
             return (
               <View
@@ -504,7 +503,7 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                   </View>
                 ) : null}
 
-                {ev.subtitle && !hideDuplicateSubtitle ? (
+                {ev.subtitle && !hideRawSubtitle ? (
                   <Text style={[styles.meta, { color: palette.muted }]}>{ev.subtitle}</Text>
                 ) : null}
 
@@ -517,14 +516,7 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                   </Text>
                 ) : null}
 
-                {salaryShown && (prevPay || nextPay) ? (
-                  <Text style={[styles.meta, { color: palette.text }]}>
-                    {t('hr.jobPay.timeline.payDetail', {
-                      before: prevPay ?? t('hr.jobPay.queue.unassigned'),
-                      after: nextPay ?? t('hr.jobPay.queue.unassigned'),
-                    })}
-                  </Text>
-                ) : salaryShown && baseWage ? (
+                {salaryShown && baseWage ? (
                   <Text style={[styles.meta, { color: palette.text }]}>
                     {t('hr.jobPay.timeline.baseWageDetail', { amount: baseWage })}
                   </Text>

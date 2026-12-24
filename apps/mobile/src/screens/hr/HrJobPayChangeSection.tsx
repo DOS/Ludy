@@ -966,6 +966,13 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             setNeedsMfa(true);
           } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
             notifyScopeRevokedOnce(outcome.reason);
+          } else if (
+            outcome.reason === 'not-pending' ||
+            outcome.reason === 'terminal-status' ||
+            outcome.reason === 'not-found'
+          ) {
+            invalidateStage43Queries();
+            onDecided?.();
           }
           setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
           return;
@@ -1016,6 +1023,15 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             setNeedsMfa(true);
           } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
             notifyScopeRevokedOnce(outcome.reason);
+          } else if (
+            outcome.reason === 'not-pending' ||
+            outcome.reason === 'terminal-status' ||
+            outcome.reason === 'not-found'
+          ) {
+            setRejectingChangeId(null);
+            setRejectNote('');
+            invalidateStage43Queries();
+            onDecided?.();
           }
           setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
           return;
@@ -1068,6 +1084,13 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             setNeedsMfa(true);
           } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
             notifyScopeRevokedOnce(outcome.reason);
+          } else if (
+            outcome.reason === 'not-pending' ||
+            outcome.reason === 'terminal-status' ||
+            outcome.reason === 'not-found'
+          ) {
+            invalidateStage43Queries();
+            onDecided?.();
           }
           setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
           return;
@@ -1117,6 +1140,13 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             setNeedsMfa(true);
           } else if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
             notifyScopeRevokedOnce(outcome.reason);
+          } else if (
+            outcome.reason === 'not-pending' ||
+            outcome.reason === 'terminal-status' ||
+            outcome.reason === 'not-found'
+          ) {
+            invalidateStage43Queries();
+            onDecided?.();
           }
           setActionError(t(jobPayChangeFailureMessageKey(outcome.reason)));
           return;

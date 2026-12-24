@@ -332,7 +332,7 @@ export type HrTodayWatchSourceItem = {
   id: string;
   app?: string;
   count?: number;
-  severity?: 'info' | 'warn' | 'critical';
+  severity?: 'info' | 'warn' | 'block';
   dueAt?: string;
   href?: string;
 };
@@ -365,9 +365,7 @@ export function projectJobPayChangeTodayWatches(
         ? raw.dueAt.slice(0, 10)
         : null;
     const severity: HrActionFeedSeverity =
-      raw.severity === 'critical' || raw.severity === 'warn' || raw.severity === 'info'
-        ? raw.severity
-        : 'warn';
+      raw.severity === 'block' ? 'critical' : raw.severity === 'info' ? 'info' : 'warn';
     const bucket: HrActionFeedBucket =
       raw.id === 'hr-job-pay-change-scheduled-due'
         ? dueDate && dueDate < todayIso
@@ -418,8 +416,8 @@ export function mergeActionFeedWithJobPayWatches(
     if (existingIds.has(w.id)) continue;
     existingIds.add(w.id);
     extra.push(w);
-    baseCounts.total += 1;
-    baseCounts[w.bucket] += 1;
+    baseCounts.total += w.count;
+    baseCounts[w.bucket] += w.count;
   }
   return {
     items: [...extra, ...feedItems],

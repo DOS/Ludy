@@ -125,6 +125,9 @@ interface ContractSchema {
 }
 
 interface HrStage43ContractExports {
+  HR_CONTRACT_TYPES: readonly string[];
+  HR_PROBATION_DECISIONS: readonly string[];
+  TODAY_SEVERITIES: readonly string[];
   zHrJobPayChangePreviewInput: ContractSchema;
   zHrJobPayChangeCreateInput: ContractSchema;
   zHrJobPayChangeApproveInput: ContractSchema;
@@ -563,6 +566,21 @@ describe('Stage 43 S43-4: Contract Zod Schema Sync (@ludy/kernel-contract)', () 
 
     const globalDetBrief = buildDeterministicJobPayChangeBrief(makeGlobalPreview(), 'en', 'budget');
     expect(contract.zHrJobPayChangeBriefResult.safeParse(globalDetBrief).success).toBe(true);
+
+    // Every contract contract-type and probation-decision code maps to a localized timeline title key
+    for (const contractType of contract.HR_CONTRACT_TYPES) {
+      expect(
+        resolveTimelineEventTitleKey({ kind: 'employment_started', title: contractType }),
+        `contractType:${contractType}`,
+      ).toBe(`hr.jobPay.timeline.contractType.${contractType}`);
+    }
+    for (const decision of contract.HR_PROBATION_DECISIONS) {
+      expect(
+        resolveTimelineEventTitleKey({ kind: 'probation_reviewed', title: decision }),
+        `probationDecision:${decision}`,
+      ).toBe(`hr.jobPay.timeline.probationDecision.${decision}`);
+    }
+    expect(contract.TODAY_SEVERITIES).toEqual(['info', 'warn', 'block']);
   });
 });
 
@@ -1369,14 +1387,14 @@ describe('Stage 43 S43-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
           dueAt: '2027-02-01T00:00:00Z',
           href: '/hr/employees?tab=approvals&section=job_pay_changes',
         },
-        {
-          id: 'hr-job-pay-change-scheduled-due',
-          app: 'hr',
-          count: 1,
-          severity: 'warn',
-          dueAt: '2027-01-31T00:00:00Z',
-          href: '/hr/employees?tab=directory&filter=scheduled_changes',
-        },
+      {
+        id: 'hr-job-pay-change-scheduled-due',
+        app: 'hr',
+        count: 1,
+        severity: 'block',
+        dueAt: '2027-01-31T00:00:00Z',
+        href: '/hr/employees?tab=directory&filter=scheduled_changes',
+      },
       ],
       '2027-02-01',
     );
@@ -1384,12 +1402,14 @@ describe('Stage 43 S43-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
     expect(projected[0]).toMatchObject({
       id: 'hr-job-pay-change-pending-approval',
       bucket: 'attention',
+      severity: 'warn',
       count: 2,
       dueDate: '2027-02-01',
     });
     expect(projected[1]).toMatchObject({
       id: 'hr-job-pay-change-scheduled-due',
       bucket: 'overdue',
+      severity: 'critical',
       count: 1,
       dueDate: '2027-01-31',
     });
@@ -1424,12 +1444,12 @@ describe('Stage 43 S43-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
       'hr-job-pay-change-scheduled-due',
     ]);
     expect(merged.bucketCounts).toEqual({
-      total: 2,
+      total: 3,
       overdue: 1,
       within_7d: 0,
       days_8_15: 0,
       days_16_30: 0,
-      attention: 1,
+      attention: 2,
     });
   });
 

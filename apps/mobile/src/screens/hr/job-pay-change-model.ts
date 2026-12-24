@@ -1186,6 +1186,7 @@ export function isHrJobPayChangeStatus(raw: string): raw is HrJobPayChangeStatus
 const TIMELINE_CONTRACT_TYPE_KEYS: Record<string, MessageKey> = {
   indefinite: 'hr.jobPay.timeline.contractType.indefinite',
   fixed_term: 'hr.jobPay.timeline.contractType.fixed_term',
+  none: 'hr.jobPay.timeline.contractType.none',
   probation: 'hr.jobPay.timeline.contractType.probation',
   seasonal: 'hr.jobPay.timeline.contractType.seasonal',
   part_time: 'hr.jobPay.timeline.contractType.part_time',
@@ -1193,11 +1194,9 @@ const TIMELINE_CONTRACT_TYPE_KEYS: Record<string, MessageKey> = {
 };
 
 const TIMELINE_PROBATION_DECISION_KEYS: Record<string, MessageKey> = {
-  passed: 'hr.jobPay.timeline.probationDecision.passed',
-  extended: 'hr.jobPay.timeline.probationDecision.extended',
-  terminated: 'hr.jobPay.timeline.probationDecision.terminated',
-  failed: 'hr.jobPay.timeline.probationDecision.failed',
-  pending: 'hr.jobPay.timeline.probationDecision.pending',
+  pass: 'hr.jobPay.timeline.probationDecision.pass',
+  extend: 'hr.jobPay.timeline.probationDecision.extend',
+  terminate: 'hr.jobPay.timeline.probationDecision.terminate',
 };
 
 export function resolveTimelineEventTitleKey(
