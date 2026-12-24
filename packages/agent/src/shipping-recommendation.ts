@@ -173,6 +173,9 @@ export function recommendShippingCarrier(
 
   // Default SME recommendation: pick the lowest total fee (tie-break by earliest ETA).
   const recommended = cheapest;
+  // Only a strictly earlier delivery time than a known one is "faster" (#12424): a carrier without an ETA proves nothing.
+  const fasterThanRecommended =
+    fastest !== null && recommended.etaMs !== null && fastest.etaMs !== null && fastest.etaMs < recommended.etaMs ? fastest : null;
   const recLabel = SHIPPING_CARRIER_LABELS[recommended.carrier];
   const recFeePlain = formatVndPlain(recommended.feeDecimal.toFixed(2));
   const savingsPlain = formatVndPlain(savingsVnd);
@@ -184,12 +187,12 @@ export function recommendShippingCarrier(
     summaryEn = `Recommended ${recLabel} (${recFeePlain} VND). Human approval required before creating shipment.`;
   } else if (savings.greaterThan(0)) {
     const fastestNoteVi =
-      fastest && fastest.carrier !== recommended.carrier
-        ? ` ${SHIPPING_CARRIER_LABELS[fastest.carrier]} giao nhanh hơn.`
+      fasterThanRecommended
+        ? ` ${SHIPPING_CARRIER_LABELS[fasterThanRecommended.carrier]} giao nhanh hơn.`
         : '';
     const fastestNoteEn =
-      fastest && fastest.carrier !== recommended.carrier
-        ? ` ${SHIPPING_CARRIER_LABELS[fastest.carrier]} is faster.`
+      fasterThanRecommended
+        ? ` ${SHIPPING_CARRIER_LABELS[fasterThanRecommended.carrier]} is faster.`
         : '';
     summaryVi = `Đề xuất ${recLabel} với phí thấp nhất ${recFeePlain} đ (tiết kiệm ${savingsPlain} đ so với mức cao nhất).${fastestNoteVi}`;
     summaryEn = `Recommended ${recLabel} with the lowest fee of ${recFeePlain} VND (saves ${savingsPlain} VND vs highest quote).${fastestNoteEn}`;
