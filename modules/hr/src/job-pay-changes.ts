@@ -2037,9 +2037,13 @@ async function hierarchyIssueOf(
 function statutoryFigures(
   beforeCalc: PayrollCalculation,
   afterCalc: PayrollCalculation,
+  previousPayBasis: HrJobPayChangePayBasis,
+  newPayBasis: HrJobPayChangePayBasis,
 ): NonNullable<HrJobPayChangeBriefSourceData['source']['statutory']> {
-  const min = afterCalc.checks.find((c) => c.id === 'minimum_wage');
+  // Piece-rate pay is calculated for one piece here: it is no month of pay to hold against a monthly floor or ceiling.
+  const min = newPayBasis === 'piece_rate' ? undefined : afterCalc.checks.find((c) => c.id === 'minimum_wage');
   const ceiling = (base: 'social' | 'unemployment') => {
+    if (previousPayBasis === 'piece_rate' || newPayBasis === 'piece_rate') return null;
     // A fund the employee does not pay into has no bound here: uninsured, or a foreigner outside BHTN.
     const bound = afterCalc.breakdown.insurance.bounds.find((b) => b.base === base);
     return bound === undefined
@@ -2242,7 +2246,7 @@ export const jobPayChangeBriefRead = defineQuery({
         ? []
         : await ctx.trx
             .selectFrom('ludy_hr.department')
-            .select('name')
+            .select(['id', 'name', 'legal_entity_id'])
             .where('org_id', '=', ctx.orgId)
             .where('id', 'in', departmentIds)
             .execute();
@@ -2251,10 +2255,20 @@ export const jobPayChangeBriefRead = defineQuery({
         ? []
         : await ctx.trx
             .selectFrom('ludy_hr.work_location')
-            .select('name')
+            .select(['id', 'name', 'legal_entity_id'])
             .where('org_id', '=', ctx.orgId)
             .where('id', 'in', locationIds)
             .execute();
+
+    // A draft is not checked by `create` yet: an unknown place of work must not pass as a clean one.
+    const inEntity = (rows: readonly { id: string; legal_entity_id: string }[], id: string) =>
+      rows.some((r) => r.id === id && r.legal_entity_id === employee.legal_entity_id);
+    if (saved === null && newDepartmentId !== null && !inEntity(departments, newDepartmentId)) {
+      throw new DomainError('HR_DEPARTMENT_NOT_FOUND', 404, 'Không tìm thấy phòng ban này');
+    }
+    if (saved === null && newLocationId !== null && !inEntity(locations, newLocationId)) {
+      throw new DomainError('HR_WORK_LOCATION_NOT_FOUND', 404, 'Không tìm thấy chi nhánh / địa điểm làm việc này');
+    }
 
     // The first id is 1, a different second one is 2, and an unchanged one keeps its alias.
     const aliasPair = (prefix: 'D' | 'L', previous: string | null, next: string | null) => {
@@ -2315,9 +2329,13 @@ export const jobPayChangeBriefRead = defineQuery({
         netAfter: preview.after.net,
         employerCostBefore: preview.before.totalEmployerCost,
         employerCostAfter: preview.after.totalEmployerCost,
-        payDeltaPct: preview.payDeltaPct,
+        // One piece and one month or hour of work do not compare.
+        payDeltaPct:
+          (preview.before.payBasis === 'piece_rate') === (preview.after.payBasis === 'piece_rate') ? preview.payDeltaPct : null,
         statutory:
-          preview.localizationPack === 'vn' && preview.hasPayChange ? statutoryFigures(beforeCalc, afterCalc) : null,
+          preview.localizationPack === 'vn' && preview.hasPayChange
+            ? statutoryFigures(beforeCalc, afterCalc, preview.before.payBasis, preview.after.payBasis)
+            : null,
         lockedPayrollMonths,
         duplicateEffectiveDate,
         // Ending the probation is what a conversion is for.
