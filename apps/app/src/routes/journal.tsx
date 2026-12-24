@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { isGlobalPack } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -20,8 +20,19 @@ import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { Empty, ErrorText, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { useFormat } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { isZeroAmount } from '../lib/decimal.ts';
+import {
+  JOURNAL_SEARCH_MAX_LENGTH,
+  JOURNAL_SOURCE_FILTERS,
+  buildJournalCsv,
+  countJournalSources,
+  downloadJournalCsv,
+  filterJournalEntries,
+  journalCsvFilename,
+  summarizeJournalEntries,
+  type JournalSourceFilter,
+} from '../lib/journal-csv.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { OPENING_BALANCE_SOURCE, canImportOpeningBalance } from '../lib/opening-balance.ts';
 import { MAX_REASON_LENGTH, canAskReversal, defaultReversalDate, reversalErrorMessage, reversalFormError } from '../lib/reversal.ts';
@@ -189,6 +200,7 @@ export function JournalPage() {
   const tc = useTranslations('common');
   const ob = useTranslations('openingBalance');
   const f = useFormat();
+  const bookCurrency = useOrgCurrency();
   const { slug } = useParams({ strict: false }) as { slug: string };
   // The range a link opened the journal with (an entry found by the command palette, #673).
   const search: { from?: string; to?: string } = useSearch({ strict: false });
@@ -201,6 +213,11 @@ export function JournalPage() {
       setTo(search.to ?? '');
     }
   }, [search.from, search.to]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<JournalSourceFilter>('all');
+  const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
+  const lastHandledHashRef = useRef<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [reversing, setReversing] = useState<string | null>(null);
   // The general journal voucher form (NVK, #888), for owners, admins and members.
   const [entering, setEntering] = useState(false);
@@ -212,6 +229,13 @@ export function JournalPage() {
   const range = { ...(from ? { from } : {}), ...(to ? { to } : {}) };
   // The journal of the entity chosen in the shell (#1280); the exports follow it.
   const entity = useChosenEntity();
+  // Reset local filter state on org or legal entity switch so filters never leak across tenants or entities.
+  useEffect(() => {
+    setSearchQuery('');
+    setSourceFilter('all');
+    setExportAnnouncement(null);
+    lastHandledHashRef.current = '';
+  }, [slug, entity.legalEntityId]);
   // The journal comes JOURNAL_PAGE entries at a time, newest first (#8172), with the number the same filters match for "N of M". The exports below are the server's own, over the whole range.
   const pages = useInfiniteQuery({
     ...orpc.journal.list.infiniteOptions({
@@ -222,11 +246,138 @@ export function JournalPage() {
     enabled: entity.ready,
   });
   const total = useQuery({ ...orpc.journal.count.queryOptions({ input: { ...range, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
-  const loaded = pages.data?.pages.flat();
-  // A failed read of a later page keeps the entries already loaded on screen: the error replaces the list only when there is nothing to show.
-  const journal = { data: loaded, isPending: pages.isPending, isSuccess: pages.isSuccess, error: pages.data ? null : pages.error, refetch: pages.refetch, isFetching: pages.isFetching };
   const org = useQuery(orpc.org.get.queryOptions());
-  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const effectiveCurrency =
+    orgMatchesSlug && org.data?.baseCurrency
+      ? normalizeOrgCurrency(org.data.baseCurrency)
+      : bookCurrency;
+  const rawRows = useMemo(
+    () => pages.data?.pages.flat() ?? [],
+    [pages.data?.pages],
+  );
+  // Hide stale entries from a previous org during an org switch while preserving SSR when org.data is still pending.
+  const rows = useMemo(
+    () => (org.data !== undefined && !orgMatchesSlug ? [] : rawRows),
+    [org.data, orgMatchesSlug, rawRows],
+  );
+  // A failed read of a later page keeps the entries already loaded on screen: the error replaces the list only when there is nothing to show.
+  const journal = { data: rows, isPending: pages.isPending, isSuccess: pages.isSuccess, error: pages.data ? null : pages.error, refetch: pages.refetch, isFetching: pages.isFetching };
+  const totalCount = org.data === undefined || orgMatchesSlug ? total.data?.total : undefined;
+  const hasMore =
+    rows.length > 0 &&
+    (org.data === undefined || orgMatchesSlug) &&
+    (Boolean(pages.hasNextPage && (totalCount === undefined || rows.length < totalCount)) ||
+      (totalCount !== undefined && rows.length < totalCount));
+  const sourceCounts = useMemo(
+    () => countJournalSources(rows, { query: deferredSearchQuery }),
+    [rows, deferredSearchQuery],
+  );
+  const filteredEntries = useMemo(
+    () => filterJournalEntries(rows, { query: deferredSearchQuery, source: sourceFilter }),
+    [rows, deferredSearchQuery, sourceFilter],
+  );
+  const summary = useMemo(
+    () => summarizeJournalEntries(filteredEntries),
+    [filteredEntries],
+  );
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    sourceFilter !== 'all' ||
+    from !== '' ||
+    to !== '';
+  const exportDisabled =
+    org.isPending ||
+    !orgMatchesSlug ||
+    !entity.ready ||
+    filteredEntries.length === 0;
+  useEffect(() => {
+    setExportAnnouncement(null);
+  }, [deferredSearchQuery, sourceFilter, from, to, rows.length]);
+  const resetFilters = () => {
+    setSearchQuery('');
+    setSourceFilter('all');
+    setFrom('');
+    setTo('');
+    setExportAnnouncement(null);
+  };
+  const handleExportCsv = () => {
+    if (exportDisabled) return;
+    const csv = buildJournalCsv({
+      entries: filteredEntries,
+      currency: effectiveCurrency,
+      isPartial: hasMore,
+      labels: {
+        headers: {
+          entryDate: t('csv.headers.entryDate'),
+          reference: t('csv.headers.reference'),
+          sourceType: t('csv.headers.sourceType'),
+          status: t('csv.headers.status'),
+          description: t('csv.headers.description'),
+          accountCode: t('csv.headers.accountCode'),
+          accountName: t('csv.headers.accountName'),
+          party: t('csv.headers.party'),
+          currency: t('csv.headers.currency'),
+          debit: t('csv.headers.debit'),
+          credit: t('csv.headers.credit'),
+        },
+        sourceTypes: {
+          invoices: t('csv.sourceTypes.invoices'),
+          vouchers: t('csv.sourceTypes.vouchers'),
+          manual: t('csv.sourceTypes.manual'),
+          opening: t('csv.sourceTypes.opening'),
+          reversals: t('csv.sourceTypes.reversals'),
+          other: t('csv.sourceTypes.other'),
+        },
+        status: {
+          posted: t('csv.status.posted'),
+          reversal: t('csv.status.reversal'),
+          reversed: t('csv.status.reversed'),
+          reversalPending: t('csv.status.reversalPending'),
+          voided: t('csv.status.voided'),
+        },
+        partialRowLabel: t('csv.partialRowLabel'),
+        partialNotice: t('csv.partialNotice', {
+          exported: filteredEntries.length,
+          lines: summary.lineCount,
+          loaded: rows.length,
+        }),
+      },
+    });
+    const filename = journalCsvFilename({
+      orgSlug: slug,
+      source: sourceFilter,
+      from,
+      to,
+      partial: hasMore,
+    });
+    if (downloadJournalCsv(filename, csv)) {
+      setExportAnnouncement(
+        hasMore
+          ? t('summary.exportedPartial', { count: filteredEntries.length, loaded: rows.length, lines: summary.lineCount })
+          : t('summary.exported', { count: filteredEntries.length, lines: summary.lineCount }),
+      );
+    }
+  };
+  const liveStatusText = !journal.isPending && !journal.error && rows.length > 0
+    ? exportAnnouncement
+      ?? (hasMore
+        ? t('summary.liveStatusPartial', {
+            shown: filteredEntries.length,
+            loaded: rows.length,
+            lines: summary.lineCount,
+            debit: f.money(summary.totalDebit, effectiveCurrency),
+            credit: f.money(summary.totalCredit, effectiveCurrency),
+          })
+        : t('summary.liveStatus', {
+            shown: filteredEntries.length,
+            total: rows.length,
+            lines: summary.lineCount,
+            debit: f.money(summary.totalDebit, effectiveCurrency),
+            credit: f.money(summary.totalCredit, effectiveCurrency),
+          }))
+    : '';
   const notes = notesInstalled();
 
   const download = async (path: string, filename: string) => {
@@ -260,12 +411,47 @@ export function JournalPage() {
     for (const other of exports) if (other !== chosen) other.reset();
     chosen.mutate();
   };
-  const nothingToExport = (journal.data?.length ?? 0) === 0;
-  // A link to one entry (#entry-<id>) can arrive before the entries do: scroll once they are shown.
+  const nothingToExport = (org.data === undefined || orgMatchesSlug) && rows.length === 0;
+  // A link to one entry (#entry-<id>) can arrive before the entries do or while local filters hide the target:
+  // clear search/source filters once for a newly navigated hash if the target is loaded but hidden, then scroll.
+  const revealEntryById = (targetId: string) => {
+    lastHandledHashRef.current = '';
+    const isLoaded = rows.some((entry) => entry.id === targetId);
+    if (!isLoaded) return;
+    const isVisible = filteredEntries.some((entry) => entry.id === targetId);
+    if (!isVisible) {
+      setSearchQuery('');
+      setSourceFilter('all');
+      return;
+    }
+    lastHandledHashRef.current = `#entry-${targetId}`;
+    document.getElementById(`entry-${targetId}`)?.scrollIntoView({ block: 'start' });
+  };
   useEffect(() => {
-    const hash = window.location.hash;
-    if (journal.data && hash.startsWith('#entry-')) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' });
-  }, [journal.data]);
+    const syncHashTarget = () => {
+      const hash = window.location.hash;
+      if (!hash.startsWith('#entry-') || lastHandledHashRef.current === hash) return;
+      const targetId = hash.slice('#entry-'.length);
+      if (!targetId) return;
+      const isLoaded = rows.some((entry) => entry.id === targetId);
+      if (!isLoaded) return;
+      const isVisible = filteredEntries.some((entry) => entry.id === targetId);
+      if (!isVisible) {
+        setSearchQuery('');
+        setSourceFilter('all');
+        return;
+      }
+      lastHandledHashRef.current = hash;
+      document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' });
+    };
+    const onHashChange = () => {
+      lastHandledHashRef.current = '';
+      syncHashTarget();
+    };
+    syncHashTarget();
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [rows, filteredEntries]);
 
   return (
     <PageCanvas>
@@ -275,6 +461,22 @@ export function JournalPage() {
         info={isGlobalOrg ? t('intl.subtitleInfo') : t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="lg"
+              variant="outline"
+              className="min-h-11 md:min-h-10"
+              disabled={exportDisabled}
+              aria-label={
+                hasMore
+                  ? t('csv.exportPartialAria', { count: filteredEntries.length, loaded: rows.length })
+                  : t('csv.exportAria', { count: filteredEntries.length, lines: summary.lineCount })
+              }
+              onClick={handleExportCsv}
+              data-testid="journal-export-csv"
+            >
+              {hasMore ? t('csv.exportPartial') : t('csv.export')}
+            </Button>
             {/* One primary action; the exports and the year-end and opening-balance actions sit in two menus (#3601). The exports are hidden once the journal is known to be empty: the empty journal says what fills it, and a range being read again keeps the menu in place. */}
             {!(journal.isSuccess && nothingToExport) && (
               <Menu>
@@ -341,23 +543,87 @@ export function JournalPage() {
           variant="embedded"
           className="border-b-0"
           filters={
-            <div className="flex flex-wrap items-end gap-3">
+            <div className="flex w-full flex-wrap items-end gap-3">
+              <label className="min-w-56 flex-1 text-xs sm:max-w-xs">
+                <span className="text-subtle-foreground">{t('filters.searchLabel')}</span>
+                <Input
+                  type="search"
+                  maxLength={JOURNAL_SEARCH_MAX_LENGTH}
+                  aria-label={t('filters.searchLabel')}
+                  placeholder={t('filters.searchPlaceholder')}
+                  className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value.slice(0, JOURNAL_SEARCH_MAX_LENGTH))}
+                  data-testid="journal-search-input"
+                />
+              </label>
               <label className="text-xs">
                 <span className="text-subtle-foreground">{t('from')}</span>
-                <DateInput value={from} onChange={setFrom} className="mt-1 w-44" inputClassName="max-md:min-h-11" />
+                <DateInput value={from} onChange={setFrom} className="mt-1 w-44" inputClassName="max-md:min-h-11 pointer-coarse:min-h-11" />
               </label>
               <label className="text-xs">
                 <span className="text-subtle-foreground">{t('to')}</span>
-                <DateInput value={to} onChange={setTo} className="mt-1 w-44" inputClassName="max-md:min-h-11" />
+                <DateInput value={to} onChange={setTo} className="mt-1 w-44" inputClassName="max-md:min-h-11 pointer-coarse:min-h-11" />
               </label>
             </div>
           }
-          hasActiveFilters={Boolean(from || to)}
-          onClearAll={() => {
-            setFrom('');
-            setTo('');
-          }}
-          clearLabel={t('clearFilter')}
+          activeChips={
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div
+                role="group"
+                aria-label={t('filters.sourceLabel')}
+                className="flex flex-wrap items-center gap-1.5"
+                data-testid="journal-source-chips"
+              >
+                {JOURNAL_SOURCE_FILTERS.filter(
+                  (key) => key !== 'other' || sourceCounts.other > 0 || sourceFilter === 'other',
+                ).map((key) => {
+                  const active = sourceFilter === key;
+                  const count = sourceCounts[key];
+                  const label =
+                    key === 'all'
+                      ? t('filters.sourceAll', { count })
+                      : key === 'invoices'
+                        ? t('filters.sourceInvoices', { count })
+                        : key === 'vouchers'
+                          ? t('filters.sourceVouchers', { count })
+                          : key === 'manual'
+                            ? t('filters.sourceManual', { count })
+                            : key === 'opening'
+                              ? t('filters.sourceOpening', { count })
+                              : key === 'reversals'
+                                ? t('filters.sourceReversals', { count })
+                                : t('filters.sourceOther', { count });
+                  return (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="sm"
+                      variant={active ? 'default' : 'outline'}
+                      aria-pressed={active}
+                      className="max-md:min-h-11 pointer-coarse:min-h-11 tabular-nums focus-visible:ring-2"
+                      onClick={() => setSourceFilter(key)}
+                      data-testid={`journal-source-chip-${key}`}
+                    >
+                      {label}
+                    </Button>
+                  );
+                })}
+              </div>
+              {hasActiveFilters && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="max-md:min-h-11 pointer-coarse:min-h-11"
+                  onClick={resetFilters}
+                  data-testid="journal-reset-filters"
+                >
+                  {t('filters.reset')}
+                </Button>
+              )}
+            </div>
+          }
         />
       </Card>
       {!isGlobalOrg && (
@@ -372,6 +638,73 @@ export function JournalPage() {
             )}
           </ErrorText>
         </div>
+      )}
+      {!journal.isPending && !journal.error && rows.length > 0 && (
+        <>
+          <p className="sr-only" role="status" aria-live="polite" data-testid="journal-live-status">
+            {liveStatusText}
+          </p>
+          <section
+            aria-label={hasMore ? t('summary.partialLabel') : t('summary.label')}
+            className="accounting-panel-reveal mb-4 rounded-lg border border-border bg-muted/25 px-4 py-3"
+            data-testid="journal-summary-strip"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+              <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-xs text-subtle-foreground">{t('summary.entries')}</dt>
+                  <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="journal-summary-entries">
+                    {f.number(summary.entryCount)}
+                  </dd>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-xs text-subtle-foreground">{t('summary.lines')}</dt>
+                  <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="journal-summary-lines">
+                    {f.number(summary.lineCount)}
+                  </dd>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-xs text-subtle-foreground">{t('summary.totalDebit')}</dt>
+                  <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="journal-summary-debit">
+                    {f.money(summary.totalDebit, effectiveCurrency)}
+                  </dd>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-xs text-subtle-foreground">{t('summary.totalCredit')}</dt>
+                  <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="journal-summary-credit">
+                    {f.money(summary.totalCredit, effectiveCurrency)}
+                  </dd>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-xs text-subtle-foreground">{t('summary.balance')}</dt>
+                  <dd data-testid="journal-summary-balance">
+                    {summary.isBalanced ? (
+                      <Badge variant="success" className="accounting-status-badge">
+                        {t('summary.balanced')}
+                      </Badge>
+                    ) : (
+                      <Badge variant="warning" className="accounting-status-badge tabular-nums">
+                        {t('summary.unbalanced', { diff: f.money(summary.difference, effectiveCurrency) })}
+                      </Badge>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+              <p className="text-xs text-subtle-foreground tabular-nums" data-testid="journal-summary-showing">
+                {hasMore
+                  ? t('summary.showingPartial', { shown: filteredEntries.length, loaded: rows.length })
+                  : t('summary.showing', { shown: filteredEntries.length, total: rows.length })}
+              </p>
+            </div>
+            {hasMore && (
+              <p className="mt-1.5 text-xs text-subtle-foreground" data-testid="journal-summary-partial-disclosure">
+                {totalCount !== undefined
+                  ? t('summary.partialNoteTotal', { loaded: rows.length, total: totalCount })
+                  : t('summary.partialNote', { loaded: rows.length })}
+              </p>
+            )}
+          </section>
+        </>
       )}
       {journal.isPending ? (
         <div aria-busy="true" className="accounting-shimmer space-y-3" data-testid="journal-skeleton">
@@ -401,7 +734,7 @@ export function JournalPage() {
         <div className="accounting-panel-reveal">
           <LoadError error={journal.error} refetch={journal.refetch} isFetching={journal.isFetching} />
         </div>
-      ) : (journal.data?.length ?? 0) === 0 ? (
+      ) : rows.length === 0 ? (
         // A date range that matches nothing says so; an empty journal says what fills it (#1256).
         from || to ? (
           <div className="accounting-panel-reveal" role="status" aria-live="polite" data-testid="journal-live-status">
@@ -424,147 +757,170 @@ export function JournalPage() {
         )
       ) : (
         <div className="space-y-3">
-          <div className="accounting-table-region accounting-entry-reveal">
-            <ul className="space-y-3">
-              {journal.data?.map((entry) => (
-                <li key={entry.id}>
-                  <Card className="ludy-cv-card block p-4">
-                    <div id={`entry-${entry.id}`} className="flex scroll-mt-4 flex-wrap items-baseline justify-between gap-2">
-                      <p className="text-sm font-medium text-foreground">{entry.description}</p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {entry.sourceType === OPENING_BALANCE_SOURCE && <Badge variant="secondary" className="accounting-status-badge">{ob('badge')}</Badge>}
-                        {entry.voucher && <Badge variant="secondary" className="accounting-status-badge">{entry.voucher.code}</Badge>}
-                        {entry.document?.direction === 'sale' && <Badge variant="secondary" className="accounting-status-badge">{t('saleBadge')}</Badge>}
-                        {entry.reverses && <Badge variant="secondary" className="accounting-status-badge">{t('reversalBadge')}</Badge>}
-                        {entry.reversedBy && <Badge variant="warning" className="accounting-status-badge">{t('reversedBadge')}</Badge>}
-                        {entry.pendingReversalId && !entry.reversedBy && <Badge variant="secondary" className="accounting-status-badge">{t('reversalPendingBadge')}</Badge>}
-                        {entry.document?.voided && <Badge variant="destructive" className="accounting-status-badge">{t('documentVoided')}</Badge>}
-                        <p className="text-xs text-subtle-foreground">{f.date(entry.entryDate)}</p>
+          {filteredEntries.length === 0 ? (
+            <div className="accounting-panel-reveal" data-testid="journal-filtered-empty">
+              <Empty
+                title={t('filters.empty')}
+                hint={t('filters.emptyHint')}
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="max-md:min-h-11 pointer-coarse:min-h-11"
+                    onClick={resetFilters}
+                    data-testid="journal-filtered-empty-reset"
+                  >
+                    {t('filters.reset')}
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            <div className="accounting-table-region accounting-entry-reveal">
+              <ul className="space-y-3">
+                {filteredEntries.map((entry) => (
+                  <li key={entry.id}>
+                    <Card className="ludy-cv-card block p-4">
+                      <div id={`entry-${entry.id}`} className="flex scroll-mt-4 flex-wrap items-baseline justify-between gap-2">
+                        <p className="text-sm font-medium text-foreground">{entry.description}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {entry.sourceType === OPENING_BALANCE_SOURCE && <Badge variant="secondary" className="accounting-status-badge">{ob('badge')}</Badge>}
+                          {entry.voucher && <Badge variant="secondary" className="accounting-status-badge">{entry.voucher.code}</Badge>}
+                          {entry.document?.direction === 'sale' && <Badge variant="secondary" className="accounting-status-badge">{t('saleBadge')}</Badge>}
+                          {entry.reverses && <Badge variant="secondary" className="accounting-status-badge">{t('reversalBadge')}</Badge>}
+                          {entry.reversedBy && <Badge variant="warning" className="accounting-status-badge">{t('reversedBadge')}</Badge>}
+                          {entry.pendingReversalId && !entry.reversedBy && <Badge variant="secondary" className="accounting-status-badge">{t('reversalPendingBadge')}</Badge>}
+                          {entry.document?.voided && <Badge variant="destructive" className="accounting-status-badge">{t('documentVoided')}</Badge>}
+                          <p className="text-xs text-subtle-foreground">{f.date(entry.entryDate)}</p>
+                        </div>
                       </div>
-                    </div>
-                    {/* A replacement or an adjustment invoice and the one it corrects (#916). */}
-                    {entry.document && <InvoiceCorrections corrects={entry.document.corrects} correctedBy={entry.document.correctedBy} />}
-                    {/* The reversal link both ways (#138); it scrolls to the other entry when it is in the range shown. */}
-                    {(entry.reverses || entry.reversedBy) && (
-                      <p className="mt-1 text-xs">
-                        {entry.reverses && (
-                          <a
-                            href={`#entry-${entry.reverses.id}`}
-                            className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                          >
-                            {t('reversesLink', { date: f.date(entry.reverses.entryDate) })}
-                          </a>
-                        )}
-                        {entry.reversedBy && (
-                          <a
-                            href={`#entry-${entry.reversedBy.id}`}
-                            className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                          >
-                            {t('reversedByLink', { date: f.date(entry.reversedBy.entryDate) })}
-                          </a>
-                        )}
-                      </p>
-                    )}
-                    {/* The lines (#3601, #7887): semantic @ludy/ui Table with account, Debit, and Credit columns. */}
-                    <Table
-                      container={{
-                        className: 'mt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                        role: 'group',
-                        tabIndex: 0,
-                        'aria-label': t('linesOf', { name: entry.description }),
-                      }}
-                      className="[&_td]:whitespace-normal"
-                      aria-label={t('linesOf', { name: entry.description })}
-                    >
-                      <TableHeader>
-                        <TableRow className="text-xs text-subtle-foreground hover:bg-transparent">
-                          <TableHead scope="col" className="h-auto pb-1 pr-3 pl-0 font-medium text-subtle-foreground">
-                            {t('account')}
-                          </TableHead>
-                          <TableHead scope="col" className="h-auto w-36 pb-1 px-2 text-right font-medium text-subtle-foreground">
-                            {t('debit')}
-                          </TableHead>
-                          <TableHead scope="col" className="h-auto w-36 pb-1 pr-0 pl-2 text-right font-medium text-subtle-foreground">
-                            {t('credit')}
-                          </TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {entry.lines.map((l) => (
-                          <TableRow key={l.lineNo}>
-                            <TableCell className="py-1 pr-3 pl-0 text-sm text-muted-foreground">
-                              <span className="font-mono text-foreground">{l.accountCode}</span> {l.accountName}
-                            </TableCell>
-                            <TableCell className="w-36 py-1 px-2 text-right text-sm text-foreground tabular-nums">
-                              {isZeroAmount(l.debit) ? '' : f.money(l.debit)}
-                            </TableCell>
-                            <TableCell className="w-36 py-1 pr-0 pl-2 text-right text-sm text-foreground tabular-nums">
-                              {isZeroAmount(l.credit) ? '' : f.money(l.credit)}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                    {/* The open form stays until it is closed, so its confirmation (with the proposal link) is still shown once
-                        the entry reports the request as pending. */}
-                    {reversing === entry.id ? (
-                      <ReversalForm entry={entry} slug={slug} onClose={() => setReversing(null)} />
-                    ) : (
-                      <>
-                        {/* A reversal waiting for approval (#204, #254): the server refuses another request, so none is
-                            offered; the proposal is one click away. */}
-                        {entry.pendingReversalId && !entry.reversedBy && (
-                          <p className="mt-2 text-right text-xs">
-                            <Link
-                              to="/$slug/inbox/$id"
-                              params={{ slug, id: entry.pendingReversalId }}
+                      {/* A replacement or an adjustment invoice and the one it corrects (#916). */}
+                      {entry.document && <InvoiceCorrections corrects={entry.document.corrects} correctedBy={entry.document.correctedBy} />}
+                      {/* The reversal link both ways (#138); it scrolls to the other entry when it is in the range shown. */}
+                      {(entry.reverses || entry.reversedBy) && (
+                        <p className="mt-1 text-xs">
+                          {entry.reverses && (
+                            <a
+                              href={`#entry-${entry.reverses.id}`}
+                              onClick={() => revealEntryById(entry.reverses!.id)}
                               className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
                             >
-                              {t('reversalPendingLink')}
-                            </Link>
-                          </p>
-                        )}
-                        {canEnterVoucher(org.data?.role) && isCopyableJournalEntry(entry) && (
-                          <div className="mt-2 flex justify-end">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="border border-transparent hover:border-border focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                              onClick={() => {
-                                setEntering(false);
-                                setCopying({ id: entry.id, copy: journalCopyOf(entry) });
-                              }}
-                              data-testid="journal-copy"
+                              {t('reversesLink', { date: f.date(entry.reverses.entryDate) })}
+                            </a>
+                          )}
+                          {entry.reversedBy && (
+                            <a
+                              href={`#entry-${entry.reversedBy.id}`}
+                              onClick={() => revealEntryById(entry.reversedBy!.id)}
+                              className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
                             >
-                              {t('copy')}
-                            </Button>
-                          </div>
-                        )}
-                        {canAskReversal(entry, org.data?.role) && (
-                          <div className="mt-2 flex justify-end">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="border border-transparent hover:border-border focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                              onClick={() => setReversing(entry.id)}
-                            >
-                              {t('reverse')}
-                            </Button>
-                          </div>
-                        )}
-                      </>
-                    )}
-                    {notes && <EntryNotes entry={entry} slug={slug} />}
-                  </Card>
-                </li>
-              ))}
-            </ul>
-          </div>
+                              {t('reversedByLink', { date: f.date(entry.reversedBy.entryDate) })}
+                            </a>
+                          )}
+                        </p>
+                      )}
+                      {/* The lines (#3601, #7887): semantic @ludy/ui Table with account, Debit, and Credit columns. */}
+                      <Table
+                        container={{
+                          className: 'mt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          role: 'group',
+                          tabIndex: 0,
+                          'aria-label': t('linesOf', { name: entry.description }),
+                        }}
+                        className="[&_td]:whitespace-normal"
+                        aria-label={t('linesOf', { name: entry.description })}
+                      >
+                        <TableHeader>
+                          <TableRow className="text-xs text-subtle-foreground hover:bg-transparent">
+                            <TableHead scope="col" className="h-auto pb-1 pr-3 pl-0 font-medium text-subtle-foreground">
+                              {t('account')}
+                            </TableHead>
+                            <TableHead scope="col" className="h-auto w-36 pb-1 px-2 text-right font-medium text-subtle-foreground">
+                              {t('debit')}
+                            </TableHead>
+                            <TableHead scope="col" className="h-auto w-36 pb-1 pr-0 pl-2 text-right font-medium text-subtle-foreground">
+                              {t('credit')}
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {entry.lines.map((l) => (
+                            <TableRow key={l.lineNo}>
+                              <TableCell className="py-1 pr-3 pl-0 text-sm text-muted-foreground">
+                                <span className="font-mono text-foreground">{l.accountCode}</span> {l.accountName}
+                              </TableCell>
+                              <TableCell className="w-36 py-1 px-2 text-right text-sm text-foreground tabular-nums">
+                                {isZeroAmount(l.debit) ? '' : f.money(l.debit, effectiveCurrency)}
+                              </TableCell>
+                              <TableCell className="w-36 py-1 pr-0 pl-2 text-right text-sm text-foreground tabular-nums">
+                                {isZeroAmount(l.credit) ? '' : f.money(l.credit, effectiveCurrency)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                      {/* The open form stays until it is closed, so its confirmation (with the proposal link) is still shown once
+                          the entry reports the request as pending. */}
+                      {reversing === entry.id ? (
+                        <ReversalForm entry={entry} slug={slug} onClose={() => setReversing(null)} />
+                      ) : (
+                        <>
+                          {/* A reversal waiting for approval (#204, #254): the server refuses another request, so none is
+                              offered; the proposal is one click away. */}
+                          {entry.pendingReversalId && !entry.reversedBy && (
+                            <p className="mt-2 text-right text-xs">
+                              <Link
+                                to="/$slug/inbox/$id"
+                                params={{ slug, id: entry.pendingReversalId }}
+                                className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                              >
+                                {t('reversalPendingLink')}
+                              </Link>
+                            </p>
+                          )}
+                          {canEnterVoucher(org.data?.role) && isCopyableJournalEntry(entry) && (
+                            <div className="mt-2 flex justify-end">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="border border-transparent hover:border-border focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                                onClick={() => {
+                                  setEntering(false);
+                                  setCopying({ id: entry.id, copy: journalCopyOf(entry) });
+                                }}
+                                data-testid="journal-copy"
+                              >
+                                {t('copy')}
+                              </Button>
+                            </div>
+                          )}
+                          {canAskReversal(entry, org.data?.role) && (
+                            <div className="mt-2 flex justify-end">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="border border-transparent hover:border-border focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                                onClick={() => setReversing(entry.id)}
+                              >
+                                {t('reverse')}
+                              </Button>
+                            </div>
+                          )}
+                        </>
+                      )}
+                      {notes && <EntryNotes entry={entry} slug={slug} />}
+                    </Card>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-3" data-testid="journal-paging">
             <p className="text-sm text-subtle-foreground" role="status" aria-live="polite" data-testid="journal-shown">
-              {total.data ? t('shown', { shown: String(journal.data?.length ?? 0), total: String(total.data.total) }) : t('shownCount', { shown: String(journal.data?.length ?? 0) })}
+              {totalCount !== undefined ? t('shown', { shown: String(rows.length), total: String(totalCount) }) : t('shownCount', { shown: String(rows.length) })}
             </p>
-            {pages.hasNextPage && (total.data === undefined || (journal.data?.length ?? 0) < total.data.total) && (
+            {pages.hasNextPage && (totalCount === undefined || rows.length < totalCount) && (
               <Button type="button" variant="outline" className="min-h-11" loading={pages.isFetchingNextPage} onClick={() => void pages.fetchNextPage()} data-testid="journal-more">
                 {t('showMore')}
               </Button>
