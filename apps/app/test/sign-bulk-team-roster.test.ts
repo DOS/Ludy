@@ -189,13 +189,12 @@ describe('bulk-team-roster pure helpers (#12485)', () => {
     });
     expect(validation.invalidRows).toBe(0);
     expect(validation.validRecipients).toHaveLength(3);
-    expect(validation.validRecipients[0]).toMatchObject({
-      rowIndex: 1,
+    expect(validation.validRecipients[0]).toEqual({
       name: 'Nguyễn Văn Ân',
       email: 'owner@example.com',
-      crmPartyId: null,
       mergeValues: { phong_ban: 'Ban Giám Đốc' },
     });
+    expect(validation.validRecipients[0]?.crmPartyId).toBeUndefined();
   });
 });
 
