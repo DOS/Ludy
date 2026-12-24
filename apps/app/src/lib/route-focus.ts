@@ -26,17 +26,18 @@ if (typeof window !== 'undefined') {
   );
 }
 
-/** The focus goes to the screen's heading (or <main>), unless the screen already put it in its own content (#1230) or opened a modal dialog (#3673). */
-export function moveFocusToScreen(main: HTMLElement | null): void {
-  if (!main) return;
+/** The focus goes to the screen's heading (or <main>), unless the screen already put it in its own content (#1230) or opened a modal dialog (#3673). Returns true when focus landed on a screen heading or stayed on an in-screen control. */
+export function moveFocusToScreen(main: HTMLElement | null): boolean {
+  if (!main) return false;
   const doc = main.ownerDocument;
-  if (hasOpenModalDialog(doc)) return;
+  if (hasOpenModalDialog(doc)) return true;
   const active = doc.activeElement;
-  if (active && active !== doc.body && active !== main && main.contains(active)) return;
+  if (active && active !== doc.body && active !== main && main.contains(active)) return true;
   const heading = main.querySelector<HTMLElement>('h1');
   const target = heading ?? main;
   if (target !== main && !target.hasAttribute('tabindex')) target.tabIndex = -1;
   target.focus();
+  return heading !== null;
 }
 
 /** What the screen-name live region shows: `seq` changes with every announcement, so the same name twice is read twice. */
@@ -76,12 +77,14 @@ export function useRouteFocus(main: RefObject<HTMLElement | null>): RouteAnnounc
       moveFocusToScreen(main.current);
     };
     const announce = () => {
+      if (main.current?.querySelector('[data-testid="route-pending-skeleton"]')) return;
       const name = currentScreenName();
       if (!name) return;
       say(name);
       if (movedToScreen) return;
-      movedToScreen = true;
-      moveFocusToScreen(main.current);
+      if (moveFocusToScreen(main.current)) {
+        movedToScreen = true;
+      }
     };
     announce();
     const unsubscribe = subscribeScreenName(announce);

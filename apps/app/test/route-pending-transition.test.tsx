@@ -78,7 +78,7 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
 
   it('renders accessible RoutePendingSkeleton markup with reduced-motion support', () => {
     const html = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={viMessages}>
+      <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={viMessages}>
         <RoutePendingSkeleton />
       </IntlProvider>,
     );
@@ -94,6 +94,9 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
   it('unmounts route A into RoutePendingSkeleton once defaultPendingMs elapses, then swaps to route B on resolve', async () => {
     const body = domHarness.installScopedDom();
     vi.stubGlobal('self', globalThis);
+    vi.stubGlobal('scrollTo', () => undefined);
+    vi.stubGlobal('scrollX', 0);
+    vi.stubGlobal('scrollY', 0);
 
     let resolveRouteB!: (mod: { default: () => ReactNode }) => void;
     const routeBPromise = new Promise<{ default: () => ReactNode }>((resolve) => {
@@ -104,7 +107,7 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
 
     const rootRoute = createRootRoute({
       component: () => (
-        <IntlProvider locale="vi" messages={viMessages}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={viMessages}>
           <Outlet />
         </IntlProvider>
       ),
@@ -165,6 +168,9 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
   it('preloads pinned AppRail shortcuts on hover/focus after ROUTE_PREFETCH_DELAY_MS and cancels on early leave/blur', async () => {
     const body = domHarness.installScopedDom();
     vi.stubGlobal('self', globalThis);
+    vi.stubGlobal('scrollTo', () => undefined);
+    vi.stubGlobal('scrollX', 0);
+    vi.stubGlobal('scrollY', 0);
 
     const pinnedInbox: NavItem = {
       to: '/$slug/social/inbox',
@@ -186,7 +192,7 @@ describe('RoutePendingSkeleton and router pending defaults (#12395)', () => {
 
     const rootRoute = createRootRoute({
       component: () => (
-        <IntlProvider locale="vi" messages={viMessages}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={viMessages}>
           <AppRail
             slug="acme"
             apps={mockApps}
