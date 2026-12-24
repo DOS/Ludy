@@ -284,8 +284,8 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.staff_expense_claim
-         (org_id, legal_entity_id, employee_id, category, expense_on, amount, status, settlement_mode, settlement_month, created_by)
-       VALUES ($1, $2, $3, 'transport_grab', '2026-09-12', '250000', 'approved', 'payroll_reimbursement', '2026-09', $4)`,
+         (org_id, legal_entity_id, employee_id, category, expense_on, amount, status, settlement_mode, settlement_month, settled_at, created_by)
+       VALUES ($1, $2, $3, 'transport_grab', '2026-09-12', '250000', 'approved', 'payroll_reimbursement', '2026-09', now(), $4)`,
       [o.orgId, o.legalEntityId, empComplete.employeeId, o.owner],
     );
 
@@ -959,8 +959,8 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     // 4. Stage 6B expenseReimbursement manual override on empA (without overriding retroPay) subtracts empA's pending expense.
     await adminPool.query(
       `INSERT INTO ludy_hr.staff_expense_claim
-         (org_id, legal_entity_id, employee_id, category, expense_on, amount, status, settlement_mode, settlement_month, created_by)
-       VALUES ($1, $2, $3, 'client_hospitality', '2026-10-15', '400000', 'approved', 'payroll_reimbursement', '2026-10', $4)`,
+         (org_id, legal_entity_id, employee_id, category, expense_on, amount, status, settlement_mode, settlement_month, settled_at, created_by)
+       VALUES ($1, $2, $3, 'client_hospitality', '2026-10-15', '400000', 'approved', 'payroll_reimbursement', '2026-10', now(), $4)`,
       [o.orgId, o.legalEntityId, empA.employeeId, o.owner],
     );
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
