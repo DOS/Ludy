@@ -2307,6 +2307,20 @@ export const jobPayChangeBriefRead = defineQuery({
       if (trimmed && trimmed !== HR_ERASED_NAME) forbidden.add(trimmed);
     }
 
+    const beforeIsPiece = preview.before.payBasis === 'piece_rate';
+    const afterIsPiece = preview.after.payBasis === 'piece_rate';
+    // Piece-rate preview runs with pieceCount=1 plus monthly allowances; compare raw per-piece rates alone.
+    const grossBefore = beforeIsPiece ? (preview.before.pieceRate ?? beforeCalc.breakdown.pay.baseWage) : preview.before.gross;
+    const grossAfter = afterIsPiece ? (preview.after.pieceRate ?? afterCalc.breakdown.pay.baseWage) : preview.after.gross;
+    const payDeltaPct =
+      beforeIsPiece !== afterIsPiece
+        ? null
+        : beforeIsPiece
+          ? money(grossBefore).gt(0)
+            ? money(grossAfter).minus(grossBefore).div(grossBefore).times(100).toDecimalPlaces(2).toFixed(2)
+            : null
+          : preview.payDeltaPct;
+
     return {
       changeId: saved?.id ?? null,
       lang: input.lang ?? 'vi',
@@ -2331,15 +2345,13 @@ export const jobPayChangeBriefRead = defineQuery({
         hasPayChange: preview.hasPayChange,
         previousPayBasis: preview.before.payBasis,
         newPayBasis: preview.after.payBasis,
-        grossBefore: preview.before.gross,
-        grossAfter: preview.after.gross,
+        grossBefore,
+        grossAfter,
         netBefore: preview.before.net,
         netAfter: preview.after.net,
         employerCostBefore: preview.before.totalEmployerCost,
         employerCostAfter: preview.after.totalEmployerCost,
-        // One piece and one month or hour of work do not compare.
-        payDeltaPct:
-          (preview.before.payBasis === 'piece_rate') === (preview.after.payBasis === 'piece_rate') ? preview.payDeltaPct : null,
+        payDeltaPct,
         statutory:
           preview.localizationPack === 'vn' && preview.hasPayChange
             ? statutoryFigures(beforeCalc, afterCalc, preview.before.payBasis, preview.after.payBasis)

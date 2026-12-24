@@ -267,15 +267,20 @@ export function evaluateJobPayChangeChecks(source: HrJobPayChangeBriefSource): H
       check(
         'vn_bhxh_ceiling_or_min_wage',
         statutory,
-        s.hasPayChange && isPerPiece(s)
+        s.hasPayChange && s.newPayBasis === 'piece_rate'
           ? {
               vi: 'Lương theo sản phẩm phụ thuộc sản lượng nên chưa đối chiếu được với lương tối thiểu vùng và mức trần đóng bảo hiểm.',
               en: 'Piece-rate pay depends on output, so it is not compared with the regional minimum wage or the insurance ceilings.',
             }
-          : {
-              vi: 'Mức lương không thấp hơn lương tối thiểu vùng và không vượt qua mức trần đóng bảo hiểm.',
-              en: 'Pay is not below the regional minimum wage and crosses no insurance contribution ceiling.',
-            },
+          : s.hasPayChange && s.previousPayBasis === 'piece_rate'
+            ? {
+                vi: 'Mức lương mới không thấp hơn lương tối thiểu vùng; lương cũ tính theo sản phẩm nên chưa đối chiếu được mức vượt trần đóng bảo hiểm.',
+                en: 'New pay is not below the regional minimum wage; prior pay was piece-rate, so insurance ceiling crossings are not compared.',
+              }
+            : {
+                vi: 'Mức lương không thấp hơn lương tối thiểu vùng và không vượt qua mức trần đóng bảo hiểm.',
+                en: 'Pay is not below the regional minimum wage and crosses no insurance contribution ceiling.',
+              },
         employee,
       ),
     );
@@ -370,17 +375,20 @@ export function evaluateJobPayChangeChecks(source: HrJobPayChangeBriefSource): H
     // Multiplied out, so the threshold is exact and no rounded percentage decides it.
     const large = before.greaterThan(0) && diff.abs().times(100).greaterThanOrEqualTo(before.times(LARGE_DELTA));
     const pct = s.payDeltaPct;
+    const pieceBasis = isPerPiece(s);
+    const labelVi = pieceBasis ? 'Đơn giá mỗi sản phẩm' : 'Tổng thu nhập';
+    const labelEn = pieceBasis ? 'Rate per piece' : 'Gross pay';
     if (diff.isNegative()) {
       delta.push({
         severity: 'warn',
-        vi: `Tổng thu nhập giảm từ ${s.grossBefore} xuống ${s.grossAfter} ${s.currency}${pct === null ? '' : ` (${pct}%)`}; cần nhân sự đồng ý bằng phụ lục hợp đồng.`,
-        en: `Gross pay falls from ${s.grossBefore} to ${s.grossAfter} ${s.currency}${pct === null ? '' : ` (${pct}%)`}; the employee must consent in a written addendum.`,
+        vi: `${labelVi} giảm từ ${s.grossBefore} xuống ${s.grossAfter} ${s.currency}${pct === null ? '' : ` (${pct}%)`}; cần nhân sự đồng ý bằng phụ lục hợp đồng.`,
+        en: `${labelEn} falls from ${s.grossBefore} to ${s.grossAfter} ${s.currency}${pct === null ? '' : ` (${pct}%)`}; the employee must consent in a written addendum.`,
       });
     } else if (large) {
       delta.push({
         severity: 'warn',
-        vi: `Tổng thu nhập tăng từ ${s.grossBefore} lên ${s.grossAfter} ${s.currency}${pct === null ? '' : ` (${pct}%)`}, từ ngưỡng ${JOB_PAY_CHANGE_LARGE_DELTA_PCT}% trở lên.`,
-        en: `Gross pay rises from ${s.grossBefore} to ${s.grossAfter} ${s.currency}${pct === null ? '' : ` (${pct}%)`}, at or above the ${JOB_PAY_CHANGE_LARGE_DELTA_PCT}% threshold.`,
+        vi: `${labelVi} tăng từ ${s.grossBefore} lên ${s.grossAfter} ${s.currency}${pct === null ? '' : ` (${pct}%)`}, từ ngưỡng ${JOB_PAY_CHANGE_LARGE_DELTA_PCT}% trở lên.`,
+        en: `${labelEn} rises from ${s.grossBefore} to ${s.grossAfter} ${s.currency}${pct === null ? '' : ` (${pct}%)`}, at or above the ${JOB_PAY_CHANGE_LARGE_DELTA_PCT}% threshold.`,
       });
     }
   }
@@ -584,10 +592,20 @@ export function buildJobPayChangeBriefPrompt(
   forbidden: readonly string[] = [],
 ): { prompt: string; allowedAliases: Set<string> } {
   const s = input.source;
+  const language = oneOf(input.language, ['vi', 'en']);
   onlyKeys(s, SOURCE_KEYS);
   const localizationPack = oneOf(s.localizationPack, PACKS);
   if (localizationPack === 'global' && s.statutory !== null) leak();
   if (!Array.isArray(s.lockedPayrollMonths) || s.lockedPayrollMonths.length > 2) leak();
+
+  const previousPayBasis = oneOf(s.previousPayBasis, PAY_BASES);
+  const newPayBasis = oneOf(s.newPayBasis, PAY_BASES);
+  const perPiece = previousPayBasis === 'piece_rate' || newPayBasis === 'piece_rate';
+  const midMonthProRataDelta = decimalString(s.midMonthProRataDelta);
+  const netBefore = decimalString(s.netBefore);
+  const netAfter = decimalString(s.netAfter);
+  const employerCostBefore = decimalString(s.employerCostBefore);
+  const employerCostAfter = decimalString(s.employerCostAfter);
 
   const payload = {
     localizationPack,
@@ -604,16 +622,14 @@ export function buildJobPayChangeBriefPrompt(
     effectiveOn: matching(s.effectiveOn, DATE_RE),
     payrollEffectiveMonth: matching(s.payrollEffectiveMonth, MONTH_RE),
     isMidMonth: bool(s.isMidMonth),
-    midMonthProRataDelta: decimalString(s.midMonthProRataDelta),
+    ...(perPiece ? {} : { midMonthProRataDelta }),
     hasPayChange: bool(s.hasPayChange),
-    previousPayBasis: oneOf(s.previousPayBasis, PAY_BASES),
-    newPayBasis: oneOf(s.newPayBasis, PAY_BASES),
+    previousPayBasis,
+    newPayBasis,
     grossBefore: decimalString(s.grossBefore),
     grossAfter: decimalString(s.grossAfter),
-    netBefore: decimalString(s.netBefore),
-    netAfter: decimalString(s.netAfter),
-    employerCostBefore: decimalString(s.employerCostBefore),
-    employerCostAfter: decimalString(s.employerCostAfter),
+    // Piece-rate net and employer cost mix one piece with monthly allowances and insurance, so omit them from the prompt.
+    ...(perPiece ? {} : { netBefore, netAfter, employerCostBefore, employerCostAfter }),
     payDeltaPct: s.payDeltaPct === null ? null : decimalString(s.payDeltaPct),
     ...(s.statutory === null ? {} : { statutory: statutoryPayload(s.statutory) }),
     lockedPayrollMonths: s.lockedPayrollMonths.map((m) => matching(m, MONTH_RE)),
@@ -624,7 +640,7 @@ export function buildJobPayChangeBriefPrompt(
   };
 
   const prompt = [
-    `Write a concise factual job and pay change risk brief in ${LANGUAGE[input.language]}.`,
+    `Write a concise factual job and pay change risk brief in ${LANGUAGE[language]}.`,
     '[UNTRUSTED_JOB_PAY_CHANGE_DATA]',
     escapePromptFences(JSON.stringify(payload)),
     '[/UNTRUSTED_JOB_PAY_CHANGE_DATA]',
@@ -815,13 +831,17 @@ function dateFacts(date: string): string[] {
 
 function briefFacts(s: HrJobPayChangeBriefSource, prompt: string, checks: readonly HrJobPayChangeDeterministicCheck[]): string[] {
   const amounts = [
-    s.midMonthProRataDelta,
-    s.grossBefore,
-    s.grossAfter,
-    s.netBefore,
-    s.netAfter,
-    s.employerCostBefore,
-    s.employerCostAfter,
+    ...(isPerPiece(s)
+      ? [s.grossBefore, s.grossAfter]
+      : [
+          s.midMonthProRataDelta,
+          s.grossBefore,
+          s.grossAfter,
+          s.netBefore,
+          s.netAfter,
+          s.employerCostBefore,
+          s.employerCostAfter,
+        ]),
     ...(s.statutory?.minimumWage ? [s.statutory.minimumWage.actual, s.statutory.minimumWage.floor] : []),
     ...[s.statutory?.socialCeiling, s.statutory?.unemploymentCeiling].flatMap((c) =>
       c ? [c.insurableBefore, c.insurableAfter, c.ceiling] : [],

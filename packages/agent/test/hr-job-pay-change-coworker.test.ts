@@ -220,6 +220,42 @@ describe('Ly job and pay change deterministic checks', () => {
     expect(checkOf(piece, 'vn_bhxh_ceiling_or_min_wage').summaryEn).toContain('depends on output');
     expect(buildDeterministicJobPayChangeBrief({ language: 'en', source: piece }).summary).toContain('rate per piece');
 
+    const pieceRaise = vnSource({
+      previousPayBasis: 'piece_rate',
+      newPayBasis: 'piece_rate',
+      grossBefore: '30000',
+      grossAfter: '60000',
+      netBefore: '1030000',
+      netAfter: '1060000',
+      employerCostBefore: '1030000',
+      employerCostAfter: '1060000',
+      payDeltaPct: '100.00',
+      statutory,
+    });
+    const pieceDelta = checkOf(pieceRaise, 'large_compensation_delta');
+    expect(pieceDelta).toMatchObject({ severity: 'warn', count: 1 });
+    expect(pieceDelta.summaryEn).toContain('Rate per piece rises from 30000 to 60000 VND (100.00%)');
+    expect(pieceDelta.summaryVi).toContain('Đơn giá mỗi sản phẩm tăng từ 30000 lên 60000 VND (100.00%)');
+    const piecePrompt = buildJobPayChangeBriefPrompt({ language: 'en', source: pieceRaise }).prompt;
+    expect(piecePrompt).toContain('"grossBefore":"30000"');
+    expect(piecePrompt).toContain('"grossAfter":"60000"');
+    expect(piecePrompt).not.toContain('netBefore');
+    expect(piecePrompt).not.toContain('employerCostAfter');
+    expect(piecePrompt).not.toContain('1060000');
+
+    const fromPieceToMonthly = vnSource({
+      previousPayBasis: 'piece_rate',
+      newPayBasis: 'monthly',
+      grossBefore: '30000',
+      grossAfter: '20000000',
+      payDeltaPct: null,
+      statutory: { minimumWage: { actual: '20000000', floor: '5310000' }, socialCeiling: null, unemploymentCeiling: null },
+    });
+    expect(checkOf(fromPieceToMonthly, 'vn_bhxh_ceiling_or_min_wage')).toMatchObject({ severity: 'info' });
+    expect(checkOf(fromPieceToMonthly, 'vn_bhxh_ceiling_or_min_wage').summaryEn).toContain(
+      'New pay is not below the regional minimum wage',
+    );
+
     const moved = vnSource({ newPayBasis: 'piece_rate', grossAfter: '30000', payDeltaPct: null, statutory });
     const delta = checkOf(moved, 'large_compensation_delta');
     expect(delta).toMatchObject({ severity: 'warn', count: 1 });
@@ -262,6 +298,27 @@ describe('Ly job and pay change brief prompt', () => {
       expect(() => buildJobPayChangeBriefPrompt({ language: 'vi', source })).toThrow(PayrollPromptLeakError);
       await expect(askJobPayChangeBrief({ language: 'vi', source }, { skip: 'off' })).rejects.toThrow(PayrollPromptLeakError);
     }
+    expect(() =>
+      buildJobPayChangeBriefPrompt({ language: 'fr' as unknown as 'vi', source: vnSource() }),
+    ).toThrow(PayrollPromptLeakError);
+    // Piece-rate briefs never allow mixed monthly net/employer cost figures in LLM output.
+    const pieceMixed = vnSource({
+      previousPayBasis: 'piece_rate',
+      newPayBasis: 'piece_rate',
+      grossBefore: '30000',
+      grossAfter: '60000',
+      netBefore: '1030000',
+      netAfter: '1060000',
+      employerCostBefore: '1030000',
+      employerCostAfter: '1060000',
+      payDeltaPct: '100.00',
+      statutory: { minimumWage: null, socialCeiling: null, unemploymentCeiling: null },
+    });
+    const refusedMixed = await askJobPayChangeBrief(
+      { language: 'en', source: pieceMixed },
+      { generate: says('The rate per piece for E1 changes; net pay is 1060000 VND.') },
+    );
+    expect(refusedMixed.ai).toEqual({ ok: false, reason: 'refused' });
   });
 });
 

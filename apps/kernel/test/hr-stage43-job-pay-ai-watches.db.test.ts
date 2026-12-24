@@ -529,6 +529,38 @@ suite('HR Stage 43 S43-2 Ly job and pay change checks, brief and content-free Vy
     });
     expect(piece['vn_bhxh_ceiling_or_min_wage']?.severity).toBe('info');
     expect(piece['large_compensation_delta']?.summaryEn).toContain('piece rate');
+
+    // A piece-rate employee with a recurring monthly allowance compares raw per-piece rates, never rate + allowance.
+    const pieceWorkerId = await o.addEmployee('Piece Worker S43S2', '0', {
+      payBasis: 'piece_rate',
+      pieceRate: '30000',
+    });
+    await o.exec(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: pieceWorkerId,
+      code: 'lunch',
+      label: 'Lunch allowance S43S2',
+      amount: '1000000',
+      taxExemptAmount: '730000',
+      namedInContract: true,
+      calcBasis: 'flat_monthly',
+    });
+    const pieceRaiseBrief = await o.brief({
+      draft: {
+        employeeId: pieceWorkerId,
+        changeKind: 'raise',
+        effectiveOn: '2026-10-01',
+        newPayBasis: 'piece_rate',
+        newPieceRate: '60000',
+      },
+      lang: 'en',
+      checksOnly: true,
+    });
+    const pieceDeltaCheck = pieceRaiseBrief.checks.find((c) => c.code === 'large_compensation_delta');
+    expect(pieceDeltaCheck).toMatchObject({ severity: 'warn', count: 1 });
+    expect(pieceDeltaCheck?.summaryEn).toContain('30000 to 60000 VND (100.00%)');
+    expect(pieceRaiseBrief.summary).toContain('rate per piece goes from 30000 to 60000 VND');
+    expect(pieceRaiseBrief.summary).not.toContain('1030000');
+    expect(pieceRaiseBrief.summary).not.toContain('1060000');
     // A department `create` would refuse is refused here with the same code.
     const transfer = (newDepartmentId: string) =>
       checks({ employeeId, changeKind: 'transfer', effectiveOn: '2026-10-01', newDepartmentId });
