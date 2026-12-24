@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // End-to-end PostgreSQL 17 + crove-extract + oRPC integration & strict author-only isolation tests
 // for Wave 43-CA Step 1 (#12483): Per-Member Personal Remote Signing CA (ludy_sign.member_ca_connection).
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
@@ -154,29 +154,23 @@ suite('eSign Wave 43-CA Step 1: Per-member personal Remote Signing CA isolation 
   }
 
   async function createSealedEnvelope(creator: Account): Promise<string> {
-    const storageKey = `org/${org.orgId}/sign/member-ca-${randomUUID()}.pdf`;
-    const generation = await store.put(storageKey, validPdfBytes);
-    const sha256 = createHash('sha256').update(validPdfBytes).digest('hex');
-
-    const adminClient = new pg.Client({ connectionString: adminUrl });
-    await adminClient.connect();
-    let fileId: string;
-    try {
-      const fileRes = await adminClient.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.file (org_id, filename, content_type, byte_size, storage_key, generation, sha256, source, created_by)
-         VALUES ($1::uuid, 'labor-contract.pdf', 'application/pdf', $2, $3, $4, $5, 'sign_source', $6::uuid)
-         RETURNING id`,
-        [org.orgId, validPdfBytes.byteLength, storageKey, generation, sha256, creator.userId],
-      );
-      fileId = fileRes.rows[0]!.id;
-    } finally {
-      await adminClient.end();
-    }
+    const form = new FormData();
+    form.append('file', new File([Buffer.from(validPdfBytes)], 'labor-contract.pdf', { type: 'application/pdf' }));
+    form.append('purpose', 'sign_document');
+    const uploadRes = await app.request('/api/files', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${await tokenFor(creator)}`, 'x-ludy-org': org.slug },
+      body: form,
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploaded = (await uploadRes.json()) as { files: Array<{ fileId: string }> };
+    const fileId = uploaded.files[0]!.fileId;
 
     const envRes = await rpc<{ envelopeId: string }>('sign/envelope/create', creator, {
       title: 'Hop dong lao dong ca nhan 12483',
       sourceFileId: fileId,
       routingMode: 'parallel',
+      sourceKind: 'standalone',
       idempotencyKey: randomUUID(),
     });
     expect(envRes.status).toBe(200);

@@ -1049,6 +1049,11 @@ BEGIN
   DELETE FROM ludy_hr.payroll_employment e WHERE e.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_employment', v_n);
+  -- ludy_kernel.tax_profile_purge_gate() (BEFORE DELETE trigger a_tax_profile_purge_gate) checks the exact
+  -- PG_CONTEXT caller frame for the statement below: keep `DELETE FROM ludy_kernel.tax_profile tp WHERE tp.org_id = v_org;`
+  -- verbatim inside the ludy.org_purge window (covered by books-regime-write-path.db.test.ts).
+  -- Pin lc_messages to 'C' when running as superuser so non-English server locales do not translate PG_CONTEXT
+  -- frames (#6293), then restore the prior lc_messages value immediately after.
   v_prev_lc_messages := pg_catalog.current_setting('lc_messages', true);
   v_pin_lc_messages := coalesce(v_prev_lc_messages, '') NOT IN ('C', 'POSIX')
     AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER AND r.rolsuper);
