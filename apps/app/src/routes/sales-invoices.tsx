@@ -1370,9 +1370,28 @@ export function DraftDeleteAction({ draft, pending, isInternational = false, onD
 
 // Asking to issue a draft (ADR-0044 point 3): the request is made here and the approval is an owner's or an admin's, who may be the one asking when nobody else can
 // approve (the one-person path). The approval needs a fresh second factor; where another person must approve, the request waits in the Inbox.
-export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canApprove: boolean }) {
+export function IssueAction({
+  draft,
+  canApprove,
+  bookCurrency,
+}: {
+  draft: EInvoiceDraftSummary;
+  canApprove: boolean;
+  bookCurrency?: string | undefined;
+}) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
+  const { slug } = useParams({ strict: false }) as { slug?: string };
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug =
+    slug === undefined
+      ? true
+      : !org.isPending && org.data !== undefined && (org.data.slug === undefined || org.data.slug === slug);
+  const resolvedBookCurrency = orgMatchesSlug
+    ? normalizeOrgCurrency(bookCurrency ?? org.data?.baseCurrency ?? orgCurrency)
+    : 'VND';
+  const issueCurrency = resolveSalesInvoiceCurrency(draft.currency, resolvedBookCurrency);
   const [requestKey] = useState(() => crypto.randomUUID());
   const [approveKey] = useState(() => crypto.randomUUID());
   const [proposalId, setProposalId] = useState<string | null>(null);
@@ -1406,11 +1425,19 @@ export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary
           {/* An issued invoice cannot be edited or taken back, so the button asks first, naming the buyer and the total (#8169). */}
           <ConfirmDialog
             disabled={busy}
-            title={t('issueConfirm.title', { total: f.money(draft.total, 'VND') })}
+            title={t('issueConfirm.title', { total: f.money(draft.total, issueCurrency) })}
             description={t('issueConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
             confirm={t('issueConfirm.yes')}
             cancel={t('issueConfirm.keep')}
-            render={<Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} data-testid="invoice-issue-button" title={t('issueHint')} />}
+            render={
+              <Button
+                size="sm"
+                className="min-h-11 min-w-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-8"
+                loading={busy}
+                data-testid="invoice-issue-button"
+                title={t('issueHint')}
+              />
+            }
             onConfirm={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())}
           >
             {t('issue')}
@@ -1420,7 +1447,7 @@ export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary
           </InfoPopover>
         </div>
       )}
-      {stepUp && proposalId !== null && <StepUpPrompt action={t('issueStepUp', { total: f.money(draft.total, 'VND') })} onVerified={() => approve.mutate(proposalId)} onCancel={() => approve.reset()} />}
+      {stepUp && proposalId !== null && <StepUpPrompt action={t('issueStepUp', { total: f.money(draft.total, issueCurrency) })} onVerified={() => approve.mutate(proposalId)} onCancel={() => approve.reset()} />}
       {notice === 'awaiting' && <p role="status" aria-live="polite" className="text-xs text-subtle-foreground" data-testid="invoice-issue-awaiting">{t('issueAwaiting')}</p>}
       {notice === 'sent' && <p role="status" aria-live="polite" className="text-xs text-subtle-foreground" data-testid="invoice-issue-sent">{t('issueSent')}</p>}
       {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
@@ -1523,8 +1550,10 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const entity = useChosenEntity();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug =
+    !org.isPending && org.data !== undefined && (org.data.slug === undefined || org.data.slug === slug);
   const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
-  const defaultCurrency = isGlobalOrg
+  const defaultCurrency = orgMatchesSlug
     ? normalizeOrgCurrency(org.data?.baseCurrency ?? orgCurrency)
     : 'VND';
   const booksEffective = useQuery({
@@ -1541,7 +1570,6 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const canSync = org.data?.role === 'owner' || org.data?.role === 'admin';
   // Owners and admins approve an issue (the one who asked too, when nobody else can); a member asks and an approver decides in the Inbox.
   const canApprove = canSync;
-  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
   const vnEinvoiceQueriesEnabled = !org.isPending && orgMatchesSlug && !isGlobalOrg;
   const status = useQuery({ ...orpc.einvoice.status.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
   const seriesQuery = useQuery({ ...orpc.einvoice.series.list.queryOptions(), enabled: vnEinvoiceQueriesEnabled });
@@ -2152,7 +2180,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                 {!isGlobalOrg && canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && !d.replaced && <NoticeAction key={`notice-${d.id}`} draft={d} />}
                 {!isGlobalOrg && canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && <CorrectionAction key={`${d.id}:${d.updatedAt}`} draft={d} onStarted={(draftId) => void open(draftId)} />}
                 {/* Issuing needs a provider this deployment has switched on: with none, the request would be approved and nothing would send it. */}
-                {!isGlobalOrg && canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} />}
+                {!isGlobalOrg && canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} bookCurrency={defaultCurrency} />}
               </TableCell>
               <TableCell className="text-right">
                 <span className="flex flex-wrap items-center justify-end gap-1">
