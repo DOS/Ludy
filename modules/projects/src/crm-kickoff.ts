@@ -620,7 +620,7 @@ export const projectCreateFromCrmQuote = defineCommand({
         : [];
     const netLineAmounts =
       selectedQuoteLines.length > 0
-        ? allocatePromoDiscountAcrossLines(selectedQuoteLines, quote.promoDiscountAmount, budgetCurrency)
+        ? allocatePromoDiscountAcrossLines(selectQuoteItemLines(quote), quote.promoDiscountAmount, budgetCurrency)
         : new Map<number, string>();
 
     if (input.createMilestonesFromLines === true) {

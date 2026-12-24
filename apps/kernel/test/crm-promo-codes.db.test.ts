@@ -401,6 +401,14 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       { quoteId: revDraft.id, version: revDraft.version, code: 'ONCE10' },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
+    // While the revision draft temporarily shares the single-use slot (redemption_count = 2 > max_total_uses = 1),
+    // editing non-cap fields like name must still succeed without spuriously failing PROMO_CAP_BELOW_USED.
+    const renamedWhileRevising = await rt.execute<PromoCodeSummary>(
+      'crm.promo_code.update',
+      { promoCodeId: singleUse.id, name: 'Giảm 10% dùng 1 lần (đã đổi tên)' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(renamedWhileRevising.name).toBe('Giảm 10% dùng 1 lần (đã đổi tên)');
     const sentV2 = await rt.execute<QuoteSent>(
       'crm.quote.send',
       { quoteId: revWithPromo.id, version: revWithPromo.version, via: 'link' },
@@ -464,6 +472,78 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
     });
     const milestoneSum = msRows.reduce((acc, v) => acc.plus(money(v)), money('0'));
     expect(milestoneSum.toFixed()).toBe('1800000');
+
+    // Partial selectedLineNos must allocate the promo across ALL accepted quote lines first (900,000 each, not 800,000 on the single chosen line).
+    await rt.execute<PromoCodeSummary>(
+      'crm.promo_code.create',
+      {
+        code: 'PARTIAL10',
+        name: 'Giảm 10% chọn dòng',
+        discountKind: 'percent',
+        discountValue: '10',
+        currency: 'VND',
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const partialDraft = await rt.execute<Quote>(
+      'crm.quote.save',
+      { dealId: org.dealId, lines: [] },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const partialSaved = await rt.execute<Quote>(
+      'crm.quote.save',
+      {
+        quoteId: partialDraft.id,
+        version: partialDraft.version,
+        validUntil: '2031-12-31',
+        lines: [
+          { kind: 'item', description: 'Hạng mục A', unit: 'gói', quantity: '1', unitPrice: '1000000', vatRate: '10%' },
+          { kind: 'item', description: 'Hạng mục B', unit: 'gói', quantity: '1', unitPrice: '1000000', vatRate: '10%' },
+        ],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const partialWithPromo = await rt.execute<Quote>(
+      'crm.quote.apply_promo',
+      { quoteId: partialSaved.id, version: partialSaved.version, code: 'PARTIAL10' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const partialSent = await rt.execute<QuoteSent>(
+      'crm.quote.send',
+      { quoteId: partialWithPromo.id, version: partialWithPromo.version, via: 'link' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    await rt.execute<QuoteDecided>(
+      'crm.quote.accept',
+      { quoteId: partialSent.quote.id, version: partialSent.quote.version },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const partialKickoff = await rt.execute<ProjectCreateFromCrmQuoteResult>(
+      'projects.project.create_from_crm_quote',
+      {
+        quoteId: partialSent.quote.id,
+        createMilestonesFromLines: true,
+        createBudgetLinesFromQuote: true,
+        selectedLineNos: [1],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const partialCheck = await admin(async (c) => {
+      const ms = await c.query<{ billable_amount: string }>(
+        `SELECT billable_amount::text FROM ludy_projects.project_milestone WHERE org_id = $1::uuid AND project_id = $2::uuid`,
+        [org.orgId, partialKickoff.projectId],
+      );
+      const bl = await c.query<{ planned_amount: string }>(
+        `SELECT planned_amount::text FROM ludy_projects.project_budget_line WHERE org_id = $1::uuid AND project_id = $2::uuid`,
+        [org.orgId, partialKickoff.projectId],
+      );
+      return {
+        ms: ms.rows.map((r) => money(r.billable_amount).toFixed()),
+        bl: bl.rows.map((r) => money(r.planned_amount).toFixed()),
+      };
+    });
+    expect(partialCheck.ms).toEqual(['900000']);
+    expect(partialCheck.bl).toEqual(['900000']);
   });
 
   it('enforces atomic max_total_uses under concurrent direct sales order checkouts', async () => {

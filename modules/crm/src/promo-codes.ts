@@ -830,7 +830,7 @@ export const promoCodeUpdate = defineCommand({
     }
 
     const nextMaxTotal = input.maxTotalUses !== undefined ? input.maxTotalUses : existing.max_total_uses;
-    if (nextMaxTotal !== null && nextMaxTotal < existing.redemption_count) {
+    if (nextMaxTotal !== existing.max_total_uses && nextMaxTotal !== null && nextMaxTotal < existing.redemption_count) {
       throw new DomainError(
         'PROMO_CAP_BELOW_USED',
         422,

@@ -1115,7 +1115,7 @@ export const quoteSend = defineCommand({
       // matches quoteDecline and quotePublicDeclineFinalize without AB-BA deadlocks.
       const source = await ctx.trx
         .selectFrom('ludy_crm.quote')
-        .select(['number', 'status', 'payment_status', 'issuer_entity_id'])
+        .select(['number', 'status', 'payment_status', 'issuer_entity_id', 'promo_code_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', quote.revises_id)
         .forUpdate()
@@ -1133,6 +1133,19 @@ export const quoteSend = defineCommand({
       if (source.issuer_entity_id && source.issuer_entity_id !== issuer.id) {
         const sourceIssuer = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select(['id', 'name', 'tax_code']).where('org_id', '=', ctx.orgId).where('id', '=', source.issuer_entity_id).executeTakeFirst();
         if (sourceIssuer) issuer = sourceIssuer;
+      }
+      // Lock both promo_code rows in sorted id order before validating/releasing so two concurrent revision sends
+      // swapping different promo codes cannot AB-BA deadlock.
+      const lockPromoIds = [...new Set([quote.promo_code_id, source.promo_code_id].filter((id): id is string => id !== null))].sort();
+      if (lockPromoIds.length > 0) {
+        await ctx.trx
+          .selectFrom('ludy_crm.promo_code')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', lockPromoIds)
+          .orderBy('id', 'asc')
+          .forNoKeyUpdate()
+          .execute();
       }
       if (quote.promo_code_id) {
         await assertQuotePromoStillValid(ctx, {

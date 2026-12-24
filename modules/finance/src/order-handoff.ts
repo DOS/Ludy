@@ -122,6 +122,13 @@ export const einvoiceDraftFromOrder = defineCommand({
         if (orderLookup.value.issuerEntityId !== entity) {
           throw mismatch();
         }
+        if (orderLookup.value.promoDiscountAmount && decimal(orderLookup.value.promoDiscountAmount).greaterThan(0)) {
+          throw new DomainError(
+            'ORDER_PROMO_DISCOUNTED',
+            422,
+            'Đơn hàng có mã giảm giá chưa tự lập hóa đơn nháp được; vui lòng lập hóa đơn thủ công bên Kế toán theo quy định thuế GTGT áp dụng',
+          );
+        }
       }
     }
 
