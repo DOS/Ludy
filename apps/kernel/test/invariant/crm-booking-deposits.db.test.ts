@@ -1851,10 +1851,30 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
 
     // Unpaid hold with Finance off still shows manual bankNote (no VietQR/paymentCollection).
     const stUnpaid = await bookingStatus(rt, o.orgSlug, o.depositType.slug, { token: bUnpaid.token });
-    expect(stUnpaid?.deposit?.hasPartialCollection).toBe(false);
+    expect(Boolean(stUnpaid?.deposit?.hasPartialCollection)).toBe(false);
     expect(stUnpaid?.deposit?.bankNote).toContain('0071009998888');
     expect(stUnpaid?.deposit?.vietQr).toBeNull();
     expect(stUnpaid?.deposit?.paymentCollection).toBeNull();
+
+    // Staff deposit info panel hides bankNote and flags hasPartialCollection on bPartial even with Finance off.
+    const staffPartial = await rt.query<BookingDepositInfo>(
+      'crm.booking.deposit_info',
+      { bookingId: bPartial.bookingId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(staffPartial.hasPartialCollection).toBe(true);
+    expect(staffPartial.bankNote).toBeNull();
+
+    // Staff cannot send a payment reminder, draft a reminder, or plain-cancel bPartial while Finance is off.
+    await expect(
+      rt.execute('crm.booking.send_deposit_reminder', { bookingId: bPartial.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toThrow();
+    await expect(
+      rt.query('crm.booking.deposit_reminder_source', { bookingId: bPartial.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toThrow();
+    await expect(
+      rt.execute('crm.booking.cancel', { bookingId: bPartial.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toThrow();
 
     // 2. Backdate deposit_expires_at on all three holds and run bookingExpireDeposits with Finance off.
     await admin((c) =>

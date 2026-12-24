@@ -683,8 +683,9 @@ export const bookingMailData = defineCommand({
     ) {
       depositPayable = true;
       // Fail closed at mail send time if Finance already recorded ANY live Tingee paid/partial intent OR ANY
-      // bank credit (exact, wrong-amount, duplicate, or ambiguous) carrying this booking's code (#12388).
-      if (await isFinanceActive(ctx)) {
+      // bank credit (exact, wrong-amount, duplicate, or ambiguous) carrying this booking's code (#12388, #12537).
+      const financeOn = await isFinanceActive(ctx);
+      if (financeOn) {
         const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
         if (legalEntityId) {
           const matchLookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
@@ -714,6 +715,13 @@ export const bookingMailData = defineCommand({
               depositPayable = false;
             }
           }
+        }
+      } else if (ctx.installed('finance')) {
+        const { rows: colRows } = await sql<{ collected: boolean | null }>`
+          SELECT ludy_crm.booking_deposit_has_collection(${ctx.orgId}::uuid, ${input.bookingId}::uuid) AS collected
+        `.execute(ctx.trx);
+        if (colRows[0]?.collected !== false) {
+          depositPayable = false;
         }
       }
     }
@@ -941,9 +949,10 @@ async function hostBooking(
       );
     }
     // Check Finance under the booking lock before cancelling a pending hold so paid/partial or unsynced deposits
-    // are never silently dropped; fail closed if the Finance lookup fails or truncates (#12388).
+    // are never silently dropped; fail closed if the Finance lookup fails or truncates (#12388, #12537).
+    const financeOn = await isFinanceActive(ctx);
     if (
-      (await isFinanceActive(ctx)) &&
+      financeOn &&
       booking.deposit_currency === 'VND' &&
       booking.deposit_payment_code !== null &&
       booking.deposit_amount !== null
@@ -1065,6 +1074,23 @@ async function hostBooking(
             'Đã phát hiện giao dịch chuyển khoản khớp mã đặt cọc; hãy bấm Kiểm tra khớp cọc trước khi hủy',
           );
         }
+      }
+    } else if (
+      !financeOn &&
+      ctx.installed('finance') &&
+      booking.deposit_currency === 'VND' &&
+      booking.deposit_payment_code !== null &&
+      booking.deposit_amount !== null
+    ) {
+      const { rows: colRows } = await sql<{ collected: boolean | null }>`
+        SELECT ludy_crm.booking_deposit_has_collection(${ctx.orgId}::uuid, ${booking.id}::uuid) AS collected
+      `.execute(ctx.trx);
+      if (colRows[0]?.collected !== false) {
+        throw new DomainError(
+          'BOOKING_DEPOSIT_LOCKED',
+          409,
+          'Lịch hẹn này đã ghi nhận giao dịch đặt cọc từ ngân hàng hoặc cổng thanh toán; hãy kiểm tra và xử lý trước khi hủy',
+        );
       }
     }
     return { booking: booking as HeldBooking, type, held: await holdHosts(ctx, events) };
