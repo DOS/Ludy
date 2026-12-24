@@ -305,7 +305,7 @@ export function StockOpeningPanel({
               {t('summaryLine', {
                 date: data.openingDate ? f.date(data.openingDate) : '',
                 count: data.itemCount,
-                total: f.money(data.totalStockValue, 'VND'),
+                total: f.money(data.totalStockValue),
               })}
             </span>
           </div>
@@ -333,16 +333,16 @@ export function StockOpeningPanel({
                 <TableRow key={acc.accountCode} data-testid="stock-opening-account-row">
                   <TableCell data-label={t('accountCode')}>{acc.accountCode}</TableCell>
                   <TableCell data-label={t('stockTotal')} className={NUM}>
-                    {f.money(acc.stockValue, 'VND')}
+                    {f.money(acc.stockValue)}
                   </TableCell>
                   <TableCell data-label={t('openingBalanceTotal')} className={NUM}>
-                    {f.money(acc.openingBalance, 'VND')}
+                    {f.money(acc.openingBalance)}
                   </TableCell>
                   <TableCell data-label={t('difference')} className={NUM}>
                     {diff.isZero() ? (
                       <Badge variant="secondary">{t('matched')}</Badge>
                     ) : (
-                      <span className="font-medium text-foreground">{f.money(acc.difference, 'VND')}</span>
+                      <span className="font-medium text-foreground">{f.money(acc.difference)}</span>
                     )}
                   </TableCell>
                 </TableRow>
@@ -463,7 +463,7 @@ export function StockOpeningPanel({
                       <FieldError id={`stock-opening-cost-${row.key}`}>{costError ? t('unitCostInvalid') : null}</FieldError>
                     </TableCell>
                     <TableCell data-label={t('lineValue')} className={NUM}>
-                      {val ? f.money(val, 'VND') : '-'}
+                      {val ? f.money(val) : '-'}
                     </TableCell>
                     <TableCell className="text-right">
                       <Button
@@ -492,7 +492,7 @@ export function StockOpeningPanel({
               {t('addRow')}
             </Button>
             <div className="text-sm font-medium tabular-nums text-foreground">
-              {t('draftTotal', { total: f.money(draftTotal.toFixed(), 'VND') })}
+              {t('draftTotal', { total: f.money(draftTotal.toFixed()) })}
             </div>
           </div>
 
@@ -540,7 +540,7 @@ export function StockOpeningPanel({
             description={t('submitConfirm.description', {
               date: f.date(effectiveDate),
               count: nonEmptyRows.length,
-              total: f.money(draftTotal.toFixed(), 'VND'),
+              total: f.money(draftTotal.toFixed()),
             })}
             confirm={t('submitConfirm.confirm')}
             onConfirm={() => {

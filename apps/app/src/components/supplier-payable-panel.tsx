@@ -148,7 +148,7 @@ export function SupplierPayablePanel({ slug }: { slug: string }) {
       {facts && (
         <div className="mb-3 text-sm" data-testid="supplier-payable-line">
           <p className="text-foreground" data-testid="supplier-payable-line-facts">
-            {t('lineFacts', { count: String(facts.invoices), total: f.money(facts.total, 'VND'), date: f.date(facts.oldestDate) })}
+            {t('lineFacts', { count: String(facts.invoices), total: f.money(facts.total), date: f.date(facts.oldestDate) })}
             {facts.onChangedAccount > 0 && ` - ${t('lineChanged', { count: String(facts.onChangedAccount) })}`}
           </p>
           {line.data?.ai === 'used' && line.data.text && (
