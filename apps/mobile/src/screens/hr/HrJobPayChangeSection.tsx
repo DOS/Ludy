@@ -64,6 +64,7 @@ import {
   collectJobPayChangeRateLines,
   countJobPayChangesByStatus,
   createEmptyJobPayChangeDraft,
+  filterDepartmentsForEntity,
   filterJobPayChanges,
   filterManagerCandidates,
   firstOfNextMonthIso,
@@ -76,6 +77,7 @@ import {
   HR_JOB_PAY_CHANGE_PAY_BASES,
   HR_JOB_PAY_CHANGE_QUEUE_FILTERS,
   HR_JOB_PAY_JOB_TITLE_MAX,
+  HR_JOB_PAY_LIST_DEFAULT_LIMIT,
   HR_JOB_PAY_NOTE_MAX,
   HR_JOB_PAY_REASON_CODE_MAX,
   jobPayBasisMessageKey,
@@ -449,11 +451,23 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS,
   });
 
+  const employees = employeesQuery.data ?? [];
+  const selectedEmployee = useMemo(
+    () => employees.find((emp) => emp.id === selectedEmployeeId) ?? null,
+    [employees, selectedEmployeeId],
+  );
+  const targetLegalEntityId = selectedEmployee?.legalEntityId ?? null;
+
   const locationsQuery = useQuery<
     HrJobPayWorkLocationListResult,
     Error & { reason?: JobPayChangeFailureReason }
   >({
-    queryKey: hrJobPayChangeLocationsQueryKey(serverUrl, orgSlug, userId),
+    queryKey: hrJobPayChangeLocationsQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      targetLegalEntityId ?? '',
+    ),
     queryFn: async ({ signal }) => {
       const outcome = await loadJobPayChangeLocations(
         {
@@ -462,6 +476,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           onKernelError: (err) => void session.reportKernelError(err),
         },
         role,
+        targetLegalEntityId,
       );
       if (signal.aborted || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
@@ -484,13 +499,9 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS,
   });
 
-  const needsSeparateScheduledQuery =
-    timelineOpen &&
-    selectedEmployeeId.trim().length > 0 &&
-    queueFilter !== 'all' &&
-    queueFilter !== 'scheduled';
+  const timelineChangesEnabled = timelineOpen && selectedEmployeeId.trim().length > 0;
 
-  const timelineScheduledQuery = useQuery<
+  const timelineChangesQuery = useQuery<
     HrJobPayChangeListResult,
     Error & { reason?: JobPayChangeFailureReason }
   >({
@@ -498,7 +509,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       serverUrl,
       orgSlug,
       userId,
-      'scheduled',
+      'employee-all',
       selectedEmployeeId,
     ),
     queryFn: async ({ signal }) => {
@@ -509,7 +520,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           onKernelError: (err) => void session.reportKernelError(err),
         },
         role,
-        { employeeId: selectedEmployeeId, status: 'scheduled' },
+        { employeeId: selectedEmployeeId, limit: HR_JOB_PAY_LIST_DEFAULT_LIMIT },
       );
       if (signal.aborted || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
@@ -522,7 +533,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       return outcome.value;
     },
     enabled:
-      !isReadOnly && isActive && isAppActive && canManage && needsSeparateScheduledQuery,
+      !isReadOnly && isActive && isAppActive && canManage && timelineChangesEnabled,
     retry: false,
     staleTime: 0,
     gcTime: HR_JOB_PAY_CHANGE_GC_TIME_MS,
@@ -540,12 +551,15 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     }
   }, [refreshSignal, isReadOnly, isActive, isAppActive, canManage, refetchChanges, refetchEmployees]);
 
-  const employees = employeesQuery.data ?? [];
   const activeEmployees = useMemo(
     () => employees.filter((emp) => emp.status === 'active'),
     [employees],
   );
   const departments = departmentsQuery.data ?? [];
+  const formDepartments = useMemo(
+    () => filterDepartmentsForEntity(departments, targetLegalEntityId),
+    [departments, targetLegalEntityId],
+  );
   const locations = locationsQuery.data?.locations ?? [];
   const isEmployeesStaleError =
     employeesQuery.isError && employeesQuery.error.message === 'stale-session';
@@ -557,18 +571,16 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     departmentsQuery.isError && departmentsQuery.error.message !== 'stale-session';
   const locationsLoadFailed =
     locationsQuery.isError && locationsQuery.error.message !== 'stale-session';
-  const timelineUpcomingSource = needsSeparateScheduledQuery
-    ? (timelineScheduledQuery.data?.items ?? [])
-    : allChanges;
+  const timelineEmployeeChanges = timelineChangesQuery.data?.items ?? [];
   const isTimelineScheduledStaleError =
-    needsSeparateScheduledQuery &&
-    timelineScheduledQuery.isError &&
-    timelineScheduledQuery.error.message === 'stale-session';
+    timelineChangesEnabled &&
+    timelineChangesQuery.isError &&
+    timelineChangesQuery.error.message === 'stale-session';
   const timelineScheduledErrorReason =
-    needsSeparateScheduledQuery &&
-    timelineScheduledQuery.isError &&
+    timelineChangesEnabled &&
+    timelineChangesQuery.isError &&
     !isTimelineScheduledStaleError
-      ? (timelineScheduledQuery.error.reason ?? 'refused')
+      ? (timelineChangesQuery.error.reason ?? 'refused')
       : null;
 
   const employeeNameById = useMemo(() => {
@@ -615,11 +627,6 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     [employees, draft.employeeId, draft.newManagerEmployeeId, managerSearch],
   );
 
-  const selectedEmployee = useMemo(
-    () => employees.find((emp) => emp.id === selectedEmployeeId) ?? null,
-    [employees, selectedEmployeeId],
-  );
-
   const draftEmployeeName =
     employeeNameById.get(draft.employeeId) ?? selectedEmployee?.displayName ?? null;
 
@@ -636,10 +643,18 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       setSelectedEmployeeId(employeeId);
       const nextTarget = employees.find((emp) => emp.id === employeeId) ?? null;
       setDraft((prev) => {
+        const prevTarget = employees.find((emp) => emp.id === prev.employeeId) ?? null;
+        const entityChanged =
+          Boolean(
+            prevTarget?.legalEntityId &&
+              nextTarget?.legalEntityId &&
+              prevTarget.legalEntityId !== nextTarget.legalEntityId,
+          );
         const currentManager = prev.newManagerEmployeeId
           ? (employees.find((emp) => emp.id === prev.newManagerEmployeeId) ?? null)
           : null;
         const managerInvalidForNext =
+          entityChanged ||
           prev.newManagerEmployeeId === employeeId ||
           Boolean(
             nextTarget?.legalEntityId &&
@@ -649,6 +664,8 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         return {
           ...prev,
           employeeId,
+          newDepartmentId: entityChanged ? '' : prev.newDepartmentId,
+          newHomeLocationId: entityChanged ? '' : prev.newHomeLocationId,
           newManagerEmployeeId: managerInvalidForNext ? '' : prev.newManagerEmployeeId,
         };
       });
@@ -1465,10 +1482,10 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           allowSalary={canManage}
           isActive={isActive && isAppActive && timelineOpen}
           isReadOnly={isReadOnly}
-          upcomingScheduledChanges={timelineUpcomingSource}
-          knownChanges={allChanges}
+          upcomingScheduledChanges={timelineEmployeeChanges}
+          knownChanges={timelineEmployeeChanges}
           upcomingScheduledErrorReason={timelineScheduledErrorReason}
-          onRetryUpcomingScheduled={() => void timelineScheduledQuery.refetch()}
+          onRetryUpcomingScheduled={() => void timelineChangesQuery.refetch()}
           busyChangeId={busyChangeId}
           onCancelScheduled={(change) => void handleCancelScheduled(change)}
           onApplyDueScheduled={(change) => void handleApplyDueScheduled(change)}
@@ -1573,7 +1590,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                 onPress={() => void departmentsQuery.refetch()}
               />
             </Banner>
-          ) : departments.length > 0 ? (
+          ) : formDepartments.length > 0 ? (
             <View style={{ gap: 6 }}>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.jobPay.form.departmentLabel')}
@@ -1590,7 +1607,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                   disabled={submittingCreate}
                   onPress={() => updateDraft({ newDepartmentId: '' })}
                 />
-                {departments.map((dept) => (
+                {formDepartments.map((dept) => (
                   <ChoiceChip
                     key={dept.id}
                     label={dept.name}
@@ -2074,6 +2091,10 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           );
         })}
       </ScrollView>
+
+      {allChanges.length >= HR_JOB_PAY_LIST_DEFAULT_LIMIT ? (
+        <Body tone="muted">{t('hr.jobPay.queue.truncatedHint')}</Body>
+      ) : null}
 
       {isReadOnly ? null : changesQuery.isPending && changesQuery.isFetching ? (
         <View style={{ paddingVertical: 16, alignItems: 'center', gap: 8 }}>

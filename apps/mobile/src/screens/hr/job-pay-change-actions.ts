@@ -110,6 +110,7 @@ export async function loadJobPayChangeDepartments(
 export async function loadJobPayChangeLocations(
   deps: HrJobPayChangeActionDeps,
   role: OrgRole,
+  legalEntityId?: string | null,
 ): Promise<HrJobPayChangeOutcome<HrJobPayWorkLocationListResult>> {
   if (!canManageJobPayChanges(role)) {
     return { ok: false, reason: 'forbidden' };
@@ -117,8 +118,12 @@ export async function loadJobPayChangeLocations(
   if (deps.isOffline) {
     return { ok: false, reason: 'offline' };
   }
+  const cleanEntity = legalEntityId?.trim() || undefined;
   try {
-    const value = await deps.client.hr.workLocations.list({ includeArchived: false });
+    const value = await deps.client.hr.workLocations.list({
+      includeArchived: false,
+      ...(cleanEntity ? { legalEntityId: cleanEntity } : {}),
+    });
     return { ok: true, value };
   } catch (error) {
     return mapError(error, deps.onKernelError);

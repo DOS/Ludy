@@ -159,7 +159,7 @@ export const HR_JOB_PAY_REASON_CODE_MAX = 64;
 export const HR_JOB_PAY_NOTE_MAX = 1000;
 export const HR_JOB_PAY_ADDENDUM_NUMBER_MAX = 80;
 export const HR_JOB_PAY_ADDENDUM_SUMMARY_MAX = 2000;
-export const HR_JOB_PAY_LIST_DEFAULT_LIMIT = 100;
+export const HR_JOB_PAY_LIST_DEFAULT_LIMIT = 200;
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const STAGE43_MONEY_RE = /^\d{1,16}(\.\d{1,4})?$/;
@@ -639,12 +639,57 @@ export function filterManagerCandidates<
   return sliced;
 }
 
+/**
+ * Filters department options to those belonging to the target employee's legal entity
+ * when `legalEntityId` is known, preventing cross-entity `HR_DEPARTMENT_WRONG_ENTITY` errors.
+ */
+export function filterDepartmentsForEntity<
+  T extends Pick<HrJobPayDepartmentOption, 'id' | 'name'> & { legalEntityId?: string | null },
+>(departments: readonly T[], targetLegalEntityId: string | null | undefined): T[] {
+  const cleanEntity = targetLegalEntityId?.trim() || null;
+  if (!cleanEntity) return [...departments];
+  return departments.filter((dept) => !dept.legalEntityId || dept.legalEntityId === cleanEntity);
+}
+
+export type TimelinePayDisplay =
+  | { kind: 'none' }
+  | { kind: 'rate-lines'; lines: JobPayChangeRateLine[] }
+  | { kind: 'summary'; beforeRaw: string | null; afterRaw: string };
+
+/**
+ * Resolves pay lines for a timeline event in salary-visible mode:
+ * - Returns `{ kind: 'none' }` when `salaryShown` is false.
+ * - When the full `HrJobPayChangeView` (`matchedChange`) is available, returns basis-labelled
+ *   `rate-lines` if it actually changed pay, or `{ kind: 'none' }` for job-only changes
+ *   (never falling through to `previousPayRate -> Unassigned`).
+ * - When `matchedChange` is absent, returns `{ kind: 'summary' }` ONLY when `newPayRate` is
+ *   present; job-only events always carry `previousPayRate` with `newPayRate: null` and must
+ *   not render a false pay change.
+ */
+export function resolveTimelinePayDisplay(
+  event: Pick<HrTimelineEvent, 'kind' | 'metadata'>,
+  matchedChange: HrJobPayChangeView | null,
+  salaryShown: boolean,
+): TimelinePayDisplay {
+  if (!salaryShown) return { kind: 'none' };
+  if (matchedChange) {
+    const lines = collectJobPayChangeRateLines(matchedChange);
+    return lines.length > 0 ? { kind: 'rate-lines', lines } : { kind: 'none' };
+  }
+  const afterRaw = event.metadata.newPayRate?.trim() || '';
+  if (!afterRaw) return { kind: 'none' };
+  const beforeRaw = event.metadata.previousPayRate?.trim() || null;
+  return { kind: 'summary', beforeRaw, afterRaw };
+}
+
 export type JobPayChangeFailureReason =
   | HrActionFailureReason
   | 'self-approval'
   | 'manager-cycle'
   | 'manager-cross-entity'
   | 'manager-not-active'
+  | 'department-invalid'
+  | 'location-invalid'
   | 'locked-payroll'
   | 'not-pending'
   | 'terminal-status'
@@ -695,6 +740,12 @@ export function classifyJobPayChangeError(error: unknown): {
   }
   if (code === 'HR_MANAGER_NOT_ACTIVE') {
     return { reason: 'manager-not-active', code, status, message };
+  }
+  if (code === 'HR_DEPARTMENT_WRONG_ENTITY' || code === 'HR_DEPARTMENT_ARCHIVED') {
+    return { reason: 'department-invalid', code, status, message };
+  }
+  if (code === 'HR_WORK_LOCATION_WRONG_ENTITY' || code === 'HR_WORK_LOCATION_ARCHIVED') {
+    return { reason: 'location-invalid', code, status, message };
   }
   if (
     code === 'HR_RUN_NOT_DRAFT' ||
@@ -763,6 +814,10 @@ export function jobPayChangeFailureMessageKey(reason: JobPayChangeFailureReason)
       return 'hr.jobPay.error.managerCrossEntity';
     case 'manager-not-active':
       return 'hr.jobPay.error.managerNotActive';
+    case 'department-invalid':
+      return 'hr.jobPay.error.departmentInvalid';
+    case 'location-invalid':
+      return 'hr.jobPay.error.locationInvalid';
     case 'locked-payroll':
       return 'hr.jobPay.error.lockedPayroll';
     case 'not-pending':

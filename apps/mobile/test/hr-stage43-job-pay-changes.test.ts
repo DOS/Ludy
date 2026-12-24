@@ -60,6 +60,7 @@ import {
   collectJobPayChangeRateLines,
   countJobPayChangesByStatus,
   createEmptyJobPayChangeDraft,
+  filterDepartmentsForEntity,
   filterJobPayChanges,
   filterManagerCandidates,
   filterTimelineEvents,
@@ -72,6 +73,7 @@ import {
   HR_JOB_PAY_CHANGE_QUEUE_FILTERS,
   HR_JOB_PAY_CHANGE_RISK_CODES,
   HR_JOB_PAY_CHANGE_STATUSES,
+  HR_JOB_PAY_LIST_DEFAULT_LIMIT,
   HR_TIMELINE_FILTER_CATEGORIES,
   isClosedJobPayTimelineEvent,
   isHrJobPayChangeStatus,
@@ -97,6 +99,7 @@ import {
   resolvePayRateForBasis,
   resolvePayrollEffectiveMonth,
   resolveTimelineEventTitleKey,
+  resolveTimelinePayDisplay,
   shouldBumpMutationEpochForPurgeTrigger,
   shouldFallbackToDeterministicJobPayBrief,
   timelineFilterCategoryMessageKey,
@@ -154,6 +157,7 @@ const EMP_ID_1 = '00000000-0000-4000-8000-000000043001';
 const EMP_ID_2 = '00000000-0000-4000-8000-000000043002';
 const LEGAL_ENTITY_ID = '00000000-0000-4000-8000-000000043003';
 const DEPT_ID_1 = '00000000-0000-4000-8000-000000043004';
+const DEPT_ID_2 = '00000000-0000-4000-8000-000000043012';
 const LOC_ID_1 = '00000000-0000-4000-8000-000000043005';
 const CHANGE_ID_1 = '00000000-0000-4000-8000-000000043006';
 const CHANGE_ID_2 = '00000000-0000-4000-8000-000000043007';
@@ -387,6 +391,9 @@ function makeTimelineEvents(): HrTimelineEvent[] {
         changeKind: 'title_change',
         previousTitle: 'Sales Team Lead',
         newTitle: 'Regional Manager',
+        previousPayRate: '15000000',
+        newPayRate: null,
+        currency: 'VND',
       },
     },
     {
@@ -828,6 +835,18 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
     );
     expect(managerList.map((e) => e.id)).toEqual([EMP_ID_2]);
 
+    // Department picker filters by target legalEntityId and queue default limit is max 200
+    expect(HR_JOB_PAY_LIST_DEFAULT_LIMIT).toBe(200);
+    expect(buildJobPayChangeListInput().limit).toBe(200);
+    const entityDepts = filterDepartmentsForEntity(
+      [
+        { id: DEPT_ID_1, name: 'Sales VN', legalEntityId: 'entity-1' },
+        { id: DEPT_ID_2, name: 'Ops SG', legalEntityId: 'entity-2' },
+      ],
+      'entity-1',
+    );
+    expect(entityDepts.map((d) => d.id)).toEqual([DEPT_ID_1]);
+
     // Deterministic Ly fallback runs only on transient brief failures (rate-limited, offline/5xx, refused)
     expect(shouldFallbackToDeterministicJobPayBrief('rate-limited')).toBe(true);
     expect(shouldFallbackToDeterministicJobPayBrief('offline')).toBe(true);
@@ -1138,11 +1157,27 @@ describe('Stage 43 S43-4: RBAC, Offline 0-RPC Guard, MFA Step-Up Approve, Reject
     );
     expect(okRes.ok).toBe(true);
 
+    // Work location query forwards target legalEntityId so multi-entity orgs get valid locations
+    const locRes = await loadJobPayChangeLocations(
+      { client: mocks.client, isOffline: false },
+      'owner',
+      LEGAL_ENTITY_ID,
+    );
+    expect(locRes.ok).toBe(true);
+    expect(mocks.locationsList).toHaveBeenCalledWith({
+      includeArchived: false,
+      legalEntityId: LEGAL_ENTITY_ID,
+    });
+
     const codeExpectations = [
       ['HR_SELF_APPROVAL_BLOCKED', 'self-approval'],
       ['HR_MANAGER_CYCLE_DETECTED', 'manager-cycle'],
       ['HR_MANAGER_CROSS_ENTITY', 'manager-cross-entity'],
       ['HR_MANAGER_NOT_ACTIVE', 'manager-not-active'],
+      ['HR_DEPARTMENT_WRONG_ENTITY', 'department-invalid'],
+      ['HR_DEPARTMENT_ARCHIVED', 'department-invalid'],
+      ['HR_WORK_LOCATION_WRONG_ENTITY', 'location-invalid'],
+      ['HR_WORK_LOCATION_ARCHIVED', 'location-invalid'],
       ['HR_RUN_NOT_DRAFT', 'locked-payroll'],
       ['HR_PAYROLL_MONTH_LOCKED', 'locked-payroll'],
       ['HR_LIFECYCLE_CHANGE_NOT_PENDING', 'not-pending'],
@@ -1215,6 +1250,57 @@ describe('Stage 43 S43-4: Strictly Salary-Free Staff Projection, Closed-Event Fi
     expect(filterTimelineEvents(rawEvents, 'all')).toHaveLength(5);
     expect(filterTimelineEvents(rawEvents, 'job_pay_change')).toHaveLength(3);
     expect(filterTimelineEvents(rawEvents, 'addendum_issued')).toHaveLength(1);
+
+    // Job-only change carrying server snapshot previousPayRate with newPayRate: null
+    // must NOT render a false pay line (neither unmatched nor with a job-only matchedChange)
+    const jobOnlyEvent = rawEvents[3]!;
+    expect(resolveTimelinePayDisplay(jobOnlyEvent, null, true)).toEqual({ kind: 'none' });
+    expect(
+      resolveTimelinePayDisplay(
+        jobOnlyEvent,
+        makeChangeView({
+          changeKind: 'title_change',
+          newPayBasis: null,
+          newBaseWage: null,
+          newHourlyRate: null,
+          newPieceRate: null,
+          newJobTitle: 'Regional Manager',
+        }),
+        true,
+      ),
+    ).toEqual({ kind: 'none' });
+
+    // Cross-basis monthly -> hourly matched change preserves explicit before/after pay bases
+    const crossBasisDisplay = resolveTimelinePayDisplay(
+      rawEvents[1]!,
+      makeChangeView({
+        previousPayBasis: 'monthly',
+        previousBaseWage: '15000000',
+        newPayBasis: 'hourly',
+        newBaseWage: null,
+        newHourlyRate: '80000',
+      }),
+      true,
+    );
+    expect(crossBasisDisplay).toEqual({
+      kind: 'rate-lines',
+      lines: [
+        {
+          beforeBasis: 'monthly',
+          afterBasis: 'hourly',
+          beforeRaw: '15000000',
+          afterRaw: '80000',
+        },
+      ],
+    });
+
+    // Unmatched pay raise with newPayRate renders summary; salaryShown: false always hides pay
+    expect(resolveTimelinePayDisplay(rawEvents[1]!, null, true)).toEqual({
+      kind: 'summary',
+      beforeRaw: '20000000',
+      afterRaw: '24000000',
+    });
+    expect(resolveTimelinePayDisplay(rawEvents[1]!, null, false)).toEqual({ kind: 'none' });
   });
 
   it('projects strictly salary-free job & org milestones for staff views from HrSelfProfile', () => {
@@ -1347,10 +1433,13 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     expect(sectionSrc).toContain('collectJobPayChangeRateLines');
     expect(sectionSrc).toContain('filteredManagers');
     expect(sectionSrc).toContain('filterManagerCandidates');
+    expect(sectionSrc).toContain('filterDepartmentsForEntity');
     expect(sectionSrc).toContain('resetJobPayChangeDraftAfterCreate');
     expect(sectionSrc).toContain('disabled={submittingCreate}');
     expect(sectionSrc).toContain('editable={!submittingCreate}');
     expect(sectionSrc).toContain("t('hr.jobPay.form.forEmployee'");
+    expect(sectionSrc).toContain("t('hr.jobPay.queue.truncatedHint')");
+    expect(sectionSrc).toContain("'employee-all'");
     expect(sectionSrc).toContain('else if (outcome.value.skippedConflictCount > 0)');
     expect(sectionSrc).toContain("setActionError(t('hr.jobPay.error.terminalStatus'))");
     expect(sectionSrc).toContain('isReadOnly ? null : changesQuery.isPending && changesQuery.isFetching');
@@ -1371,6 +1460,7 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     expect(timelineSrc).toContain('projectSalaryFreeTimelineEvents');
     expect(timelineSrc).toContain('isClosedJobPayTimelineEvent');
     expect(timelineSrc).toContain('resolveTimelineEventTitleKey');
+    expect(timelineSrc).toContain('resolveTimelinePayDisplay');
     expect(timelineSrc).toContain("t('hr.jobPay.timeline.payDetail'");
   });
 });

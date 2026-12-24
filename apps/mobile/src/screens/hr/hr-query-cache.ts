@@ -65,8 +65,16 @@ export function hrJobPayChangeLocationsQueryKey(
   serverUrl: string,
   orgSlug: string,
   userId: string | null,
+  legalEntityId = '',
 ) {
-  return [...HR_JOB_PAY_CHANGE_QUERY_PREFIX, 'locations', serverUrl, orgSlug, userId ?? ''] as const;
+  return [
+    ...HR_JOB_PAY_CHANGE_QUERY_PREFIX,
+    'locations',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    legalEntityId,
+  ] as const;
 }
 
 export function hrJobPayChangeTimelineQueryKey(

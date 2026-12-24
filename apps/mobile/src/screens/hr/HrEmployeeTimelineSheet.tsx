@@ -43,6 +43,7 @@ import {
   jobPayChangeStatusTone,
   projectSalaryFreeTimelineEvents,
   resolveTimelineEventTitleKey,
+  resolveTimelinePayDisplay,
   timelineFilterCategoryMessageKey,
   type HrJobPayChangeView,
   type HrTimelineEvent,
@@ -474,18 +475,12 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
               salaryShown && ev.kind === 'job_pay_change'
                 ? (knownChangesById.get(ev.refId) ?? null)
                 : null;
-            const matchedRateLines = matchedChange
-              ? collectJobPayChangeRateLines(matchedChange)
-              : [];
-            const prevPayFormatted =
-              salaryShown && rawMeta?.previousPayRate
-                ? formatJobPayOptionalMoney(rawMeta.previousPayRate, evCurrency, locale)
-                : null;
-            const nextPayFormatted =
-              salaryShown && rawMeta?.newPayRate
-                ? formatJobPayOptionalMoney(rawMeta.newPayRate, evCurrency, locale)
-                : null;
-            const hasPayRateMetadata = Boolean(prevPayFormatted || nextPayFormatted);
+            const payDisplay = resolveTimelinePayDisplay(
+              ev as HrTimelineEvent,
+              matchedChange,
+              salaryShown,
+            );
+            const hasPayDisplay = payDisplay.kind !== 'none';
             const baseWage =
               salaryShown && rawMeta?.baseWage
                 ? formatJobPayOptionalMoney(rawMeta.baseWage, evCurrency, locale)
@@ -501,9 +496,8 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
             // display the job title or formatted pay change.
             const hideRawSubtitle =
               (ev.kind === 'employment_started' && Boolean(baseWage)) ||
-              (ev.kind === 'job_pay_change' &&
-                Boolean(ev.metadata.newTitle || matchedRateLines.length > 0 || hasPayRateMetadata)) ||
-              (ev.kind === 'addendum_issued' && hasPayRateMetadata);
+              (ev.kind === 'job_pay_change' && Boolean(ev.metadata.newTitle || hasPayDisplay)) ||
+              (ev.kind === 'addendum_issued' && hasPayDisplay);
 
             return (
               <View
@@ -542,8 +536,8 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                   </Text>
                 ) : null}
 
-                {salaryShown && matchedRateLines.length > 0
-                  ? matchedRateLines.map((line, idx) => {
+                {payDisplay.kind === 'rate-lines'
+                  ? payDisplay.lines.map((line, idx) => {
                       const beforeStr =
                         formatJobPayOptionalMoney(line.beforeRaw, evCurrency, locale) ??
                         t('hr.jobPay.queue.unassigned');
@@ -579,11 +573,15 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                         </Text>
                       );
                     })
-                  : salaryShown && hasPayRateMetadata ? (
+                  : payDisplay.kind === 'summary' ? (
                       <Text style={[styles.meta, { color: palette.text }]}>
                         {t('hr.jobPay.timeline.payDetail', {
-                          before: prevPayFormatted ?? t('hr.jobPay.queue.unassigned'),
-                          after: nextPayFormatted ?? t('hr.jobPay.queue.unassigned'),
+                          before:
+                            formatJobPayOptionalMoney(payDisplay.beforeRaw, evCurrency, locale) ??
+                            t('hr.jobPay.queue.unassigned'),
+                          after:
+                            formatJobPayOptionalMoney(payDisplay.afterRaw, evCurrency, locale) ??
+                            t('hr.jobPay.queue.unassigned'),
                         })}
                       </Text>
                     ) : null}
