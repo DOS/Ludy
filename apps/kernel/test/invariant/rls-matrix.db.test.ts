@@ -212,12 +212,11 @@ const PENDING_TABLES = new Set<string>([
   // #12389 (Wave F3, graduated from Step 0 #12399): ludy_crm.customer_portal_link graduated to active RLS checks.
   // #12391 (Wave F5, graduated from Step 0 #12405): ludy_crm.loyalty_tier and ludy_crm.party_loyalty graduated to active RLS checks.
   // #12387 (Wave F1, graduated from Step 0 #12397): ludy_crm.promo_code and ludy_crm.promo_redemption graduated to active RLS checks.
+  // #12506 (Wave G2, graduated from Step 0 #12528): ludy_crm.service_pack_template, ludy_crm.customer_service_pack, and append-only ludy_crm.session_credit_ledger graduated to active RLS checks.
   // #12508 (Wave G4, Step 0): post-order and post-booking CSAT feedback links, ratings, consent-gated verified testimonials, and 1-3 star churn recovery state. Lands before its table.
   'ludy_crm.customer_feedback',
   // #12507 (Wave G3, Step 0): per-canonical-party deterministic referral codes. Land before their migration.
   'ludy_crm.customer_referral_code',
-  // #12506 (Wave G2, Step 0): customer prepaid service package table (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
-  'ludy_crm.customer_service_pack',
   // #12509 (Wave G5, Step 0): CRM Customer-Group / Loyalty-Tier Price Lists and Multi-Line Combo Bundles (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
   'ludy_crm.item_bundle',
   'ludy_crm.item_bundle_line',
@@ -226,9 +225,6 @@ const PENDING_TABLES = new Set<string>([
   // #12507 (Wave G3, Step 0): referral conversion/reward ledger and org referral program settings. Land before their migration.
   'ludy_crm.referral_conversion',
   'ludy_crm.referral_program',
-  // #12506 (Wave G2, Step 0): prepaid service package template and append-only session credit ledger (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
-  'ludy_crm.service_pack_template',
-  'ludy_crm.session_credit_ledger',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',

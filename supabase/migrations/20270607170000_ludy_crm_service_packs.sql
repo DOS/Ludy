@@ -863,7 +863,7 @@ GRANT EXECUTE ON FUNCTION ludy_crm.customer_portal_link_view(text) TO ludy_app;
 -- 6. Restate ludy_kernel.org_purge(integer) whole to include service packs
 --    ahead of ludy_crm.booking, sales_order, quote, and party (#12506).
 -- ============================================================================
--- migration-lint: cross-module #12506 org_purge restates the full cross-module table list from 20270607140000_ludy_crm_loyalty_tiers.sql to delete ludy_crm.session_credit_ledger, ludy_crm.customer_service_pack, and ludy_crm.service_pack_template ahead of ludy_crm.booking
+-- migration-lint: cross-module #12506 org_purge restates the full cross-module table list from 20270607160000_ludy_sign_member_ca_connection.sql to delete ludy_crm.session_credit_ledger, ludy_crm.customer_service_pack, and ludy_crm.service_pack_template ahead of ludy_crm.booking
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -915,7 +915,7 @@ DECLARE
     'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.messaging_delivery', 'ludy_sign.messaging_settings', 'ludy_sign.org_seal_config', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
-    'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
+    'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection', 'ludy_sign.member_ca_connection',
     'ludy_sign.bulk_send_recipient', 'ludy_sign.bulk_send',
     'ludy_sign.template_catalog_source', 'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template_document', 'ludy_sign.template_approver', 'ludy_sign.template',
     'ludy_sign.envelope_anchor_receipt', 'ludy_sign.envelope_approval_step', 'ludy_sign.envelope_change_request',

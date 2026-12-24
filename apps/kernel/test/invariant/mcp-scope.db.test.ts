@@ -231,6 +231,9 @@ const REACHABLE = [
   'kernel.mcp.conversation_context:ludy.read',
   // WhatsApp Business outbound template status read (#9795, graduated from CRM_READS in Step 1; Step 0 was #9801): company grants (owner/admin) holding `ludy.read` only; decimal-string monthly VND cap/spend/remaining, counts, and enabled fixed notice types (zero PII, tokens, or template preview text). Pinned in test/invariant/mcp-whatsapp-template-status.db.test.ts.
   'crm.mcp.whatsapp_template_status:ludy.read',
+  // Prepaid service package status read and low-session/expiring wake read (#12506, Wave G2, graduated from Step 0 #12528): company grants (owner/admin) holding `ludy.read` only, `tainted: true`, zero customer PII or internal notes. Pinned in test/invariant/crm-service-packs.db.test.ts.
+  'crm.mcp.service_packs:ludy.read',
+  'crm.wake.service_packs:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -310,6 +313,7 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.items_list:ludy.read` (#6821, step 0 #11835): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-crm-items.db.test.ts.
 // `crm.mcp.custom_fields:ludy.read` (#12122, step 0 #12140): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-custom-fields.db.test.ts.
 // `crm.mcp.loyalty_status:ludy.read` and `crm.wake.loyalty:ludy.read` (#12391, step 0 #12405): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
+// `crm.mcp.service_packs:ludy.read` and `crm.wake.service_packs:ludy.read` (#12506, step 0 #12528): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-service-packs.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
@@ -322,9 +326,6 @@ const CRM_READS: readonly string[] = [
   // #12508 (Wave G4, Step 0): zero-PII CSAT feedback/testimonials MCP read (`crm.mcp.feedback_list`) and zero-PII 1-3 star low-CSAT wake read (`crm.wake.csat_low`) gated strictly to owner/admin company grants holding `ludy.read`.
   'crm.mcp.feedback_list:ludy.read',
   'crm.wake.csat_low:ludy.read',
-  // #12506 (Wave G2, Step 0): prepaid service package status read (`tainted: true`, zero PII) and zero-PII low-session/expiring pack wake read for Dy, gated to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.service_packs:ludy.read',
-  'crm.wake.service_packs:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
