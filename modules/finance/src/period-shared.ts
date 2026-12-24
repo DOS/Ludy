@@ -3,17 +3,19 @@
 // and books-health reuse one portal reconciliation, bank balance check, open bank line count,
 // negative cash day count, and open staff advance count per transaction (#9672).
 import { sql } from 'kysely';
-import type { BankAccountBalanceCheck, VatFilingPeriod } from '@ludy/kernel-contract';
+import { isInternationalRegime, type BankAccountBalanceCheck, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { dailyCashNets } from './cash-balance.ts';
+import { accountFor } from './domain/account-map.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
 import { monthBounds, portalPeriods, type MonthBounds } from './domain/month-close.ts';
 import { databaseToday } from './period-lock.ts';
 import { reconcilePeriod } from './portal-list.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 export interface SharedPortalDirectionSummary {
   period: string;
@@ -105,7 +107,10 @@ export async function readSharedOpenStaffAdvances(
   ctx: QueryContext,
   entity: string,
   b: MonthBounds,
+  advanceAccount?: string,
 ): Promise<number> {
+  const accountPrefix =
+    advanceAccount ?? accountFor((await effectiveBooksRegime(ctx, entity, b.last)).regime, 'employee_advances');
   const kept = sql`coalesce(dp.duplicate_of, l.party_id)`;
   const { rows } = await sql<{ n: string }>`
     SELECT pg_catalog.count(*)::text AS n
@@ -116,7 +121,7 @@ export async function readSharedOpenStaffAdvances(
       LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.legal_entity_id = ${entity}::uuid
-        AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
+        AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
         AND j.entry_date <= ${b.last}::date
       GROUP BY ${kept}
     ) g
@@ -134,13 +139,18 @@ export async function readSharedPeriodReads(
   const today = await databaseToday(ctx.trx);
   const filingPeriod = await readSharedFilingPeriod(ctx);
   const cashUpTo = bounds.last < today ? bounds.last : today;
+  const { regime } = await effectiveBooksRegime(ctx, entity, bounds.last);
+  const advanceAccount = accountFor(regime, 'employee_advances');
+  const cashOpts = isInternationalRegime(regime)
+    ? { account: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo }
+    : { upTo: cashUpTo };
 
   const [portalCheck, bankChecks, unbookedBankLines, cashNets, openStaffAdvances] = await Promise.all([
     readSharedPortalCheck(ctx, entity, bounds.month, filingPeriod),
     bankBalanceChecks(ctx, entity, bounds.month, { diagnose: true }),
     readSharedUnbookedBankLines(ctx, entity, bounds),
-    dailyCashNets(ctx, entity, { upTo: cashUpTo }),
-    readSharedOpenStaffAdvances(ctx, entity, bounds),
+    dailyCashNets(ctx, entity, cashOpts),
+    readSharedOpenStaffAdvances(ctx, entity, bounds, advanceAccount),
   ]);
 
   return {

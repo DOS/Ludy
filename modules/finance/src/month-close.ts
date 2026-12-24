@@ -5,7 +5,13 @@
 // entity (and the restrictive le_scope policy of each table applies on top), is a count and never a list, and reads no amount. The coworker's note over the open items is asked of the
 // model elsewhere (apps/kernel finance-month-close-ai.ts); nothing here writes or posts.
 import { sql } from 'kysely';
-import { zFinanceMonthCloseInput, type FinanceMonthCloseInput, type MonthClose, type VatFilingPeriod } from '@ludy/kernel-contract';
+import {
+  isInternationalRegime,
+  zFinanceMonthCloseInput,
+  type FinanceMonthCloseInput,
+  type MonthClose,
+  type VatFilingPeriod,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
@@ -16,6 +22,7 @@ import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { orgBookCurrency } from './book-currency.ts';
 import { dailyCashNets } from './cash-balance.ts';
+import { accountFor } from './domain/account-map.ts';
 import { summarizeMonthBankBalanceMismatches } from './domain/bank-balance-check.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
@@ -32,6 +39,7 @@ import { databaseToday, periodLockedThrough } from './period-lock.ts';
 import { type SharedPeriodReads, type SharedPortalCheck } from './period-shared.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { reversedSource } from './source-entry.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DATE = '^[0-9]{4}-[0-9]{2}-[0-9]{2}$';
@@ -272,10 +280,10 @@ async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBo
   return rows[0]?.has_open === true;
 }
 
-// Persons with an open staff advance (account 141 and its sub-accounts, debit minus credit > 0) through the month's last day (#6925), read from the entity's own ledger only (no ludy_hr
+// Persons with an open staff advance (regime employee_advances account: 141 under VN TT133/TT99 or 1130 under international regimes, and sub-accounts, debit minus credit > 0) through the month's last day (#6925, #12381), read from the entity's own ledger only (no ludy_hr
 // read, no day threshold: Circular 133/2016/TT-BTC Art. 21 sets none). Folds duplicate parties (#887) like finance.advance.list; reversal entries carry mirror lines so reversals dated
-// through the month's last day net out. Unnamed 141 lines (party_id IS NULL) and over-settled credit balances (balance <= 0) are not counted. Returns a count only: no names, no amounts.
-async function openStaffAdvances(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
+// through the month's last day net out. Unnamed lines (party_id IS NULL) and over-settled credit balances (balance <= 0) are not counted. Returns a count only: no names, no amounts.
+async function openStaffAdvances(ctx: QueryContext, entity: string, b: MonthBounds, advanceAccount: string): Promise<number> {
   const kept = sql`coalesce(dp.duplicate_of, l.party_id)`;
   const { rows } = await sql<{ n: string }>`
     SELECT pg_catalog.count(*)::text AS n
@@ -286,7 +294,7 @@ async function openStaffAdvances(ctx: QueryContext, entity: string, b: MonthBoun
       LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.legal_entity_id = ${entity}::uuid
-        AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
+        AND ${prefixConditionSql(sql.ref('l.account_code'), advanceAccount)}
         AND j.entry_date <= ${b.last}::date
       GROUP BY ${kept}
     ) g
@@ -334,6 +342,13 @@ export async function financeMonthClose(
   const kind = shared !== undefined ? shared.filingPeriod : await filingPeriod(ctx);
   const today = shared?.today ?? (await databaseToday(ctx.trx));
   const markPeriod = vatMarkPeriod(b.month, kind);
+  const cashUpTo = b.last < today ? b.last : today;
+  const regime = shared === undefined ? (await effectiveBooksRegime(ctx, entity, b.last)).regime : null;
+  const advanceAccount = regime !== null ? accountFor(regime, 'employee_advances') : null;
+  const cashOpts =
+    regime !== null && isInternationalRegime(regime)
+      ? { account: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo }
+      : { upTo: cashUpTo };
   return buildMonthClose(entity, b, {
     proposals: await pendingProposals(ctx, entity, b),
     invoices: shared ? unmatchedInvoicesFromShared(shared.portalCheck, b.month) : await unmatchedInvoices(ctx, entity, b.month, kind),
@@ -345,8 +360,11 @@ export async function financeMonthClose(
     cash:
       shared !== undefined
         ? shared.negativeCashDays
-        : negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
-    advances: shared !== undefined ? shared.openStaffAdvances : await openStaffAdvances(ctx, entity, b),
+        : negativeCashDays(await dailyCashNets(ctx, entity, cashOpts), b.from, cashUpTo).length,
+    advances:
+      shared !== undefined
+        ? shared.openStaffAdvances
+        : await openStaffAdvances(ctx, entity, b, advanceAccount ?? accountFor('tt133', 'employee_advances')),
     marketplace: await openMarketplace(ctx, entity, b),
     stock: await stockCloseOpen(ctx, entity, b, today),
     vat: markPeriod === null ? null : { period: markPeriod, open: await vatMarkOpen(ctx, entity, markPeriod) },
