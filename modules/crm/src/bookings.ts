@@ -1089,7 +1089,7 @@ async function hostBooking(
         throw new DomainError(
           'BOOKING_DEPOSIT_LOCKED',
           409,
-          'Lịch hẹn này đã ghi nhận giao dịch đặt cọc từ ngân hàng hoặc cổng thanh toán; hãy kiểm tra và xử lý trước khi hủy',
+          'Lịch hẹn này đã ghi nhận giao dịch đặt cọc hoặc không thể kiểm tra khi ứng dụng Tài chính đang tắt; hãy bật lại Tài chính để kiểm tra hoặc hủy hoàn cọc trước khi hủy lịch hẹn',
         );
       }
     }

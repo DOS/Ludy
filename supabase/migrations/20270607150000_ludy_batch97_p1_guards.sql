@@ -472,17 +472,18 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalo
       WITH default_entity AS (
         SELECT e.id
         FROM ludy_kernel.legal_entity e
-        WHERE e.org_id = b.org_id
-        ORDER BY e.is_default DESC, e.created_at ASC, e.id ASC
+        WHERE e.org_id = b.org_id AND e.is_default
+        ORDER BY e.created_at ASC, e.id ASC
         LIMIT 1
       )
       SELECT CASE
+        WHEN NOT EXISTS (SELECT 1 FROM default_entity) THEN NULL
         WHEN EXISTS (SELECT 1 FROM default_entity de WHERE NOT ludy_kernel.ctx_le_allowed(de.id)) THEN NULL
         ELSE (
           EXISTS (
             SELECT 1 FROM ludy_finance.payment_collection_intent i
             WHERE i.org_id = b.org_id
-              AND (NOT EXISTS (SELECT 1 FROM default_entity) OR i.legal_entity_id = (SELECT id FROM default_entity))
+              AND i.legal_entity_id = (SELECT id FROM default_entity)
               AND i.provider = 'tingee'
               AND i.reference_kind = 'deposit'
               AND (i.reference_id = b.id::text OR (b.deposit_payment_code IS NOT NULL AND i.reference_id = b.deposit_payment_code))
@@ -495,7 +496,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalo
             AND EXISTS (
               SELECT 1 FROM ludy_finance.bank_line bl
               WHERE bl.org_id = b.org_id
-                AND (NOT EXISTS (SELECT 1 FROM default_entity) OR bl.legal_entity_id = (SELECT id FROM default_entity))
+                AND bl.legal_entity_id = (SELECT id FROM default_entity)
                 AND pg_catalog.left(bl.bank_account, 4) <> '1122'
                 AND bl.amount > 0
                 AND bl.value_date >= (b.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date

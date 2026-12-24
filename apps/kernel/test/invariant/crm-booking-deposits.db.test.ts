@@ -1876,6 +1876,63 @@ suite('Booking Deposits, VietQR Hold & Dy Reminder Invariants (#12388)', () => {
       rt.execute('crm.booking.cancel', { bookingId: bPartial.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
     ).rejects.toThrow();
 
+    // Branch-scoped member restricted to a non-default legal entity gets NULL (fail-closed) from
+    // booking_deposit_has_collection, so deposit_info hides bankNote and reminder/cancel are refused.
+    const branchMember = await upsertIdentity(db, {
+      issuer: 'inv-booking-dep-12388',
+      subject: `branch-member-${randomUUID()}`,
+      email: `branch-${randomUUID().slice(0, 8)}@inv-dep.test`,
+      name: 'Nhân viên chi nhánh',
+    });
+    const branchEntityId = await admin((c) =>
+      c
+        .query<{ id: string }>(
+          "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhanh 2', 'branch', $2) RETURNING id",
+          [o.orgId, o.owner],
+        )
+        .then((r) => r.rows[0]!.id),
+    );
+    await admin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, branchMember]);
+      await c.query(
+        "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)",
+        [o.orgId, branchMember, branchEntityId, o.owner],
+      );
+      // Make branchMember the host on the deposit event type so host checks pass and only the Finance-off guard decides.
+      await c.query(
+        `UPDATE ludy_crm.event_type SET host_user_id = $3::uuid WHERE org_id = $1 AND id = $2`,
+        [o.orgId, o.depositType.id, branchMember],
+      );
+    });
+    const branchClient = await pool!.connect();
+    try {
+      await branchClient.query('BEGIN');
+      await enterUser(branchClient, branchMember, o.orgId);
+      const res = await branchClient.query<{ collected: boolean | null }>(
+        'SELECT ludy_crm.booking_deposit_has_collection($1::uuid, $2::uuid) AS collected',
+        [o.orgId, bPartial.bookingId],
+      );
+      expect(res.rows[0]?.collected).toBeNull();
+    } finally {
+      await branchClient.query('ROLLBACK').catch(() => undefined);
+      branchClient.release();
+    }
+    const branchInfo = await rt.query<BookingDepositInfo>(
+      'crm.booking.deposit_info',
+      { bookingId: bPartial.bookingId },
+      { actor: asUser(branchMember), orgId: o.orgId },
+    );
+    expect(branchInfo.bankNote).toBeNull();
+    await expect(
+      rt.execute('crm.booking.send_deposit_reminder', { bookingId: bPartial.bookingId }, { actor: asUser(branchMember), orgId: o.orgId }),
+    ).rejects.toThrow();
+    await expect(
+      rt.query('crm.booking.deposit_reminder_source', { bookingId: bPartial.bookingId }, { actor: asUser(branchMember), orgId: o.orgId }),
+    ).rejects.toThrow();
+    await expect(
+      rt.execute('crm.booking.cancel', { bookingId: bPartial.bookingId }, { actor: asUser(branchMember), orgId: o.orgId }),
+    ).rejects.toThrow();
+
     // 2. Backdate deposit_expires_at on all three holds and run bookingExpireDeposits with Finance off.
     await admin((c) =>
       c.query(
