@@ -576,6 +576,65 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     );
     expect(otherAfterReopen.earnedVouchers[0]?.status).toBe('revoked');
 
+    // Redeemed RW- voucher cannot be farmed via deal won -> redeem -> reopen -> won cycle.
+    const { partyId: dealRefRedeemed } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Deal Redeemed Referee', email: 'deal-redeemed-12507@referral-inv.test' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const redeemedDeal = await rt.execute<Deal>(
+      'crm.deal.create',
+      {
+        partyId: dealRefRedeemed,
+        title: 'Redeemed voucher deal',
+        amount: '500000',
+        currency: 'VND',
+        expectedClose: null,
+        stageId: openStage.id,
+        referredByPartyId: otherAdvocate,
+      },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const wonRedeemedDeal = await rt.execute<Deal>(
+      'crm.deal.move',
+      { dealId: redeemedDeal.id, stageId: wonStage.id, version: redeemedDeal.version },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const otherBeforeRedeem = await rt.query<ReferralPartySummary>(
+      'crm.referral.party_summary',
+      { partyId: otherAdvocate },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const activeRewardVoucher = otherBeforeRedeem.earnedVouchers.find((v) => v.status === 'available');
+    expect(activeRewardVoucher?.code).toMatch(/^RW-/);
+    await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: otherAdvocate,
+        currency: 'VND',
+        promoCode: activeRewardVoucher!.code,
+        lines: [{ kind: 'item', description: 'Redeem deal reward', unit: 'gói', quantity: '1', unitPrice: '300000', vatRate: '0%' }],
+      },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const reopenedDeal = await rt.execute<Deal>(
+      'crm.deal.move',
+      { dealId: wonRedeemedDeal.id, stageId: openStage.id, version: wonRedeemedDeal.version },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute<Deal>(
+      'crm.deal.move',
+      { dealId: reopenedDeal.id, stageId: wonStage.id, version: reopenedDeal.version },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const otherAfterCycle = await rt.query<ReferralPartySummary>(
+      'crm.referral.party_summary',
+      { partyId: otherAdvocate },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(otherAfterCycle.earnedVouchers.filter((v) => v.status === 'available')).toEqual([]);
+    expect(otherAfterCycle.earnedVouchers.filter((v) => v.status === 'used')).toHaveLength(1);
+
     // 7. Cross-org isolation: Org B sees zero rows from Org A.
     const crossList = await rt.query<ReferralConversionsListResult>(
       'crm.referral.conversions_list',

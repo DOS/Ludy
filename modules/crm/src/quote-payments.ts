@@ -322,21 +322,22 @@ export const quoteConfirmPayment = defineCommand({
     if (quote.status === 'accepted') {
       const linkedOrder = await ctx.trx
         .selectFrom('ludy_crm.sales_order')
-        .select(['id', 'subtotal', 'currency'])
+        .select(['id', 'status', 'subtotal', 'currency'])
         .where('org_id', '=', ctx.orgId)
         .where('quote_id', '=', quote.id)
-        .where('status', '=', 'confirmed')
         .executeTakeFirst();
-      await evaluateAndIssueReferralRewardInTrx(ctx, {
-        sourceKind: 'sales_order',
-        salesOrderId: linkedOrder?.id ?? null,
-        quoteId: quote.id,
-        dealId: quote.deal_id,
-        partyId: quote.party_id,
-        amount: money(linkedOrder ? linkedOrder.subtotal : quote.subtotal).toFixed(),
-        currency: linkedOrder ? linkedOrder.currency : quote.currency,
-        userId,
-      });
+      if (linkedOrder?.status === 'confirmed') {
+        await evaluateAndIssueReferralRewardInTrx(ctx, {
+          sourceKind: 'sales_order',
+          salesOrderId: linkedOrder.id,
+          quoteId: quote.id,
+          dealId: quote.deal_id,
+          partyId: quote.party_id,
+          amount: money(linkedOrder.subtotal).toFixed(),
+          currency: linkedOrder.currency,
+          userId,
+        });
+      }
     }
     return loadQuote(ctx, quote.id, ctx.now);
   },

@@ -1499,106 +1499,122 @@ export async function evaluateAndIssueReferralRewardInTrx(
   };
 }
 
+async function revokeReferralConversionsInTrx(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  candidates: readonly { id: string; referee_party_id: string }[],
+  userId: string,
+): Promise<number> {
+  if (candidates.length === 0) return 0;
+
+  const canonicalRefereeIds = new Set<string>();
+  for (const candidate of candidates) {
+    const resolved = await resolveCanonicalParty(ctx, candidate.referee_party_id);
+    canonicalRefereeIds.add(resolved.canonicalId);
+  }
+  for (const canonicalId of [...canonicalRefereeIds].sort()) {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm:referral:referee:${ctx.orgId}:${canonicalId}`}, 0))`.execute(ctx.trx);
+  }
+
+  const candidateIds = candidates.map((c) => c.id);
+  const rows = await ctx.trx
+    .selectFrom('ludy_crm.referral_conversion')
+    .select(['id', 'reward_promo_code_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', candidateIds)
+    .where('status', 'in', ['pending', 'rewarded', 'capped'])
+    .orderBy('id', 'asc')
+    .forUpdate()
+    .execute();
+
+  let revoked = 0;
+  for (const row of rows) {
+    if (row.reward_promo_code_id) {
+      const promo = await ctx.trx
+        .selectFrom('ludy_crm.promo_code')
+        .select(['id', 'redemption_count', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.reward_promo_code_id)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (promo && promo.redemption_count > 0) {
+        // Keep the rewarded conversion intact once the referrer has already redeemed their voucher
+        // so reopening a deal or cancelling an unpaid order cannot farm vouchers or bypass monthly caps.
+        continue;
+      }
+      if (promo && promo.status !== 'archived') {
+        await ctx.trx
+          .updateTable('ludy_crm.promo_code')
+          .set({
+            status: 'archived',
+            updated_by: userId,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', promo.id)
+          .where('redemption_count', '=', 0)
+          .execute();
+      }
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.referral_conversion')
+      .set({
+        status: 'revoked',
+        rejection_reason: 'order_cancelled',
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .execute();
+    revoked += 1;
+  }
+  return revoked;
+}
+
 /**
- * Revokes any conversion linked to a cancelled sales order (or its deal) and archives its unredeemed reward voucher.
+ * Revokes any conversion linked to a cancelled sales order (or a deal conversion not tied to another order)
+ * and archives its unredeemed reward voucher. Already-redeemed rewards remain intact.
  */
 export async function revokeReferralRewardOnOrderCancelInTrx(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
   params: { salesOrderId: string; dealId?: string | null | undefined; userId: string },
 ): Promise<number> {
-  const rows = await ctx.trx
+  const candidates = await ctx.trx
     .selectFrom('ludy_crm.referral_conversion')
-    .select(['id', 'reward_promo_code_id'])
+    .select(['id', 'referee_party_id'])
     .where('org_id', '=', ctx.orgId)
     .where((eb) =>
       params.dealId
-        ? eb.or([eb('sales_order_id', '=', params.salesOrderId), eb('deal_id', '=', params.dealId)])
+        ? eb.or([
+            eb('sales_order_id', '=', params.salesOrderId),
+            eb.and([eb('deal_id', '=', params.dealId), eb('sales_order_id', 'is', null)]),
+          ])
         : eb('sales_order_id', '=', params.salesOrderId),
     )
     .where('status', 'in', ['pending', 'rewarded', 'capped'])
-    .forUpdate()
     .execute();
 
-  if (rows.length === 0) return 0;
-
-  for (const row of rows) {
-    await ctx.trx
-      .updateTable('ludy_crm.referral_conversion')
-      .set({
-        status: 'revoked',
-        rejection_reason: 'order_cancelled',
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', row.id)
-      .execute();
-
-    if (row.reward_promo_code_id) {
-      await ctx.trx
-        .updateTable('ludy_crm.promo_code')
-        .set({
-          status: 'archived',
-          updated_by: params.userId,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.reward_promo_code_id)
-        .where('redemption_count', '=', 0)
-        .where('status', '<>', 'archived')
-        .execute();
-    }
-  }
-  return rows.length;
+  return revokeReferralConversionsInTrx(ctx, candidates, params.userId);
 }
 
 /**
  * Revokes any deal-sourced conversion when a won deal is moved back to open or lost,
- * and archives its unredeemed reward voucher.
+ * and archives its unredeemed reward voucher. Already-redeemed rewards remain intact.
  */
 export async function revokeReferralRewardOnDealReopenInTrx(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
   params: { dealId: string; userId: string },
 ): Promise<number> {
-  const rows = await ctx.trx
+  const candidates = await ctx.trx
     .selectFrom('ludy_crm.referral_conversion')
-    .select(['id', 'reward_promo_code_id'])
+    .select(['id', 'referee_party_id'])
     .where('org_id', '=', ctx.orgId)
     .where('deal_id', '=', params.dealId)
     .where('source_kind', '=', 'deal')
     .where('status', 'in', ['rewarded', 'capped'])
-    .forUpdate()
     .execute();
 
-  if (rows.length === 0) return 0;
-
-  for (const row of rows) {
-    await ctx.trx
-      .updateTable('ludy_crm.referral_conversion')
-      .set({
-        status: 'revoked',
-        rejection_reason: 'order_cancelled',
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', row.id)
-      .execute();
-
-    if (row.reward_promo_code_id) {
-      await ctx.trx
-        .updateTable('ludy_crm.promo_code')
-        .set({
-          status: 'archived',
-          updated_by: params.userId,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.reward_promo_code_id)
-        .where('redemption_count', '=', 0)
-        .where('status', '<>', 'archived')
-        .execute();
-    }
-  }
-  return rows.length;
+  return revokeReferralConversionsInTrx(ctx, candidates, params.userId);
 }
 
 /**
