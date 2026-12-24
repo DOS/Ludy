@@ -64,6 +64,9 @@ describe('buildMinutesExport', () => {
       'We.tl/t-AbC123',
       'ms.example.cloud/report',
       'FILES.COM.SG/x',
+      'MS.EXAMPLE.COM/report',
+      'an@files.example.com/report?ticket=abc',
+      'an@files.example.com?ticket=abc',
       'Zalo.me/g/abc',
       'meet.jit.si/PhongHop',
       'files.example.com/api/meetings/x/audio?ticket=2',
@@ -79,6 +82,7 @@ describe('buildMinutesExport', () => {
     expect(scrubExportText('Mr.An/zalo.me/g/abc')).toBe('Mr.An/');
     expect(scrubExportText('TP.HCM/files.example.com/report')).toBe('TP.HCM/');
     expect(scrubExportText('an.nguyen@example.de/Ms.Lan')).toBe('/Ms.Lan');
+    expect(scrubExportText('đã gửi.files.example.cloud/report')).toBe('đã gửi.');
   });
 
   it('keeps dotted abbreviations, names and dates followed by a slash', () => {

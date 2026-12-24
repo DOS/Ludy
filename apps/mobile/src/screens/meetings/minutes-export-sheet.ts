@@ -15,7 +15,8 @@ export type MinutesExportOutcome =
   | { ok: true; text: string; redacted: boolean }
   | { ok: false; reason: 'unpublished' | 'tainted' | 'empty' };
 
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/g;
+// With the rest of a link that has a user part and a query ("an@files.example.com/report?ticket=abc").
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(?:(?::\d+)?(?:[/#][^\s<>?]*)?\?[^\s<>=]*=[^\s<>]*)?/g;
 const SCHEME_URL_RE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi;
 const MEDIA_PATH_RE = /\/api\/[^\s<>]*/g;
 // "host.tld/tail", judged by isBareLink. Bounded, so a long run of dots or hyphens stays cheap. Groups: the labels
@@ -62,6 +63,7 @@ function isBareLink(labels: readonly string[], tld: string, tail: string, before
   // \b also matches inside a Vietnamese word: "gửi.Link/..." is seen as "i.Link/...".
   if (ACCENTED_RE.test(before)) return false;
   const single = labels.length === 1;
+  if (!single && TLDS_ANY_CASE.has(lower)) return true;
   if ((single || !isLower) && ABBREVIATIONS.has((labels[0] ?? '').toLowerCase())) return false;
   if (TLDS_ANY_CASE.has(lower) || lower.startsWith('xn--')) return true;
   const generic = TLDS_GENERIC.has(lower);
@@ -85,8 +87,10 @@ function scrubBareLinks(text: string): string {
       out += text.slice(kept, match.index);
       kept = match.index + link.length;
     } else {
-      // Not a link: its tail can still hold one ("Mr.An/zalo.me/...").
-      BARE_HOST_RE.lastIndex = match.index + link.length - tail.length;
+      // Not a link: its tail can still hold one ("Mr.An/zalo.me/..."), or its later labels when the first one is the
+      // end of a Vietnamese word ("gửi.files.example.cloud/...").
+      const glued = ACCENTED_RE.test(text.charAt(match.index - 1));
+      BARE_HOST_RE.lastIndex = match.index + (glued ? labels.indexOf('.') + 1 : link.length - tail.length);
     }
   }
   return out + text.slice(kept);
