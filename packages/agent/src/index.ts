@@ -181,6 +181,7 @@ export * from './social.ts';
 export * from './social-labels.ts';
 export * from './social-listening.ts';
 export * from './social-landing-page.ts';
+export * from './social-promo-copy.ts';
 export * from './stock.ts';
 export * from './einvoice-draft.ts';
 export * from './einvoice-rate.ts';

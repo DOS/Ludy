@@ -66,6 +66,7 @@ const zLandingSubmitBody = z.strictObject({
   phone: zOptionalClean(30),
   company: zOptionalClean(160),
   note: zOptionalClean(2000),
+  promoCode: zOptionalClean(32),
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(LANDING_PAGE_CONSENT_VERSION),
   emailMarketingConsent: z.union([z.boolean(), z.literal('on'), z.literal('true'), z.literal('1'), z.literal('false'), z.literal('0'), z.literal('')]).optional(),
@@ -103,6 +104,7 @@ export interface LandingPagePublicView {
   formFields: LandingPageFormFields;
   emailOptInEnabled: boolean;
   emailConsentLabel: string | null;
+  allowPromoCode?: boolean;
   webChatWidgetKey?: string | null;
 }
 
@@ -120,6 +122,7 @@ export interface LandingPageRenderValues {
   readonly phone?: string | undefined;
   readonly company?: string | undefined;
   readonly note?: string | undefined;
+  readonly promoCode?: string | undefined;
   readonly consent?: boolean | undefined;
   readonly emailMarketingConsent?: boolean | undefined;
 }
@@ -291,6 +294,11 @@ export async function landingPageSubmit(
   const wantsEmailOptIn = view.emailOptInEnabled && fields.email !== 'hidden' && normalizeEmailOptIn(r.emailMarketingConsent);
   validateAgainstFields(fields, clean, wantsEmailOptIn);
 
+  const rawPromoCode = view.allowPromoCode ? cleanSingleLine(r.promoCode)?.toUpperCase() ?? null : null;
+  if (rawPromoCode !== null && !/^[A-Z0-9_-]{3,32}$/.test(rawPromoCode)) {
+    throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
+  }
+
   const payload = {
     pageId: r.pageId,
     pageUpdatedAt: r.pageUpdatedAt || view.pageUpdatedAt,
@@ -299,6 +307,7 @@ export async function landingPageSubmit(
     phone: clean.phone,
     company: clean.company,
     note: clean.note,
+    promoCode: rawPromoCode,
     consentVersion: r.consentVersion,
     emailMarketingConsent: wantsEmailOptIn,
     utmSource: sanitizeUtmToken(r.utmSource || r.utm_source),
@@ -319,6 +328,9 @@ export async function landingPageSubmit(
       const code = (error as { code?: string } | null)?.code;
       if (code === 'P0001') {
         throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng kiểm tra lại thông tin và gửi lại');
+      }
+      if (code === 'P0002') {
+        throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
       }
       if (code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin gửi lên không hợp lệ');
       if (code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Trang này đang nhận quá nhiều yêu cầu, hãy thử lại sau');
@@ -479,6 +491,10 @@ ${view.offerNote ? `<p class="offer-note">${escapeHtml(view.offerNote)}</p>` : '
     ? `<input type="hidden" name="referrerHost" value="${escapeHtml(state.referrerHost.slice(0, 253))}">`
     : '';
 
+  const promoCodeFieldHtml = view.allowPromoCode
+    ? `<div class="field"><label for="lp-promo-code">Mã ưu đãi (tùy chọn)</label><input id="lp-promo-code" name="promoCode" type="text" maxlength="32" autocomplete="off" value="${escapeHtml((values.promoCode ?? '').slice(0, 32))}"></div>`
+    : '';
+
   const emailConsentHtml =
     view.emailOptInEnabled && fields.email !== 'hidden'
       ? `<label class="consent"><input id="lp-email-consent" name="emailMarketingConsent" type="checkbox" value="on"${values.emailMarketingConsent ? ' checked' : ''}><span>${escapeHtml(view.emailConsentLabel || LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI)}</span></label>`
@@ -578,6 +594,7 @@ ${renderField('phone', 'Số điện thoại', 'tel', 30, 'tel', values.phone)}
 ${renderField('email', 'Email', 'email', 254, 'email', values.email)}
 ${renderField('company', 'Công ty / Cửa hàng', 'text', 160, 'organization', values.company)}
 ${renderField('note', 'Nhu cầu cần tư vấn', 'textarea', 2000, 'off', values.note)}
+${promoCodeFieldHtml}
 <label class="consent"><input id="lp-consent" name="consent" type="checkbox" value="on" required${values.consent ? ' checked' : ''}><span>${escapeHtml(LANDING_PAGE_CONSENT_LINE_VI)}</span></label>
 ${emailConsentHtml}
 ${turnstileWidget}

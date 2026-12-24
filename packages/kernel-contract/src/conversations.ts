@@ -367,6 +367,8 @@ export const zConversationLandingPageLeadIngest = z.strictObject({
   utmContent: zText(120).nullable().optional(),
   utmTerm: zText(120).nullable().optional(),
   referrerHost: zText(253).nullable().optional(),
+  promoCode: zText(32).nullable().optional(),
+  promoCodeId: zId.nullable().optional(),
 });
 export type ConversationLandingPageLeadIngestInput = z.infer<typeof zConversationLandingPageLeadIngest>;
 // Meta Lead Ads (#8175): one read-only `lead` thread per leadgen submission, with form answers stored as one tainted

@@ -328,6 +328,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_projects.project_cash_advance.recipient_party_id',
       // Cross-channel attribution touches (#12390, Wave F4) record first/last touch and deal-snapshot attribution against a canonical party (ON DELETE CASCADE) without reading party.kind in SQL.
       'ludy_crm.attribution_touch.party_id',
+      // Promo code redemptions (#12387, Wave F1) record party_id for per-customer usage caps and audit without reading party.kind.
+      'ludy_crm.promo_redemption.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

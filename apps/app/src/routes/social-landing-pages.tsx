@@ -77,6 +77,7 @@ interface FormDraft {
   sourceTag: string;
   emailSequenceId: string;
   emailConsentLabel: string;
+  allowPromoCode: boolean;
   webChatEnabled: boolean;
 }
 
@@ -107,6 +108,7 @@ function draftFromDetail(page: LandingPageDetail): FormDraft {
     sourceTag: page.sourceTag ?? '',
     emailSequenceId: page.emailSequenceId ?? '',
     emailConsentLabel: page.emailConsentLabel ?? LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
+    allowPromoCode: page.allowPromoCode ?? false,
     webChatEnabled: page.webChatEnabled,
   };
 }
@@ -133,6 +135,7 @@ function emptyDraft(orgName: string): FormDraft {
     sourceTag: '',
     emailSequenceId: '',
     emailConsentLabel: LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
+    allowPromoCode: false,
     webChatEnabled: true,
   };
 }
@@ -195,6 +198,11 @@ function LivePreview({ draft }: { draft: FormDraft }) {
               {draft.formFields[key] === 'required' ? ' *' : ''}
             </div>
           ))}
+          {draft.allowPromoCode && (
+            <div className="rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground">
+              {t('promoFieldPreview')}
+            </div>
+          )}
           {draft.emailSequenceId && (
             <p className="text-xs text-muted-foreground">
               [ ] {draft.emailConsentLabel.trim() || LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI}
@@ -300,6 +308,7 @@ function LandingPageEditor({
     sourceTag: draft.sourceTag.trim() || null,
     emailSequenceId: draft.emailSequenceId || null,
     emailConsentLabel: draft.emailSequenceId ? draft.emailConsentLabel.trim() || null : null,
+    allowPromoCode: draft.allowPromoCode,
     webChatEnabled: draft.webChatEnabled,
     tainted: taintedByAi,
   });
@@ -925,6 +934,19 @@ function LandingPageEditor({
                   />
                 </div>
               )}
+            </div>
+
+            <div className="space-y-1 border-t border-border pt-3">
+              <label className="flex min-h-11 items-center gap-2 text-sm text-foreground">
+                <Checkbox
+                  checked={draft.allowPromoCode}
+                  disabled={disabled}
+                  onCheckedChange={(checked) => setDraft((prev) => ({ ...prev, allowPromoCode: checked === true }))}
+                  data-testid="landing-page-allow-promo"
+                />
+                <span>{t('allowPromoCode')}</span>
+              </label>
+              <p className="text-xs text-muted-foreground">{t('allowPromoCodeHint')}</p>
             </div>
 
             <div className="space-y-1 border-t border-border pt-3">

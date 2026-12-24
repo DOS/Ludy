@@ -3436,6 +3436,7 @@
         "lines",
         "notes",
         "quoteId",
+        "removePromo",
         "terms",
         "validUntil",
         "version"
@@ -3443,7 +3444,7 @@
       "required": [
         "lines"
       ],
-      "inputSchemaSha256": "611770eaf94957e41b2186d87ab3fbf5a1118c0b0b77d7ddad14ee9dbc1fa205",
+      "inputSchemaSha256": "46e9650c0602efd1ed1be3d4d0d75caac2f54dab8f4c20a1b16c32eed85c5fc5",
       "outputSchemaSha256": "98f21e47bda6c89e0a79072942da0f8b531c75e5f1e790186fb8720ba06135f2"
     },
     {
