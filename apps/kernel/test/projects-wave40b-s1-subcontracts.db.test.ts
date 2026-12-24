@@ -329,6 +329,15 @@ suite('Wave 40B Slice 1 (#12415): subcontractor work packages, acceptance certif
       }),
     );
     expect(sub2Updated.subcontract.contractAmount).toBe('45000000.00');
+    // Draft subcontract cannot receive certificates
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.create_cert', {
+        projectId,
+        subcontractId: sub2Res.subcontract.id,
+        claimedAmount: '5000000.00',
+      }),
+      'PROJECT_SUBCONTRACT_NOT_ACTIVE',
+    );
     await expectErrorCode(
       exec(owner, 'projects.subcontract.update', {
         projectId,
@@ -434,7 +443,7 @@ suite('Wave 40B Slice 1 (#12415): subcontractor work packages, acceptance certif
     expect(cert1Approved.subcontract.cumulativeNetPayable).toBe('47500000.00');
     expect(cert1Approved.subcontract.remainingBalance).toBe('50000000.00');
     expect(cert1Approved.subcontract.certifiedPercent).toBe('50.00');
-    expect(cert1Approved.marginSummary?.expenseTotalAmount).toBe('47500000.00');
+    expect(cert1Approved.marginSummary?.expenseTotalAmount).toBe('47500000.0000');
 
     // Verify created project_expense row has category='contractor', truncated vendorName <= 120, and linked budget_line_id
     const expRow = await admin(async (c) => {
@@ -453,7 +462,7 @@ suite('Wave 40B Slice 1 (#12415): subcontractor work packages, acceptance certif
       return r.rows[0]!;
     });
     expect(expRow.category).toBe('contractor');
-    expect(expRow.amount).toBe('47500000.00');
+    expect(expRow.amount).toBe('47500000.0000');
     expect(expRow.currency).toBe('VND');
     expect((expRow.vendor_name ?? '').length).toBeLessThanOrEqual(120);
     expect(expRow.budget_line_id).toBe(boqLine.id);
@@ -465,8 +474,8 @@ suite('Wave 40B Slice 1 (#12415): subcontractor work packages, acceptance certif
       }),
     );
     const mepLine = variance.lines.find((l) => l.id === boqLine.id)!;
-    expect(mepLine.actualExpenseAmount).toBe('47500000.00');
-    expect(mepLine.actualAmount).toBe('47500000.00');
+    expect(mepLine.actualExpenseAmount).toBe('47500000.0000');
+    expect(mepLine.actualAmount).toBe('47500000.0000');
 
     // Guard checks after approval: cannot edit/delete approved cert, cannot delete package, cannot lower contractAmount below 50M
     await expectErrorCode(
@@ -611,6 +620,124 @@ suite('Wave 40B Slice 1 (#12415): subcontractor work packages, acceptance certif
     expect(usdCert.cert.retentionHeld).toBe('92.59');
     expect(usdCert.cert.netPayable).toBe('1141.97');
     expect(usdCert.cert.currency).toBe('USD');
+
+    // VND integer rounding (33333 * 5% = 1666.65 -> 1667.00 retention, 31666.00 net), claimedAmount correction re-derives certifiedAmount,
+    // subcontract edit invalidates stale pending cert approval, terminated package totalRemaining stays consistent, and cursor pagination works
+    const vndEdgeProj = await exec<{ projectId: string }>(owner, 'projects.project.create', {
+      name: 'VND Rounding & Pagination 40B',
+      visibility: 'org',
+      budgetCurrency: 'VND',
+    });
+    const vndSubA = await exec<ProjectSubcontractMutateResult>(owner, 'projects.subcontract.create', {
+      projectId: vndEdgeProj.projectId,
+      vendorName: 'Nha thau VND A',
+      title: 'Goi A',
+      contractAmount: '1000000.00',
+      retentionPercent: '5.00',
+      status: 'active',
+    });
+    const vndSubB = await exec<ProjectSubcontractMutateResult>(owner, 'projects.subcontract.create', {
+      projectId: vndEdgeProj.projectId,
+      vendorName: 'Nha thau VND B',
+      title: 'Goi B',
+      contractAmount: '2000000.00',
+      retentionPercent: '5.00',
+      status: 'active',
+    });
+    const page1 = zProjectSubcontractListResult.parse(
+      await query<ProjectSubcontractListResult>(owner, 'projects.subcontract.list', {
+        projectId: vndEdgeProj.projectId,
+        limit: 1,
+      }),
+    );
+    expect(page1.items).toHaveLength(1);
+    expect(page1.nextCursor).not.toBeNull();
+    const page2 = zProjectSubcontractListResult.parse(
+      await query<ProjectSubcontractListResult>(owner, 'projects.subcontract.list', {
+        projectId: vndEdgeProj.projectId,
+        limit: 1,
+        cursor: page1.nextCursor!,
+      }),
+    );
+    expect(page2.items).toHaveLength(1);
+    expect(page2.items[0]!.id).not.toBe(page1.items[0]!.id);
+    expect(page2.nextCursor).toBeNull();
+
+    // Claimed amount typo correction (50000 -> 33333) re-derives certifiedAmount & VND integer retention (1667.00)
+    const roundCert = await exec<ProjectSubcontractCertMutateResult>(owner, 'projects.subcontract.create_cert', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubA.subcontract.id,
+      claimedAmount: '50000',
+      status: 'draft',
+    });
+    const correctedCert = await exec<ProjectSubcontractCertMutateResult>(owner, 'projects.subcontract.update_cert', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubA.subcontract.id,
+      certId: roundCert.cert.id,
+      expectedUpdatedAt: roundCert.cert.updatedAt,
+      claimedAmount: '33333',
+      status: 'submitted',
+    });
+    expect(correctedCert.cert.claimedAmount).toBe('33333.00');
+    expect(correctedCert.cert.certifiedAmount).toBe('33333.00');
+    expect(correctedCert.cert.retentionHeld).toBe('1667.00');
+    expect(correctedCert.cert.netPayable).toBe('31666.00');
+
+    // certifiedAmount > claimedAmount rejected
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.update_cert', {
+        projectId: vndEdgeProj.projectId,
+        subcontractId: vndSubA.subcontract.id,
+        certId: roundCert.cert.id,
+        expectedUpdatedAt: correctedCert.cert.updatedAt,
+        certifiedAmount: '40000',
+      }),
+      'PROJECT_SUBCONTRACT_INVALID_AMOUNT',
+    );
+
+    // Updating subcontract vendor invalidates pending cert's updatedAt so concurrent stale decide_cert fails 409
+    await exec<ProjectSubcontractMutateResult>(owner, 'projects.subcontract.update', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubA.subcontract.id,
+      expectedUpdatedAt: correctedCert.subcontract.updatedAt,
+      vendorName: 'Nha thau VND A (Updated)',
+    });
+    await expectErrorCode(
+      exec(owner, 'projects.subcontract.decide_cert', {
+        projectId: vndEdgeProj.projectId,
+        subcontractId: vndSubA.subcontract.id,
+        certId: roundCert.cert.id,
+        expectedUpdatedAt: correctedCert.cert.updatedAt,
+        decision: 'approve',
+      }),
+      'PROJECT_SUBCONTRACT_CERT_STALE',
+    );
+
+    // Reloading fresh cert updatedAt allows approval, then terminating vndSubA keeps totalRemaining scoped to non-terminated packages (2,000,000.00)
+    const freshDetail = await query<ProjectSubcontractDetail>(owner, 'projects.subcontract.get', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubA.subcontract.id,
+    });
+    const approvedRound = await exec<ProjectSubcontractCertDecideResult>(owner, 'projects.subcontract.decide_cert', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubA.subcontract.id,
+      certId: roundCert.cert.id,
+      expectedUpdatedAt: freshDetail.certs[0]!.updatedAt,
+      expectedSubcontractUpdatedAt: freshDetail.subcontract.updatedAt,
+      decision: 'approve',
+      recordExpense: true,
+    });
+    expect(approvedRound.cert.netPayable).toBe('31666.00');
+    const terminatedA = await exec<ProjectSubcontractMutateResult>(owner, 'projects.subcontract.update', {
+      projectId: vndEdgeProj.projectId,
+      subcontractId: vndSubA.subcontract.id,
+      expectedUpdatedAt: approvedRound.subcontract.updatedAt,
+      status: 'terminated',
+    });
+    expect(terminatedA.summary.totalContracted).toBe('2000000.00');
+    expect(terminatedA.summary.totalCertified).toBe('33333.00');
+    expect(terminatedA.summary.totalRemaining).toBe('2000000.00');
+    expect(vndSubB.subcontract.status).toBe('active');
 
     // Audit events contain zero raw PII strings
     const auditDetails = await admin(async (c) => {

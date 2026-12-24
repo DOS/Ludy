@@ -242,30 +242,23 @@ suite('invariant (#12415): Wave 40B project_subcontract and cert RLS, RBAC, mone
     await exec(orgId, owner, 'projects.member.add', { projectId: privateProjectId, userId: member.id });
     await exec(orgId, owner, 'projects.member.add', { projectId: privateProjectId, userId: viewer.id });
 
-    const inst = await rt.execute<{ agentId: string; positionId: string }>(
-      'kernel.agent.template.install',
-      { templateKey: 'finance.chief_accountant', reportsTo: null },
-      { actor: asMfa(owner), orgId },
-    );
-    const run = await workerRt.execute<{ runId: string | null }>(
-      'kernel.agent.run.start',
-      { agentId: inst.agentId },
-      { actor: { type: 'system', component: 'kernel.agent' }, orgId },
-    );
-    orgAgentId = inst.agentId;
-    orgAgentRunId = run.runId!;
-
     vyAgentId = randomUUID();
     vyRunId = randomUUID();
+    orgAgentId = randomUUID();
+    orgAgentRunId = randomUUID();
+
+    let feat: { cols: string; vals: string } = { cols: '', vals: '' };
     await admin(async (c) => {
-      const feat = await aiRunFeature(c, 'notes.summary');
-      await withRole(appUrl, async (uc) => {
-        await uc.query('BEGIN');
+      feat = await aiRunFeature(c, 'notes.summary');
+    });
+
+    await withRole(appUrl, async (uc) => {
+      await uc.query('BEGIN');
+      try {
         await uc.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
           orgId,
           contextToken(owner.id, orgId),
         ]);
-        await uc.query('SET LOCAL ROLE ludy_tenant');
         await uc.query(
           `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
            VALUES ($1, $2, 'kernel.member_vy', 'Vy Owner 40B', 'member_vy', $3, $3)`,
@@ -276,8 +269,30 @@ suite('invariant (#12415): Wave 40B project_subcontract and cert RLS, RBAC, mone
            VALUES ($1, $2, $3, 'notes', 'running', now(), now() + interval '1 hour'${feat.vals})`,
           [orgId, vyRunId, vyAgentId],
         );
+        const defaultLe = await uc.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default LIMIT 1`,
+          [orgId],
+        );
+        await uc.query(
+          `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, created_by)
+           VALUES ($1, $2, 'finance.chief_accountant', 'Org Agent Wave40B', 'org_chart', $3)`,
+          [orgId, orgAgentId, owner.id],
+        );
+        await uc.query(
+          `INSERT INTO ludy_kernel.position (org_id, title, module, role_key, holder_agent_id, le_scope)
+           VALUES ($1::uuid, 'Wave40B Probe Seat', 'finance', 'finance.chief_accountant', $2::uuid, ARRAY[$3::text])`,
+          [orgId, orgAgentId, defaultLe.rows[0]!.id],
+        );
+        await uc.query(
+          `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at)
+           VALUES ($1, $2, $3, 'finance', 'running', now(), now() + interval '1 hour')`,
+          [orgId, orgAgentRunId, orgAgentId],
+        );
         await uc.query('COMMIT');
-      });
+      } catch (err) {
+        await uc.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
     });
   }, 180_000);
 
@@ -323,22 +338,37 @@ suite('invariant (#12415): Wave 40B project_subcontract and cert RLS, RBAC, mone
     );
     const certId = createdCert.cert.id;
 
-    // Viewer & invited non-owner member can read with canManage=false
-    const viewerList = await query<ProjectSubcontractListResult>(orgId, viewer, 'projects.subcontract.list', {
+    // Manager reads succeed with canManage=true; non-owner member and viewer are refused FORBIDDEN on all cost queries
+    const managerList = await query<ProjectSubcontractListResult>(orgId, projOwner, 'projects.subcontract.list', {
       projectId: privateProjectId,
     });
-    expect(viewerList.canManage).toBe(false);
-    expect(viewerList.items).toHaveLength(1);
+    expect(managerList.canManage).toBe(true);
+    expect(managerList.items).toHaveLength(1);
 
-    const memberDetail = await query<ProjectSubcontractDetail>(orgId, member, 'projects.subcontract.get', {
+    const managerDetail = await query<ProjectSubcontractDetail>(orgId, adminUser, 'projects.subcontract.get', {
       projectId: privateProjectId,
       subcontractId,
     });
-    expect(memberDetail.canManage).toBe(false);
-    expect(memberDetail.certs).toHaveLength(1);
+    expect(managerDetail.canManage).toBe(true);
+    expect(managerDetail.certs).toHaveLength(1);
 
-    // Non-owner member and viewer are refused FORBIDDEN (403) on every write command
+    // Non-owner member and viewer are refused FORBIDDEN (403) on every cost query and write command
     for (const nonManager of [member, viewer]) {
+      await expectErrorCode(
+        query(orgId, nonManager, 'projects.subcontract.list', { projectId: privateProjectId }),
+        'FORBIDDEN',
+      );
+      await expectErrorCode(
+        query(orgId, nonManager, 'projects.subcontract.get', {
+          projectId: privateProjectId,
+          subcontractId,
+        }),
+        'FORBIDDEN',
+      );
+      await expectErrorCode(
+        query(orgId, nonManager, 'projects.subcontract.summary', { projectId: privateProjectId }),
+        'FORBIDDEN',
+      );
       await expectErrorCode(
         exec(orgId, nonManager, 'projects.subcontract.create', {
           projectId: privateProjectId,
@@ -556,8 +586,26 @@ suite('invariant (#12415): Wave 40B project_subcontract and cert RLS, RBAC, mone
       status: 'active',
     });
 
-    // DB CHECK refuses retention_held > certified_amount and net_payable <> certified_amount - retention_held
+    // Project currency change is blocked while any subcontract exists
+    await expectErrorCode(
+      exec(orgId, owner, 'projects.project.update', {
+        projectId: proj.projectId,
+        budgetCurrency: 'USD',
+      }),
+      'PROJECT_EXPENSE_CURRENCY_MISMATCH',
+    );
+
+    // DB CHECK refuses certified_amount > claimed_amount, retention_held > certified_amount, and net_payable <> certified_amount - retention_held
     await admin(async (c) => {
+      await expect(
+        c.query(
+          `INSERT INTO ludy_projects.project_subcontract_cert
+             (org_id, project_id, subcontract_id, cert_no, claimed_amount, certified_amount, retention_held, net_payable, currency, created_by)
+           VALUES ($1, $2, $3, 90, '1000.00', '1500.00', '0.00', '1500.00', 'VND', $4)`,
+          [orgId, proj.projectId, sub.subcontract.id, owner.id],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+
       await expect(
         c.query(
           `INSERT INTO ludy_projects.project_subcontract_cert
@@ -577,10 +625,18 @@ suite('invariant (#12415): Wave 40B project_subcontract and cert RLS, RBAC, mone
       ).rejects.toMatchObject({ code: '23514' });
     });
 
+    // Attach a site log to cert #1 and verify deleting it is blocked once cert #1 is approved
+    const evidenceLog = await exec<ProjectSiteLogMutateResult>(orgId, owner, 'projects.site_log.create', {
+      projectId: proj.projectId,
+      logDate: '2026-12-20',
+      title: 'Nhat ky bang chung nghiem thu 40B',
+    });
+
     // Approve cert #1 (30M certified -> 3M retention -> 27M net payable -> atomic expense)
     const cert1 = await exec<ProjectSubcontractCertMutateResult>(orgId, owner, 'projects.subcontract.create_cert', {
       projectId: proj.projectId,
       subcontractId: sub.subcontract.id,
+      siteLogId: evidenceLog.siteLog.id,
       claimedAmount: '30000000.00',
       status: 'submitted',
     });
@@ -594,6 +650,15 @@ suite('invariant (#12415): Wave 40B project_subcontract and cert RLS, RBAC, mone
     });
     expect(approved1.expenseId).toBeTruthy();
     expect(approved1.cert.netPayable).toBe('27000000.00');
+
+    // Site log attached to an approved cert cannot be deleted
+    await expectErrorCode(
+      exec(orgId, owner, 'projects.site_log.delete', {
+        projectId: proj.projectId,
+        siteLogId: evidenceLog.siteLog.id,
+      }),
+      'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
+    );
 
     // Double-approval is rejected 409 and never creates a second project_expense
     await expectErrorCode(

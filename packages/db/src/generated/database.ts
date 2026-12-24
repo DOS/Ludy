@@ -9869,6 +9869,7 @@ export interface ProjectsProjectSubcontractTable {
   start_date: string | null;
   due_date: string | null;
   status: Generated<string>;
+  next_cert_no: Generated<number>;
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

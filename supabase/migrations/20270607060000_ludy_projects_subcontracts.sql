@@ -32,12 +32,16 @@ CREATE TABLE IF NOT EXISTS ludy_projects.project_subcontract (
   start_date date,
   due_date date,
   status text NOT NULL DEFAULT 'draft',
+  next_cert_no integer NOT NULL DEFAULT 1,
   created_by uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
   CONSTRAINT project_subcontract_scope_uq UNIQUE (org_id, project_id, id),
   CONSTRAINT project_subcontract_code_uq UNIQUE (org_id, project_id, code),
+  CONSTRAINT project_subcontract_next_cert_no_ck CHECK (
+    next_cert_no >= 1
+  ),
   CONSTRAINT project_subcontract_code_ck CHECK (
     pg_catalog.char_length(pg_catalog.btrim(code)) BETWEEN 1 AND 32
     AND code = pg_catalog.upper(pg_catalog.btrim(code))
@@ -220,6 +224,22 @@ CREATE TRIGGER project_template_no_subcontracts
 -- ---------------------------------------------------------------------------
 -- 2. ludy_projects.project_subcontract_cert
 -- ---------------------------------------------------------------------------
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+      FROM pg_catalog.pg_constraint c
+      JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+     WHERE n.nspname = 'ludy_projects'
+       AND t.relname = 'project_expense'
+       AND c.conname = 'project_expense_scope_uq'
+  ) THEN
+    ALTER TABLE ludy_projects.project_expense
+      ADD CONSTRAINT project_expense_scope_uq UNIQUE (org_id, project_id, id);
+  END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS ludy_projects.project_subcontract_cert (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
@@ -264,7 +284,8 @@ CREATE TABLE IF NOT EXISTS ludy_projects.project_subcontract_cert (
     net_payable >= 0
   ),
   CONSTRAINT project_subcontract_cert_math_ck CHECK (
-    certified_amount >= retention_held
+    certified_amount <= claimed_amount
+    AND certified_amount >= retention_held
     AND net_payable = certified_amount - retention_held
   ),
   CONSTRAINT project_subcontract_cert_currency_ck CHECK (
@@ -296,8 +317,8 @@ CREATE TABLE IF NOT EXISTS ludy_projects.project_subcontract_cert (
     REFERENCES ludy_projects.project_site_log (org_id, project_id, id)
     ON DELETE SET NULL (site_log_id),
   CONSTRAINT project_subcontract_cert_expense_fk
-    FOREIGN KEY (org_id, expense_id)
-    REFERENCES ludy_projects.project_expense (org_id, id)
+    FOREIGN KEY (org_id, project_id, expense_id)
+    REFERENCES ludy_projects.project_expense (org_id, project_id, id)
     ON DELETE SET NULL (expense_id)
 );
 

@@ -91,9 +91,17 @@ function formatMoney2(value: InstanceType<typeof Decimal>): string {
   return rounded.isZero() ? '0.00' : rounded.toFixed(2);
 }
 
+function currencyScale(currency: ProjectSubcontractCurrencyContract): number {
+  return currency === 'VND' ? 0 : 2;
+}
+
 function parseMoney2(
   raw: string,
-  options: { allowZero: boolean; label?: string },
+  options: {
+    allowZero: boolean;
+    currency?: ProjectSubcontractCurrencyContract;
+    label?: string;
+  },
 ): InstanceType<typeof Decimal> {
   let parsed: InstanceType<typeof Decimal>;
   try {
@@ -105,14 +113,23 @@ function parseMoney2(
       `${options.label ?? 'Số tiền'} không hợp lệ`,
     );
   }
-  if (!parsed.isFinite() || parsed.greaterThan(AMOUNT_MAX_DEC)) {
+  if (!parsed.isFinite()) {
     throw new DomainError(
       'PROJECT_SUBCONTRACT_INVALID_AMOUNT',
       422,
       `${options.label ?? 'Số tiền'} vượt quá giới hạn cho phép`,
     );
   }
-  if (options.allowZero ? parsed.isNegative() : parsed.lessThanOrEqualTo(ZERO)) {
+  const scale = options.currency ? currencyScale(options.currency) : 2;
+  const rounded = parsed.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+  if (rounded.greaterThan(AMOUNT_MAX_DEC)) {
+    throw new DomainError(
+      'PROJECT_SUBCONTRACT_INVALID_AMOUNT',
+      422,
+      `${options.label ?? 'Số tiền'} vượt quá giới hạn cho phép`,
+    );
+  }
+  if (options.allowZero ? rounded.isNegative() : rounded.lessThanOrEqualTo(ZERO)) {
     throw new DomainError(
       'PROJECT_SUBCONTRACT_INVALID_AMOUNT',
       422,
@@ -121,7 +138,7 @@ function parseMoney2(
         : `${options.label ?? 'Số tiền'} phải lớn hơn 0`,
     );
   }
-  return parsed.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  return rounded;
 }
 
 function parseRetentionPercent(raw: string): InstanceType<typeof Decimal> {
@@ -189,12 +206,17 @@ function assertExpectedUpdatedAt(
   const actualMs = new Date(toIso(actual)).getTime();
   const expectedMs = new Date(expected).getTime();
   if (Number.isNaN(expectedMs) || actualMs !== expectedMs) {
+    if (code === 'PROJECT_SUBCONTRACT_STALE') {
+      throw new DomainError(
+        'PROJECT_SUBCONTRACT_STALE',
+        409,
+        'Gói thầu phụ đã được cập nhật bởi thao tác khác; vui lòng tải lại trước khi lưu',
+      );
+    }
     throw new DomainError(
-      code,
+      'PROJECT_SUBCONTRACT_CERT_STALE',
       409,
-      code === 'PROJECT_SUBCONTRACT_STALE'
-        ? 'Gói thầu phụ đã được cập nhật bởi thao tác khác; vui lòng tải lại trước khi lưu'
-        : 'Biên bản nghiệm thu đã được cập nhật bởi thao tác khác; vui lòng tải lại trước khi lưu',
+      'Biên bản nghiệm thu đã được cập nhật bởi thao tác khác; vui lòng tải lại trước khi lưu',
     );
   }
 }
@@ -202,6 +224,7 @@ function assertExpectedUpdatedAt(
 export function computeSubcontractCertAmounts(params: {
   certifiedAmount: string;
   retentionPercent: string;
+  currency?: ProjectSubcontractCurrencyContract;
   explicitRetentionHeld?: string | undefined;
 }): {
   certifiedDec: InstanceType<typeof Decimal>;
@@ -211,19 +234,22 @@ export function computeSubcontractCertAmounts(params: {
   retentionHeld: string;
   netPayable: string;
 } {
+  const scale = params.currency ? currencyScale(params.currency) : 2;
   const certifiedDec = parseMoney2(params.certifiedAmount, {
     allowZero: true,
+    currency: params.currency,
     label: 'Giá trị nghiệm thu',
   });
   let retentionDec: InstanceType<typeof Decimal>;
   if (params.explicitRetentionHeld !== undefined) {
     retentionDec = parseMoney2(params.explicitRetentionHeld, {
       allowZero: true,
+      currency: params.currency,
       label: 'Giá trị giữ lại bảo hành',
     });
   } else {
     const pct = parseRetentionPercent(params.retentionPercent);
-    retentionDec = certifiedDec.mul(pct).div(HUNDRED).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    retentionDec = certifiedDec.mul(pct).div(HUNDRED).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
   }
   if (retentionDec.greaterThan(certifiedDec)) {
     throw new DomainError(
@@ -232,7 +258,7 @@ export function computeSubcontractCertAmounts(params: {
       'Giá trị giữ lại bảo hành không được vượt quá giá trị nghiệm thu',
     );
   }
-  const netPayableDec = certifiedDec.minus(retentionDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  const netPayableDec = certifiedDec.minus(retentionDec).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
   return {
     certifiedDec,
     retentionDec,
@@ -241,6 +267,16 @@ export function computeSubcontractCertAmounts(params: {
     retentionHeld: formatMoney2(retentionDec),
     netPayable: formatMoney2(netPayableDec),
   };
+}
+
+function assertSubcontractCertAllowedStatus(status: string): void {
+  if (status !== 'active' && status !== 'completed') {
+    throw new DomainError(
+      'PROJECT_SUBCONTRACT_NOT_ACTIVE',
+      409,
+      'Chỉ có thể lập hoặc phê duyệt biên bản nghiệm thu cho gói thầu phụ đang thực hiện hoặc đã hoàn thành',
+    );
+  }
 }
 
 async function assertSiteLogBelongsToProject(
@@ -275,7 +311,7 @@ async function generateNextSubcontractCode(
     SELECT pg_catalog.max(
       CASE
         WHEN ps.code ~ '^SUB-[0-9]{1,9}$'
-          THEN pg_catalog.substring(ps.code FROM '^SUB-([0-9]{1,9})$')::integer
+          THEN pg_catalog.substring(ps.code, '^SUB-([0-9]{1,9})$')::integer
         ELSE NULL
       END
     ) AS max_num
@@ -303,6 +339,7 @@ interface RawSubcontractRow {
   start_date: Date | string | null;
   due_date: Date | string | null;
   status: string;
+  next_cert_no?: number;
   created_by: string;
   created_at: Date | string;
   updated_at: Date | string;
@@ -369,6 +406,7 @@ async function fetchSubcontractRowForUpdate(
       ps.start_date::text AS start_date,
       ps.due_date::text AS due_date,
       ps.status,
+      ps.next_cert_no,
       ps.created_by,
       ps.created_at,
       ps.updated_at
@@ -676,16 +714,22 @@ export async function loadProjectSubcontractSummary(
         AND ps.project_id = ${project.id}::uuid`.execute(trx),
     sql<{
       total_certified: string;
+      total_certified_active: string;
       total_retention_held: string;
       total_net_payable: string;
       pending_cert_count: number;
     }>`
       SELECT
         COALESCE(pg_catalog.sum(c.certified_amount) FILTER (WHERE c.status = 'approved'), 0)::text AS total_certified,
+        COALESCE(pg_catalog.sum(c.certified_amount) FILTER (WHERE c.status = 'approved' AND ps.status <> 'terminated'), 0)::text AS total_certified_active,
         COALESCE(pg_catalog.sum(c.retention_held) FILTER (WHERE c.status = 'approved'), 0)::text AS total_retention_held,
         COALESCE(pg_catalog.sum(c.net_payable) FILTER (WHERE c.status = 'approved'), 0)::text AS total_net_payable,
         pg_catalog.count(*) FILTER (WHERE c.status IN ('draft', 'submitted'))::int AS pending_cert_count
       FROM ludy_projects.project_subcontract_cert c
+      JOIN ludy_projects.project_subcontract ps
+        ON ps.org_id = c.org_id
+       AND ps.project_id = c.project_id
+       AND ps.id = c.subcontract_id
       WHERE c.org_id = ${orgId}::uuid
         AND c.project_id = ${project.id}::uuid`.execute(trx),
   ]);
@@ -694,9 +738,10 @@ export async function loadProjectSubcontractSummary(
   const c = certRows[0];
   const totalContractedDec = money(s?.total_contracted ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   const totalCertifiedDec = money(c?.total_certified ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  const totalCertifiedActiveDec = money(c?.total_certified_active ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   const totalRetentionDec = money(c?.total_retention_held ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   const totalNetPayableDec = money(c?.total_net_payable ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-  const totalRemainingDec = totalContractedDec.minus(totalCertifiedDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  const totalRemainingDec = totalContractedDec.minus(totalCertifiedActiveDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
   return {
     projectId: project.id,
@@ -724,6 +769,7 @@ export const projectSubcontractList = defineQuery({
   handler: async (ctx, input): Promise<ProjectSubcontractListResult> => {
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertCanManage(ctx, project, userId);
     const limit = Math.min(input.limit ?? 50, PROJECT_SUBCONTRACT_LIST_LIMIT_MAX);
 
     let whereSql = sql`ps.org_id = ${ctx.orgId}::uuid AND ps.project_id = ${project.id}::uuid`;
@@ -733,8 +779,15 @@ export const projectSubcontractList = defineQuery({
     if (input.budgetLineId !== undefined) {
       whereSql = sql`${whereSql} AND ps.budget_line_id = ${input.budgetLineId}::uuid`;
     }
+    if (input.cursor !== undefined) {
+      const cursorDate = new Date(input.cursor.updatedAt);
+      if (Number.isNaN(cursorDate.getTime())) {
+        throw new DomainError('PROJECT_SUBCONTRACT_INVALID_DATES', 422, 'Con trỏ phân trang không hợp lệ');
+      }
+      whereSql = sql`${whereSql} AND (ps.updated_at, ps.id) < (${cursorDate.toISOString()}::timestamptz, ${input.cursor.id}::uuid)`;
+    }
 
-    const [{ rows: subRows }, summary] = await Promise.all([
+    const [{ rows: fetchedRows }, summary] = await Promise.all([
       sql<RawSubcontractRow>`
         SELECT
           ps.id,
@@ -763,9 +816,14 @@ export const projectSubcontractList = defineQuery({
          AND pbl.id = ps.budget_line_id
         WHERE ${whereSql}
         ORDER BY ps.updated_at DESC, ps.id DESC
-        LIMIT ${limit}`.execute(ctx.trx),
+        LIMIT ${limit + 1}`.execute(ctx.trx),
       loadProjectSubcontractSummary(ctx.trx, ctx.orgId, project),
     ]);
+
+    const hasMore = fetchedRows.length > limit;
+    const subRows = hasMore ? fetchedRows.slice(0, limit) : fetchedRows;
+    const lastRow = hasMore ? subRows[subRows.length - 1] : undefined;
+    const nextCursor = lastRow ? { updatedAt: toIso(lastRow.updated_at), id: lastRow.id } : null;
 
     const subIds = subRows.map((r) => r.id);
     const aggMap = new Map<string, RawCertAggRow>();
@@ -795,6 +853,7 @@ export const projectSubcontractList = defineQuery({
     return {
       projectId: project.id,
       items,
+      nextCursor,
       summary,
       canManage,
     };
@@ -808,6 +867,7 @@ export const projectSubcontractGet = defineQuery({
   handler: async (ctx, input): Promise<ProjectSubcontractDetail> => {
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertCanManage(ctx, project, userId);
     const subcontract = await fetchHydratedSubcontractById(
       ctx.trx,
       ctx.orgId,
@@ -911,6 +971,7 @@ export const projectSubcontractSummary = defineQuery({
   handler: async (ctx, input): Promise<ProjectSubcontractSummaryResult> => {
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertCanManage(ctx, project, userId);
     const summary = await loadProjectSubcontractSummary(ctx.trx, ctx.orgId, project);
     const canManage = canManageProject(ctx.role, userId, project.owner_user_id) && project.status !== 'archived';
     return { summary, canManage };
@@ -958,6 +1019,7 @@ export const projectSubcontractCreate = defineCommand({
     const currency = resolveProjectSubcontractCurrency(project.budget_currency, input.currency);
     const contractAmountDec = parseMoney2(input.contractAmount, {
       allowZero: false,
+      currency,
       label: 'Giá trị hợp đồng thầu phụ',
     });
     const retentionPercentDec = parseRetentionPercent(input.retentionPercent);
@@ -1064,6 +1126,7 @@ export const projectSubcontractUpdate = defineCommand({
       'status',
       'updated_at',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract_cert', ['updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSubcontractMutateResult> => {
@@ -1101,13 +1164,15 @@ export const projectSubcontractUpdate = defineCommand({
     const nextTitle = input.title !== undefined ? input.title.trim() : existing.title;
     const nextScopeSummary =
       input.scopeSummary !== undefined ? input.scopeSummary.trim() : existing.scope_summary;
+    const subcontractCurrency = existing.currency as ProjectSubcontractCurrencyContract;
     const nextContractDec =
       input.contractAmount !== undefined
         ? parseMoney2(input.contractAmount, {
             allowZero: false,
+            currency: subcontractCurrency,
             label: 'Giá trị hợp đồng thầu phụ',
           })
-        : money(existing.contract_amount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        : money(existing.contract_amount).toDecimalPlaces(currencyScale(subcontractCurrency), Decimal.ROUND_HALF_UP);
     const nextRetentionDec =
       input.retentionPercent !== undefined
         ? parseRetentionPercent(input.retentionPercent)
@@ -1136,6 +1201,13 @@ export const projectSubcontractUpdate = defineCommand({
     }
 
     const nextStatus = input.status ?? (existing.status as ProjectSubcontractStatusContract);
+    const approvalContextChanged =
+      nextBudgetLineId !== existing.budget_line_id ||
+      nextCode !== existing.code ||
+      nextVendorName !== existing.vendor_name ||
+      nextTitle !== existing.title ||
+      formatMoney2(nextContractDec) !== formatMoney2(money(existing.contract_amount)) ||
+      formatMoney2(nextRetentionDec) !== formatMoney2(money(existing.retention_percent));
 
     try {
       await ctx.trx
@@ -1167,6 +1239,19 @@ export const projectSubcontractUpdate = defineCommand({
         );
       }
       throw error;
+    }
+
+    if (approvalContextChanged) {
+      await ctx.trx
+        .updateTable('ludy_projects.project_subcontract_cert')
+        .set({
+          updated_at: sql<Date>`pg_catalog.greatest(updated_at + interval '1 millisecond', ${ctx.now}::timestamptz)`,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('subcontract_id', '=', existing.id)
+        .where('status', 'in', ['draft', 'submitted'])
+        .execute();
     }
 
     const [subcontract, summary] = await Promise.all([
@@ -1298,7 +1383,7 @@ export const projectSubcontractCreateCert = defineCommand({
       'created_at',
       'updated_at',
     ]),
-    tableWrite(TABLES, 'ludy_projects', 'project_subcontract', ['updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_subcontract', ['next_cert_no', 'updated_at']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectSubcontractCertMutateResult> => {
@@ -1320,6 +1405,7 @@ export const projectSubcontractCreateCert = defineCommand({
         'Không tìm thấy gói thầu phụ này trong dự án',
       );
     }
+    assertSubcontractCertAllowedStatus(subcontractRow.status);
 
     const periodFrom = input.periodFrom ?? null;
     const periodTo = input.periodTo ?? null;
@@ -1330,15 +1416,25 @@ export const projectSubcontractCreateCert = defineCommand({
       await assertSiteLogBelongsToProject(ctx.trx, ctx.orgId, project.id, siteLogId);
     }
 
+    const subcontractCurrency = subcontractRow.currency as ProjectSubcontractCurrencyContract;
     const claimedDec = parseMoney2(input.claimedAmount, {
       allowZero: false,
+      currency: subcontractCurrency,
       label: 'Giá trị đề nghị thanh toán',
     });
     const amounts = computeSubcontractCertAmounts({
       certifiedAmount: input.certifiedAmount ?? formatMoney2(claimedDec),
       retentionPercent: subcontractRow.retention_percent,
+      currency: subcontractCurrency,
       explicitRetentionHeld: input.retentionHeld,
     });
+    if (amounts.certifiedDec.greaterThan(claimedDec)) {
+      throw new DomainError(
+        'PROJECT_SUBCONTRACT_INVALID_AMOUNT',
+        422,
+        'Giá trị nghiệm thu không được vượt quá giá trị đề nghị thanh toán',
+      );
+    }
 
     const { rows: seqRows } = await sql<{ cnt: number; max_no: number }>`
       SELECT
@@ -1355,7 +1451,10 @@ export const projectSubcontractCreateCert = defineCommand({
         `Mỗi gói thầu phụ chỉ hỗ trợ tối đa ${PROJECT_SUBCONTRACT_CERTS_MAX_PER_PACKAGE} biên bản nghiệm thu`,
       );
     }
-    const nextCertNo = Number(seqRows[0]?.max_no ?? 0) + 1;
+    const nextCertNo = Math.max(
+      Number(subcontractRow.next_cert_no ?? 1),
+      Number(seqRows[0]?.max_no ?? 0) + 1,
+    );
 
     const inserted = await ctx.trx
       .insertInto('ludy_projects.project_subcontract_cert')
@@ -1371,13 +1470,10 @@ export const projectSubcontractCreateCert = defineCommand({
         certified_amount: amounts.certifiedAmount,
         retention_held: amounts.retentionHeld,
         net_payable: amounts.netPayable,
-        currency: subcontractRow.currency as ProjectSubcontractCurrencyContract,
+        currency: subcontractCurrency,
         work_summary: input.workSummary.trim(),
         inspection_notes: input.inspectionNotes.trim(),
         status: input.status,
-        approved_by: null,
-        approved_at: null,
-        expense_id: null,
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -1387,7 +1483,7 @@ export const projectSubcontractCreateCert = defineCommand({
 
     await ctx.trx
       .updateTable('ludy_projects.project_subcontract')
-      .set({ updated_at: ctx.now })
+      .set({ next_cert_no: nextCertNo + 1, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', subcontractRow.id)
@@ -1488,6 +1584,13 @@ export const projectSubcontractUpdateCert = defineCommand({
         'Không tìm thấy biên bản nghiệm thu này',
       );
     }
+    if (input.expectedSubcontractUpdatedAt !== undefined) {
+      assertExpectedUpdatedAt(
+        subcontractRow.updated_at,
+        input.expectedSubcontractUpdatedAt,
+        'PROJECT_SUBCONTRACT_STALE',
+      );
+    }
     assertExpectedUpdatedAt(
       existingCert.updated_at,
       input.expectedUpdatedAt,
@@ -1513,27 +1616,53 @@ export const projectSubcontractUpdateCert = defineCommand({
       await assertSiteLogBelongsToProject(ctx.trx, ctx.orgId, project.id, nextSiteLogId);
     }
 
+    const subcontractCurrency = subcontractRow.currency as ProjectSubcontractCurrencyContract;
+    const prevClaimedDec = money(existingCert.claimed_amount).toDecimalPlaces(
+      currencyScale(subcontractCurrency),
+      Decimal.ROUND_HALF_UP,
+    );
+    const prevCertifiedDec = money(existingCert.certified_amount).toDecimalPlaces(
+      currencyScale(subcontractCurrency),
+      Decimal.ROUND_HALF_UP,
+    );
     const nextClaimedDec =
       input.claimedAmount !== undefined
         ? parseMoney2(input.claimedAmount, {
             allowZero: false,
+            currency: subcontractCurrency,
             label: 'Giá trị đề nghị thanh toán',
           })
-        : money(existingCert.claimed_amount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        : prevClaimedDec;
 
+    const autoRederiveCertified =
+      input.claimedAmount !== undefined &&
+      input.certifiedAmount === undefined &&
+      prevCertifiedDec.equals(prevClaimedDec);
     const nextCertifiedRaw =
-      input.certifiedAmount !== undefined ? input.certifiedAmount : existingCert.certified_amount;
+      input.certifiedAmount !== undefined
+        ? input.certifiedAmount
+        : autoRederiveCertified
+          ? formatMoney2(nextClaimedDec)
+          : existingCert.certified_amount;
     const explicitRetentionRaw =
       input.retentionHeld !== undefined
         ? input.retentionHeld
-        : input.certifiedAmount !== undefined
+        : input.certifiedAmount !== undefined || autoRederiveCertified
           ? undefined
           : existingCert.retention_held;
     const amounts = computeSubcontractCertAmounts({
       certifiedAmount: nextCertifiedRaw,
       retentionPercent: subcontractRow.retention_percent,
+      currency: subcontractCurrency,
       explicitRetentionHeld: explicitRetentionRaw,
     });
+    if (amounts.certifiedDec.greaterThan(nextClaimedDec)) {
+      throw new DomainError(
+        'PROJECT_SUBCONTRACT_INVALID_AMOUNT',
+        422,
+        'Giá trị nghiệm thu không được vượt quá giá trị đề nghị thanh toán',
+      );
+    }
 
     const nextWorkSummary =
       input.workSummary !== undefined ? input.workSummary.trim() : existingCert.work_summary;
@@ -1681,6 +1810,13 @@ export const projectSubcontractDecideCert = defineCommand({
         'Không tìm thấy biên bản nghiệm thu này',
       );
     }
+    if (input.expectedSubcontractUpdatedAt !== undefined) {
+      assertExpectedUpdatedAt(
+        subcontractRow.updated_at,
+        input.expectedSubcontractUpdatedAt,
+        'PROJECT_SUBCONTRACT_STALE',
+      );
+    }
     assertExpectedUpdatedAt(
       existingCert.updated_at,
       input.expectedUpdatedAt,
@@ -1765,13 +1901,18 @@ export const projectSubcontractDecideCert = defineCommand({
       };
     }
 
-    // Approve path: enforce currency parity, positive certified amount, cumulative overpayment cap,
-    // and atomic single-expense handoff with zero double-counting.
-    resolveProjectSubcontractCurrency(
+    // Approve path: enforce active/completed package status, currency parity, certified <= claimed,
+    // positive certified amount, cumulative overpayment cap, and atomic single-expense handoff.
+    assertSubcontractCertAllowedStatus(subcontractRow.status);
+    const subcontractCurrency = resolveProjectSubcontractCurrency(
       project.budget_currency,
       subcontractRow.currency as ProjectSubcontractCurrencyContract,
     );
 
+    const claimedDec = money(existingCert.claimed_amount).toDecimalPlaces(
+      currencyScale(subcontractCurrency),
+      Decimal.ROUND_HALF_UP,
+    );
     const finalCertifiedRaw =
       input.certifiedAmount !== undefined ? input.certifiedAmount : existingCert.certified_amount;
     const explicitRetentionRaw =
@@ -1783,6 +1924,7 @@ export const projectSubcontractDecideCert = defineCommand({
     const amounts = computeSubcontractCertAmounts({
       certifiedAmount: finalCertifiedRaw,
       retentionPercent: subcontractRow.retention_percent,
+      currency: subcontractCurrency,
       explicitRetentionHeld: explicitRetentionRaw,
     });
     if (amounts.certifiedDec.lessThanOrEqualTo(ZERO)) {
@@ -1790,6 +1932,13 @@ export const projectSubcontractDecideCert = defineCommand({
         'PROJECT_SUBCONTRACT_INVALID_AMOUNT',
         422,
         'Giá trị nghiệm thu khi phê duyệt phải lớn hơn 0',
+      );
+    }
+    if (amounts.certifiedDec.greaterThan(claimedDec)) {
+      throw new DomainError(
+        'PROJECT_SUBCONTRACT_INVALID_AMOUNT',
+        422,
+        'Giá trị nghiệm thu không được vượt quá giá trị đề nghị thanh toán',
       );
     }
 

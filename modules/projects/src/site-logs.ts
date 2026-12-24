@@ -861,6 +861,24 @@ export const projectSiteLogDelete = defineCommand({
     if (photos.some((p) => p.uploaded_by !== userId || p.portal_visible)) {
       assertCanManage(ctx, project, userId);
     }
+
+    const approvedLinkedCert = await ctx.trx
+      .selectFrom('ludy_projects.project_subcontract_cert')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('site_log_id', '=', existing.id)
+      .where('status', '=', 'approved')
+      .limit(1)
+      .executeTakeFirst();
+    if (approvedLinkedCert) {
+      throw new DomainError(
+        'PROJECT_SITE_LOG_LINKED_SUBCONTRACT_CERT',
+        409,
+        'Không thể xóa nhật ký công trường đã được gắn làm hồ sơ nghiệm thu cho biên bản thầu phụ đã phê duyệt',
+      );
+    }
+
     const storageKeys = photos.map((p) => p.storage_key);
 
     await ctx.trx

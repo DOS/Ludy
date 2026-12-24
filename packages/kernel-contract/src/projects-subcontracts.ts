@@ -16,7 +16,7 @@ export const PROJECT_SUBCONTRACT_WORK_SUMMARY_MAX = 4000;
 export const PROJECT_SUBCONTRACT_INSPECTION_NOTES_MAX = 4000;
 export const PROJECT_SUBCONTRACT_LIST_LIMIT_MAX = 100;
 export const PROJECT_SUBCONTRACT_CERTS_MAX_PER_PACKAGE = 200;
-export const PROJECT_SUBCONTRACT_AMOUNT_MAX = '999999999999999.99';
+export const PROJECT_SUBCONTRACT_AMOUNT_MAX = '99999999999999.99';
 export const PROJECT_SUBCONTRACT_RETENTION_PERCENT_MAX = '50.00';
 
 export const PROJECT_SUBCONTRACT_CURRENCIES_CONTRACT = ['VND', 'USD'] as const;
@@ -252,17 +252,32 @@ export const zProjectSubcontractSummary: z.ZodType<
 // Query Inputs & Outputs
 // ---------------------------------------------------------------------------
 
+export interface ProjectSubcontractListCursor {
+  updatedAt: string;
+  id: string;
+}
+
+export const zProjectSubcontractListCursor: z.ZodType<
+  ProjectSubcontractListCursor,
+  ProjectSubcontractListCursor
+> = z.strictObject({
+  updatedAt: zExpectedUpdatedAt,
+  id: zId,
+});
+
 export const zProjectSubcontractListInput = z.strictObject({
   projectId: zId,
   status: zProjectSubcontractStatus.optional(),
   budgetLineId: zId.optional(),
   limit: z.number().int().min(1).max(PROJECT_SUBCONTRACT_LIST_LIMIT_MAX).default(50),
+  cursor: zProjectSubcontractListCursor.optional(),
 });
 export type ProjectSubcontractListInput = z.input<typeof zProjectSubcontractListInput>;
 
 export interface ProjectSubcontractListResult {
   projectId: string;
   items: ProjectSubcontractItem[];
+  nextCursor: ProjectSubcontractListCursor | null;
   summary: ProjectSubcontractSummary;
   canManage: boolean;
 }
@@ -273,6 +288,7 @@ export const zProjectSubcontractListResult: z.ZodType<
 > = z.strictObject({
   projectId: zId,
   items: z.array(zProjectSubcontractItem).max(PROJECT_SUBCONTRACT_LIST_LIMIT_MAX),
+  nextCursor: zProjectSubcontractListCursor.nullable(),
   summary: zProjectSubcontractSummary,
   canManage: z.boolean(),
 });
@@ -492,6 +508,7 @@ export const zProjectSubcontractCertDecideInput = z.strictObject({
   subcontractId: zId,
   certId: zId,
   expectedUpdatedAt: zExpectedUpdatedAt,
+  expectedSubcontractUpdatedAt: zExpectedUpdatedAt.optional(),
   decision: zProjectSubcontractCertDecision,
   certifiedAmount: zNonNegativeDecimalInput.optional(),
   retentionHeld: zNonNegativeDecimalInput.optional(),

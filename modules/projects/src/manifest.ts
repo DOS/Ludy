@@ -1020,6 +1020,7 @@ export const projectsManifest = defineModule({
           'start_date',
           'due_date',
           'status',
+          'next_cert_no',
           'created_by',
           'created_at',
           'updated_at',
