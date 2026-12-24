@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Clipboard, Modal, ScrollView, Share, View } from 'react-native';
 import type { MeetingAudioPlayerPort } from '../../platform/audio-player.ts';
 import { createSharePort, type SharePort } from '../../platform/share.ts';
-import { clientFor, deviceAudioPlayer, meetingsCache, SERVER_POLICY } from '../../runtime.ts';
+import { clientFor, deviceAudioPlayer, meetingsCache, SERVER_POLICY, session } from '../../runtime.ts';
 import { Banner, Body, ChoiceChip, LinkButton, PrimaryButton, SecondaryButton, SectionHeading, Title } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
@@ -79,8 +79,11 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
         setReel(loaded);
         setLoading(false);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (isStale()) return;
+        void session.reportKernelError(error);
+        audio.pause();
+        setWantsPlay(false);
         setReel(null);
         setFailed(true);
         setLoading(false);
@@ -175,14 +178,16 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
       <ScrollView style={{ backgroundColor: palette.background }} contentContainerStyle={{ padding: 16, gap: 12 }}>
         <Title>{say('reelTitle')}</Title>
         <View style={styles.actionsRow}>
-          <ChoiceChip label={say('scopeAll')} selected={scope.type === 'all'} onPress={() => setScope({ type: 'all' })} />
-          <ChoiceChip label={say('scopeMine')} selected={scope.type === 'mine'} onPress={() => setScope({ type: 'mine' })} />
+          <ChoiceChip label={say('scopeAll')} selected={scope.type === 'all'} onPress={() => scope.type !== 'all' && setScope({ type: 'all' })} />
+          <ChoiceChip label={say('scopeMine')} selected={scope.type === 'mine'} onPress={() => scope.type !== 'mine' && setScope({ type: 'mine' })} />
           {targets.map((target) => (
             <ChoiceChip
               key={`${target.kind}:${target.id}`}
               label={target.name}
               selected={scope.type === 'linked' && scope.target.id === target.id}
-              onPress={() => setScope({ type: 'linked', target })}
+              onPress={() => {
+                if (scope.type !== 'linked' || scope.target.id !== target.id) setScope({ type: 'linked', target });
+              }}
             />
           ))}
         </View>

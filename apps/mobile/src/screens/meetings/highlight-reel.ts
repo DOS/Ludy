@@ -51,7 +51,7 @@ export function toReelCaption(raw: {
 }
 
 export function composeMeetingClips(input: {
-  meeting: { id: string; title: string; hasAudio?: boolean; durationSeconds?: number | null };
+  meeting: { id: string; title: string; hasAudio?: boolean; lengthSeconds?: number | null };
   highlights: readonly MeetingHighlight[];
   segments: readonly (ReelCaption & { stage: string })[];
   mineOnly: boolean;
@@ -64,7 +64,7 @@ export function composeMeetingClips(input: {
       const range = resolveMobileHighlightClipRange({
         highlight,
         segments: published,
-        durationSeconds: input.meeting.durationSeconds ?? null,
+        durationSeconds: input.meeting.lengthSeconds ?? null,
       });
       return {
         highlightId: highlight.id,

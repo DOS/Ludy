@@ -35,6 +35,8 @@ export interface LoadedReel {
   partial: boolean;
 }
 
+const SKIPPABLE_CODES: readonly unknown[] = ['NOT_FOUND', 'MEETING_NOT_FOUND', 'FORBIDDEN'];
+
 function errorCode(error: unknown): unknown {
   return typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
 }
@@ -102,7 +104,7 @@ export async function loadHighlightReel(input: {
       input.onProgress?.(clips);
     } catch (error) {
       // A meeting removed or closed to the caller since the list is skipped; anything else fails the reel.
-      if (errorCode(error) !== 'NOT_FOUND' && errorCode(error) !== 'FORBIDDEN') throw error;
+      if (!SKIPPABLE_CODES.includes(errorCode(error))) throw error;
       partial = true;
     }
   }

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { loadHighlightReel } from '../src/screens/meetings/highlight-reel-loader.ts';
 import { captionAt, nextPlayableIndex, reelTargetsOf, type ReelClip } from '../src/screens/meetings/highlight-reel.ts';
 
-const meeting = { id: 'm1', title: 'Họp', hasAudio: true, durationSeconds: 100 };
+const meeting = { id: 'm1', title: 'Họp', hasAudio: true, lengthSeconds: 100 };
 const segments = [
   { startSeconds: 5, endSeconds: 9, speakerLabel: 'An', text: 'Một', stage: 'published' },
   { startSeconds: 7, endSeconds: 90, speakerLabel: 'An', text: 'DRAFT', stage: 'draft' },
@@ -42,6 +42,15 @@ describe('loadHighlightReel', () => {
     expect(loaded?.clips).toHaveLength(1);
     expect(loaded?.clips[0]).toMatchObject({ meetingId: 'm1', startSeconds: 5, clipEndSeconds: 9 });
     expect(loaded?.clips[0]?.captions.map((c) => c.text)).toEqual(['Một']);
+  });
+
+  it('skips a meeting that vanished after the list', async () => {
+    const client = fakeClient();
+    client.meetings.highlight.list = async () => {
+      throw Object.assign(new Error('gone'), { code: 'MEETING_NOT_FOUND' });
+    };
+    const loaded = await loadHighlightReel({ client, scope: { type: 'all' }, isStale: () => false });
+    expect(loaded).toMatchObject({ clips: [], partial: true });
   });
 
   it('filters to the caller marks and drops a stale scope', async () => {

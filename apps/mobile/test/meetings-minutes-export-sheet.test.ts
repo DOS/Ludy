@@ -9,8 +9,8 @@ function results(over: { tainted?: boolean; summary?: string } = {}): MeetingRes
     published: { summary: over.summary ?? 'Chốt giá với khách', decisions: ['Gửi báo giá'], tainted: over.tainted ?? false },
     draft: { summary: 'DRAFT ONLY', decisions: [], tainted: true },
     items: [
-      { id: 'a', stage: 'published', title: 'Gọi lại khách', who: null, tainted: false },
-      { id: 'b', stage: 'draft', title: 'DRAFT TASK', who: null, tainted: true },
+      { id: 'a', stage: 'published', title: 'Gọi lại khách', who: '', when: '', whenDate: null, tainted: false },
+      { id: 'b', stage: 'draft', title: 'DRAFT TASK', who: '', when: '', whenDate: null, tainted: true },
     ],
   } as unknown as MeetingResults;
 }

@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Modal, ScrollView, View } from 'react-native';
 import type { SharePort } from '../../platform/share.ts';
-import { clientFor, meetingsCache } from '../../runtime.ts';
+import { clientFor, meetingsCache, session } from '../../runtime.ts';
 import { Banner, Body, CheckboxRow, ChoiceChip, LinkButton, PrimaryButton, SecondaryButton, SectionHeading, Title } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
@@ -54,10 +54,16 @@ export function MinutesExportShareModal(props: {
     retry: false,
     queryFn: async () => {
       const client = clientFor(serverUrl);
-      const marks = await client.meetings.highlight.list({ meetingId });
-      if (marks.highlights.length === 0) return '';
-      const transcript = await client.meetings.transcript.get({ meetingId });
-      return formatHighlightsIndex(marks.highlights, transcript.segments);
+      const epoch = meetingsCache.epoch();
+      try {
+        const marks = await client.meetings.highlight.list({ meetingId });
+        if (marks.highlights.length === 0) return '';
+        const transcript = await client.meetings.transcript.get({ meetingId });
+        return formatHighlightsIndex(marks.highlights, transcript.segments);
+      } catch (error) {
+        if (meetingsCache.epoch() === epoch) void session.reportKernelError(error);
+        throw error;
+      }
     },
   });
 
@@ -129,7 +135,7 @@ export function MinutesExportShareModal(props: {
             ) : null}
             <SectionHeading>{say('preview')}</SectionHeading>
             <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-              <Body>{indexPending ? say('loading') : outcome.text}</Body>
+              <Body>{indexPending && !index.isError ? say('loading') : outcome.text}</Body>
             </View>
           </View>
         ) : (
