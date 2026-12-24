@@ -465,6 +465,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.material.return',
       'projects.material.sync_finance_costs',
       'projects.material.update_manual',
+      'projects.material_receipt.apply_proposal',
       'projects.material_receipt.create',
       'projects.material_receipt.decide',
       'projects.material_receipt.delete',
@@ -728,6 +729,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.material.finance_catalog',
       'projects.material.get',
       'projects.material.list',
+      'projects.material_receipt.advisor_source',
       'projects.material_receipt.get',
       'projects.material_receipt.list',
       'projects.material_receipt.summary',
@@ -941,6 +943,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.proof.apply_proposal' ||
         command.name === 'projects.site_log.apply_proposal' ||
         command.name === 'projects.subcontract.apply_proposal' ||
+        command.name === 'projects.material_receipt.apply_proposal' ||
         command.name === 'projects.warranty.request_retention_release' ||
         command.name === 'projects.warranty.spawn_maintenance_task'
       ) {

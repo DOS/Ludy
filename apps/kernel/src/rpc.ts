@@ -226,7 +226,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, buildOrderShipmentRecommendation, readLogoImage, renderQuotePdf, selectFreshShippingQuoteCandidates, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -558,6 +558,10 @@ import {
   prepareProjectSubcontractAdvisor,
   projectSubcontractAdvisorAi,
 } from './project-subcontracts-advisor-ai.ts';
+import {
+  prepareProjectMaterialReceiptAdvisor,
+  projectMaterialReceiptAdvisorAi,
+} from './project-material-receipts-advisor-ai.ts';
 import {
   prepareProjectImportAssist,
   projectImportAssistAi,
@@ -2547,6 +2551,15 @@ export function createRpcHandler(
       ? {
           projectSubcontractAdvisor:
             conversationReader.projectSubcontractAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectMaterialReceiptAdvisorCoworker = projectMaterialReceiptAdvisorAi(
+    conversationReader?.projectMaterialReceiptAdvisor
+      ? {
+          projectMaterialReceiptAdvisor:
+            conversationReader.projectMaterialReceiptAdvisor.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -17393,6 +17406,30 @@ export function createRpcHandler(
         ),
         decide: os.projects.materialReceipts.decide.handler(
           projectsCommand('projects.material_receipt.decide'),
+        ),
+        advisor: os.projects.materialReceipts.advisor.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectMaterialReceiptAdvisorSource>(
+              'projects.material_receipt.advisor_source',
+              {
+                projectId: input.projectId,
+                ...(input.receiptId ? { receiptId: input.receiptId } : {}),
+                ...(input.budgetLineId ? { budgetLineId: input.budgetLineId } : {}),
+                ...(input.locale ? { locale: input.locale } : {}),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectMaterialReceiptAdvisor(
+              projectMaterialReceiptAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+        applyProposal: os.projects.materialReceipts.applyProposal.handler(
+          projectsCommand('projects.material_receipt.apply_proposal'),
         ),
       },
       costControl: {

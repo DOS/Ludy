@@ -250,6 +250,11 @@ const LazyProjectMaterialReceiptsPanel = lazy(() =>
     default: m.ProjectMaterialReceiptsPanel,
   })),
 );
+const LazyProjectMaterialReceiptsAdvisor = lazy(() =>
+  import('../components/projects/project-material-receipts-advisor.tsx').then((m) => ({
+    default: m.ProjectMaterialReceiptsAdvisor,
+  })),
+);
 const LazyProjectPortalDocReminderVyCard = lazy(() =>
   import('../components/projects/project-portal-doc-reminder-vy-card.tsx').then((m) => ({
     default: m.ProjectPortalDocReminderVyCard,
@@ -5225,6 +5230,29 @@ export function ProjectDetailView({
             canManage={project.canManage}
             onOpenTimeTab={() => handleViewChange('time')}
             onOpenSiteLogsTab={() => handleViewChange('site_logs')}
+            advisorSlot={({
+              projectId: activeProjectId,
+              selectedReceiptId,
+              selectedReceiptLabel,
+              selectedReceiptLoading,
+              selectedReceipt,
+              onReload,
+            }) =>
+              project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectMaterialReceiptsAdvisor
+                    projectId={activeProjectId}
+                    selectedReceiptId={selectedReceiptId}
+                    selectedReceiptLabel={selectedReceiptLabel}
+                    selectedReceiptLoading={selectedReceiptLoading}
+                    selectedReceipt={selectedReceipt}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
           />
         </Suspense>
       ) : view === 'automations' ? (

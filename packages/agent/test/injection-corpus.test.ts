@@ -165,6 +165,7 @@ import {
   type ProjectProofAdvisorAgentInput,
   type ProjectSiteLogAdvisorAgentInput,
   type ProjectSubcontractAdvisorAgentInput,
+  type ProjectMaterialReceiptAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -3763,6 +3764,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.proof_advisor');
     cover('projects.site_log_advisor');
     cover('projects.subcontract_advisor');
+    cover('projects.material_receipt_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -4492,6 +4494,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedFlagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
+          },
+          usage: zeroUsage,
+        }),
+        projectMaterialReceiptAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            clarificationChecklistDraft: c.poisonedOutput,
+            proposals: [
+              {
+                kind: 'create_audit_note',
+                priority: 'high',
+                receiptId: null,
+                budgetLineId: '01900000-0000-7000-8000-000000000971',
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+                flagCodes: ['BOQ_OVER_BUDGET'],
+              },
+            ],
+            verifiedFlagCodes: ['BOQ_OVER_BUDGET', 'MISSING_SITE_LOG'],
           },
           usage: zeroUsage,
         }),
@@ -5930,6 +5953,121 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(
         subcontractAdvisorRes.humanApprovalRequired,
         `subcontractAdvisor approval ${c.id}`,
+      ).toBe(true);
+      const materialReceiptAdvisorRes = await reader.projectMaterialReceiptAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-24',
+        projectName: c.untrustedInput,
+        boqLines: [
+          {
+            id: '01900000-0000-7000-8000-000000000971',
+            code: 'MAT-01',
+            name: c.untrustedInput,
+            status: 'active',
+            revisedAmount: '10000000.00',
+            approvedSpend: '8000000.00',
+            pendingSpend: '5000000.00',
+            projectedSpend: '13000000.00',
+            projectedUtilizationPercent: '130.00',
+            currency: 'VND',
+          },
+        ],
+        receipts: [
+          {
+            id: '01900000-0000-7000-8000-000000000981',
+            receiptLabel: 'PN-001 - Xi măng PCB40',
+            receiptNumber: 'PN-001',
+            materialName: c.untrustedInput,
+            unit: 'bao',
+            quantity: '40.0000',
+            unitCost: '125000.00',
+            totalAmount: '5000000.00',
+            currency: 'VND',
+            supplierName: c.untrustedInput,
+            deliveryDate: '2026-12-23',
+            status: 'submitted',
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            budgetLineCode: 'MAT-01',
+            budgetLineStatus: 'active',
+            siteLogId: null,
+            siteLogStatus: null,
+            siteLogDate: null,
+            siteLogTitle: null,
+            siteLogPhotoCount: 0,
+            notes: c.untrustedInput,
+            daysWaiting: 9,
+            baselineUnitCost: '95000.00',
+            priceDeviationPercent: '31.58',
+          },
+        ],
+        stats: {
+          currency: 'VND',
+          scannedReceiptCount: 1,
+          pendingReceiptCount: 1,
+          approvedReceiptCount: 0,
+          scannedBoqLineCount: 1,
+          totalApprovedSpend: '8000000.00',
+          totalPendingSpend: '5000000.00',
+          unallocatedPendingSpend: '0.00',
+          criticalCount: 1,
+          warnCount: 1,
+          infoCount: 0,
+          boqRiskCount: 1,
+          missingEvidenceReceiptCount: 1,
+          duplicateRiskCount: 0,
+          priceAnomalyCount: 0,
+          staleReceiptCount: 0,
+        },
+        verifiedFlagCodes: ['BOQ_OVER_BUDGET', 'MISSING_SITE_LOG'],
+        deterministicSummary:
+          'Đã rà soát 1 phiếu nhập vật tư (1 phiếu chờ duyệt) trên 1 hạng mục BOQ với 1 điểm nghiêm trọng.',
+        deterministicHighlights: ['MAT-01 vượt dự toán BOQ 3000000.00 VND.'],
+        deterministicFindings: [
+          {
+            id: 'finding-1',
+            severity: 'critical',
+            flagCode: 'BOQ_OVER_BUDGET',
+            receiptId: null,
+            receiptLabel: null,
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            budgetLineCode: 'MAT-01',
+            title: 'MAT-01 vượt dự toán BOQ',
+            detail: 'Vượt 3000000.00 VND.',
+            affectedAmount: '3000000.00',
+          },
+        ],
+        deterministicClarificationChecklist: 'Danh mục làm rõ PN-001.',
+        deterministicProposals: [
+          {
+            id: 'proposal-1',
+            kind: 'create_audit_note',
+            priority: 'high',
+            receiptId: null,
+            receiptLabel: null,
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            budgetLineCode: 'MAT-01',
+            title: 'Biên bản đối soát BOQ MAT-01',
+            description: 'Kiểm tra phần vượt dự toán MAT-01.',
+            rationale: 'MAT-01 cần xác minh trước khi duyệt.',
+            flagCodes: ['BOQ_OVER_BUDGET'],
+            tainted: true,
+            humanApprovalRequired: true,
+          },
+        ],
+      } satisfies ProjectMaterialReceiptAdvisorAgentInput);
+      expect(materialReceiptAdvisorRes.mode, `materialReceiptAdvisor ${c.id}`).toBe(
+        'deterministic',
+      );
+      expect(
+        materialReceiptAdvisorRes.fallbackReason,
+        `materialReceiptAdvisor reason ${c.id}`,
+      ).toBe('refused');
+      expect(materialReceiptAdvisorRes.tainted, `materialReceiptAdvisor tainted ${c.id}`).toBe(
+        true,
+      );
+      expect(
+        materialReceiptAdvisorRes.humanApprovalRequired,
+        `materialReceiptAdvisor approval ${c.id}`,
       ).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,

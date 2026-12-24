@@ -236,6 +236,12 @@ import {
   zProjectSiteLogApplyProposalResult,
 } from './projects-site-log-advisor.ts';
 import {
+  zProjectMaterialReceiptAdvisorInput,
+  zProjectMaterialReceiptAdvisorResult,
+  zProjectMaterialReceiptApplyProposalInput,
+  zProjectMaterialReceiptApplyProposalResult,
+} from './projects-material-receipts-advisor.ts';
+import {
   zProjectSubcontractAdvisorInput,
   zProjectSubcontractAdvisorResult,
   zProjectSubcontractApplyProposalInput,
@@ -2668,6 +2674,12 @@ export const projectsContract = {
     decide: oc
       .input(zProjectMaterialReceiptDecideInput.extend({ idempotencyKey: zId }))
       .output(zProjectMaterialReceiptDecideResult),
+    advisor: oc
+      .input(zProjectMaterialReceiptAdvisorInput)
+      .output(zProjectMaterialReceiptAdvisorResult),
+    applyProposal: oc
+      .input(zProjectMaterialReceiptApplyProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMaterialReceiptApplyProposalResult),
   },
   costControl: {
     summary: oc
