@@ -841,30 +841,10 @@ async function storeFaqSuggestionsInTx(
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy:faq_sug:${ctx.orgId}`}, 0))`.execute(
     ctx.trx,
   );
-  // Expire unreviewed pending suggestions older than 30 days so customer sample text never lingers indefinitely.
-  const staleCutoff = new Date(ctx.now.getTime() - 30 * DAY_MS);
-  await ctx.trx
-    .deleteFrom('ludy_kernel.conversation_faq_suggestion')
-    .where('org_id', '=', ctx.orgId)
-    .where('status', '=', 'pending')
-    .where('created_at', '<', staleCutoff)
-    .execute();
 
-  const existingPending = await ctx.trx
-    .selectFrom('ludy_kernel.conversation_faq_suggestion')
-    .select(['cluster_key'])
-    .where('org_id', '=', ctx.orgId)
-    .where('status', '=', 'pending')
-    .execute();
-  const pendingKeys = new Set(existingPending.map((r) => r.cluster_key));
-  const remainingSlots = Math.max(0, CONVERSATION_FAQ_SUGGESTIONS_MAX - existingPending.length);
-
-  const windowEnd = ctx.now;
-  const windowStart = new Date(ctx.now.getTime() - input.days * DAY_MS);
-
-  // Acquire batch-wide locks ONCE in canonical lock hierarchy (conversation FOR KEY SHARE -> conversation_message FOR SHARE,
-  // each in strictly ascending id order) so concurrent erase/unsend/edit transactions never deadlock with the store step
-  // and removed or edited customer text can never be reinserted after an unsend/edit landed during AI refinement.
+  // Acquire batch-wide locks ONCE in canonical lock hierarchy (conversation FOR KEY SHARE -> conversation_message FOR SHARE ->
+  // conversation_faq_suggestion, each in strictly ascending id order) so concurrent erase/unsend/edit transactions never deadlock
+  // with the store step and removed or edited customer text can never be reinserted after an unsend/edit landed during AI refinement.
   const allConvIds = [
     ...new Set(input.items.flatMap((it) => it.sourceConversationIds ?? [])),
   ].sort();
@@ -901,6 +881,27 @@ async function storeFaqSuggestionsInTx(
       });
     }
   }
+
+  // Expire unreviewed pending suggestions older than 30 days so customer sample text never lingers indefinitely.
+  const staleCutoff = new Date(ctx.now.getTime() - 30 * DAY_MS);
+  await ctx.trx
+    .deleteFrom('ludy_kernel.conversation_faq_suggestion')
+    .where('org_id', '=', ctx.orgId)
+    .where('status', '=', 'pending')
+    .where('created_at', '<', staleCutoff)
+    .execute();
+
+  const existingPending = await ctx.trx
+    .selectFrom('ludy_kernel.conversation_faq_suggestion')
+    .select(['cluster_key'])
+    .where('org_id', '=', ctx.orgId)
+    .where('status', '=', 'pending')
+    .execute();
+  const pendingKeys = new Set(existingPending.map((r) => r.cluster_key));
+  const remainingSlots = Math.max(0, CONVERSATION_FAQ_SUGGESTIONS_MAX - existingPending.length);
+
+  const windowEnd = ctx.now;
+  const windowStart = new Date(ctx.now.getTime() - input.days * DAY_MS);
 
   const created: FaqSuggestionRow[] = [];
   for (const item of input.items) {
