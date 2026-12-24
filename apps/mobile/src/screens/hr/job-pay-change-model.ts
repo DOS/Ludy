@@ -389,14 +389,19 @@ export function normalizeStage43MoneyInput(
 }
 
 /**
- * Transient `app-background` / `inactive` (such as MFA auth sheets or Control Center)
- * purges cached read data but must NOT cancel in-flight mutation locks or duplicate-guard
- * state, whereas `org-switch`, `tab-leave`, `lock`, and `session-inactive` invalidate them.
+ * Transient `app-background` (such as MFA auth sheets or Control Center) and mounted
+ * `tab-leave` (when the HR screen stays mounted under `display: 'none'` on the same
+ * `(serverUrl, orgSlug, userId)` scope) purge sensitive read caches immediately, but
+ * must NOT bump `mutationEpochRef` or release in-flight mutation locks (`submittingCreate` /
+ * `busyChangeId`). Otherwise returning to the HR tab would drop the completion handler and
+ * leave the filled form resubmittable (allowing duplicate job/pay changes or addenda).
+ * Scope/session invalidations (`org-switch`, `lock`, `session-inactive`) always bump the
+ * mutation epoch and wipe the draft.
  */
 export function shouldBumpMutationEpochForPurgeTrigger(
   trigger: JobPayChangeCachePurgeTrigger,
 ): boolean {
-  return trigger !== 'app-background';
+  return trigger !== 'app-background' && trigger !== 'tab-leave';
 }
 
 /**
@@ -587,10 +592,59 @@ export function createEmptyJobPayChangeDraft(
   };
 }
 
+/**
+ * Resets the form draft after a successful create while preserving `prev.employeeId`
+ * from the latest state rather than a stale closure capture.
+ */
+export function resetJobPayChangeDraftAfterCreate(
+  prev: Pick<JobPayChangeDraftForm, 'employeeId'>,
+  nextEffectiveOn: string,
+): JobPayChangeDraftForm {
+  return createEmptyJobPayChangeDraft(prev.employeeId, nextEffectiveOn);
+}
+
+/**
+ * Filters active manager candidates for a target employee, excluding the employee
+ * themselves and restricting to the same legal entity when `legalEntityId` is present
+ * (preventing avoidable `HR_MANAGER_CROSS_ENTITY` rejections).
+ */
+export function filterManagerCandidates<
+  T extends Pick<HrJobPayEmployeeSummary, 'id' | 'displayName' | 'status'> & {
+    legalEntityId?: string | null;
+  },
+>(
+  employees: readonly T[],
+  targetEmployeeId: string,
+  searchQuery: string,
+  selectedManagerId: string,
+  limit = 20,
+): T[] {
+  const target = employees.find((emp) => emp.id === targetEmployeeId) ?? null;
+  const targetLegalEntityId = target?.legalEntityId ?? null;
+  const candidates = employees.filter(
+    (emp) =>
+      emp.status === 'active' &&
+      emp.id !== targetEmployeeId &&
+      (!targetLegalEntityId || !emp.legalEntityId || emp.legalEntityId === targetLegalEntityId),
+  );
+  const query = searchQuery.trim().toLowerCase();
+  const matched = query
+    ? candidates.filter((emp) => emp.displayName.toLowerCase().includes(query))
+    : candidates;
+  const sliced = matched.slice(0, limit);
+  if (selectedManagerId && !sliced.some((emp) => emp.id === selectedManagerId)) {
+    const selected = candidates.find((emp) => emp.id === selectedManagerId);
+    if (selected) return [selected, ...sliced];
+  }
+  return sliced;
+}
+
 export type JobPayChangeFailureReason =
   | HrActionFailureReason
   | 'self-approval'
   | 'manager-cycle'
+  | 'manager-cross-entity'
+  | 'manager-not-active'
   | 'locked-payroll'
   | 'not-pending'
   | 'terminal-status'
@@ -635,6 +689,12 @@ export function classifyJobPayChangeError(error: unknown): {
   }
   if (code === 'HR_MANAGER_CYCLE_DETECTED') {
     return { reason: 'manager-cycle', code, status, message };
+  }
+  if (code === 'HR_MANAGER_CROSS_ENTITY') {
+    return { reason: 'manager-cross-entity', code, status, message };
+  }
+  if (code === 'HR_MANAGER_NOT_ACTIVE') {
+    return { reason: 'manager-not-active', code, status, message };
   }
   if (
     code === 'HR_RUN_NOT_DRAFT' ||
@@ -699,6 +759,10 @@ export function jobPayChangeFailureMessageKey(reason: JobPayChangeFailureReason)
       return 'hr.jobPay.error.selfApproval';
     case 'manager-cycle':
       return 'hr.jobPay.error.managerCycle';
+    case 'manager-cross-entity':
+      return 'hr.jobPay.error.managerCrossEntity';
+    case 'manager-not-active':
+      return 'hr.jobPay.error.managerNotActive';
     case 'locked-payroll':
       return 'hr.jobPay.error.lockedPayroll';
     case 'not-pending':

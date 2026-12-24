@@ -65,6 +65,7 @@ import {
   countJobPayChangesByStatus,
   createEmptyJobPayChangeDraft,
   filterJobPayChanges,
+  filterManagerCandidates,
   firstOfNextMonthIso,
   formatJobPayDeltaPct,
   formatJobPayOptionalMoney,
@@ -90,6 +91,7 @@ import {
   jobPayQueueFilterMessageKey,
   jobPayQueueFilterTabLabelKey,
   jobPayRiskFindingMessageKey,
+  resetJobPayChangeDraftAfterCreate,
   shouldBumpMutationEpochForPurgeTrigger,
   shouldFallbackToDeterministicJobPayBrief,
   type HrJobPayChangeBriefResult,
@@ -601,27 +603,25 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       .slice(0, 20);
   }, [activeEmployees, employeeSearch]);
 
-  const filteredManagers = useMemo(() => {
-    const candidates = activeEmployees.filter((emp) => emp.id !== draft.employeeId);
-    const query = managerSearch.trim().toLowerCase();
-    const matched = query
-      ? candidates.filter((emp) => emp.displayName.toLowerCase().includes(query))
-      : candidates;
-    const sliced = matched.slice(0, 20);
-    if (
-      draft.newManagerEmployeeId &&
-      !sliced.some((emp) => emp.id === draft.newManagerEmployeeId)
-    ) {
-      const selected = candidates.find((emp) => emp.id === draft.newManagerEmployeeId);
-      if (selected) return [selected, ...sliced];
-    }
-    return sliced;
-  }, [activeEmployees, draft.employeeId, draft.newManagerEmployeeId, managerSearch]);
+  const filteredManagers = useMemo(
+    () =>
+      filterManagerCandidates(
+        employees,
+        draft.employeeId,
+        managerSearch,
+        draft.newManagerEmployeeId,
+        20,
+      ),
+    [employees, draft.employeeId, draft.newManagerEmployeeId, managerSearch],
+  );
 
   const selectedEmployee = useMemo(
     () => employees.find((emp) => emp.id === selectedEmployeeId) ?? null,
     [employees, selectedEmployeeId],
   );
+
+  const draftEmployeeName =
+    employeeNameById.get(draft.employeeId) ?? selectedEmployee?.displayName ?? null;
 
   const queueCounts = useMemo(() => countJobPayChangesByStatus(allChanges), [allChanges]);
   const visibleChanges = useMemo(
@@ -631,14 +631,27 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
 
   const handleSelectEmployee = useCallback(
     (employeeId: string) => {
+      if (submittingCreate) return;
       draftVersionRef.current += 1;
       setSelectedEmployeeId(employeeId);
-      setDraft((prev) => ({
-        ...prev,
-        employeeId,
-        newManagerEmployeeId:
-          prev.newManagerEmployeeId === employeeId ? '' : prev.newManagerEmployeeId,
-      }));
+      const nextTarget = employees.find((emp) => emp.id === employeeId) ?? null;
+      setDraft((prev) => {
+        const currentManager = prev.newManagerEmployeeId
+          ? (employees.find((emp) => emp.id === prev.newManagerEmployeeId) ?? null)
+          : null;
+        const managerInvalidForNext =
+          prev.newManagerEmployeeId === employeeId ||
+          Boolean(
+            nextTarget?.legalEntityId &&
+              currentManager?.legalEntityId &&
+              currentManager.legalEntityId !== nextTarget.legalEntityId,
+          );
+        return {
+          ...prev,
+          employeeId,
+          newManagerEmployeeId: managerInvalidForNext ? '' : prev.newManagerEmployeeId,
+        };
+      });
       setPreviewBusy(false);
       setDraftBriefBusy(false);
       setPreviewResult(null);
@@ -646,17 +659,21 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       setActionError(null);
       setActionSuccess(null);
     },
-    [],
+    [submittingCreate, employees],
   );
 
-  const updateDraft = useCallback((patch: Partial<JobPayChangeDraftForm>) => {
-    draftVersionRef.current += 1;
-    setDraft((prev) => ({ ...prev, ...patch }));
-    setPreviewBusy(false);
-    setDraftBriefBusy(false);
-    setPreviewResult(null);
-    setDraftBrief(null);
-  }, []);
+  const updateDraft = useCallback(
+    (patch: Partial<JobPayChangeDraftForm>) => {
+      if (submittingCreate) return;
+      draftVersionRef.current += 1;
+      setDraft((prev) => ({ ...prev, ...patch }));
+      setPreviewBusy(false);
+      setDraftBriefBusy(false);
+      setPreviewResult(null);
+      setDraftBrief(null);
+    },
+    [submittingCreate],
+  );
 
   const handleRefresh = useCallback(() => {
     if (isReadOnly || !canManage) return;
@@ -697,7 +714,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   }, [isReadOnly, verifyingMfa, isMutationFresh, refetchChanges, refetchEmployees]);
 
   const handlePreviewDraft = useCallback(async () => {
-    if (isReadOnly || previewBusy) return;
+    if (isReadOnly || previewBusy || submittingCreate) return;
     const epoch = requestEpochRef.current;
     const draftVersion = draftVersionRef.current;
     const scope = scopeRef.current;
@@ -739,6 +756,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
   }, [
     isReadOnly,
     previewBusy,
+    submittingCreate,
     client,
     draft,
     role,
@@ -750,7 +768,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
 
   const handleRunDraftBrief = useCallback(
     async (checksOnly: boolean) => {
-      if (isReadOnly || draftBriefBusy) return;
+      if (isReadOnly || draftBriefBusy || submittingCreate) return;
       const built = buildJobPayChangePreviewInput(draft, locale, currency);
       if (!built.ok) {
         setActionError(t(jobPayChangeFailureMessageKey(built.reason)));
@@ -804,6 +822,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     [
       isReadOnly,
       draftBriefBusy,
+      submittingCreate,
       draft,
       client,
       locale,
@@ -889,7 +908,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
       setDraftBriefBusy(false);
       setPreviewResult(null);
       setDraftBrief(null);
-      setDraft(createEmptyJobPayChangeDraft(selectedEmployeeId, firstOfNextMonthIso(todayIso)));
+      setDraft((prev) => resetJobPayChangeDraftAfterCreate(prev, firstOfNextMonthIso(todayIso)));
       setQueueFilter('pending_approval');
       invalidateStage43Queries();
       onDecided?.();
@@ -908,7 +927,6 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
     currency,
     isMutationFresh,
     notifyScopeRevokedOnce,
-    selectedEmployeeId,
     todayIso,
     invalidateStage43Queries,
     onDecided,
@@ -1157,12 +1175,14 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
               count: String(outcome.value.appliedCount),
             }),
           );
-        } else {
+        } else if (outcome.value.skippedConflictCount > 0) {
           setActionError(
             t('hr.jobPay.actions.appliedSkipped', {
               count: String(outcome.value.skippedConflictCount),
             }),
           );
+        } else {
+          setActionError(t('hr.jobPay.error.terminalStatus'));
         }
         invalidateStage43Queries();
         onDecided?.();
@@ -1312,8 +1332,9 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         />
         <PrimaryButton
           label={formOpen ? t('hr.jobPay.form.closeBtn') : t('hr.jobPay.form.openBtn')}
-          disabled={isReadOnly}
+          disabled={isReadOnly || submittingCreate}
           onPress={() => {
+            if (submittingCreate) return;
             setFormOpen((prev) => !prev);
             setActionError(null);
             setActionSuccess(null);
@@ -1366,6 +1387,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
         <TextInput
           accessibilityLabel={t('hr.jobPay.employeePicker.searchLabel')}
           value={employeeSearch}
+          editable={!submittingCreate}
           onChangeText={setEmployeeSearch}
           placeholder={t('hr.jobPay.employeePicker.searchPlaceholder')}
           placeholderTextColor={palette.muted}
@@ -1403,6 +1425,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                 key={emp.id}
                 label={emp.displayName}
                 selected={selectedEmployeeId === emp.id}
+                disabled={submittingCreate}
                 onPress={() => handleSelectEmployee(emp.id)}
               />
             ))}
@@ -1443,6 +1466,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           isActive={isActive && isAppActive && timelineOpen}
           isReadOnly={isReadOnly}
           upcomingScheduledChanges={timelineUpcomingSource}
+          knownChanges={allChanges}
           upcomingScheduledErrorReason={timelineScheduledErrorReason}
           onRetryUpcomingScheduled={() => void timelineScheduledQuery.refetch()}
           busyChangeId={busyChangeId}
@@ -1462,6 +1486,9 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           ]}
         >
           <SectionHeading>{t('hr.jobPay.form.title')}</SectionHeading>
+          {draftEmployeeName ? (
+            <Body tone="muted">{t('hr.jobPay.form.forEmployee', { name: draftEmployeeName })}</Body>
+          ) : null}
 
           <Text style={[styles.meta, { color: palette.muted }]}>
             {t('hr.jobPay.form.kindLabel')}
@@ -1477,6 +1504,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                 key={kind}
                 label={t(jobPayChangeKindMessageKey(kind))}
                 selected={draft.changeKind === kind}
+                disabled={submittingCreate}
                 onPress={() => updateDraft({ changeKind: kind })}
               />
             ))}
@@ -1489,17 +1517,20 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             <ChoiceChip
               label={t('hr.jobPay.form.presetToday')}
               selected={draft.effectiveOn === todayIso}
+              disabled={submittingCreate}
               onPress={() => updateDraft({ effectiveOn: todayIso })}
             />
             <ChoiceChip
               label={t('hr.jobPay.form.presetFirstNextMonth')}
               selected={draft.effectiveOn === firstOfNextMonthIso(todayIso)}
+              disabled={submittingCreate}
               onPress={() => updateDraft({ effectiveOn: firstOfNextMonthIso(todayIso) })}
             />
           </View>
           <TextInput
             accessibilityLabel={t('hr.jobPay.form.effectiveOnLabel')}
             value={draft.effectiveOn}
+            editable={!submittingCreate}
             onChangeText={(next) => updateDraft({ effectiveOn: next })}
             placeholder={t('hr.jobPay.form.effectiveOnPlaceholder')}
             placeholderTextColor={palette.muted}
@@ -1519,6 +1550,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           <TextInput
             accessibilityLabel={t('hr.jobPay.form.newJobTitleLabel')}
             value={draft.newJobTitle}
+            editable={!submittingCreate}
             onChangeText={(next) => updateDraft({ newJobTitle: next })}
             maxLength={HR_JOB_PAY_JOB_TITLE_MAX}
             placeholder={t('hr.jobPay.form.newJobTitlePlaceholder')}
@@ -1555,6 +1587,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                 <ChoiceChip
                   label={t('hr.jobPay.form.keepCurrent')}
                   selected={draft.newDepartmentId === ''}
+                  disabled={submittingCreate}
                   onPress={() => updateDraft({ newDepartmentId: '' })}
                 />
                 {departments.map((dept) => (
@@ -1562,6 +1595,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                     key={dept.id}
                     label={dept.name}
                     selected={draft.newDepartmentId === dept.id}
+                    disabled={submittingCreate}
                     onPress={() => updateDraft({ newDepartmentId: dept.id })}
                   />
                 ))}
@@ -1591,6 +1625,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                 <ChoiceChip
                   label={t('hr.jobPay.form.keepCurrent')}
                   selected={draft.newHomeLocationId === ''}
+                  disabled={submittingCreate}
                   onPress={() => updateDraft({ newHomeLocationId: '' })}
                 />
                 {locations.map((loc) => (
@@ -1598,6 +1633,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                     key={loc.id}
                     label={loc.name}
                     selected={draft.newHomeLocationId === loc.id}
+                    disabled={submittingCreate}
                     onPress={() => updateDraft({ newHomeLocationId: loc.id })}
                   />
                 ))}
@@ -1605,7 +1641,9 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             </View>
           ) : null}
 
-          {activeEmployees.length > 1 ? (
+          {filteredManagers.length > 0 ||
+          managerSearch.trim().length > 0 ||
+          draft.newManagerEmployeeId !== '' ? (
             <View style={{ gap: 6 }}>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.jobPay.form.managerLabel')}
@@ -1613,6 +1651,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
               <TextInput
                 accessibilityLabel={t('hr.jobPay.form.managerLabel')}
                 value={managerSearch}
+                editable={!submittingCreate}
                 onChangeText={setManagerSearch}
                 placeholder={t('hr.jobPay.form.managerSearchPlaceholder')}
                 placeholderTextColor={palette.muted}
@@ -1634,6 +1673,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                 <ChoiceChip
                   label={t('hr.jobPay.form.keepCurrent')}
                   selected={draft.newManagerEmployeeId === ''}
+                  disabled={submittingCreate}
                   onPress={() => updateDraft({ newManagerEmployeeId: '' })}
                 />
                 {filteredManagers.map((emp) => (
@@ -1641,6 +1681,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                     key={emp.id}
                     label={emp.displayName}
                     selected={draft.newManagerEmployeeId === emp.id}
+                    disabled={submittingCreate}
                     onPress={() => updateDraft({ newManagerEmployeeId: emp.id })}
                   />
                 ))}
@@ -1658,6 +1699,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
             <ChoiceChip
               label={t('hr.jobPay.form.keepCurrent')}
               selected={draft.newPayBasis === ''}
+              disabled={submittingCreate}
               onPress={() =>
                 updateDraft({
                   newPayBasis: '',
@@ -1672,6 +1714,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                 key={basis}
                 label={t(jobPayBasisMessageKey(basis))}
                 selected={draft.newPayBasis === basis}
+                disabled={submittingCreate}
                 onPress={() =>
                   updateDraft({
                     newPayBasis: basis,
@@ -1698,6 +1741,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
               <TextInput
                 accessibilityLabel={t('hr.jobPay.form.newBaseWageLabel', { currency })}
                 value={draft.newBaseWage}
+                editable={!submittingCreate}
                 onChangeText={(next) => updateDraft({ newBaseWage: next })}
                 keyboardType="decimal-pad"
                 placeholder={t('hr.jobPay.form.amountPlaceholder')}
@@ -1722,6 +1766,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
               <TextInput
                 accessibilityLabel={t('hr.jobPay.form.newHourlyRateLabel', { currency })}
                 value={draft.newHourlyRate}
+                editable={!submittingCreate}
                 onChangeText={(next) => updateDraft({ newHourlyRate: next })}
                 keyboardType="decimal-pad"
                 placeholder={t('hr.jobPay.form.amountPlaceholder')}
@@ -1746,6 +1791,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
               <TextInput
                 accessibilityLabel={t('hr.jobPay.form.newPieceRateLabel', { currency })}
                 value={draft.newPieceRate}
+                editable={!submittingCreate}
                 onChangeText={(next) => updateDraft({ newPieceRate: next })}
                 keyboardType="decimal-pad"
                 placeholder={t('hr.jobPay.form.amountPlaceholder')}
@@ -1768,6 +1814,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           <TextInput
             accessibilityLabel={t('hr.jobPay.form.reasonCodeLabel')}
             value={draft.reasonCode}
+            editable={!submittingCreate}
             onChangeText={(next) => updateDraft({ reasonCode: next })}
             maxLength={HR_JOB_PAY_REASON_CODE_MAX}
             placeholder={t('hr.jobPay.form.reasonCodePlaceholder')}
@@ -1788,6 +1835,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           <TextInput
             accessibilityLabel={t('hr.jobPay.form.noteLabel')}
             value={draft.note}
+            editable={!submittingCreate}
             onChangeText={(next) => updateDraft({ note: next })}
             maxLength={HR_JOB_PAY_NOTE_MAX}
             placeholder={t('hr.jobPay.form.notePlaceholder')}
@@ -1805,7 +1853,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
           <CheckboxRow
             label={t('hr.jobPay.form.createAddendumToggle')}
             checked={draft.createAddendumDraft}
-            disabled={isReadOnly}
+            disabled={isReadOnly || submittingCreate}
             onToggle={() => updateDraft({ createAddendumDraft: !draft.createAddendumDraft })}
           />
 
@@ -1814,6 +1862,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
               <TextInput
                 accessibilityLabel={t('hr.jobPay.form.addendumNumberLabel')}
                 value={draft.addendumNumber}
+                editable={!submittingCreate}
                 onChangeText={(next) => updateDraft({ addendumNumber: next })}
                 maxLength={HR_JOB_PAY_ADDENDUM_NUMBER_MAX}
                 placeholder={t('hr.jobPay.form.addendumNumberPlaceholder')}
@@ -1830,6 +1879,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
               <TextInput
                 accessibilityLabel={t('hr.jobPay.form.addendumSummaryLabel')}
                 value={draft.addendumSummary}
+                editable={!submittingCreate}
                 onChangeText={(next) => updateDraft({ addendumSummary: next })}
                 maxLength={HR_JOB_PAY_ADDENDUM_SUMMARY_MAX}
                 placeholder={t('hr.jobPay.form.addendumSummaryPlaceholder')}
@@ -1854,13 +1904,13 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                   : t('hr.jobPay.form.previewBtn')
               }
               busy={previewBusy}
-              disabled={isReadOnly || previewBusy}
+              disabled={isReadOnly || submittingCreate || previewBusy}
               onPress={() => void handlePreviewDraft()}
             />
             <SecondaryButton
               label={t('hr.jobPay.ly.runChecksBtn')}
               busy={draftBriefBusy}
-              disabled={isReadOnly || draftBriefBusy}
+              disabled={isReadOnly || submittingCreate || draftBriefBusy}
               onPress={() => void handleRunDraftBrief(true)}
             />
             <SecondaryButton
@@ -1870,7 +1920,7 @@ export function HrJobPayChangeSection(props: HrJobPayChangeSectionProps) {
                   : t('hr.jobPay.ly.runBriefBtn')
               }
               busy={draftBriefBusy}
-              disabled={isReadOnly || draftBriefBusy}
+              disabled={isReadOnly || submittingCreate || draftBriefBusy}
               onPress={() => void handleRunDraftBrief(false)}
             />
           </View>

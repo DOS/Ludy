@@ -65,6 +65,7 @@ export interface HrEmployeeTimelineSheetProps {
   isActive: boolean;
   isReadOnly: boolean;
   upcomingScheduledChanges?: readonly HrJobPayChangeView[];
+  knownChanges?: readonly HrJobPayChangeView[];
   upcomingScheduledErrorReason?: JobPayChangeFailureReason | null;
   onRetryUpcomingScheduled?: () => void;
   busyChangeId?: string | null;
@@ -88,6 +89,7 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
     isActive,
     isReadOnly,
     upcomingScheduledChanges = [],
+    knownChanges = [],
     upcomingScheduledErrorReason = null,
     onRetryUpcomingScheduled,
     busyChangeId = null,
@@ -185,6 +187,17 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
 
   const displayCurrency = resolveHrCurrency(timelineQuery.data?.currency, baseCurrency);
   const salaryShown = Boolean(includeSalary && timelineQuery.data?.salaryVisible);
+
+  const knownChangesById = useMemo(() => {
+    const map = new Map<string, HrJobPayChangeView>();
+    for (const ch of knownChanges) {
+      map.set(ch.id, ch);
+    }
+    for (const ch of upcomingScheduledChanges) {
+      map.set(ch.id, ch);
+    }
+    return map;
+  }, [knownChanges, upcomingScheduledChanges]);
 
   const scheduledForEmployee = useMemo(
     () => extractUpcomingScheduledChanges(upcomingScheduledChanges, employeeId),
@@ -457,9 +470,22 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
           {visibleEvents.map((ev) => {
             const rawMeta = salaryShown ? (ev as HrTimelineEvent).metadata : null;
             const evCurrency = resolveHrCurrency(rawMeta?.currency, displayCurrency);
-            const hasPayRateMetadata = Boolean(
-              salaryShown && (rawMeta?.previousPayRate || rawMeta?.newPayRate),
-            );
+            const matchedChange =
+              salaryShown && ev.kind === 'job_pay_change'
+                ? (knownChangesById.get(ev.refId) ?? null)
+                : null;
+            const matchedRateLines = matchedChange
+              ? collectJobPayChangeRateLines(matchedChange)
+              : [];
+            const prevPayFormatted =
+              salaryShown && rawMeta?.previousPayRate
+                ? formatJobPayOptionalMoney(rawMeta.previousPayRate, evCurrency, locale)
+                : null;
+            const nextPayFormatted =
+              salaryShown && rawMeta?.newPayRate
+                ? formatJobPayOptionalMoney(rawMeta.newPayRate, evCurrency, locale)
+                : null;
+            const hasPayRateMetadata = Boolean(prevPayFormatted || nextPayFormatted);
             const baseWage =
               salaryShown && rawMeta?.baseWage
                 ? formatJobPayOptionalMoney(rawMeta.baseWage, evCurrency, locale)
@@ -471,13 +497,13 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
               ev.kind === 'job_pay_change' && isHrJobPayChangeStatus(ev.status)
                 ? ev.status
                 : null;
-            // Hide raw server subtitles when structured metadata already displays the change,
-            // or when job_pay_change/addendum pay figures lack pay-basis metadata (avoiding
-            // misleading unlabelled cross-basis comparisons or raw unformatted amounts).
+            // Hide duplicate raw server subtitles when structured localized lines already
+            // display the job title or formatted pay change.
             const hideRawSubtitle =
               (ev.kind === 'employment_started' && Boolean(baseWage)) ||
               (ev.kind === 'job_pay_change' &&
-                Boolean(ev.metadata.newTitle || hasPayRateMetadata));
+                Boolean(ev.metadata.newTitle || matchedRateLines.length > 0 || hasPayRateMetadata)) ||
+              (ev.kind === 'addendum_issued' && hasPayRateMetadata);
 
             return (
               <View
@@ -515,6 +541,52 @@ export function HrEmployeeTimelineSheet(props: HrEmployeeTimelineSheetProps) {
                     })}
                   </Text>
                 ) : null}
+
+                {salaryShown && matchedRateLines.length > 0
+                  ? matchedRateLines.map((line, idx) => {
+                      const beforeStr =
+                        formatJobPayOptionalMoney(line.beforeRaw, evCurrency, locale) ??
+                        t('hr.jobPay.queue.unassigned');
+                      const afterStr =
+                        formatJobPayOptionalMoney(line.afterRaw, evCurrency, locale) ??
+                        t('hr.jobPay.queue.unassigned');
+                      const beforeBasisLabel = t(jobPayBasisMessageKey(line.beforeBasis));
+                      const afterBasisLabel = t(jobPayBasisMessageKey(line.afterBasis));
+                      return (
+                        <Text
+                          key={`ev-rate:${ev.id}:${line.beforeBasis}:${line.afterBasis}:${idx}`}
+                          style={[styles.meta, { color: palette.text }]}
+                        >
+                          {line.inheritedAfter
+                            ? t('hr.jobPay.queue.payChangeInheritedLine', {
+                                beforeBasis: beforeBasisLabel,
+                                afterBasis: afterBasisLabel,
+                                before: beforeStr,
+                                after: afterStr,
+                              })
+                            : line.beforeBasis === line.afterBasis
+                              ? t('hr.jobPay.queue.payChangeLine', {
+                                  basis: afterBasisLabel,
+                                  before: beforeStr,
+                                  after: afterStr,
+                                })
+                              : t('hr.jobPay.queue.payChangeCrossBasisLine', {
+                                  beforeBasis: beforeBasisLabel,
+                                  afterBasis: afterBasisLabel,
+                                  before: beforeStr,
+                                  after: afterStr,
+                                })}
+                        </Text>
+                      );
+                    })
+                  : salaryShown && hasPayRateMetadata ? (
+                      <Text style={[styles.meta, { color: palette.text }]}>
+                        {t('hr.jobPay.timeline.payDetail', {
+                          before: prevPayFormatted ?? t('hr.jobPay.queue.unassigned'),
+                          after: nextPayFormatted ?? t('hr.jobPay.queue.unassigned'),
+                        })}
+                      </Text>
+                    ) : null}
 
                 {salaryShown && baseWage ? (
                   <Text style={[styles.meta, { color: palette.text }]}>

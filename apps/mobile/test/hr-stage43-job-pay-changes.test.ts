@@ -61,6 +61,7 @@ import {
   countJobPayChangesByStatus,
   createEmptyJobPayChangeDraft,
   filterJobPayChanges,
+  filterManagerCandidates,
   filterTimelineEvents,
   firstOfNextMonthIso,
   formatJobPayDeltaPct,
@@ -92,6 +93,7 @@ import {
   normalizeStage43MoneyInput,
   projectSalaryFreeStaffMilestones,
   projectSalaryFreeTimelineEvents,
+  resetJobPayChangeDraftAfterCreate,
   resolvePayRateForBasis,
   resolvePayrollEffectiveMonth,
   resolveTimelineEventTitleKey,
@@ -786,12 +788,45 @@ describe('Stage 43 S43-4: VN + Global Adaptive Preview, BigInt Money Formatting,
     expect(normalizeStage43MoneyInput('abc', 'vi', 'VND')).toBeNull();
     expect(normalizeStage43MoneyInput('  ', 'vi', 'VND')).toBeNull();
 
-    // Transient app-background keeps in-flight mutation epoch alive while destructive triggers invalidate it
+    // Transient app-background and mounted tab-leave purge sensitive caches without dropping
+    // in-flight mutation completion or duplicate-submission locks, whereas scope/session
+    // invalidations (lock, org-switch, session-inactive) bump the mutation epoch and wipe drafts.
     expect(shouldBumpMutationEpochForPurgeTrigger('app-background')).toBe(false);
+    expect(shouldBumpMutationEpochForPurgeTrigger('tab-leave')).toBe(false);
     expect(shouldBumpMutationEpochForPurgeTrigger('lock')).toBe(true);
-    expect(shouldBumpMutationEpochForPurgeTrigger('tab-leave')).toBe(true);
     expect(shouldBumpMutationEpochForPurgeTrigger('org-switch')).toBe(true);
     expect(shouldBumpMutationEpochForPurgeTrigger('session-inactive')).toBe(true);
+
+    // Post-create draft reset preserves prev.employeeId rather than a stale closure capture
+    const resetDraft = resetJobPayChangeDraftAfterCreate(
+      {
+        ...createEmptyJobPayChangeDraft(EMP_ID_2, '2027-02-01'),
+        newJobTitle: 'Senior Lead',
+        newPayBasis: 'monthly',
+        newBaseWage: '30000000',
+        createAddendumDraft: true,
+      },
+      '2027-03-01',
+    );
+    expect(resetDraft.employeeId).toBe(EMP_ID_2);
+    expect(resetDraft.effectiveOn).toBe('2027-03-01');
+    expect(resetDraft.newJobTitle).toBe('');
+    expect(resetDraft.newBaseWage).toBe('');
+    expect(resetDraft.createAddendumDraft).toBe(false);
+
+    // Manager candidate picker excludes self, inactive employees, and cross-entity employees
+    const managerList = filterManagerCandidates(
+      [
+        { id: EMP_ID_1, displayName: 'Target A', status: 'active', legalEntityId: 'entity-1' },
+        { id: EMP_ID_2, displayName: 'Manager Same Entity', status: 'active', legalEntityId: 'entity-1' },
+        { id: 'emp-other-entity', displayName: 'Manager Other Entity', status: 'active', legalEntityId: 'entity-2' },
+        { id: 'emp-ended', displayName: 'Former Manager', status: 'ended', legalEntityId: 'entity-1' },
+      ],
+      EMP_ID_1,
+      '',
+      '',
+    );
+    expect(managerList.map((e) => e.id)).toEqual([EMP_ID_2]);
 
     // Deterministic Ly fallback runs only on transient brief failures (rate-limited, offline/5xx, refused)
     expect(shouldFallbackToDeterministicJobPayBrief('rate-limited')).toBe(true);
@@ -1106,6 +1141,8 @@ describe('Stage 43 S43-4: RBAC, Offline 0-RPC Guard, MFA Step-Up Approve, Reject
     const codeExpectations = [
       ['HR_SELF_APPROVAL_BLOCKED', 'self-approval'],
       ['HR_MANAGER_CYCLE_DETECTED', 'manager-cycle'],
+      ['HR_MANAGER_CROSS_ENTITY', 'manager-cross-entity'],
+      ['HR_MANAGER_NOT_ACTIVE', 'manager-not-active'],
       ['HR_RUN_NOT_DRAFT', 'locked-payroll'],
       ['HR_PAYROLL_MONTH_LOCKED', 'locked-payroll'],
       ['HR_LIFECYCLE_CHANGE_NOT_PENDING', 'not-pending'],
@@ -1309,6 +1346,13 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     expect(sectionSrc).toContain('isMutationFresh');
     expect(sectionSrc).toContain('collectJobPayChangeRateLines');
     expect(sectionSrc).toContain('filteredManagers');
+    expect(sectionSrc).toContain('filterManagerCandidates');
+    expect(sectionSrc).toContain('resetJobPayChangeDraftAfterCreate');
+    expect(sectionSrc).toContain('disabled={submittingCreate}');
+    expect(sectionSrc).toContain('editable={!submittingCreate}');
+    expect(sectionSrc).toContain("t('hr.jobPay.form.forEmployee'");
+    expect(sectionSrc).toContain('else if (outcome.value.skippedConflictCount > 0)');
+    expect(sectionSrc).toContain("setActionError(t('hr.jobPay.error.terminalStatus'))");
     expect(sectionSrc).toContain('isReadOnly ? null : changesQuery.isPending && changesQuery.isFetching');
     expect(sectionSrc).toContain('isAppActive');
 
@@ -1327,6 +1371,7 @@ describe('Stage 43 S43-4: 5-Trigger Sensitive Cache Purge & gcTime: 0', () => {
     expect(timelineSrc).toContain('projectSalaryFreeTimelineEvents');
     expect(timelineSrc).toContain('isClosedJobPayTimelineEvent');
     expect(timelineSrc).toContain('resolveTimelineEventTitleKey');
+    expect(timelineSrc).toContain("t('hr.jobPay.timeline.payDetail'");
   });
 });
 
