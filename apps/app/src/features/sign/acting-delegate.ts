@@ -92,6 +92,10 @@ function sanitizeText(raw: string | null | undefined): string {
     .trim();
 }
 
+function sanitizeTitleFragment(raw: string | null | undefined): string {
+  return sanitizeText(raw).replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function sanitizeMemoFragment(raw: string | null | undefined): string {
   return sanitizeText(raw).replace(/[()]/g, '').replace(/;+/g, ',').trim();
 }
@@ -139,13 +143,17 @@ export function formatActingDelegateDate(raw: string | null | undefined): string
   return `${dd}/${mm}/${yyyy}`;
 }
 
-/** Returns true when both dates are valid and validFrom is strictly later than validUntil. */
+/** Returns true when a non-empty date is invalid or when validFrom is strictly later than validUntil. */
 export function isActingDelegateWindowInvalid(
   validFrom: string | null | undefined,
   validUntil: string | null | undefined,
 ): boolean {
-  const fromIso = normalizeActingDelegateIsoDate(validFrom);
-  const untilIso = normalizeActingDelegateIsoDate(validUntil);
+  const rawFrom = sanitizeText(validFrom);
+  const rawUntil = sanitizeText(validUntil);
+  const fromIso = rawFrom ? normalizeActingDelegateIsoDate(rawFrom) : null;
+  const untilIso = rawUntil ? normalizeActingDelegateIsoDate(rawUntil) : null;
+  if (rawFrom && !fromIso) return true;
+  if (rawUntil && !untilIso) return true;
   if (!fromIso || !untilIso) return false;
   return fromIso > untilIso;
 }
@@ -168,16 +176,24 @@ function formatValidityWindow(
   return null;
 }
 
+export interface FormattedActingDelegateResult {
+  readonly formatted: string;
+  readonly truncated: boolean;
+}
+
 /**
  * Formats a standard Vietnam administrative acting-signature role label (KT. / TL.)
- * with optional authorization document reference and validity window, strictly capped at 100 chars.
+ * with optional authorization document reference and validity window, strictly capped at 100 chars,
+ * and reports whether any input had to be truncated to fit the API limit.
  */
-export function formatActingDelegateRoleLabel(input: ActingDelegateInput): string {
+export function formatActingDelegateRoleLabelWithMeta(
+  input: ActingDelegateInput,
+): FormattedActingDelegateResult {
   const prefix = input.mode === 'tl' ? 'TL.' : 'KT.';
-  const principalTitle = sanitizeText(input.principalTitle).replace(LEADING_PREFIX_RE, '').trim();
-  if (!principalTitle) return '';
+  const principalTitle = sanitizeTitleFragment(input.principalTitle).replace(LEADING_PREFIX_RE, '').trim();
+  if (!principalTitle) return { formatted: '', truncated: false };
 
-  const delegateTitle = sanitizeText(input.delegateTitle);
+  const delegateTitle = sanitizeTitleFragment(input.delegateTitle);
   const base = delegateTitle ? `${prefix} ${principalTitle} - ${delegateTitle}` : `${prefix} ${principalTitle}`;
 
   const authRef = sanitizeMemoFragment(input.authorizationRef);
@@ -190,14 +206,18 @@ export function formatActingDelegateRoleLabel(input: ActingDelegateInput): strin
   if (windowStr) memoParts.push(windowStr);
 
   if (memoParts.length === 0) {
-    return base.length <= ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS
-      ? base
-      : base.slice(0, ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS).trimEnd();
+    if (base.length <= ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS) {
+      return { formatted: base, truncated: false };
+    }
+    return {
+      formatted: base.slice(0, ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS).trimEnd(),
+      truncated: true,
+    };
   }
 
   const full = `${base} (${memoParts.join('; ')})`;
   if (full.length <= ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS) {
-    return full;
+    return { formatted: full, truncated: false };
   }
 
   // Fit within 100 chars by trimming authorizationRef first, keeping the base and date window intact when possible.
@@ -205,22 +225,40 @@ export function formatActingDelegateRoleLabel(input: ActingDelegateInput): strin
     const fixedOverhead = base.length + ' (; )'.length + windowStr.length;
     const refBudget = ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS - fixedOverhead;
     if (refBudget >= 4) {
-      return `${base} (${authRef.slice(0, refBudget).trimEnd()}; ${windowStr})`;
+      return {
+        formatted: `${base} (${authRef.slice(0, refBudget).trimEnd()}; ${windowStr})`,
+        truncated: true,
+      };
     }
     const windowOnly = `${base} (${windowStr})`;
     if (windowOnly.length <= ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS) {
-      return windowOnly;
+      return { formatted: windowOnly, truncated: true };
     }
   } else if (authRef) {
     const refBudget = ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS - base.length - ' ()'.length;
     if (refBudget >= 4) {
-      return `${base} (${authRef.slice(0, refBudget).trimEnd()})`;
+      return {
+        formatted: `${base} (${authRef.slice(0, refBudget).trimEnd()})`,
+        truncated: true,
+      };
     }
   }
 
-  return base.length <= ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS
-    ? base
-    : base.slice(0, ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS).trimEnd();
+  return {
+    formatted:
+      base.length <= ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS
+        ? base
+        : base.slice(0, ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS).trimEnd(),
+    truncated: true,
+  };
+}
+
+/**
+ * Formats a standard Vietnam administrative acting-signature role label (KT. / TL.)
+ * with optional authorization document reference and validity window, strictly capped at 100 chars.
+ */
+export function formatActingDelegateRoleLabel(input: ActingDelegateInput): string {
+  return formatActingDelegateRoleLabelWithMeta(input).formatted;
 }
 
 /**

@@ -30,6 +30,7 @@ import {
   formatActingDelegateBaseTitle,
   formatActingDelegateMemoSummary,
   formatActingDelegateRoleLabel,
+  formatActingDelegateRoleLabelWithMeta,
   isActingDelegateWindowInvalid,
   parseActingDelegateRoleLabel,
   type ActingDelegateMode,
@@ -278,9 +279,11 @@ export function SignerPanel({
       .slice(0, 20);
   }, [directoryOptions, directorySearch]);
 
-  const actingFormattedPreview = useMemo(() => {
-    if (!actingDelegateEnabled || signerRole === 'cc') return '';
-    return formatActingDelegateRoleLabel({
+  const actingFormattedMeta = useMemo(() => {
+    if (!actingDelegateEnabled || signerRole === 'cc') {
+      return { formatted: '', truncated: false };
+    }
+    return formatActingDelegateRoleLabelWithMeta({
       mode: actingMode,
       principalTitle: actingPrincipal,
       delegateTitle: actingDelegateTitle,
@@ -298,6 +301,8 @@ export function SignerPanel({
     actingValidFrom,
     actingValidUntil,
   ]);
+  const actingFormattedPreview = actingFormattedMeta.formatted;
+  const actingFormattedTruncated = actingFormattedMeta.truncated;
 
   const handleToggleActingDelegate = (nextEnabled: boolean) => {
     setActingDelegateEnabled(nextEnabled);
@@ -333,6 +338,10 @@ export function SignerPanel({
     }
     if (useActingDelegate && isActingDelegateWindowInvalid(actingValidFrom, actingValidUntil)) {
       setFormError(t('signer.actingDelegate.invalidWindowError'));
+      return;
+    }
+    if (useActingDelegate && actingFormattedTruncated) {
+      setFormError(t('signer.actingDelegate.tooLongError'));
       return;
     }
     const effectiveRoleLabel = useActingDelegate ? actingFormattedPreview : roleLabel.trim();
@@ -1105,6 +1114,14 @@ export function SignerPanel({
                         >
                           {actingFormattedPreview}
                         </p>
+                        {actingFormattedTruncated ? (
+                          <p
+                            className="text-xs text-destructive"
+                            data-testid="signer-acting-truncated-warning"
+                          >
+                            {t('signer.actingDelegate.tooLongError')}
+                          </p>
+                        ) : null}
                       </div>
                     ) : null}
 

@@ -12,6 +12,7 @@ import {
   formatActingDelegateDate,
   formatActingDelegateMemoSummary,
   formatActingDelegateRoleLabel,
+  formatActingDelegateRoleLabelWithMeta,
   isActingDelegateWindowInvalid,
   normalizeActingDelegateIsoDate,
   parseActingDelegateRoleLabel,
@@ -162,10 +163,12 @@ describe('eSign Wave 43D: Internal Acting-Delegate (KT. / TL.) Role Helper & Aut
     expect(formatActingDelegateDate('2026-12-24')).toBe('24/12/2026');
 
     expect(isActingDelegateWindowInvalid('2026-12-31', '2026-12-24')).toBe(true);
+    expect(isActingDelegateWindowInvalid('0026-12-24', '')).toBe(true);
+    expect(isActingDelegateWindowInvalid('', '20266-12-31')).toBe(true);
     expect(isActingDelegateWindowInvalid('2026-12-24', '2026-12-24')).toBe(false);
     expect(isActingDelegateWindowInvalid('2026-12-24', '2026-12-31')).toBe(false);
 
-    const longFormatted = formatActingDelegateRoleLabel({
+    const longResult = formatActingDelegateRoleLabelWithMeta({
       mode: 'kt',
       principalTitle: 'Tổng Giám đốc điều hành khu vực miền Nam',
       delegateTitle: 'Phó Tổng Giám đốc thường trực',
@@ -173,10 +176,46 @@ describe('eSign Wave 43D: Internal Acting-Delegate (KT. / TL.) Role Helper & Aut
       validFrom: '2026-12-24',
       validUntil: '2026-12-31',
     });
-    expect(longFormatted.length).toBeLessThanOrEqual(ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS);
-    expect(longFormatted.startsWith('KT. ')).toBe(true);
-    expect(longFormatted).not.toContain('\u2014');
-    expect(longFormatted).not.toContain('\u2013');
+    expect(longResult.truncated).toBe(true);
+    expect(longResult.formatted.length).toBeLessThanOrEqual(ACTING_DELEGATE_ROLE_LABEL_MAX_CHARS);
+    expect(longResult.formatted.startsWith('KT. ')).toBe(true);
+    expect(longResult.formatted).not.toContain('\u2014');
+    expect(longResult.formatted).not.toContain('\u2013');
+
+    // Parenthesized titles must not be misparsed as a fake authorization document memo.
+    const parenthesizedNoMemo = formatActingDelegateRoleLabel({
+      mode: 'kt',
+      principalTitle: 'Giám đốc (Miền Nam)',
+      delegateTitle: 'Phó Giám đốc (Kinh doanh)',
+    });
+    expect(parenthesizedNoMemo).toBe('KT. Giám đốc Miền Nam - Phó Giám đốc Kinh doanh');
+    expect(parseActingDelegateRoleLabel(parenthesizedNoMemo)).toEqual({
+      mode: 'kt',
+      prefix: 'KT.',
+      principalTitle: 'Giám đốc Miền Nam',
+      delegateTitle: 'Phó Giám đốc Kinh doanh',
+      authorizationRef: null,
+      validFrom: null,
+      validUntil: null,
+      formatted: 'KT. Giám đốc Miền Nam - Phó Giám đốc Kinh doanh',
+    });
+
+    const parenthesizedWithMemo = formatActingDelegateRoleLabel({
+      mode: 'tl',
+      principalTitle: 'Giám đốc (Miền Bắc)',
+      delegateTitle: 'Trưởng phòng (Hành chính)',
+      authorizationRef: 'GUQ 09/2026',
+    });
+    expect(parseActingDelegateRoleLabel(parenthesizedWithMemo)).toEqual({
+      mode: 'tl',
+      prefix: 'TL.',
+      principalTitle: 'Giám đốc Miền Bắc',
+      delegateTitle: 'Trưởng phòng Hành chính',
+      authorizationRef: 'GUQ 09/2026',
+      validFrom: null,
+      validUntil: null,
+      formatted: 'TL. Giám đốc Miền Bắc - Trưởng phòng Hành chính (GUQ 09/2026)',
+    });
   });
 
   it('parses KT. and TL. role labels safely and returns null for ordinary role labels', () => {
@@ -406,6 +445,7 @@ describe('eSign Wave 43D: Internal Acting-Delegate (KT. / TL.) Role Helper & Aut
       viSign.signer.actingDelegate.validUntilLabel,
       viSign.signer.actingDelegate.previewLabel,
       viSign.signer.actingDelegate.invalidWindowError,
+      viSign.signer.actingDelegate.tooLongError,
       viSign.signer.actingDelegate.principalRequiredError,
       viSign.signer.actingDelegate.enableEnvelopeDelegationLabel,
       viSign.signer.actingDelegate.badgeKt,
@@ -427,6 +467,7 @@ describe('eSign Wave 43D: Internal Acting-Delegate (KT. / TL.) Role Helper & Aut
       enSign.signer.actingDelegate.validUntilLabel,
       enSign.signer.actingDelegate.previewLabel,
       enSign.signer.actingDelegate.invalidWindowError,
+      enSign.signer.actingDelegate.tooLongError,
       enSign.signer.actingDelegate.principalRequiredError,
       enSign.signer.actingDelegate.enableEnvelopeDelegationLabel,
       enSign.signer.actingDelegate.badgeKt,
