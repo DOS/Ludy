@@ -86,11 +86,14 @@ function makeSigner(overrides: Partial<SignSignerRecord> = {}): SignSignerRecord
     requireEmailOtp: false,
     hasPasscode: false,
     status: 'pending',
+    tokenLastRemindedAt: null,
     viewedAt: null,
     signedAt: null,
     declinedAt: null,
     declineReason: null,
-    lastRemindedAt: null,
+    otpVerifiedAt: null,
+    signatureKind: null,
+    consentAcceptedAt: null,
     preExpiryRemindedAt: null,
     preExpiryRemindStatus: null,
     autoReminderCount: 0,
@@ -98,6 +101,8 @@ function makeSigner(overrides: Partial<SignSignerRecord> = {}): SignSignerRecord
     delegatedFromName: null,
     delegatedFromEmail: null,
     userId: null,
+    createdAt: '2026-12-24T00:00:00.000Z',
+    updatedAt: '2026-12-24T00:00:00.000Z',
     ...overrides,
   };
 }
@@ -110,7 +115,7 @@ describe('eSign Wave 43A: Workspace Team Member Picker in Signer Directory (#124
         { name: 'Tran Thi Bich', email: 'bich@example.org', phone: null },
       ],
       [
-        { name: 'Tran Thi Bich', email: 'BICH@EXAMPLE.ORG', phone: '0900000002' },
+        { name: 'Tran Thi Bich', email: 'BICH@EXAMPLE.ORG', phone: '0900000005' },
         { name: 'Le Minh Tuan', email: 'tuan@example.com', phone: '0900000003' },
         { name: 'Pham Quoc Bao', email: 'bao@example.org', phone: '0900000004' },
       ],
@@ -139,7 +144,7 @@ describe('eSign Wave 43A: Workspace Team Member Picker in Signer Directory (#124
     expect(merged[1]).toMatchObject({
       name: 'Tran Thi Bich',
       email: 'bich@example.org',
-      phone: '0900000002',
+      phone: '0900000005',
       source: 'past',
     });
 
