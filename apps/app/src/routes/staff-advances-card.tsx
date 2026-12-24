@@ -12,7 +12,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AdvanceSettlePanel } from '../components/advance-settle-panel.tsx';
-import { DataTable, LoadError } from '../components/ui.tsx';
+import { DataTable, LoadError, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { settleByCash, settleByJournal, settleByPurchaseDocuments } from '../lib/staff-advances.ts';
@@ -44,38 +44,40 @@ export function StaffAdvancesTable({
           {t('empty')}
         </p>
       ) : (
-        <DataTable head={head} stacked>
-          {data.persons.map((p) => (
-            <TableRow key={p.partyId} data-testid="staff-advances-row">
-              <TableCell className="font-medium" data-label={t('colPerson')}>
-                {p.name}
-              </TableCell>
-              <TableCell className="tabular-nums" data-label={t('colBalance')}>
-                {f.money(p.balance)}
-              </TableCell>
-              <TableCell className="tabular-nums text-muted-foreground" data-label={t('colSince')}>
-                {p.oldestDate === null || p.daysOpen === null ? t('sinceUnknown') : t('since', { date: f.date(p.oldestDate), days: String(p.daysOpen) })}
-              </TableCell>
-              {canSettle && (
-                <TableCell data-label={t('colSettle')}>
-                  <div className="flex flex-wrap gap-2">
-                    {onPropose && (
-                      <Button variant="outline" size="sm" className="min-h-11 md:min-h-0" aria-label={t('proposeDocumentsFor', { name: p.name })} onClick={() => onPropose(p)} data-testid="staff-advances-propose-docs">
-                        {t('proposeDocuments')}
-                      </Button>
-                    )}
-                    <Button variant="outline" size="sm" className="min-h-11 md:min-h-0" aria-label={t('settleJournalFor', { name: p.name })} onClick={() => onJournal(p)} data-testid="staff-advances-settle-journal">
-                      {t('settleJournal')}
-                    </Button>
-                    <Button variant="outline" size="sm" className="min-h-11 md:min-h-0" aria-label={t('settleCashFor', { name: p.name })} onClick={() => onCash(p)} data-testid="staff-advances-settle-cash">
-                      {t('settleCash')}
-                    </Button>
-                  </div>
+        <div className="accounting-table-region accounting-stacked-cv">
+          <DataTable head={head} stacked>
+            {data.persons.map((p) => (
+              <TableRow key={p.partyId} data-testid="staff-advances-row">
+                <TableCell className="font-medium" data-label={t('colPerson')}>
+                  {p.name}
                 </TableCell>
-              )}
-            </TableRow>
-          ))}
-        </DataTable>
+                <TableCell className="tabular-nums" data-label={t('colBalance')}>
+                  {f.money(p.balance)}
+                </TableCell>
+                <TableCell className="tabular-nums text-muted-foreground" data-label={t('colSince')}>
+                  {p.oldestDate === null || p.daysOpen === null ? t('sinceUnknown') : t('since', { date: f.date(p.oldestDate), days: String(p.daysOpen) })}
+                </TableCell>
+                {canSettle && (
+                  <TableCell data-label={t('colSettle')}>
+                    <div className="flex flex-wrap gap-2">
+                      {onPropose && (
+                        <Button variant="outline" size="sm" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" aria-label={t('proposeDocumentsFor', { name: p.name })} onClick={() => onPropose(p)} data-testid="staff-advances-propose-docs">
+                          {t('proposeDocuments')}
+                        </Button>
+                      )}
+                      <Button variant="outline" size="sm" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" aria-label={t('settleJournalFor', { name: p.name })} onClick={() => onJournal(p)} data-testid="staff-advances-settle-journal">
+                        {t('settleJournal')}
+                      </Button>
+                      <Button variant="outline" size="sm" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" aria-label={t('settleCashFor', { name: p.name })} onClick={() => onCash(p)} data-testid="staff-advances-settle-cash">
+                        {t('settleCash')}
+                      </Button>
+                    </div>
+                  </TableCell>
+                )}
+              </TableRow>
+            ))}
+          </DataTable>
+        </div>
       )}
       {data.persons.length > 0 && (
         <p className="mt-2 text-xs text-muted-foreground" data-testid="staff-advances-total">
@@ -93,7 +95,7 @@ export function StaffAdvancesTable({
         </p>
       )}
       {data.truncated && (
-        <p className="mt-2 text-xs text-warning" data-testid="staff-advances-truncated">
+        <p className="accounting-panel-reveal mt-2 text-xs text-warning" data-testid="staff-advances-truncated">
           {t('truncated')}
         </p>
       )}
@@ -103,6 +105,7 @@ export function StaffAdvancesTable({
 
 export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string; legalEntityId?: string | undefined; ready: boolean }) {
   const t = useTranslations('financeOverview.staffAdvances');
+  const f = useFormat();
   const read = useQuery({ ...orpc.financeStaffAdvances.get.queryOptions({ input: legalEntityId ? { legalEntityId } : {} }), enabled: ready });
   const org = useQuery(orpc.org.get.queryOptions());
   // The form or candidate panel a "Hoàn ứng" opened, and the person it is for; the key makes each start a fresh form.
@@ -126,37 +129,43 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
         <Link
           to="/$slug/accounting/advances"
           params={{ slug }}
-          className={buttonVariants({ variant: 'outline', size: 'sm', className: 'min-h-11 md:min-h-0' })}
+          className={buttonVariants({ variant: 'outline', size: 'sm', className: 'min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring' })}
           data-testid="staff-advances-open-workspace"
         >
           {t('openWorkspace')}
         </Link>
       </div>
       <Card className="mt-3 block p-4">
+        <p className="sr-only" role="status" aria-live="polite" data-testid="staff-advances-live-status">
+          {read.isError ? '' : data ? `${t('title')}: ${f.number(data.persons.length)}` : t('loading')}
+        </p>
         {read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
-          <p className="text-sm text-muted-foreground" role="status" aria-busy="true">
-            {t('loading')}
-          </p>
+          <div aria-busy="true" className="accounting-shimmer" data-testid="staff-advances-skeleton">
+            <TableSkeleton columns={canSettle ? 4 : 3} rows={3} rowClassName="min-h-11 py-2" />
+          </div>
         ) : (
-          <StaffAdvancesTable
-            data={data}
-            canSettle={canSettle}
-            onPropose={(person) => setSettling({ kind: 'propose', person })}
-            onJournal={(person) => setSettling({ kind: 'journal', person })}
-            onCash={(person) => setSettling({ kind: 'cash', person })}
-          />
+          <div className="accounting-entry-reveal">
+            <StaffAdvancesTable
+              data={data}
+              canSettle={canSettle}
+              onPropose={(person) => setSettling({ kind: 'propose', person })}
+              onJournal={(person) => setSettling({ kind: 'journal', person })}
+              onCash={(person) => setSettling({ kind: 'cash', person })}
+            />
+          </div>
         )}
       </Card>
       {settling?.kind === 'propose' && (
-        <AdvanceSettlePanel
-          key={`propose-${settling.person.partyId}`}
-          person={settling.person}
-          legalEntityId={legalEntityId}
-          onApprove={(documents) => setSettling({ kind: 'journal', person: settling.person, documents })}
-          onClose={() => setSettling(null)}
-        />
+        <div key={`propose-${settling.person.partyId}`} className="accounting-panel-reveal">
+          <AdvanceSettlePanel
+            person={settling.person}
+            legalEntityId={legalEntityId}
+            onApprove={(documents) => setSettling({ kind: 'journal', person: settling.person, documents })}
+            onClose={() => setSettling(null)}
+          />
+        </div>
       )}
       {settling?.kind === 'journal' && (
         <JournalVoucherFormPanel
