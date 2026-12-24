@@ -447,6 +447,8 @@ describe('MeetingTeamInsightsDashboard and MeetingInsightsPage (#12574)', () => 
     expect(pageView.container.querySelector('[data-testid="insights-page-viewer-denied"]')).not.toBeNull();
     expect(pageView.container.textContent).toContain('Không có quyền xem thống kê cuộc họp đội ngũ');
 
+    await domHarness.teardownScopedDom();
+
     const directView = mount(<MeetingTeamInsightsDashboard slug="acme" role="viewer" />);
     await directView.render();
     await flushMicrotasks();
@@ -478,7 +480,8 @@ describe('MeetingTeamInsightsDashboard and MeetingInsightsPage (#12574)', () => 
     expect(memberView.container.textContent).toContain('Anh Tuấn');
     expect(memberView.container.textContent).toContain('báo giá');
 
-    // Now test owner role: fires all 5 bounded RPCs including meetings.load.week and renders trim signals.
+    // Now test owner role: unmount memberView cleanly before mounting ownerView.
+    await domHarness.teardownScopedDom();
     state.queryClient.clear();
     state.rpcCalls.length = 0;
     state.orgRole = 'owner';
@@ -501,6 +504,36 @@ describe('MeetingTeamInsightsDashboard and MeetingInsightsPage (#12574)', () => 
     expect(trimCard?.textContent).toContain('Ít người tham dự');
     expect(trimCard?.textContent).toContain('Thiếu biên bản công bố');
     expect(trimCard?.textContent).toContain('Việc mở tích tụ');
+
+    // Demoting role from owner -> member evicts cached load.week data from DOM and QueryClient.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    const roleView = mount(
+      <MeetingTeamInsightsDashboard slug="acme" role="owner" members={state.orgMembers} />,
+    );
+    await roleView.render();
+    await flushMicrotasks();
+    expect(roleView.container.querySelector('[data-testid="insights-trim-signals-card"]')).not.toBeNull();
+
+    await roleView.render(
+      <MeetingTeamInsightsDashboard slug="acme" role="member" members={state.orgMembers} />,
+    );
+    await flushMicrotasks();
+    expect(roleView.container.querySelector('[data-testid="insights-trim-signals-card"]')).toBeNull();
+    const loadCacheEntries = state.queryClient
+      .getQueryCache()
+      .getAll()
+      .filter(
+        (q) =>
+          Array.isArray(q.queryKey) &&
+          q.queryKey[0] === 'meetings' &&
+          q.queryKey[1] === 'load' &&
+          q.queryKey[2] === 'week',
+      );
+    expect(loadCacheEntries.length).toBeGreaterThan(0);
+    for (const entry of loadCacheEntries) {
+      expect(entry.state.data).toBeUndefined();
+    }
   });
 
   it('filters client-side with 0 extra RPCs, syncs URL search, copies plain-text digest (AI off), and opens Vy drawer safely', async () => {
@@ -604,5 +637,28 @@ describe('MeetingTeamInsightsDashboard and MeetingInsightsPage (#12574)', () => 
 
     expect(view.container.textContent).toContain('Chưa có cuộc họp nào để thống kê');
     expect(view.container.textContent).not.toContain('Họp giao ban đầu tuần');
+  });
+
+  it('preserves deep-linked recorder option even when the recorder has 0 loaded meetings', async () => {
+    seedSampleData();
+    const extraRecorder = '00000000-0000-4000-8000-000000000099';
+    const membersWithExtra = [
+      ...state.orgMembers,
+      { userId: extraRecorder, displayName: 'Chị Hoa', email: 'hoa@example.com' },
+    ];
+    const view = mount(
+      <MeetingTeamInsightsDashboard
+        slug="acme"
+        role="member"
+        members={membersWithExtra}
+        initialSearch={{ recorder: extraRecorder }}
+      />,
+    );
+    await view.render();
+    await flushMicrotasks();
+
+    const select = view.container.querySelector('[data-testid="insights-filter-recorder"]');
+    expect(select).not.toBeNull();
+    expect(select?.textContent).toContain('Chị Hoa');
   });
 });

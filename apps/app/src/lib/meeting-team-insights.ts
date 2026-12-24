@@ -166,6 +166,7 @@ interface TeamInsightsKpis {
 }
 
 interface TeamInsightsRisks {
+  readonly totalRiskMeetingsCount: number;
   readonly processingCount: number;
   readonly errorCount: number;
   readonly missingTranscriptCount: number;
@@ -1160,6 +1161,7 @@ export function computeTeamInsights(input: {
       meetingsWithDecisionsCount: decisionsByMeeting.size,
     },
     risks: {
+      totalRiskMeetingsCount: riskCandidates.length,
       processingCount,
       errorCount,
       missingTranscriptCount,

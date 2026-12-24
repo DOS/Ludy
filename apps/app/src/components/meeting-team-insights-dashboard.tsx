@@ -123,14 +123,12 @@ function MeetingTeamInsightsDashboardInner({
 
   const updateFilters = useCallback(
     (patch: Partial<InsightsFilterState>) => {
-      setFilters((current) => {
-        const next: InsightsFilterState = { ...current, ...patch };
-        lastSyncedRef.current = next;
-        if (onSearchChange) {
-          onSearchChange(toInsightsSearch(next));
-        }
-        return next;
-      });
+      const next: InsightsFilterState = { ...lastSyncedRef.current, ...patch };
+      lastSyncedRef.current = next;
+      setFilters(next);
+      if (onSearchChange) {
+        onSearchChange(toInsightsSearch(next));
+      }
       setVyNotice(null);
       resetCopy();
     },
@@ -201,34 +199,34 @@ function MeetingTeamInsightsDashboardInner({
   const loadFailed = canSeeLoad && loadQuery.error !== null;
 
   useEffect(() => {
-    if (meetingsFailed) {
+    if (meetingsFailed || !canQuery) {
       queryClient.getQueryCache().find({ queryKey: meetingsKey, exact: true })?.setState({ data: undefined });
     }
-  }, [meetingsFailed, queryClient, meetingsKey]);
+  }, [meetingsFailed, canQuery, queryClient, meetingsKey]);
 
   useEffect(() => {
-    if (actionsFailed) {
+    if (actionsFailed || !canQuery) {
       queryClient.getQueryCache().find({ queryKey: actionsKey, exact: true })?.setState({ data: undefined });
     }
-  }, [actionsFailed, queryClient, actionsKey]);
+  }, [actionsFailed, canQuery, queryClient, actionsKey]);
 
   useEffect(() => {
-    if (decisionsFailed) {
+    if (decisionsFailed || !canQuery) {
       queryClient.getQueryCache().find({ queryKey: decisionsKey, exact: true })?.setState({ data: undefined });
     }
-  }, [decisionsFailed, queryClient, decisionsKey]);
+  }, [decisionsFailed, canQuery, queryClient, decisionsKey]);
 
   useEffect(() => {
-    if (trackerFailed) {
+    if (trackerFailed || !canQuery) {
       queryClient.getQueryCache().find({ queryKey: trackerKey, exact: true })?.setState({ data: undefined });
     }
-  }, [trackerFailed, queryClient, trackerKey]);
+  }, [trackerFailed, canQuery, queryClient, trackerKey]);
 
   useEffect(() => {
-    if (loadFailed) {
+    if (loadFailed || !canSeeLoad) {
       queryClient.getQueryCache().find({ queryKey: loadKey, exact: true })?.setState({ data: undefined });
     }
-  }, [loadFailed, queryClient, loadKey]);
+  }, [loadFailed, canSeeLoad, queryClient, loadKey]);
 
   const orgMembers = members ?? EMPTY_MEMBERS;
   const resolveMemberName = useCallback(
@@ -257,10 +255,19 @@ function MeetingTeamInsightsDashboardInner({
     [loadFailed, canSeeLoad, loadQuery.data],
   );
 
-  const recorderOptions = useMemo(
-    () => collectRecorderOptions(safeMeetings ?? [], resolveMemberName, copy.unknownMember),
-    [safeMeetings, resolveMemberName, copy.unknownMember],
-  );
+  const recorderOptions = useMemo(() => {
+    const collected = collectRecorderOptions(safeMeetings ?? [], resolveMemberName, copy.unknownMember);
+    if (filters.recorder === '' || collected.some((opt) => opt.userId === filters.recorder)) {
+      return collected;
+    }
+    return [
+      ...collected,
+      {
+        userId: filters.recorder,
+        label: resolveMemberName(filters.recorder),
+      },
+    ];
+  }, [safeMeetings, resolveMemberName, copy.unknownMember, filters.recorder]);
 
   const snapshot = useMemo(
     () =>
@@ -658,7 +665,7 @@ function MeetingTeamInsightsDashboardInner({
                   <CardHeader className="pb-2">
                     <CardDescription>{copy.kpiRisksTitle}</CardDescription>
                     <CardTitle className="text-2xl tabular-nums">
-                      {format.number(risks.followUpRiskCount + risks.errorCount + risks.processingCount)}
+                      {format.number(risks.totalRiskMeetingsCount)}
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
@@ -782,7 +789,7 @@ function MeetingTeamInsightsDashboardInner({
                                   {format.number(item.count)} ({item.pct}%)
                                 </span>
                               </div>
-                              <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
                                 <div
                                   className="h-full rounded-full bg-primary"
                                   style={{ width: `${item.pct}%` }}
@@ -810,7 +817,7 @@ function MeetingTeamInsightsDashboardInner({
                                   {format.number(item.count)} ({item.pct}%)
                                 </span>
                               </div>
-                              <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
                                 <div
                                   className="h-full rounded-full bg-primary/80"
                                   style={{ width: `${item.pct}%` }}

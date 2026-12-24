@@ -1416,7 +1416,7 @@ export function MeetingsPage() {
               >
                 {getMeetingReelCopy(locale).entryButton}
               </Link>
-              {orgRole !== 'viewer' && (
+              {canCompileReel && (
                 <Link
                   to="/$slug/meetings/insights"
                   params={{ slug }}

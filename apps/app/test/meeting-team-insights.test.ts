@@ -241,7 +241,7 @@ describe('meeting-team-insights pure analytics (#12574)', () => {
           whenDate: '2026-12-15',
           overdue: false,
           assigned: true,
-          taskStatus: 'open',
+          taskStatus: 'todo',
           flags: [],
           clean: true,
           links: [],
@@ -352,6 +352,7 @@ describe('meeting-team-insights pure analytics (#12574)', () => {
     expect(snap.kpis.decisionsCount).toBe(2);
     expect(snap.kpis.meetingsWithDecisionsCount).toBe(1);
 
+    expect(snap.risks.totalRiskMeetingsCount).toBe(3); // M1 (open), M2 (missing transcript + open), M3 (error) - distinct count
     expect(snap.risks.errorCount).toBe(1);
     expect(snap.risks.missingTranscriptCount).toBe(1); // M2 (M3 is error so not double-counted)
     expect(snap.risks.unlinkedCustomerCount).toBe(1); // M2 is customer with 0 links
