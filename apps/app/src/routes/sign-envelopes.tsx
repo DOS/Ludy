@@ -56,6 +56,7 @@ import {
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
 import { SignMonthlyValueStrip } from '../components/sign/SignMonthlyValueStrip.tsx';
+import { OnboardingPacketProgressStrip } from '../components/sign/onboarding-packet-drawer.tsx';
 import { SignShortcutsDialog } from '../components/sign/SignShortcutsDialog.tsx';
 import {
   SignSignerProgressPanel,
@@ -214,6 +215,11 @@ const BulkArchiveExternalDialog = lazy(() =>
 const SignCounterKioskQueueDialog = lazy(() =>
   import('../components/sign/sign-counter-kiosk-queue-dialog.tsx').then((m) => ({
     default: m.SignCounterKioskQueueDialog,
+  })),
+);
+const OnboardingPacketDrawer = lazy(() =>
+  import('../components/sign/onboarding-packet-drawer.tsx').then((m) => ({
+    default: m.OnboardingPacketDrawer,
   })),
 );
 
@@ -2701,8 +2707,10 @@ export function SignEnvelopesPage() {
   const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
+  const [onboardingPacketOpen, setOnboardingPacketOpen] = useState(false);
   const mountAnalyticsDrawer = useEverOpened(analyticsOpen);
   const mountFieldResponsesDrawer = useEverOpened(fieldResponsesOpen);
+  const mountOnboardingPacketDrawer = useEverOpened(onboardingPacketOpen);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
   const toolsMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -3143,7 +3151,8 @@ export function SignEnvelopesPage() {
     Boolean(voidTarget) ||
     Boolean(kioskQueueState) ||
     analyticsOpen ||
-    fieldResponsesOpen;
+    fieldResponsesOpen ||
+    onboardingPacketOpen;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
@@ -4282,6 +4291,12 @@ export function SignEnvelopesPage() {
                       >
                         {t('dashboardV2.createFromTemplates')}
                       </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => setOnboardingPacketOpen(true)}
+                        data-testid="sign-create-onboarding-packet-item"
+                      >
+                        {t('dashboardV2.createOnboardingPacket')}
+                      </DropdownMenuItem>
                       {slug ? (
                         <DropdownMenuItem
                           onClick={() => {
@@ -4501,6 +4516,13 @@ export function SignEnvelopesPage() {
         renewals={renewalItems}
         deposits={depositItems}
         envelopes={allEnvelopesQuery.data?.items}
+      />
+
+      <OnboardingPacketProgressStrip
+        envelopes={allEnvelopesQuery.data?.items ?? items}
+        slug={slug}
+        canAskVy={canAskVy}
+        onOpenDrawer={canWriteSign ? () => setOnboardingPacketOpen(true) : undefined}
       />
 
       <SignFoldersBar
@@ -6024,6 +6046,20 @@ export function SignEnvelopesPage() {
             }
             folders={folders}
             canAskVy={canAskVy}
+          />
+        </Suspense>
+      ) : null}
+      {mountOnboardingPacketDrawer ? (
+        <Suspense fallback={null}>
+          <OnboardingPacketDrawer
+            open={onboardingPacketOpen}
+            onOpenChange={setOnboardingPacketOpen}
+            slug={slug}
+            currentUser={{
+              name: meQuery.data?.displayName ?? meQuery.data?.email ?? null,
+              email: meQuery.data?.email ?? null,
+            }}
+            teamMembers={orgQuery.data?.slug === slug ? orgQuery.data.members : undefined}
           />
         </Suspense>
       ) : null}
