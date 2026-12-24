@@ -195,12 +195,12 @@ export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date
   const inputsValid = dateOk && badRates.length === 0 && badRows.length === 0;
   const canAsk = orgMatchesSlug && inputsValid;
   const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
-  const read = useQuery({ ...orpc.financeFxRevaluation.get.queryOptions({ input }), enabled: ready && !orgMismatch, retry: false });
+  const read = useQuery({ ...orpc.financeFxRevaluation.get.queryOptions({ input }), enabled: ready && orgMatchesSlug, retry: false });
   const scopedData = orgMismatch ? undefined : read.data;
   const entryDate = scopedData?.asOf ?? asked.asOf;
   const journal = useQuery({
     ...orpc.journal.list.queryOptions({ input: { from: entryDate, to: entryDate, ...(legalEntityId ? { legalEntityId } : {}) } }),
-    enabled: ready && !orgMismatch && Boolean(scopedData),
+    enabled: ready && orgMatchesSlug && Boolean(scopedData),
     retry: false,
   });
   const canPropose = orgMatchesSlug && canEnterVoucher(org.data?.role);
