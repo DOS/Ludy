@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure deterministic template health evaluator for /sign/templates (Wave 42C, Slice 129).
-// Operates client-side from the existing template list payload (summary precision) or full
-// template detail roles and fields (detail precision) with zero extra backend endpoints,
+// Operates client-side from the template list summary (including per-signer counts and bundle
+// inspection flags) or full template detail roles and fields with zero extra backend endpoints,
 // zero migrations, and 100% AI-off parity.
 import type { SignFieldType, SignInspectStatus, SignSignerRole } from '../../lib/sign-fields.ts';
 import type { SignTemplateStatus } from '../../lib/sign-api.ts';
@@ -20,8 +20,8 @@ export const TEMPLATE_HEALTH_ISSUE_CODES = [
 
 export type TemplateHealthIssueCode = (typeof TEMPLATE_HEALTH_ISSUE_CODES)[number];
 /**
- * - `'ready'`: detail-verified (all signer roles have required signature/stamp and fields).
- * - `'ok'`: summary-level checks passed (list payload only; per-role field distribution is verified on open).
+ * - `'ready'`: verified (all signer roles have required signature/stamp and fields, and PDF inspection passed).
+ * - `'ok'`: basic checks passed without full signer-role counts (or inspection still pending).
  * - `'needs_review'`: one or more deterministic health issues detected.
  * - `'archived'`: retired template, never flagged for review.
  */
@@ -53,13 +53,23 @@ export interface TemplateHealthInput {
   readonly documents?: readonly TemplateHealthDocumentInput[] | undefined;
   readonly roleCount: number;
   readonly nonCcRoleCount?: number | undefined;
+  /** Exact signer-only role count from `sign.template.list` (excludes approvers and CC). */
+  readonly signerRoleCount?: number | undefined;
+  /** Signer roles with zero fields from `sign.template.list`. */
+  readonly signerRolesWithoutFields?: number | undefined;
+  /** Signer roles lacking a required signature/stamp field from `sign.template.list`. */
+  readonly signerRolesWithoutSignature?: number | undefined;
+  /** True when any bundled child document failed PDF inspection. */
+  readonly anyDocumentInspectFailed?: boolean | undefined;
+  /** True when any bundled child document is still pending PDF inspection. */
+  readonly anyDocumentInspectPending?: boolean | undefined;
   readonly fieldCount: number;
   readonly directLink?: { readonly enabled: boolean } | null | undefined;
   readonly createdAt: string;
   readonly updatedAt: string;
-  /** Optional detail roles for exact per-role and required signature checks when loaded. */
+  /** Optional detail roles for exact per-role labels when loaded. */
   readonly roles?: readonly TemplateHealthRoleInput[] | undefined;
-  /** Optional detail fields for exact required signature/stamp and per-role checks when loaded. */
+  /** Optional detail fields for exact per-role checks when loaded. */
   readonly fields?: readonly TemplateHealthFieldInput[] | undefined;
 }
 
@@ -129,18 +139,18 @@ function computeElapsedMs(template: Pick<TemplateHealthInput, 'updatedAt' | 'cre
 }
 
 /**
- * Evaluates deterministic template health checks on a template summary (`precision: 'summary'`)
- * or detail payload with `roles` and `fields` (`precision: 'detail'`).
+ * Evaluates deterministic template health checks on a template summary or detail payload.
  *
  * Rules:
  * - Failed PDF inspection (on the primary document or any bundled child document) always flags
  *   `inspection_failed`, and pending inspection never returns `'ready'`.
  * - Only `signer` roles require a signature/stamp field and at least one field; `approver`
  *   and `cc` roles may validly have zero fields, and approver-only templates need no signature field.
- * - Detail signature checks require `field.required === true` so signers cannot skip signing.
- * - In summary mode (no `roles`/`fields`), `nonCcRoleCount` includes approvers, so we never infer
- *   unassigned roles from `fieldCount < nonCcRoleCount`, and a passing summary returns `'ok'`
- *   rather than `'ready'` so cards never claim full per-role verification before detail is inspected.
+ * - Signature checks require `field.required === true` so signers cannot complete without signing.
+ * - When `sign.template.list` provides exact per-signer counts (`signerRoleCount`,
+ *   `signerRolesWithoutFields`, `signerRolesWithoutSignature`), list and detail evaluations agree
+ *   100%. For legacy callers omitting those fields, we never guess role mix and return `'ok'`
+ *   instead of `'ready'`.
  * - Archived templates are never flagged as needing review.
  */
 export function evaluateTemplateHealth(
@@ -149,7 +159,12 @@ export function evaluateTemplateHealth(
 ): TemplateHealthResult {
   const hasRolesDetail = Array.isArray(template.roles);
   const hasFieldsDetail = Array.isArray(template.fields);
-  const precision: TemplateHealthPrecision = hasRolesDetail && hasFieldsDetail ? 'detail' : 'summary';
+  const hasRoleFieldDetail = hasRolesDetail && hasFieldsDetail;
+  const hasServerHealthCounts =
+    typeof template.signerRoleCount === 'number' &&
+    typeof template.signerRolesWithoutFields === 'number' &&
+    typeof template.signerRolesWithoutSignature === 'number';
+  const precision: TemplateHealthPrecision = hasRoleFieldDetail || hasServerHealthCounts ? 'detail' : 'summary';
 
   const nowMs = resolveNowMs(options);
   const elapsedMs = computeElapsedMs(template, nowMs);
@@ -172,9 +187,11 @@ export function evaluateTemplateHealth(
   // 0. PDF inspection failure on the template or any bundled child document.
   const anyDocFailed =
     template.inspectStatus === 'failed' ||
+    template.anyDocumentInspectFailed === true ||
     Boolean(template.documents?.some((doc) => doc.inspectStatus === 'failed'));
   const anyDocPending =
     template.inspectStatus === 'pending' ||
+    template.anyDocumentInspectPending === true ||
     Boolean(template.documents?.some((doc) => doc.inspectStatus === 'pending'));
   if (anyDocFailed) {
     issues.push({
@@ -190,22 +207,20 @@ export function evaluateTemplateHealth(
     : (template.nonCcRoleCount ?? template.roleCount);
   const effectiveFieldCount = hasFieldsDetail ? template.fields!.length : template.fieldCount;
 
-  // 1. Missing required signature or stamp field.
-  // In detail mode: required only for `signer` roles (approver-only templates need no signature field).
-  // In summary mode: flagged only when zero fields exist at all (while roles exist).
+  // 1. Missing required signature or stamp field (signer roles only).
   let missingSignatureField = false;
-  if (hasFieldsDetail) {
-    const requiredSigFields = template.fields!.filter(isRequiredSigningField);
-    if (hasRolesDetail) {
-      if (signerRoles.length > 0) {
-        const signedRoleIds = new Set(requiredSigFields.map((field) => field.templateRoleId));
-        missingSignatureField = signerRoles.some((role) => !signedRoleIds.has(role.id));
-      }
-    } else if (effectiveNonCcRoleCount > 0) {
-      missingSignatureField = requiredSigFields.length === 0;
+  if (hasRoleFieldDetail) {
+    if (signerRoles.length > 0) {
+      const signedRoleIds = new Set(
+        template.fields!.filter(isRequiredSigningField).map((field) => field.templateRoleId),
+      );
+      missingSignatureField = signerRoles.some((role) => !signedRoleIds.has(role.id));
     }
-  } else if (effectiveNonCcRoleCount > 0) {
-    missingSignatureField = effectiveFieldCount <= 0;
+  } else if (hasServerHealthCounts) {
+    missingSignatureField =
+      template.signerRoleCount! > 0 && template.signerRolesWithoutSignature! > 0;
+  } else if (typeof template.signerRoleCount === 'number') {
+    missingSignatureField = template.signerRoleCount > 0 && effectiveFieldCount <= 0;
   }
   if (missingSignatureField) {
     issues.push({
@@ -216,10 +231,9 @@ export function evaluateTemplateHealth(
 
   // 2. Unassigned signing role:
   // - No non-CC (signer or approver) roles configured at all.
-  // - In detail mode: any `signer` role with zero fields (approver and CC roles may validly have zero fields).
-  // - In summary mode: never compare `fieldCount < nonCcRoleCount` because `nonCcRoleCount` includes approvers.
+  // - Any `signer` role with zero fields (approver and CC roles may validly have zero fields).
   let hasUnassignedRole = false;
-  if (hasRolesDetail && hasFieldsDetail) {
+  if (hasRoleFieldDetail) {
     if (nonCcRoles.length === 0) {
       hasUnassignedRole = true;
       issues.push({
@@ -249,6 +263,13 @@ export function evaluateTemplateHealth(
       code: 'unassigned_role',
       severity: 'error',
       count: 0,
+    });
+  } else if (hasServerHealthCounts && template.signerRolesWithoutFields! > 0) {
+    hasUnassignedRole = true;
+    issues.push({
+      code: 'unassigned_role',
+      severity: 'error',
+      count: template.signerRolesWithoutFields!,
     });
   }
 

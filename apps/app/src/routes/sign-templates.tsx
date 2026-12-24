@@ -1744,6 +1744,7 @@ export function SignTemplatesPage() {
   const [studioOpen, setStudioOpen] = useState(false);
   const studioTriggerRef = useRef<HTMLButtonElement | null>(null);
   const openStudioBtnRef = useRef<HTMLButtonElement | null>(null);
+  const needsReviewChipRef = useRef<HTMLButtonElement | null>(null);
   const autoOpenedStudioForRef = useRef<string | null>(null);
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [activeDocIndex, setActiveDocIndex] = useState(1);
@@ -3700,6 +3701,7 @@ export function SignTemplatesPage() {
               resetKey={slug}
             />
             <SignTemplateNeedsReviewFilterChip
+              chipRef={needsReviewChipRef}
               active={needsReviewOnly}
               onToggle={(next) => {
                 setNeedsReviewOnly(next);
@@ -3718,7 +3720,12 @@ export function SignTemplatesPage() {
             visibleItems.length === 0 &&
             searchQuery.trim().length === 0 &&
             quickFilter === 'all' ? (
-              <SignTemplateHealthEmptyState onClearFilter={() => setNeedsReviewOnly(false)} />
+              <SignTemplateHealthEmptyState
+                onClearFilter={() => {
+                  setNeedsReviewOnly(false);
+                  needsReviewChipRef.current?.focus();
+                }}
+              />
             ) : null}
             <div className="space-y-1.5">
             {visibleItems.map((item) => {

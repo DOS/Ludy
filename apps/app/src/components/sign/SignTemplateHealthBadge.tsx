@@ -3,7 +3,7 @@
 // detail health callout with 1-click Prepare Studio jump for /sign/templates (Wave 42C, Slice 129).
 // Uses existing @ludy/ui primitives, semantic color tokens, >= 44px mobile touch targets, and 100% AI-off checks.
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -187,6 +187,7 @@ export interface SignTemplateNeedsReviewFilterChipProps {
   readonly okCount: number;
   readonly visibleCount: number;
   readonly totalCount: number;
+  readonly chipRef?: Ref<HTMLButtonElement> | undefined;
   readonly resetKey?: string | undefined;
   readonly className?: string | undefined;
 }
@@ -202,33 +203,32 @@ export function SignTemplateNeedsReviewFilterChip({
   okCount,
   visibleCount,
   totalCount,
+  chipRef,
   resetKey,
   className,
 }: SignTemplateNeedsReviewFilterChipProps) {
   const t = useTranslations('sign.templates.health');
-  const pendingToggleAnnounceRef = useRef(false);
+  const prevActiveRef = useRef(active);
   const prevResetKeyRef = useRef(resetKey);
   const [announcement, setAnnouncement] = useState('');
 
   useEffect(() => {
-    if (prevResetKeyRef.current === resetKey) return;
-    prevResetKeyRef.current = resetKey;
-    pendingToggleAnnounceRef.current = false;
-    setAnnouncement('');
-  }, [resetKey]);
-
-  useEffect(() => {
-    if (!pendingToggleAnnounceRef.current) return;
-    pendingToggleAnnounceRef.current = false;
+    if (prevResetKeyRef.current !== resetKey) {
+      prevResetKeyRef.current = resetKey;
+      prevActiveRef.current = active;
+      setAnnouncement('');
+      return;
+    }
+    if (prevActiveRef.current === active) return;
+    prevActiveRef.current = active;
     setAnnouncement(
       active
         ? t('announceNeedsReviewOn', { visible: String(visibleCount), total: String(totalCount) })
         : t('announceNeedsReviewOff', { visible: String(visibleCount), total: String(totalCount) }),
     );
-  }, [active, visibleCount, totalCount, t]);
+  }, [active, visibleCount, totalCount, resetKey, t]);
 
   const handleToggle = () => {
-    pendingToggleAnnounceRef.current = true;
     onToggle(!active);
   };
 
@@ -240,6 +240,7 @@ export function SignTemplateNeedsReviewFilterChip({
       data-testid="sign-tpl-health-filter-bar"
     >
       <button
+        ref={chipRef}
         type="button"
         aria-pressed={active}
         onClick={handleToggle}
