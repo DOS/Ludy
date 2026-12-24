@@ -3036,7 +3036,7 @@ export function ProjectDetailView({
   useEffect(() => {
     if (!boardQuery.data || boardQuery.isPlaceholderData) return;
     if (view === 'subcontracts' && !boardQuery.data.project.canManage) {
-      const fallback = lastWorkViewRef.current;
+      const fallback = lastWorkViewRef.current || 'board';
       setView(fallback);
       if (
         typeof window !== 'undefined' &&

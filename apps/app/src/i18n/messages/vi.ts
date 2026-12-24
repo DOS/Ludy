@@ -39902,7 +39902,7 @@ export const vi = {
         certifiedAmountLabel: 'Giá trị nghiệm thu ({currency})',
         certifiedPlaceholder: 'Để trống để bằng giá trị đề nghị',
         retentionHeldLabel: 'Giữ lại bảo hành tùy chỉnh ({currency})',
-        retentionPlaceholder: 'Để trống để tự tính theo {pct}%',
+        retentionPlaceholder: 'Để trống để tự tính {pct}% (nhập 0 nếu giữ lại 0)',
         statusLabel: 'Trạng thái biên bản',
         workSummaryLabel: 'Tóm tắt khối lượng nghiệm thu',
         workSummaryPlaceholder: 'Mô tả phần việc đã hoàn thành trong đợt này...',

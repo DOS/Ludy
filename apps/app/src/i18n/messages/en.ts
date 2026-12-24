@@ -39870,7 +39870,7 @@ export const en = {
         certifiedAmountLabel: 'Certified amount ({currency})',
         certifiedPlaceholder: 'Leave blank to match claimed amount',
         retentionHeldLabel: 'Custom retention held ({currency})',
-        retentionPlaceholder: 'Leave blank to auto-compute at {pct}%',
+        retentionPlaceholder: 'Blank = auto {pct}% (enter 0 for zero retention)',
         statusLabel: 'Certificate status',
         workSummaryLabel: 'Completed work summary',
         workSummaryPlaceholder: 'Summarize work completed in this billing period...',

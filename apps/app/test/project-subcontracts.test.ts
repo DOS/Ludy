@@ -296,6 +296,41 @@ describe('project-subcontracts decimal.js financial math', () => {
       isManualRetention: true,
     });
 
+    // Explicit '0' retention override holds 0.00 (manual), whereas empty string auto-computes
+    const explicitZeroRetention = computeSubcontractCertPreview({
+      claimedAmount: '10000000',
+      certifiedAmount: '10000000',
+      retentionPercent: '5.00',
+      explicitRetentionHeld: '0',
+      currency: 'VND',
+    });
+    expect(explicitZeroRetention).toEqual({
+      ok: true,
+      claimedAmount: '10000000.00',
+      certifiedAmount: '10000000.00',
+      retentionHeld: '0.00',
+      netPayable: '10000000.00',
+      isZeroNetPayable: false,
+      isManualRetention: true,
+    });
+
+    const emptyAutoRetention = computeSubcontractCertPreview({
+      claimedAmount: '10000000',
+      certifiedAmount: '10000000',
+      retentionPercent: '5.00',
+      explicitRetentionHeld: '',
+      currency: 'VND',
+    });
+    expect(emptyAutoRetention).toEqual({
+      ok: true,
+      claimedAmount: '10000000.00',
+      certifiedAmount: '10000000.00',
+      retentionHeld: '500000.00',
+      netPayable: '9500000.00',
+      isZeroNetPayable: false,
+      isManualRetention: false,
+    });
+
     // Guardrail rejections
     expect(
       computeSubcontractCertPreview({
@@ -403,8 +438,8 @@ describe('project-subcontracts RBAC, archived gating, error codes & request fenc
     expect(canAccessSubcontractsTab(false)).toBe(false);
 
     expect(canMutateSubcontracts(true, 'active')).toBe(true);
-    expect(canMutateSubcontracts(true, 'paused')).toBe(true);
-    expect(canMutateSubcontracts(true, 'completed')).toBe(true);
+    expect(canMutateSubcontracts(true, 'on_hold')).toBe(true);
+    expect(canMutateSubcontracts(true, 'done')).toBe(true);
     expect(canMutateSubcontracts(true, 'archived')).toBe(false);
     expect(canMutateSubcontracts(false, 'active')).toBe(false);
 

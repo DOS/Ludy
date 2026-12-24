@@ -184,17 +184,28 @@ function SubcontractPackageFormDialog({
   const [scopeSummary, setScopeSummary] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
+  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState('');
+  const [waitingReload, setWaitingReload] = useState(false);
+  const [snapshotUpdatedAt, setSnapshotUpdatedAt] = useState('');
 
   const initKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       initKeyRef.current = null;
+      setWaitingReload(false);
       return;
     }
-    const key = `${mode}:${subcontract?.id ?? 'new'}:${subcontract?.updatedAt ?? ''}`;
-    if (initKeyRef.current === key) return;
-    initKeyRef.current = key;
+    const entityKey = `${mode}:${subcontract?.id ?? 'new'}`;
+    const currentUpdatedAt = subcontract?.updatedAt ?? '';
+    const shouldInit =
+      initKeyRef.current !== entityKey ||
+      (waitingReload && currentUpdatedAt !== '' && currentUpdatedAt !== snapshotUpdatedAt);
+    if (!shouldInit) return;
+    initKeyRef.current = entityKey;
+    setSnapshotUpdatedAt(currentUpdatedAt);
+    setExpectedUpdatedAt(currentUpdatedAt);
+    setWaitingReload(false);
 
     if (mode === 'edit' && subcontract) {
       setCode(subcontract.code);
@@ -223,7 +234,7 @@ function SubcontractPackageFormDialog({
     }
     setFormError(null);
     setStaleConflict(false);
-  }, [open, mode, subcontract]);
+  }, [open, mode, subcontract, waitingReload, snapshotUpdatedAt]);
 
   const activeBudgetLines = useMemo(
     () =>
@@ -346,7 +357,7 @@ function SubcontractPackageFormDialog({
       updateMutation.mutate({
         projectId,
         subcontractId: subcontract.id,
-        expectedUpdatedAt: subcontract.updatedAt,
+        expectedUpdatedAt: expectedUpdatedAt || subcontract.updatedAt,
         budgetLineId: trimmedBudgetLine,
         ...(trimmedCode ? { code: trimmedCode } : {}),
         vendorName: trimmedVendor,
@@ -392,6 +403,7 @@ function SubcontractPackageFormDialog({
                   size="sm"
                   className="min-h-11"
                   onClick={() => {
+                    setWaitingReload(true);
                     onReloadLatest();
                     setStaleConflict(false);
                     setFormError(null);
@@ -609,6 +621,7 @@ interface SubcontractCertFormDialogProps {
   subcontract: ProjectSubcontractItem;
   cert: ProjectSubcontractCertItem | null;
   siteLogs: readonly ProjectSiteLogItem[];
+  hasInitialSiteLogs: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
@@ -621,6 +634,7 @@ function SubcontractCertFormDialog({
   subcontract,
   cert,
   siteLogs,
+  hasInitialSiteLogs,
   open,
   onOpenChange,
   onSaved,
@@ -652,17 +666,28 @@ function SubcontractCertFormDialog({
   const [inspectionNotes, setInspectionNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
+  const [expectedUpdatedAt, setExpectedUpdatedAt] = useState('');
+  const [waitingReload, setWaitingReload] = useState(false);
+  const [snapshotUpdatedAt, setSnapshotUpdatedAt] = useState('');
 
   const initKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       initKeyRef.current = null;
+      setWaitingReload(false);
       return;
     }
-    const key = `${mode}:${subcontract.id}:${cert?.id ?? 'new'}:${cert?.updatedAt ?? ''}`;
-    if (initKeyRef.current === key) return;
-    initKeyRef.current = key;
+    const entityKey = `${mode}:${subcontract.id}:${cert?.id ?? 'new'}`;
+    const currentUpdatedAt = cert?.updatedAt ?? '';
+    const shouldInit =
+      initKeyRef.current !== entityKey ||
+      (waitingReload && currentUpdatedAt !== '' && currentUpdatedAt !== snapshotUpdatedAt);
+    if (!shouldInit) return;
+    initKeyRef.current = entityKey;
+    setSnapshotUpdatedAt(currentUpdatedAt);
+    setExpectedUpdatedAt(currentUpdatedAt);
+    setWaitingReload(false);
 
     if (mode === 'edit' && cert) {
       setPeriodFrom(cert.periodFrom ?? '');
@@ -670,8 +695,16 @@ function SubcontractCertFormDialog({
       setSelectedSiteLogId(cert.siteLogId ?? '');
       setClaimedAmount(toInputAmountString(cert.claimedAmount, cert.currency));
       setCertifiedAmount(toInputAmountString(cert.certifiedAmount, cert.currency));
-      setRetentionHeld(toInputAmountString(cert.retentionHeld, cert.currency));
-      setRetentionTouched(false);
+      const autoBaseline = computeSubcontractCertPreview({
+        claimedAmount: cert.claimedAmount,
+        certifiedAmount: cert.certifiedAmount,
+        retentionPercent: subcontract.retentionPercent,
+        currency: cert.currency,
+        allowZeroCertified: true,
+      });
+      const matchesAuto = autoBaseline.ok && autoBaseline.retentionHeld === cert.retentionHeld;
+      setRetentionHeld(matchesAuto ? '' : toInputAmountString(cert.retentionHeld, cert.currency));
+      setRetentionTouched(!matchesAuto);
       setStatus(cert.status === 'submitted' ? 'submitted' : 'draft');
       setWorkSummary(cert.workSummary);
       setInspectionNotes(cert.inspectionNotes);
@@ -690,7 +723,41 @@ function SubcontractCertFormDialog({
     }
     setFormError(null);
     setStaleConflict(false);
-  }, [open, mode, subcontract.id, cert]);
+  }, [open, mode, subcontract.id, subcontract.retentionPercent, cert, waitingReload, snapshotUpdatedAt]);
+
+  const validPeriodFrom = /^\d{4}-\d{2}-\d{2}$/.test(periodFrom.trim()) ? periodFrom.trim() : undefined;
+  const validPeriodTo = /^\d{4}-\d{2}-\d{2}$/.test(periodTo.trim()) ? periodTo.trim() : undefined;
+  const periodRangeValid =
+    Boolean(validPeriodFrom || validPeriodTo) &&
+    !(validPeriodFrom && validPeriodTo && validPeriodTo < validPeriodFrom);
+
+  const periodSiteLogsQuery = useQuery({
+    ...orpc.projects.siteLogs.list.queryOptions({
+      input: {
+        projectId,
+        ...(validPeriodFrom ? { fromDate: validPeriodFrom } : {}),
+        ...(validPeriodTo ? { toDate: validPeriodTo } : {}),
+        limit: PROJECT_SITE_LOG_LIST_LIMIT_MAX,
+      },
+    }),
+    enabled: open && !hasInitialSiteLogs && Boolean(projectId) && periodRangeValid,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const mergedSiteLogs = useMemo<readonly ProjectSiteLogItem[]>(() => {
+    const periodItems = periodSiteLogsQuery.data?.items ?? [];
+    if (periodItems.length === 0) return siteLogs;
+    const seen = new Set(periodItems.map((log) => log.id));
+    const combined: ProjectSiteLogItem[] = [...periodItems];
+    for (const log of siteLogs) {
+      if (!seen.has(log.id)) {
+        seen.add(log.id);
+        combined.push(log);
+      }
+    }
+    return combined;
+  }, [periodSiteLogsQuery.data?.items, siteLogs]);
 
   const preview = useMemo(
     () =>
@@ -795,7 +862,7 @@ function SubcontractCertFormDialog({
         projectId,
         subcontractId: subcontract.id,
         certId: cert.id,
-        expectedUpdatedAt: cert.updatedAt,
+        expectedUpdatedAt: expectedUpdatedAt || cert.updatedAt,
         periodFrom: trimmedFrom,
         periodTo: trimmedTo,
         siteLogId: trimmedSiteLog,
@@ -839,6 +906,7 @@ function SubcontractCertFormDialog({
                   size="sm"
                   className="min-h-11"
                   onClick={() => {
+                    setWaitingReload(true);
                     onReloadLatest();
                     setStaleConflict(false);
                     setFormError(null);
@@ -910,7 +978,7 @@ function SubcontractCertFormDialog({
               <NativeSelectOption value="">{t('certForm.noSiteLogOption')}</NativeSelectOption>
               {mode === 'edit' &&
                 cert?.siteLogId &&
-                !siteLogs.some((log) => log.id === cert.siteLogId) && (
+                !mergedSiteLogs.some((log) => log.id === cert.siteLogId) && (
                   <NativeSelectOption key={cert.siteLogId} value={cert.siteLogId}>
                     {t('certForm.siteLogOption', {
                       date: cert.siteLogDate ?? '',
@@ -919,7 +987,7 @@ function SubcontractCertFormDialog({
                     })}
                   </NativeSelectOption>
                 )}
-              {siteLogs.map((log) => (
+              {mergedSiteLogs.map((log) => (
                 <NativeSelectOption key={log.id} value={log.id}>
                   {t('certForm.siteLogOption', {
                     date: log.logDate,
@@ -1140,22 +1208,49 @@ function SubcontractCertDecideDialog({
   const [billable, setBillable] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
+  const [expectedCertUpdatedAt, setExpectedCertUpdatedAt] = useState('');
+  const [expectedSubcontractUpdatedAt, setExpectedSubcontractUpdatedAt] = useState('');
+  const [waitingReload, setWaitingReload] = useState(false);
+  const [snapshotVersionKey, setSnapshotVersionKey] = useState('');
 
   const initKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open || !cert) {
       initKeyRef.current = null;
+      setWaitingReload(false);
       return;
     }
-    const key = `${cert.id}:${cert.updatedAt}:${subcontract.updatedAt}`;
-    if (initKeyRef.current === key) return;
-    initKeyRef.current = key;
+    const versionKey = `${cert.updatedAt}|${subcontract.updatedAt}`;
+    const shouldInit =
+      initKeyRef.current !== cert.id || (waitingReload && versionKey !== snapshotVersionKey);
+    if (!shouldInit) return;
+
+    if (waitingReload && cert.status !== 'draft' && cert.status !== 'submitted') {
+      setWaitingReload(false);
+      toast(t('errors.certStale'), 'info');
+      onOpenChange(false);
+      return;
+    }
+
+    initKeyRef.current = cert.id;
+    setSnapshotVersionKey(versionKey);
+    setExpectedCertUpdatedAt(cert.updatedAt);
+    setExpectedSubcontractUpdatedAt(subcontract.updatedAt);
+    setWaitingReload(false);
 
     setDecision(canApprove ? 'approve' : 'reject');
     setCertifiedAmount(toInputAmountString(cert.certifiedAmount, cert.currency));
-    setRetentionHeld(toInputAmountString(cert.retentionHeld, cert.currency));
-    setRetentionTouched(false);
+    const autoBaseline = computeSubcontractCertPreview({
+      claimedAmount: cert.claimedAmount,
+      certifiedAmount: cert.certifiedAmount,
+      retentionPercent: subcontract.retentionPercent,
+      currency: cert.currency,
+      allowZeroCertified: true,
+    });
+    const matchesAuto = autoBaseline.ok && autoBaseline.retentionHeld === cert.retentionHeld;
+    setRetentionHeld(matchesAuto ? '' : toInputAmountString(cert.retentionHeld, cert.currency));
+    setRetentionTouched(!matchesAuto);
     setIncurredOn(vietnamToday(new Date()));
     setInspectionNotes(cert.inspectionNotes);
     setAllowOverContract(false);
@@ -1163,7 +1258,17 @@ function SubcontractCertDecideDialog({
     setBillable(false);
     setFormError(null);
     setStaleConflict(false);
-  }, [open, cert, subcontract.updatedAt, canApprove]);
+  }, [
+    open,
+    cert,
+    subcontract.updatedAt,
+    subcontract.retentionPercent,
+    canApprove,
+    waitingReload,
+    snapshotVersionKey,
+    onOpenChange,
+    t,
+  ]);
 
   const approvePreview = useMemo(() => {
     if (!cert) return null;
@@ -1171,11 +1276,11 @@ function SubcontractCertDecideDialog({
       claimedAmount: cert.claimedAmount,
       certifiedAmount,
       retentionPercent: subcontract.retentionPercent,
-      explicitRetentionHeld: retentionTouched ? retentionHeld : retentionHeld.trim() || undefined,
+      explicitRetentionHeld: retentionHeld.trim() || undefined,
       currency: subcontract.currency,
       allowZeroCertified: false,
     });
-  }, [cert, certifiedAmount, retentionHeld, retentionTouched, subcontract.retentionPercent, subcontract.currency]);
+  }, [cert, certifiedAmount, retentionHeld, subcontract.retentionPercent, subcontract.currency]);
 
   const overProjection = useMemo(() => {
     if (!approvePreview || !approvePreview.ok) return null;
@@ -1234,8 +1339,8 @@ function SubcontractCertDecideDialog({
         projectId,
         subcontractId: subcontract.id,
         certId: cert.id,
-        expectedUpdatedAt: cert.updatedAt,
-        expectedSubcontractUpdatedAt: subcontract.updatedAt,
+        expectedUpdatedAt: expectedCertUpdatedAt || cert.updatedAt,
+        expectedSubcontractUpdatedAt: expectedSubcontractUpdatedAt || subcontract.updatedAt,
         decision: 'reject',
         inspectionNotes: inspectionNotes.trim(),
         allowOverContract: false,
@@ -1270,8 +1375,8 @@ function SubcontractCertDecideDialog({
       projectId,
       subcontractId: subcontract.id,
       certId: cert.id,
-      expectedUpdatedAt: cert.updatedAt,
-      expectedSubcontractUpdatedAt: subcontract.updatedAt,
+      expectedUpdatedAt: expectedCertUpdatedAt || cert.updatedAt,
+      expectedSubcontractUpdatedAt: expectedSubcontractUpdatedAt || subcontract.updatedAt,
       decision: 'approve',
       certifiedAmount: approvePreview.certifiedAmount,
       retentionHeld: approvePreview.retentionHeld,
@@ -1311,6 +1416,7 @@ function SubcontractCertDecideDialog({
                   size="sm"
                   className="min-h-11"
                   onClick={() => {
+                    setWaitingReload(true);
                     onReloadLatest();
                     setStaleConflict(false);
                     setFormError(null);
@@ -1398,8 +1504,8 @@ function SubcontractCertDecideDialog({
                       pct: subcontract.retentionPercent,
                     })}
                     onChange={(e) => {
-                      setRetentionTouched(true);
                       setRetentionHeld(e.target.value);
+                      setRetentionTouched(e.target.value.trim() !== '');
                     }}
                     className="min-h-11 tabular-nums"
                     data-testid="cert-decide-retention-input"
@@ -1797,6 +1903,21 @@ export function ProjectSubcontractsPanel({
 
   const scopedListData =
     listQuery.data && listQuery.data.projectId === projectId ? listQuery.data : undefined;
+
+  // Reset keyset pagination chain whenever page 1 refreshes in the background so
+  // new/updated packages cannot slip out across a stale page-1/page-2 cursor boundary.
+  const lastListUpdatedAtRef = useRef<number>(listQuery.dataUpdatedAt);
+  useEffect(() => {
+    if (listQuery.dataUpdatedAt === 0 || listQuery.dataUpdatedAt === lastListUpdatedAtRef.current) {
+      return;
+    }
+    lastListUpdatedAtRef.current = listQuery.dataUpdatedAt;
+    listFenceRef.current.invalidate();
+    setExtraItems([]);
+    setExtraNextCursor(undefined);
+    setLoadMoreBusy(false);
+    setLoadMoreError(null);
+  }, [listQuery.dataUpdatedAt]);
 
   const combinedItems = useMemo(() => {
     const firstPage = scopedListData?.items ?? [];
@@ -2981,6 +3102,7 @@ export function ProjectSubcontractsPanel({
           subcontract={activePackage}
           cert={certDialogMode === 'edit' ? editingCert : null}
           siteLogs={siteLogs}
+          hasInitialSiteLogs={initialSiteLogs !== undefined}
           open={certDialogOpen && (certDialogMode === 'create' || editingCert !== null)}
           onOpenChange={(next) => {
             setCertDialogOpen(next);

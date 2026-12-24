@@ -595,20 +595,28 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
     dom.installScopedDom();
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
-    container = new FakeDomNode('div');
+    container = new FakeDomNode(1, 'div');
     (globalThis.document.body as unknown as FakeDomNode).appendChild(container);
     root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
   });
 
   afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
     await dom.teardownScopedDom();
   });
 
   function findTestId(id: string): FakeDomNode | null {
     return container.querySelector(`[data-testid="${id}"]`);
+  }
+
+  function clickFakeNode(node: FakeDomNode): void {
+    node.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+  }
+
+  function submitFakeForm(node: FakeDomNode): void {
+    const form = node.closest('form');
+    if (!form) throw new Error('Expected node inside a <form>');
+    form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
   }
 
   it('enforces over-contract warning + allowOverContract checkbox and passes expectedUpdatedAt tokens', async () => {
@@ -635,7 +643,7 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
 
     await waitForAct(() => findTestId(`cert-decide-btn-${CERT_1_ID}`) !== null);
     await act(async () => {
-      findTestId(`cert-decide-btn-${CERT_1_ID}`)!.click();
+      clickFakeNode(findTestId(`cert-decide-btn-${CERT_1_ID}`)!);
     });
 
     await waitForAct(() => findTestId('subcontract-cert-decide-dialog') !== null);
@@ -647,13 +655,13 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
 
     // Check explicit over-contract override checkbox
     await act(async () => {
-      findTestId('cert-decide-allow-over-contract')!.click();
+      clickFakeNode(findTestId('cert-decide-allow-over-contract')!);
     });
     expect(findTestId('cert-decide-submit')!.disabled).toBe(false);
 
     // Approve certificate
     await act(async () => {
-      findTestId('cert-decide-submit')!.click();
+      submitFakeForm(findTestId('cert-decide-submit')!);
     });
 
     await waitForAct(() => rpcState.decideCertCalls.length === 1);
@@ -665,6 +673,78 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
       allowOverContract: true,
       recordExpense: true,
       expectedUpdatedAt: '2026-12-21T09:00:00Z',
+      expectedSubcontractUpdatedAt: '2026-12-20T09:00:00Z',
+    });
+  });
+
+  it('preserves chosen Reject decision and notes across background subcontract.updatedAt refetch in Decide dialog', async () => {
+    const initialSub = sampleSubcontract({ updatedAt: '2026-12-20T09:00:00Z' });
+    const refetchedSub = sampleSubcontract({ updatedAt: '2026-12-20T10:30:00Z' });
+    const cert = sampleCert();
+    let currentSub = initialSub;
+    rpcState.queryHandler = async (path) => {
+      if (path === 'projects.subcontracts.list') return sampleListResult([currentSub]);
+      if (path === 'projects.subcontracts.get') return sampleDetailResult(currentSub, [cert]);
+      if (path === 'projects.budgetLines.list') return { lines: [sampleBudgetLine()] };
+      if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
+      return {};
+    };
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectSubcontractsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectStatus="active"
+            projectCurrency="VND"
+            canManage={true}
+            initialListData={sampleListResult([initialSub])}
+            initialDetailData={sampleDetailResult(initialSub, [cert])}
+            initialBudgetLines={[sampleBudgetLine()]}
+            initialSiteLogs={[sampleSiteLog()]}
+          />,
+        ),
+      );
+    });
+
+    await waitForAct(
+      () =>
+        findTestId(`cert-decide-btn-${CERT_1_ID}`) !== null &&
+        rpcState.queryCalls.some((c) => c.path === 'projects.subcontracts.get') &&
+        rpcState.queryClient.isFetching() === 0,
+    );
+    await act(async () => {
+      clickFakeNode(findTestId(`cert-decide-btn-${CERT_1_ID}`)!);
+    });
+    await waitForAct(() => findTestId('subcontract-cert-decide-dialog') !== null);
+
+    // Manager chooses Reject and enters notes
+    await act(async () => {
+      clickFakeNode(findTestId('cert-decide-mode-reject')!);
+      setFakeInputValue(findTestId('cert-decide-notes')!, 'Thiếu ảnh nghiệm thu hiện trường');
+    });
+
+    // Simulate background refetch updating subcontract.updatedAt while dialog is open
+    currentSub = refetchedSub;
+    await act(async () => {
+      rpcState.queryClient.setQueryData(
+        ['orpc', 'projects', 'subcontracts', 'get', { projectId: PROJECT_ID, subcontractId: SUB_1_ID }],
+        sampleDetailResult(refetchedSub, [cert]),
+      );
+    });
+
+    // Submit must still send decision: 'reject' with manager's notes and original snapshot token!
+    await act(async () => {
+      submitFakeForm(findTestId('cert-decide-submit')!);
+    });
+    await waitForAct(() => rpcState.decideCertCalls.length === 1);
+    expect(rpcState.decideCertCalls[0]).toMatchObject({
+      decision: 'reject',
+      recordExpense: false,
+      inspectionNotes: 'Thiếu ảnh nghiệm thu hiện trường',
       expectedSubcontractUpdatedAt: '2026-12-20T09:00:00Z',
     });
   });
@@ -711,7 +791,7 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
 
     await waitForAct(() => findTestId(`cert-decide-btn-${CERT_1_ID}`) !== null);
     await act(async () => {
-      findTestId(`cert-decide-btn-${CERT_1_ID}`)!.click();
+      clickFakeNode(findTestId(`cert-decide-btn-${CERT_1_ID}`)!);
     });
 
     await waitForAct(() => findTestId('subcontract-cert-decide-dialog') !== null);
@@ -719,7 +799,7 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
     expect(findTestId('cert-decide-zero-net-hint')).not.toBeNull();
 
     await act(async () => {
-      findTestId('cert-decide-submit')!.click();
+      submitFakeForm(findTestId('cert-decide-submit')!);
     });
 
     await waitForAct(() => findTestId('cert-decide-stale-alert') !== null);
@@ -741,6 +821,25 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
     });
     const listCalls: Array<Record<string, unknown>> = [];
     let resolveDelayedPage2: ((val: ProjectSubcontractListResult) => void) | null = null;
+    rpcState.queryHandler = async (path, input) => {
+      if (path === 'projects.subcontracts.list') {
+        const pid = (input as { projectId?: string } | undefined)?.projectId;
+        if (pid === PROJECT_2_ID) {
+          return {
+            projectId: PROJECT_2_ID,
+            items: [],
+            nextCursor: null,
+            summary: sampleSummary({ projectId: PROJECT_2_ID, subcontractCount: 0 }),
+            canManage: true,
+          };
+        }
+        return listWithCursor;
+      }
+      if (path === 'projects.subcontracts.get') return sampleDetailResult();
+      if (path === 'projects.budgetLines.list') return { lines: [sampleBudgetLine()] };
+      if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
+      return {};
+    };
     const fakeRpc = {
       list: vi.fn(async (input: Record<string, unknown>) => {
         listCalls.push(input);
@@ -769,9 +868,14 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
       );
     });
 
-    await waitForAct(() => findTestId('subcontracts-load-more-btn') !== null);
+    await waitForAct(
+      () =>
+        findTestId('subcontracts-load-more-btn') !== null &&
+        rpcState.queryCalls.some((c) => c.path === 'projects.subcontracts.list') &&
+        rpcState.queryClient.isFetching() === 0,
+    );
     await act(async () => {
-      findTestId('subcontracts-load-more-btn')!.click();
+      clickFakeNode(findTestId('subcontracts-load-more-btn')!);
     });
     await waitForAct(() => listCalls.length === 1);
     expect(listCalls[0]).toMatchObject({
@@ -842,7 +946,7 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
 
     await waitForAct(() => findTestId('subcontracts-create-btn') !== null);
     await act(async () => {
-      findTestId('subcontracts-create-btn')!.click();
+      clickFakeNode(findTestId('subcontracts-create-btn')!);
     });
     await waitForAct(() => findTestId('subcontract-form-dialog') !== null);
 
@@ -855,7 +959,7 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
     });
 
     await act(async () => {
-      findTestId('subcontract-form-submit')!.click();
+      submitFakeForm(findTestId('subcontract-form-submit')!);
     });
 
     await waitForAct(() => rpcState.createCalls.length === 1);
@@ -933,25 +1037,30 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
       );
     });
 
-    // Load page 2 and select SUB_2_ID
-    await waitForAct(() => findTestId('subcontracts-load-more-btn') !== null);
+    // Load page 2 and select SUB_2_ID (wait for initial listQuery mount refetch first)
+    await waitForAct(
+      () =>
+        findTestId('subcontracts-load-more-btn') !== null &&
+        rpcState.queryCalls.some((c) => c.path === 'projects.subcontracts.list') &&
+        rpcState.queryClient.isFetching() === 0,
+    );
     await act(async () => {
-      findTestId('subcontracts-load-more-btn')!.click();
+      clickFakeNode(findTestId('subcontracts-load-more-btn')!);
     });
     await waitForAct(() => findTestId(`subcontract-row-${SUB_2_ID}`) !== null);
     await act(async () => {
-      findTestId(`subcontract-row-${SUB_2_ID}`)!.click();
+      clickFakeNode(findTestId(`subcontract-row-${SUB_2_ID}`)!);
     });
     await waitForAct(() => findTestId(`cert-decide-btn-${CERT_2_ID}`) !== null);
     expect(findTestId('subcontract-detail-title')!.textContent).toContain('Gói thầu sơn nước tầng 2');
 
     // Approve cert on page-2 package (triggers reloadAll() which clears extraItems)
     await act(async () => {
-      findTestId(`cert-decide-btn-${CERT_2_ID}`)!.click();
+      clickFakeNode(findTestId(`cert-decide-btn-${CERT_2_ID}`)!);
     });
     await waitForAct(() => findTestId('cert-decide-submit') !== null);
     await act(async () => {
-      findTestId('cert-decide-submit')!.click();
+      submitFakeForm(findTestId('cert-decide-submit')!);
     });
     await waitForAct(() => rpcState.decideCertCalls.length === 1);
 
@@ -1000,15 +1109,20 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
       );
     });
 
-    await waitForAct(() => findTestId('subcontracts-load-more-btn') !== null);
+    await waitForAct(
+      () =>
+        findTestId('subcontracts-load-more-btn') !== null &&
+        rpcState.queryCalls.some((c) => c.path === 'projects.subcontracts.list') &&
+        rpcState.queryClient.isFetching() === 0,
+    );
     await act(async () => {
-      findTestId('subcontracts-load-more-btn')!.click();
+      clickFakeNode(findTestId('subcontracts-load-more-btn')!);
     });
     expect(findTestId('subcontracts-load-more-btn')!.disabled).toBe(true);
 
     // Trigger a mutation that invokes reloadAll() while Load More is still pending
     await act(async () => {
-      findTestId('subcontracts-create-btn')!.click();
+      clickFakeNode(findTestId('subcontracts-create-btn')!);
     });
     await waitForAct(() => findTestId('subcontract-form-dialog') !== null);
     await act(async () => {
@@ -1018,7 +1132,7 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
       setFakeInputValue(findTestId('subcontract-form-retention')!, '5');
     });
     await act(async () => {
-      findTestId('subcontract-form-submit')!.click();
+      submitFakeForm(findTestId('subcontract-form-submit')!);
     });
     await waitForAct(() => rpcState.createCalls.length === 1);
     expect(rpcState.createCalls[0]).toMatchObject({ contractAmount: '5000000.00' });
@@ -1070,7 +1184,7 @@ describe('ProjectSubcontractsPanel interactive mounted flows', () => {
 
     await waitForAct(() => findTestId(`cert-edit-btn-${CERT_1_ID}`) !== null);
     await act(async () => {
-      findTestId(`cert-edit-btn-${CERT_1_ID}`)!.click();
+      clickFakeNode(findTestId(`cert-edit-btn-${CERT_1_ID}`)!);
     });
     await waitForAct(() => findTestId('subcontract-cert-form-dialog') !== null);
 
