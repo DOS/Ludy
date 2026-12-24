@@ -34,6 +34,7 @@ const READ_FAULT_KEY = {
   'crm.wake.referrals': 'crm_wake_referrals',
   'crm.wake.zns_unknown': 'crm_wake_zns_unknown',
   'crm.wake.loyalty': 'crm_wake_loyalty',
+  'crm.wake.csat_low': 'crm_wake_csat_low',
   'email.mcp.campaigns': 'email_mcp_campaigns',
   'email.wake.facts': 'email_wake_facts',
   'social.wake.facts': 'social_wake_facts',

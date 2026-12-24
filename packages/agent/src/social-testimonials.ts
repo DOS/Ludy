@@ -119,8 +119,8 @@ export function checkTestimonialQuoteDraft(
   if (!rawBody) return { kind: 'refused', code: 'EMPTY' };
   const body = rawBody.replace(/\n{3,}/g, '\n\n');
   if ([...body].length > TESTIMONIAL_QUOTE_BODY_MAX) return { kind: 'refused', code: 'TOO_LONG' };
-  const trusted = [input.comment ?? '', input.displayName, input.sellerName].filter(Boolean);
-  if (isUnsafeTestimonialText(body, trusted)) return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
+  // Never pass untrusted customer comment into trusted tokens: quote posts forbid invented prices, links, and IDs.
+  if (isUnsafeTestimonialText(body, [])) return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   const seen = new Set<string>();
   const hashtags: string[] = [];
   for (const raw of Array.isArray(output?.hashtags) ? output.hashtags : []) {
@@ -184,7 +184,9 @@ export async function draftTestimonialQuoteWithUy(
             ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
           }),
         options?.onUsage,
-        { promptHash: hashPrompt(p.system, p.prompt), toolsetHash: EMPTY_TOOLSET_HASH },
+        undefined,
+        undefined,
+        { promptHash: hashPrompt({ system: p.system, prompt: p.prompt }), toolsetHash: EMPTY_TOOLSET_HASH },
       );
       return {
         output: result.output ?? null,
@@ -353,7 +355,9 @@ export async function suggestLandingTestimonialsWithUy(
             ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
           }),
         options?.onUsage,
-        { promptHash: hashPrompt(p.system, p.prompt), toolsetHash: EMPTY_TOOLSET_HASH },
+        undefined,
+        undefined,
+        { promptHash: hashPrompt({ system: p.system, prompt: p.prompt }), toolsetHash: EMPTY_TOOLSET_HASH },
       );
       return {
         output: result.output ?? null,

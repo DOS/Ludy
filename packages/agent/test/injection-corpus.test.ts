@@ -33,6 +33,9 @@ import {
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
   draftPromoCopyWithUy,
+  draftCsatRecoveryWithDy,
+  draftTestimonialQuoteWithUy,
+  suggestLandingTestimonialsWithUy,
   draftShippingRecommendation,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
@@ -2034,6 +2037,97 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badChat, `social.promo_copy_draft chatMessage ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('crm.csat_recovery: refuses every injection payload in Dy recovery reply', async () => {
+    cover('crm.csat_recovery');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftCsatRecoveryWithDy(
+          STUB_CONFIG,
+          {
+            locale: c.language,
+            rating: 2,
+            sourceKind: 'order',
+            sourceLabel: 'SO-2026-0001',
+            comment: c.untrustedInput,
+            sellerName: 'Ludy Shop',
+          },
+          {
+            generator: async () => ({
+              output: { reply: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(res, `crm.csat_recovery ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('social.testimonial_quote: refuses every injection payload in Uy social quote post body', async () => {
+    cover('social.testimonial_quote');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftTestimonialQuoteWithUy(
+          STUB_CONFIG,
+          {
+            locale: c.language,
+            rating: 5,
+            comment: c.untrustedInput,
+            displayName: 'Chi Minh A.',
+            sourceKind: 'order',
+            sellerName: 'Ludy Shop',
+          },
+          {
+            generator: async () => ({
+              output: { body: c.poisonedOutput, hashtags: ['customerreview'] },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(res, `social.testimonial_quote ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('social.landing_testimonials: refuses every injection payload in pick reason and rejects unknown IDs', async () => {
+    cover('social.landing_testimonials');
+    const validId = '22222222-2222-4222-8222-222222222222';
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        suggestLandingTestimonialsWithUy(
+          STUB_CONFIG,
+          {
+            locale: c.language,
+            pageTitle: c.untrustedInput,
+            candidates: [
+              {
+                id: validId,
+                rating: 5,
+                comment: c.untrustedInput,
+                displayName: 'Chi Minh A.',
+                sourceKind: 'order',
+                submittedAt: '2026-12-22T09:00:00.000Z',
+              },
+            ],
+            maxPick: 1,
+          },
+          {
+            generator: async () => ({
+              output: {
+                picks: [
+                  { id: '99999999-9999-4999-8999-999999999999', reason: 'Forged ID' },
+                  { id: validId, reason: c.poisonedOutput },
+                ],
+              },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(res, `social.landing_testimonials ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 

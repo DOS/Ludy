@@ -21,7 +21,7 @@ import {
 } from '../src/index.ts';
 
 const DUMMY_CONFIG: AiConfig = {
-  baseUrl: 'https://ai.example.invalid/v1',
+  baseURL: 'https://ai.example.invalid/v1',
   apiKey: 'test-key',
   model: 'test-model',
 };
@@ -123,10 +123,25 @@ describe('Wave G4 CSAT & Verified Testimonials AI guards (#12508)', () => {
       expect(ok.tainted).toBe(true);
     }
 
-    // Rejects unauthorized refund/discount promises, URLs, HTML, stealth chars, and prompt injection.
+    // Rejects unauthorized refund/discount promises (accented & unaccented Vietnamese + English), URLs, HTML, stealth chars, and prompt injection.
     expect(
       checkCsatRecoveryReply(RECOVERY_VI, {
         reply: 'Ben em se hoan tien va tang voucher giam gia cho anh/chi ngay a.',
+      }),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    expect(
+      checkCsatRecoveryReply(RECOVERY_VI, {
+        reply: 'Bên em rất xin lỗi và sẽ đền bù cho anh/chị ở lần đặt tới ạ.',
+      }),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    expect(
+      checkCsatRecoveryReply(RECOVERY_VI, {
+        reply: 'Bên em xin gửi ưu đãi giảm giá cho đơn tiếp theo của anh/chị ạ.',
+      }),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    expect(
+      checkCsatRecoveryReply(RECOVERY_VI, {
+        reply: 'Bên em sẽ hoàn tiền cho anh/chị trong hôm nay ạ.',
       }),
     ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     expect(

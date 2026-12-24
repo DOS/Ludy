@@ -5,9 +5,9 @@
 // - Optional AI coworkers (human approves everything; ZERO coworker chat drawers or "Hỏi Dy"/"Hỏi Uy" buttons):
 //   - Dy drafts grounded R2 apology/recovery replies for 1-3 star feedback via AiActionButton (crm).
 //   - Uy drafts Social quote posts from owner-approved 4-5 star testimonials via AiActionButton (social).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   FEEDBACK_RECOVERY_NOTE_MAX,
@@ -21,6 +21,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -424,28 +425,231 @@ export function FeedbackPage() {
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const [tab, setTab] = useState<FeedbackTab>('recovery');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createKind, setCreateKind] = useState<'order' | 'booking'>('order');
+  const [selectedSourceId, setSelectedSourceId] = useState('');
+  const [createdUrl, setCreatedUrl] = useState<string | null>(null);
 
   const meQuery = useQuery(orpc.me.get.queryOptions());
-  const role = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? 'member';
+  const role = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? 'viewer';
   const canModerate = role === 'owner' || role === 'admin';
+  const canCreateLink = role === 'owner' || role === 'admin' || role === 'member';
 
-  const listQuery = useQuery(
-    orpc.crm.feedback.list.queryOptions({
-      input: { view: tab, limit: 50 },
+  const listQuery = useInfiniteQuery(
+    orpc.crm.feedback.list.infiniteOptions({
+      input: (offset: number) => ({ view: tab, limit: 50, offset }),
+      initialPageParam: 0,
+      getNextPageParam: (lastPage, allPages) =>
+        lastPage.hasMore ? allPages.reduce((sum, page) => sum + page.items.length, 0) : undefined,
     }),
   );
+
+  const ordersQuery = useQuery({
+    ...orpc.crm.salesOrders.list.queryOptions({ input: { status: 'confirmed', limit: 50 } }),
+    enabled: createOpen && canCreateLink && createKind === 'order',
+  });
+
+  const bookingsQuery = useQuery({
+    ...orpc.crm.bookings.list.queryOptions({
+      input: { scope: canModerate ? 'org' : 'mine', period: 'past' },
+    }),
+    enabled: createOpen && canCreateLink && createKind === 'booking',
+  });
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.feedback.key() });
   };
 
-  const summary = listQuery.data?.summary;
-  const items = listQuery.data?.items ?? [];
+  const createLinkMutation = useMutation({
+    mutationFn: (input: { sourceKind: 'order' | 'booking'; sourceId: string }) =>
+      client.crm.feedback.linkCreate(input),
+    onSuccess: (res) => {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      setCreatedUrl(`${origin}${res.path}`);
+      invalidate();
+    },
+  });
+
+  const handleCopyCreatedUrl = async () => {
+    if (!createdUrl) return;
+    const ok = await copyTextToClipboard(createdUrl);
+    toast(ok ? t('copied') : t('copyFailed'), ok ? 'success' : 'error');
+  };
+
+  const orderOptions = ordersQuery.data?.items ?? [];
+  const bookingOptions = (bookingsQuery.data ?? []).filter((b) => b.status !== 'cancelled');
+  const activeSourceId =
+    createKind === 'order'
+      ? orderOptions.some((o) => o.id === selectedSourceId)
+        ? selectedSourceId
+        : (orderOptions[0]?.id ?? '')
+      : bookingOptions.some((b) => b.id === selectedSourceId)
+        ? selectedSourceId
+        : (bookingOptions[0]?.id ?? '');
+
+  const summary = listQuery.data?.pages[0]?.summary;
+  const items = useMemo(() => {
+    const seen = new Set<string>();
+    const out: FeedbackItem[] = [];
+    for (const page of listQuery.data?.pages ?? []) {
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+    return out;
+  }, [listQuery.data]);
 
   return (
     <div className="space-y-5" data-testid="feedback-workspace-page">
       <ScreenTitle name={t('pageTitle')} />
-      <PageHeader title={t('pageTitle')} subtitle={t('subtitle')} />
+      <PageHeader
+        title={t('pageTitle')}
+        subtitle={t('subtitle')}
+        actions={
+          canCreateLink ? (
+            <Button
+              type="button"
+              size="sm"
+              variant={createOpen ? 'outline' : 'default'}
+              className={PHONE_TARGET}
+              onClick={() => {
+                setCreateOpen((v) => !v);
+                setCreatedUrl(null);
+              }}
+              data-testid="feedback-create-link-toggle"
+            >
+              {t('createLinkButton')}
+            </Button>
+          ) : undefined
+        }
+      />
+
+      {createOpen && canCreateLink && (
+        <Card className="block space-y-3 p-4" data-testid="feedback-create-link-panel">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-foreground">{t('createLinkTitle')}</h2>
+            <p className="text-xs text-muted-foreground">{t('createLinkHint')}</p>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="feedback-create-kind">{t('createLinkSourceKind')}</Label>
+              <NativeSelect
+                id="feedback-create-kind"
+                className={PHONE_TARGET}
+                value={createKind}
+                onChange={(e) => {
+                  setCreateKind(e.target.value as 'order' | 'booking');
+                  setSelectedSourceId('');
+                  setCreatedUrl(null);
+                }}
+              >
+                <NativeSelectOption value="order">{t('sourceKind.order')}</NativeSelectOption>
+                <NativeSelectOption value="booking">{t('sourceKind.booking')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="feedback-create-source">
+                {createKind === 'order' ? t('createLinkSelectOrder') : t('createLinkSelectBooking')}
+              </Label>
+              {createKind === 'order' ? (
+                orderOptions.length === 0 ? (
+                  <p className="text-xs text-muted-foreground pt-2">
+                    {ordersQuery.isPending ? '…' : t('createLinkNoOrders')}
+                  </p>
+                ) : (
+                  <NativeSelect
+                    id="feedback-create-source"
+                    className={PHONE_TARGET}
+                    value={activeSourceId}
+                    onChange={(e) => {
+                      setSelectedSourceId(e.target.value);
+                      setCreatedUrl(null);
+                    }}
+                  >
+                    {orderOptions.map((o) => (
+                      <NativeSelectOption key={o.id} value={o.id}>
+                        {o.number}
+                        {o.buyerName ? ` · ${o.buyerName}` : ''}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )
+              ) : bookingOptions.length === 0 ? (
+                <p className="text-xs text-muted-foreground pt-2">
+                  {bookingsQuery.isPending ? '…' : t('createLinkNoBookings')}
+                </p>
+              ) : (
+                <NativeSelect
+                  id="feedback-create-source"
+                  className={PHONE_TARGET}
+                  value={activeSourceId}
+                  onChange={(e) => {
+                    setSelectedSourceId(e.target.value);
+                    setCreatedUrl(null);
+                  }}
+                >
+                  {bookingOptions.map((b) => (
+                    <NativeSelectOption key={b.id} value={b.id}>
+                      {b.eventType.title} · {b.visitor.name} ({f.date(b.startsAt)})
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              className={PHONE_TARGET}
+              disabled={!activeSourceId}
+              loading={createLinkMutation.isPending}
+              onClick={() => {
+                if (!activeSourceId) return;
+                createLinkMutation.mutate({ sourceKind: createKind, sourceId: activeSourceId });
+              }}
+              data-testid="feedback-create-link-submit"
+            >
+              {t('createLinkSubmit')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={PHONE_TARGET}
+              onClick={() => setCreateOpen(false)}
+            >
+              {t('cancel')}
+            </Button>
+          </div>
+          {createLinkMutation.error && <ErrorText>{errorMessage(createLinkMutation.error)}</ErrorText>}
+          {createdUrl && (
+            <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-3">
+              <Label htmlFor="feedback-created-url">{t('createLinkReady')}</Label>
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  id="feedback-created-url"
+                  readOnly
+                  value={createdUrl}
+                  className="min-w-0 flex-1 font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  onClick={() => void handleCopyCreatedUrl()}
+                  data-testid="feedback-create-link-copy"
+                >
+                  {t('createLinkCopy')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
 
       {summary && (
         <StatStrip columns={4}>
@@ -510,6 +714,21 @@ export function FeedbackPage() {
               onChanged={invalidate}
             />
           ))}
+          {listQuery.hasNextPage && (
+            <div className="flex justify-center pt-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                loading={listQuery.isFetchingNextPage}
+                onClick={() => void listQuery.fetchNextPage()}
+                data-testid="feedback-load-more"
+              >
+                {t('loadMore')}
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>

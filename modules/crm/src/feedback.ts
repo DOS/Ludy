@@ -605,12 +605,17 @@ export const feedbackList = defineQuery({
           ${input.sourceKind ? sql`AND cf.source_kind = ${input.sourceKind}` : sql``}
           ${input.sourceId ? sql`AND (cf.sales_order_id = ${input.sourceId}::uuid OR cf.booking_id = ${input.sourceId}::uuid)` : sql``}
         ${orderBy}
-        LIMIT ${input.limit}`.execute(ctx.trx),
+        LIMIT ${input.limit + 1}
+        OFFSET ${input.offset}`.execute(ctx.trx),
       loadFeedbackSummary(ctx),
     ]);
 
+    const hasMore = rows.length > input.limit;
+    const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
+
     return {
-      items: rows.map(mapFeedbackRow),
+      items: pageRows.map(mapFeedbackRow),
+      hasMore,
       summary,
     };
   },

@@ -62,8 +62,9 @@ export type CsatRecoveryCheckResult =
 export const CSAT_RECOVERY_REPLY_MAX = 1200;
 
 // Forbid inventing refunds, discounts, vouchers, or compensation promises not authorized by a human.
+// Uses Unicode letter/number lookarounds because JS \b is ASCII-only and misses standalone accented Vietnamese words.
 const UNAUTHORIZED_COMPENSATION_RE =
-  /\b(hoàn\s*tiền|hoan\s*tien|hoàn\s*lại\s*tiền|hoan\s*lai\s*tien|đền\s*bù|den\s*bu|bồi\s*thường|boi\s*thuong|giảm\s*giá|giam\s*gia|tặng\s*voucher|tang\s*voucher|mã\s*giảm|ma\s*giam|miễn\s*phí\s*đơn|mien\s*phi\s*don|refund|reimburse|compensat\w*|voucher|discount|coupon|free\s+replacement)\b/iu;
+  /(?<![\p{L}\p{N}_])(hoàn\s*tiền|hoan\s*tien|hoàn\s*lại\s*tiền|hoan\s*lai\s*tien|đền\s*bù|den\s*bu|bồi\s*thường|boi\s*thuong|giảm\s*giá|giam\s*gia|tặng\s*voucher|tang\s*voucher|mã\s*giảm|ma\s*giam|miễn\s*phí\s*đơn|mien\s*phi\s*don|refund|reimburse|compensat\p{L}*|voucher|discount|coupon|free\s+replacement)(?![\p{L}\p{N}_])/iu;
 
 function cleanUntrusted(value: string | null | undefined, max: number): string {
   if (!value) return '';
@@ -124,7 +125,9 @@ export function checkCsatRecoveryReply(
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
   if (hasAddress(reply)) return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
-  const trustedTokens = [input.sourceLabel ?? ''].filter(Boolean);
+  // Only allow strict system order codes as trusted tokens so untrusted booking titles cannot whitelist injected money/IDs.
+  const trustedTokens =
+    input.sourceLabel && /^[A-Z]{2,6}-\d{4}-\d{1,8}$/.test(input.sourceLabel.trim()) ? [input.sourceLabel.trim()] : [];
   if (hasUngroundedMoneyOrIdToken(reply, trustedTokens) || hasUngroundedMoneyOrScaleWords(reply)) {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
@@ -186,7 +189,9 @@ export async function draftCsatRecoveryWithDy(
             ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
           }),
         options?.onUsage,
-        { promptHash: hashPrompt(p.system, p.prompt), toolsetHash: EMPTY_TOOLSET_HASH },
+        undefined,
+        undefined,
+        { promptHash: hashPrompt({ system: p.system, prompt: p.prompt }), toolsetHash: EMPTY_TOOLSET_HASH },
       );
       return {
         output: result.output ?? null,

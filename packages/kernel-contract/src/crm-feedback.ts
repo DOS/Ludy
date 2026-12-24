@@ -195,6 +195,7 @@ export const zFeedbackListInput = z.strictObject({
   sourceKind: z.enum(FEEDBACK_SOURCE_KINDS).optional(),
   sourceId: zId.optional(),
   limit: z.number().int().min(1).max(FEEDBACK_LIST_LIMIT_MAX).default(50),
+  offset: z.number().int().min(0).max(10_000).default(0),
 });
 export type FeedbackListInput = z.infer<typeof zFeedbackListInput>;
 
@@ -210,6 +211,7 @@ export type FeedbackSummary = z.infer<typeof zFeedbackSummary>;
 
 export const zFeedbackListResult = z.strictObject({
   items: z.array(zFeedbackItem),
+  hasMore: z.boolean(),
   summary: zFeedbackSummary,
 });
 export type FeedbackListResult = z.infer<typeof zFeedbackListResult>;

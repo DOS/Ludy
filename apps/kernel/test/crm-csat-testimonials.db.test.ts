@@ -271,8 +271,41 @@ suite('CSAT Collector & Verified Testimonials product flows (#12508)', () => {
     expect(hubAfter.orders.find((o) => o.number === order2.number)?.feedback).toMatchObject({ submitted: true, rating: 5 });
     expect(hubAfter.bookings[0]?.feedback).toMatchObject({ submitted: true, rating: 4 });
 
-    // 3. Feedback inbox KPIs, recovery queue resolve + reopen, and testimonials moderation.
+    // 3. Feedback inbox KPIs, offset pagination, zero-PII audit events on public submits, recovery queue resolve + reopen, and testimonials moderation.
+    const auditEvents = await admin((c) =>
+      c.query<{ command: string; detail: Record<string, unknown> }>(
+        `SELECT command, detail
+         FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command IN ('crm.feedback.public_submit', 'crm.feedback.portal_submit')
+         ORDER BY occurred_at ASC`,
+        [orgId],
+      ),
+    );
+    expect(auditEvents.rows.map((r) => r.command).sort()).toEqual([
+      'crm.feedback.portal_submit',
+      'crm.feedback.portal_submit',
+      'crm.feedback.public_submit',
+    ]);
+    expect(JSON.stringify(auditEvents.rows)).not.toContain(rotated1.token);
+    expect(JSON.stringify(auditEvents.rows)).not.toContain('Giao hang hoi tre 1 ngay');
+
+    const inboxPage1 = await rt.query<FeedbackListResult>(
+      'crm.feedback.list',
+      { view: 'all', limit: 2, offset: 0 },
+      { actor: asUser(owner), orgId },
+    );
+    expect(inboxPage1.items).toHaveLength(2);
+    expect(inboxPage1.hasMore).toBe(true);
+    const inboxPage2 = await rt.query<FeedbackListResult>(
+      'crm.feedback.list',
+      { view: 'all', limit: 2, offset: 2 },
+      { actor: asUser(owner), orgId },
+    );
+    expect(inboxPage2.items).toHaveLength(1);
+    expect(inboxPage2.hasMore).toBe(false);
+
     const inbox = await rt.query<FeedbackListResult>('crm.feedback.list', { view: 'all' }, { actor: asUser(owner), orgId });
+    expect(inbox.hasMore).toBe(false);
     expect(inbox.summary).toMatchObject({
       submittedCount: 3,
       lowCount: 1,

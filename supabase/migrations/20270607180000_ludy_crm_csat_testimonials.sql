@@ -760,6 +760,45 @@ BEGIN
     AND revoked_at IS NULL
     AND erased_at IS NULL;
 
+  -- migration-lint: cross-module #12508 record zero-PII audit_event on public feedback link submission
+  INSERT INTO ludy_kernel.audit_event (
+    org_id,
+    occurred_at,
+    actor_type,
+    actor_id,
+    command,
+    command_id,
+    outcome,
+    target_type,
+    target_id,
+    input_sha256,
+    detail
+  ) VALUES (
+    v_row.org_id,
+    v_now,
+    'system',
+    NULL,
+    'crm.feedback.public_submit',
+    ludy_kernel.uuid_v7(),
+    'ok',
+    'crm.customer_feedback',
+    v_row.id,
+    pg_catalog.encode(
+      pg_catalog.sha256(
+        pg_catalog.convert_to(
+          v_row.id::text || ':' || p_rating::text || ':' || v_public_consent::text,
+          'UTF8'
+        )
+      ),
+      'hex'
+    ),
+    pg_catalog.jsonb_build_object(
+      'sourceKind', v_row.source_kind,
+      'rating', p_rating,
+      'publicConsent', v_public_consent
+    )
+  );
+
   RETURN pg_catalog.jsonb_build_object(
     'status', 'submitted',
     'rating', p_rating,
@@ -798,6 +837,7 @@ DECLARE
   v_party_ids uuid[];
   v_creator_role text;
   v_existing ludy_crm.customer_feedback;
+  v_feedback_id uuid;
   v_comment text;
   v_display_name text;
   v_public_consent boolean;
@@ -1004,6 +1044,7 @@ BEGIN
         moderation_status = 'pending',
         recovery_status = CASE WHEN p_rating <= 3 THEN 'open' ELSE 'none' END
     WHERE org_id = v_existing.org_id AND id = v_existing.id;
+    v_feedback_id := v_existing.id;
   ELSE
     INSERT INTO ludy_crm.customer_feedback (
       org_id,
@@ -1037,8 +1078,48 @@ BEGIN
       v_public_consent,
       'pending',
       CASE WHEN p_rating <= 3 THEN 'open' ELSE 'none' END
-    );
+    )
+    RETURNING id INTO v_feedback_id;
   END IF;
+
+  -- migration-lint: cross-module #12508 record zero-PII audit_event on customer portal CSAT submission
+  INSERT INTO ludy_kernel.audit_event (
+    org_id,
+    occurred_at,
+    actor_type,
+    actor_id,
+    command,
+    command_id,
+    outcome,
+    target_type,
+    target_id,
+    input_sha256,
+    detail
+  ) VALUES (
+    v_link.org_id,
+    v_now,
+    'system',
+    NULL,
+    'crm.feedback.portal_submit',
+    ludy_kernel.uuid_v7(),
+    'ok',
+    'crm.customer_feedback',
+    v_feedback_id,
+    pg_catalog.encode(
+      pg_catalog.sha256(
+        pg_catalog.convert_to(
+          v_feedback_id::text || ':' || p_rating::text || ':' || v_public_consent::text,
+          'UTF8'
+        )
+      ),
+      'hex'
+    ),
+    pg_catalog.jsonb_build_object(
+      'sourceKind', p_source_kind,
+      'rating', p_rating,
+      'publicConsent', v_public_consent
+    )
+  );
 
   RETURN pg_catalog.jsonb_build_object(
     'status', 'submitted',
@@ -1987,10 +2068,10 @@ GRANT EXECUTE ON FUNCTION ludy_crm.booking_page(text, text, timestamptz, timesta
 -- 7. Register zero-PII wake event 'engage.csat_low_received'
 -- ---------------------------------------------------------------------------
 -- migration-lint: cross-module #12508 register zero-PII engage.csat_low_received wake event type
-INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, shape, note) VALUES
+INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, fields, adr) VALUES
   ('engage.csat_low_received', 'ludy.engage.write',
    '{"feedback_id":"id","party_id":"id","source":["order","booking"],"source_id":"id","rating":["one","two","three"],"submitted_on":"date"}'::jsonb,
-   'Wave G4 (#12508): 1-3 star CSAT feedback received; zero-PII wake for Dy recovery proposal')
+   'ADR-0051 decision 13')
 ON CONFLICT (type) DO NOTHING;
 
 -- ============================================================================
