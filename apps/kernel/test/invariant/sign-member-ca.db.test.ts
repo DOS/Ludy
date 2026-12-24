@@ -127,7 +127,6 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
   const memberB: Account = { subject: randomUUID(), email: 'member-b@member-ca-inv.test', session: randomUUID(), userId: '' };
   const viewer: Account = { subject: randomUUID(), email: 'viewer@member-ca-inv.test', session: randomUUID(), userId: '' };
   let org = { slug: '', orgId: '' };
-  let validPdfBytes: Uint8Array;
 
   async function tokenFor(who: Account) {
     return new SignJWT({
@@ -161,8 +160,9 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
   }
 
   async function createSealedEnvelope(creator: Account): Promise<string> {
+    const pdfBytes = buildValidOnePagePdf(`Security Invariant Wave 43-CA 12483 ${randomUUID()}`);
     const form = new FormData();
-    form.append('file', new File([Buffer.from(validPdfBytes)], 'invariant-contract.pdf', { type: 'application/pdf' }));
+    form.append('file', new File([Buffer.from(pdfBytes)], 'invariant-contract.pdf', { type: 'application/pdf' }));
     form.append('purpose', 'sign_document');
     const uploadRes = await app.request('/api/files', {
       method: 'POST',
@@ -253,8 +253,6 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
   }
 
   beforeAll(async () => {
-    validPdfBytes = buildValidOnePagePdf('Security Invariant Wave 43-CA 12483');
-
     const extractApp = createExtractApp();
     extract = createExtractClient({
       url: 'http://extract.internal',
