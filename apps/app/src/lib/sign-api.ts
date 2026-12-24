@@ -1794,9 +1794,26 @@ export const signApi = {
   testCaConnection: (connectionId: string) => client.sign.ca.test_connection({ connectionId }),
   verifyMisaCaOtp: (input: { connectionId: string; otp: string; challengeId?: string }) =>
     client.sign.ca.verify_misa_otp(input),
+  getMemberCaSettings: () => client.sign.ca.member_settings(),
+  saveMemberCaConnection: (input: {
+    provider: SignCaProvider;
+    label: string;
+    certRef?: string;
+    status?: SignCaConnectionStatus;
+    credentials?: SignCaCredentialsInput;
+  }) => client.sign.ca.member_save_connection({ status: 'active', ...input }),
+  disableMemberCaConnection: (connectionId: string) => client.sign.ca.member_disable_connection({ connectionId }),
+  testMemberCaConnection: (connectionId: string) => client.sign.ca.member_test_connection({ connectionId }),
+  verifyMemberMisaCaOtp: (input: { connectionId: string; otp: string; challengeId?: string }) =>
+    client.sign.ca.member_verify_misa_otp(input),
   listCaRequests: (envelopeId: string) => client.sign.ca.list_requests({ envelopeId }),
-  initiateCaRequest: (input: { envelopeId: string; caConnectionId?: string; signerId?: string }) =>
-    client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),
+  initiateCaRequest: (input: {
+    envelopeId: string;
+    caScope?: 'org' | 'member';
+    caConnectionId?: string;
+    memberCaConnectionId?: string;
+    signerId?: string;
+  }) => client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),
   getObligation: (envelopeId: string) => client.sign.obligation.get({ envelopeId }),
   listRenewalEnvelopes: (input: { limit?: number } = {}) => client.sign.obligation.renewals_list(input),
   extractObligations: (envelopeId: string, pages?: ReadonlyArray<{ page: number; text: string }>) =>

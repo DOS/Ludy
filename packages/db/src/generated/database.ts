@@ -10543,7 +10543,8 @@ export interface SignCaSigningRequestTable {
   id: Generated<string>;
   envelope_id: string;
   signer_id: string | null;
-  ca_connection_id: string;
+  ca_connection_id: string | null;
+  member_ca_connection_id: string | null;
   provider: string;
   idempotency_key: string;
   digest_sha256: string;

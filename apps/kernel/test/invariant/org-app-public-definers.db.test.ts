@@ -148,36 +148,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     "sealed-context definer (requires ctx_org_id, ctx_user_id owner/admin role, ludy_kernel.org_app_on(ctx_org_id, 'finance'), active global tenant, period_lock FOR UPDATE, and zero posted journal entries or pending posting proposals); configures international books regime and optional fiscal year-end before first posting (#11393)",
     { reason: '#11393 (International Accounting Standards Slice 1 configure_global_books definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
-  [
-    'ludy_sign.member_ca_connection_list()',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection list definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_lookup_id(text)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection lookup definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_upsert(uuid,text,text,text,text,text,text)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection upsert definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_disable(uuid)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection disable definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_record_test(uuid,text)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA connection test-state definer for #12483)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_sign.member_ca_connection_update_session_cas(uuid,text,text,text,text,text)',
-    'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement',
-    { reason: '#12482 (Wave 43-CA Step 0: pre-register author-only personal CA 2FA OTP session CAS definer for #12483)', expires: '2027-06-30' },
-  ],
+  // #12482 Step 0 -> #12483 (Wave 43-CA Step 1): all 6 ludy_sign.member_ca_connection_* author-only definers graduated to EXEMPT below.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): all 3 ludy_email.provider_account_secret_{put,get,drop} definers graduated to EXEMPT below.
@@ -848,6 +819,12 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.is_exportable_sign_file(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.is_meeting_minutes_reader_for_user(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active non-agent org member and caller reader gate); only reachable inside Runtime-gated eSign approval commands and triggers'],
   ['ludy_sign.meeting_minutes_revision(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.member_ca_connection_disable(uuid)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_list()', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_lookup_id(text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_record_test(uuid,text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_update_session_cas(uuid,text,text,text,text,text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_sign.member_ca_connection_upsert(uuid,text,text,text,text,text,text)', 'sealed-context author-only definer (requires ctx_org_id/ctx_user_id and enforces owner_user_id = ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_sign.mint_in_person_signing_token(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.mint_signing_token(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.personal_data_erase_kyc_check(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],

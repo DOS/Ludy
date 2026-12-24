@@ -2511,6 +2511,12 @@ export const PERSONAL_DATA_COLUMNS = {
     machinery: true,
     reason: 'The sealed credentials of an org CA provider connection (sealed with CredentialBroker, bound to org, provider, and connection id); never readable by the tenant, wiped on disable, and deleted with the org',
   },
+  'ludy_sign.member_ca_connection.secret_envelope': {
+    kind: 'other',
+    handling: 'keep_org',
+    machinery: true,
+    reason: 'The sealed personal Remote Signing CA credentials of a workspace member (sealed with CredentialBroker, bound to org, sign_member_ca:provider, and connection id); author-only definer access, never readable by other members or admins, wiped on disable or member removal from the org, and deleted with the org (#12483)',
+  },
   'ludy_sign.webhook.secret_envelope': {
     kind: 'other',
     handling: 'keep_org',
