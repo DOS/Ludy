@@ -312,6 +312,10 @@ const PENDING: Record<string, string> = {
     'public website live chat visitor message poll and send (#12307, Wave E5 Step 0): GET/POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 8 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, parking inbound visitor text into conversation_inbound_pending for worker Runtime.execute() ingestion with sender_unverified = true and returning bounded plain-text conversation messages only',
   '/api/web-chat/read':
     'public website live chat visitor read receipt (#12307, Wave E5 Step 0): POST/OPTIONS authenticating strictly via X-Ludy-Web-Chat-Widget and X-Ludy-Web-Chat-Token headers (never URL query), explicit per-widget allowed_origins CORS, per-IP and per-session rate limits, 2 KB body cap, publicPageAllowed (org_app_on(social) + billing entitlement) -> uniform opaque 404, and advancing visitor_read_seq and outbound delivery_state = read for that single session conversation only',
+  '/api/order/view':
+    'public Sales Order tracking and payment page JSON read (#12303, Wave E1 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), per-IP rate limit, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, no-store, no-referrer, and noindex headers, returning only order summary, lines, VietQR/bank payment info, and shipment tracking status with zero buyer or recipient PII',
+  '/api/order/logo':
+    'public Sales Order seller letterhead logo fetch (#12303, Wave E1 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), per-IP rate limit and bounded concurrency cap, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, streaming only the seller logo blob with nosniff, no-store, no-referrer, and noindex headers',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

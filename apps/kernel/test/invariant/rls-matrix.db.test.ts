@@ -206,6 +206,8 @@ const PENDING_TABLES = new Set<string>([
   // #12304 (Wave E2, step 0): recurring CRM retainers and per-cycle auto-renewal tracking (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their tables.
   'ludy_crm.retainer',
   'ludy_crm.retainer_cycle',
+  // #12303 (Wave E1, Step 0): public capability-token link table for confirmed Sales Order tracking/payment page (/-/order#<token>); SHA-256 token hash only, column-level UPDATE (revoked_at, revoked_by), RESTRICTIVE insert/update policies. Lands before its migration.
+  'ludy_crm.sales_order_link',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -664,6 +666,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_crm.quote_preset', ['update']],
   ['ludy_crm.quote_setting', ['update', 'delete']],
   ['ludy_crm.sales_order', ['update']],
+  ['ludy_crm.sales_order_link', ['update']],
   ['ludy_crm.sales_target', ['update', 'delete']],
   ['ludy_finance.channel_order_line', ['update']],
   ['ludy_finance.collection_setting', ['update']],
@@ -3310,6 +3313,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           },
         ],
         row: { org_id: o.id, id: randomUUID(), order_id: order, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
+      };
+    },
+  },
+  // #12303 (Wave E1, step 0): public capability-token link for a confirmed sales order tracking/payment page (/-/order#<token>), storing SHA-256 token hash only, column-level GRANT UPDATE (revoked_at, revoked_by), and RESTRICTIVE human/system insert and update policies. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.sales_order_link': {
+    noInsertControl: 'a link is made for a confirmed sales order, which needs a sent quote (or direct order command), so the own-org insert control cannot build its setup as a login role; crm-order-payment-link.db.test.ts tests the link insert as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      const order = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+          {
+            table: 'ludy_crm.sales_order',
+            values: { org_id: o.id, id: order, quote_id: quote, deal_id: deal, party_id: o.party, issuer_entity_id: entity, number: `DH-RLS-${tag()}`, order_date: '2031-02-01', buyer_name: 'RLS matrix buyer', created_by: o.owner },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), order_id: order, token_sha256: hex64(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), created_by: o.owner },
       };
     },
   },

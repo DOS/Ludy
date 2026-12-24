@@ -139,6 +139,29 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#12307 (Wave E5 Step 0: website live chat visitor read-receipt definer enforcing org_app_on(org_id, social), active tenant, enabled widget, scoped session token hash, outbound delivery_state read mark, and publicPageAllowed in web-chat-http.ts)',
     expires: '2027-07-31',
   },
+  // #12303 (Wave E1 Step 0): public Sales Order tracking and payment link view and logo definers enforcing org_app_on(org_id, 'crm') + publicPageAllowed in order-link.ts.
+  {
+    fn: 'ludy_crm.sales_order_link_view(text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'order-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12303 (Wave E1 Step 0: public Sales Order tracking/payment view definer enforcing org_app_on(org_id, crm), active tenant, unrevoked unexpired token, and publicPageAllowed in order-link.ts)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_crm.sales_order_link_logo(text)',
+    app: 'crm',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'order-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12303 (Wave E1 Step 0: public Sales Order seller logo lookup definer enforcing org_app_on(org_id, crm), active tenant, unrevoked unexpired token, and publicPageAllowed in order-link.ts)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
