@@ -358,9 +358,7 @@ export function HrGuidedPayrollWizard({
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
     stateOverride?.month ?? vietnamToday().slice(0, 7),
   );
-  const [monthDraft, setMonthDraft] = useState<string>(() =>
-    stateOverride?.month ?? vietnamToday().slice(0, 7),
-  );
+  const [monthDraft, setMonthDraft] = useState<string | null>(null);
   const [selectedLegalEntityId, setSelectedLegalEntityId] = useState<string>(
     () => stateOverride?.legalEntityId ?? legalEntities[0]?.id ?? '',
   );
@@ -551,6 +549,7 @@ export function HrGuidedPayrollWizard({
         return;
       }
       setSelectedRunId(res.runId);
+      setMonthDraft(null);
       setSyncResult(null);
       setSyncConflictError(false);
       onScopeChange?.(res.runId);
@@ -581,6 +580,7 @@ export function HrGuidedPayrollWizard({
         return;
       }
       setSelectedRunId(res.runId);
+      setMonthDraft(null);
       setSyncResult(res);
       setAcceptFlags(false);
       setBrief(null);
@@ -780,8 +780,11 @@ export function HrGuidedPayrollWizard({
 
   const handleMonthChange = (rawMonth: string) => {
     if (anyMutationPending) return;
-    setMonthDraft(rawMonth);
-    if (!isPlausibleMonth(rawMonth)) return;
+    if (!isPlausibleMonth(rawMonth)) {
+      setMonthDraft(rawMonth);
+      return;
+    }
+    setMonthDraft(null);
     if (data?.legalEntityId) {
       setSelectedLegalEntityId(data.legalEntityId);
     }
@@ -793,8 +796,8 @@ export function HrGuidedPayrollWizard({
 
   const handleEntityChange = (nextEntityId: string) => {
     if (anyMutationPending) return;
+    setMonthDraft(null);
     if (data?.month) {
-      setMonthDraft(data.month);
       setSelectedMonth(data.month);
     }
     setSelectedLegalEntityId(nextEntityId);
@@ -850,11 +853,13 @@ export function HrGuidedPayrollWizard({
     ? null
     : money(combinedVnDeductionsDelta).div(combinedVnDeductionsBaseline).mul(100).toFixed(1);
 
+  const hasStaleRefreshError = stateOverride === undefined && Boolean(data) && Boolean(stateQ.error);
   const anyChannelSelected = publishReceipts || sendEmails || effectiveNotifyChat;
   const approveDisabled =
     !data?.finalize.canApprove ||
     (data.finalize.requiresFlagAck && !acceptFlags) ||
     !runMeta?.fingerprint ||
+    hasStaleRefreshError ||
     approveMut.isPending ||
     publishMut.isPending;
 
@@ -943,9 +948,10 @@ export function HrGuidedPayrollWizard({
           <Input
             id={`${uid}-month`}
             type="month"
-            value={selectedRunId && data ? data.month : monthDraft}
+            value={monthDraft ?? (selectedRunId && data ? data.month : selectedMonth)}
             disabled={anyMutationPending}
             onChange={(e) => handleMonthChange(e.target.value)}
+            onBlur={() => setMonthDraft(null)}
             className={cn(PHONE_TARGET, 'w-44')}
             data-testid="hr-guided-month-input"
           />
@@ -997,8 +1003,17 @@ export function HrGuidedPayrollWizard({
         </div>
       ) : data && runMeta ? (
         <>
+          {hasStaleRefreshError && (
+            <div data-testid="hr-guided-refresh-error">
+              <LoadError
+                error={stateQ.error}
+                refetch={() => void stateQ.refetch()}
+                isFetching={stateQ.isFetching}
+              />
+            </div>
+          )}
 
-      {/* Accessible 3-Step Horizontal Stepper */}
+          {/* Accessible 3-Step Horizontal Stepper */}
       <nav aria-label={t('stepper.ariaLabel')} data-testid="hr-guided-stepper">
         <ol role="tablist" className="grid gap-2 sm:grid-cols-3">
           {steps.map((s) => {

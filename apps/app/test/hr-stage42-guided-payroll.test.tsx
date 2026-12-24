@@ -1647,11 +1647,19 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         expect(monthInput?.value).toBe('2026-10');
         expect(entitySelect?.value).toBe(LE_B);
 
-        // Changing month keeps entity B (not entity A!) and notifies onScopeChange(null)
+        // Typing a partial/implausible year ('0002-12') on a loaded run must keep draft text without snapping back or firing scope change
         await act(async () => {
-          typeFakeInput(monthInput!, '2026-11');
+          typeFakeInput(monthInput!, '0002-12');
+        });
+        expect(container.querySelector('[data-testid="hr-guided-month-input"]')?.value).toBe('0002-12');
+        expect(onScopeChange).not.toHaveBeenCalled();
+
+        // Committing a complete plausible month keeps entity B (not entity A!) and notifies onScopeChange(null)
+        await act(async () => {
+          typeFakeInput(container.querySelector('[data-testid="hr-guided-month-input"]')!, '2026-11');
         });
         expect(onScopeChange).toHaveBeenCalledWith(null);
+        expect(container.querySelector('[data-testid="hr-guided-month-input"]')?.value).toBe('2026-11');
         expect(container.querySelector('[data-testid="hr-guided-entity-select"]')?.value).toBe(LE_B);
 
         // Changing entity keeps month 2026-11
@@ -1848,6 +1856,97 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         expect(container2.querySelector('[data-testid="hr-guided-step1-panel"]')).toBeTruthy();
       } finally {
         await domHarness2.teardownScopedDom();
+      }
+    });
+
+    it('opens the most recent prior-month draft in default mode and surfaces inline refetch errors while disabling approve', async () => {
+      const PRIOR_RUN = '00000000-0000-7000-8000-000000004299';
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const win = globalThis.window as unknown as {
+        location: { search: string; href: string; pathname: string; hash: string };
+      };
+      win.location = {
+        search: '',
+        href: 'https://app.ludy.vn/demo-org/hr/payroll',
+        pathname: '/demo-org/hr/payroll',
+        hash: '',
+      };
+
+      const priorState = makeVnState({
+        month: '2025-11',
+        recommendedStep: 3,
+        inputs: {
+          ...makeVnState().inputs,
+          run: { ...makeVnState().inputs.run, runId: PRIOR_RUN, month: '2025-11', status: 'draft' },
+        },
+        finalize: {
+          ...makeVnState().finalize,
+          requiresFlagAck: false,
+          flaggedCount: 0,
+        },
+      });
+
+      cache.current.setQueryData(['me', 'get', {}], {
+        orgs: [{ slug: 'demo-org', role: 'owner' }],
+      });
+      cache.current.setQueryData(['org', 'get', {}], {
+        slug: 'demo-org',
+        baseCurrency: 'VND',
+        localizationPack: 'vn',
+      });
+      cache.current.setQueryData(['legalEntities', 'list', {}], [{ id: LE_ID, name: 'Cong ty TNHH Minh Phat' }]);
+      // Only a prior-month draft exists (no draft for current month)
+      cache.current.setQueryData(['hr', 'payroll', 'runs', 'list', { limit: 24 }], [
+        {
+          id: PRIOR_RUN,
+          month: '2025-11',
+          status: 'draft',
+          legalEntityId: LE_ID,
+          lines: 2,
+          currency: 'VND',
+          localizationPack: 'vn',
+          totals: { net: '46200000' },
+        },
+      ]);
+      cache.current.setQueryData(['hr', 'payroll', 'guided', 'state', { runId: PRIOR_RUN }], priorState);
+
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="VND">
+                  <HrPayrollContent orgSlug="demo-org" />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+
+        // Default mode opens the prior-month draft directly instead of an empty current month
+        expect(container.querySelector('[data-testid="hr-guided-month-input"]')?.value).toBe('2025-11');
+        expect(container.querySelector('[data-testid="hr-guided-step3-panel"]')).toBeTruthy();
+        expect(container.querySelector('[data-testid="hr-guided-approve-btn"]')?.getAttribute('disabled')).toBeNull();
+
+        // Trigger a failed refetch while stale data remains cached -> inline refresh error appears & Approve disables
+        await act(async () => {
+          await cache.current.invalidateQueries({
+            queryKey: ['hr', 'payroll', 'guided', 'state', { runId: PRIOR_RUN }],
+          });
+        });
+        expect(container.querySelector('[data-testid="hr-guided-refresh-error"]')).toBeTruthy();
+        expect(
+          container.querySelector('[data-testid="hr-guided-approve-btn"]')?.getAttribute('disabled'),
+        ).not.toBeNull();
+      } finally {
+        await domHarness.teardownScopedDom();
       }
     });
   });

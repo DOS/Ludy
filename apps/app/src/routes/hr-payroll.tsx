@@ -2353,6 +2353,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   );
   const [explicitMode, setExplicitMode] = useState<HrGuidedPayrollMode | null>(initialGuided.mode);
   const [pinnedDefaultMode, setPinnedDefaultMode] = useState<HrGuidedPayrollMode | null>(null);
+  const [pinnedDefaultRunId, setPinnedDefaultRunId] = useState<string | null>(null);
   const [guidedStep, setGuidedStep] = useState<HrGuidedPayrollStep | null>(initialGuided.step);
   const [guidedRunId, setGuidedRunId] = useState<string | null>(initialGuided.runId);
   const [deductionRulesOpen, setDeductionRulesOpen] = useState(false);
@@ -2570,12 +2571,20 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     [handleJumpToLocalAnchor, open, scrollIntoViewDeferred, syncPayrollGuidedUrl],
   );
 
-  // Resolve and latch the default mode once after runs load so:
+  // Resolve and latch the default mode and fallback prior-month draft runId once after runs load so:
   // 1) orgs whose default is Advanced never flash the Guided wizard or fire an unneeded guided.state read
-  // 2) approving the last draft run inside Guided mode never unmounts the wizard mid-publish/retry.
-  const computedDefaultMode = resolveDefaultPayrollMode(rows, vietnamToday().slice(0, 7));
+  // 2) a prior-month draft opens that draft run instead of an empty current-month screen
+  // 3) approving the last draft run inside Guided mode never unmounts the wizard mid-publish/retry.
+  const currentPayrollMonth = vietnamToday().slice(0, 7);
+  const computedDefaultMode = resolveDefaultPayrollMode(rows, currentPayrollMonth);
+  const priorMonthDraftRunId = !rows.some((r) => r.status === 'draft' && r.month === currentPayrollMonth)
+    ? ([...rows]
+        .filter((r) => r.status === 'draft')
+        .sort((a, b) => b.month.localeCompare(a.month))[0]?.id ?? null)
+    : null;
   if (pinnedDefaultMode === null && (list.isSuccess || list.isError)) {
     setPinnedDefaultMode(computedDefaultMode);
+    setPinnedDefaultRunId(priorMonthDraftRunId);
   }
   const defaultModeResolved = explicitMode !== null || pinnedDefaultMode !== null || !list.isPending;
   const activeMode: HrGuidedPayrollMode = explicitMode ?? pinnedDefaultMode ?? computedDefaultMode;
@@ -2792,7 +2801,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               orgSlug={orgSlugProp}
               legalEntities={entities}
               initialStep={guidedStep}
-              initialRunId={guidedRunId}
+              initialRunId={guidedRunId ?? (explicitMode === null ? pinnedDefaultRunId : null)}
               isGlobalOrg={isGlobalOrg}
               orgCurrency={orgCurrency}
               isOwnerOrAdmin={isOwnerOrAdmin}
