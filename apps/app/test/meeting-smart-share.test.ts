@@ -187,7 +187,7 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     const dirty = [
       'Liên hệ khach@congty.vn hoặc https://files.example.com/bao-gia?ticket=abc và www.demo.vn/x',
       'Link nội bộ /api/meetings/123/audio?ticket=xyz và zalo.me/g/room123',
-      'SĐT: +84 912 345 678 hoặc +84.912.345.678 hoặc +84 (0)912 345 678 hoặc 0912.345.678 hoặc (028) 3822 1234',
+      'SĐT: +84 912 345 678 hoặc +84.912.345.678 hoặc +84 (0)912 345 678 hoặc +84 91 234 56 78 hoặc +84 9 1234 5678 hoặc 84912345678 hoặc 0912.345.678 hoặc (028) 3822 1234',
       'Số cố định và di động: 028 38256789, 024 38256789, 091 2345678, 090 123 45 67',
       '0912 345 678\n0987 654 321 và 0901 222 333 0909 888 777',
       '0912 345 678\n15 người tham dự',
@@ -206,6 +206,10 @@ describe('meeting-smart-share PII scrubbing and Zalo 2000-char bound', () => {
     expect(cleaned).not.toContain('912 345 678');
     expect(cleaned).not.toContain('912.345.678');
     expect(cleaned).not.toContain('(0)912');
+    expect(cleaned).not.toContain('91 234 56 78');
+    expect(cleaned).not.toContain('56 78');
+    expect(cleaned).not.toContain('9 1234 5678');
+    expect(cleaned).not.toContain('84912345678');
     expect(cleaned).not.toContain('028 38256789');
     expect(cleaned).not.toContain('024 38256789');
     expect(cleaned).not.toContain('091 2345678');

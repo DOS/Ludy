@@ -120,6 +120,8 @@ const SCHEME_URL_RE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]+/gi;
 const MEDIA_PATH_RE = /\/api\/[^\s<>]*/gi;
 const BARE_HOST_RE =
   /\b((?:[a-z0-9-]{1,63}\.){1,10})([a-z]{2,24}|xn--[a-z0-9-]{1,59})(?::\d+)?([/?#][^\s<>]*)/gi;
+const VN_84_PHONE_RE =
+  /(?:\+|\b)84(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9})\b/g;
 const INTL_PHONE_RE =
   /\+\d{1,3}(?:[ \t.-]?\(0?\d{0,3}\))?(?:[ \t.-]?\d{2,4}(?:[ \t.-]\d{2,4}){1,2}|[ \t.-]?\d{6,12})\b/g;
 const LOCAL_PHONE_RE =
@@ -275,6 +277,18 @@ function scrubLabeledIds(text: string): string {
 
 function scrubPhoneNumbers(text: string): string {
   return text
+    .replace(VN_84_PHONE_RE, (match, offset: number, full: string) => {
+      const after = full.slice(offset + match.length);
+      if (
+        isSignedGroupedAmount(match, after) ||
+        UNSIGNED_THOUSANDS_RE.test(match) ||
+        DATE_PREFIX_RE.test(match) ||
+        ISO_DATE_PREFIX_RE.test(match)
+      ) {
+        return match;
+      }
+      return '';
+    })
     .replace(INTL_PHONE_RE, (match, offset: number, full: string) => {
       const after = full.slice(offset + match.length);
       if (isSignedGroupedAmount(match, after) || DATE_PREFIX_RE.test(match) || ISO_DATE_PREFIX_RE.test(match)) {

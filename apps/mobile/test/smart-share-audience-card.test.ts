@@ -10,9 +10,9 @@ import type { SharePort } from '../src/platform/share.ts';
 import {
   REDACTION_MARK_BY_KIND,
   type MeetingActionItem,
-  type MeetingLinksSnapshot,
   type MeetingResults,
   type OrgMemberSummary,
+  type ResolvedMeetingLink,
 } from '../src/screens/meetings/model.ts';
 
 type Cleanup = (() => void) | void;
@@ -66,7 +66,10 @@ const hookDriver = vi.hoisted(() => ({
 
 const queryHarness = vi.hoisted(() => ({
   registered: [] as RegisteredQuery[],
-  linksData: undefined as MeetingLinksSnapshot | undefined,
+  linksData: undefined as readonly ResolvedMeetingLink[] | undefined,
+  isPending: false,
+  isError: false,
+  refetchCalls: 0,
   linksListCalls: [] as Array<{ meetingId: string }>,
 }));
 
@@ -160,11 +163,14 @@ vi.mock('@tanstack/react-query', () => ({
     });
     return {
       data: queryHarness.linksData,
-      isPending: false,
-      isFetching: false,
-      isError: false,
-      error: null,
-      refetch: async () => ({ data: queryHarness.linksData }),
+      isPending: queryHarness.isPending,
+      isFetching: queryHarness.isPending,
+      isError: queryHarness.isError,
+      error: queryHarness.isError ? new Error('network') : null,
+      refetch: async () => {
+        queryHarness.refetchCalls += 1;
+        return { data: queryHarness.linksData };
+      },
     };
   },
 }));
@@ -379,21 +385,20 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
     runtimeHarness.reportKernelError.mockReset();
     queryHarness.registered = [];
     queryHarness.linksListCalls = [];
-    queryHarness.linksData = {
-      links: [
-        {
-          id: 'link-1',
-          meetingId: MEETING_ID,
-          kind: 'party',
-          targetId: PARTY_ID,
-          displayName: 'Công ty Minh Anh',
-          createdBy: USER_AN,
-          createdAt: '2026-12-24T08:00:00.000Z',
-        },
-      ],
-      crmUnavailable: false,
-      projectsUnavailable: false,
-    };
+    queryHarness.isPending = false;
+    queryHarness.isError = false;
+    queryHarness.refetchCalls = 0;
+    queryHarness.linksData = [
+      {
+        id: 'link-1',
+        meetingId: MEETING_ID,
+        kind: 'party',
+        targetId: PARTY_ID,
+        displayName: 'Công ty Minh Anh',
+        createdBy: USER_AN,
+        createdAt: '2026-12-24T08:00:00.000Z',
+      },
+    ];
   });
 
   afterEach(() => {
@@ -607,5 +612,29 @@ describe('<SmartShareAudienceCard /> (#12525)', () => {
       (el) => el.type === stub.PrimaryButton && el.props['label'] === 'Chia sẻ qua ứng dụng',
     )[0];
     expect(shareBtnAfter?.props['disabled']).toBe(false);
+  });
+
+  it('uses an isolated query key and renders distinct loading and retryable error states for links', () => {
+    queryHarness.linksData = undefined;
+    queryHarness.isPending = true;
+    const loadingTree = renderCard(baseProps({ readers: [], orgMembers: [] }));
+    expect(queryHarness.registered[0]?.queryKey[1]).toBe('smart-share-links');
+    const loadingText = collectText(loadingTree);
+    expect(loadingText).toContain('Đang tải gợi ý khách hàng và dự án liên kết...');
+    expect(loadingText).not.toContain('Chưa có khách hàng, dự án hoặc thành viên');
+
+    resetHooks();
+    queryHarness.isPending = false;
+    queryHarness.isError = true;
+    const errorTree = renderCard(baseProps({ readers: [], orgMembers: [], locale: 'en' }));
+    const errorText = collectText(errorTree);
+    expect(errorText).toContain('Could not load linked contacts and projects.');
+    const retryBtn = findElements(
+      errorTree,
+      (el) => el.type === stub.SecondaryButton && el.props['label'] === 'Retry links',
+    )[0];
+    expect(retryBtn).toBeDefined();
+    (retryBtn!.props['onPress'] as () => void)();
+    expect(queryHarness.refetchCalls).toBe(1);
   });
 });

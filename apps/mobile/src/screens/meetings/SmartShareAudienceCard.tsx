@@ -22,7 +22,6 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import type {
-  MeetingLinksSnapshot,
   MeetingResults,
   OrgMemberSummary,
   ResolvedMeetingLink,
@@ -272,15 +271,15 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
     };
   }, [awaitingBind, currentScope]);
 
-  // Share the exact cache key with MeetingLinksCard so online renders do zero duplicate RPCs,
-  // and resolve deal/project names if this query runs standalone so shared cache is never poisoned.
+  // Use an isolated query key so this read-only card never overwrites MeetingLinksCard's
+  // `['meetings', 'links', ...]` observer options, revocation error wrapper, or module flags.
   const linksQueryKey = useMemo(
-    () => ['meetings', 'links', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    () => ['meetings', 'smart-share-links', serverUrl, orgSlug, userId ?? '', meetingId] as const,
     [serverUrl, orgSlug, userId, meetingId],
   );
 
   const linksQueryEnabled = gate.allowed && hasStrictOnlineBinding && !isReadOnly && hasLiveDetail;
-  const linksQuery = useQuery<MeetingLinksSnapshot>({
+  const linksQuery = useQuery<readonly ResolvedMeetingLink[]>({
     queryKey: linksQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
@@ -322,27 +321,21 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
           throw new Error('stale-session');
         }
         let resolvedDealName: string | null = null;
-        let crmUnavailable = false;
         if (dealRes.status === 'fulfilled' && dealRes.value) {
           const title = typeof dealRes.value.title === 'string' ? dealRes.value.title.trim() : '';
           const partyName = typeof dealRes.value.partyName === 'string' ? dealRes.value.partyName.trim() : '';
           if (title.length > 0) {
             resolvedDealName = partyName.length > 0 ? `${title} (${partyName})` : title;
           }
-        } else if (dealRes.status === 'rejected') {
-          crmUnavailable = true;
         }
         let resolvedProjectName: string | null = null;
-        let projectsUnavailable = false;
         if (projectRes.status === 'fulfilled' && projectRes.value) {
           const name = typeof projectRes.value.name === 'string' ? projectRes.value.name.trim() : '';
           if (name.length > 0) {
             resolvedProjectName = name;
           }
-        } else if (projectRes.status === 'rejected') {
-          projectsUnavailable = true;
         }
-        const resolved: ResolvedMeetingLink[] = safeRawLinks.map((link) => {
+        return safeRawLinks.map((link) => {
           const rawLabel = typeof link.label === 'string' && link.label.trim().length > 0 ? link.label.trim() : null;
           const displayName =
             rawLabel ??
@@ -361,7 +354,6 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
             createdAt: link.createdAt,
           };
         });
-        return { links: resolved, crmUnavailable, projectsUnavailable };
       } catch (error) {
         if (!signal.aborted && isScopeSessionAlive(startScope, startEpoch, false)) {
           void session.reportKernelError(error);
@@ -379,7 +371,7 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
   const linksLoading = linksQueryEnabled && linksQuery.isPending && !linksQuery.isError;
   const linksError = linksQueryEnabled && linksQuery.isError;
 
-  const links = gate.allowed ? (linksQuery.data?.links ?? []) : [];
+  const links = gate.allowed && Array.isArray(linksQuery.data) ? linksQuery.data : [];
 
   const audiences = useMemo(
     () =>
@@ -556,7 +548,7 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
         </Text>
         {linksLoading ? (
           <Body tone="muted">
-            {uiLocale === 'en'
+            {locale === 'en'
               ? 'Loading linked contacts and projects...'
               : 'Đang tải gợi ý khách hàng và dự án liên kết...'}
           </Body>
@@ -565,12 +557,12 @@ export function SmartShareAudienceCard(props: SmartShareAudienceCardProps) {
           <Banner tone="warn" {...ALERT_A11Y}>
             <View style={{ gap: 8 }}>
               <Body>
-                {uiLocale === 'en'
+                {locale === 'en'
                   ? 'Could not load linked contacts and projects.'
                   : 'Không tải được gợi ý khách hàng và dự án liên kết.'}
               </Body>
               <SecondaryButton
-                label={uiLocale === 'en' ? 'Retry links' : 'Thử lại tải liên kết'}
+                label={locale === 'en' ? 'Retry links' : 'Thử lại tải liên kết'}
                 onPress={() => {
                   void linksQuery.refetch();
                 }}
