@@ -6302,6 +6302,22 @@ export function createRpcHandler(
         upsert: os.crm.targets.upsert.handler(crmCommand('crm.sales_target.upsert')),
         delete: os.crm.targets.delete.handler(crmCommand('crm.sales_target.delete')),
       },
+      retainers: {
+        list: os.crm.retainers.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.retainer.list', input, { actor, orgId })),
+        ),
+        get: os.crm.retainers.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.retainer.get', input, { actor, orgId })),
+        ),
+        bySource: os.crm.retainers.bySource.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.retainer.by_source', input, { actor, orgId })),
+        ),
+        create: os.crm.retainers.create.handler(crmCommand('crm.retainer.create')),
+        update: os.crm.retainers.update.handler(crmCommand('crm.retainer.update')),
+        pause: os.crm.retainers.pause.handler(crmCommand('crm.retainer.pause')),
+        resume: os.crm.retainers.resume.handler(crmCommand('crm.retainer.resume')),
+        cancel: os.crm.retainers.cancel.handler(crmCommand('crm.retainer.cancel')),
+      },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),

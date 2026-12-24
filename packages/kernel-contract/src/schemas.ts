@@ -1209,6 +1209,12 @@ export const zEngageProposalAbout = z.object({
     'orderStockLinks',
     'customFieldTarget',
     'customFieldUpdates',
+    'retainerTitle',
+    'retainerCadence',
+    'renewalDate',
+    'renewalDeal',
+    'renewalLines',
+    'renewalCheckin',
   ]),
   value: z.string(),
 });
