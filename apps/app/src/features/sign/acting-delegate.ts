@@ -289,7 +289,7 @@ export function parseActingDelegateRoleLabel(
   if (openParenIdx > 0 && body.endsWith(')')) {
     const memoInner = body.slice(openParenIdx + 1, -1).trim();
     const candidateBody = body.slice(0, openParenIdx).trim();
-    if (candidateBody && memoInner) {
+    if (candidateBody && memoInner && /\d/.test(memoInner)) {
       body = candidateBody;
       const parts = memoInner
         .split(';')

@@ -93,7 +93,7 @@ function makeSigner(overrides: Partial<SignSignerRecord> = {}): SignSignerRecord
     roleLabel: null,
     name: 'Tran Quoc Huy',
     email: 'huy@example.com',
-    phone: '0900000002',
+    phone: '0900000001',
     deliveryMode: 'email',
     requireEmailOtp: false,
     hasPasscode: false,

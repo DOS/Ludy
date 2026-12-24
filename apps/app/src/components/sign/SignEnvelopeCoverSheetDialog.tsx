@@ -489,7 +489,7 @@ function SignEnvelopeCoverSheetDialogBody({
                       const acting = signer.actingDelegate;
                       const actingMemo = acting ? formatActingDelegateMemoSummary(acting, locale) : null;
                       const displayRoleLabel = acting
-                        ? formatActingDelegateBaseTitle(acting)
+                        ? `${formatActingDelegateBaseTitle(acting)} (${baseRoleLabel})`
                         : fullRoleLabel;
 
                       return (
