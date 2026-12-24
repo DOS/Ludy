@@ -82,13 +82,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const NAME = 'Tran Thi Invariant S435';
 const RAW_CCCD = '079095434343';
 const RAW_BANK = '19038888435435';
+const OLD_TITLE = 'Chuc danh cu S435';
 const TITLE = 'Bi thu mat S435';
 const NOTE = 'Ghi chu rieng S435';
 const DECISION_NOTE = 'Ly do duyet rieng S435';
 const WAGE = '18437000';
 const NEW_WAGE = '24519000';
 const SECRETS = [NAME, RAW_CCCD, RAW_BANK, TITLE, NOTE, DECISION_NOTE, WAGE, NEW_WAGE, '@hr43w2-inv.test'];
-const VN_STATUTORY = /BHXH|BHYT|BHTN|KPC[ĐD]|CCCD|M[ẫa]u 08|minimum wage|t[ốo]i thi[ểe]u v[ùu]ng|social insurance/iu;
+const VN_STATUTORY = /BHXH|BHYT|BHTN|KPC[ĐD]|\bCCCD\b|M[ẫa]u 08|minimum wage|t[ốo]i thi[ểe]u v[ùu]ng|social insurance/iu;
 const WATCHES = ['hr-job-pay-change-pending-approval', 'hr-job-pay-change-scheduled-due'];
 
 interface Endpoint {
@@ -275,7 +276,7 @@ suite('Stage 43 S43-5 Job & Pay Change Security Invariants (#12522)', () => {
     const employmentIds = async (employeeId: string) =>
       (
         await adminPool.query<{ id: string }>(
-          `SELECT id FROM ludy_hr.payroll_employment WHERE org_id = $1 AND employee_id = $2`,
+          `SELECT id FROM ludy_hr.payroll_employment WHERE org_id = $1 AND employee_id = $2 ORDER BY id`,
           [orgId, employeeId],
         )
       ).rows.map((r) => r.id);
@@ -430,28 +431,27 @@ suite('Stage 43 S43-5 Job & Pay Change Security Invariants (#12522)', () => {
       ).rejects.toMatchObject(closed);
       expect(await o.applyDue(id, '2031-01-01')).toMatchObject({ checkedCount: 0, appliedCount: 0 });
 
-      // Past the commands: the guard holds for the table owner, and with ordinary triggers switched off.
-      for (const [set, refusal] of [
-        [`status = 'scheduled'`, /HR_LIFECYCLE_CHANGE_TERMINAL_LOCKED/],
-        [`decision_note = '[erased]'`, /HR_LIFECYCLE_CHANGE_TERMINAL_LOCKED/],
-        [`new_base_wage = 99000000`, /HR_LIFECYCLE_CHANGE_IMMUTABLE_COLUMN/],
-      ] as const) {
-        await expect(
-          adminPool.query(`UPDATE ludy_hr.employee_lifecycle_change SET ${set} WHERE org_id = $1 AND id = $2`, [o.orgId, id]),
-          `${status}: ${set}`,
-        ).rejects.toThrow(refusal);
-      }
-      const c = await adminPool.connect();
-      try {
-        await c.query('BEGIN');
-        await c.query('SET LOCAL session_replication_role = replica');
-        await expect(
-          c.query(`DELETE FROM ludy_hr.employee_lifecycle_change WHERE org_id = $1 AND id = $2`, [o.orgId, id]),
-          status,
-        ).rejects.toThrow(/HR_LIFECYCLE_CHANGE_DELETE_FORBIDDEN/);
-      } finally {
-        await c.query('ROLLBACK');
-        c.release();
+      // Past the commands: the guard holds for the table owner, also with ordinary triggers switched off.
+      for (const mode of ['origin', 'replica']) {
+        for (const [statement, refusal] of [
+          [`UPDATE ludy_hr.employee_lifecycle_change SET status = 'scheduled'`, /HR_LIFECYCLE_CHANGE_TERMINAL_LOCKED/],
+          [`UPDATE ludy_hr.employee_lifecycle_change SET decision_note = '[erased]'`, /HR_LIFECYCLE_CHANGE_TERMINAL_LOCKED/],
+          [`UPDATE ludy_hr.employee_lifecycle_change SET new_base_wage = 99000000`, /HR_LIFECYCLE_CHANGE_IMMUTABLE_COLUMN/],
+          ['DELETE FROM ludy_hr.employee_lifecycle_change', /HR_LIFECYCLE_CHANGE_DELETE_FORBIDDEN/],
+        ] as const) {
+          const c = await adminPool.connect();
+          try {
+            await c.query('BEGIN');
+            await c.query(`SET LOCAL session_replication_role = ${mode}`);
+            await expect(
+              c.query(`${statement} WHERE org_id = $1 AND id = $2`, [o.orgId, id]),
+              `${status}, ${mode}: ${statement}`,
+            ).rejects.toThrow(refusal);
+          } finally {
+            await c.query('ROLLBACK');
+            c.release();
+          }
+        }
       }
       expect(await o.statusOf(id)).toBe(status);
     }
@@ -692,7 +692,7 @@ suite('Stage 43 S43-5 Job & Pay Change Security Invariants (#12522)', () => {
 
   it('redacts an erased person, unlinks their direct reports and purges every row with the org', async () => {
     const o = await setupOrg('erase');
-    const managerId = await o.addEmployee(NAME);
+    const managerId = await o.addEmployee(NAME, WAGE, { jobTitle: OLD_TITLE });
     const reportId = await o.addEmployee('Direct Report S435');
     const line = await o.create({ employeeId: reportId, changeKind: 'manager_change', newManagerEmployeeId: managerId });
     await o.approve(line.id);
@@ -709,6 +709,11 @@ suite('Stage 43 S43-5 Job & Pay Change Security Invariants (#12522)', () => {
     const applied = await o.create({ employeeId: managerId, newBaseWage: NEW_WAGE, newJobTitle: TITLE, note: NOTE });
     await o.approve(applied.id, session(o.admin), DECISION_NOTE);
     await o.applyDue(applied.id);
+    const previousTitle = await adminPool.query<{ previous_job_title: string | null }>(
+      `SELECT previous_job_title FROM ludy_hr.employee_lifecycle_change WHERE org_id = $1 AND id = $2`,
+      [o.orgId, applied.id],
+    );
+    expect(previousTitle.rows).toEqual([{ previous_job_title: OLD_TITLE }]);
     const pending = await o.create({ employeeId: managerId, effectiveOn: '2030-10-01', newJobTitle: `${TITLE} 2`, note: NOTE });
 
     await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: managerId, endedOn: '2026-11-30' });
