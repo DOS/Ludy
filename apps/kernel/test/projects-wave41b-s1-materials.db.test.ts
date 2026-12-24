@@ -338,6 +338,8 @@ suite('Wave 41B Slice 1 (#12551): site material delivery receipts, BOQ variance 
     );
     expect(detail1.budgetLine?.code).toBe('BOQ-MAT-01');
     expect(detail1.siteLog?.photoCount).toBe(1);
+    expect(detail1.canManage).toBe(true);
+    expect(detail1.receipt.createdByName).toBe('User owner-41b');
 
     // Approve with recordExpense: true -> atomically inserts project_expense
     const approved1 = zProjectMaterialReceiptDecideResult.parse(
@@ -352,6 +354,7 @@ suite('Wave 41B Slice 1 (#12551): site material delivery receipts, BOQ variance 
     );
     expect(approved1.receipt.status).toBe('approved');
     expect(approved1.receipt.decidedBy).toBe(owner.id);
+    expect(approved1.receipt.decidedByName).toBe('User owner-41b');
     expect(approved1.receipt.decidedAt).toBeTruthy();
     expect(approved1.expenseId).toBeTruthy();
     expect(approved1.receipt.expenseId).toBe(approved1.expenseId);
@@ -408,7 +411,7 @@ suite('Wave 41B Slice 1 (#12551): site material delivery receipts, BOQ variance 
       'PROJECT_MATERIAL_RECEIPT_LOCKED',
     );
 
-    // Linked project_expense cannot be updated or deleted directly
+    // Linked project_expense cannot be updated, deleted, or batch-reassigned to another BOQ line
     await expectErrorCode(
       exec(owner, 'projects.expense.update', {
         projectId,
@@ -424,14 +427,41 @@ suite('Wave 41B Slice 1 (#12551): site material delivery receipts, BOQ variance 
       }),
       'PROJECT_EXPENSE_LINKED_MATERIAL_RECEIPT',
     );
+    await expectErrorCode(
+      exec(owner, 'projects.budget_line.batch_assign', {
+        projectId,
+        budgetLineId: boqCement.id,
+        items: [{ kind: 'expense', id: approved1.expenseId! }],
+        onlyIfUnallocated: false,
+      }),
+      'PROJECT_EXPENSE_LINKED_MATERIAL_RECEIPT',
+    );
 
-    // Project currency cannot be changed while material receipts exist
+    // Empty project CAN change currency, while a project with ONLY a draft material receipt cannot
+    const currencyTestProj = await exec<{ projectId: string }>(owner, 'projects.project.create', {
+      name: 'Currency Switch Project',
+      visibility: 'org',
+      budgetCurrency: 'VND',
+    });
+    await exec(owner, 'projects.project.update', {
+      projectId: currencyTestProj.projectId,
+      budgetCurrency: 'USD',
+    });
+    await exec<ProjectMaterialReceiptMutateResult>(owner, 'projects.material_receipt.create', {
+      projectId: currencyTestProj.projectId,
+      materialName: 'Draft Steel Only',
+      unit: 'kg',
+      quantity: '5',
+      unitCost: '10',
+      deliveryDate: '2026-12-24',
+      status: 'draft',
+    });
     await expectErrorCode(
       exec(owner, 'projects.project.update', {
-        projectId,
-        budgetCurrency: 'USD',
+        projectId: currencyTestProj.projectId,
+        budgetCurrency: 'VND',
       }),
-      'PROJECT_BUDGET_CURRENCY_LOCKED',
+      'PROJECT_EXPENSE_CURRENCY_MISMATCH',
     );
 
     // Create 2 more receipts: one rejected, one unallocated draft, one zero-cost on boqCement
@@ -527,6 +557,7 @@ suite('Wave 41B Slice 1 (#12551): site material delivery receipts, BOQ variance 
         projectId,
       }),
     );
+    expect(summaryRes.canManage).toBe(true);
     expect(summaryRes.summary.receiptCount).toBe(4);
     expect(summaryRes.summary.approvedCount).toBe(2);
     expect(summaryRes.summary.rejectedCount).toBe(1);
@@ -566,6 +597,7 @@ suite('Wave 41B Slice 1 (#12551): site material delivery receipts, BOQ variance 
         limit: 2,
       }),
     );
+    expect(page1.canManage).toBe(true);
     expect(page1.items).toHaveLength(2);
     expect(page1.nextCursor).not.toBeNull();
     const page2 = zProjectMaterialReceiptListResult.parse(
@@ -730,6 +762,11 @@ suite('Wave 41B Slice 1 (#12551): site material delivery receipts, BOQ variance 
       decision: 'approve',
       recordExpense: true,
     });
+    const latestPendingLog = await query<{ siteLog: { updatedAt: string } }>(
+      owner,
+      'projects.site_log.get',
+      { projectId, siteLogId: pendingLog.id },
+    );
 
     await expectErrorCode(
       exec(owner, 'projects.site_log.update', {
@@ -744,6 +781,7 @@ suite('Wave 41B Slice 1 (#12551): site material delivery receipts, BOQ variance 
         projectId,
         siteLogId: pendingLog.id,
         status: 'published',
+        expectedUpdatedAt: latestPendingLog.siteLog.updatedAt,
       }),
       'PROJECT_SITE_LOG_LOCKED_BY_APPROVED_MATERIAL_RECEIPT',
     );

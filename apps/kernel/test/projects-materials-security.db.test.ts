@@ -165,11 +165,7 @@ suite('security (#12551): Wave 41B project_material_receipt RBAC, tenant isolati
 
     const shipped = ['kernel', 'projects'] as const;
     rt = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
-      commands: [
-        ...buildKernelCommands({ shippedModules: shipped }),
-        orgPurgeCommand({ blobStore: store }),
-        ...projectsCommands,
-      ],
+      commands: [...buildKernelCommands({ shippedModules: shipped }), ...projectsCommands],
       queries: [
         ...kernelQueries({
           inboundDomain: null,
@@ -179,7 +175,7 @@ suite('security (#12551): Wave 41B project_material_receipt RBAC, tenant isolati
       ],
     });
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, orgPurgeCommand({ blobStore: store }), ...projectsCommands],
+      commands: [...kernelCommands, orgPurgeCommand({ store }), ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
 
@@ -393,7 +389,6 @@ suite('security (#12551): Wave 41B project_material_receipt RBAC, tenant isolati
       type: 'agent',
       agentId: randomUUID(),
       runId: randomUUID(),
-      kind: 'org_chart',
     };
     const systemActor = { type: 'system' as const, component: 'kernel.agent' };
 

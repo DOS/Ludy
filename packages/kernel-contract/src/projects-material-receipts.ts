@@ -2,7 +2,12 @@
 // Projects Wave 41B Slice 1 (#12551): Project Site Material Delivery Receipts,
 // BOQ Consumption Variance, and Human-Approved Expense Handoff contracts.
 import { z } from 'zod';
-import { zProjectMarginSummary, type ProjectMarginSummary } from './projects.ts';
+import {
+  zProjectBudgetCurrency,
+  zProjectMarginSummary,
+  type ProjectBudgetCurrency,
+  type ProjectMarginSummary,
+} from './projects.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 const noNul = (s: string) => !s.includes('\u0000');
@@ -222,7 +227,7 @@ export const zProjectMaterialReceiptBoqVarianceItem: z.ZodType<
 
 export interface ProjectMaterialReceiptSummary {
   projectId: string;
-  currency: ProjectMaterialReceiptCurrencyContract;
+  currency: ProjectBudgetCurrency;
   receiptCount: number;
   draftCount: number;
   submittedCount: number;
@@ -242,7 +247,7 @@ export const zProjectMaterialReceiptSummary: z.ZodType<
   ProjectMaterialReceiptSummary
 > = z.strictObject({
   projectId: zId,
-  currency: zProjectMaterialReceiptCurrency,
+  currency: zProjectBudgetCurrency,
   receiptCount: z.number().int().nonnegative(),
   draftCount: z.number().int().nonnegative(),
   submittedCount: z.number().int().nonnegative(),

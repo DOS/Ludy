@@ -21,6 +21,7 @@ import {
   zProjectMaterialReceiptSummaryInput,
   zProjectMaterialReceiptUpdateInput,
   type ProjectBudgetCurrency,
+  type ProjectMarginSummary,
   type ProjectMaterialReceiptBoqVarianceItem,
   type ProjectMaterialReceiptBudgetLineBrief,
   type ProjectMaterialReceiptCurrencyContract,
@@ -114,10 +115,9 @@ function resolveProjectMaterialReceiptCurrency(
   return effective;
 }
 
-function summaryCurrencyForProject(
-  projectCurrency: ProjectBudgetCurrency,
-): ProjectMaterialReceiptCurrencyContract {
-  return projectCurrency === 'USD' ? 'USD' : 'VND';
+function nextReceiptUpdatedAt(now: Date, previous: Date | string): Date {
+  const prevMs = new Date(toIso(previous)).getTime();
+  return new Date(Math.max(now.getTime(), prevMs + 1));
 }
 
 function parseQuantity(raw: string): InstanceType<typeof Decimal> {
@@ -436,10 +436,13 @@ async function hydrateMaterialReceipts(
       status: row.status,
       notes: row.notes,
       decidedBy: row.decided_by,
-      decidedByName: row.decided_by ? (profiles.get(row.decided_by)?.name ?? null) : null,
+      decidedByName: row.decided_by
+        ? (profiles.get(row.decided_by)?.displayName ?? profiles.get(row.decided_by)?.email ?? null)
+        : null,
       decidedAt: row.decided_at ? toIso(row.decided_at) : null,
       createdBy: row.created_by,
-      createdByName: profiles.get(row.created_by)?.name ?? null,
+      createdByName:
+        profiles.get(row.created_by)?.displayName ?? profiles.get(row.created_by)?.email ?? null,
       createdAt: toIso(row.created_at),
       updatedAt: toIso(row.updated_at),
     };
@@ -620,7 +623,7 @@ export async function loadProjectMaterialReceiptSummary(
 
   return {
     projectId: project.id,
-    currency: summaryCurrencyForProject(project.budget_currency),
+    currency: project.budget_currency,
     receiptCount: receiptRows.length,
     draftCount,
     submittedCount,
@@ -646,7 +649,7 @@ export const projectMaterialReceiptList = defineQuery({
   access: READERS,
   handler: async (ctx, input): Promise<ProjectMaterialReceiptListResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'none');
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     assertCanManage(ctx, project, userId);
 
     if (
@@ -717,7 +720,7 @@ export const projectMaterialReceiptList = defineQuery({
       items,
       nextCursor: hasMore && last ? { deliveryDate: last.deliveryDate, id: last.id } : null,
       summary,
-      canManage: canManageProject(ctx, project, userId),
+      canManage: canManageProject(ctx.role, userId, project.owner_user_id) && project.status !== 'archived',
     };
   },
 });
@@ -728,7 +731,7 @@ export const projectMaterialReceiptGet = defineQuery({
   access: READERS,
   handler: async (ctx, input): Promise<ProjectMaterialReceiptDetail> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'none');
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     assertCanManage(ctx, project, userId);
 
     const hydrated = await fetchHydratedReceiptById(ctx.trx, ctx.orgId, project.id, input.receiptId);
@@ -744,7 +747,7 @@ export const projectMaterialReceiptGet = defineQuery({
       receipt: hydrated.item,
       budgetLine: hydrated.budgetLine,
       siteLog: hydrated.siteLog,
-      canManage: canManageProject(ctx, project, userId),
+      canManage: canManageProject(ctx.role, userId, project.owner_user_id) && project.status !== 'archived',
     };
   },
 });
@@ -755,13 +758,13 @@ export const projectMaterialReceiptSummary = defineQuery({
   access: READERS,
   handler: async (ctx, input): Promise<ProjectMaterialReceiptSummaryResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'none');
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     assertCanManage(ctx, project, userId);
 
     const summary = await loadProjectMaterialReceiptSummary(ctx.trx, ctx.orgId, project);
     return {
       summary,
-      canManage: canManageProject(ctx, project, userId),
+      canManage: canManageProject(ctx.role, userId, project.owner_user_id) && project.status !== 'archived',
     };
   },
 });
@@ -990,7 +993,7 @@ export const projectMaterialReceiptUpdate = defineCommand({
         delivery_date: nextDeliveryDate,
         status: nextStatus,
         notes: nextNotes,
-        updated_at: ctx.now,
+        updated_at: nextReceiptUpdatedAt(ctx.now, existing.updated_at),
       })
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
@@ -1171,7 +1174,7 @@ export const projectMaterialReceiptDecide = defineCommand({
           notes: nextNotes,
           decided_by: userId,
           decided_at: ctx.now,
-          updated_at: ctx.now,
+          updated_at: nextReceiptUpdatedAt(ctx.now, existing.updated_at),
         })
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
@@ -1231,7 +1234,7 @@ export const projectMaterialReceiptDecide = defineCommand({
     );
 
     let createdExpenseId: string | null = null;
-    let marginSummary = null;
+    let marginSummary: ProjectMarginSummary | null = null;
 
     if (input.recordExpense && totalDec.greaterThan(ZERO)) {
       const incurredOn = input.incurredOn ?? toDateString(existing.delivery_date);
@@ -1284,7 +1287,7 @@ export const projectMaterialReceiptDecide = defineCommand({
         decided_by: userId,
         decided_at: ctx.now,
         expense_id: createdExpenseId,
-        updated_at: ctx.now,
+        updated_at: nextReceiptUpdatedAt(ctx.now, existing.updated_at),
       })
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)

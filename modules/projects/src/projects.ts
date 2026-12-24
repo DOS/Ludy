@@ -363,6 +363,7 @@ export const projectUpdate = defineCommand({
         existingMaterialIssue,
         existingBudgetLine,
         existingSubcontract,
+        existingMaterialReceipt,
       ] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_projects.project_expense')

@@ -1976,8 +1976,22 @@ export const projectBudgetLineBatchAssign = defineCommand({
           );
         }
         const archivedIds = await loadArchivedLineIdSet(found);
+        const linkedReceiptRows = await ctx.trx
+          .selectFrom('ludy_projects.project_material_receipt')
+          .select('expense_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('expense_id', 'in', ids)
+          .execute();
+        const linkedReceiptExpenseIds = new Set(
+          linkedReceiptRows.map((r) => r.expense_id).filter((v): v is string => v !== null),
+        );
         const eligibleIds = found
-          .filter((r) => r.budget_line_id === null || archivedIds.has(r.budget_line_id))
+          .filter(
+            (r) =>
+              !linkedReceiptExpenseIds.has(r.id) &&
+              (r.budget_line_id === null || archivedIds.has(r.budget_line_id)),
+          )
           .map((r) => r.id);
         let updatedCountForKind = 0;
         if (eligibleIds.length > 0) {
@@ -2003,6 +2017,21 @@ export const projectBudgetLineBatchAssign = defineCommand({
         updatedByKind.expense = updatedCountForKind;
         skippedCount += found.length - updatedCountForKind;
       } else {
+        const linkedReceipt = await ctx.trx
+          .selectFrom('ludy_projects.project_material_receipt')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('expense_id', 'in', ids)
+          .limit(1)
+          .executeTakeFirst();
+        if (linkedReceipt) {
+          throw new DomainError(
+            'PROJECT_EXPENSE_LINKED_MATERIAL_RECEIPT',
+            409,
+            'Khoản chi phí được tạo từ phiếu nhập vật tư công trường đã phê duyệt nên không thể gán lại hạng mục dự toán',
+          );
+        }
         const updated = await ctx.trx
           .updateTable('ludy_projects.project_expense')
           .set({ budget_line_id: input.budgetLineId, updated_at: ctx.now })

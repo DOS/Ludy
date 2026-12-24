@@ -753,8 +753,8 @@ export const projectSiteLogUpdate = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, existing.id);
-    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
     await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, existing.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
     await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, existing.id);
 
     const existingDate = toDateString(existing.log_date);
@@ -881,8 +881,8 @@ export const projectSiteLogPublish = defineCommand({
       );
     }
 
-    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
     await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, existing.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
     await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, existing.id);
 
     const nextPortalVisible =
@@ -1007,8 +1007,8 @@ export const projectSiteLogDelete = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, existing.id);
-    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
     await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, existing.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, existing.id);
     await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, existing.id);
 
     const storageKeys = photos.map((p) => p.storage_key);
@@ -1117,8 +1117,8 @@ export const projectSiteLogPhotoAttach = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
-    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
     await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, siteLog.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
     await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, siteLog.id);
 
     const countRow = await ctx.trx
@@ -1247,8 +1247,8 @@ export const projectSiteLogPhotoUpdate = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
-    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
     await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, siteLog.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
     await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, siteLog.id);
 
     const patch: {
@@ -1371,8 +1371,8 @@ export const projectSiteLogPhotoDelete = defineCommand({
     }
 
     await assertSiteLogNotLockedByApprovedSubcontractCert(ctx.trx, ctx.orgId, project.id, siteLog.id);
-    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
     await assertSiteLogNotLockedByApprovedMaterialReceipt(ctx.trx, ctx.orgId, project.id, siteLog.id);
+    await invalidatePendingSubcontractCertsForSiteLog(ctx, project, userId, siteLog.id);
     await invalidatePendingMaterialReceiptsForSiteLog(ctx, project, userId, siteLog.id);
 
     await ctx.trx
