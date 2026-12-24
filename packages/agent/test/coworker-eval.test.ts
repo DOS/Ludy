@@ -1016,7 +1016,7 @@ function createStubRuntime() {
             kind: 'blocker',
             priority: 'high',
             siteLogIds: ['01900000-0000-7000-8000-000000000901'],
-            rationale: 'Vướng mắc vật tư ngày 2026-12-22 cần xử lý để giữ tiến độ.',
+            rationale: 'Vướng mắc vật tư từ nhật ký 2026-12-22 cần xử lý để giữ tiến độ.',
           },
         ],
         verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],

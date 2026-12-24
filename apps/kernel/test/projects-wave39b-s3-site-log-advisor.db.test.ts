@@ -1,23 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Real PG17 DB integration tests for Wave 39B Slice 3 (#12367):
+// Real PG17 DB product-flow integration tests for Wave 39B Slice 3 (#12367):
 // Metered @Vy (gm) Weekly Field Progress Report & Blocker Escalation Advisor.
+// Security, RBAC/RLS, private-project, cross-org, archived-refusal, tainted-task,
+// and fail-closed AI isolation invariants live in
+// apps/kernel/test/invariant/projects-site-log-advisor-security.db.test.ts.
 // Covers:
-//   - Writer/manager RBAC & caller-RLS on projects.site_log.advisor_source (owner/admin/member
-//     allowed on org projects; viewer 403; non-member on private project 404; cross-org outsider
-//     404; archived projects allowed read-only).
-//   - Strict PII stripping before leaving module (emails, VN phones, tax code MST, bank account
-//     STK, URLs, UUIDs, member display names never leaked in prompt-forwarded fields).
+//   - PII stripping on prompt-forwarded fields (emails, VN phones, tax code MST, bank account
+//     STK, URLs, UUIDs, member display names).
 //   - Configurable windowDays (7 / 14 / 30) date filtering, stats aggregation, verified flag codes,
-//     deterministic weekly report, escalation task proposals, and STRICT client-safe update draft
-//     isolation (clientUpdateDraft NEVER includes internal-only blockers or safetyNotes).
-//   - Metered @Vy execution under 'projects.site_log_advisor' via withAiScope, pre-check
-//     short-circuits (forbidden, off, paused, budget, >20 logs, busy), fail-closed refused fallback
-//     when AI leaks internal blockers/safetyNotes or fabricates siteLogIds, contract Zod validation,
-//     and strict ZERO DB writes during advisor calls.
-//   - Atomic projects.site_log.apply_proposal: creates ONE tainted=true task citing logDate &
-//     siteLogIds, never publishes or mutates site logs, rejects viewer (403), rejects archived
-//     project (409 PROJECT_ARCHIVED), and rejects cross-project/unknown siteLogIds (404
-//     PROJECT_SITE_LOG_NOT_FOUND) with zero orphan tasks.
+//     deterministic weekly report, escalation task proposals, and client-safe update draft.
+//   - Metered @Vy execution under 'projects.site_log_advisor' via withAiScope and fallback states
+//     (off, forbidden, paused, budget, busy), plus contract Zod validation.
+//   - Atomic projects.site_log.apply_proposal happy path creating a linked task citing logDates &
+//     siteLogIds, and 30-log overflow escalation grouping across <= 8 proposals.
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -185,7 +180,7 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
     await root.end();
   });
 
-  it('enforces writer RBAC & RLS, strips PII, isolates client-safe drafts from internal blockers/safetyNotes, meters @Vy with fail-closed fallbacks, writes zero DB rows on advisor, and atomically applies proposals', async () => {
+  it('strips PII, aggregates 7/14/30d windows, runs metered @Vy with fallbacks, applies proposals with logDate citations, and covers 30-log overflow', async () => {
     // 0. Static + dynamic PII scrubber checks
     const scrubbed = stripSiteLogAdvisorPii(
       'Lien he Anh Nguyen Van Bao 0912345678 bao@example.com MST 0312345678 STK 19033445566 https://evil.test 11111111-1111-4111-8111-111111111111',
@@ -198,14 +193,10 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
     const owner = await person('owner', 'Tran OwnerSecret');
     const admin = await person('admin', 'Le AdminSecret');
     const member = await person('member', 'Pham MemberSecret');
-    const viewer = await person('viewer', 'Vo ViewerSecret');
-    const outsider = await person('outsider', 'Outsider User');
 
     const { orgId } = await createOrg(rt, asUser(owner.userId), 'Site Log Advisor Org');
-    const { orgId: otherOrgId } = await createOrg(rt, asUser(outsider.userId), 'Other Org');
     await inviteAndJoin(orgId, owner.userId, admin, 'admin');
     await inviteAndJoin(orgId, owner.userId, member, 'member');
-    await inviteAndJoin(orgId, owner.userId, viewer, 'viewer');
 
     const proj = await exec<{ projectId: string }>(
       orgId,
@@ -214,24 +205,6 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
       {
         name: 'Thi cong noi that Landmark 81 - khach@example.com 0987654321',
         visibility: 'org',
-      },
-    );
-    const secondProj = await exec<{ projectId: string }>(
-      orgId,
-      owner.userId,
-      'projects.project.create',
-      {
-        name: 'Du an thu hai',
-        visibility: 'org',
-      },
-    );
-    const privateProj = await exec<{ projectId: string }>(
-      orgId,
-      owner.userId,
-      'projects.project.create',
-      {
-        name: 'Cong trinh mat noi bo',
-        visibility: 'private',
       },
     );
 
@@ -334,45 +307,7 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
       portalVisible: false,
     });
 
-    // Cross-project site log on secondProj (must be rejected when applying proposal to proj)
-    const otherProjLog = await exec<ProjectSiteLogMutateResult>(
-      orgId,
-      owner.userId,
-      'projects.site_log.create',
-      {
-        projectId: secondProj.projectId,
-        logDate: day1,
-        title: 'Nhat ky du an khac',
-        weather: 'sunny',
-        crewCount: 5,
-      },
-    );
-
-    // 1. RBAC & RLS checks on projects.site_log.advisor_source
-    await expect(
-      query(orgId, viewer.userId, 'projects.site_log.advisor_source', {
-        projectId: proj.projectId,
-        windowDays: 7,
-      }),
-    ).rejects.toMatchObject({ status: 403 });
-
-    // Non-member cannot read private project
-    await expect(
-      query(orgId, member.userId, 'projects.site_log.advisor_source', {
-        projectId: privateProj.projectId,
-        windowDays: 7,
-      }),
-    ).rejects.toMatchObject({ status: 404 });
-
-    // Cross-org outsider gets 404
-    await expect(
-      query(otherOrgId, outsider.userId, 'projects.site_log.advisor_source', {
-        projectId: proj.projectId,
-        windowDays: 7,
-      }),
-    ).rejects.toMatchObject({ status: 404 });
-
-    // Owner, admin, and member on org project all succeed
+    // 1. Writer source reads (owner, admin, member) and 7-day aggregation
     const source7 = await query<ProjectSiteLogAdvisorSource>(
       orgId,
       owner.userId,
@@ -450,29 +385,6 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
     expect(source30.stats.logCount).toBe(4);
     expect(source14.deterministicClientUpdateDraft).not.toContain('INTERNAL_BLOCKER_SECRET_GACH_LAT');
     expect(source14.deterministicClientUpdateDraft).not.toContain('INTERNAL_SAFETY_SECRET_GIAN_GIAO');
-
-    // Capture DB row counts to assert strict ZERO DB writes during advisor calls
-    const countRows = () =>
-      withAdmin(async (c) => {
-        const logs = await c.query<{ n: string }>(
-          `SELECT count(*)::text AS n FROM ludy_projects.project_site_log WHERE org_id = $1`,
-          [orgId],
-        );
-        const tasks = await c.query<{ n: string }>(
-          `SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`,
-          [orgId],
-        );
-        const audit = await c.query<{ n: string }>(
-          `SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1`,
-          [orgId],
-        );
-        return {
-          logs: Number(logs.rows[0]!.n),
-          tasks: Number(tasks.rows[0]!.n),
-          audit: Number(audit.rows[0]!.n),
-        };
-      });
-    const beforeCounts = await countRows();
 
     // 5. Metered @Vy orchestration (happy path + all fallback modes)
     let recordedFeature: string | null = null;
@@ -627,101 +539,7 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
       if (held.allowed) held.release();
     }
 
-    // Fail-closed REFUSED fallback when AI leaks internal blocker into clientUpdateDraft
-    const leakingReader = new InboxReader(
-      {
-        baseURL: 'http://127.0.0.1:1/v1',
-        apiKey: 'k',
-        model: 'm',
-        maxRetries: 0,
-      },
-      {
-        projectSiteLogAdvisor: async (input) =>
-          metered('projects.site_log_advisor', async () => ({
-            output: {
-              summary: 'Báo cáo tuần công trường.',
-              highlights: ['Hoàn thành lắp ống gió.'],
-              workCompletedSummary: 'Lắp ống gió tầng 2.',
-              weatherCrewImpact: '20 lượt công nhân.',
-              photoEvidenceSummary: '2 ảnh.',
-              clientUpdateDraft:
-                'Kính gửi khách hàng: tiến độ đang gặp INTERNAL_BLOCKER_SECRET_GACH_LAT cham giao tu nha cung cap.',
-              taskProposals: [
-                {
-                  title: 'Kiểm tra an toàn lan can giàn giáo',
-                  description: 'Kiểm tra và siết chặt ốc giàn giáo.',
-                  kind: 'safety' as const,
-                  priority: 'high' as const,
-                  siteLogIds: [log1.siteLog.id],
-                  rationale: 'Ghi chú an toàn từ hiện trường.',
-                },
-                {
-                  title: 'Xử lý chậm giao gạch lát',
-                  description: 'Liên hệ nhà cung cấp.',
-                  kind: 'blocker' as const,
-                  priority: 'high' as const,
-                  siteLogIds: [log1.siteLog.id],
-                  rationale: 'Vướng mắc vật tư.',
-                },
-              ],
-              verifiedFlagCodes: [...input.verifiedFlagCodes],
-            },
-            usage: { inputTokens: 15, outputTokens: 15 },
-          })),
-      },
-    );
-    const leakedRes = await prepareProjectSiteLogAdvisor(
-      projectSiteLogAdvisorAi(leakingReader, new DraftBudget()),
-      orgId,
-      owner.userId,
-      source7,
-      'vi',
-      { meter: mockMeter },
-    );
-    expect(leakedRes.mode).toBe('deterministic');
-    expect(leakedRes.aiState).toBe('refused');
-    expect(leakedRes.fallbackReason).toBe('refused');
-    expect(leakedRes.clientUpdateDraft).not.toContain('INTERNAL_BLOCKER_SECRET_GACH_LAT');
-
-    // 6. Strict ZERO DB writes verified during advisor calls
-    expect(await countRows()).toEqual(beforeCounts);
-
-    // 7. Atomic projects.site_log.apply_proposal:
-    //    - Viewer rejected 403
-    await expect(
-      exec<ProjectSiteLogApplyProposalResult>(
-        orgId,
-        viewer.userId,
-        'projects.site_log.apply_proposal',
-        {
-          projectId: proj.projectId,
-          title: 'Viewer cannot apply proposal',
-          kind: 'blocker',
-          priority: 'high',
-          siteLogIds: [log1.siteLog.id],
-        },
-      ),
-    ).rejects.toMatchObject({ status: 403 });
-
-    //    - Cross-project siteLogId rejected 404 PROJECT_SITE_LOG_NOT_FOUND with zero orphan tasks
-    const taskCountBeforeBad = (await countRows()).tasks;
-    await expect(
-      exec<ProjectSiteLogApplyProposalResult>(
-        orgId,
-        owner.userId,
-        'projects.site_log.apply_proposal',
-        {
-          projectId: proj.projectId,
-          title: 'Cross-project log id must fail',
-          kind: 'blocker',
-          priority: 'high',
-          siteLogIds: [log1.siteLog.id, otherProjLog.siteLog.id],
-        },
-      ),
-    ).rejects.toMatchObject({ status: 404, code: 'PROJECT_SITE_LOG_NOT_FOUND' });
-    expect((await countRows()).tasks).toBe(taskCountBeforeBad);
-
-    //    - Valid proposal creates ONE tainted=true task citing logDates & siteLogIds, never publishes draft log2
+    // 6. Product flow: projects.site_log.apply_proposal creates ONE task citing logDates & siteLogIds
     const applied = zProjectSiteLogApplyProposalResult.parse(
       await exec<ProjectSiteLogApplyProposalResult>(
         orgId,
@@ -745,49 +563,14 @@ suite('Projects Wave 39B Slice 3: Metered @Vy Weekly Field Progress Report & Blo
         `SELECT tainted, title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
         [orgId, applied.taskId],
       );
-      const log2Res = await c.query<{ status: string; portal_visible: boolean }>(
-        `SELECT status, portal_visible FROM ludy_projects.project_site_log WHERE org_id = $1 AND id = $2`,
-        [orgId, log2.siteLog.id],
-      );
-      return { task: taskRes.rows[0], log2: log2Res.rows[0] };
+      return taskRes.rows[0];
     });
-    expect(verifiedAfterApply.task?.tainted).toBe(true);
-    expect(verifiedAfterApply.task?.description).toContain(day1);
-    expect(verifiedAfterApply.task?.description).toContain(day3);
-    expect(verifiedAfterApply.task?.description).toContain(log1.siteLog.id);
-    // Draft site log must NEVER be auto-published by apply_proposal
-    expect(verifiedAfterApply.log2?.status).toBe('draft');
-    expect(verifiedAfterApply.log2?.portal_visible).toBe(false);
+    expect(verifiedAfterApply?.tainted).toBe(true);
+    expect(verifiedAfterApply?.description).toContain(day1);
+    expect(verifiedAfterApply?.description).toContain(day3);
+    expect(verifiedAfterApply?.description).toContain(log1.siteLog.id);
 
-    // 8. Archived project: advisor_source allowed read-only, apply_proposal rejected 409 PROJECT_ARCHIVED
-    await exec(orgId, owner.userId, 'projects.project.archive', {
-      projectId: proj.projectId,
-    });
-
-    const archivedSource = await query<ProjectSiteLogAdvisorSource>(
-      orgId,
-      owner.userId,
-      'projects.site_log.advisor_source',
-      { projectId: proj.projectId, windowDays: 7, locale: 'vi' },
-    );
-    expect(archivedSource.stats.logCount).toBe(2);
-
-    await expect(
-      exec<ProjectSiteLogApplyProposalResult>(
-        orgId,
-        owner.userId,
-        'projects.site_log.apply_proposal',
-        {
-          projectId: proj.projectId,
-          title: 'Cannot apply on archived project',
-          kind: 'follow_up',
-          priority: 'medium',
-          siteLogIds: [log1.siteLog.id],
-        },
-      ),
-    ).rejects.toMatchObject({ status: 409, code: 'PROJECT_ARCHIVED' });
-
-    // 9. 30-log overflow coverage: every safety & blocker log ID is covered across <= 8 proposals
+    // 7. 30-log overflow coverage: every safety & blocker log ID is covered across <= 8 proposals
     const overflowProj = await exec<{ projectId: string }>(
       orgId,
       owner.userId,

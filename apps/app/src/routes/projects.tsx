@@ -3179,6 +3179,12 @@ export function ProjectDetailView({
   const { project, seats, members, tasks, hiddenByEntityCount } = board;
   const currentUserId = me.data?.userId ?? null;
   const currentOrgRole = members.find((m) => m.userId === currentUserId)?.role;
+  const canUseSiteLogAdvisor =
+    project.canManage ||
+    project.canWrite ||
+    currentOrgRole === 'owner' ||
+    currentOrgRole === 'admin' ||
+    currentOrgRole === 'member';
   const canConfigureGithub = (currentOrgRole === 'owner' || currentOrgRole === 'admin') && project.status !== 'archived';
   const githubEnabled = project.githubEnabled === true;
   const otherMemberCount = countOtherProjectMembers(members, currentUserId);
@@ -5041,11 +5047,11 @@ export function ProjectDetailView({
             currentUserId={currentUserId}
             onOpenPortalTab={() => handleViewChange('portal')}
             advisorSlot={({ projectId: activeProjectId, onReload }) =>
-              project.canManage || project.canWrite ? (
+              canUseSiteLogAdvisor ? (
                 <Suspense fallback={<ListSkeleton rows={2} />}>
                   <LazyProjectSiteLogVyCard
                     projectId={activeProjectId}
-                    canUse={project.canManage || project.canWrite}
+                    canUse={canUseSiteLogAdvisor}
                     canApply={
                       (project.canManage || project.canWrite) && project.status !== 'archived'
                     }

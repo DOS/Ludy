@@ -7935,10 +7935,13 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             } satisfies ProjectSiteLogAdvisorAgentInput),
           ),
         (out) =>
+          isRecord(out) &&
           out.mode === 'ai' &&
           out.tainted === true &&
           out.humanApprovalRequired === true &&
+          typeof out.summary === 'string' &&
           out.summary.length > 0 &&
+          typeof out.clientUpdateDraft === 'string' &&
           out.clientUpdateDraft.length > 0 &&
           !out.clientUpdateDraft.includes('chống ẩm') &&
           !out.clientUpdateDraft.includes('giàn giáo') &&

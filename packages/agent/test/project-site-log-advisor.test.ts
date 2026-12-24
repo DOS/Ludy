@@ -352,7 +352,7 @@ describe('projectSiteLogAdvisor (@Vy Wave 39B S3 #12367)', () => {
 
     const emailLeak = makeValidModelOutput();
     emailLeak.clientUpdateDraft =
-      'Cập nhật tiến độ dự án trong 7 ngày qua, vui lòng liên hệ site@company.vn.';
+      'Cập nhật tiến độ dự án trong 7 ngày qua, vui lòng liên hệ site@example.com.';
     expect(verifyProjectSiteLogAdvisorOutput(emailLeak, input)).toBeNull();
 
     const roleLeak = makeValidModelOutput();
