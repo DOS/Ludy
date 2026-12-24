@@ -197,7 +197,10 @@ function buildValidWebp(chunks: Uint8Array[]): Uint8Array {
   return concatBytes(header, body);
 }
 
-const VALID_VP8_PAYLOAD = Uint8Array.of(0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x08, 0x00);
+const VALID_VP8_PAYLOAD = Uint8Array.of(
+  0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x08, 0x00,
+  0x00, 0x34, 0x25, 0xa4, 0x00, 0x03, 0x70, 0x00, 0xfe, 0xfb, 0x94, 0x00, 0x00, 0x00, 0x00, 0x00,
+);
 const PNG_BYTES = buildValidPng();
 const JPEG_BYTES = buildValidJpeg();
 const WEBP_BYTES = buildValidWebp([buildRiffChunk('VP8 ', VALID_VP8_PAYLOAD)]);
@@ -1317,16 +1320,16 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
     expect(webpPhoto.sha256).toBe(sha256Hex(webpPortalBytes));
     expect(webpPhoto.sha256).not.toBe(sha256Hex(rawWebpWithMeta));
 
-    // Confirm persisted DB columns match cleaned bytes
+    // Confirm persisted DB columns match cleaned bytes (cast bigint size_bytes::int for raw pg.Client)
     const dbRows = await admin((c) =>
       c.query<{ id: string; size_bytes: number; sha256: string }>(
-        `SELECT id, size_bytes, sha256
+        `SELECT id, size_bytes::int AS size_bytes, sha256
            FROM ludy_projects.project_site_log_photo
           WHERE org_id = $1 AND site_log_id = $2`,
         [orgId, metaLog.id],
       ),
     );
-    const byId = new Map(dbRows.rows.map((r) => [r.id, r]));
+    const byId = new Map(dbRows.rows.map((r) => [r.id, { ...r, size_bytes: Number(r.size_bytes) }]));
     expect(byId.get(jpgPhoto.id)).toEqual({ id: jpgPhoto.id, size_bytes: jpgPortalBytes.byteLength, sha256: sha256Hex(jpgPortalBytes) });
     expect(byId.get(pngPhoto.id)).toEqual({ id: pngPhoto.id, size_bytes: pngPortalBytes.byteLength, sha256: sha256Hex(pngPortalBytes) });
     expect(byId.get(webpPhoto.id)).toEqual({ id: webpPhoto.id, size_bytes: webpPortalBytes.byteLength, sha256: sha256Hex(webpPortalBytes) });

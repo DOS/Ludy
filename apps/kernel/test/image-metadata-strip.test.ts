@@ -297,7 +297,13 @@ function buildWebpContainer(chunks: Uint8Array[], trailing?: Uint8Array): Uint8A
   return trailing ? concatBytes(header, body, trailing) : concatBytes(header, body);
 }
 
-const VALID_VP8_PAYLOAD = Uint8Array.of(0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x08, 0x00);
+const VALID_VP8_PAYLOAD = Uint8Array.of(
+  0x30, 0x01, 0x00, // keyframe tag (bit 0 = 0, show_frame = 1)
+  0x9d, 0x01, 0x2a, // VP8 start code
+  0x10, 0x00, // width = 16
+  0x08, 0x00, // height = 8
+  0x00, 0x34, 0x25, 0xa4, 0x00, 0x03, 0x70, 0x00, 0xfe, 0xfb, 0x94, 0x00, 0x00, 0x00, 0x00, 0x00,
+);
 // 11-byte odd-length VP8L payload to exercise RIFF even-byte padding.
 const VALID_VP8L_PAYLOAD = Uint8Array.of(0x2f, 0x0f, 0xc0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
 
@@ -563,6 +569,19 @@ describe('stripSiteLogPhotoMetadata (#12339)', () => {
       expectUnsupportedImage(() =>
         stripSiteLogPhotoMetadata(
           Uint8Array.of(0x52, 0x49, 0x46, 0x46, 0x40, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20),
+          'image/webp',
+        ),
+      );
+      // Header-only VP8 (10 bytes, zero bitstream data) and header-only VP8L (5 bytes)
+      expectUnsupportedImage(() =>
+        stripSiteLogPhotoMetadata(
+          buildWebpContainer([riffChunk('VP8 ', VALID_VP8_PAYLOAD.subarray(0, 10))]),
+          'image/webp',
+        ),
+      );
+      expectUnsupportedImage(() =>
+        stripSiteLogPhotoMetadata(
+          buildWebpContainer([riffChunk('VP8L', VALID_VP8L_PAYLOAD.subarray(0, 5))]),
           'image/webp',
         ),
       );

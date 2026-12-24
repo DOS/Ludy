@@ -483,7 +483,8 @@ function stripPngMetadata(bytes: Uint8Array): Uint8Array {
 }
 
 function validateVp8Payload(bytes: Uint8Array, dataOffset: number, size: number): void {
-  if (size < 10) invalidImage();
+  // Require 10-byte VP8 uncompressed keyframe header plus at least 1 byte of compressed frame data.
+  if (size <= 10) invalidImage();
   // VP8 intra keyframe: bit 0 of frame tag is 0, followed by 3-byte start code 9D 01 2A.
   if (
     (bytes[dataOffset]! & 1) !== 0 ||
@@ -493,10 +494,14 @@ function validateVp8Payload(bytes: Uint8Array, dataOffset: number, size: number)
   ) {
     invalidImage();
   }
+  const width = (bytes[dataOffset + 6]! | (bytes[dataOffset + 7]! << 8)) & 0x3fff;
+  const height = (bytes[dataOffset + 8]! | (bytes[dataOffset + 9]! << 8)) & 0x3fff;
+  if (width < 1 || height < 1) invalidImage();
 }
 
 function validateVp8lPayload(bytes: Uint8Array, dataOffset: number, size: number): void {
-  if (size < 5 || bytes[dataOffset] !== 0x2f) {
+  // Require 5-byte VP8L header (0x2F signature + 4-byte image size/flags) plus compressed bitstream data.
+  if (size <= 5 || bytes[dataOffset] !== 0x2f) {
     invalidImage();
   }
 }
