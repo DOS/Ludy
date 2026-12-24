@@ -2228,27 +2228,42 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     expect(authRes).toEqual({ handled: true, action: 'clear-all', kind: 'auth' });
     expect(await cache.loadProject(cacheScope, PROJECT_1_ID)).toBeNull();
 
-    // 6. removeSiteLog on a truncated cached snapshot decrements totalLogs cleanly instead of
-    // dropping to cached items.length.
+    // 6. removeSiteLog on a truncated cached snapshot decrements all six real summary counters
+    // cleanly instead of dropping to cached items.length.
     await cache.saveProject(cacheScope, {
       ...makeProjectSnapshot(PROJECT_1_ID),
       truncated: true,
       summary: {
         totalLogs: 200,
-        publishedLogs: 150,
-        draftLogs: 50,
-        portalVisibleLogs: 80,
-        totalPhotos: 400,
-        latestLogDate: '2026-12-24',
+        publishedCount: 150,
+        portalVisibleCount: 80,
+        photoCount: 400,
+        beforeCount: 90,
+        afterCount: 85,
       },
-      items: [makeSiteLog({ id: LOG_1_ID, status: 'published', portalVisible: true, photoCount: 3 })],
+      items: [
+        makeSiteLog({
+          id: LOG_1_ID,
+          status: 'published',
+          portalVisible: true,
+          photos: [
+            makePhoto({ id: PHOTO_1_ID, photoKind: 'before' }),
+            makePhoto({ id: PHOTO_2_ID, photoKind: 'after' }),
+            makePhoto({ id: PHOTO_3_ID, photoKind: 'progress' }),
+          ],
+        }),
+      ],
     });
     await cache.removeSiteLog(cacheScope, PROJECT_1_ID, LOG_1_ID);
     const afterRemove = await cache.loadProject(cacheScope, PROJECT_1_ID);
-    expect(afterRemove?.summary.totalLogs).toBe(199);
-    expect(afterRemove?.summary.publishedLogs).toBe(149);
-    expect(afterRemove?.summary.portalVisibleLogs).toBe(79);
-    expect(afterRemove?.summary.totalPhotos).toBe(397);
+    expect(afterRemove?.summary).toEqual({
+      totalLogs: 199,
+      publishedCount: 149,
+      portalVisibleCount: 79,
+      photoCount: 397,
+      beforeCount: 89,
+      afterCount: 84,
+    });
 
     // 7. Switching project invalidates previous token and ignores stale responses.
     const scopeKey2 = `${SERVER}|${ORG_A_ID}|cong-ty-a|${USER_1_ID}|${PROJECT_2_ID}`;

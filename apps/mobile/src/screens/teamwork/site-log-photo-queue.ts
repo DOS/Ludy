@@ -1762,7 +1762,7 @@ export function createSiteLogPhotoUploadController(
         }
         emit();
 
-        if (applyRes.result === 'uploaded' && outcome.ok) {
+        if ((applyRes.result === 'uploaded' || applyRes.result === 'missing') && outcome.ok) {
           deps.store.deleteMemoryBytes(scope, itemId);
           if (outcome.reconciledDuplicate) {
             reconciledCount += 1;

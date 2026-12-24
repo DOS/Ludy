@@ -873,20 +873,20 @@ export function createTeamworkSiteLogsCache(store: KeyValue): TeamworkSiteLogsCa
           nextSummary = sanitizeSummary(options.summary, nextItems);
         } else if (target.truncated) {
           const prev = target.summary;
-          const removedPhotos = Math.max(removedItem.photoCount, removedItem.photos.length);
+          const removedBefore = removedItem.photos.filter((p) => p.photoKind === 'before').length;
+          const removedAfter = removedItem.photos.filter((p) => p.photoKind === 'after').length;
           nextSummary = {
-            ...prev,
             totalLogs: Math.max(nextItems.length, prev.totalLogs - 1),
-            publishedLogs:
+            publishedCount:
               removedItem.status === 'published'
-                ? Math.max(0, prev.publishedLogs - 1)
-                : prev.publishedLogs,
-            draftLogs:
-              removedItem.status === 'draft' ? Math.max(0, prev.draftLogs - 1) : prev.draftLogs,
-            portalVisibleLogs: removedItem.portalVisible
-              ? Math.max(0, prev.portalVisibleLogs - 1)
-              : prev.portalVisibleLogs,
-            totalPhotos: Math.max(0, prev.totalPhotos - removedPhotos),
+                ? Math.max(0, prev.publishedCount - 1)
+                : prev.publishedCount,
+            portalVisibleCount: removedItem.portalVisible
+              ? Math.max(0, prev.portalVisibleCount - 1)
+              : prev.portalVisibleCount,
+            photoCount: Math.max(0, prev.photoCount - removedItem.photos.length),
+            beforeCount: Math.max(0, prev.beforeCount - removedBefore),
+            afterCount: Math.max(0, prev.afterCount - removedAfter),
           };
         } else {
           nextSummary = computeSiteLogSummaryFromItems(nextItems);

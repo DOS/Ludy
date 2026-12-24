@@ -512,7 +512,6 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
               siteLog: {
                 ...prev.siteLog,
                 photos: nextPhotos,
-                photoCount: nextPhotos.length,
               },
             };
           });
@@ -521,7 +520,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
             const nextItems = prev.items.map((it) => {
               if (it.id !== resolution.siteLogId) return it;
               const nextPhotos = it.photos.filter((p) => p.id !== droppedPhotoId);
-              return { ...it, photos: nextPhotos, photoCount: nextPhotos.length };
+              return { ...it, photos: nextPhotos };
             });
             return {
               ...prev,
@@ -1039,14 +1038,21 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       setCreateSafetyNotes('');
       setCreateCrew('0');
 
+      const hadSnapshot = snapshotRef.current !== null;
+      const nextItems = [
+        created,
+        ...(snapshotRef.current?.items ?? []).filter((it) => it.id !== created.id),
+      ];
       const nextSnapshot: CachedProjectSiteLogsSnapshot = {
         projectId,
         projectName,
         savedAt: Date.now(),
         canManage: canManageEffective,
         summary: res.value.summary,
-        items: [created, ...(snapshotRef.current?.items ?? []).filter((it) => it.id !== created.id)],
-        truncated: snapshotRef.current?.truncated ?? false,
+        items: nextItems,
+        truncated: hadSnapshot
+          ? (snapshotRef.current?.truncated ?? false)
+          : res.value.summary.totalLogs > nextItems.length,
       };
       setSnapshot(nextSnapshot);
       setSelectedLogId(created.id);
@@ -1064,9 +1070,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         }),
       });
 
-      if (cacheScope) {
+      if (cacheScope && hadSnapshot) {
         await cache.saveProject(cacheScope, nextSnapshot, { expectedEpoch: startEpoch });
       }
+      void loadList({ silent: true });
     });
   }, [
     applyFatalError,
@@ -1897,7 +1904,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                       }}
                     />
                   ) : null}
-                  {queueScope ? (
+                  {queueScope && item.status !== 'uploading' ? (
                     <SecondaryButton
                       label={t('teamwork.siteLogs.queue.remove')}
                       onPress={() => {
