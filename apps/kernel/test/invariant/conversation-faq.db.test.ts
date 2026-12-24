@@ -152,10 +152,14 @@ suite('conversation fixed FAQ auto-reply security invariants on PostgreSQL (#123
     const org1 = await seedOrg('rls1');
     const org2 = await seedOrg('rls2');
 
-    // Member & viewer cannot mutate FAQ settings, create rules, or run mining.
+    // Member & viewer cannot mutate FAQ settings, create rules, read admin suggestions, or run mining.
     for (const restricted of [org1.member, org1.viewer]) {
       await expect(
-        rt.execute('kernel.conversation.faq_settings_set', { enabled: true }, { actor: asUser(restricted), orgId: org1.orgId }),
+        rt.execute(
+          'kernel.conversation.faq_settings_set',
+          { enabled: true, cooldownMinutes: 15, humanSilenceMinutes: 60 },
+          { actor: asUser(restricted), orgId: org1.orgId },
+        ),
       ).rejects.toMatchObject({ status: 403 });
       await expect(
         rt.execute(
@@ -163,6 +167,9 @@ suite('conversation fixed FAQ auto-reply security invariants on PostgreSQL (#123
           { name: 'Member rule', keywords: ['giá'], replyText: 'Test', approveNow: true, enabled: true },
           { actor: asUser(restricted), orgId: org1.orgId },
         ),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        rt.query('kernel.conversation.faq_suggestions', {}, { actor: asUser(restricted), orgId: org1.orgId }),
       ).rejects.toMatchObject({ status: 403 });
       await expect(
         rt.query('kernel.conversation.faq_mine_candidates', { days: 14 }, { actor: asUser(restricted), orgId: org1.orgId }),
@@ -214,12 +221,12 @@ suite('conversation fixed FAQ auto-reply security invariants on PostgreSQL (#123
       withAdmin(async (c) => {
         await c.query(
           `INSERT INTO ludy_kernel.conversation_faq_suggestion
-             (org_id, id, week_key, cluster_key, title, keywords, suggested_reply, sample_count, tainted)
-           VALUES ($1, $2, '2026-W52', 'bad-taint', 'Title', ARRAY['giá'], 'Reply', 2, false)`,
+             (org_id, id, coworker, cluster_key, title, sample_count, keywords, draft_reply_text, window_start, window_end, week_key, tainted)
+           VALUES ($1, $2, 'dy', 'bad-taint', 'Title', 2, ARRAY['giá'], 'Reply', now() - interval '14 days', now(), '2026-W52', false)`,
           [org1.orgId, randomUUID()],
         );
       }),
-    ).rejects.toThrow(/check constraint/i);
+    ).rejects.toThrow(/conversation_faq_suggestion_tainted_check|check constraint/i);
 
     // Worker-only definer refuses ludy_tenant (appPool) and enforces NOT_ORGLESS under workerPool inside org context.
     await expect(
@@ -285,7 +292,7 @@ suite('conversation fixed FAQ auto-reply security invariants on PostgreSQL (#123
     const r1 = await ingestAndFaq(o.fbConn, [
       { kind: 'direct', threadId: 't1', messageId: 'm1', direction: 'in', contact: { id: 'c1' }, text: 'Giờ mở cửa khi nào? SĐT 0901234567', at: nowIso },
     ]);
-    expect(r1).toEqual([{ queued: true, ruleId: rule.id }]);
+    expect(r1).toEqual([{ queued: true, messageId: expect.any(String), ruleId: rule.id }]);
 
     // 2. Second inbound in same conversation -> blocked by global cooldown / 24h per-rule cap.
     const r2 = await ingestAndFaq(o.fbConn, [
@@ -337,8 +344,8 @@ suite('conversation fixed FAQ auto-reply security invariants on PostgreSQL (#123
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.conversation_faq_suggestion
-           (org_id, id, week_key, cluster_key, title, keywords, suggested_reply, sample_count)
-         VALUES ($1, $2, '2026-W52', 'purge-test', 'Purge FAQ', ARRAY['phi ship'], 'Tra loi mau', 2)`,
+           (org_id, id, coworker, cluster_key, title, sample_count, keywords, draft_reply_text, window_start, window_end, week_key)
+         VALUES ($1, $2, 'dy', 'purge-test', 'Purge FAQ', 2, ARRAY['phi ship'], 'Tra loi mau', now() - interval '14 days', now(), '2026-W52')`,
         [o.orgId, randomUUID()],
       );
       await c.query('BEGIN');

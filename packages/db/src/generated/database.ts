@@ -6538,25 +6538,6 @@ export interface KernelConversationDraftTable {
   elapsed_ms: number | null;
 }
 
-/** ludy_kernel.conversation_identity */
-export interface KernelConversationIdentityTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  provider: ColumnType<string, string, NotGranted>;
-  external_user_id: string;
-  display_name: string | null;
-  party_id: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  profile_checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  profile_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  account_scope: ColumnType<string, string | undefined, NotGranted>;
-  avatar_data_url: string | null;
-  avatar_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  avatar_first_attempt_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-}
-
 /** ludy_kernel.conversation_faq_hit */
 export interface KernelConversationFaqHitTable {
   org_id: string;
@@ -6607,8 +6588,29 @@ export interface KernelConversationFaqSuggestionTable {
   decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   window_start: ColumnType<Date, Date | string, Date | string>;
   window_end: ColumnType<Date, Date | string, Date | string>;
+  week_key: Generated<string>;
+  sample_questions: Generated<string[]>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.conversation_identity */
+export interface KernelConversationIdentityTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  provider: ColumnType<string, string, NotGranted>;
+  external_user_id: string;
+  display_name: string | null;
+  party_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  profile_checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  profile_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  account_scope: ColumnType<string, string | undefined, NotGranted>;
+  avatar_data_url: string | null;
+  avatar_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  avatar_first_attempt_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.conversation_message */
@@ -6663,8 +6665,8 @@ export interface KernelConversationMessageTable {
   reply_elapsed_ms: ColumnType<number | null, number | null, NotGranted>;
   from_bot: ColumnType<boolean, boolean | undefined, NotGranted>;
   is_history_sync: ColumnType<boolean, boolean | undefined, NotGranted>;
-  auto_reply_kind: ColumnType<string | null, string | null | undefined, NotGranted>;
-  auto_reply_rule_id: ColumnType<string | null, string | null | undefined, NotGranted>;
+  auto_reply_kind: ColumnType<string | null, string | null, NotGranted>;
+  auto_reply_rule_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */

@@ -224,7 +224,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.conversation_faq_hit (
   CONSTRAINT conversation_faq_hit_rule_fk FOREIGN KEY (org_id, rule_id)
     REFERENCES ludy_kernel.conversation_faq_rule (org_id, id) ON DELETE CASCADE,
   CONSTRAINT conversation_faq_hit_message_fk FOREIGN KEY (org_id, message_id)
-    REFERENCES ludy_kernel.conversation_message (org_id, id) ON DELETE SET NULL
+    REFERENCES ludy_kernel.conversation_message (org_id, id) ON DELETE SET NULL (message_id)
 );
 
 CREATE INDEX IF NOT EXISTS conversation_faq_hit_conv_sent_idx
@@ -364,6 +364,8 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.conversation_faq_suggestion (
   decided_at timestamptz NULL,
   window_start timestamptz NOT NULL,
   window_end timestamptz NOT NULL,
+  week_key text NOT NULL DEFAULT '1970-W01' CHECK (pg_catalog.char_length(pg_catalog.btrim(week_key)) BETWEEN 1 AND 32),
+  sample_questions text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (pg_catalog.cardinality(sample_questions) <= 5),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   PRIMARY KEY (org_id, id),
@@ -374,7 +376,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.conversation_faq_suggestion (
     OR (status = 'approved' AND decided_at IS NOT NULL AND decided_by IS NOT NULL)
   ),
   CONSTRAINT conversation_faq_suggestion_rule_fk FOREIGN KEY (org_id, approved_rule_id)
-    REFERENCES ludy_kernel.conversation_faq_rule (org_id, id) ON DELETE SET NULL
+    REFERENCES ludy_kernel.conversation_faq_rule (org_id, id) ON DELETE SET NULL (approved_rule_id)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS conversation_faq_suggestion_pending_cluster_uq
@@ -526,7 +528,7 @@ BEGIN
     ALTER TABLE ludy_kernel.conversation_message
       ADD CONSTRAINT conversation_message_auto_reply_rule_fk
       FOREIGN KEY (org_id, auto_reply_rule_id)
-      REFERENCES ludy_kernel.conversation_faq_rule (org_id, id) ON DELETE SET NULL;
+      REFERENCES ludy_kernel.conversation_faq_rule (org_id, id) ON DELETE SET NULL (auto_reply_rule_id);
   END IF;
 END $$;
 

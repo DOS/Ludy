@@ -9,6 +9,7 @@ import {
 import {
   clusterRepeatedQuestions,
   evaluateFaqReplyGate,
+  hasUnfilledFaqPlaceholder,
   matchFaqRule,
   normalizeFaqKeywords,
   normalizeFaqText,
@@ -209,41 +210,49 @@ describe('fixed FAQ anti-loop & policy gate (#12306)', () => {
 });
 
 describe('PII scrubbing and deterministic repeated-question clustering (AI-off parity)', () => {
-  it('scrubs URLs, emails, phone numbers, and order codes', () => {
+  it('detects unfilled bracket placeholders before owner approval', () => {
+    expect(hasUnfilledFaqPlaceholder('Cửa hàng mở cửa từ [giờ mở cửa] đến [giờ đóng cửa].')).toBe(true);
+    expect(hasUnfilledFaqPlaceholder('Cửa hàng mở cửa từ 08:30 đến 17:30 mỗi ngày.')).toBe(false);
+    expect(hasUnfilledFaqPlaceholder('Sản phẩm mẫu [a]')).toBe(false);
+  });
+
+  it('scrubs URLs, emails, phone numbers, order codes, addresses, and personal names', () => {
     const out = scrubFaqMiningText(
-      'Kiểm tra đơn #DH-9912 giúp mình, gọi 0901 234 567 hoặc email khach@example.com, link https://shop.vn/a',
+      'Chào shop, anh Minh ở 123 Đường Lê Lợi, Phường Bến Nghé muốn kiểm tra đơn #DH-9912, gọi 0901 234 567 hoặc email khach@example.com, link https://shop.vn/a',
     );
     expect(out).not.toContain('0901');
     expect(out).not.toContain('khach@example.com');
     expect(out).not.toContain('https://shop.vn');
     expect(out).not.toContain('#DH-9912');
+    expect(out).not.toContain('Lê Lợi');
+    expect(out).not.toContain('anh Minh');
     expect(out).toContain('[SDT]');
     expect(out).toContain('[EMAIL]');
     expect(out).toContain('[LINK]');
     expect(out).toContain('[MA]');
+    expect(out).toContain('[DIA_CHI]');
+    expect(out).toContain('[KHACH]');
   });
 
   it('computes Vietnam ISO week key consistently', () => {
     expect(vietnamIsoWeekKey(new Date('2026-12-24T04:00:00.000Z'))).toBe('2026-W52');
   });
 
-  it('clusters repeated questions across >= 2 distinct conversations and skips already-covered keywords', () => {
-    const clusters = clusterRepeatedQuestions(
-      [
-        // Same conversation repeating twice -> counts as 1 (not enough alone)
-        { conversationId: 'c1', provider: 'zalo_oa', body: 'Bảo hành sản phẩm mấy tháng vậy shop?' },
-        { conversationId: 'c1', provider: 'zalo_oa', body: 'Bảo hành sản phẩm mấy tháng vậy shop?' },
-        // Distinct conversations asking about warranty -> cluster count 2
-        { conversationId: 'c2', provider: 'zalo_oa', body: 'Sản phẩm bảo hành mấy tháng ạ?' },
-        // Already covered by existing keyword 'giờ mở cửa' -> skipped
-        { conversationId: 'c3', provider: 'facebook_page', body: 'Giờ mở cửa hôm nay thế nào?' },
-        { conversationId: 'c4', provider: 'facebook_page', body: 'Cho hỏi giờ mở cửa với ạ' },
-        // Distinct conversations on Facebook -> attributed to Uy
-        { conversationId: 'c5', provider: 'facebook_page', body: 'Phí giao hàng nội thành bao nhiêu?' },
-        { conversationId: 'c6', provider: 'facebook_page', body: 'Giao hàng nội thành phí bao nhiêu ạ?' },
-      ],
-      new Set(['gio mo cua']),
-    );
+  it('clusters repeated questions across >= 2 distinct conversations, matches via matchFaqRule, and honors excludedClusterKeys', () => {
+    const samples = [
+      // Same conversation repeating twice -> counts as 1 (not enough alone)
+      { conversationId: 'c1', provider: 'zalo_oa', body: 'Bảo hành sản phẩm mấy tháng vậy shop?' },
+      { conversationId: 'c1', provider: 'zalo_oa', body: 'Bảo hành sản phẩm mấy tháng vậy shop?' },
+      // Distinct conversations asking about warranty -> cluster count 2
+      { conversationId: 'c2', provider: 'zalo_oa', body: 'Sản phẩm bảo hành mấy tháng ạ?' },
+      // Already covered by existing keyword 'giờ mở cửa' -> skipped
+      { conversationId: 'c3', provider: 'facebook_page', body: 'Giờ mở cửa hôm nay thế nào?' },
+      { conversationId: 'c4', provider: 'facebook_page', body: 'Cho hỏi giờ mở cửa với ạ' },
+      // Distinct conversations on Facebook -> attributed to Uy
+      { conversationId: 'c5', provider: 'facebook_page', body: 'Phí giao hàng nội thành bao nhiêu?' },
+      { conversationId: 'c6', provider: 'facebook_page', body: 'Giao hàng nội thành phí bao nhiêu ạ?' },
+    ];
+    const clusters = clusterRepeatedQuestions(samples, new Set(['gio mo cua']));
 
     expect(clusters.length).toBe(2);
     expect(clusters.every((c) => !c.keywords.some((k) => normalizeFaqText(k).includes('gio mo cua')))).toBe(true);
@@ -251,5 +260,17 @@ describe('PII scrubbing and deterministic repeated-question clustering (AI-off p
     const zaloCluster = clusters.find((c) => c.coworker === 'dy');
     expect(fbCluster?.sampleCount).toBe(2);
     expect(zaloCluster?.sampleCount).toBe(2);
+
+    // Every mined cluster's keywords must actually trigger matchFaqRule on its sample questions.
+    for (const c of clusters) {
+      const candidateRule = approvedRule({ keywords: c.keywords, matchMode: 'contains' });
+      const ch = c.coworker === 'uy' ? 'facebook_page' : 'zalo_oa';
+      expect(c.sampleQuestions.every((q) => matchFaqRule([candidateRule], q, ch) !== null)).toBe(true);
+    }
+
+    // Passing excludedClusterKeys suppresses already-pending or recently dismissed clusters before ranking.
+    const filtered = clusterRepeatedQuestions(samples, new Set(['gio mo cua']), new Set([zaloCluster!.clusterKey]));
+    expect(filtered.some((c) => c.clusterKey === zaloCluster!.clusterKey)).toBe(false);
+    expect(filtered.some((c) => c.clusterKey === fbCluster!.clusterKey)).toBe(true);
   });
 });

@@ -35,7 +35,14 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
+import { activeOrg, activeOrgEpoch, isSameOrgEpoch } from './conversation-drafts.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+
+const FAQ_PLACEHOLDER_PATTERN = /\[[^\]\n]{2,120}\]/;
+
+function hasUnfilledPlaceholder(text: string): boolean {
+  return FAQ_PLACEHOLDER_PATTERN.test(text);
+}
 
 function parseKeywordsInput(raw: string): string[] {
   return raw
@@ -65,8 +72,8 @@ const EMPTY_FORM: RuleFormState = {
   keywordsText: '',
   replyText: '',
   channels: [...CONVERSATION_FAQ_ALLOWED_CHANNELS],
-  approveNow: true,
-  enabled: true,
+  approveNow: false,
+  enabled: false,
   templateKey: null,
 };
 
@@ -127,13 +134,18 @@ export function ConversationFaqCard() {
 
   const saveSettings = useMutation({
     scope: { id: 'conversation-faq-settings' },
-    mutationFn: () =>
-      client.conversations.setFaqSettings({
+    mutationFn: async () => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      const saved = await client.conversations.setFaqSettings({
         enabled,
         cooldownMinutes: parsedCooldown,
         humanSilenceMinutes: parsedSilence,
-      }),
-    onSuccess: (saved) => {
+      });
+      return { org, orgEpoch, saved };
+    },
+    onSuccess: ({ org, orgEpoch, saved }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       queryClient.setQueryData(settingsKey, saved);
       syncSettings(saved);
     },
@@ -142,12 +154,14 @@ export function ConversationFaqCard() {
   const saveRule = useMutation({
     scope: { id: 'conversation-faq-rules' },
     mutationFn: async () => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
       const keywords = parseKeywordsInput(form.keywordsText);
       const parsedPriority = Number.parseInt(form.priority, 10);
       const priority = Number.isFinite(parsedPriority) ? Math.min(1000, Math.max(0, parsedPriority)) : 10;
       const shouldEnable = form.approveNow ? form.enabled : false;
       if (form.id) {
-        return client.conversations.updateFaqRule({
+        await client.conversations.updateFaqRule({
           id: form.id,
           name: form.name.trim(),
           priority,
@@ -158,20 +172,23 @@ export function ConversationFaqCard() {
           enabled: shouldEnable,
           approveNow: form.approveNow,
         });
+      } else {
+        await client.conversations.createFaqRule({
+          name: form.name.trim(),
+          priority,
+          matchMode: form.matchMode,
+          keywords,
+          replyText: form.replyText.trim(),
+          channels: form.channels,
+          enabled: shouldEnable,
+          approveNow: form.approveNow,
+          templateKey: form.templateKey,
+        });
       }
-      return client.conversations.createFaqRule({
-        name: form.name.trim(),
-        priority,
-        matchMode: form.matchMode,
-        keywords,
-        replyText: form.replyText.trim(),
-        channels: form.channels,
-        enabled: shouldEnable,
-        approveNow: form.approveNow,
-        templateKey: form.templateKey,
-      });
+      return { org, orgEpoch };
     },
-    onSuccess: async () => {
+    onSuccess: async ({ org, orgEpoch }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       await queryClient.invalidateQueries({ queryKey: rulesKey });
       setFormOpen(false);
       setForm(EMPTY_FORM);
@@ -180,21 +197,28 @@ export function ConversationFaqCard() {
 
   const approveRule = useMutation({
     scope: { id: 'conversation-faq-rules' },
-    mutationFn: (rule: ConversationFaqRuleView) =>
-      client.conversations.approveFaqRule({
+    mutationFn: async (rule: ConversationFaqRuleView) => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      await client.conversations.approveFaqRule({
         id: rule.id,
         replyText: rule.replyText,
         enabled: true,
-      }),
-    onSuccess: async () => {
+      });
+      return { org, orgEpoch };
+    },
+    onSuccess: async ({ org, orgEpoch }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       await queryClient.invalidateQueries({ queryKey: rulesKey });
     },
   });
 
   const toggleRuleEnabled = useMutation({
     scope: { id: 'conversation-faq-rules' },
-    mutationFn: (rule: ConversationFaqRuleView) =>
-      client.conversations.updateFaqRule({
+    mutationFn: async (rule: ConversationFaqRuleView) => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      await client.conversations.updateFaqRule({
         id: rule.id,
         name: rule.name,
         priority: rule.priority,
@@ -203,37 +227,57 @@ export function ConversationFaqCard() {
         replyText: rule.replyText,
         channels: rule.channels,
         enabled: !rule.enabled,
-      }),
-    onSuccess: async () => {
+      });
+      return { org, orgEpoch };
+    },
+    onSuccess: async ({ org, orgEpoch }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       await queryClient.invalidateQueries({ queryKey: rulesKey });
     },
   });
 
   const deleteRule = useMutation({
     scope: { id: 'conversation-faq-rules' },
-    mutationFn: (id: string) => client.conversations.deleteFaqRule({ id }),
-    onSuccess: async () => {
+    mutationFn: async (id: string) => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      await client.conversations.deleteFaqRule({ id });
+      return { org, orgEpoch };
+    },
+    onSuccess: async ({ org, orgEpoch }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       await queryClient.invalidateQueries({ queryKey: rulesKey });
     },
   });
 
   const runTestMatch = useMutation({
     scope: { id: 'conversation-faq-test' },
-    mutationFn: () =>
-      client.conversations.testFaqMatch({
+    mutationFn: async () => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      const res = await client.conversations.testFaqMatch({
         messageText: testInput.trim(),
         channel: testChannel,
         includeInactive: true,
-      }),
-    onSuccess: (res) => {
+      });
+      return { org, orgEpoch, res };
+    },
+    onSuccess: ({ org, orgEpoch, res }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       setTestResult(res);
     },
   });
 
   const mineSuggestions = useMutation({
     scope: { id: 'conversation-faq-mine' },
-    mutationFn: () => client.conversations.mineFaqSuggestions({ days: 14 }),
-    onSuccess: async (res) => {
+    mutationFn: async () => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      const res = await client.conversations.mineFaqSuggestions({ days: 14 });
+      return { org, orgEpoch, res };
+    },
+    onSuccess: async ({ org, orgEpoch, res }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       setMineNotice(res);
       queryClient.setQueryData(suggestionsKey, { suggestions: res.suggestions });
       await queryClient.invalidateQueries({ queryKey: settingsKey });
@@ -242,22 +286,26 @@ export function ConversationFaqCard() {
 
   const approveSuggestion = useMutation({
     scope: { id: 'conversation-faq-suggestions' },
-    mutationFn: (suggestion: ConversationFaqSuggestionView) => {
+    mutationFn: async (suggestion: ConversationFaqSuggestionView) => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
       const draft = suggestionDrafts[suggestion.id];
       const name = (draft?.name ?? suggestion.title).trim();
       const keywords = parseKeywordsInput(draft?.keywordsText ?? suggestion.keywords.join(', '));
       const replyText = (draft?.replyText ?? suggestion.suggestedReply).trim();
-      return client.conversations.approveFaqSuggestion({
+      await client.conversations.approveFaqSuggestion({
         id: suggestion.id,
         name,
-        keywords: keywords.length > 0 ? keywords : suggestion.keywords,
+        keywords,
         matchMode: suggestion.matchMode,
         replyText,
         channels: [...CONVERSATION_FAQ_ALLOWED_CHANNELS],
         enabled: true,
       });
+      return { org, orgEpoch };
     },
-    onSuccess: async () => {
+    onSuccess: async ({ org, orgEpoch }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: rulesKey }),
         queryClient.invalidateQueries({ queryKey: suggestionsKey }),
@@ -267,8 +315,14 @@ export function ConversationFaqCard() {
 
   const dismissSuggestion = useMutation({
     scope: { id: 'conversation-faq-suggestions' },
-    mutationFn: (id: string) => client.conversations.dismissFaqSuggestion({ id }),
-    onSuccess: async () => {
+    mutationFn: async (id: string) => {
+      const org = activeOrg();
+      const orgEpoch = activeOrgEpoch();
+      await client.conversations.dismissFaqSuggestion({ id });
+      return { org, orgEpoch };
+    },
+    onSuccess: async ({ org, orgEpoch }) => {
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       await queryClient.invalidateQueries({ queryKey: suggestionsKey });
     },
   });
@@ -342,11 +396,13 @@ export function ConversationFaqCard() {
   };
 
   const formKeywords = parseKeywordsInput(form.keywordsText);
+  const formHasPlaceholder = hasUnfilledPlaceholder(form.replyText);
   const formInvalid =
     form.name.trim() === '' ||
     formKeywords.length === 0 ||
     form.replyText.trim() === '' ||
-    form.channels.length === 0;
+    form.channels.length === 0 ||
+    (form.approveNow && formHasPlaceholder);
 
   return (
     <Card className="block space-y-5 p-4" data-testid="conversation-faq">
@@ -523,8 +579,16 @@ export function ConversationFaqCard() {
                 placeholder={t('faq.replyTextPlaceholder')}
                 data-testid="conversation-faq-form-reply"
                 className="w-full rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                onChange={(e) => setForm((p) => ({ ...p, replyText: e.target.value }))}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    replyText: e.target.value,
+                    approveNow: false,
+                    enabled: false,
+                  }))
+                }
               />
+              {formHasPlaceholder && <p className="text-xs text-warning">{t('faq.placeholderHint')}</p>}
             </div>
 
             <fieldset className="space-y-1">
@@ -545,6 +609,7 @@ export function ConversationFaqCard() {
             <label className="flex min-h-11 items-center gap-2 text-sm md:min-h-8">
               <Checkbox
                 checked={form.approveNow}
+                disabled={formHasPlaceholder}
                 data-testid="conversation-faq-form-approve"
                 onCheckedChange={(checked) => {
                   const approved = checked === true;
@@ -590,6 +655,10 @@ export function ConversationFaqCard() {
           </div>
         )}
 
+        {approveRule.error && <ErrorText>{errorMessage(approveRule.error)}</ErrorText>}
+        {toggleRuleEnabled.error && <ErrorText>{errorMessage(toggleRuleEnabled.error)}</ErrorText>}
+        {deleteRule.error && <ErrorText>{errorMessage(deleteRule.error)}</ErrorText>}
+
         {rules.length === 0 ? (
           <p className="text-xs text-muted-foreground" data-testid="conversation-faq-empty">
             {t('faq.emptyRules')}
@@ -619,7 +688,7 @@ export function ConversationFaqCard() {
                         type="button"
                         size="sm"
                         className="min-h-11 md:min-h-8"
-                        disabled={approveRule.isPending}
+                        disabled={approveRule.isPending || hasUnfilledPlaceholder(rule.replyText)}
                         data-testid={`conversation-faq-approve-${rule.id}`}
                         onClick={() => approveRule.mutate(rule)}
                       >
@@ -748,6 +817,8 @@ export function ConversationFaqCard() {
         </div>
 
         {mineSuggestions.error && <ErrorText>{errorMessage(mineSuggestions.error)}</ErrorText>}
+        {approveSuggestion.error && <ErrorText>{errorMessage(approveSuggestion.error)}</ErrorText>}
+        {dismissSuggestion.error && <ErrorText>{errorMessage(dismissSuggestion.error)}</ErrorText>}
         {mineNotice && (
           <p className="text-xs text-muted-foreground" role="status" data-testid="conversation-faq-mine-status">
             {t(`faq.mineStatus_${mineNotice.status}`, {
@@ -826,6 +897,9 @@ export function ConversationFaqCard() {
                     className="w-full rounded-md border border-border bg-card px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                     onChange={(e) => updateDraft({ replyText: e.target.value })}
                   />
+                  {hasUnfilledPlaceholder(draft.replyText) && (
+                    <p className="text-xs text-warning">{t('faq.placeholderHint')}</p>
+                  )}
 
                   <div className="flex flex-wrap gap-2">
                     <Button
@@ -834,7 +908,9 @@ export function ConversationFaqCard() {
                       className="min-h-11 md:min-h-8"
                       disabled={
                         draft.name.trim() === '' ||
+                        parseKeywordsInput(draft.keywordsText).length === 0 ||
                         draft.replyText.trim() === '' ||
+                        hasUnfilledPlaceholder(draft.replyText) ||
                         approveSuggestion.isPending
                       }
                       data-testid={`conversation-faq-suggestion-approve-${s.id}`}

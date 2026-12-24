@@ -56,7 +56,7 @@ export async function runConversationFaqMiningForOrg(
 
   const [candidates, gate, meterStatus] = await Promise.all([
     runtime.query<ConversationFaqMineCandidatesOutput>(candidatesQuery, { days }, { actor, orgId }),
-    runtime.query<{ stopped: boolean }>(aiGateQuery, {}, { actor, orgId }),
+    runtime.query<{ stopped: boolean; autoDraft: boolean }>(aiGateQuery, {}, { actor, orgId }),
     runtime.query<{ state: 'none' | 'ok' | 'warn' | 'stop' }>(
       'kernel.ai.meter.status',
       { module: 'conversation' },
@@ -68,7 +68,7 @@ export async function runConversationFaqMiningForOrg(
     // Still stamp miningLastWeek cleanly when running weekly/on-demand with 0 new clusters.
     const stored = await runtime.execute<{ createdCount: number; suggestions: ConversationFaqSuggestionView[] }>(
       storeCommand,
-      { weekKey: candidates.weekKey, source: 'deterministic', items: [] },
+      { weekKey: candidates.weekKey, days, source: 'deterministic', items: [] },
       { actor, orgId },
     );
     return {
@@ -85,7 +85,8 @@ export async function runConversationFaqMiningForOrg(
   let source: 'deterministic' | 'ai' = 'deterministic';
   let status: ConversationFaqMineResult['status'] = 'ok';
 
-  const aiBlocked = !miner || gate.stopped;
+  // Respect org-level conversation_setting.auto_draft = false (AI reading customer messages off).
+  const aiBlocked = !miner || gate.stopped || !gate.autoDraft;
   const budgetBlocked = meterStatus.state === 'stop';
 
   if (aiBlocked) {
@@ -148,6 +149,7 @@ export async function runConversationFaqMiningForOrg(
     storeCommand,
     {
       weekKey: candidates.weekKey,
+      days,
       source,
       items,
     },

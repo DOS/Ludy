@@ -21771,6 +21771,7 @@ export const vi = {
       sampleQuestionsLabel: 'Câu hỏi mẫu đã ẩn thông tin cá nhân:',
       approveSuggestion: 'Duyệt & tạo quy tắc',
       dismissSuggestion: 'Bỏ qua',
+      placeholderHint: 'Hãy thay thế các chỗ trống trong dấu [ ] bằng thông tin thực tế của cửa hàng trước khi duyệt.',
     },
     routing: {
       title: 'Phân công hội thoại tự động',
@@ -49780,6 +49781,7 @@ export const vi = {
       AWAY_REPLY_TEXT_CHANGED: 'Nội dung tin nhắn tự động vừa thay đổi, hãy tải lại rồi duyệt',
       FAQ_KEYWORDS_REQUIRED: 'Hãy nhập ít nhất một từ khóa hợp lệ cho quy tắc FAQ',
       FAQ_APPROVAL_REQUIRED: 'Hãy duyệt nội dung cố định trước khi bật quy tắc FAQ',
+      FAQ_PLACEHOLDER_UNFILLED: 'Nội dung trả lời vẫn còn chỗ trống trong dấu [ ], hãy điền thông tin cửa hàng trước khi duyệt',
       FAQ_RULE_LIMIT: 'Mỗi tổ chức có tối đa 50 quy tắc trả lời FAQ',
       FAQ_REPLY_TEXT_CHANGED: 'Nội dung trả lời FAQ vừa thay đổi, hãy tải lại rồi duyệt',
       FAQ_SUGGESTION_DECIDED: 'Đề xuất FAQ này đã được xử lý trước đó',

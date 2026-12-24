@@ -278,17 +278,24 @@ export function evaluateFaqReplyGate(input: FaqReplyGateInput): FaqReplyGateDeci
 // Pure PII scrubbing & deterministic weekly repeated-question clustering (100% AI-off parity)
 // ---------------------------------------------------------------------------------------------------------------------
 
+const FAQ_PLACEHOLDER_RE = /\[[^\]\n]{2,120}\]/;
+
+export function hasUnfilledFaqPlaceholder(text: string): boolean {
+  return FAQ_PLACEHOLDER_RE.test(text);
+}
+
 const FAQ_MINING_STOP_WORDS: ReadonlySet<string> = new Set([
   'a', 'ad', 'admin', 'ah', 'ak', 'al', 'alo', 'anh', 'ban', 'ben', 'cac', 'cai', 'can', 'chao', 'chi',
   'cho', 'co', 'con', 'cua', 'da', 'dang', 'day', 'de', 'di', 'do', 'duoc', 'e', 'em', 'gi', 'gui',
   'hello', 'hey', 'hi', 'hoi', 'is', 'khong', 'ko', 'k', 'la', 'lam', 'len', 'luon', 'ma', 'minh',
   'muon', 'nay', 'ne', 'ngay', 'nguoi', 'nha', 'nhe', 'nho', 'noi', 'oi', 'ok', 'page', 'please',
   'qua', 'ra', 'roi', 'sao', 'shop', 'sp', 'the', 'thi', 'to', 'toi', 'tu', 'va', 'vay', 've', 'voi',
-  'vui', 'long', 'xin', 'xuong', 'you', 'your', 'the', 'for', 'and', 'with', 'how', 'much', 'what', 'when',
+  'vui', 'long', 'xin', 'xuong', 'you', 'your', 'for', 'and', 'with', 'how', 'much', 'what', 'when',
 ]);
 
 /**
- * Strips URLs, email addresses, phone/account digit runs, and order codes before clustering or optional AI refinement.
+ * Strips URLs, email addresses, phone/account digit runs, order codes, street addresses, and named
+ * honorific phrases before clustering or optional AI refinement.
  * Strictly linear patterns with bounded input length (500 chars) so no PII leaves or enters the miner.
  */
 export function scrubFaqMiningText(raw: string): string {
@@ -299,6 +306,20 @@ export function scrubFaqMiningText(raw: string): string {
     .replace(/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}/g, '[EMAIL]')
     .replace(/#[A-Za-z0-9_-]{3,32}/g, '[MA]')
     .replace(/\+?\d(?:[\s.-]?\d){6,15}/g, '[SDT]')
+    // Strip street numbers + road/ward/district tokens (e.g. "12 Nguyễn Trãi, Quận 1", "số 45 đường Lê Lợi").
+    .replace(
+      /(?:(?:số|so)\s+)?\d{1,5}[A-Za-z]?(?:\/\d{1,4})?\s+(?:(?:đường|duong|phố|pho|ngõ|ngo|hẻm|hem)\s+)?\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){0,3}/gu,
+      '[DIA_CHI]',
+    )
+    .replace(
+      /\b(?:quận|quan|phường|phuong|huyện|huyen|thành phố|thanh pho|tỉnh|tinh|q\.|p\.)\s*(?:\d{1,2}|\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){0,2})/giu,
+      '[DIA_CHI]',
+    )
+    // Strip personal names following common Vietnamese honorifics (e.g. "chị Lan", "anh Minh Anh").
+    .replace(
+      /\b(?:anh|chị|chi|cô|co|chú|chu|bác|bac|ông|ong|bà|ba|bạn|ban|khách|khach)\s+\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){0,2}/gu,
+      '[KHACH]',
+    )
     .replace(/\s+/g, ' ')
     .trim();
   return scrubbed.slice(0, 280);
@@ -329,19 +350,23 @@ export interface FaqMiningInboundSample {
 
 /**
  * Deterministically clusters repeated customer questions from resolved direct conversations (zero model calls).
+ * Groups by shared contiguous non-stop-word bigrams so minor wording variations merge naturally and every
+ * proposed keyword is a contiguous phrase verified to match its source sample questions.
  * Deduplicates per conversation so one customer repeating a message does not inflate the cluster count.
+ * Filters excludedClusterKeys (pending + recently dismissed) BEFORE ranking and slicing to top clusters.
  */
 export function clusterRepeatedQuestions(
   samples: readonly FaqMiningInboundSample[],
   existingNormalizedKeywords: ReadonlySet<string>,
+  excludedClusterKeys: ReadonlySet<string> = new Set(),
 ): ConversationFaqMineCluster[] {
   interface Bucket {
     readonly key: string;
-    readonly tokens: string[];
+    readonly phrase: string;
     readonly conversations: Set<string>;
     readonly sampleQuestions: string[];
     readonly seenSamples: Set<string>;
-    readonly phraseCounts: Map<string, number>;
+    readonly extraPhrases: Map<string, number>;
     facebookCount: number;
     zaloCount: number;
   }
@@ -370,59 +395,114 @@ export function clusterRepeatedQuestions(
     if (alreadyCovered) continue;
 
     const words = norm.split(' ').filter((w) => w.length >= 2 && !/^\d+$/.test(w));
-    const meaningful = words.filter((w) => !FAQ_MINING_STOP_WORDS.has(w));
-    const coreTokens = (meaningful.length >= 2 ? meaningful : words).slice(0, 6);
-    if (coreTokens.length < 2) continue;
+    if (words.length < 2) continue;
 
-    const keyTokens = [...new Set(coreTokens)].sort().slice(0, 4);
-    const clusterKey = keyTokens.join('-').slice(0, 120);
-    if (clusterKey.length < 4) continue;
-
-    let bucket = buckets.get(clusterKey);
-    if (!bucket) {
-      bucket = {
-        key: clusterKey,
-        tokens: coreTokens.slice(0, 4),
-        conversations: new Set(),
-        sampleQuestions: [],
-        seenSamples: new Set(),
-        phraseCounts: new Map(),
-        facebookCount: 0,
-        zaloCount: 0,
-      };
-      buckets.set(clusterKey, bucket);
+    // Extract contiguous 2-word (and optional 3-word) phrases directly from the normalized question
+    // where both endpoints are meaningful non-stop-words, guaranteeing word-boundary matchFaqRule hits.
+    const bigrams = new Set<string>();
+    const trigrams = new Set<string>();
+    for (let i = 0; i < words.length - 1; i += 1) {
+      const w1 = words[i]!;
+      const w2 = words[i + 1]!;
+      if (FAQ_MINING_STOP_WORDS.has(w1) || FAQ_MINING_STOP_WORDS.has(w2)) continue;
+      if (w1 === w2) continue;
+      bigrams.add(`${w1} ${w2}`);
+      if (i + 2 < words.length) {
+        const w3 = words[i + 2]!;
+        if (!FAQ_MINING_STOP_WORDS.has(w3) && w3 !== w2) {
+          trigrams.add(`${w1} ${w2} ${w3}`);
+        }
+      }
     }
+    if (bigrams.size === 0) continue;
 
-    if (bucket.conversations.has(sample.conversationId)) continue;
-    bucket.conversations.add(sample.conversationId);
-    if (sample.provider === 'facebook_page') bucket.facebookCount += 1;
-    else if (sample.provider === 'zalo_oa') bucket.zaloCount += 1;
+    for (const bigram of bigrams) {
+      const clusterKey = bigram.replace(/\s+/g, '-').slice(0, 120);
+      if (clusterKey.length < 4 || excludedClusterKeys.has(clusterKey)) continue;
 
-    const cleanPhrase = coreTokens.slice(0, 4).join(' ').slice(0, CONVERSATION_FAQ_KEYWORD_MAX);
-    bucket.phraseCounts.set(cleanPhrase, (bucket.phraseCounts.get(cleanPhrase) ?? 0) + 1);
-    if (bucket.sampleQuestions.length < CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX && !bucket.seenSamples.has(norm)) {
-      bucket.seenSamples.add(norm);
-      bucket.sampleQuestions.push(scrubbed);
+      let bucket = buckets.get(clusterKey);
+      if (!bucket) {
+        bucket = {
+          key: clusterKey,
+          phrase: bigram.slice(0, CONVERSATION_FAQ_KEYWORD_MAX),
+          conversations: new Set(),
+          sampleQuestions: [],
+          seenSamples: new Set(),
+          extraPhrases: new Map(),
+          facebookCount: 0,
+          zaloCount: 0,
+        };
+        buckets.set(clusterKey, bucket);
+      }
+
+      if (bucket.conversations.has(sample.conversationId)) continue;
+      bucket.conversations.add(sample.conversationId);
+      if (sample.provider === 'facebook_page') bucket.facebookCount += 1;
+      else if (sample.provider === 'zalo_oa') bucket.zaloCount += 1;
+
+      for (const tri of trigrams) {
+        if (tri.includes(bigram)) {
+          const boundedTri = tri.slice(0, CONVERSATION_FAQ_KEYWORD_MAX);
+          bucket.extraPhrases.set(boundedTri, (bucket.extraPhrases.get(boundedTri) ?? 0) + 1);
+        }
+      }
+      if (bucket.sampleQuestions.length < CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX && !bucket.seenSamples.has(norm)) {
+        bucket.seenSamples.add(norm);
+        bucket.sampleQuestions.push(scrubbed);
+      }
     }
   }
 
-  const ranked = [...buckets.values()]
+  const candidates = [...buckets.values()]
     .filter((b) => b.conversations.size >= MINING_MIN_DISTINCT_CONVERSATIONS)
-    .sort((a, b) => b.conversations.size - a.conversations.size || a.key.localeCompare(b.key))
-    .slice(0, MINING_MAX_CLUSTERS);
+    .sort((a, b) => b.conversations.size - a.conversations.size || a.key.localeCompare(b.key));
 
-  return ranked.map((b) => {
-    const topPhrases = [...b.phraseCounts.entries()]
+  // Deduplicate overlapping clusters that represent the same underlying conversations (>50% overlap).
+  const selected: Bucket[] = [];
+  for (const cand of candidates) {
+    if (selected.length >= MINING_MAX_CLUSTERS) break;
+    const overlapsExisting = selected.some((picked) => {
+      let shared = 0;
+      for (const cid of cand.conversations) {
+        if (picked.conversations.has(cid)) shared += 1;
+      }
+      return shared * 2 > cand.conversations.size;
+    });
+    if (overlapsExisting) continue;
+    selected.push(cand);
+  }
+
+  return selected.map((b) => {
+    const extra = [...b.extraPhrases.entries()]
+      .filter(([, count]) => count >= MINING_MIN_DISTINCT_CONVERSATIONS)
       .sort((a, c) => c[1] - a[1] || a[0].localeCompare(c[0]))
-      .map(([phrase]) => phrase)
-      .slice(0, 3);
-    const primaryPhrase = topPhrases[0] ?? b.tokens.join(' ');
-    const title = `Câu hỏi lặp lại: ${primaryPhrase}`.slice(0, CONVERSATION_FAQ_NAME_MAX);
+      .map(([p]) => p)
+      .slice(0, 2);
+    const rawKeywords = normalizeFaqKeywords([b.phrase, ...extra]);
+    // Verify each proposed keyword actually matches at least one source sample via matchFaqRule.
+    const verifiedKeywords = rawKeywords.filter((kw) => {
+      const probe: FaqRuleCandidate = {
+        id: 'probe',
+        name: 'probe',
+        priority: 0,
+        matchMode: 'contains',
+        keywords: [kw],
+        replyText: 'probe',
+        channels: [...CONVERSATION_FAQ_ALLOWED_CHANNELS],
+        enabled: true,
+        approved: true,
+        approvedAt: null,
+        approvedBy: null,
+      };
+      return b.sampleQuestions.some((q) => matchFaqRule([probe], q) !== null);
+    });
+    const finalKeywords = verifiedKeywords.length > 0 ? verifiedKeywords : [b.phrase];
+    const title = `Câu hỏi lặp lại: ${b.phrase}`.slice(0, CONVERSATION_FAQ_NAME_MAX);
     const coworker: ConversationFaqSuggestionCoworker = b.facebookCount > b.zaloCount ? 'uy' : 'dy';
     return {
       clusterKey: b.key,
       title,
-      keywords: normalizeFaqKeywords(topPhrases.length > 0 ? topPhrases : [primaryPhrase]),
+      keywords: finalKeywords,
       matchMode: 'contains' as const,
       suggestedReply:
         'Chào anh/chị, cảm ơn anh/chị đã nhắn shop. [Nhập nội dung trả lời cố định cho câu hỏi này rồi bấm Duyệt & bật.]',
@@ -461,7 +541,7 @@ interface FaqSuggestionRow {
   title: string;
   keywords: string[];
   match_mode: string;
-  suggested_reply: string;
+  draft_reply_text: string;
   sample_count: number;
   sample_questions: string[];
   source: string;
@@ -497,7 +577,7 @@ const FAQ_SUGGESTION_COLUMNS = [
   'title',
   'keywords',
   'match_mode',
-  'suggested_reply',
+  'draft_reply_text',
   'sample_count',
   'sample_questions',
   'source',
@@ -539,7 +619,7 @@ function toFaqSuggestionView(row: FaqSuggestionRow): ConversationFaqSuggestionVi
     title: row.title,
     keywords: row.keywords,
     matchMode: row.match_mode === 'exact' ? 'exact' : 'contains',
-    suggestedReply: row.suggested_reply,
+    suggestedReply: row.draft_reply_text,
     sampleCount: row.sample_count,
     sampleQuestions: row.sample_questions,
     source: row.source === 'ai' ? 'ai' : 'deterministic',
@@ -612,18 +692,30 @@ function isDirectReplyWindowClosed(
   return false;
 }
 
-async function readAiKillSwitch(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<{ stopped: boolean }> {
-  const res = await sql<{ stopped: boolean }>`
-    SELECT (
-      ludy_kernel.global_kill_switch_on('ai')
-      OR EXISTS (
-        SELECT 1 FROM ludy_kernel.kill_switch k
-         WHERE k.org_id = ${ctx.orgId}::uuid
-           AND k.released_at IS NULL
-           AND (k.scope = 'org' OR (k.scope = 'module' AND k.target IN ('conversation', 'conversations', 'social')))
-      )
-    ) AS stopped`.execute(ctx.trx);
-  return { stopped: Boolean(res.rows[0]?.stopped) };
+async function readAiMiningGate(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+): Promise<{ stopped: boolean; autoDraft: boolean }> {
+  const [res, setting] = await Promise.all([
+    sql<{ stopped: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.kill_switch k
+           WHERE k.org_id = ${ctx.orgId}::uuid
+             AND k.released_at IS NULL
+             AND (k.scope = 'org' OR (k.scope = 'module' AND k.target IN ('conversation', 'conversations', 'social')))
+        )
+      ) AS stopped`.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_kernel.conversation_setting')
+      .select(['auto_draft'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst(),
+  ]);
+  return {
+    stopped: Boolean(res.rows[0]?.stopped),
+    autoDraft: setting ? setting.auto_draft : true,
+  };
 }
 
 async function mineFaqCandidatesInTx(
@@ -633,8 +725,9 @@ async function mineFaqCandidatesInTx(
   const now = new Date();
   const weekKey = vietnamIsoWeekKey(now);
   const since = new Date(now.getTime() - days * DAY_MS);
+  const dismissedSince = new Date(now.getTime() - 30 * DAY_MS);
 
-  const [existingRules, existingPending, inboundRows] = await Promise.all([
+  const [existingRules, existingPendingOrDismissed, inboundRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_kernel.conversation_faq_rule')
       .select(['keywords'])
@@ -642,9 +735,14 @@ async function mineFaqCandidatesInTx(
       .execute(),
     ctx.trx
       .selectFrom('ludy_kernel.conversation_faq_suggestion')
-      .select(['cluster_key', 'keywords'])
+      .select(['cluster_key', 'status', 'decided_at'])
       .where('org_id', '=', ctx.orgId)
-      .where('status', '=', 'pending')
+      .where((eb) =>
+        eb.or([
+          eb('status', '=', 'pending'),
+          eb.and([eb('status', '=', 'dismissed'), eb('decided_at', '>=', dismissedSince)]),
+        ]),
+      )
       .execute(),
     ctx.trx
       .selectFrom('ludy_kernel.conversation_message as m')
@@ -681,7 +779,7 @@ async function mineFaqCandidatesInTx(
       }
     }
   }
-  const pendingClusterKeys = new Set(existingPending.map((p) => p.cluster_key));
+  const excludedClusterKeys = new Set(existingPendingOrDismissed.map((p) => p.cluster_key));
 
   const clusters = clusterRepeatedQuestions(
     inboundRows.map((row) => ({
@@ -690,7 +788,8 @@ async function mineFaqCandidatesInTx(
       body: row.body,
     })),
     existingNormalized,
-  ).filter((c) => !pendingClusterKeys.has(c.clusterKey));
+    excludedClusterKeys,
+  );
 
   return {
     weekKey,
@@ -704,6 +803,9 @@ async function storeFaqSuggestionsInTx(
   ctx: CommandContext,
   input: z.infer<typeof zConversationFaqSuggestionsStoreInput>,
 ): Promise<{ createdCount: number; suggestions: ConversationFaqSuggestionView[] }> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy:faq_sug:${ctx.orgId}`}, 0))`.execute(
+    ctx.trx,
+  );
   const existingPending = await ctx.trx
     .selectFrom('ludy_kernel.conversation_faq_suggestion')
     .select(['cluster_key'])
@@ -711,9 +813,14 @@ async function storeFaqSuggestionsInTx(
     .where('status', '=', 'pending')
     .execute();
   const pendingKeys = new Set(existingPending.map((r) => r.cluster_key));
+  const remainingSlots = Math.max(0, CONVERSATION_FAQ_SUGGESTIONS_MAX - existingPending.length);
+
+  const windowEnd = ctx.now;
+  const windowStart = new Date(ctx.now.getTime() - input.days * DAY_MS);
 
   const created: FaqSuggestionRow[] = [];
   for (const item of input.items) {
+    if (created.length >= remainingSlots) break;
     if (pendingKeys.has(item.clusterKey)) continue;
     const keywords = normalizeFaqKeywords(item.keywords);
     if (keywords.length === 0) continue;
@@ -728,16 +835,23 @@ async function storeFaqSuggestionsInTx(
         title: item.title.trim().slice(0, CONVERSATION_FAQ_NAME_MAX),
         keywords,
         match_mode: item.matchMode,
-        suggested_reply: item.suggestedReply.trim(),
+        draft_reply_text: item.suggestedReply.trim(),
+        channels: [...CONVERSATION_FAQ_ALLOWED_CHANNELS],
         sample_count: item.sampleCount,
-        sample_questions: item.sampleQuestions.map((q) => scrubFaqMiningText(q)).filter((q) => q !== ''),
+        sample_questions: item.sampleQuestions
+          .map((q) => scrubFaqMiningText(q))
+          .filter((q) => q !== '')
+          .slice(0, CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX),
         source: input.source,
         tainted: true,
         status: 'pending',
+        window_start: windowStart,
+        window_end: windowEnd,
       })
+      .onConflict((oc) => oc.doNothing())
       .returning(FAQ_SUGGESTION_COLUMNS)
-      .executeTakeFirstOrThrow();
-    created.push(inserted as FaqSuggestionRow);
+      .executeTakeFirst();
+    if (inserted) created.push(inserted as FaqSuggestionRow);
   }
 
   const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
@@ -867,7 +981,7 @@ export const conversationFaqTestMatch = defineQuery({
 export const conversationFaqSuggestions = defineQuery({
   name: 'kernel.conversation.faq_suggestions',
   input: z.strictObject({}),
-  access: ALL,
+  access: ADMINS,
   handler: async (ctx): Promise<ConversationFaqSuggestionList> => {
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.conversation_faq_suggestion')
@@ -903,14 +1017,14 @@ export const conversationFaqAiGate = defineQuery({
   name: 'kernel.conversation.faq_ai_gate',
   input: z.strictObject({}),
   access: ADMINS,
-  handler: async (ctx): Promise<{ stopped: boolean }> => readAiKillSwitch(ctx),
+  handler: async (ctx): Promise<{ stopped: boolean; autoDraft: boolean }> => readAiMiningGate(ctx),
 });
 
 export const conversationFaqAiGateSystem = defineQuery({
   name: 'kernel.conversation.faq_ai_gate_system',
   input: z.strictObject({}),
   access: 'system',
-  handler: async (ctx): Promise<{ stopped: boolean }> => readAiKillSwitch(ctx),
+  handler: async (ctx): Promise<{ stopped: boolean; autoDraft: boolean }> => readAiMiningGate(ctx),
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -980,11 +1094,20 @@ export const conversationFaqRuleCreate = defineCommand({
     if (input.enabled && !input.approveNow) {
       throw new DomainError('FAQ_APPROVAL_REQUIRED', 409, 'Hãy duyệt nội dung trả lời tự động trước khi bật quy tắc');
     }
+    if ((input.approveNow || input.enabled) && hasUnfilledFaqPlaceholder(input.replyText)) {
+      throw new DomainError(
+        'FAQ_PLACEHOLDER_UNFILLED',
+        422,
+        'Hãy điền đầy đủ thông tin thay cho phần trong ngoặc vuông [...] trước khi duyệt quy tắc',
+      );
+    }
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy:faq_rule:${ctx.orgId}`}, 0))`.execute(
+      ctx.trx,
+    );
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.conversation_faq_rule')
       .select(['id', 'priority'])
       .where('org_id', '=', ctx.orgId)
-      .forUpdate()
       .execute();
     if (existing.length >= CONVERSATION_FAQ_RULES_MAX) {
       throw new DomainError(
@@ -1013,6 +1136,7 @@ export const conversationFaqRuleCreate = defineCommand({
         approved_by: approvedBy,
         template_key: input.templateKey ?? null,
         created_by: me,
+        updated_by: me,
       })
       .returning(FAQ_RULE_COLUMNS)
       .executeTakeFirstOrThrow();
@@ -1077,6 +1201,13 @@ export const conversationFaqRuleUpdate = defineCommand({
           : 'Hãy duyệt nội dung trả lời tự động trước khi bật quy tắc',
       );
     }
+    if ((input.approveNow === true || input.enabled) && hasUnfilledFaqPlaceholder(input.replyText)) {
+      throw new DomainError(
+        'FAQ_PLACEHOLDER_UNFILLED',
+        422,
+        'Hãy điền đầy đủ thông tin thay cho phần trong ngoặc vuông [...] trước khi duyệt quy tắc',
+      );
+    }
 
     const updated = await ctx.trx
       .updateTable('ludy_kernel.conversation_faq_rule')
@@ -1090,6 +1221,7 @@ export const conversationFaqRuleUpdate = defineCommand({
         enabled: input.enabled,
         approved_at: approvedAt,
         approved_by: approvedBy,
+        updated_by: me,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1137,12 +1269,20 @@ export const conversationFaqRuleApprove = defineCommand({
         'Nội dung trả lời tự động vừa thay đổi, hãy tải lại rồi duyệt',
       );
     }
+    if (hasUnfilledFaqPlaceholder(existing.reply_text)) {
+      throw new DomainError(
+        'FAQ_PLACEHOLDER_UNFILLED',
+        422,
+        'Hãy điền đầy đủ thông tin thay cho phần trong ngoặc vuông [...] trước khi duyệt quy tắc',
+      );
+    }
     const updated = await ctx.trx
       .updateTable('ludy_kernel.conversation_faq_rule')
       .set({
         approved_at: ctx.now,
         approved_by: me,
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        updated_by: me,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1201,6 +1341,7 @@ export const conversationFaqReplyEnqueue = defineCommand({
       .selectFrom('ludy_kernel.conversation')
       .select([
         'id',
+        'channel_connection_id',
         'kind',
         'status',
         'last_seq',
@@ -1212,7 +1353,7 @@ export const conversationFaqReplyEnqueue = defineCommand({
       .where('id', '=', input.conversationId)
       .forUpdate()
       .executeTakeFirst();
-    if (!conversation || conversation.status !== 'new') {
+    if (!conversation || conversation.status !== 'new' || conversation.channel_connection_id !== input.connectionId) {
       return { queued: false, messageId: null, ruleId: null };
     }
 
@@ -1235,13 +1376,13 @@ export const conversationFaqReplyEnqueue = defineCommand({
     const cutoff24h = new Date(ctx.now.getTime() - DAY_MS);
     const [ruleRows, lastHuman, recentHits] = await Promise.all([
       listFaqRuleRows(ctx),
+      // Count ALL non-auto-reply outbound messages (both Ludy members and staff replying directly from Messenger/Zalo OA apps).
       ctx.trx
         .selectFrom('ludy_kernel.conversation_message')
         .select(['sent_at'])
         .where('org_id', '=', ctx.orgId)
         .where('conversation_id', '=', conversation.id)
         .where('direction', '=', 'out')
-        .where('author_kind', '=', 'member')
         .where('is_auto_reply', '=', false)
         .orderBy('sent_at', 'desc')
         .limit(1)
@@ -1398,6 +1539,13 @@ export const conversationFaqSuggestionApprove = defineCommand({
     if (keywords.length === 0) {
       throw new DomainError('FAQ_KEYWORDS_REQUIRED', 422, 'Hãy nhập ít nhất một từ khóa hợp lệ');
     }
+    if (hasUnfilledFaqPlaceholder(input.replyText)) {
+      throw new DomainError(
+        'FAQ_PLACEHOLDER_UNFILLED',
+        422,
+        'Hãy điền đầy đủ thông tin thay cho phần trong ngoặc vuông [...] trước khi duyệt đề xuất',
+      );
+    }
     const suggestion = await ctx.trx
       .selectFrom('ludy_kernel.conversation_faq_suggestion')
       .select(FAQ_SUGGESTION_COLUMNS)
@@ -1412,11 +1560,13 @@ export const conversationFaqSuggestionApprove = defineCommand({
       throw new DomainError('FAQ_SUGGESTION_DECIDED', 409, 'Đề xuất FAQ này đã được xử lý trước đó');
     }
 
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy:faq_rule:${ctx.orgId}`}, 0))`.execute(
+      ctx.trx,
+    );
     const existingRules = await ctx.trx
       .selectFrom('ludy_kernel.conversation_faq_rule')
       .select(['id', 'priority'])
       .where('org_id', '=', ctx.orgId)
-      .forUpdate()
       .execute();
     if (existingRules.length >= CONVERSATION_FAQ_RULES_MAX) {
       throw new DomainError(
@@ -1443,6 +1593,7 @@ export const conversationFaqSuggestionApprove = defineCommand({
         approved_by: me,
         template_key: null,
         created_by: me,
+        updated_by: me,
       })
       .returning(FAQ_RULE_COLUMNS)
       .executeTakeFirstOrThrow();
@@ -1454,6 +1605,7 @@ export const conversationFaqSuggestionApprove = defineCommand({
         approved_rule_id: inserted.id,
         decided_at: ctx.now,
         decided_by: me,
+        updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', suggestion.id)
@@ -1499,6 +1651,7 @@ export const conversationFaqSuggestionDismiss = defineCommand({
         status: 'dismissed',
         decided_at: ctx.now,
         decided_by: me,
+        updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', suggestion.id)

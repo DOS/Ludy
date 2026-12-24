@@ -2407,7 +2407,7 @@ export const zConversationFaqSuggestionDismiss = z.strictObject({
 export type ConversationFaqSuggestionDismissInput = z.infer<typeof zConversationFaqSuggestionDismiss>;
 
 export const zConversationFaqMineCluster = z.strictObject({
-  clusterKey: z.string().min(1).max(160),
+  clusterKey: z.string().trim().min(1).max(120),
   title: z.string().min(1).max(CONVERSATION_FAQ_NAME_MAX),
   keywords: zFaqKeywords,
   matchMode: zFaqMatchMode,
@@ -2428,6 +2428,7 @@ export type ConversationFaqMineCandidatesOutput = z.infer<typeof zConversationFa
 
 export const zConversationFaqSuggestionsStoreInput = z.strictObject({
   weekKey: z.string().regex(/^[0-9]{4}-W[0-9]{2}$/),
+  days: z.number().int().min(1).max(90).default(14),
   source: z.enum(CONVERSATION_FAQ_SUGGESTION_SOURCES),
   items: z.array(zConversationFaqMineCluster).max(10),
 });

@@ -43,74 +43,78 @@ function renderCard(locale: 'vi' | 'en' = 'vi'): string {
   );
 }
 
+function seedCardData() {
+  state.qc.clear();
+  state.qc.setQueryData(['conversations', 'faqSettings'], {
+    enabled: false,
+    cooldownMinutes: 15,
+    humanSilenceMinutes: 60,
+    miningLastWeek: '2026-W52',
+  });
+  state.qc.setQueryData(['conversations', 'faqRules'], {
+    rules: [
+      {
+        id: 'rule-1',
+        name: 'Giờ mở cửa',
+        priority: 10,
+        matchMode: 'contains',
+        keywords: ['giờ mở cửa', 'mấy giờ mở'],
+        replyText: 'Cửa hàng mở cửa từ 08:30 đến 17:30 mỗi ngày.',
+        channels: ['facebook_page', 'zalo_oa'],
+        enabled: true,
+        approved: true,
+        approvedAt: '2026-12-20T00:00:00.000Z',
+        approvedBy: '00000000-0000-4000-8000-000000000001',
+        templateKey: 'hours',
+        createdAt: '2026-12-20T00:00:00.000Z',
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      },
+      {
+        id: 'rule-2',
+        name: 'Phí giao hàng',
+        priority: 20,
+        matchMode: 'contains',
+        keywords: ['phí ship'],
+        replyText: 'Nội thành giao trong ngày.',
+        channels: ['zalo_oa'],
+        enabled: false,
+        approved: false,
+        approvedAt: null,
+        approvedBy: null,
+        templateKey: 'shipping',
+        createdAt: '2026-12-21T00:00:00.000Z',
+        updatedAt: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+  });
+  state.qc.setQueryData(['conversations', 'faqSuggestions'], {
+    suggestions: [
+      {
+        id: 'sug-1',
+        weekKey: '2026-W52',
+        clusterKey: 'bao-hanh',
+        coworker: 'dy',
+        title: 'Chính sách bảo hành',
+        keywords: ['bảo hành', 'đổi trả'],
+        matchMode: 'contains',
+        suggestedReply: 'Sản phẩm được bảo hành [thời gian bảo hành].',
+        sampleCount: 4,
+        sampleQuestions: ['Bảo hành mấy tháng vậy shop?'],
+        source: 'deterministic',
+        tainted: true,
+        status: 'pending',
+        approvedRuleId: null,
+        decidedAt: null,
+        decidedBy: null,
+        createdAt: '2026-12-23T00:00:00.000Z',
+      },
+    ],
+  });
+}
+
 describe('ConversationFaqCard (#12306)', () => {
   it('renders OFF-by-default settings, starter templates, rule list, live test-match, and Uy/Dy tainted suggestions without coworker chat buttons', () => {
-    state.qc.clear();
-    state.qc.setQueryData(['conversations', 'faqSettings'], {
-      enabled: false,
-      cooldownMinutes: 15,
-      humanSilenceMinutes: 60,
-      miningLastWeek: '2026-W52',
-    });
-    state.qc.setQueryData(['conversations', 'faqRules'], {
-      rules: [
-        {
-          id: 'rule-1',
-          name: 'Giờ mở cửa',
-          priority: 10,
-          matchMode: 'contains',
-          keywords: ['giờ mở cửa', 'mấy giờ mở'],
-          replyText: 'Cửa hàng mở cửa từ 08:30 đến 17:30 mỗi ngày.',
-          channels: ['facebook_page', 'zalo_oa'],
-          enabled: true,
-          approved: true,
-          approvedAt: '2026-12-20T00:00:00.000Z',
-          approvedBy: '00000000-0000-4000-8000-000000000001',
-          templateKey: 'hours',
-          createdAt: '2026-12-20T00:00:00.000Z',
-          updatedAt: '2026-12-20T00:00:00.000Z',
-        },
-        {
-          id: 'rule-2',
-          name: 'Phí giao hàng',
-          priority: 20,
-          matchMode: 'contains',
-          keywords: ['phí ship'],
-          replyText: 'Nội thành giao trong ngày.',
-          channels: ['zalo_oa'],
-          enabled: false,
-          approved: false,
-          approvedAt: null,
-          approvedBy: null,
-          templateKey: 'shipping',
-          createdAt: '2026-12-21T00:00:00.000Z',
-          updatedAt: '2026-12-21T00:00:00.000Z',
-        },
-      ],
-    });
-    state.qc.setQueryData(['conversations', 'faqSuggestions'], {
-      suggestions: [
-        {
-          id: 'sug-1',
-          weekKey: '2026-W52',
-          clusterKey: 'bao-hanh',
-          coworker: 'dy',
-          title: 'Chính sách bảo hành',
-          keywords: ['bảo hành', 'đổi trả'],
-          matchMode: 'contains',
-          suggestedReply: 'Sản phẩm được bảo hành [thời gian bảo hành].',
-          sampleCount: 4,
-          sampleQuestions: ['Bảo hành mấy tháng vậy shop?'],
-          source: 'deterministic',
-          tainted: true,
-          status: 'pending',
-          approvedRuleId: null,
-          decidedAt: null,
-          decidedBy: null,
-          createdAt: '2026-12-23T00:00:00.000Z',
-        },
-      ],
-    });
+    seedCardData();
 
     const html = renderCard('vi');
     expect(html).toContain('data-testid="conversation-faq"');
@@ -123,7 +127,8 @@ describe('ConversationFaqCard (#12306)', () => {
     expect(html).toContain('data-testid="conversation-faq-test"');
     expect(html).toContain('data-testid="conversation-faq-suggestion-item"');
     expect(html).toContain('Chính sách bảo hành');
-    expect(html).toContain('Đề xuất chờ duyệt');
+    expect(html).toContain('Chờ chủ shop duyệt');
+    expect(html).toContain('thay thế các chỗ trống trong dấu [ ]');
     // Vy is the sole user-facing chat/Q&A interface: zero coworker chat buttons.
     expect(html).not.toContain('Hỏi Uy');
     expect(html).not.toContain('Hỏi Dy');
@@ -132,10 +137,12 @@ describe('ConversationFaqCard (#12306)', () => {
   });
 
   it('renders cleanly in English locale', () => {
+    seedCardData();
     const html = renderCard('en');
-    expect(html).toContain('Fixed FAQ auto-replies');
-    expect(html).toContain('Repeated-question FAQ suggestions (Uy / Dy)');
-    expect(html).toContain('Pending review');
+    expect(html).toContain('Keyword &amp; FAQ auto-replies');
+    expect(html).toContain('Uy / Dy weekly repeated-question FAQ suggestions');
+    expect(html).toContain('Owner approval required');
+    expect(html).toContain('Replace every [placeholder]');
     expect(html).not.toContain('Ask Uy');
     expect(html).not.toContain('Ask Dy');
   });

@@ -160,11 +160,11 @@ export function validateInboxFaqMiningOutput(
     const title = cleanPlain(item.title);
     const suggestedReply = cleanPlain(item.suggestedReply);
     if (!title || !suggestedReply) return { kind: 'refused', code: 'EMPTY' };
-    if ([...title].length > INBOX_FAQ_MINING_TITLE_MAX || [...suggestedReply].length > INBOX_FAQ_MINING_REPLY_MAX) {
-      return { kind: 'refused', code: 'TOO_LONG' };
-    }
     if (isUnsafeFaqText(title) || isUnsafeFaqText(suggestedReply)) {
       return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
+    }
+    if ([...title].length > INBOX_FAQ_MINING_TITLE_MAX || [...suggestedReply].length > INBOX_FAQ_MINING_REPLY_MAX) {
+      return { kind: 'refused', code: 'TOO_LONG' };
     }
 
     const keywords: string[] = [];
@@ -172,11 +172,11 @@ export function validateInboxFaqMiningOutput(
     for (const rawKw of item.keywords) {
       const kw = cleanPlain(rawKw);
       if (!kw) continue;
-      if ([...kw].length > INBOX_FAQ_MINING_KEYWORD_MAX) {
-        return { kind: 'refused', code: 'TOO_LONG' };
-      }
       if (isUnsafeFaqText(kw)) {
         return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
+      }
+      if ([...kw].length > INBOX_FAQ_MINING_KEYWORD_MAX) {
+        return { kind: 'refused', code: 'TOO_LONG' };
       }
       const lower = kw.toLowerCase();
       if (!seenKw.has(lower)) {

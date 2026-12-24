@@ -21749,6 +21749,7 @@ export const en = {
       sampleQuestionsLabel: 'PII-scrubbed sample questions:',
       approveSuggestion: 'Approve & create rule',
       dismissSuggestion: 'Dismiss',
+      placeholderHint: 'Replace every [placeholder] with your real store details before approving.',
     },
     routing: {
       title: 'Inbox auto-assignment',
@@ -49754,6 +49755,7 @@ export const en = {
       AWAY_REPLY_TEXT_CHANGED: 'The away message text changed; reload and approve again',
       FAQ_KEYWORDS_REQUIRED: 'Enter at least one valid keyword for the FAQ rule',
       FAQ_APPROVAL_REQUIRED: 'Approve the fixed reply text before enabling this FAQ rule',
+      FAQ_PLACEHOLDER_UNFILLED: 'Replace every [placeholder] with real store details before approving this FAQ reply',
       FAQ_RULE_LIMIT: 'Each organization keeps at most 50 FAQ auto-reply rules',
       FAQ_REPLY_TEXT_CHANGED: 'The FAQ reply text changed; reload and approve again',
       FAQ_SUGGESTION_DECIDED: 'This FAQ suggestion has already been decided',

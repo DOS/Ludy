@@ -159,20 +159,40 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     expect(draftRule.approved).toBe(false);
     expect(draftRule.enabled).toBe(false);
 
-    // Enabling without approval is refused 422.
+    // Enabling without approval is refused 409.
     await expect(
       rt.execute(
         'kernel.conversation.faq_rule_update',
         {
           id: draftRule.id,
           name: draftRule.name,
+          priority: draftRule.priority,
+          matchMode: draftRule.matchMode,
           keywords: draftRule.keywords,
           replyText: draftRule.replyText,
+          channels: draftRule.channels,
           enabled: true,
         },
         { actor: asUser(o.owner), orgId: o.orgId },
       ),
-    ).rejects.toMatchObject({ code: 'FAQ_APPROVAL_REQUIRED', status: 422 });
+    ).rejects.toMatchObject({ code: 'FAQ_APPROVAL_REQUIRED', status: 409 });
+
+    // Approving a rule with an unfilled [placeholder] is refused 422.
+    await expect(
+      rt.execute(
+        'kernel.conversation.faq_rule_create',
+        {
+          name: 'Mẫu chưa điền',
+          keywords: ['địa chỉ'],
+          matchMode: 'contains',
+          replyText: 'Cửa hàng ở [địa chỉ cửa hàng].',
+          channels: ['facebook_page', 'zalo_oa'],
+          approveNow: true,
+          enabled: true,
+        },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FAQ_PLACEHOLDER_UNFILLED', status: 422 });
 
     // Approving with mismatched text is refused 409.
     await expect(
@@ -199,7 +219,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
       { messageText: 'Shop may gio mo cua vay?', channel: 'facebook_page' },
       { actor: asUser(o.member), orgId: o.orgId },
     );
-    expect(previewOff).toMatchObject({ matched: true, wouldSend: false, skipReason: 'global_disabled', ruleId: draftRule.id });
+    expect(previewOff).toMatchObject({ matched: true, wouldSend: false, skipReason: 'faq_disabled', ruleId: draftRule.id });
 
     await rt.execute(
       'kernel.conversation.faq_settings_set',
@@ -219,8 +239,12 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
       {
         id: draftRule.id,
         name: draftRule.name,
+        priority: draftRule.priority,
+        matchMode: draftRule.matchMode,
         keywords: draftRule.keywords,
         replyText: 'Cửa hàng mở từ 09:00 đến 18:00 mỗi ngày.',
+        channels: draftRule.channels,
+        enabled: false,
         approveNow: false,
       },
       { actor: asUser(o.owner), orgId: o.orgId },
@@ -272,7 +296,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
       "SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'fb-faq-1'",
       [o.orgId],
     );
-    const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { id: conv!.id }, { actor: asUser(o.owner), orgId: o.orgId });
+    const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: conv!.id }, { actor: asUser(o.owner), orgId: o.orgId });
     // Exactly 1 outbound auto-reply (FAQ), NOT 2 (away auto-reply was suppressed).
     const autoMsgs = detail.messages.filter((m) => m.isAutoReply);
     expect(autoMsgs).toHaveLength(1);
@@ -293,7 +317,7 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
       "SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'zalo-away-1'",
       [o.orgId],
     );
-    const awayDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { id: awayConv!.id }, { actor: asUser(o.owner), orgId: o.orgId });
+    const awayDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: awayConv!.id }, { actor: asUser(o.owner), orgId: o.orgId });
     const awayAuto = awayDetail.messages.filter((m) => m.isAutoReply);
     expect(awayAuto).toHaveLength(1);
     expect(awayAuto[0]).toMatchObject({
@@ -301,6 +325,34 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
       autoReplyKind: 'away',
       autoReplyRuleId: null,
     });
+
+    // Platform-side human reply (direction='out', author_kind='system', is_auto_reply=false) suppresses FAQ auto-reply inside humanSilenceMinutes.
+    await ingestWithAutoReplies(o.orgId, {
+      connectionId: o.fb,
+      events: [
+        { kind: 'direct', threadId: 'fb-human-silence', messageId: 'm-hs-out', direction: 'out', contact: { id: 'fb-human-silence' }, text: 'Chào anh/chị, shop đang hỗ trợ đây ạ.', at: nowIso },
+      ],
+    });
+    await ingestWithAutoReplies(o.orgId, {
+      connectionId: o.fb,
+      events: [
+        { kind: 'direct', threadId: 'fb-human-silence', messageId: 'm-hs-in', direction: 'in', contact: { id: 'fb-human-silence' }, text: 'Cho mình hỏi phí ship ạ?', at: nowIso },
+      ],
+    });
+    const [hsConv] = await rows<{ id: string }>(
+      "SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'fb-human-silence'",
+      [o.orgId],
+    );
+    const hsDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: hsConv!.id }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(hsDetail.messages.filter((m) => m.isAutoReply)).toHaveLength(0);
+
+    // Deleting a rule that already fired cleanly sets conversation_message.auto_reply_rule_id = NULL without touching org_id.
+    await rt.execute('kernel.conversation.faq_rule_delete', { id: rule.id }, { actor: asUser(o.owner), orgId: o.orgId });
+    const detailAfterDelete = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: conv!.id }, { actor: asUser(o.owner), orgId: o.orgId });
+    const autoAfterDelete = detailAfterDelete.messages.filter((m) => m.isAutoReply);
+    expect(autoAfterDelete).toHaveLength(1);
+    expect(autoAfterDelete[0]?.autoReplyRuleId).toBeNull();
+    expect(autoAfterDelete[0]?.autoReplyKind).toBe('faq');
   });
 
   it('mines repeated questions deterministically with AI off, supports AI refinement, and converts approved suggestion into an active rule', async () => {
@@ -337,8 +389,25 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     expect(detRes.suggestions[0]?.tainted).toBe(true);
     expect(detRes.suggestions[0]?.status).toBe('pending');
 
-    // 2. Owner reviews, edits, and approves suggestion -> creates approved enabled FAQ rule.
+    // 2. Approving a suggestion with an unfilled [placeholder] is refused 422.
     const suggestion = detRes.suggestions[0]!;
+    await expect(
+      rt.execute(
+        'kernel.conversation.faq_suggestion_approve',
+        {
+          id: suggestion.id,
+          name: 'Chính sách bảo hành',
+          keywords: ['bảo hành', 'bao hanh'],
+          matchMode: 'contains',
+          replyText: 'Sản phẩm được bảo hành [thời gian bảo hành].',
+          channels: ['facebook_page', 'zalo_oa'],
+          enabled: true,
+        },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FAQ_PLACEHOLDER_UNFILLED', status: 422 });
+
+    // Owner replaces placeholder and approves suggestion -> creates approved enabled FAQ rule.
     const approvedRule = await rt.execute<ConversationFaqRuleView>(
       'kernel.conversation.faq_suggestion_approve',
       {
@@ -361,7 +430,56 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     const rulesAfter = await rt.query<ConversationFaqRuleList>('kernel.conversation.faq_rules', {}, { actor: asUser(o.owner), orgId: o.orgId });
     expect(rulesAfter.rules.some((r) => r.id === approvedRule.id)).toBe(true);
 
-    // 3. Weekly sweep via worker definer runs cleanly with mocked AI refiner.
+    // 3. Respects conversation_setting.auto_draft = false: skips AI refiner while still producing deterministic suggestions,
+    // and dismissing a suggestion excludes that cluster from subsequent scans.
+    for (const [idx, text] of [
+      'Cửa hàng có xuất hóa đơn VAT không shop?',
+      'Cho hỏi shop có xuất hóa đơn VAT không ạ?',
+    ].entries()) {
+      await worker.execute(
+        'kernel.conversation.ingest',
+        {
+          connectionId: o.fb,
+          events: [{ kind: 'direct', threadId: `fb-vat-${idx}`, messageId: `m-vat-${idx}`, direction: 'in', contact: { id: `c-vat-${idx}` }, text, at: nowIso }],
+        },
+        { actor: SYSTEM, orgId: o.orgId },
+      );
+    }
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_setting (org_id, auto_draft)
+       VALUES ($1, false)
+       ON CONFLICT (org_id) DO UPDATE SET auto_draft = false`,
+      [o.orgId],
+    );
+    let minerCalled = 0;
+    const autoDraftOffRes = await runConversationFaqMiningForOrg({
+      runtime: rt,
+      orgId: o.orgId,
+      actor: asUser(o.owner),
+      days: 14,
+      miner: async () => {
+        minerCalled += 1;
+        return { kind: 'ok', suggestions: [] };
+      },
+    });
+    expect(minerCalled).toBe(0);
+    expect(autoDraftOffRes.status).toBe('ai_off_deterministic');
+    expect(autoDraftOffRes.createdCount).toBeGreaterThanOrEqual(1);
+
+    const vatSuggestion = autoDraftOffRes.suggestions[0]!;
+    await rt.execute('kernel.conversation.faq_suggestion_dismiss', { id: vatSuggestion.id }, { actor: asUser(o.owner), orgId: o.orgId });
+    const rescanAfterDismiss = await runConversationFaqMiningForOrg({
+      runtime: rt,
+      orgId: o.orgId,
+      actor: asUser(o.owner),
+      days: 14,
+      miner: null,
+    });
+    expect(rescanAfterDismiss.suggestions.some((s) => s.clusterKey === vatSuggestion.clusterKey)).toBe(false);
+
+    // 4. Weekly sweep via worker definer runs cleanly with mocked AI refiner.
+    await rows('UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1', [o.orgId]);
     const sweepRes = await sweepConversationFaqMining({
       runtime: worker,
       workerDb,
