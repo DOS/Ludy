@@ -170,6 +170,7 @@ export type ProjectViewMode =
   | 'analytics'
   | 'portal'
   | 'proofs'
+  | 'site_logs'
   | 'snags_warranty'
   | 'notes'
   | 'automations';
@@ -187,6 +188,7 @@ const PROJECT_VIEW_MODES = new Set<ProjectViewMode>([
   'analytics',
   'portal',
   'proofs',
+  'site_logs',
   'snags_warranty',
   'notes',
   'automations',

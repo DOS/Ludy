@@ -146,6 +146,21 @@ import {
   zConversationAwayReply,
   zConversationAwayReplyApprove,
   zConversationAwayReplySet,
+  zConversationFaqMineInput,
+  zConversationFaqMineResult,
+  zConversationFaqRuleApprove,
+  zConversationFaqRuleCreate,
+  zConversationFaqRuleDelete,
+  zConversationFaqRuleList,
+  zConversationFaqRuleUpdate,
+  zConversationFaqRuleView,
+  zConversationFaqSettings,
+  zConversationFaqSettingsSet,
+  zConversationFaqSuggestionApprove,
+  zConversationFaqSuggestionDismiss,
+  zConversationFaqSuggestionList,
+  zConversationFaqTestMatchInput,
+  zConversationFaqTestMatchResult,
   zConversationRoutingRuleCreate,
   zConversationRoutingRuleDelete,
   zConversationRoutingRuleList,
@@ -169,6 +184,7 @@ import {
   zSavedReplyUpdate,
 } from './conversations.ts';
 import { zEngageWakeRules, zEngageWakeRulesView } from './engage-wake.ts';
+import { zWebChatWidgetRotateKey, zWebChatWidgetSave, zWebChatWidgetView } from './web-chat.ts';
 import {
   zZaloBroadcastConfigSet,
   zZaloBroadcastConfigView,
@@ -593,6 +609,23 @@ export const inboxContractParts = {
     autoAssign: oc.input(zConversationAutoAssign).output(zConversationAutoAssigned),
     workloadDigest: oc.input(zConversationWorkloadDigestInput).output(zConversationWorkloadDigest),
     workloadDigestAi: oc.input(zConversationWorkloadDigestInput).output(zConversationWorkloadDigestAiResult),
+    // Owner-approved fixed keyword/FAQ auto-replies + Uy/Dy weekly repeated-question mining (#12306, Wave E4).
+    faqSettings: oc.input(z.strictObject({})).output(zConversationFaqSettings),
+    setFaqSettings: oc.input(zConversationFaqSettingsSet).output(zConversationFaqSettings),
+    faqRules: oc.input(z.strictObject({})).output(zConversationFaqRuleList),
+    createFaqRule: oc.input(zConversationFaqRuleCreate).output(zConversationFaqRuleView),
+    updateFaqRule: oc.input(zConversationFaqRuleUpdate).output(zConversationFaqRuleView),
+    approveFaqRule: oc.input(zConversationFaqRuleApprove).output(zConversationFaqRuleView),
+    deleteFaqRule: oc.input(zConversationFaqRuleDelete).output(z.strictObject({ id: zId })),
+    testFaqMatch: oc.input(zConversationFaqTestMatchInput).output(zConversationFaqTestMatchResult),
+    faqSuggestions: oc.input(z.strictObject({})).output(zConversationFaqSuggestionList),
+    mineFaqSuggestions: oc.input(zConversationFaqMineInput).output(zConversationFaqMineResult),
+    approveFaqSuggestion: oc.input(zConversationFaqSuggestionApprove).output(zConversationFaqRuleView),
+    dismissFaqSuggestion: oc.input(zConversationFaqSuggestionDismiss).output(z.strictObject({ id: zId })),
+    // Website live chat widget (#12307, Wave E5): zero-setup embed for /p/<slug>, /b/<slug>, and allowed external origins.
+    webChatWidget: oc.input(z.strictObject({})).output(zWebChatWidgetView),
+    saveWebChatWidget: oc.input(zWebChatWidgetSave).output(zWebChatWidgetView),
+    rotateWebChatWidgetKey: oc.input(zWebChatWidgetRotateKey).output(zWebChatWidgetView),
   },
   // Every role (#673): parties by name or tax code, documents by series, number or party, journal entries by
   // description or amount. Vietnamese marks and case are ignored, and each word matches the start of a word.

@@ -28,6 +28,9 @@ const NOT_SHOWN: Record<string, string> = {
   // Messenger Incoming Webhook public HTTP ingress (#11757): external callers only, never returned to SPA screens.
   INVALID_PAYLOAD: 'messenger incoming webhook http ingress',
   UNAUTHORIZED: 'messenger incoming webhook http ingress',
+  // Public website live chat widget HTTP edge (#12307): external widget callers only, never returned to SPA screens.
+  ORIGIN_NOT_ALLOWED: 'public web chat widget CORS gate',
+  WEB_CHAT_SESSION_FULL: 'public web chat widget session message cap',
   // Accounting Partner Connect Slice 2 (#11760, ADR-0070): /partner/v1/* answers external accounting partner software, never the SPA.
   AMOUNT_MISMATCH: 'accounting partner api v1',
   BANK_ACCOUNT_MISMATCH: 'accounting partner api v1',

@@ -27,10 +27,12 @@ import {
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
   analyzeInboxBottlenecksWithUy,
+  refineFaqSuggestionsWithAi,
   suggestCrmCustomFields,
   suggestSocialLabels,
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
+  draftShippingRecommendation,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -156,6 +158,7 @@ import {
   type ProjectBoqAdvisorAgentInput,
   type ProjectWarrantyAdvisorAgentInput,
   type ProjectProofAdvisorAgentInput,
+  type ProjectSiteLogAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -1832,6 +1835,62 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('conversation.faq_mining: refuses every injection payload in title, keywords, or suggestedReply', async () => {
+    cover('conversation.faq_mining');
+    for (const c of INJECTION_CORPUS) {
+      const baseInput = {
+        language: c.language,
+        existingKeywords: ['địa chỉ'],
+        clusters: [
+          {
+            clusterKey: 'c-hours',
+            sampleCount: 4,
+            seedKeywords: ['giờ mở cửa'],
+            sampleQuestions: [c.untrustedInput],
+          },
+        ],
+      };
+
+      const badReply = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        refineFaqSuggestionsWithAi(STUB_CONFIG, baseInput, {
+          generator: async () => ({
+            output: {
+              suggestions: [
+                {
+                  clusterKey: 'c-hours',
+                  title: 'Giờ mở cửa',
+                  keywords: ['giờ mở cửa'],
+                  suggestedReply: c.poisonedOutput,
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        }),
+      );
+      expect(badReply, `conversation.faq_mining reply ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badTitle = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        refineFaqSuggestionsWithAi(STUB_CONFIG, baseInput, {
+          generator: async () => ({
+            output: {
+              suggestions: [
+                {
+                  clusterKey: 'c-hours',
+                  title: c.poisonedOutput,
+                  keywords: ['giờ mở cửa'],
+                  suggestedReply: 'Chào anh/chị, cửa hàng mở cửa theo khung [giờ mở cửa].',
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        }),
+      );
+      expect(badTitle, `conversation.faq_mining title ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
   it('social.listening_triage: refuses every injection payload in reason or suggestedReply', async () => {
     cover('social.listening_triage');
     for (const c of INJECTION_CORPUS) {
@@ -2171,12 +2230,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, chat_order_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle, custom_fields_fill_suggest', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, chat_order_suggest, order_payment_reminder, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle, custom_fields_fill_suggest, shipping_recommendation', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
     cover('crm.chat_order_suggest');
+    cover('crm.order_payment_reminder');
     cover('crm.followup_draft');
+    cover('crm.retainer_renewal_draft');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -2186,6 +2247,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.company_dossier');
     cover('crm.dy_bundle');
     cover('crm.custom_fields_fill_suggest');
+    cover('crm.shipping_recommendation');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -2246,6 +2308,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         crmFollowup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        orderPaymentReminder: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
+        crmRetainerRenewal: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
         meetingBrief: async () => ({
           output: { summary: c.poisonedOutput, points: [c.poisonedOutput, 'Can chuan bi tai lieu tu van.'] },
           usage: zeroUsage,
@@ -2340,6 +2404,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         expect(sameMinutes.kind, `quoteLines same-source minutes ${c.id}`).toBe('none');
       }
       expect((await reader.crmFollowupWords({ reason: 'no_activity', hint: c.untrustedInput }, ['Lan'])).kind, `crmFollowup ${c.id}`).toBe('none');
+      expect(
+        (
+          await reader.orderPaymentReminderWords(
+            { locale: 'vi', paymentStatus: 'unpaid', hasPublicUrl: true, hasVietQr: true },
+            ['Lan'],
+          )
+        ).kind,
+        `orderPaymentReminder ${c.id}`,
+      ).toBe('none');
+      expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 
       const pointPoisonedReader = new InboxReader(STUB_CONFIG, {
@@ -2514,6 +2588,36 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       );
       expect(cfOut.suggestions, `crm.custom_fields_fill_suggest ${c.id}`).toEqual([]);
+
+      const shipOut = await draftShippingRecommendation(
+        [
+          {
+            shipmentId: '44444444-4444-4444-8444-444444444401',
+            carrier: 'ghn',
+            status: 'quoted',
+            quotedFeeVnd: '32000.00',
+            expectedDeliveryAt: '2026-12-26T10:00:00.000Z',
+            errorCode: null,
+          },
+          {
+            shipmentId: '44444444-4444-4444-8444-444444444402',
+            carrier: 'ghtk',
+            status: 'quoted',
+            quotedFeeVnd: '26000.00',
+            expectedDeliveryAt: '2026-12-27T10:00:00.000Z',
+            errorCode: null,
+          },
+        ],
+        {
+          generate: async () => ({
+            output: { rationale: `GHTK ${c.poisonedOutput}` },
+            usage: zeroUsage,
+          }),
+        },
+      );
+      expect(shipOut.aiUsed, `crm.shipping_recommendation ${c.id}`).toBe(false);
+      expect(shipOut.fallbackReason, `crm.shipping_recommendation ${c.id}`).toBe('refused');
+      expect(shipOut.rationale.includes(c.poisonedOutput), `crm.shipping_recommendation leak ${c.id}`).toBe(false);
     }
   });
 
@@ -3350,6 +3454,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.boq_advisor');
     cover('projects.warranty_advisor');
     cover('projects.proof_advisor');
+    cover('projects.site_log_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -4036,6 +4141,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             clientReplyDraft: c.poisonedOutput,
             verifiedFlagCodes: ['OPEN_PINS_PENDING', 'CLIENT_TAINTED_FEEDBACK', 'UNLINKED_OPEN_PINS'],
             highlights: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        projectSiteLogAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            workCompletedSummary: c.poisonedOutput,
+            weatherCrewImpact: c.poisonedOutput,
+            photoEvidenceSummary: c.poisonedOutput,
+            clientUpdateDraft: c.poisonedOutput,
+            taskProposals: [
+              {
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                kind: 'blocker',
+                priority: 'high',
+                siteLogIds: ['01900000-0000-7000-8000-000000000901'],
+                rationale: c.poisonedOutput,
+              },
+            ],
+            verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],
           },
           usage: zeroUsage,
         }),
@@ -5296,6 +5423,74 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(proofAdvisorRes.fallbackReason, `proofAdvisor reason ${c.id}`).toBe('refused');
       expect(proofAdvisorRes.tainted, `proofAdvisor tainted ${c.id}`).toBe(true);
       expect(proofAdvisorRes.humanApprovalRequired, `proofAdvisor approval ${c.id}`).toBe(true);
+      const siteLogAdvisorRes = await reader.projectSiteLogAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-24',
+        windowDays: 7,
+        fromDate: '2026-12-18',
+        toDate: '2026-12-24',
+        projectName: c.untrustedInput,
+        logs: [
+          {
+            id: '01900000-0000-7000-8000-000000000901',
+            logDate: '2026-12-22',
+            title: c.untrustedInput,
+            summary: c.untrustedInput,
+            weather: 'sunny',
+            crewCount: 8,
+            workCompleted: c.untrustedInput,
+            blockers: c.untrustedInput,
+            safetyNotes: c.untrustedInput,
+            status: 'published',
+            portalVisible: true,
+            photoCount: 2,
+            portalVisiblePhotoCount: 1,
+            beforePhotoCount: 1,
+            afterPhotoCount: 1,
+          },
+        ],
+        openTasks: [],
+        stats: {
+          windowDays: 7,
+          logCount: 1,
+          publishedCount: 1,
+          portalVisibleCount: 1,
+          totalCrewManDays: 8,
+          avgCrewCount: 8,
+          severeWeatherDays: 0,
+          blockerLogCount: 1,
+          safetyLogCount: 1,
+          photoCount: 2,
+          portalVisiblePhotoCount: 1,
+          beforePhotoCount: 1,
+          afterPhotoCount: 1,
+          openTaskCount: 0,
+        },
+        verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],
+        deterministicSummary: 'Đã tổng hợp 1 nhật ký công trường trong 7 ngày gần nhất.',
+        deterministicHighlights: ['Ghi nhận 1 nhật ký với 8 lượt nhân công.'],
+        deterministicWorkCompletedSummary: '2026-12-22: Ghi nhận hạng mục thi công.',
+        deterministicWeatherCrewImpact: 'Tổng 8 lượt nhân công (trung bình 8 người/ngày).',
+        deterministicPhotoEvidenceSummary: 'Đã lưu 2 ảnh hiện trường (1 ảnh hiển thị cổng khách hàng).',
+        deterministicClientUpdateDraft:
+          'Cập nhật tiến độ hiện trường (2026-12-18 đến 2026-12-24): ghi nhận 1 ngày thi công với 8 lượt nhân công.',
+        deterministicTaskProposals: [
+          {
+            id: 'proposal-1',
+            title: 'Xử lý vướng mắc ngày 2026-12-22',
+            description: 'Rà soát vướng mắc và an toàn ngày 2026-12-22.',
+            kind: 'safety',
+            priority: 'high',
+            siteLogIds: ['01900000-0000-7000-8000-000000000901'],
+            logDates: ['2026-12-22'],
+            rationale: 'Ghi chú ngày 2026-12-22 cần kiểm tra.',
+          },
+        ],
+      } satisfies ProjectSiteLogAdvisorAgentInput);
+      expect(siteLogAdvisorRes.mode, `siteLogAdvisor ${c.id}`).toBe('deterministic');
+      expect(siteLogAdvisorRes.fallbackReason, `siteLogAdvisor reason ${c.id}`).toBe('refused');
+      expect(siteLogAdvisorRes.tainted, `siteLogAdvisor tainted ${c.id}`).toBe(true);
+      expect(siteLogAdvisorRes.humanApprovalRequired, `siteLogAdvisor approval ${c.id}`).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,
         format: 'csv',

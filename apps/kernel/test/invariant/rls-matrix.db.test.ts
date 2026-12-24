@@ -114,7 +114,7 @@ const MACHINERY = new Set([
   'ludy_kernel.refusal_tally',
   // The wrapped data key of one person as an org knows them (ADR-0017, #2640): definer-only, like ludy_kernel.credential.
   'ludy_kernel.subject_key',
-  // #12307 (Wave E5, Batch 95 main Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (token_sha256):
+  // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (token_sha256):
   // reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_kernel.web_chat_session',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
@@ -203,11 +203,11 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_daily_usage graduated to active MACHINERY RLS checks.
   // #11938 Step 0 -> Step 1: ludy_crm.pipeline graduated to active RLS checks.
   // #12122 (Wave D2, graduated from Step 0 #12140): ludy_crm.custom_field_definition and ludy_crm.custom_field_value graduated to active RLS checks.
-  // #12304 (Wave E2, Batch 95 main Step 0): recurring CRM retainers and per-cycle auto-renewal tracking (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their tables.
-  'ludy_crm.retainer',
-  'ludy_crm.retainer_cycle',
-  // #12303 (Wave E1, Batch 95 main Step 0): public capability-token link table for confirmed Sales Order tracking/payment page (/-/order#<token>); SHA-256 token hash only, column-level UPDATE (revoked_at, revoked_by), RESTRICTIVE insert/update policies. Lands before its migration.
-  'ludy_crm.sales_order_link',
+  // #12304 (Wave E2, graduated from Step 0 #12317): ludy_crm.retainer and ludy_crm.retainer_cycle graduated to active RLS checks.
+  // #12303 (Wave E1, graduated from Step 0 #12323): ludy_crm.sales_order_link graduated to active RLS checks.
+  // #12387 (Wave F1, Step 0): CRM/Marketing promo codes and atomic quote/order redemptions. Land before their migration.
+  'ludy_crm.promo_code',
+  'ludy_crm.promo_redemption',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -265,13 +265,8 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
-  // #12306 (Wave E4, Batch 95 main Step 0): org-scoped deterministic Inbox FAQ auto-reply rules, per-conversation/rule cooldown hit log, and tainted Uy/Dy repeated-question suggestions (user/system read; owner/admin or system write). Land before their migration.
-  'ludy_kernel.conversation_faq_hit',
-  'ludy_kernel.conversation_faq_rule',
-  'ludy_kernel.conversation_faq_suggestion',
-  // #12307 (Wave E5, Batch 95 main Step 0): website live chat widget configuration (user/system read; owner/admin or system write) and definer-only visitor sessions (MACHINERY). Land before their tables.
-  'ludy_kernel.web_chat_session',
-  'ludy_kernel.web_chat_widget',
+  // #12306 (Wave E4, Step 0 #12319 -> Step 1): ludy_kernel.conversation_faq_hit, ludy_kernel.conversation_faq_rule, and ludy_kernel.conversation_faq_suggestion graduated to active RLS checks.
+  // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_session (MACHINERY) and ludy_kernel.web_chat_widget graduated to active RLS checks.
   // #12196 (Phase A2, Step 0 #12197 -> Step 1): ludy_kernel.member_nav_prefs graduated to active RLS checks.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
@@ -308,9 +303,10 @@ const PENDING_TABLES = new Set<string>([
   // #11763 Step 0 (#11746) -> Slice 1 (Wave 37A): ludy_projects.project_budget_line graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11829 Step 0 (#11799) -> Slice 1 (Wave 37C): ludy_projects.project_snag and ludy_projects.project_warranty graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_warranty).
   // #12078 Step 0 (#12051) -> Slice 1 (Wave 38A): ludy_projects.project_deliverable_proof, project_deliverable_proof_revision, and project_deliverable_proof_pin graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
-  // #12301 (Projects Wave 39B, Batch 95 main Step 0): per-project daily site logs and before/after progress photos under #2604 project_visibility + user/system read + briefing_sealed_closed. Land before their tables.
-  'ludy_projects.project_site_log',
-  'ludy_projects.project_site_log_photo',
+  // #12328 Step 0 (#12301) -> Slice 1 (Wave 39B): ludy_projects.project_site_log and project_site_log_photo graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
+  // #12380 (Projects Wave 40B Step 0): subcontractor work packages and progress acceptance certificates. Land before their tables.
+  'ludy_projects.project_subcontract',
+  'ludy_projects.project_subcontract_cert',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -608,6 +604,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_site_log', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-project daily site logs, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_site_log_photo', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-site-log before/after progress photos, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_snag', () => 'false'], // Projects Wave 37C Step 0 (#11799); per-project defect snags, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_subcontract', () => 'false'], // Projects Wave 40B Step 0 (#12380); per-project subcontractor work packages, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_subcontract_cert', () => 'false'], // Projects Wave 40B Step 0 (#12380); per-subcontract progress acceptance certificates, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_field_value', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_warranty', () => 'false'], // Projects Wave 37C Step 0 (#11799); per-project handover warranties, read in user and system contexts only, agent contexts read none.
@@ -1070,6 +1068,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_site_log',
   'ludy_projects.project_site_log_photo',
   'ludy_projects.project_snag',
+  'ludy_projects.project_subcontract',
+  'ludy_projects.project_subcontract_cert',
   'ludy_projects.project_task_field_value',
   'ludy_projects.project_task_label',
   'ludy_projects.project_warranty',
@@ -1098,6 +1098,8 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_material_return',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
+  'ludy_projects.project_subcontract',
+  'ludy_projects.project_subcontract_cert',
   'ludy_projects.project_warranty',
   'ludy_projects.project_work_order',
   'ludy_projects.project_work_order_attachment',
@@ -1166,6 +1168,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_site_log', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_site_log_photo', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_snag', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_subcontract', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_subcontract_cert', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_warranty', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1927,6 +1931,21 @@ const projectsSiteLogRow = (o: { id: string; owner: string }, projectId: string)
   weather: 'sunny',
   status: 'draft',
   portal_visible: 'false',
+  created_by: o.owner,
+});
+const projectsSubcontractRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  code: 'SUB-001',
+  vendor_name: 'RLS matrix subcontractor',
+  vendor_contact: '',
+  title: 'RLS matrix subcontract package',
+  scope_summary: '',
+  contract_amount: '50000000.00',
+  currency: 'VND',
+  retention_percent: '5.00',
+  status: 'draft',
   created_by: o.owner,
 });
 const projectsTaskSetup = (o: { id: string; owner: string }) => {
@@ -3028,6 +3047,67 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'updated_at = updated_at' },
   },
+  // #12387 (Wave F1, Step 0): CRM/Marketing promotional voucher/coupon codes (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, code), NUMERIC(20,4) amounts, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.promo_code': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        code: `RLS_${tag().toUpperCase()}`,
+        name: 'RLS matrix promo code',
+        discount_kind: 'percent',
+        discount_value: '10.0000',
+        status: 'active',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+    update: { set: 'name = name' },
+  },
+  // #12387 (Wave F1, Step 0): CRM promo code redemption tracking for Quotes and Sales Orders (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.promo_redemption': {
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const promo = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS promo deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_crm.quote', values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner } },
+          {
+            table: 'ludy_crm.promo_code',
+            values: {
+              org_id: o.id,
+              id: promo,
+              code: `RLS_${tag().toUpperCase()}`,
+              name: 'RLS matrix promo code',
+              discount_kind: 'percent',
+              discount_value: '10.0000',
+              status: 'active',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          promo_code_id: promo,
+          target_kind: 'quote',
+          quote_id: quote,
+          party_id: o.party,
+          currency: 'VND',
+          order_subtotal: '1000000.0000',
+          discount_amount: '100000.0000',
+          status: 'applied',
+          applied_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'status = status' },
+  },
   // A quote of a deal (Q1 of docs/plan/crm-quotes.md, #2693): a draft of the org's, for a deal and its party, with the money columns at their zero defaults.
   // Tenant roles update the mutable columns only (a column grant), so the update probes assign the remarks to themselves. Who may write is the command's access
   // (owners, admins and members); a viewer never reaches the table.
@@ -3122,7 +3202,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'salutation = salutation' },
   },
-  // #12304 (Wave E2, Batch 95 main Step 0): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12304 (Wave E2, graduated from Step 0 #12317): recurring CRM retainers linked to a won deal or confirmed sales order (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.retainer': {
     make: (o) => {
       const stage = randomUUID();
@@ -3155,7 +3235,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'title = title' },
   },
-  // #12304 (Wave E2, Batch 95 main Step 0): idempotent per-cycle renewal deal and Dy proposal tracking for a CRM retainer (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12304 (Wave E2, graduated from Step 0 #12317): idempotent per-cycle renewal deal and Dy proposal tracking for a CRM retainer (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.retainer_cycle': {
     make: (o) => {
       const sourceStage = randomUUID();
@@ -3316,7 +3396,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12303 (Wave E1, Batch 95 main Step 0): public capability-token link for a confirmed sales order tracking/payment page (/-/order#<token>), storing SHA-256 token hash only, column-level GRANT UPDATE (revoked_at, revoked_by), and RESTRICTIVE human/system insert and update policies. Lands in PENDING_TABLES before its migration.
+  // #12303 (Wave E1, graduated from Step 0 #12323): public capability-token link for a confirmed sales order tracking/payment page (/-/order#<token>), storing SHA-256 token hash only, column-level GRANT UPDATE (revoked_at, revoked_by), and RESTRICTIVE human/system insert and update policies.
   'ludy_crm.sales_order_link': {
     noInsertControl: 'a link is made for a confirmed sales order, which needs a sent quote (or direct order command), so the own-org insert control cannot build its setup as a login role; crm-order-payment-link.db.test.ts tests the link insert as the runtime login',
     make: (o) => {
@@ -7871,7 +7951,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12306 (Wave E4, Batch 95 main Step 0): per-conversation/rule FAQ auto-reply firing log for 24h per-rule and global cooldown guards (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12306 (Wave E4, Step 0): per-conversation/rule FAQ auto-reply firing log for 24h per-rule and global cooldown guards (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
   'ludy_kernel.conversation_faq_hit': {
     make: (o) => {
       const connection = channelConnectionRow(o);
@@ -7906,7 +7986,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12306 (Wave E4, Batch 95 main Step 0): org-scoped deterministic owner-approved fixed FAQ auto-reply rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12306 (Wave E4, Step 0): org-scoped deterministic owner-approved fixed FAQ auto-reply rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
   'ludy_kernel.conversation_faq_rule': {
     make: (o) => ({
       row: {
@@ -7923,7 +8003,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #12306 (Wave E4, Batch 95 main Step 0): org-scoped tainted Uy/Dy weekly repeated-question FAQ suggestions awaiting owner/admin review (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12306 (Wave E4, Step 0): org-scoped tainted Uy/Dy weekly repeated-question FAQ suggestions awaiting owner/admin review (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
   'ludy_kernel.conversation_faq_suggestion': {
     make: (o) => ({
       row: {
@@ -8588,7 +8668,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_kernel.usage_deferral': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), metric: 'extraction_pages', subject_type: 'file', subject_id: randomUUID(), retry_at: '2099-01-01T00:00:00Z' } }),
   },
-  // #12307 (Wave E5, Batch 95 main Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (MACHINERY: RLS enabled, zero login role grants). Lands in PENDING_TABLES before its migration.
+  // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (MACHINERY: RLS enabled, zero login role grants). Lands in PENDING_TABLES before its migration.
   'ludy_kernel.web_chat_session': {
     make: (o) => {
       const widget = webChatWidgetRow(o);
@@ -8606,7 +8686,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12307 (Wave E5, Batch 95 main Step 0): per-org website live chat widget configuration (user/system read; owner/admin or system write; agent reads none). Lands in PENDING_TABLES before its migration.
+  // #12307 (Wave E5, Step 0): per-org website live chat widget configuration (user/system read; owner/admin or system write; agent reads none). Lands in PENDING_TABLES before its migration.
   'ludy_kernel.web_chat_widget': {
     make: (o) => ({ row: webChatWidgetRow(o) }),
   },
@@ -10742,6 +10822,47 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           status: 'open',
           origin: 'internal',
           tainted: 'false',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Wave 40B Step 0 (#12380): per-project subcontractor work package under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_subcontract': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix subcontract package updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsSubcontractRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 40B Step 0 (#12380): per-subcontract progress acceptance certificate under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_subcontract_cert': {
+    update: { set: 'work_summary = work_summary', blindSet: "work_summary = 'RLS matrix progress acceptance certificate updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const subcontract = projectsSubcontractRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_subcontract', values: subcontract },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          subcontract_id: subcontract.id,
+          cert_no: 1,
+          claimed_amount: '10000000.00',
+          certified_amount: '10000000.00',
+          retention_held: '500000.00',
+          net_payable: '9500000.00',
+          currency: 'VND',
+          work_summary: 'RLS matrix progress acceptance certificate',
+          inspection_notes: '',
+          status: 'draft',
           created_by: o.owner,
         },
       };
@@ -14557,6 +14678,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_site_log' && 'log_date' in baseRow
                 ? { log_date: new Date(Date.UTC(2026, 0, 1 + ++freshSeqNo)).toISOString().slice(0, 10) }
                 : {}),
+              ...(table === 'ludy_projects.project_subcontract' && 'code' in baseRow ? { code: `SUB-${String(++freshSeqNo).padStart(3, '0')}` } : {}),
+              ...(table === 'ludy_projects.project_subcontract_cert' && 'cert_no' in baseRow ? { cert_no: ++freshSeqNo } : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),

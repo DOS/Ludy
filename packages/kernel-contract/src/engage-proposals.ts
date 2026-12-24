@@ -56,6 +56,7 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'crm.order.shipment_create_approved', wraps: 'crm.order.shipment_create', kind: 'crm.order_shipment_create', scope: 'ludy.engage.write' },
   { command: 'crm.sales_order.deliver_approved', wraps: 'crm.sales_order.deliver', kind: 'crm.sales_order_deliver', scope: 'ludy.engage.write' },
   { command: 'crm.sales_order.cancel_approved', wraps: 'crm.sales_order.cancel', kind: 'crm.sales_order_cancel', scope: 'ludy.engage.write' },
+  { command: 'crm.sales_order.send_payment_link_approved', wraps: 'kernel.conversation.reply', kind: 'crm.order_payment_link_send', scope: 'ludy.engage.write' },
   { command: 'crm.custom_field.fill_approved', wraps: 'crm.custom_field.set_values', kind: 'crm.custom_field_fill', scope: 'ludy.engage.write' },
   { command: 'social.post.submit_approved', wraps: 'social.post.submit', kind: 'social.post_submit', scope: 'ludy.engage.write' },
   { command: 'social.variant.schedule_approved', wraps: 'social.variant.schedule', kind: 'social.variant_schedule', scope: 'ludy.engage.write' },
@@ -77,10 +78,11 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
 const BY_COMMAND = new Map(ENGAGE_PROPOSALS.map((p) => [p.command, p]));
 const BY_KIND = new Map(ENGAGE_PROPOSALS.map((p) => [p.kind, p]));
 
-// Worker-raised (non-MCP) Engage proposal kind rendered by EngageProposalCard (#9834).
+// Worker-raised (non-MCP) Engage proposal kinds rendered by EngageProposalCard (#9834, #12304).
 export const EMAIL_REPLY_SUPPRESS_KIND = 'email.reply_suppress';
+export const CRM_RETAINER_RENEWAL_KIND = 'crm.retainer_renewal';
 
 export const engageProposalOf = (command: string): EngageProposalSpec | undefined => BY_COMMAND.get(command);
 export const engageProposalOfKind = (kind: string): EngageProposalSpec | undefined => BY_KIND.get(kind);
 export const isEngageProposalKind = (kind: string): boolean => BY_KIND.has(kind);
-export const isEngageCardKind = (kind: string): boolean => BY_KIND.has(kind) || kind === EMAIL_REPLY_SUPPRESS_KIND;
+export const isEngageCardKind = (kind: string): boolean => BY_KIND.has(kind) || kind === EMAIL_REPLY_SUPPRESS_KIND || kind === CRM_RETAINER_RENEWAL_KIND;

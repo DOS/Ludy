@@ -6,7 +6,7 @@
 // the control plane as the API login role.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { BIO_INQUIRY_CONSENT_LINE_VI, BIO_INQUIRY_CONSENT_VERSION } from '@ludy/kernel-contract';
+import { BIO_INQUIRY_CONSENT_LINE_VI, BIO_INQUIRY_CONSENT_VERSION, WEB_CHAT_WIDGET_KEY } from '@ludy/kernel-contract';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import {
@@ -35,6 +35,11 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_IMAGE_SEMAPHORE = new ConcurrencySemaphore({ maxConcurrent: BIO_IMAGE_MAX_CONCURRENT_READS });
 
 export const BIO_PAGE_CSP = PUBLIC_PAGE_CSP;
+
+export function bioPageCsp(withWebChat = false): string {
+  if (!withWebChat) return PUBLIC_PAGE_CSP;
+  return `${PUBLIC_PAGE_CSP}; script-src 'self'; connect-src 'self'`;
+}
 
 const noNul = (s: string) => !s.includes('\u0000');
 const zBioInquiryBody = z.strictObject({
@@ -70,6 +75,7 @@ export interface BioView {
   buttons: { label: string }[];
   posts: { postId: string; fileId: string; excerpt: string | null; linked: boolean }[];
   inquiryEnabled: boolean;
+  webChatWidgetKey?: string | null;
 }
 
 export interface BioInquiryFormValues {
@@ -248,6 +254,10 @@ ${challengeHtml}
 </form>
 </section>`
     : '';
+  const webChatScript =
+    view.webChatWidgetKey && WEB_CHAT_WIDGET_KEY.test(view.webChatWidgetKey)
+      ? `<script src="/api/web-chat/widget.js" data-widget="${escapeHtml(view.webChatWidgetKey)}" data-source="bio_page" data-slug="${escapeHtml(slug)}" defer></script>`
+      : '';
   return `<!doctype html>
 <html lang="vi">
 <head>
@@ -293,6 +303,7 @@ ${posts ? `<div class="grid">\n${posts}\n</div>` : ''}
 ${inquirySection}
 <footer>${escapeHtml(brand)}</footer>
 </main>
+${webChatScript}
 </body>
 </html>`;
 }

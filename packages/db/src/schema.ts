@@ -1004,7 +1004,7 @@ export type PaymentReminderLogTable = Refine<
 
 export const PAYMENT_COLLECTION_PROVIDERS = ['tingee', 'sandbox'] as const;
 export type PaymentCollectionProviderDb = (typeof PAYMENT_COLLECTION_PROVIDERS)[number];
-export const PAYMENT_COLLECTION_REFERENCE_KINDS = ['invoice', 'quote', 'deposit', 'manual'] as const;
+export const PAYMENT_COLLECTION_REFERENCE_KINDS = ['invoice', 'quote', 'sales_order', 'deposit', 'manual'] as const;
 export type PaymentCollectionReferenceKind = (typeof PAYMENT_COLLECTION_REFERENCE_KINDS)[number];
 export const PAYMENT_COLLECTION_CURRENCIES = ['VND'] as const;
 export type PaymentCollectionCurrencyDb = (typeof PAYMENT_COLLECTION_CURRENCIES)[number];
@@ -1730,6 +1730,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'tiktok_shop',
   'email',
   'bio_inquiry',
+  'web_chat',
   'sandbox',
 ] as const;
 export type CrmSalesOrderTable = Refine<
@@ -1738,6 +1739,10 @@ export type CrmSalesOrderTable = Refine<
     status: Generated<(typeof SALES_ORDER_STATUSES)[number]>;
     accepted_via: (typeof QUOTE_ACCEPTED_VIA)[number] | null;
     source_channel: ColumnType<(typeof SALES_ORDER_SOURCE_CHANNELS)[number] | null, (typeof SALES_ORDER_SOURCE_CHANNELS)[number] | null | undefined, never>;
+    payment_status: Generated<(typeof QUOTE_PAYMENT_STATUSES)[number]>;
+    payment_proposed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    payment_dismissed_source: (typeof QUOTE_PAYMENT_PROPOSED_SOURCES)[number] | null;
+    payment_paid_source: (typeof QUOTE_PAYMENT_PAID_SOURCES)[number] | null;
   }
 >;
 // The delivery of a sales order line (Q4b, #2697): a delivery or the reversal of one (the same set as the CHECK constraint, compared by check-unions.db.test.ts).
@@ -1875,6 +1880,27 @@ export type CrmCustomFieldValueTable = Refine<
     source: Generated<(typeof CRM_CUSTOM_FIELD_VALUE_SOURCES)[number]>;
   }
 >;
+// Recurring CRM retainers and auto-renewal cycle tracking (#12304, Wave E2).
+export const CRM_RETAINER_SOURCE_KINDS = ['deal', 'sales_order'] as const;
+export const CRM_RETAINER_CADENCES = ['monthly', 'quarterly', 'annual'] as const;
+export const CRM_RETAINER_STATUSES = ['active', 'paused', 'cancelled'] as const;
+export const CRM_RETAINER_CYCLE_STATUSES = ['open', 'proposal_pending', 'quoted', 'won', 'lost', 'skipped'] as const;
+export const CRM_RETAINER_CYCLE_AI_ORIGINS = ['ai', 'deterministic'] as const;
+export type CrmRetainerTable = Refine<
+  G.CrmRetainerTable,
+  {
+    source_kind: (typeof CRM_RETAINER_SOURCE_KINDS)[number];
+    cadence: (typeof CRM_RETAINER_CADENCES)[number];
+    status: Generated<(typeof CRM_RETAINER_STATUSES)[number]>;
+  }
+>;
+export type CrmRetainerCycleTable = Refine<
+  G.CrmRetainerCycleTable,
+  {
+    status: Generated<(typeof CRM_RETAINER_CYCLE_STATUSES)[number]>;
+    ai_origin: Generated<(typeof CRM_RETAINER_CYCLE_AI_ORIGINS)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -1915,6 +1941,7 @@ export const CONVERSATION_ROUTING_PROVIDERS = [
   'email',
   'bio_inquiry',
   'landing_page',
+  'web_chat',
 ] as const;
 export type ConversationSettingTable = Refine<
   G.KernelConversationSettingTable,
@@ -1931,6 +1958,39 @@ export type ConversationRoutingRuleTable = Refine<
   }
 >;
 export type ConversationRoutingCursorTable = G.KernelConversationRoutingCursorTable;
+// Inbox owner-approved fixed keyword/FAQ auto-replies and Uy/Dy weekly repeated-question mining (#12306, Wave E4).
+export const CONVERSATION_FAQ_MATCH_MODES = ['contains', 'exact'] as const;
+export const CONVERSATION_FAQ_TEMPLATE_KEYS = ['hours', 'address', 'shipping', 'pricing'] as const;
+export const CONVERSATION_FAQ_SUGGESTION_COWORKERS = ['uy', 'dy'] as const;
+export const CONVERSATION_FAQ_SUGGESTION_SOURCES = ['deterministic', 'ai'] as const;
+export const CONVERSATION_FAQ_SUGGESTION_STATUSES = ['pending', 'approved', 'dismissed'] as const;
+export const MESSAGE_AUTO_REPLY_KINDS = ['away', 'faq'] as const;
+export type ConversationFaqRuleTable = Refine<
+  G.KernelConversationFaqRuleTable,
+  {
+    match_mode: Generated<(typeof CONVERSATION_FAQ_MATCH_MODES)[number]>;
+    template_key: (typeof CONVERSATION_FAQ_TEMPLATE_KEYS)[number] | null;
+  }
+>;
+export type ConversationFaqHitTable = G.KernelConversationFaqHitTable;
+export type ConversationFaqSuggestionTable = Refine<
+  G.KernelConversationFaqSuggestionTable,
+  {
+    coworker: (typeof CONVERSATION_FAQ_SUGGESTION_COWORKERS)[number];
+    source: Generated<(typeof CONVERSATION_FAQ_SUGGESTION_SOURCES)[number]>;
+    match_mode: Generated<(typeof CONVERSATION_FAQ_MATCH_MODES)[number]>;
+    status: Generated<(typeof CONVERSATION_FAQ_SUGGESTION_STATUSES)[number]>;
+  }
+>;
+export const WEB_CHAT_ACCENTS = ['blue', 'emerald', 'amber', 'rose', 'slate'] as const;
+export const WEB_CHAT_LOCALES = ['vi', 'en'] as const;
+export type WebChatWidgetTable = Refine<
+  G.KernelWebChatWidgetTable,
+  {
+    accent: Generated<(typeof WEB_CHAT_ACCENTS)[number]>;
+    locale: Generated<(typeof WEB_CHAT_LOCALES)[number]>;
+  }
+>;
 export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
 export const MESSAGE_AUTHOR_KINDS = ['contact', 'member', 'system'] as const;
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
@@ -1965,6 +2025,7 @@ export type ConversationMessageTable = Refine<
     hide_request: (typeof MESSAGE_HIDE_REQUESTS)[number] | null;
     template_kind: ColumnType<(typeof MESSAGE_TEMPLATE_KINDS)[number] | null, (typeof MESSAGE_TEMPLATE_KINDS)[number] | null, G.NotGranted>;
     reply_assist_mode: ColumnType<(typeof REPLY_ASSIST_MODES)[number] | null, (typeof REPLY_ASSIST_MODES)[number] | null, G.NotGranted>;
+    auto_reply_kind: ColumnType<(typeof MESSAGE_AUTO_REPLY_KINDS)[number] | null, (typeof MESSAGE_AUTO_REPLY_KINDS)[number] | null, G.NotGranted>;
   }
 >;
 // A customer's media attachment of a message (#2357, #9833): pending while only the platform's address/ref is known,
@@ -2109,7 +2170,8 @@ export type CrmWhatsappTemplateSendTable = Refine<
     transport_mode: (typeof WHATSAPP_TEMPLATE_TRANSPORT_MODES)[number];
   }
 >;
-export const SHIPPING_CARRIERS = ['ghn'] as const;
+export const SHIPPING_CARRIERS = ['ghn', 'ghtk', 'viettel_post'] as const;
+export const SHIPPING_CARRIER_TEST_STATUSES = ['ok', 'auth_error', 'rate_limited', 'unreachable', 'failed'] as const;
 export const SALES_ORDER_SHIPMENT_STATUSES = [
   'quoting',
   'quoted',
@@ -2131,6 +2193,7 @@ export type CrmShippingCarrierConfigTable = Refine<
   G.CrmShippingCarrierConfigTable,
   {
     carrier: (typeof SHIPPING_CARRIERS)[number];
+    last_test_status: (typeof SHIPPING_CARRIER_TEST_STATUSES)[number] | null;
   }
 >;
 export type CrmSalesOrderShipmentTable = Refine<
@@ -4249,6 +4312,34 @@ export type ProjectsProjectDeliverableProofPinTable = Refine<
   }
 >;
 
+export const PROJECT_SITE_LOG_WEATHERS = ['sunny', 'cloudy', 'rainy', 'stormy', 'other'] as const;
+export type ProjectSiteLogWeather = (typeof PROJECT_SITE_LOG_WEATHERS)[number];
+
+export const PROJECT_SITE_LOG_STATUSES = ['draft', 'published'] as const;
+export type ProjectSiteLogStatus = (typeof PROJECT_SITE_LOG_STATUSES)[number];
+
+export const PROJECT_SITE_LOG_PHOTO_KINDS = ['before', 'after', 'progress', 'issue'] as const;
+export type ProjectSiteLogPhotoKind = (typeof PROJECT_SITE_LOG_PHOTO_KINDS)[number];
+
+export const PROJECT_SITE_LOG_PHOTO_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export type ProjectSiteLogPhotoContentType = (typeof PROJECT_SITE_LOG_PHOTO_CONTENT_TYPES)[number];
+
+export type ProjectsProjectSiteLogTable = Refine<
+  G.ProjectsProjectSiteLogTable,
+  {
+    weather: Generated<ProjectSiteLogWeather>;
+    status: Generated<ProjectSiteLogStatus>;
+  }
+>;
+
+export type ProjectsProjectSiteLogPhotoTable = Refine<
+  G.ProjectsProjectSiteLogPhotoTable,
+  {
+    photo_kind: Generated<ProjectSiteLogPhotoKind>;
+    content_type: ProjectSiteLogPhotoContentType;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5071,6 +5162,8 @@ type Refined = Tables<{
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
+  'ludy_crm.retainer': CrmRetainerTable;
+  'ludy_crm.retainer_cycle': CrmRetainerCycleTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
@@ -5229,6 +5322,8 @@ type Refined = Tables<{
   'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
+  'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
+  'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;
   'ludy_projects.project_snag': ProjectsProjectSnagTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_field_value': G.ProjectsProjectTaskFieldValueTable;
@@ -5324,6 +5419,9 @@ type Refined = Tables<{
   'ludy_kernel.conversation_attachment': ConversationAttachmentTable;
   'ludy_kernel.conversation_composing': ConversationComposingTable;
   'ludy_kernel.conversation_draft': ConversationDraftTable;
+  'ludy_kernel.conversation_faq_hit': ConversationFaqHitTable;
+  'ludy_kernel.conversation_faq_rule': ConversationFaqRuleTable;
+  'ludy_kernel.conversation_faq_suggestion': ConversationFaqSuggestionTable;
   'ludy_kernel.conversation_note': ConversationNoteTable;
   'ludy_kernel.conversation_routing_cursor': ConversationRoutingCursorTable;
   'ludy_kernel.conversation_routing_rule': ConversationRoutingRuleTable;
@@ -5352,6 +5450,7 @@ type Refined = Tables<{
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
+  'ludy_kernel.web_chat_widget': WebChatWidgetTable;
   'ludy_kernel.zalo_broadcast': ZaloBroadcastTable;
   'ludy_kernel.zalo_broadcast_config': ZaloBroadcastConfigTable;
   'ludy_kernel.zalo_broadcast_opt_out': ZaloBroadcastOptOutTable;

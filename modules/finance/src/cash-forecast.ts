@@ -18,7 +18,10 @@ import {
   CIT_RATE_FIRST_YEAR,
   RECURRING_EXPENSE_TEMPLATES_MAX,
   VIETNAM_TIME_ZONE,
+  isGlobalPack,
+  isInternationalRegime,
   zFinanceCashForecastInput,
+  type AccountingRegime,
   type CashForecast,
   type CashForecastProjectInflowConfidence,
   type CashForecastProjectInflowItem,
@@ -34,8 +37,10 @@ import { taxDuesOf } from '@ludy/kernel';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, PAYABLE_ACCOUNT, type DecimalValue } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { booksFromRows, entityBooksRows } from './books.ts';
+import { orgLocale } from './book-currency.ts';
+import { booksFromRows, entityBooksRows, regimeOf, type BooksRow } from './books.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
+import { accountFor } from './domain/account-map.ts';
 import {
   allocatePayable,
   buildCashForecast,
@@ -59,27 +64,146 @@ import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { partylessPayables, payableParties, purchaseDocuments } from './open-payables.ts';
-import { bookCurrency, loadCustomers } from './payment-reminders.ts';
+import { loadCustomers } from './payment-reminders.ts';
 import { reversedSource } from './source-entry.ts';
 import { balances } from './statements.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import { deriveFctCashForecastEstimates } from './domain/tax-calendar-hub.ts';
 import { loadActiveFctAssessments, loadLatestTaxReceipts } from './tax-calendar-hub.ts';
 import { loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-const CASH_PREFIXES = ['111', '112'];
 const PAYROLL_LOOKBACK_DAYS = 185;
 const DEDUP_ROWS_MAX = 500;
 const PAYROLL_ROWS_MAX = 500;
 
-// The booked cash of the entity up to and including `today`, by the rule of B01 line 110 (the overview's cash card): the summed balance of EACH account of 111 and 112 (an account is read as a whole,
-// whatever the party or the reversal), counted only when it is a debit balance. So an account overdrawn on its own (a credit balance of 112) adds nothing here, as it adds nothing to the card, and
-// the opening cash equals `finance.overview`'s cash figure for the same day (a DB test pins that).
-async function openingCash(ctx: QueryContext, entity: string, today: string): Promise<string> {
-  const rows = await balances(ctx, entity, null, today, false, CASH_PREFIXES).execute();
+export interface CashForecastAccountPrefixes {
+  readonly cash: readonly string[];
+  readonly receivable: string;
+  readonly payable: string;
+  readonly payrollWages: string;
+  readonly payrollInsurance: readonly string[];
+}
+
+export function cashForecastPrefixesForRegime(regime: AccountingRegime): CashForecastAccountPrefixes {
+  if (isInternationalRegime(regime)) {
+    return {
+      cash: [
+        accountFor(regime, 'cash_on_hand'),
+        accountFor(regime, 'bank_account'),
+        accountFor(regime, 'cash_in_transit'),
+      ],
+      receivable: accountFor(regime, 'accounts_receivable'),
+      payable: accountFor(regime, 'accounts_payable'),
+      payrollWages: accountFor(regime, 'payroll_payable'),
+      payrollInsurance: [accountFor(regime, 'social_insurance_payable')],
+    };
+  }
+  return {
+    cash: [accountFor(regime, 'cash_on_hand'), accountFor(regime, 'bank_account')],
+    receivable: accountFor(regime, 'accounts_receivable'),
+    payable: accountFor(regime, 'accounts_payable'),
+    payrollWages: accountFor(regime, 'payroll_payable'),
+    payrollInsurance: regime === 'tt133' ? ['3382', '3383', '3384', '3385'] : ['3382', '3383', '3384', '3386'],
+  };
+}
+
+export function activeRegimesInWindow(
+  booksRows: readonly BooksRow[],
+  lookback: string,
+  today: string,
+): Set<AccountingRegime> {
+  const regimes = new Set<AccountingRegime>([
+    regimeOf(booksFromRows(booksRows, lookback)),
+    regimeOf(booksFromRows(booksRows, today)),
+  ]);
+  for (const br of booksRows) {
+    if (br.effectiveFrom > lookback && br.effectiveFrom <= today) {
+      regimes.add(regimeOf(br.regime));
+    }
+  }
+  return regimes;
+}
+
+export function payrollPrefixesForRegimes(activeRegimes: ReadonlySet<AccountingRegime>): string[] {
+  const prefixes = new Set<string>();
+  for (const regime of activeRegimes) {
+    const resolved = cashForecastPrefixesForRegime(regime);
+    prefixes.add(resolved.payrollWages);
+    for (const ins of resolved.payrollInsurance) prefixes.add(ins);
+  }
+  return [...prefixes];
+}
+
+export interface RawPayrollLedgerRow {
+  entry_date: string;
+  vn_is_cash_settlement: boolean;
+  intl_is_cash_settlement: boolean;
+  vn_wages_debit: string;
+  vn_wages_net_credit: string;
+  base_ins_debit: string;
+  base_ins_net_credit: string;
+  ins_3385_debit: string;
+  ins_3385_net_credit: string;
+  ins_3386_debit: string;
+  ins_3386_net_credit: string;
+  intl_wages_debit: string;
+  intl_wages_net_credit: string;
+  intl_ins_debit: string;
+  intl_ins_net_credit: string;
+}
+
+export function mapPayrollLedgerRow(row: RawPayrollLedgerRow, regime: AccountingRegime): PayrollLedgerRow {
+  if (isInternationalRegime(regime)) {
+    return {
+      entryDate: row.entry_date,
+      isCashSettlement: Boolean(row.intl_is_cash_settlement),
+      wagesDebit: new Decimal(row.intl_wages_debit).toFixed(),
+      wagesNetCredit: new Decimal(row.intl_wages_net_credit).toFixed(),
+      insuranceDebit: new Decimal(row.intl_ins_debit).toFixed(),
+      insuranceNetCredit: new Decimal(row.intl_ins_net_credit).toFixed(),
+    };
+  }
+  const isTt133 = regime === 'tt133';
+  const insuranceDebit = new Decimal(row.base_ins_debit).plus(isTt133 ? row.ins_3385_debit : row.ins_3386_debit).toFixed();
+  const insuranceNetCredit = new Decimal(row.base_ins_net_credit).plus(isTt133 ? row.ins_3385_net_credit : row.ins_3386_net_credit).toFixed();
+  return {
+    entryDate: row.entry_date,
+    isCashSettlement: Boolean(row.vn_is_cash_settlement),
+    wagesDebit: new Decimal(row.vn_wages_debit).toFixed(),
+    wagesNetCredit: new Decimal(row.vn_wages_net_credit).toFixed(),
+    insuranceDebit,
+    insuranceNetCredit,
+  };
+}
+
+// Computes opening cash matching finance.overview's cash card for the active regime:
+// - Vietnam TT133/TT99 (B01 line 110): sums only debit-balance (> 0) cash/bank accounts (111, 112) so an overdrawn bank account does not reduce line 110.
+// - International regimes (US GAAP, UK GAAP, IFRS for SMEs): matches buildInternationalBalanceSheet cash_and_equivalents (1000, 1010, 1020 netDebit),
+//   summing net debit minus credit across cash accounts including bank overdrafts so shortfall alerts reflect true liquidity.
+export function computeOpeningCash(
+  rows: ReadonlyArray<{ account_code: string; debit: string | null; credit: string | null }>,
+  regime: AccountingRegime,
+): string {
   const net = new Map<string, DecimalValue>();
-  for (const r of rows) net.set(r.account_code, (net.get(r.account_code) ?? new Decimal(0)).plus(r.debit ?? '0').minus(r.credit ?? '0'));
+  for (const r of rows) {
+    net.set(r.account_code, (net.get(r.account_code) ?? new Decimal(0)).plus(r.debit ?? '0').minus(r.credit ?? '0'));
+  }
+  if (isInternationalRegime(regime)) {
+    return canonical([...net.values()].reduce((total, v) => total.plus(v), new Decimal(0)));
+  }
   return canonical([...net.values()].reduce((total, v) => (v.greaterThan(0) ? total.plus(v) : total), new Decimal(0)));
+}
+
+async function openingCash(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  cashPrefixes: readonly string[],
+  regime: AccountingRegime,
+): Promise<string> {
+  const rows = await balances(ctx, entity, null, today, false, cashPrefixes, undefined, regime).execute();
+  return computeOpeningCash(rows, regime);
 }
 
 // The approved supplier payments of the entity (#3113), in the book currency (a payment in another currency cannot be added to the books' cash, and its invoice stays in the 331 pool), by the
@@ -153,6 +277,7 @@ async function loadRecurringDedupSignals(
   today: string,
   templates: readonly RecurringExpenseSchedule[],
   months: readonly string[],
+  payablePrefix: string = PAYABLE_ACCOUNT,
 ): Promise<{ signals: RecurringExpenseDedupSignals; truncated: boolean }> {
   if (templates.length === 0) {
     return {
@@ -223,7 +348,7 @@ async function loadRecurringDedupSignals(
                 SELECT 1 FROM ludy_finance.journal_entry r
                 WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
               )
-              AND ${prefixConditionSql(sql.ref('jl.account_code'), PAYABLE_ACCOUNT)}
+              AND ${prefixConditionSql(sql.ref('jl.account_code'), payablePrefix)}
               AND jl.debit > 0
           )
         ORDER BY v.voucher_date DESC, v.id DESC
@@ -306,24 +431,13 @@ async function loadRecurringDedupSignals(
   };
 }
 
-// Trailing 6-month payroll ledger rows from ludy_finance (TK 334 and per-entry-date regime-aware statutory insurance accounts, zero dependency on ludy_hr, #10610).
+// Trailing 6-month payroll ledger rows from ludy_finance (regime-aware: TK 334 + 338x under VN TT133/TT99, or 2110 payroll_payable + 2120 social_insurance_payable under international regimes; zero dependency on ludy_hr, #10610, #12342).
 // Under TT133, 3385 is unemployment insurance (BHTN) and 3386 is deposits received; under TT99/TT200, 3386 is BHTN and 3385 is equitization payables.
 async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: string): Promise<{ rows: PayrollLedgerRow[]; truncated: boolean }> {
   const lookback = addDays(today, -PAYROLL_LOOKBACK_DAYS);
   const booksRows = await entityBooksRows(ctx, entity);
-  const activeRegimes = new Set<string>([
-    booksFromRows(booksRows, lookback).regime,
-    booksFromRows(booksRows, today).regime,
-  ]);
-  for (const br of booksRows) {
-    if (br.effectiveFrom > lookback && br.effectiveFrom <= today) activeRegimes.add(br.regime);
-  }
-  const include3385 = activeRegimes.has('tt133');
-  const include3386 = [...activeRegimes].some((r) => r !== 'tt133');
-
-  const payrollPrefixes = ['334', '3382', '3383', '3384'];
-  if (include3385) payrollPrefixes.push('3385');
-  if (include3386) payrollPrefixes.push('3386');
+  const activeRegimes = activeRegimesInWindow(booksRows, lookback, today);
+  const payrollPrefixes = payrollPrefixesForRegimes(activeRegimes);
 
   // Drive from per-prefix UNION branches on journal_line using leakproof COLLATE pg_catalog.ucs_basic bounds
   // (Index-Only Scan on journal_line_entity_acct_pat_idx under RLS), joined to journal_entry inside each branch
@@ -346,18 +460,7 @@ async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: s
     sql` UNION `,
   );
 
-  const result = await sql<{
-    entry_date: string;
-    is_cash_settlement: boolean;
-    wages_debit: string;
-    wages_net_credit: string;
-    base_ins_debit: string;
-    base_ins_net_credit: string;
-    ins_3385_debit: string;
-    ins_3385_net_credit: string;
-    ins_3386_debit: string;
-    ins_3386_net_credit: string;
-  }>`
+  const result = await sql<RawPayrollLedgerRow>`
     WITH payroll_entries AS (
       SELECT matched.entry_id, matched.entry_date
       FROM (
@@ -372,15 +475,20 @@ async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: s
     )
     SELECT
       pg_catalog.to_char(pe.entry_date, 'YYYY-MM-DD') AS entry_date,
-      BOOL_OR((jl.account_code LIKE '111%' OR jl.account_code LIKE '112%') AND jl.credit > 0) AS is_cash_settlement,
-      COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.debit ELSE 0 END), 0)::text AS wages_debit,
-      COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS wages_net_credit,
+      BOOL_OR((jl.account_code LIKE '111%' OR jl.account_code LIKE '112%') AND jl.credit > 0) AS vn_is_cash_settlement,
+      BOOL_OR((jl.account_code LIKE '1000%' OR jl.account_code LIKE '1010%') AND jl.credit > 0) AS intl_is_cash_settlement,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.debit ELSE 0 END), 0)::text AS vn_wages_debit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS vn_wages_net_credit,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' THEN jl.debit ELSE 0 END), 0)::text AS base_ins_debit,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS base_ins_net_credit,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '3385%' THEN jl.debit ELSE 0 END), 0)::text AS ins_3385_debit,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '3385%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS ins_3385_net_credit,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '3386%' THEN jl.debit ELSE 0 END), 0)::text AS ins_3386_debit,
-      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3386%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS ins_3386_net_credit
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3386%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS ins_3386_net_credit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '2110%' THEN jl.debit ELSE 0 END), 0)::text AS intl_wages_debit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '2110%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS intl_wages_net_credit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '2120%' THEN jl.debit ELSE 0 END), 0)::text AS intl_ins_debit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '2120%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS intl_ins_net_credit
     FROM payroll_entries pe
     INNER JOIN ludy_finance.journal_line jl
       ON jl.org_id = ${ctx.orgId}::uuid AND jl.entry_id = pe.entry_id AND jl.legal_entity_id = ${entity}::uuid
@@ -390,19 +498,7 @@ async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: s
   const isTruncated = result.rows.length > PAYROLL_ROWS_MAX;
   return {
     truncated: isTruncated,
-    rows: result.rows.slice(0, PAYROLL_ROWS_MAX).map((r) => {
-      const isTt133 = booksFromRows(booksRows, r.entry_date).regime === 'tt133';
-      const insuranceDebit = new Decimal(r.base_ins_debit).plus(isTt133 ? r.ins_3385_debit : r.ins_3386_debit).toFixed();
-      const insuranceNetCredit = new Decimal(r.base_ins_net_credit).plus(isTt133 ? r.ins_3385_net_credit : r.ins_3386_net_credit).toFixed();
-      return {
-        entryDate: r.entry_date,
-        isCashSettlement: Boolean(r.is_cash_settlement),
-        wagesDebit: r.wages_debit,
-        wagesNetCredit: r.wages_net_credit,
-        insuranceDebit,
-        insuranceNetCredit,
-      };
-    }),
+    rows: result.rows.slice(0, PAYROLL_ROWS_MAX).map((r) => mapPayrollLedgerRow(r, regimeOf(booksFromRows(booksRows, r.entry_date)))),
   };
 }
 
@@ -592,25 +688,35 @@ async function loadProjectCashInflows(
 export async function financeCashForecast(ctx: QueryContext, input: FinanceCashForecastInput): Promise<CashForecast> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = input.asOf ?? (await databaseToday(ctx.trx));
-  const currency = await bookCurrency(ctx);
+  const locale = await orgLocale(ctx);
+  const isGlobal = isGlobalPack({ localizationPack: locale.localizationPack });
+  const currency = locale.baseCurrency;
+  const { regime } = await effectiveBooksRegime(ctx, entity, today);
+  const prefixes = cashForecastPrefixesForRegime(regime);
   let truncated = false;
 
-  const opening = await openingCash(ctx, entity, today);
+  const opening = await openingCash(ctx, entity, today, prefixes.cash, regime);
   const any = await ctx.trx.selectFrom('ludy_finance.journal_entry').select('id').where('org_id', '=', ctx.orgId).where('legal_entity_id', '=', entity).limit(1).executeTakeFirst();
 
   // Receipts: the customers' open invoices, dated by their terms. One read more than the bound tells whether the bound was hit.
   const seen = { documents: 0 };
-  const customers = await loadCustomers(ctx, entity, today, undefined, { customers: CASH_FORECAST_PARTIES_MAX + 1, documents: CASH_FORECAST_DOCUMENTS_MAX, entriesTo: today, seen });
+  const customers = await loadCustomers(ctx, entity, today, undefined, {
+    customers: CASH_FORECAST_PARTIES_MAX + 1,
+    documents: CASH_FORECAST_DOCUMENTS_MAX,
+    entriesTo: today,
+    seen,
+    accountPrefix: prefixes.receivable,
+  });
   if (customers.length > CASH_FORECAST_PARTIES_MAX || seen.documents > CASH_FORECAST_DOCUMENTS_MAX) truncated = true;
   const owed = customers.slice(0, CASH_FORECAST_PARTIES_MAX);
   const receivables = owed.flatMap((c) => c.receivable.open.map((i) => ({ dueDate: i.dueDate, amountDue: i.amountDue })));
   const unlinkedReceivables = owed.reduce((total, c) => total.plus(c.receivable.other), new Decimal(0));
 
-  // Payments: the 331 balance of each supplier laid over its purchase invoices, the approved payments taken out first.
-  const found = await payableParties(ctx, entity, today, CASH_FORECAST_PARTIES_MAX + 1);
+  // Payments: the payable balance (331 for VN, 2000 for international) of each supplier laid over its purchase invoices, the approved payments taken out first.
+  const found = await payableParties(ctx, entity, today, CASH_FORECAST_PARTIES_MAX + 1, prefixes.payable);
   if (found.length > CASH_FORECAST_PARTIES_MAX) truncated = true;
   // A payment that names no supplier lowers what is owed, the largest supplier first; a debt that names none is counted on day 0 with the rest no invoice covers.
-  const partyless = new Decimal(await partylessPayables(ctx, entity, today));
+  const partyless = new Decimal(await partylessPayables(ctx, entity, today, prefixes.payable));
   let unnamedPaid = partyless.isNegative() ? partyless.negated() : new Decimal(0);
   const suppliers = found.slice(0, CASH_FORECAST_PARTIES_MAX).map((supplier) => {
     const take = Decimal.min(unnamedPaid, supplier.balance);
@@ -618,7 +724,7 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     return { partyId: supplier.partyId, balance: new Decimal(supplier.balance).minus(take).toFixed() };
   });
   const supplierIds = suppliers.map((s) => s.partyId);
-  const probed = await purchaseDocuments(ctx, entity, today, supplierIds, CASH_FORECAST_DOCUMENTS_MAX + 1);
+  const probed = await purchaseDocuments(ctx, entity, today, supplierIds, CASH_FORECAST_DOCUMENTS_MAX + 1, prefixes.payable);
   if (probed.length > CASH_FORECAST_DOCUMENTS_MAX) truncated = true;
   const documents = probed.slice(0, CASH_FORECAST_DOCUMENTS_MAX);
   const approved = await approvedPayments(ctx, entity, today, currency, CASH_FORECAST_PAYMENTS_MAX + 1);
@@ -653,32 +759,39 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     counted.push(...pool.approved);
   }
 
+  // Vietnam-only tax schedules (VAT 01/GTGT, CIT provisional, FCT 01/NTNN, VN statutory tax calendar) are gated off for Global pack orgs (#12342).
   const includeTaxEstimates = input.includeTaxEstimates ?? true;
-  const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
-  const vatKind = (org?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
-  const [fctData, fctReceipts] = await Promise.all([
-    loadActiveFctAssessments(ctx, entity),
-    loadLatestTaxReceipts(ctx, entity, 'fct_01_ntnn'),
-  ]);
-  const fctDerived = deriveFctCashForecastEstimates(fctData.assessments, fctReceipts.byKey, today, CASH_FORECAST_DAYS);
-  if (includeTaxEstimates && (fctData.truncated || fctReceipts.truncated || fctDerived.truncated)) {
-    truncated = true;
+  let vatKind: VatFilingPeriod | null = null;
+  let fctMarkers: CashForecastTaxMarker[] = [];
+  let derivedTax: { estimates: CashForecastTaxEstimate[]; truncated: boolean } = { estimates: [], truncated: false };
+  if (!isGlobal) {
+    const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
+    vatKind = (org?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
+    const [fctData, fctReceipts] = await Promise.all([
+      loadActiveFctAssessments(ctx, entity),
+      loadLatestTaxReceipts(ctx, entity, 'fct_01_ntnn'),
+    ]);
+    const fctDerived = deriveFctCashForecastEstimates(fctData.assessments, fctReceipts.byKey, today, CASH_FORECAST_DAYS);
+    if (includeTaxEstimates && (fctData.truncated || fctReceipts.truncated || fctDerived.truncated)) {
+      truncated = true;
+    }
+    fctMarkers = fctDerived.markers;
+    derivedTax = includeTaxEstimates
+      ? await derivedTaxEstimates(ctx, entity, today, vatKind, fctDerived.estimates)
+      : { estimates: [], truncated: false };
+    if (derivedTax.truncated) truncated = true;
   }
-  const derivedTax = includeTaxEstimates
-    ? await derivedTaxEstimates(ctx, entity, today, vatKind, fctDerived.estimates)
-    : { estimates: [], truncated: false };
-  if (derivedTax.truncated) truncated = true;
 
   const months = horizonMonths(today, CASH_FORECAST_DAYS);
   const [entered, recurringResult, payrollResult, markers] = await Promise.all([
     enteredItems(ctx, entity),
     loadActiveRecurringTemplates(ctx, entity),
     loadPayrollLedgerRows(ctx, entity, today),
-    taxMarkers(ctx, entity, today, vatKind, fctDerived.markers),
+    isGlobal ? Promise.resolve<CashForecastTaxMarker[]>([]) : taxMarkers(ctx, entity, today, vatKind, fctMarkers),
   ]);
   if (recurringResult.truncated || payrollResult.truncated) truncated = true;
   const recurringTemplates = recurringResult.templates;
-  const recurringDedupResult = await loadRecurringDedupSignals(ctx, entity, today, recurringTemplates, months);
+  const recurringDedupResult = await loadRecurringDedupSignals(ctx, entity, today, recurringTemplates, months, prefixes.payable);
   if (recurringDedupResult.truncated) truncated = true;
 
   const includeProjectInflows = input.includeProjectInflows === true;

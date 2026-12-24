@@ -63,6 +63,8 @@ export function IntegrationsSection({
           <BankFeedsCard
             key={`bank-feeds:${orgSlug}`}
             role={role}
+            isGlobal={isGlobalPack}
+            orgSlug={orgSlug}
             offers={{
               sandbox: Boolean(getConfig().bankFeeds?.sandbox),
               tingee: !isGlobalPack && Boolean(getConfig().bankFeeds?.tingee),

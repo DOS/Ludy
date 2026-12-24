@@ -146,6 +146,28 @@ export async function eraseGoneProposals(ctx: CommandContext): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
+// Deletes pending FAQ suggestions derived from any erased, unsent, or edited conversation and clears sample_questions
+// on any other rows referencing them so customer text never survives erasure, message removal, or edits (#12306).
+export async function scrubFaqSuggestionsForConversations(
+  ctx: CommandContext,
+  conversationIds: readonly string[],
+): Promise<void> {
+  const uniqueIds = [...new Set(conversationIds)];
+  if (uniqueIds.length === 0) return;
+  await sql`
+    DELETE FROM ludy_kernel.conversation_faq_suggestion
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND status = 'pending'
+      AND source_conversation_ids && ${uniqueIds}::uuid[]`.execute(ctx.trx);
+  await sql`
+    UPDATE ludy_kernel.conversation_faq_suggestion
+    SET sample_questions = ARRAY[]::text[],
+        source_conversation_ids = ARRAY[]::uuid[],
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND source_conversation_ids && ${uniqueIds}::uuid[]`.execute(ctx.trx);
+}
+
 export async function deleteThreads(
   ctx: CommandContext,
   filter: ReturnType<typeof sql>,
@@ -218,12 +240,17 @@ export async function deleteThreads(
     WHERE mm.org_id = ${ctx.orgId}::uuid AND mm.source = ${EMAIL_REPLY_SOURCE} AND (mm.to_address IS NOT NULL OR mm.subject IS NOT NULL OR mm.payload IS NOT NULL)
       AND mm.source_id IN (SELECT m.id FROM ludy_kernel.conversation_message m JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
                            WHERE m.org_id = ${ctx.orgId}::uuid AND c.kind = 'email' AND c.id = ANY (${lockedTargetIds}::uuid[]))`.execute(ctx.trx);
+  // Erase any website live chat visitor sessions tied to the conversations being erased (#12307, PDPL erasure).
+  // Called BEFORE deleting ludy_kernel.conversation so even sessions not yet lazily bound via conversation_id
+  // match on external_thread_id = 'web_chat:' || session.id and are deleted cleanly.
+  await sql`SELECT ludy_kernel.web_chat_sessions_erase_for_conversations(${lockedTargetIds}::uuid[])`.execute(ctx.trx);
   const { rows } = await sql<{ threads: string; messages: string }>`
     WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ANY (${lockedTargetIds}::uuid[]) RETURNING c.id)
     SELECT (SELECT count(*) FROM gone)::text AS threads,
            (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
   const threads = Number(rows[0]?.threads ?? 0);
   const messages = Number(rows[0]?.messages ?? 0);
+  await scrubFaqSuggestionsForConversations(ctx, lockedTargetIds);
   if (threads > 0 && ytRows.length > 0) {
     const lockedIds = ytRows.map((r) => r.id);
     await sql`

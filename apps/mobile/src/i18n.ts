@@ -26,6 +26,10 @@ import {
   SNAGS_WARRANTY_MESSAGES_EN,
   SNAGS_WARRANTY_MESSAGES_VI,
 } from './screens/teamwork/i18n-snags-warranty.ts';
+import {
+  PROOFS_MESSAGES_EN,
+  PROOFS_MESSAGES_VI,
+} from './screens/teamwork/i18n-proofs.ts';
 import { VY_MESSAGES_EN, VY_MESSAGES_VI } from './screens/vy/i18n-vy.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
@@ -651,6 +655,12 @@ const vi = {
   'meetings.record.notesHeading': 'Ghi chú nhanh & đánh dấu mốc',
   'meetings.record.bookmarkButton': 'Đánh dấu {time}',
   'meetings.record.bookmarkA11y': 'Đánh dấu mốc thời gian {time}',
+  'meetings.record.momentTag.important': 'Quan trọng',
+  'meetings.record.momentTag.action': 'Việc cần làm',
+  'meetings.record.momentTag.decision': 'Quyết định',
+  'meetings.record.momentTag.pricing': 'Giá/Chốt',
+  'meetings.record.momentTagA11y': 'Đánh dấu mốc {tag} tại {time}',
+  'meetings.record.momentSaved': 'Đã đánh dấu {time} · {tag}',
   'meetings.record.quickNoteLabel': 'Ghi chú nhanh trong cuộc họp',
   'meetings.record.quickNotePlaceholder': 'Nhập ghi chú nhanh tại thời điểm này...',
   'meetings.record.addNoteButton': 'Lưu mốc ghi chú',
@@ -2915,6 +2925,7 @@ const vi = {
   ...HR_ATTENDANCE_PAY_MESSAGES.vi,
   ...TEAMWORK_MESSAGES_VI,
   ...SNAGS_WARRANTY_MESSAGES_VI,
+  ...PROOFS_MESSAGES_VI,
   ...TEAMWORK_BOQ_MESSAGES.vi,
   ...VY_MESSAGES_VI,
   ...MESSENGER_MESSAGES_VI,
@@ -3541,6 +3552,12 @@ const en: Record<MessageKey, string> = {
   'meetings.record.notesHeading': 'Quick notes & bookmarks',
   'meetings.record.bookmarkButton': 'Bookmark {time}',
   'meetings.record.bookmarkA11y': 'Bookmark timestamp {time}',
+  'meetings.record.momentTag.important': 'Important',
+  'meetings.record.momentTag.action': 'Action',
+  'meetings.record.momentTag.decision': 'Decision',
+  'meetings.record.momentTag.pricing': 'Pricing/Deal',
+  'meetings.record.momentTagA11y': 'Bookmark {tag} at {time}',
+  'meetings.record.momentSaved': 'Bookmarked {time} · {tag}',
   'meetings.record.quickNoteLabel': 'Quick meeting note',
   'meetings.record.quickNotePlaceholder': 'Type a quick note at this moment...',
   'meetings.record.addNoteButton': 'Add note',
@@ -5805,6 +5822,7 @@ const en: Record<MessageKey, string> = {
   ...HR_ATTENDANCE_PAY_MESSAGES.en,
   ...TEAMWORK_MESSAGES_EN,
   ...SNAGS_WARRANTY_MESSAGES_EN,
+  ...PROOFS_MESSAGES_EN,
   ...TEAMWORK_BOQ_MESSAGES.en,
   ...VY_MESSAGES_EN,
   ...MESSENGER_MESSAGES_EN,

@@ -36,9 +36,11 @@ import type { Db } from '@ludy/db';
 import {
   BIO_INQUIRY_PROVIDER,
   LANDING_PAGE_PROVIDER,
+  WEB_CHAT_PROVIDER,
   conversationAttachmentMaxBytes,
   zConversationBioInquiryIngest,
   zConversationLandingPageLeadIngest,
+  zConversationWebChatIngest,
   zId,
   type ConversationLeadIngested,
 } from '@ludy/kernel-contract';
@@ -57,7 +59,7 @@ import {
   type TranscribeConfig,
 } from '@ludy/agent';
 import type { AttachmentAiSource, AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits, UsageReserveResult } from '@ludy/kernel';
-import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
+import type { ConversationAwayReplyEnqueue, ConversationFaqReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import type { MediaMeasurer } from './meetings-measure.ts';
 import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_RAW_DATA_URL_FIT_BYTES, encodeVerifiedAvatarBytes, fetchChannelAvatarResult, type FetchAvatarDeps } from './channel-avatar-fetch.ts';
@@ -66,6 +68,7 @@ import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
 const zBioInquiryNotice = zConversationBioInquiryIngest.extend({ orgId: zId });
+const zWebChatNotice = zConversationWebChatIngest.extend({ orgId: zId });
 const zLandingPageNotice = zConversationLandingPageLeadIngest.extend({
   orgId: zId,
   pipelineId: zId.nullable().optional(),
@@ -317,6 +320,36 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         if (done.conversationId && deps.runtime.installed('social')) {
           await deps.runtime.execute('social.bio.inquiry_link', { inquiryId: inquiry.inquiryId, conversationId: done.conversationId }, { actor: SYSTEM, orgId });
         }
+        out.stored += done.stored;
+        await finishNotice(deps.workerDb, notice.seq);
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
+      continue;
+    }
+    if (notice.provider === WEB_CHAT_PROVIDER) {
+      let parsedWebChat: ReturnType<typeof zWebChatNotice.safeParse> | null = null;
+      try {
+        parsedWebChat = zWebChatNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedWebChat = null;
+      }
+      if (!parsedWebChat?.success) {
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const { orgId, ...webChatMsg } = parsedWebChat.data;
+      try {
+        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null }>(
+          'kernel.conversation.web_chat_ingest',
+          webChatMsg,
+          { actor: SYSTEM, orgId },
+        );
         out.stored += done.stored;
         await finishNotice(deps.workerDb, notice.seq);
       } catch (error) {
@@ -728,7 +761,12 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             const outcome = await readBackBusinessConnection(deps, deps.businessLookup, lookups, target, parsed.businessConnectionId);
             if (outcome !== 'known' && outcome !== 'limited') log(`a telegram business connection read back: ${outcome}`);
           }
-          const done = await deps.runtime.execute<{ stored: number; deferred?: number; awayReplyCandidates?: ConversationAwayReplyEnqueue[] }>(
+          const done = await deps.runtime.execute<{
+            stored: number;
+            deferred?: number;
+            awayReplyCandidates?: ConversationAwayReplyEnqueue[];
+            faqReplyCandidates?: ConversationFaqReplyEnqueue[];
+          }>(
             'kernel.conversation.ingest',
             {
               connectionId: target.connectionId,
@@ -756,7 +794,23 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               }
             }
           }
+          const faqRepliedConversations = new Set<string>();
+          for (const candidate of done.faqReplyCandidates ?? []) {
+            try {
+              const faqRes = await deps.runtime.execute<{ queued: boolean; messageId: string | null; ruleId: string | null }>(
+                'kernel.conversation.faq_reply_enqueue',
+                candidate,
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+              if (faqRes.queued) faqRepliedConversations.add(candidate.conversationId);
+            } catch (faqError) {
+              const code = faqError instanceof DomainError ? faqError.code : 'UNKNOWN';
+              log(`faq auto-reply enqueue skipped (${notice.provider}, ${code})`);
+            }
+          }
           for (const candidate of done.awayReplyCandidates ?? []) {
+            // FAQ rule already queued a fixed reply for this inbound message: suppress away reply to avoid double auto-replies.
+            if (faqRepliedConversations.has(candidate.conversationId)) continue;
             try {
               await deps.runtime.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId: target.orgId });
             } catch (awayError) {

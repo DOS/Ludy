@@ -38,6 +38,7 @@ import { DealQuotes } from '../components/deal-quotes.tsx';
 import { DyActionBundleSection } from '../components/dy-action-bundle-card.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { PreMeetingBriefSection } from '../components/pre-meeting-brief-card.tsx';
+import { RetainerCard } from '../components/retainer-drawer.tsx';
 import { Empty, ErrorText, LoadError, MoneyText, ScreenTitle } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -550,6 +551,17 @@ export function DealDetailPage() {
 
         <div className="min-w-0 flex-1 space-y-4" data-testid="deal-detail-main">
           <div className="space-y-3 empty:hidden" data-testid="deal-detail-ai-summary">
+            <RetainerCard
+              slug={slug ?? ''}
+              dealId={deal.id}
+              dealTitle={deal.title}
+              dealAmount={deal.amount}
+              dealCurrency={deal.currency}
+              stageKind={deal.stageKind}
+              canEdit={canEdit}
+              pipelines={pipelines}
+              allStages={allStages}
+            />
             <PreMeetingBriefSection slug={slug} dealId={deal.id} canEdit={canEdit} />
             <DyActionBundleSection dealId={deal.id} canEdit={canEdit} />
           </div>

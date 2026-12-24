@@ -400,6 +400,14 @@ function createStubRuntime() {
       output: { lead: 'Ben minh nhan de hoi xem anh/chi da xem bao gia chua.', closing: 'Cam on anh/chi.' },
       usage: zeroUsage,
     }),
+    crmRetainerRenewal: async () => ({
+      output: { lead: 'Ben minh gui thong bao gia han dinh ky sap toi.', closing: 'Cam on anh/chi.' },
+      usage: zeroUsage,
+    }),
+    orderPaymentReminder: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin don hang a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
     meetingBrief: async () => ({
       output: {
         summary: 'Cuoc hop ngay 2026-10-05 trao doi hop dong 20.000.000 dong.',
@@ -977,6 +985,41 @@ function createStubRuntime() {
           'Bản duyệt PRF-001 có 1 ghim mở tại trang 1 từ khách hàng.',
           'Cần xác nhận tạo công việc cho ghim #1 trước khi gửi bản mới.',
         ],
+      },
+      usage: zeroUsage,
+    }),
+    projectSiteLogAdvisor: async () => ({
+      output: {
+        summary:
+          'Trong 7 ngày gần nhất ghi nhận 1 nhật ký công trường với 10 lượt nhân công, có 1 vướng mắc và 1 ghi chú an toàn cần theo dõi.',
+        highlights: [
+          'Ghi nhận 1 nhật ký đã phát hành với 10 lượt nhân công.',
+          'Có 1 nhật ký ngày 2026-12-22 cần kiểm tra an toàn và tiến độ vật tư.',
+        ],
+        workCompletedSummary: 'Hoàn thiện lắp khung xương trần tầng 2 và đi ống điện ngày 2026-12-22.',
+        weatherCrewImpact: 'Tổng 10 lượt nhân công (trung bình 10 người/ngày), thời tiết thuận lợi.',
+        photoEvidenceSummary: 'Đã lưu 2 ảnh hiện trường (1 trước, 1 sau), cả 2 ảnh hiển thị cổng khách hàng.',
+        clientUpdateDraft:
+          'Kính gửi Quý khách, cập nhật tiến độ dự án Thi công cải tạo văn phòng Q1 từ 2026-12-18 đến 2026-12-24: đội ngũ ghi nhận 1 ngày thi công với 10 lượt nhân công, hoàn thành lắp khung xương trần tầng 2. Hiện có 2 ảnh tiến độ hiển thị trên cổng khách hàng.',
+        taskProposals: [
+          {
+            title: 'Kiểm tra tuân thủ dây đai an toàn trên giàn giáo',
+            description: 'Xác minh biện pháp an toàn khi thi công trần tầng 2 theo nhật ký 2026-12-22.',
+            kind: 'safety',
+            priority: 'high',
+            siteLogIds: ['01900000-0000-7000-8000-000000000901'],
+            rationale: 'Ghi chú an toàn ngày 2026-12-22 cần kiểm tra kịp thời.',
+          },
+          {
+            title: 'Đôn đốc giao tấm thạch cao chống ẩm',
+            description: 'Liên hệ nhà cung cấp chốt tiến độ vật tư theo nhật ký 2026-12-22.',
+            kind: 'blocker',
+            priority: 'high',
+            siteLogIds: ['01900000-0000-7000-8000-000000000901'],
+            rationale: 'Vướng mắc vật tư từ nhật ký 2026-12-22 cần xử lý để giữ tiến độ.',
+          },
+        ],
+        verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],
       },
       usage: zeroUsage,
     }),

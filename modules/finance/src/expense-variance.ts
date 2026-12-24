@@ -8,27 +8,37 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   EXPENSE_VARIANCE_CONTRIBUTORS,
-  EXPENSE_VARIANCE_MIN_AMOUNT,
   EXPENSE_VARIANCE_MIN_PERCENT,
+  expenseVarianceMinAmount,
   zFinanceExpenseVarianceInput,
   type ExpenseVarianceContributor,
   type ExpenseVarianceLine,
+  type ExpenseVarianceRegime,
   type FinanceExpenseVariance,
 } from '@ludy/kernel-contract';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { orgBookCurrency } from './book-currency.ts';
-import { CLOSING_ACCOUNT } from './domain/tt133-reports.ts';
-import { averageOf, basisMonths, buildExpenseVariance, monthBounds, sourceKindOf, type BooksRow, type MonthAmounts, type VarianceLine } from './domain/expense-variance.ts';
+import { isInternationalRegime } from './domain/account-map.ts';
+import {
+  accountingBooksOnDate,
+  averageOf,
+  basisMonths,
+  buildExpenseVariance,
+  expenseAccountPrefixes,
+  expenseVarianceClosingAccount,
+  monthBounds,
+  sourceKindOf,
+  type BooksRow,
+  type MonthAmounts,
+  type VarianceLine,
+} from './domain/expense-variance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { balances } from './statements.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-
-// Class 6 and the class 8 expense accounts (domain isExpenseAccount), as leakproof prefixes.
-const EXPENSE_PREFIXES = ['6', '811', '821'] as const;
 
 export const monthNotEnded = () => new DomainError('MONTH_NOT_ENDED', 422, 'Tháng này chưa kết thúc; hãy chọn một tháng đã qua để so sánh chi phí');
 
@@ -43,10 +53,16 @@ export async function booksRows(ctx: QueryContext, entity: string): Promise<Book
 }
 
 // The net amount (debit minus credit) of every expense account in each of the months, in ONE statement.
-async function monthlyAmounts(ctx: QueryContext, entity: string, months: readonly string[]): Promise<MonthAmounts[]> {
+async function monthlyAmounts(
+  ctx: QueryContext,
+  entity: string,
+  months: readonly string[],
+  regime: ExpenseVarianceRegime,
+): Promise<MonthAmounts[]> {
+  const prefixes = expenseAccountPrefixes(regime);
   const parts = months.map((month) => {
     const { from, to } = monthBounds(month);
-    return balances(ctx, entity, from, to, true, EXPENSE_PREFIXES).select(sql.lit(month).as('part'));
+    return balances(ctx, entity, from, to, true, prefixes, undefined, regime).select(sql.lit(month).as('part'));
   });
   const [first, ...rest] = parts;
   if (!first) throw new Error('the variance reads no month');
@@ -81,8 +97,11 @@ interface ContributorRow {
 // Ranked and limited in SQL (row_number per line), so the answer is bounded whatever the month holds.
 // A pair that cancels is not a contributor: an entry whose reversal is dated inside the window, and the reversal itself when the entry it reverses is dated inside it, both leave the contributors and both
 // voucher counts. When only one side is inside the window it stays as booked, because it moved that month's balance (the line's own figure nets the pair either way).
-async function contributorRows(ctx: QueryContext, entity: string, month: string, lines: readonly VarianceLine[], regime: 'tt133' | 'tt99'): Promise<ContributorRow[]> {
+async function contributorRows(ctx: QueryContext, entity: string, month: string, lines: readonly VarianceLine[], regime: ExpenseVarianceRegime): Promise<ContributorRow[]> {
   if (lines.length === 0) return [];
+  const prefixes = expenseAccountPrefixes(regime);
+  const closingAccount = expenseVarianceClosingAccount(regime);
+  const isIntl = isInternationalRegime(regime);
   const { previous, average } = basisMonths(month);
   const mFrom = monthBounds(month).from;
   const mTo = monthBounds(month).to;
@@ -93,14 +112,18 @@ async function contributorRows(ctx: QueryContext, entity: string, month: string,
     WITH picked (line_code, against, dir) AS (VALUES ${picked}),
     src AS (
       SELECT
-        CASE WHEN ${regime}::text = 'tt133' AND l.account_code ~ '^64[0-9][0-9]' THEN pg_catalog.left(l.account_code, 4) ELSE pg_catalog.left(l.account_code, 3) END AS line_code,
+        CASE
+          WHEN ${isIntl}::boolean THEN pg_catalog.left(l.account_code, 4)
+          WHEN ${regime}::text = 'tt133' AND l.account_code ~ '^64[0-9][0-9]' THEN pg_catalog.left(l.account_code, 4)
+          ELSE pg_catalog.left(l.account_code, 3)
+        END AS line_code,
         l.party_id, j.id AS entry_id, j.entry_date, j.source_type, j.description, (l.debit - l.credit) AS net
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
       WHERE l.org_id = ${ctx.orgId} AND l.legal_entity_id = ${entity}
         AND j.entry_date >= ${windowFrom}::date AND j.entry_date <= ${mTo}::date
-        AND (${sql.join(EXPENSE_PREFIXES.map((p) => prefixConditionSql(sql.ref('l.account_code'), p)), sql` OR `)})
-        AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line c WHERE c.org_id = j.org_id AND c.legal_entity_id = j.legal_entity_id AND c.entry_id = j.id AND ${prefixConditionSql(sql.ref('c.account_code'), CLOSING_ACCOUNT)})
+        AND (${sql.join(prefixes.map((p) => prefixConditionSql(sql.ref('l.account_code'), p)), sql` OR `)})
+        AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line c WHERE c.org_id = j.org_id AND c.legal_entity_id = j.legal_entity_id AND c.entry_id = j.id AND ${prefixConditionSql(sql.ref('c.account_code'), closingAccount)})
         AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry rv WHERE rv.org_id = j.org_id AND rv.reverses_entry_id = j.id AND rv.entry_date >= ${windowFrom}::date AND rv.entry_date <= ${mTo}::date)
         AND NOT (j.reverses_entry_id IS NOT NULL AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry og WHERE og.org_id = j.org_id AND og.id = j.reverses_entry_id AND og.entry_date >= ${windowFrom}::date AND og.entry_date <= ${mTo}::date))
     ),
@@ -140,11 +163,11 @@ async function contributorRows(ctx: QueryContext, entity: string, month: string,
   return rows;
 }
 
-async function accountNames(ctx: QueryContext, regime: string, version: string, codes: readonly string[]): Promise<Map<string, string>> {
+async function accountNames(ctx: QueryContext, regime: ExpenseVarianceRegime, version: string, codes: readonly string[]): Promise<Map<string, string>> {
   if (codes.length === 0) return new Map();
   const rows =
-    regime === 'tt99'
-      ? await ctx.trx.selectFrom('ludy_finance.chart_account').select(['code', 'name']).where('regime', '=', 'tt99').where('version', '=', version).where('code', 'in', [...codes]).execute()
+    regime !== 'tt133'
+      ? await ctx.trx.selectFrom('ludy_finance.chart_account').select(['code', 'name']).where('regime', '=', regime).where('version', '=', version).where('code', 'in', [...codes]).execute()
       : await ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name']).where('code', 'in', [...codes]).execute();
   return new Map(rows.map((r) => [r.code, r.name]));
 }
@@ -162,7 +185,8 @@ export async function financeExpenseVariance(ctx: QueryContext, input: { month: 
   const basis = basisMonths(input.month);
   const months = [...basis.average, input.month];
   const books = await booksRows(ctx, entity);
-  const amounts = await monthlyAmounts(ctx, entity, months);
+  const here = accountingBooksOnDate(books, monthBounds(input.month).to);
+  const amounts = await monthlyAmounts(ctx, entity, months, here.regime);
   // The first day the entity's books hold an entry: a basis month before it is not there, it is not 0.
   const first = await ctx.trx
     .selectFrom('ludy_finance.journal_entry')
@@ -224,7 +248,7 @@ export async function financeExpenseVariance(ctx: QueryContext, input: { month: 
     legalEntityId: entity,
     regime: result.regime,
     chartVersion: result.chartVersion,
-    thresholds: { amount: EXPENSE_VARIANCE_MIN_AMOUNT, percent: EXPENSE_VARIANCE_MIN_PERCENT },
+    thresholds: { amount: expenseVarianceMinAmount(bookCurrency), percent: EXPENSE_VARIANCE_MIN_PERCENT },
     booksStart,
     previousMonth: basis.previous,
     averageMonths: basis.average,

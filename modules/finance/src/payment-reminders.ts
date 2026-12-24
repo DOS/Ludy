@@ -19,6 +19,8 @@ import {
   PAYMENT_REMINDER_CUSTOMERS_MAX,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
+  isGlobalPack,
+  isInternationalRegime,
   zPaymentReminderDraft,
   zPaymentReminderList,
   zPaymentReminderSend,
@@ -41,6 +43,7 @@ import { RECEIVABLE_ACCOUNT, money, vietQrForBank } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { chartAccounts } from './accounts.ts';
 import { orgBookCurrency, orgLocale } from './book-currency.ts';
+import { accountFor } from './domain/account-map.ts';
 import { canonical } from './domain/money.ts';
 import {
   REMINDER_REPEAT_DAYS,
@@ -70,6 +73,7 @@ import { databaseToday } from './period-lock.ts';
 import { mergeGroupRows, readCollectionSetting } from './collection-settings.ts';
 import { oneLine } from './missing-invoices.ts';
 import { REMINDED_STATES, reminderMemo } from './reminder-memo.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import {
   PAYMENT_REMINDER_INVOICES_MAX,
   PAYMENT_REMINDER_SOURCE,
@@ -211,8 +215,8 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     shownInvoiceRows.map((r) => r.id),
     bounds?.entriesTo,
   );
-  // A Vietnamese dong invoice that a receipt in force names (the bank line's voucher keeps the invoice the matcher found, #6770) is taken as paid by it before the oldest-first rule runs on what is left.
-  const named = await namedReceiptsByDocument(ctx, shownInvoiceRows.map((r) => r.id), bounds?.entriesTo);
+  // A book-currency invoice that a receipt in force names (the bank line's voucher keeps the invoice the matcher found, #6770) is taken as paid by it before the oldest-first rule runs on what is left.
+  const named = await namedReceiptsByDocument(ctx, shownInvoiceRows.map((r) => r.id), bounds?.entriesTo, bounds?.accountPrefix);
   // Grouped once by customer (not filtered per customer), and cut to the bound.
   const invoices = new Map<string, typeof invoiceRows>();
   for (const row of shownInvoiceRows) {
@@ -332,6 +336,8 @@ interface ZaloAvailability {
 const ZALO_ORG_UNCONNECTED_REASON = 'Chưa kết nối Zalo OA cho tổ chức';
 const ZALO_CUSTOMER_UNLINKED_REASON = 'Khách hàng chưa liên kết tài khoản Zalo OA';
 
+const noZalo = (): ZaloAvailability => ({ orgConnected: false, connectionId: null, byParty: new Map() });
+
 // Checks whether the org has a connected Zalo OA and which customers have a linked Zalo OA follower/user ID.
 async function zaloAvailability(ctx: QueryContext, partyIds: readonly string[]): Promise<ZaloAvailability> {
   const conn = await ctx.trx
@@ -437,6 +443,12 @@ export async function bookCurrency(ctx: QueryContext): Promise<string> {
   return orgBookCurrency(ctx);
 }
 
+// The entity's receivable account prefix on `date`: 1100 under international regimes (US GAAP, UK GAAP, IFRS for SMEs), else 131.
+export async function receivableAccountPrefix(ctx: QueryContext, entity: string, date: string): Promise<string> {
+  const { regime } = await effectiveBooksRegime(ctx, entity, date);
+  return isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : RECEIVABLE_ACCOUNT;
+}
+
 const STAGE_RANK: Record<ReminderStage, number> = { overdue: 0, due: 1, pre_due_3d: 2 };
 
 function summary(
@@ -446,13 +458,20 @@ function summary(
   currency: string,
   last: LastReminderInfo | undefined,
   zalo: ZaloAvailability,
-  localizationPack = 'vn',
+  localizationPack: 'vn' | 'global' = 'vn',
 ): PaymentReminderCustomer {
   const trueNoticeLevel: NoticeLevel | null = stage === 'overdue' ? (noticeLevel(invoices) as NoticeLevel) : null;
   const level: NoticeLevel = trueNoticeLevel ?? 1;
   const book = currency.trim().toUpperCase();
-  const hasZalo = zalo.orgConnected && zalo.byParty.has(customer.partyId);
-  const zaloUnavailableReason = hasZalo ? null : zalo.orgConnected ? ZALO_CUSTOMER_UNLINKED_REASON : ZALO_ORG_UNCONNECTED_REASON;
+  const isGlobal = isGlobalPack({ localizationPack });
+  const hasZalo = !isGlobal && zalo.orgConnected && zalo.byParty.has(customer.partyId);
+  const zaloUnavailableReason = isGlobal
+    ? null
+    : hasZalo
+      ? null
+      : zalo.orgConnected
+        ? ZALO_CUSTOMER_UNLINKED_REASON
+        : ZALO_ORG_UNCONNECTED_REASON;
   return {
     partyId: customer.partyId,
     name: customer.name,
@@ -481,7 +500,9 @@ export const paymentRemindersList = defineQuery({
   handler: async (ctx, input): Promise<PaymentReminderList> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const orgSetting = await readCollectionSetting(ctx);
-    const everyone = (await loadCustomers(ctx, entity, await databaseToday(ctx.trx))).filter((c) => c.stage !== null && c.stageInvoices.length > 0);
+    const today = await databaseToday(ctx.trx);
+    const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+    const everyone = (await loadCustomers(ctx, entity, today, undefined, { accountPrefix })).filter((c) => c.stage !== null && c.stageInvoices.length > 0);
     // A paused customer is not in the list to remind; it is listed apart, with the day its pause ends, so a person can lift it.
     const active = everyone.filter((c) => !c.paused);
     const paused = everyone.filter((c) => c.paused);
@@ -499,9 +520,13 @@ export const paymentRemindersList = defineQuery({
     );
     const shown = filtered.slice(0, PAYMENT_REMINDER_CUSTOMERS_MAX);
     const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
+    const isGlobal = isGlobalPack({ localizationPack });
     const book = currency.trim().toUpperCase();
     const shownIds = shown.map((c) => c.partyId);
-    const [last, zalo] = await Promise.all([lastReminders(ctx, entity, shownIds), zaloAvailability(ctx, shownIds)]);
+    const [last, zalo] = await Promise.all([
+      lastReminders(ctx, entity, shownIds),
+      isGlobal ? Promise.resolve(noZalo()) : zaloAvailability(ctx, shownIds),
+    ]);
     return zPaymentReminderList.parse({
       currency,
       customers: shown.map((c) => summary(c, c.stage as ReminderStage, c.stageInvoices, currency, last.get(c.partyId), zalo, localizationPack)),
@@ -510,7 +535,7 @@ export const paymentRemindersList = defineQuery({
       preDueDays: orgSetting.preDueDays,
       enablePreDue: orgSetting.enablePreDue,
       enableDueDay: orgSetting.enableDueDay,
-      defaultChannel: orgSetting.defaultChannel,
+      defaultChannel: isGlobal ? 'email' : orgSetting.defaultChannel,
       stageCounts,
       paused: paused
         .sort((a, b) => (a.pausedUntil ?? '').localeCompare(b.pausedUntil ?? '') || a.name.localeCompare(b.name, 'vi') || a.partyId.localeCompare(b.partyId))
@@ -531,7 +556,7 @@ export const paymentRemindersList = defineQuery({
 });
 
 // The VietQR payload for a transfer of `total` to a recorded account with the reminder's memo (#6709), or null. It needs the account's bank (recorded in Settings) and a verified NAPAS BIN for that bank
-// (`VN_BANK_BINS`, sourced 2026-12-06; a bank without one, named with the reason in banks.ts, gets no QR and the mail still prints the account and the note); only a VND total with no foreign amount in it is ever
+// (`VN_BANK_BINS`, sourced 2026-12-06; a bank without one, named with the reason in banks.ts, gets no QR and the mail still prints the account and the note); only a Vietnam-pack VND total with no foreign amount in it is ever
 // asked for. `lookup` is the BIN source (a test passes its own).
 export function reminderQr(
   option: { bankCode: string | null; number: string },
@@ -539,13 +564,14 @@ export function reminderQr(
   memo: string,
   inVnd: boolean,
   lookup?: (code: string) => { napasBin?: string | undefined } | undefined,
+  localizationPack: 'vn' | 'global' = 'vn',
 ): string | null {
-  if (!inVnd || option.bankCode === null) return null;
+  if (!inVnd || isGlobalPack({ localizationPack }) || option.bankCode === null) return null;
   return vietQrForBank(option.bankCode, { accountNumber: option.number, amount: total, memo }, lookup);
 }
 
 // The org's bank accounts with a number recorded in the entity, oldest record first, as the mail would name them. `bankCode` is the bank the owner recorded for the number (#6709), null for none.
-async function payToOptions(ctx: QueryContext, entity: string): Promise<Array<{ id: string; bank: string; number: string; holder: string; bankCode: string | null }>> {
+async function payToOptions(ctx: QueryContext, entity: string, date: string): Promise<Array<{ id: string; bank: string; number: string; holder: string; bankCode: string | null }>> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.bank_account_number')
     .select(['id', 'bank_account', 'account_number', 'bank_code'])
@@ -556,7 +582,7 @@ async function payToOptions(ctx: QueryContext, entity: string): Promise<Array<{ 
     .execute();
   if (rows.length === 0) return [];
   const holder = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('name').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirst();
-  const accounts = await chartAccounts(ctx, [...new Set(rows.map((r) => r.bank_account))]);
+  const accounts = await chartAccounts(ctx, [...new Set(rows.map((r) => r.bank_account))], { legalEntityId: entity, date });
   return rows.map((r) => ({ id: r.id, bank: accounts.get(r.bank_account)?.name ?? r.bank_account, number: r.account_number, holder: holder?.name ?? '', bankCode: r.bank_code }));
 }
 
@@ -592,24 +618,26 @@ export const paymentReminderDraft = defineQuery({
   handler: async (ctx, input): Promise<PaymentReminderDraft> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const today = await databaseToday(ctx.trx);
-    const [customer] = await loadCustomers(ctx, entity, today, input.partyId);
+    const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+    const [customer] = await loadCustomers(ctx, entity, today, input.partyId, { accountPrefix });
     const orgSetting = await readCollectionSetting(ctx);
     const stage: ReminderStage | null = input.stage ?? customer?.stage ?? null;
     const stageInvoices = customer && stage ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
     if (!customer || !stage || stageInvoices.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
-    const [locale, org, lastMap, zalo, payToList] = await Promise.all([
-      orgLocale(ctx),
+    const locale = await orgLocale(ctx);
+    const isGlobal = isGlobalPack({ localizationPack: locale.localizationPack });
+    const [org, lastMap, zalo, payToList] = await Promise.all([
       orgName(ctx, entity),
       lastReminders(ctx, entity, [customer.partyId]),
-      zaloAvailability(ctx, [customer.partyId]),
-      payToOptions(ctx, entity),
+      isGlobal ? Promise.resolve(noZalo()) : zaloAvailability(ctx, [customer.partyId]),
+      payToOptions(ctx, entity, today),
     ]);
     const currency = locale.baseCurrency;
     const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo, locale.localizationPack);
     // The transfer note of the mail that would go out today, and the QR of each recorded account that can have one (#6709).
     const memo = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level: row.level, day: today });
-    const inVnd = currency.trim().toUpperCase() === 'VND' && !row.hasForeignCurrency;
+    const inVnd = !isGlobal && currency.trim().toUpperCase() === 'VND' && !row.hasForeignCurrency;
     const customerName = oneLine(customer.name);
     const greetingCustomer = isSafeReminderDisplayName(customerName) ? customerName : '';
     return zPaymentReminderDraft.parse({
@@ -625,7 +653,7 @@ export const paymentReminderDraft = defineQuery({
       level: row.level,
       stage,
       noticeLevel: row.noticeLevel ?? null,
-      defaultChannel: orgSetting.defaultChannel,
+      defaultChannel: isGlobal ? 'email' : orgSetting.defaultChannel,
       zaloAvailable: row.zaloAvailable ?? false,
       zaloUnavailableReason: row.zaloUnavailableReason ?? null,
       lang: row.lang,
@@ -655,7 +683,10 @@ export const paymentReminderDraft = defineQuery({
       other: row.other,
       lastReminder: row.lastReminder,
       words: templateWords({ stage, level: row.noticeLevel ?? null, lang: row.lang, customer: greetingCustomer, org }),
-      payTo: payToList.map(({ bankCode, ...option }) => ({ ...option, qr: reminderQr({ bankCode, number: option.number }, row.total, memo, inVnd) })),
+      payTo: payToList.map(({ bankCode, ...option }) => ({
+        ...option,
+        qr: reminderQr({ bankCode, number: option.number }, row.total, memo, inVnd, undefined, locale.localizationPack),
+      })),
       memo,
     });
   },
@@ -670,6 +701,16 @@ export const paymentReminderSend = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<PaymentReminderSent> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const channel: ReminderChannel = input.channel ?? 'email';
+    const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
+    const isGlobal = isGlobalPack({ localizationPack });
+    if (channel === 'zalo_oa' && isGlobal) {
+      throw new DomainError(
+        'ZALO_OA_VN_ONLY',
+        422,
+        'Zalo OA payment reminders are only available for Vietnam organizations; send by email instead',
+      );
+    }
     const askedId = input.partyId.toLowerCase();
     const peek = await ctx.trx
       .selectFrom('ludy_kernel.party')
@@ -710,7 +751,8 @@ export const paymentReminderSend = defineCommand({
     // One reminder per customer per entity at a time: a double click waits here and then meets the first one's send.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.payment_reminder:${ctx.orgId}:${entity}:${lockPartyId}`}, 0))`.execute(ctx.trx);
     const today = await databaseToday(ctx.trx);
-    const [customer] = await loadCustomers(ctx, entity, today, lockPartyId);
+    const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+    const [customer] = await loadCustomers(ctx, entity, today, lockPartyId, { accountPrefix });
     const orgSetting = await readCollectionSetting(ctx);
     const stage: ReminderStage = input.stage ?? customer?.stage ?? 'overdue';
     const stageInvoices = customer ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
@@ -728,7 +770,6 @@ export const paymentReminderSend = defineCommand({
     ) {
       throw new DomainError('STALE_REMINDER', 409, 'Sổ sách đã thay đổi từ lúc bạn mở bản nháp (có khoản vừa được thanh toán hoặc đã sang mức nhắc khác); hãy mở lại bản nháp để xem số liệu mới');
     }
-    const channel: ReminderChannel = input.channel ?? 'email';
     const email = customer.email?.trim() ?? '';
     if (channel === 'email' && !PLAIN_ADDRESS.test(email)) {
       throw new DomainError('CUSTOMER_EMAIL_REQUIRED', 409, 'Khách hàng này chưa có email; hãy nhập email trong hồ sơ khách hàng rồi gửi lại');
@@ -742,7 +783,6 @@ export const paymentReminderSend = defineCommand({
         throw new DomainError('CUSTOMER_ZALO_REQUIRED', 409, 'Khách hàng này chưa liên kết tài khoản Zalo OA; hãy gửi qua email');
       }
     }
-    const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
     const lang = reminderLang(stageInvoices, localizationPack);
     const org = await orgName(ctx, entity);
     const customerName = oneLine(customer.name);
@@ -837,7 +877,7 @@ export const paymentReminderSend = defineCommand({
     let chosenOption: { bankCode: string | null; number: string } | undefined;
     if (input.payToId) {
       const payToId = input.payToId.toLowerCase();
-      const chosen = (await payToOptions(ctx, entity)).find((o) => o.id === payToId);
+      const chosen = (await payToOptions(ctx, entity, today)).find((o) => o.id === payToId);
       if (!chosen) throw new DomainError('PAY_TO_NOT_FOUND', 422, 'Tài khoản nhận tiền đã chọn không còn; hãy chọn lại');
       payTo = { bank: chosen.bank, number: chosen.number, holder: chosen.holder };
       chosenOption = { bankCode: chosen.bankCode, number: chosen.number };
@@ -891,11 +931,11 @@ export const paymentReminderSend = defineCommand({
 
     const foreignTotals = foreignTotalsOf(stageInvoices, book);
     const allForeignAmounts = allForeignAmountsOf(stageInvoices, book);
-    // The VietQR text, stored with the mail so the worker only draws it (the image is made at render, no third party sees the account or the amount): it needs a chosen account with a recorded bank
+    // The VietQR text, stored with the mail so the worker only draws it (the image is made at render, no third party sees the account or the amount): it needs a Vietnam localization pack, a chosen account with a recorded bank
     // that has a verified BIN, a book currency of VND and no foreign amount among the invoices. Otherwise the mail goes without a code, as before.
     const qr =
-      chosenOption && memoCode !== undefined && book === 'VND' && !stageInvoices.some((i) => i.currency.trim().toUpperCase() !== book)
-        ? reminderQr(chosenOption, total, memoCode, true)
+      !isGlobal && chosenOption && memoCode !== undefined && book === 'VND' && !stageInvoices.some((i) => i.currency.trim().toUpperCase() !== book)
+        ? reminderQr(chosenOption, total, memoCode, true, undefined, localizationPack)
         : null;
     const shown = stageInvoices.slice(0, PAYMENT_REMINDER_INVOICES_MAX);
     const payload: PaymentReminderMail = {
@@ -999,6 +1039,7 @@ export const paymentReminderZaloTarget = defineQuery({
   input: z.object({ partyId: zId }),
   access: 'system',
   handler: async (ctx, input): Promise<{ connectionId: string; recipientId: string } | null> => {
+    if (isGlobalPack(await orgLocale(ctx))) return null;
     const askedId = input.partyId.toLowerCase();
     const row = await ctx.trx
       .selectFrom('ludy_kernel.party')
@@ -1053,7 +1094,8 @@ export async function remindersToSendThisWeek(ctx: QueryContext, entity: string,
   const monday = addDays(today, -((day + 6) % 7));
   const since = new Date(`${monday}T00:00:00+07:00`).toISOString();
   // Only customers a reminder can reach (an email that sends), and a mail the customer's blocked address refused counts as dealt with this week, so the item can clear.
-  const due = (await loadCustomers(ctx, entity, today)).filter((c) => c.overdue.length > 0 && !c.paused && PLAIN_ADDRESS.test(c.email?.trim() ?? ''));
+  const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+  const due = (await loadCustomers(ctx, entity, today, undefined, { accountPrefix })).filter((c) => c.overdue.length > 0 && !c.paused && PLAIN_ADDRESS.test(c.email?.trim() ?? ''));
   const last = await lastReminders(ctx, entity, due.map((c) => c.partyId), [...REMINDED_STATES, 'suppressed']);
   return { monday, count: due.filter((c) => (last.get(c.partyId)?.at ?? '') < since).length };
 }
@@ -1080,15 +1122,18 @@ export const paymentReminderVietQr = defineQuery({
     }
 
     const today = await databaseToday(ctx.trx);
-    const [customer] = await loadCustomers(ctx, entity, today, doc.party_id);
+    const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+    const [customer] = await loadCustomers(ctx, entity, today, doc.party_id, { accountPrefix });
     const openInvoice = customer?.receivable.open.find((i) => i.id.toLowerCase() === doc.id.toLowerCase());
     const amountDue = openInvoice ? openInvoice.amountDue : '0';
 
-    const book = (await bookCurrency(ctx)).trim().toUpperCase();
+    const { baseCurrency, localizationPack } = await orgLocale(ctx);
+    const isGlobal = isGlobalPack({ localizationPack });
+    const book = baseCurrency.trim().toUpperCase();
     const docCurrency = doc.currency.trim().toUpperCase();
     const effectiveCurrency = book === 'VND' ? docCurrency : book;
 
-    const allOptions = await payToOptions(ctx, entity);
+    const allOptions = await payToOptions(ctx, entity, today);
     const selectedOptions =
       input.payToId === undefined
         ? allOptions
@@ -1100,6 +1145,12 @@ export const paymentReminderVietQr = defineQuery({
     const transferTag = buildInvoiceTransferTag(doc.invoice_series, doc.invoice_number);
     const wireTag = buildInvoiceWireTag(doc.invoice_series, doc.invoice_number);
     const payTo = selectedOptions.map(({ bankCode, ...option }) => {
+      if (isGlobal) {
+        return {
+          ...option,
+          qrPayload: null,
+        };
+      }
       const built = buildInvoiceVietQr({
         bankCode,
         accountNumber: option.number,

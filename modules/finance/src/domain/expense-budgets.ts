@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure domain engine for Monthly Operating Expense Budgets (Budget vs Actual, #7929, Wave 65a; Refs #7892,
-// plan docs/plan/expense-budgets-and-recurring-vouchers.md). Maps posted 641/642/154 ledger lines to 7 fixed SME
-// operating categories under TT133 and TT99, computes zero-setup defaults from trailing 3 ended months in the same
-// chart, and evaluates Budget vs Actual status with exact decimal.js arithmetic (never JS numbers for money).
+// Pure domain engine for Monthly Operating Expense Budgets (Budget vs Actual, #7929, Wave 65a; Refs #7892, #12384,
+// plan docs/plan/expense-budgets-and-recurring-vouchers.md). Maps posted operating expense ledger lines to 7 fixed SME
+// operating categories under Vietnam TT133/TT99 (641/642/154) and Global pack regimes US GAAP, UK GAAP, IFRS for SMEs
+// (6100/6200/6300/1220), computes zero-setup defaults from trailing 3 ended months in the same chart, and evaluates
+// Budget vs Actual status with exact decimal.js arithmetic (never JS numbers for money).
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import {
   EXPENSE_BUDGET_CATEGORIES,
@@ -16,7 +17,8 @@ import {
   type ExpenseBudgetSource,
   type ExpenseBudgetStatus,
 } from '@ludy/kernel-contract';
-import { addMonths, booksOnDate, monthBounds, type BooksRow, type MonthAmounts } from './expense-variance.ts';
+import { accountFor, isInternationalRegime } from './account-map.ts';
+import { accountingBooksOnDate, addMonths, monthBounds, type BooksRow, type MonthAmounts } from './expense-variance.ts';
 import { minorUnits } from './money.ts';
 
 const ZERO = new Decimal(0);
@@ -26,9 +28,24 @@ const OVER_THRESHOLD = new Decimal(EXPENSE_BUDGET_OVER_PERCENT);
 
 const text = (value: DecimalValue): string => (value.isZero() ? '0' : value.toFixed());
 
-/** Whether an account code is an operating expense account tracked by monthly budgets (641*, 642*, 154*). */
-export function isOperatingExpenseAccount(code: string): boolean {
-  return /^(641|642|154)/.test(code);
+const VN_OPERATING_EXPENSE_PREFIXES = ['641', '642', '154'] as const;
+
+/** Operating expense account prefixes tracked by monthly budgets for the active accounting regime. */
+export function operatingExpensePrefixes(regime: ExpenseBudgetRegime = 'tt133'): readonly string[] {
+  if (isInternationalRegime(regime)) {
+    return [
+      accountFor(regime, 'selling_expense'),
+      accountFor(regime, 'admin_expense'),
+      accountFor(regime, 'operating_expense'),
+      accountFor(regime, 'inventory_wip'),
+    ];
+  }
+  return VN_OPERATING_EXPENSE_PREFIXES;
+}
+
+/** Whether an account code is an operating expense account tracked by monthly budgets (641/642/154 for VN; 6100/6200/6300/1220 for Global). */
+export function isOperatingExpenseAccount(code: string, regime: ExpenseBudgetRegime = 'tt133'): boolean {
+  return operatingExpensePrefixes(regime).some((prefix) => code.startsWith(prefix));
 }
 
 export interface OrgAccountCategoryRule {
@@ -90,14 +107,39 @@ const TT99_CATEGORY_HINTS: Record<ExpenseBudgetCategory, readonly string[]> = {
 
 /** Display prefix hints for a category under the active regime. */
 export function categoryAccountPrefixes(category: ExpenseBudgetCategory, regime: ExpenseBudgetRegime): string[] {
-  return [...(regime === 'tt99' ? TT99_CATEGORY_HINTS[category] : TT133_CATEGORY_HINTS[category])];
+  if (regime === 'tt99') return [...TT99_CATEGORY_HINTS[category]];
+  if (isInternationalRegime(regime)) {
+    const selling = accountFor(regime, 'selling_expense');
+    const admin = accountFor(regime, 'admin_expense');
+    const operating = accountFor(regime, 'operating_expense');
+    const wip = accountFor(regime, 'inventory_wip');
+    const hints: Record<ExpenseBudgetCategory, readonly string[]> = {
+      rent: [admin],
+      payroll_bhxh: [admin, wip],
+      ads: [selling],
+      saas_software: [admin],
+      utilities: [admin],
+      logistics: [selling],
+      office_other: [admin, operating, wip],
+    };
+    return [...hints[category]];
+  }
+  return [...TT133_CATEGORY_HINTS[category]];
+}
+
+function prefixRulesForRegime(regime: ExpenseBudgetRegime): readonly PrefixRule[] {
+  if (regime === 'tt99') return TT99_PREFIX_RULES;
+  if (isInternationalRegime(regime)) {
+    return [{ prefix: accountFor(regime, 'selling_expense'), category: 'ads' }];
+  }
+  return TT133_PREFIX_RULES;
 }
 
 /**
  * Deterministic account-to-category mapping in strict precedence order:
  * 1. Explicit org account mapping (longest prefix match).
  * 2. Recurring template provenance (when no finer org rule overrides it).
- * 3. Built-in TT133/TT99 prefix table (longest prefix match), with unmatched 641/642/154 lines rolling into office_other.
+ * 3. Built-in regime prefix table (longest prefix match), with unmatched operating expense lines rolling into office_other.
  */
 export function classifyExpenseAccount(
   accountCode: string,
@@ -119,7 +161,7 @@ export function classifyExpenseAccount(
 
   if (options?.templateCategory) return options.templateCategory;
 
-  const rules = regime === 'tt99' ? TT99_PREFIX_RULES : TT133_PREFIX_RULES;
+  const rules = prefixRulesForRegime(regime);
   let matched: PrefixRule | null = null;
   for (const rule of rules) {
     if (accountCode.startsWith(rule.prefix) && (matched === null || rule.prefix.length > matched.prefix.length)) {
@@ -143,7 +185,7 @@ export function usableDefaultMonths(
   books: readonly BooksRow[],
   booksStart: string | null,
 ): { regime: ExpenseBudgetRegime; chartVersion: string; months: string[] } {
-  const here = booksOnDate(books, monthBounds(month).to);
+  const here = accountingBooksOnDate(books, monthBounds(month).to);
   const hereKey = chartKey(here);
   const currentYm = today.slice(0, 7);
   const candidates = Array.from({ length: EXPENSE_BUDGET_DEFAULT_MONTHS }, (_, i) => addMonths(month, i - EXPENSE_BUDGET_DEFAULT_MONTHS));
@@ -154,7 +196,7 @@ export function usableDefaultMonths(
           if (m >= currentYm) return false;
           const bounds = monthBounds(m);
           if (bounds.to < booksStart) return false;
-          return chartKey(booksOnDate(books, bounds.to)) === hereKey;
+          return chartKey(accountingBooksOnDate(books, bounds.to)) === hereKey;
         });
   return { regime: here.regime, chartVersion: here.version, months };
 }
@@ -221,7 +263,7 @@ export function buildExpenseBudgets(input: BuildExpenseBudgetsInput): BuildExpen
   for (const m of input.monthlyAmounts) {
     const sums = new Map<ExpenseBudgetCategory, DecimalValue>();
     for (const row of m.rows) {
-      if (!isOperatingExpenseAccount(row.accountCode)) continue;
+      if (!isOperatingExpenseAccount(row.accountCode, regime)) continue;
       const category = classifyExpenseAccount(row.accountCode, regime, { orgRules: input.orgRules });
       sums.set(category, (sums.get(category) ?? ZERO).plus(row.net));
     }

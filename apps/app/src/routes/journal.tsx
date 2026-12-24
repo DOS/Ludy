@@ -10,13 +10,15 @@ import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Menu, MenuChevron, MenuContent, MenuItem, MenuTrigger } from '@ludy/ui/components/menu';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
-import { Empty, ErrorText, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { Empty, ErrorText, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { isZeroAmount } from '../lib/decimal.ts';
@@ -61,10 +63,14 @@ function ReversalForm({ entry, slug, onClose }: { entry: Entry; slug: string; on
 
   if (request.data) {
     return (
-      <Alert className="mt-3">
+      <Alert role="status" aria-live="polite" className="accounting-panel-reveal mt-3">
         <AlertDescription>
           {t('created')}{' '}
-          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link
+            to="/$slug/inbox/$id"
+            params={{ slug, id: request.data.proposalId }}
+            className="inline-flex items-center rounded-sm text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+          >
             {t('viewProposal')}
           </Link>
         </AlertDescription>
@@ -74,7 +80,7 @@ function ReversalForm({ entry, slug, onClose }: { entry: Entry; slug: string; on
 
   return (
     <form
-      className="mt-3 space-y-3 rounded-lg border bg-muted/40 p-3"
+      className="accounting-panel-reveal mt-3 space-y-3 rounded-lg border bg-muted/40 p-3"
       onSubmit={(event) => {
         event.preventDefault();
         setTouched(true);
@@ -106,6 +112,7 @@ function ReversalForm({ entry, slug, onClose }: { entry: Entry; slug: string; on
           value={entryDate}
           onChange={setEntryDate}
           className="mt-1 w-44"
+          inputClassName="max-md:min-h-11"
         />
       </label>
       <label className="block text-xs">
@@ -115,22 +122,26 @@ function ReversalForm({ entry, slug, onClose }: { entry: Entry; slug: string; on
           maxLength={MAX_REASON_LENGTH}
           value={reason}
           onChange={(e) => setReason(e.target.value)}
-          className="mt-1"
+          className="mt-1 max-md:min-h-11"
           placeholder={t('reasonPlaceholder')}
         />
       </label>
       {touched && problem && <ErrorText>{problem}</ErrorText>}
       {request.error && <ErrorText>{reversalErrorMessage(request.error, root, locale)}</ErrorText>}
       {pendingId && (
-        <Link to="/$slug/inbox/$id" params={{ slug, id: pendingId }} className="block text-sm text-link hover:underline">
+        <Link
+          to="/$slug/inbox/$id"
+          params={{ slug, id: pendingId }}
+          className="inline-flex items-center rounded-sm text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+        >
           {t('viewProposal')}
         </Link>
       )}
       <div className="flex gap-2">
-        <Button loading={request.isPending} type="submit">
+        <Button loading={request.isPending} type="submit" className="max-md:min-h-11">
           {t('submit')}
         </Button>
-        <Button type="button" variant="ghost" onClick={onClose} disabled={request.isPending}>
+        <Button type="button" variant="ghost" className="max-md:min-h-11" onClick={onClose} disabled={request.isPending}>
           {root('common.cancel')}
         </Button>
       </div>
@@ -147,18 +158,27 @@ function EntryNotes({ entry, slug }: { entry: { id: string; entryDate: string; d
   return (
     <div className="mt-2">
       <div className="flex justify-end">
-        <Button variant="ghost" size="sm" className="border border-transparent hover:border-border focus-visible:border-ring" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={tn('panel.toggleOf', { name })}>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="border border-transparent hover:border-border focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-label={tn('panel.toggleOf', { name })}
+        >
           {tn('panel.title')}
         </Button>
       </div>
       {open && (
-        <RecordNotesPanel
-          slug={slug}
-          target={{ targetType: 'finance.journal_entry', targetId: entry.id }}
-          headingId={`notes-${entry.id}`}
-          label={tn('panel.toggleOf', { name })}
-          empty={tn('panel.emptyRecord')}
-        />
+        <div className="accounting-panel-reveal">
+          <RecordNotesPanel
+            slug={slug}
+            target={{ targetType: 'finance.journal_entry', targetId: entry.id }}
+            headingId={`notes-${entry.id}`}
+            label={tn('panel.toggleOf', { name })}
+            empty={tn('panel.emptyRecord')}
+          />
+        </div>
       )}
     </div>
   );
@@ -166,6 +186,7 @@ function EntryNotes({ entry, slug }: { entry: { id: string; entryDate: string; d
 
 export function JournalPage() {
   const t = useTranslations('journal');
+  const tc = useTranslations('common');
   const ob = useTranslations('openingBalance');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -257,7 +278,7 @@ export function JournalPage() {
             {/* One primary action; the exports and the year-end and opening-balance actions sit in two menus (#3601). The exports are hidden once the journal is known to be empty: the empty journal says what fills it, and a range being read again keeps the menu in place. */}
             {!(journal.isSuccess && nothingToExport) && (
               <Menu>
-                <MenuTrigger render={<Button size="lg" variant="outline" loading={exports.some((e) => e.isPending)} aria-label={t('exportGroup')} />}>
+                <MenuTrigger render={<Button size="lg" variant="outline" className="max-md:min-h-11" loading={exports.some((e) => e.isPending)} aria-label={t('exportGroup')} />}>
                   {t('exportMenu')}
                   <MenuChevron />
                 </MenuTrigger>
@@ -276,7 +297,7 @@ export function JournalPage() {
             )}
             {(canEnterVoucher(org.data?.role) || canImportOpeningBalance(org.data?.role)) && (
               <Menu>
-                <MenuTrigger render={<Button size="lg" variant="outline" />}>
+                <MenuTrigger render={<Button size="lg" variant="outline" className="max-md:min-h-11" />}>
                   {t('moreMenu')}
                   <MenuChevron />
                 </MenuTrigger>
@@ -293,7 +314,7 @@ export function JournalPage() {
               </Menu>
             )}
             {canEnterVoucher(org.data?.role) && (
-              <Button size="lg" onClick={() => setEntering(true)}>
+              <Button size="lg" className="max-md:min-h-11" onClick={() => setEntering(true)}>
                 {t('newJournalVoucher')}
               </Button>
             )}
@@ -323,11 +344,11 @@ export function JournalPage() {
             <div className="flex flex-wrap items-end gap-3">
               <label className="text-xs">
                 <span className="text-subtle-foreground">{t('from')}</span>
-                <DateInput value={from} onChange={setFrom} className="mt-1 w-44" />
+                <DateInput value={from} onChange={setFrom} className="mt-1 w-44" inputClassName="max-md:min-h-11" />
               </label>
               <label className="text-xs">
                 <span className="text-subtle-foreground">{t('to')}</span>
-                <DateInput value={to} onChange={setTo} className="mt-1 w-44" />
+                <DateInput value={to} onChange={setTo} className="mt-1 w-44" inputClassName="max-md:min-h-11" />
               </label>
             </div>
           }
@@ -343,7 +364,7 @@ export function JournalPage() {
         <MisaCheckPanel formats={['misa_sme_purchases', 'misa_sme_goods_purchases', 'misa_sme_sales']} from={from} to={to} legalEntityId={entity.legalEntityId} />
       )}
       {(exportXlsx.error || (!isGlobalOrg && (exportMisa.error || exportMisaGoods.error || exportMisaSales.error))) && (
-        <div className="mb-4">
+        <div className="accounting-panel-reveal mb-4">
           <ErrorText>
             {errorMessage(
               exportXlsx.error ??
@@ -353,19 +374,49 @@ export function JournalPage() {
         </div>
       )}
       {journal.isPending ? (
-        <ListSkeleton />
+        <div aria-busy="true" className="accounting-shimmer space-y-3" data-testid="journal-skeleton">
+          <span className="sr-only">{tc('loading')}</span>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="min-h-[152px] space-y-3 rounded-xl border bg-card p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Skeleton className="h-4 w-56 max-w-full" />
+                <div className="flex items-center gap-2">
+                  <Skeleton className="h-5 w-16 rounded-full" />
+                  <Skeleton className="h-3.5 w-20" />
+                </div>
+              </div>
+              <div className="space-y-2 border-t pt-2">
+                {[0, 1].map((r) => (
+                  <div key={r} className="flex items-center gap-4 py-1">
+                    <Skeleton className="h-3.5 flex-[2]" />
+                    <Skeleton className="h-3.5 w-28" />
+                    <Skeleton className="h-3.5 w-28" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
       ) : journal.error ? (
-        <LoadError error={journal.error} refetch={journal.refetch} isFetching={journal.isFetching} />
+        <div className="accounting-panel-reveal">
+          <LoadError error={journal.error} refetch={journal.refetch} isFetching={journal.isFetching} />
+        </div>
       ) : (journal.data?.length ?? 0) === 0 ? (
         // A date range that matches nothing says so; an empty journal says what fills it (#1256).
         from || to ? (
-          <Empty title={t('emptyFiltered')} hint={t('emptyFilteredHint')} />
+          <div className="accounting-panel-reveal" role="status" aria-live="polite" data-testid="journal-live-status">
+            <Empty title={t('emptyFiltered')} hint={t('emptyFilteredHint')} />
+          </div>
         ) : (
           <Empty
             title={t('empty')}
             hint={t('emptyHint')}
             action={
-              <Link to="/$slug/inbox" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+              <Link
+                to="/$slug/inbox"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline' }), 'max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
+              >
                 {t('openInbox')}
               </Link>
             }
@@ -373,117 +424,144 @@ export function JournalPage() {
         )
       ) : (
         <div className="space-y-3">
-          {journal.data?.map((entry) => (
-            <Card key={entry.id} className="ludy-cv-card block p-4">
-              <div id={`entry-${entry.id}`} className="flex scroll-mt-4 flex-wrap items-baseline justify-between gap-2">
-                <p className="text-sm font-medium text-foreground">{entry.description}</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  {entry.sourceType === OPENING_BALANCE_SOURCE && <Badge variant="secondary">{ob('badge')}</Badge>}
-                  {entry.voucher && <Badge variant="secondary">{entry.voucher.code}</Badge>}
-                  {entry.document?.direction === 'sale' && <Badge variant="secondary">{t('saleBadge')}</Badge>}
-                  {entry.reverses && <Badge variant="secondary">{t('reversalBadge')}</Badge>}
-                  {entry.reversedBy && <Badge variant="warning">{t('reversedBadge')}</Badge>}
-                  {entry.pendingReversalId && !entry.reversedBy && <Badge variant="secondary">{t('reversalPendingBadge')}</Badge>}
-                  {entry.document?.voided && <Badge variant="destructive">{t('documentVoided')}</Badge>}
-                  <p className="text-xs text-subtle-foreground">{f.date(entry.entryDate)}</p>
-                </div>
-              </div>
-              {/* A replacement or an adjustment invoice and the one it corrects (#916). */}
-              {entry.document && <InvoiceCorrections corrects={entry.document.corrects} correctedBy={entry.document.correctedBy} />}
-              {/* The reversal link both ways (#138); it scrolls to the other entry when it is in the range shown. */}
-              {(entry.reverses || entry.reversedBy) && (
-                <p className="mt-1 text-xs">
-                  {entry.reverses && (
-                    <a href={`#entry-${entry.reverses.id}`} className="text-link hover:underline">
-                      {t('reversesLink', { date: f.date(entry.reverses.entryDate) })}
-                    </a>
-                  )}
-                  {entry.reversedBy && (
-                    <a href={`#entry-${entry.reversedBy.id}`} className="text-link hover:underline">
-                      {t('reversedByLink', { date: f.date(entry.reversedBy.entryDate) })}
-                    </a>
-                  )}
-                </p>
-              )}
-              {/* The lines (#3601, #7887): semantic @ludy/ui Table with account, Debit, and Credit columns. */}
-              <Table
-                container={{
-                  className: 'mt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  role: 'group',
-                  tabIndex: 0,
-                  'aria-label': t('linesOf', { name: entry.description }),
-                }}
-                className="[&_td]:whitespace-normal"
-                aria-label={t('linesOf', { name: entry.description })}
-              >
-                <TableHeader>
-                  <TableRow className="text-xs text-subtle-foreground hover:bg-transparent">
-                    <TableHead scope="col" className="h-auto pb-1 pr-3 pl-0 font-medium text-subtle-foreground">
-                      {t('account')}
-                    </TableHead>
-                    <TableHead scope="col" className="h-auto w-36 pb-1 px-2 text-right font-medium text-subtle-foreground">
-                      {t('debit')}
-                    </TableHead>
-                    <TableHead scope="col" className="h-auto w-36 pb-1 pr-0 pl-2 text-right font-medium text-subtle-foreground">
-                      {t('credit')}
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {entry.lines.map((l) => (
-                    <TableRow key={l.lineNo}>
-                      <TableCell className="py-1 pr-3 pl-0 text-sm text-muted-foreground">
-                        <span className="font-mono text-foreground">{l.accountCode}</span> {l.accountName}
-                      </TableCell>
-                      <TableCell className="w-36 py-1 px-2 text-right text-sm text-foreground tabular-nums">
-                        {isZeroAmount(l.debit) ? '' : f.money(l.debit)}
-                      </TableCell>
-                      <TableCell className="w-36 py-1 pr-0 pl-2 text-right text-sm text-foreground tabular-nums">
-                        {isZeroAmount(l.credit) ? '' : f.money(l.credit)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-              {/* The open form stays until it is closed, so its confirmation (with the proposal link) is still shown once
-                  the entry reports the request as pending. */}
-              {reversing === entry.id ? (
-                <ReversalForm entry={entry} slug={slug} onClose={() => setReversing(null)} />
-              ) : (
-                <>
-                  {/* A reversal waiting for approval (#204, #254): the server refuses another request, so none is
-                      offered; the proposal is one click away. */}
-                  {entry.pendingReversalId && !entry.reversedBy && (
-                    <p className="mt-2 text-right text-xs">
-                      <Link to="/$slug/inbox/$id" params={{ slug, id: entry.pendingReversalId }} className="text-link hover:underline">
-                        {t('reversalPendingLink')}
-                      </Link>
-                    </p>
-                  )}
-                  {canEnterVoucher(org.data?.role) && isCopyableJournalEntry(entry) && (
-                    <div className="mt-2 flex justify-end">
-                      <Button variant="ghost" size="sm" className="border border-transparent hover:border-border focus-visible:border-ring" onClick={() => {
-                          setEntering(false);
-                          setCopying({ id: entry.id, copy: journalCopyOf(entry) });
-                        }} data-testid="journal-copy">
-                        {t('copy')}
-                      </Button>
+          <div className="accounting-table-region accounting-entry-reveal">
+            <ul className="space-y-3">
+              {journal.data?.map((entry) => (
+                <li key={entry.id}>
+                  <Card className="ludy-cv-card block p-4">
+                    <div id={`entry-${entry.id}`} className="flex scroll-mt-4 flex-wrap items-baseline justify-between gap-2">
+                      <p className="text-sm font-medium text-foreground">{entry.description}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {entry.sourceType === OPENING_BALANCE_SOURCE && <Badge variant="secondary" className="accounting-status-badge">{ob('badge')}</Badge>}
+                        {entry.voucher && <Badge variant="secondary" className="accounting-status-badge">{entry.voucher.code}</Badge>}
+                        {entry.document?.direction === 'sale' && <Badge variant="secondary" className="accounting-status-badge">{t('saleBadge')}</Badge>}
+                        {entry.reverses && <Badge variant="secondary" className="accounting-status-badge">{t('reversalBadge')}</Badge>}
+                        {entry.reversedBy && <Badge variant="warning" className="accounting-status-badge">{t('reversedBadge')}</Badge>}
+                        {entry.pendingReversalId && !entry.reversedBy && <Badge variant="secondary" className="accounting-status-badge">{t('reversalPendingBadge')}</Badge>}
+                        {entry.document?.voided && <Badge variant="destructive" className="accounting-status-badge">{t('documentVoided')}</Badge>}
+                        <p className="text-xs text-subtle-foreground">{f.date(entry.entryDate)}</p>
+                      </div>
                     </div>
-                  )}
-                  {canAskReversal(entry, org.data?.role) && (
-                    <div className="mt-2 flex justify-end">
-                      <Button variant="ghost" size="sm" className="border border-transparent hover:border-border focus-visible:border-ring" onClick={() => setReversing(entry.id)}>
-                        {t('reverse')}
-                      </Button>
-                    </div>
-                  )}
-                </>
-              )}
-              {notes && <EntryNotes entry={entry} slug={slug} />}
-            </Card>
-          ))}
+                    {/* A replacement or an adjustment invoice and the one it corrects (#916). */}
+                    {entry.document && <InvoiceCorrections corrects={entry.document.corrects} correctedBy={entry.document.correctedBy} />}
+                    {/* The reversal link both ways (#138); it scrolls to the other entry when it is in the range shown. */}
+                    {(entry.reverses || entry.reversedBy) && (
+                      <p className="mt-1 text-xs">
+                        {entry.reverses && (
+                          <a
+                            href={`#entry-${entry.reverses.id}`}
+                            className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                          >
+                            {t('reversesLink', { date: f.date(entry.reverses.entryDate) })}
+                          </a>
+                        )}
+                        {entry.reversedBy && (
+                          <a
+                            href={`#entry-${entry.reversedBy.id}`}
+                            className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                          >
+                            {t('reversedByLink', { date: f.date(entry.reversedBy.entryDate) })}
+                          </a>
+                        )}
+                      </p>
+                    )}
+                    {/* The lines (#3601, #7887): semantic @ludy/ui Table with account, Debit, and Credit columns. */}
+                    <Table
+                      container={{
+                        className: 'mt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        role: 'group',
+                        tabIndex: 0,
+                        'aria-label': t('linesOf', { name: entry.description }),
+                      }}
+                      className="[&_td]:whitespace-normal"
+                      aria-label={t('linesOf', { name: entry.description })}
+                    >
+                      <TableHeader>
+                        <TableRow className="text-xs text-subtle-foreground hover:bg-transparent">
+                          <TableHead scope="col" className="h-auto pb-1 pr-3 pl-0 font-medium text-subtle-foreground">
+                            {t('account')}
+                          </TableHead>
+                          <TableHead scope="col" className="h-auto w-36 pb-1 px-2 text-right font-medium text-subtle-foreground">
+                            {t('debit')}
+                          </TableHead>
+                          <TableHead scope="col" className="h-auto w-36 pb-1 pr-0 pl-2 text-right font-medium text-subtle-foreground">
+                            {t('credit')}
+                          </TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {entry.lines.map((l) => (
+                          <TableRow key={l.lineNo}>
+                            <TableCell className="py-1 pr-3 pl-0 text-sm text-muted-foreground">
+                              <span className="font-mono text-foreground">{l.accountCode}</span> {l.accountName}
+                            </TableCell>
+                            <TableCell className="w-36 py-1 px-2 text-right text-sm text-foreground tabular-nums">
+                              {isZeroAmount(l.debit) ? '' : f.money(l.debit)}
+                            </TableCell>
+                            <TableCell className="w-36 py-1 pr-0 pl-2 text-right text-sm text-foreground tabular-nums">
+                              {isZeroAmount(l.credit) ? '' : f.money(l.credit)}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                    {/* The open form stays until it is closed, so its confirmation (with the proposal link) is still shown once
+                        the entry reports the request as pending. */}
+                    {reversing === entry.id ? (
+                      <ReversalForm entry={entry} slug={slug} onClose={() => setReversing(null)} />
+                    ) : (
+                      <>
+                        {/* A reversal waiting for approval (#204, #254): the server refuses another request, so none is
+                            offered; the proposal is one click away. */}
+                        {entry.pendingReversalId && !entry.reversedBy && (
+                          <p className="mt-2 text-right text-xs">
+                            <Link
+                              to="/$slug/inbox/$id"
+                              params={{ slug, id: entry.pendingReversalId }}
+                              className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                            >
+                              {t('reversalPendingLink')}
+                            </Link>
+                          </p>
+                        )}
+                        {canEnterVoucher(org.data?.role) && isCopyableJournalEntry(entry) && (
+                          <div className="mt-2 flex justify-end">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="border border-transparent hover:border-border focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                              onClick={() => {
+                                setEntering(false);
+                                setCopying({ id: entry.id, copy: journalCopyOf(entry) });
+                              }}
+                              data-testid="journal-copy"
+                            >
+                              {t('copy')}
+                            </Button>
+                          </div>
+                        )}
+                        {canAskReversal(entry, org.data?.role) && (
+                          <div className="mt-2 flex justify-end">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="border border-transparent hover:border-border focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                              onClick={() => setReversing(entry.id)}
+                            >
+                              {t('reverse')}
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {notes && <EntryNotes entry={entry} slug={slug} />}
+                  </Card>
+                </li>
+              ))}
+            </ul>
+          </div>
           <div className="flex flex-wrap items-center gap-3" data-testid="journal-paging">
-            <p className="text-sm text-subtle-foreground" role="status" data-testid="journal-shown">
+            <p className="text-sm text-subtle-foreground" role="status" aria-live="polite" data-testid="journal-shown">
               {total.data ? t('shown', { shown: String(journal.data?.length ?? 0), total: String(total.data.total) }) : t('shownCount', { shown: String(journal.data?.length ?? 0) })}
             </p>
             {pages.hasNextPage && (total.data === undefined || (journal.data?.length ?? 0) < total.data.total) && (

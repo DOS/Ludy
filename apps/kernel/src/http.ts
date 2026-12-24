@@ -90,6 +90,8 @@ import {
   conversationAttachmentMaxBytes,
   type ConversationAttachmentKind,
   type ConversationAttachmentType,
+  WEB_CHAT_TOKEN_HEADER,
+  WEB_CHAT_WIDGET_HEADER,
 } from '@ludy/kernel-contract';
 import {
   BlobConflictError,
@@ -387,6 +389,7 @@ import {
   runKioskStatus,
 } from './hr-kiosk-http.ts';
 import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
+import { orderLogo, orderView, ORDER_LOGO_READS_MAX, ORDER_VIEWS_PER_MINUTE } from './order-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -486,6 +489,10 @@ import {
   PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_PROOF_TOKEN_FILES_PER_MINUTE,
   PORTAL_PUBLIC_PROOF_TOKEN_PINS_PER_MINUTE,
+  PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT,
+  PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT,
+  PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE,
+  PORTAL_PUBLIC_SITE_LOG_TOKEN_PHOTOS_PER_MINUTE,
   PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
@@ -513,6 +520,7 @@ import {
   portalProofDecide,
   portalProofFile,
   portalProofPinCreate,
+  portalSiteLogPhoto,
   portalView,
   verifyPortalSessionForBody,
 } from './projects-portal.ts';
@@ -631,7 +639,7 @@ import {
   BIO_INQUIRY_PER_IP_PER_SLUG_PER_HOUR,
   BIO_INQUIRY_PER_SLUG_PER_MINUTE,
   BIO_INQUIRY_REQUESTS_PER_MINUTE,
-  BIO_PAGE_CSP,
+  bioPageCsp,
   bioGo,
   bioImage,
   bioInquirySubmit,
@@ -657,6 +665,30 @@ import {
   type LandingPageRenderValues,
   type LandingPageUtms,
 } from './landing-page-http.ts';
+import {
+  WEB_CHAT_CONFIG_PER_MINUTE,
+  WEB_CHAT_MESSAGE_BODY_MAX,
+  WEB_CHAT_MESSAGE_PER_MINUTE,
+  WEB_CHAT_MESSAGE_PER_SESSION_PER_MINUTE,
+  WEB_CHAT_POLL_PER_MINUTE,
+  WEB_CHAT_READ_BODY_MAX,
+  WEB_CHAT_READ_PER_MINUTE,
+  WEB_CHAT_SCRIPT_PER_MINUTE,
+  WEB_CHAT_SESSION_BODY_MAX,
+  WEB_CHAT_SESSION_PER_MINUTE,
+  WEB_CHAT_SESSION_PER_WIDGET_PER_MINUTE,
+  isValidWebChatToken,
+  isValidWebChatWidgetKey,
+  renderWebChatWidgetScript,
+  resolveWebChatCors,
+  toPublicConfigResponse,
+  webChatCorsHeaders,
+  webChatMarkRead,
+  webChatMessageSend,
+  webChatMessagesPoll,
+  webChatPublicConfig,
+  webChatSessionCreate,
+} from './web-chat-http.ts';
 import {
   ChallengeStore,
   ConcurrencySemaphore,
@@ -766,6 +798,8 @@ import {
   handleProjectCommsAttachmentUpload,
   handleProjectProofRevisionDownload,
   handleProjectProofRevisionUpload,
+  handleProjectSiteLogPhotoDownload,
+  handleProjectSiteLogPhotoUpload,
   handleProjectTaskAttachmentDownload,
   handleProjectTaskAttachmentUpload,
 } from './project-attachments.ts';
@@ -965,6 +999,10 @@ export interface HttpDeps {
   quoteLogoLimit?: RateLimiter;
   // How many logo reads (a stored file read whole into memory) run at once in this process, across every client (#2814). Unset: QUOTE_LOGO_READS_MAX.
   quoteLogoReads?: ConcurrencyLimiter;
+  // The public sales order tracking/payment page's budgets per client (#12303). Unset: ORDER_VIEWS_PER_MINUTE / ORDER_LOGO_READS_MAX.
+  orderLimit?: RateLimiter;
+  orderLogoLimit?: RateLimiter;
+  orderLogoReads?: ConcurrencyLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -1070,6 +1108,9 @@ export interface HttpDeps {
     proofTokenPins: RateLimiter;
     proofDecides: RateLimiter;
     proofTokenDecides: RateLimiter;
+    siteLogPhotos: RateLimiter;
+    siteLogTokenPhotos: RateLimiter;
+    siteLogPhotoSlots: ConcurrencyLimiter;
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
@@ -1163,6 +1204,18 @@ export interface HttpDeps {
     now?: () => number;
   };
   landingPageImageSemaphore?: ConcurrencySemaphore;
+  // Per-client, per-widget, and per-session rate limiters for public website live chat widget routes (#12307).
+  webChatLimits?: Partial<{
+    script: RateLimiter;
+    config: RateLimiter;
+    sessionIp: RateLimiter;
+    sessionIpWidgetHour: WindowRateLimiter;
+    sessionWidget: RateLimiter;
+    messageIp: RateLimiter;
+    messageSession: RateLimiter;
+    poll: RateLimiter;
+    read: RateLimiter;
+  }>;
   // The public booking page (#1318): page reads, requests per address, and requests per event type.
   bookingLimits?: { views: RateLimiter; requests: RateLimiter; perType: RateLimiter; polls: RateLimiter };
   // Checks a booking request's Turnstile token (#1353); unset, built from TURNSTILE_SECRET when the deployment sets it.
@@ -1909,7 +1962,9 @@ export function createHttpApp(deps: HttpDeps) {
       c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
     }
   });
-  // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930).
+  // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930),
+  // and cross-origin script embedding for the public website live chat widget on GET/HEAD /api/web-chat/widget.js (#12307).
+  // Runs outside secureHeaders so the outer pass preserves Cross-Origin-Resource-Policy: cross-origin after secureHeaders runs.
   app.use('*', async (c, next) => {
     await next();
     if (c.req.path === SIGN_PAGE_PATH) {
@@ -1918,6 +1973,12 @@ export function createHttpApp(deps: HttpDeps) {
         c.res.headers.delete('x-frame-options');
         c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
       }
+    } else if (
+      c.req.path === '/api/web-chat/widget.js' &&
+      (c.req.method === 'GET' || c.req.method === 'HEAD') &&
+      c.res.status === 200
+    ) {
+      c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
     }
   });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));
@@ -3616,6 +3677,62 @@ export function createHttpApp(deps: HttpDeps) {
         if (!image) return c.json({ code: 'QUOTE_LINK_INVALID', message: 'Liên kết báo giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
         return new Response(body(image.bytes), {
           headers: { 'content-type': image.contentType, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" },
+        });
+      } catch (error) {
+        return problem(c, error);
+      } finally {
+        release();
+      }
+    });
+    // Public sales order tracking & VietQR payment page (#12303, Wave E1):
+    // fragment token in POST JSON body (never URL), strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
+    const orderLimit = deps.orderLimit ?? new RateLimiter({ perMinute: ORDER_VIEWS_PER_MINUTE });
+    app.post('/api/order/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      const decision = orderLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      try {
+        const view = await orderView(runtime, await c.req.json().catch(() => null));
+        return view ? c.json(view) : c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    const orderLogoLimit = deps.orderLogoLimit ?? new RateLimiter({ perMinute: ORDER_VIEWS_PER_MINUTE });
+    const orderLogoReads = deps.orderLogoReads ?? new ConcurrencyLimiter({ total: ORDER_LOGO_READS_MAX, perKey: ORDER_LOGO_READS_MAX });
+    app.post('/api/order/logo', bodyLimit({ maxSize: 1024 }), async (c) => {
+      const decision = orderLogoLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const release = orderLogoReads.tryAcquire('order-logo');
+      if (!release) {
+        c.header('retry-after', '2');
+        return c.json({ code: 'ORDER_LOGO_BUSY', message: 'Máy chủ đang bận, hãy thử lại sau vài giây' }, 503);
+      }
+      try {
+        const image = await orderLogo(runtime, store, await c.req.json().catch(() => null));
+        if (!image) return c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        return new Response(body(image.bytes), {
+          headers: {
+            'content-type': image.contentType,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-robots-tag': 'noindex, nofollow',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+          },
         });
       } catch (error) {
         return problem(c, error);
@@ -5647,6 +5764,18 @@ export function createHttpApp(deps: HttpDeps) {
     const portalProofTokenDecideLimit =
       deps.portalLimits?.proofTokenDecides ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE });
+    const portalSiteLogPhotoLimit =
+      deps.portalLimits?.siteLogPhotos ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE });
+    const portalSiteLogTokenPhotoLimit =
+      deps.portalLimits?.siteLogTokenPhotos ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_SITE_LOG_TOKEN_PHOTOS_PER_MINUTE });
+    const portalSiteLogPhotoSlots =
+      deps.portalLimits?.siteLogPhotoSlots ??
+      new ConcurrencyLimiter({
+        total: PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT,
+        perKey: PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT,
+      });
     const intakeViewLimit =
       deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
     const intakeSubmitLimit =
@@ -6460,6 +6589,75 @@ export function createHttpApp(deps: HttpDeps) {
           return problem(c, error);
         } finally {
           release();
+        }
+      },
+    );
+
+    app.post(
+      '/api/projects/portal/site-log/photo',
+      portalEdgeGuard(portalSiteLogPhotoLimit),
+      makePortalProofPreBodyTokenGuard(portalSiteLogTokenPhotoLimit),
+      portalBodyLimit(2048),
+      async (c) => {
+        const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const release = portalSiteLogPhotoSlots.tryAcquire(slotKey);
+        if (!release) {
+          c.header('retry-after', '5');
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Hệ thống đang xử lý quá nhiều lượt tải cùng lúc, vui lòng thử lại sau',
+              retryAfterSeconds: 5,
+            },
+            429,
+          );
+        }
+        let handedOff = false;
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const resolved = resolvePortalProofToken(c, rawBody, portalSiteLogTokenPhotoLimit);
+          if (resolved.status === 'invalid') return portalOpaqueInvalid(c);
+          if (resolved.status === 'rate_limited') return roadmapRateLimited(c, resolved.retryAfterSeconds);
+          const res = await portalSiteLogPhoto(
+            runtime,
+            store,
+            resolved.token,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          const payload = new Uint8Array(res.bytes);
+          const stream = heldStream(
+            (async function* () {
+              yield payload;
+            })(),
+            release,
+          );
+          handedOff = true;
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              'content-type': res.contentType,
+              'content-length': String(payload.byteLength),
+              'content-disposition': formatAttachmentContentDisposition(res.filename, 'attachment'),
+              'content-security-policy': PROJECT_ATTACHMENT_CSP,
+              'x-content-type-options': 'nosniff',
+              'cache-control': 'no-store',
+              'referrer-policy': 'no-referrer',
+              'x-robots-tag': 'noindex, nofollow',
+            },
+          });
+        } catch (error) {
+          return problem(c, error);
+        } finally {
+          if (!handedOff) release();
         }
       },
     );
@@ -7970,7 +8168,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (!isValidBioSlug(slug)) return null;
       const view = await bioView(runtime, slug).catch(() => null);
       if (!view || !view.inquiryEnabled) return null;
-      return renderBioPage(slug, view, config.BRAND_NAME, state);
+      return renderBioPage(slug, { ...view, webChatWidgetKey: null }, config.BRAND_NAME, state);
     };
     app.get('/b/:slug', async (c) => {
       const limited = reviewBudget(c, bioLimit);
@@ -7980,7 +8178,12 @@ export function createHttpApp(deps: HttpDeps) {
         const view = await bioView(runtime, slug);
         if (!view) return notFound(c);
         const inquiryStatus = c.req.query('inquiry') === 'sent' ? 'sent' : undefined;
-        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryStatus), 200, { 'content-security-policy': BIO_PAGE_CSP, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryStatus), 200, {
+          'content-security-policy': bioPageCsp(Boolean(view.webChatWidgetKey)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+        });
       } catch (error) {
         return problem(c, error);
       }
@@ -8192,8 +8395,8 @@ export function createHttpApp(deps: HttpDeps) {
         'referrer-policy': 'no-referrer',
         'x-robots-tag': 'noindex',
       });
-    const landingPageHeaders = (withTurnstile: boolean) => ({
-      'content-security-policy': landingPageCsp(withTurnstile),
+    const landingPageHeaders = (withTurnstile: boolean, withWebChat = false) => ({
+      'content-security-policy': landingPageCsp(withTurnstile, withWebChat),
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
@@ -8206,7 +8409,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (!isValidLandingSlug(slug)) return null;
       const view = await landingPageView(runtime, slug).catch(() => null);
       if (!view) return null;
-      return renderLandingPage(slug, view, config.BRAND_NAME, {
+      return renderLandingPage(slug, { ...view, webChatWidgetKey: null }, config.BRAND_NAME, {
         ...state,
         turnstileSiteKey: landingTurnstileSiteKey,
       });
@@ -8266,7 +8469,7 @@ export function createHttpApp(deps: HttpDeps) {
             turnstileSiteKey: landingTurnstileSiteKey,
           }),
           200,
-          landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+          landingPageHeaders(Boolean(landingTurnstileSiteKey), Boolean(view.webChatWidgetKey)),
         );
       } catch (error) {
         return problem(c, error);
@@ -8466,6 +8669,249 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+    // Public website live chat widget routes (web_chat, #12307, Wave E5):
+    // static widget.js script + 4 tenant-backed endpoints gated by publicPageAllowed('social', 'web_chat') -> opaque 404,
+    // explicit per-widget allowed_origins CORS (never wildcard with credentials), opaque 256-bit visitor session tokens
+    // sent strictly in X-Ludy-Web-Chat-Token header (never in URLs), pre-body rate limits, and strict body caps.
+    const webChatScriptLimit = deps.webChatLimits?.script ?? new RateLimiter({ perMinute: WEB_CHAT_SCRIPT_PER_MINUTE });
+    const webChatConfigLimit = deps.webChatLimits?.config ?? new RateLimiter({ perMinute: WEB_CHAT_CONFIG_PER_MINUTE });
+    const webChatSessionIpLimit = deps.webChatLimits?.sessionIp ?? new RateLimiter({ perMinute: WEB_CHAT_SESSION_PER_MINUTE });
+    const webChatSessionIpWidgetHourLimit =
+      deps.webChatLimits?.sessionIpWidgetHour ??
+      new WindowRateLimiter({ limit: 20, windowMs: 3_600_000 });
+    const webChatSessionWidgetLimit =
+      deps.webChatLimits?.sessionWidget ?? new RateLimiter({ perMinute: WEB_CHAT_SESSION_PER_WIDGET_PER_MINUTE });
+    const webChatMessageIpLimit = deps.webChatLimits?.messageIp ?? new RateLimiter({ perMinute: WEB_CHAT_MESSAGE_PER_MINUTE });
+    const webChatMessageSessionLimit =
+      deps.webChatLimits?.messageSession ?? new RateLimiter({ perMinute: WEB_CHAT_MESSAGE_PER_SESSION_PER_MINUTE });
+    const webChatPollLimit = deps.webChatLimits?.poll ?? new RateLimiter({ perMinute: WEB_CHAT_POLL_PER_MINUTE });
+    const webChatReadLimit = deps.webChatLimits?.read ?? new RateLimiter({ perMinute: WEB_CHAT_READ_PER_MINUTE });
+    const webChatPublicOrigin = (() => {
+      try {
+        return config.PUBLIC_URL ? new URL(config.PUBLIC_URL).origin : null;
+      } catch {
+        return null;
+      }
+    })();
+    // Only trust the incoming request URL origin when PUBLIC_URL is unset (local dev/tests).
+    const webChatSelfOrigin = (c: Context): string | null => {
+      if (webChatPublicOrigin) return null;
+      try {
+        return new URL(c.req.url).origin;
+      } catch {
+        return null;
+      }
+    };
+    const webChatApplyHeaders = (c: Context, headers: Record<string, string>) => {
+      for (const [k, v] of Object.entries(headers)) c.header(k, v);
+    };
+    const webChatNotFound = (c: Context, corsOrigin: string | null = null, methods = 'GET, POST, OPTIONS') =>
+      c.json(
+        { code: 'NOT_FOUND', message: 'Không tìm thấy kênh chat này' },
+        404,
+        webChatCorsHeaders(corsOrigin, methods),
+      );
+    const webChatOriginForbidden = (c: Context) =>
+      c.json(
+        { code: 'ORIGIN_NOT_ALLOWED', message: 'Tên miền này chưa được cho phép nhúng khung chat' },
+        403,
+        webChatCorsHeaders(null),
+      );
+    const webChatRateLimitResponse = (
+      c: Context,
+      retryAfterSeconds: number,
+      corsOrigin: string | null = null,
+      methods = 'GET, POST, OPTIONS',
+    ) =>
+      c.json(
+        { code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds },
+        429,
+        { ...webChatCorsHeaders(corsOrigin, methods), 'retry-after': String(retryAfterSeconds) },
+      );
+    const webChatTooLargeResponse = (c: Context) =>
+      c.json(
+        { code: 'TOO_LARGE', message: 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại' },
+        413,
+        webChatCorsHeaders(null),
+      );
+    const webChatHandlePreflight = async (c: Context, allowedMethods: string) => {
+      const ipDecision = webChatPollLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, allowedMethods);
+      const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? c.req.query('widget') ?? '';
+      let corsOrigin: string | null = null;
+      if (isValidWebChatWidgetKey(widgetKey)) {
+        const cfg = await webChatPublicConfig(runtime, widgetKey).catch(() => null);
+        if (cfg) {
+          const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+          if (cors.allowed) corsOrigin = cors.corsOrigin;
+        }
+      }
+      return new Response(null, { status: 204, headers: webChatCorsHeaders(corsOrigin, allowedMethods) });
+    };
+    const webChatScriptBody = renderWebChatWidgetScript();
+    app.get('/api/web-chat/widget.js', async (c) => {
+      const ipDecision = webChatScriptLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET');
+      return new Response(webChatScriptBody, {
+        status: 200,
+        headers: {
+          'content-type': 'application/javascript; charset=utf-8',
+          'cache-control': 'public, max-age=300',
+          'cross-origin-resource-policy': 'cross-origin',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+          'x-robots-tag': 'noindex',
+        },
+      });
+    });
+    app.options('/api/web-chat/config', (c) => webChatHandlePreflight(c, 'GET, OPTIONS'));
+    app.get('/api/web-chat/config', async (c) => {
+      const ipDecision = webChatConfigLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET, OPTIONS');
+      try {
+        const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+        if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'GET, OPTIONS');
+        const cfg = await webChatPublicConfig(runtime, widgetKey);
+        if (!cfg) return webChatNotFound(c, null, 'GET, OPTIONS');
+        const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+        if (!cors.allowed) return webChatOriginForbidden(c);
+        return c.json(toPublicConfigResponse(cfg), 200, webChatCorsHeaders(cors.corsOrigin, 'GET, OPTIONS'));
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.options('/api/web-chat/sessions', (c) => webChatHandlePreflight(c, 'POST, OPTIONS'));
+    app.post(
+      '/api/web-chat/sessions',
+      async (c, next) => {
+        const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const ipDecision = webChatSessionIpLimit.take(ipBucket);
+        if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'POST, OPTIONS');
+        const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+        if (isValidWebChatWidgetKey(widgetKey)) {
+          const fairShare = webChatSessionIpWidgetHourLimit.take(`${ipBucket}:${widgetKey}`);
+          if (!fairShare.allowed) return webChatRateLimitResponse(c, fairShare.retryAfterSeconds, null, 'POST, OPTIONS');
+          const widgetDecision = webChatSessionWidgetLimit.take(widgetKey);
+          if (!widgetDecision.allowed) return webChatRateLimitResponse(c, widgetDecision.retryAfterSeconds, null, 'POST, OPTIONS');
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: WEB_CHAT_SESSION_BODY_MAX, onError: webChatTooLargeResponse }),
+      async (c) => {
+        let corsOrigin: string | null = null;
+        try {
+          const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+          if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'POST, OPTIONS');
+          const cfg = await webChatPublicConfig(runtime, widgetKey);
+          if (!cfg) return webChatNotFound(c, null, 'POST, OPTIONS');
+          const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+          if (!cors.allowed) return webChatOriginForbidden(c);
+          corsOrigin = cors.corsOrigin;
+          const payload = await c.req.json().catch(() => ({}));
+          const created = await webChatSessionCreate(runtime, widgetKey, payload, cors.originHost);
+          if (!created) return webChatNotFound(c, corsOrigin, 'POST, OPTIONS');
+          return c.json(created, 201, webChatCorsHeaders(corsOrigin, 'POST, OPTIONS'));
+        } catch (error) {
+          webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'POST, OPTIONS'));
+          return problem(c, error);
+        }
+      },
+    );
+    app.options('/api/web-chat/messages', (c) => webChatHandlePreflight(c, 'GET, POST, OPTIONS'));
+    app.get('/api/web-chat/messages', async (c) => {
+      const ipDecision = webChatPollLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET, POST, OPTIONS');
+      let corsOrigin: string | null = null;
+      try {
+        const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+        const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+        if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'GET, POST, OPTIONS');
+        const cfg = await webChatPublicConfig(runtime, widgetKey);
+        if (!cfg) return webChatNotFound(c, null, 'GET, POST, OPTIONS');
+        const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+        if (!cors.allowed) return webChatOriginForbidden(c);
+        corsOrigin = cors.corsOrigin;
+        if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
+        const afterRaw = c.req.query('afterSeq') ?? '0';
+        const afterSeq = /^\d{1,12}$/.test(afterRaw) ? Number(afterRaw) : 0;
+        const polled = await webChatMessagesPoll(runtime, widgetKey, token, afterSeq);
+        if (!polled) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
+        return c.json(polled, 200, webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'));
+      } catch (error) {
+        webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'));
+        return problem(c, error);
+      }
+    });
+    app.post(
+      '/api/web-chat/messages',
+      async (c, next) => {
+        const ipDecision = webChatMessageIpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET, POST, OPTIONS');
+        const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+        if (isValidWebChatToken(token)) {
+          const sessionDecision = webChatMessageSessionLimit.take(sha256Hex(token));
+          if (!sessionDecision.allowed) return webChatRateLimitResponse(c, sessionDecision.retryAfterSeconds, null, 'GET, POST, OPTIONS');
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: WEB_CHAT_MESSAGE_BODY_MAX, onError: webChatTooLargeResponse }),
+      async (c) => {
+        let corsOrigin: string | null = null;
+        try {
+          const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+          const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+          if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'GET, POST, OPTIONS');
+          const cfg = await webChatPublicConfig(runtime, widgetKey);
+          if (!cfg) return webChatNotFound(c, null, 'GET, POST, OPTIONS');
+          const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+          if (!cors.allowed) return webChatOriginForbidden(c);
+          corsOrigin = cors.corsOrigin;
+          if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
+          const payload = await c.req.json().catch(() => null);
+          const sent = await webChatMessageSend(runtime, widgetKey, token, payload);
+          if (!sent) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
+          return c.json(
+            { accepted: true, clientMessageId: sent.clientMessageId, expiresAt: sent.expiresAt },
+            202,
+            webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'),
+          );
+        } catch (error) {
+          webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'));
+          return problem(c, error);
+        }
+      },
+    );
+    app.options('/api/web-chat/read', (c) => webChatHandlePreflight(c, 'POST, OPTIONS'));
+    app.post(
+      '/api/web-chat/read',
+      async (c, next) => {
+        const ipDecision = webChatReadLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'POST, OPTIONS');
+        await next();
+      },
+      bodyLimit({ maxSize: WEB_CHAT_READ_BODY_MAX, onError: webChatTooLargeResponse }),
+      async (c) => {
+        let corsOrigin: string | null = null;
+        try {
+          const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+          const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+          if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'POST, OPTIONS');
+          const cfg = await webChatPublicConfig(runtime, widgetKey);
+          if (!cfg) return webChatNotFound(c, null, 'POST, OPTIONS');
+          const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+          if (!cors.allowed) return webChatOriginForbidden(c);
+          corsOrigin = cors.corsOrigin;
+          if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'POST, OPTIONS');
+          const payload = await c.req.json().catch(() => null);
+          const updated = await webChatMarkRead(runtime, widgetKey, token, payload);
+          if (!updated) return webChatNotFound(c, corsOrigin, 'POST, OPTIONS');
+          return c.json(updated, 200, webChatCorsHeaders(corsOrigin, 'POST, OPTIONS'));
+        } catch (error) {
+          webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'POST, OPTIONS'));
+          return problem(c, error);
+        }
+      },
+    );
     // The post's images and video (#624): ids per channel, then each file by id, both for the link's token only.
     const reviewFiles = deps.reviewLimits?.files ?? new RateLimiter({ perMinute: REVIEW_FILES_PER_MINUTE });
     // Files read whole into memory (no download URL to hand out) at most this many at once, across every client: the
@@ -10167,6 +10613,60 @@ export function createHttpApp(deps: HttpDeps) {
         user,
         orgId,
         revisionId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Daily site log before/after photo uploads & downloads (#12328, Wave 39B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap,
+  // refuses extension tokens (403), checks Origin on POST, and serves downloads with attachment CSP.
+  app.post('/api/projects/:projectId/site-logs/:logId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectSiteLogPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        siteLogId: c.req.param('logId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/site-logs/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_SITE_LOG_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nhật ký công trường này');
+      }
+      return await handleProjectSiteLogPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
       });
     } catch (error) {
       return problem(c, error);

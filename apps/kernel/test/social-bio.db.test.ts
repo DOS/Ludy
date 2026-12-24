@@ -122,7 +122,7 @@ suite('social link-in-bio page on PostgreSQL (#707)', () => {
     expect(await bioView(rt, 'tiem-banh')).toBeNull();
     await save(o, o.owner, { ...input, published: true });
     const view = await bioView(rt, 'tiem-banh');
-    expect(view).toEqual({ title: 'Tiệm Bánh <B>', about: 'Bánh mỗi ngày', avatar: true, avatarId: avatar, buttons: [{ label: 'Đặt bánh' }, { label: 'Zalo' }], posts: [], inquiryEnabled: false });
+    expect(view).toEqual({ title: 'Tiệm Bánh <B>', about: 'Bánh mỗi ngày', avatar: true, avatarId: avatar, buttons: [{ label: 'Đặt bánh' }, { label: 'Zalo' }], posts: [], inquiryEnabled: false, webChatWidgetKey: null });
     expect(JSON.stringify(view)).not.toContain('tiembanh.example');
     const html = renderBioPage('tiem-banh', view as NonNullable<typeof view>);
     expect(html).toContain('Tiệm Bánh &lt;B&gt;');

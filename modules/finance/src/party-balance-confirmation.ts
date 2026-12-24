@@ -7,6 +7,7 @@
 import { sql } from 'kysely';
 import {
   zPartyBalanceConfirmationInput,
+  type LocalizationPack,
   type PartyBalanceConfirmation,
   type PartyBalanceConfirmationAccount,
   type PartyBalanceConfirmationInput,
@@ -14,7 +15,9 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, PAYABLE_ACCOUNT, RECEIVABLE_ACCOUNT } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { mergeGroupRows, readCollectionSetting } from './collection-settings.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import type { PayableDocument } from './domain/cash-forecast.ts';
 import { canonical } from './domain/money.ts';
 import {
@@ -27,6 +30,7 @@ import {
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { namedReceiptsByDocument } from './named-receipts.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MAX_OPEN_DOCUMENTS = 500;
@@ -79,9 +83,9 @@ async function loadPartyActivity(
   legalEntityId: string,
   keptPartyId: string,
   asOfDate: string,
+  arAccountPrefix: string = RECEIVABLE_ACCOUNT,
+  apAccountPrefix: string = PAYABLE_ACCOUNT,
 ): Promise<PartyActivityRow> {
-  const arPrefix = `${RECEIVABLE_ACCOUNT}%`;
-  const apPrefix = `${PAYABLE_ACCOUNT}%`;
   const { rows } = await sql<PartyActivityRow>`
     SELECT
       EXISTS (
@@ -91,7 +95,7 @@ async function loadPartyActivity(
           JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
          WHERE l.org_id = ${ctx.orgId}::uuid
            AND l.legal_entity_id = ${legalEntityId}::uuid
-           AND l.account_code LIKE ${arPrefix}
+           AND ${prefixConditionSql(sql.ref('l.account_code'), arAccountPrefix)}
            AND j.entry_date <= ${asOfDate}::date
            AND coalesce(x.duplicate_of, x.id) = ${keptPartyId}::uuid
       ) AS has_ar_lines,
@@ -102,7 +106,7 @@ async function loadPartyActivity(
           JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
          WHERE l.org_id = ${ctx.orgId}::uuid
            AND l.legal_entity_id = ${legalEntityId}::uuid
-           AND l.account_code LIKE ${apPrefix}
+           AND ${prefixConditionSql(sql.ref('l.account_code'), apAccountPrefix)}
            AND j.entry_date <= ${asOfDate}::date
            AND coalesce(x.duplicate_of, x.id) = ${keptPartyId}::uuid
       ) AS has_ap_lines,
@@ -113,7 +117,7 @@ async function loadPartyActivity(
           JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
          WHERE l.org_id = ${ctx.orgId}::uuid
            AND l.legal_entity_id = ${legalEntityId}::uuid
-           AND l.account_code LIKE ${arPrefix}
+           AND ${prefixConditionSql(sql.ref('l.account_code'), arAccountPrefix)}
            AND j.entry_date <= ${asOfDate}::date
            AND coalesce(x.duplicate_of, x.id) = ${keptPartyId}::uuid
       ) AS ar_closing,
@@ -124,7 +128,7 @@ async function loadPartyActivity(
           JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
          WHERE l.org_id = ${ctx.orgId}::uuid
            AND l.legal_entity_id = ${legalEntityId}::uuid
-           AND l.account_code LIKE ${apPrefix}
+           AND ${prefixConditionSql(sql.ref('l.account_code'), apAccountPrefix)}
            AND j.entry_date <= ${asOfDate}::date
            AND coalesce(x.duplicate_of, x.id) = ${keptPartyId}::uuid
       ) AS ap_closing,
@@ -170,11 +174,10 @@ async function loadAccountTotals(
   ctx: QueryContext,
   legalEntityId: string,
   keptPartyId: string,
-  accountCode: PartyBalanceConfirmationAccount,
+  ledgerAccountPrefix: string,
   fromDate: string,
   asOfDate: string,
 ): Promise<AccountTotalsRow> {
-  const prefix = `${accountCode}%`;
   const { rows } = await sql<AccountTotalsRow>`
     SELECT
       coalesce(pg_catalog.sum(l.debit) FILTER (WHERE j.entry_date < ${fromDate}::date), 0)::text AS opening_debit,
@@ -188,7 +191,7 @@ async function loadAccountTotals(
     JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.legal_entity_id = ${legalEntityId}::uuid
-      AND l.account_code LIKE ${prefix}
+      AND ${prefixConditionSql(sql.ref('l.account_code'), ledgerAccountPrefix)}
       AND j.entry_date <= ${asOfDate}::date
       AND coalesce(x.duplicate_of, x.id) = ${keptPartyId}::uuid`.execute(ctx.trx);
   return (
@@ -209,6 +212,7 @@ async function loadPartyDocumentsForOpenInvoices(
   keptPartyId: string,
   accountCode: PartyBalanceConfirmationAccount,
   asOfDate: string,
+  arAccountPrefix: string = RECEIVABLE_ACCOUNT,
 ): Promise<{ documents: PayableDocument[]; receivableTermsDays?: number | undefined }> {
   const direction = accountCode === '131' ? 'sale' : 'purchase';
   const rows = await ctx.trx
@@ -233,7 +237,8 @@ async function loadPartyDocumentsForOpenInvoices(
 
   const docIds = rows.map((r) => r.id);
   const fxSettled = await settledFxAmountsByDocument(ctx, docIds, asOfDate);
-  const namedReceipts = accountCode === '131' ? await namedReceiptsByDocument(ctx, docIds, asOfDate) : new Map();
+  const namedReceipts =
+    accountCode === '131' ? await namedReceiptsByDocument(ctx, docIds, asOfDate, arAccountPrefix) : new Map();
 
   const documents: PayableDocument[] = rows.map((r) => {
     const key = r.id.toLowerCase();
@@ -290,11 +295,28 @@ export async function computePartyBalanceConfirmationSnapshot(
     .executeTakeFirstOrThrow();
   const tenant = await ctx.trx
     .selectFrom('ludy_kernel.tenant')
-    .select(['name', 'tax_code', 'address', 'base_currency'])
+    .select(['name', 'tax_code', 'address', 'base_currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirstOrThrow();
+  const localizationPack: LocalizationPack =
+    (tenant.localization_pack ?? 'vn').trim().toLowerCase() === 'global' ? 'global' : 'vn';
 
-  const activity = await loadPartyActivity(ctx, legalEntityId, party.id, input.asOfDate);
+  const { regime } = await effectiveBooksRegime(ctx, legalEntityId, input.asOfDate);
+  const arAccountPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, 'accounts_receivable')
+    : RECEIVABLE_ACCOUNT;
+  const apAccountPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, 'accounts_payable')
+    : PAYABLE_ACCOUNT;
+
+  const activity = await loadPartyActivity(
+    ctx,
+    legalEntityId,
+    party.id,
+    input.asOfDate,
+    arAccountPrefix,
+    apAccountPrefix,
+  );
   const hasReceivableActivity = activity.has_ar_lines || activity.has_sales_doc;
   const hasPayableActivity = activity.has_ap_lines || activity.has_purchase_doc;
   const role = derivePartyRole({ hasReceivableActivity, hasPayableActivity });
@@ -304,8 +326,16 @@ export async function computePartyBalanceConfirmationSnapshot(
     receivableClosing: activity.ar_closing ?? '0',
     payableClosing: activity.ap_closing ?? '0',
   });
+  const ledgerAccountPrefix = accountCode === '131' ? arAccountPrefix : apAccountPrefix;
 
-  const totals = await loadAccountTotals(ctx, legalEntityId, party.id, accountCode, input.fromDate, input.asOfDate);
+  const totals = await loadAccountTotals(
+    ctx,
+    legalEntityId,
+    party.id,
+    ledgerAccountPrefix,
+    input.fromDate,
+    input.asOfDate,
+  );
   const balanceSummary = computeBalanceSummary({
     openingDebit: totals.opening_debit,
     openingCredit: totals.opening_credit,
@@ -323,7 +353,14 @@ export async function computePartyBalanceConfirmationSnapshot(
         accountCode,
         closingBalance: balanceSummary.closingBalance,
         asOfDate: input.asOfDate,
-        ...(await loadPartyDocumentsForOpenInvoices(ctx, legalEntityId, party.id, accountCode, input.asOfDate)),
+        ...(await loadPartyDocumentsForOpenInvoices(
+          ctx,
+          legalEntityId,
+          party.id,
+          accountCode,
+          input.asOfDate,
+          arAccountPrefix,
+        )),
       })
     : { openInvoices: [], unlinkedBalance: '0' };
 
@@ -336,6 +373,9 @@ export async function computePartyBalanceConfirmationSnapshot(
     asOfDate: input.asOfDate,
     entityName: entityRow.name,
     partyName: party.name,
+    localizationPack,
+    regime,
+    displayAccountCode: ledgerAccountPrefix,
   });
 
   return {

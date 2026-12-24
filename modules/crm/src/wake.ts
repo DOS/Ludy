@@ -10,6 +10,7 @@ import {
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_ROWS_MAX,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
+  ORDER_UNPAID_WAKE_HOURS,
   vietnamToday,
   zEngageWakeCrm,
   zEngageWakeCrmDueBack,
@@ -134,10 +135,28 @@ export const crmWakeFacts = defineQuery({
           q.status = 'accepted'
           AND EXISTS (
             SELECT 1 FROM ludy_crm.sales_order o
-            WHERE o.org_id = q.org_id AND o.quote_id = q.id AND o.status = 'cancelled'
+            WHERE o.org_id = q.org_id AND o.quote_id = q.id AND (o.status = 'cancelled' OR o.payment_status <> 'unpaid')
           )
         )
       ORDER BY q.valid_until DESC, q.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    const unpaidOrderBefore = new Date(now.getTime() - ORDER_UNPAID_WAKE_HOURS * 3_600_000);
+    const unpaidOrders = await sql<{ order_id: string; confirmed_on: string; amount: string; currency: string }>`
+      SELECT o.id AS order_id,
+             (o.confirmed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS confirmed_on,
+             pg_catalog.trim_scale(o.total)::text AS amount,
+             o.currency
+      FROM ludy_crm.sales_order o
+      LEFT JOIN ludy_crm.quote q
+        ON q.org_id = o.org_id AND q.id = o.quote_id
+      WHERE o.org_id = ${ctx.orgId}::uuid
+        AND o.status = 'confirmed'
+        AND o.payment_status = 'unpaid'
+        AND (q.id IS NULL OR q.payment_status = 'unpaid')
+        AND o.confirmed_at <= ${unpaidOrderBefore}::timestamptz
+        AND o.confirmed_at >= ${raisedSince}::timestamptz
+      ORDER BY o.confirmed_at DESC, o.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 
     // Held to the contract before it leaves: ids, days, channel enum and an amount; never names, titles or messages.
@@ -163,6 +182,12 @@ export const crmWakeFacts = defineQuery({
         quoteId: r.quote_id,
         dealId: r.deal_id,
         validUntil: r.valid_until,
+        amount: r.amount,
+        currency: r.currency,
+      })),
+      ordersUnpaid: unpaidOrders.rows.map((r) => ({
+        orderId: r.order_id,
+        confirmedOn: r.confirmed_on,
         amount: r.amount,
         currency: r.currency,
       })),
@@ -241,8 +266,9 @@ export const crmWakeShipments = defineQuery({
       FROM ludy_crm.sales_order_shipment s
       JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id
       WHERE s.org_id = ${ctx.orgId}::uuid
-        AND s.carrier = 'ghn'
+        AND s.carrier IN ('ghn', 'ghtk', 'viettel_post')
         AND s.status IN (${sql.join(ENGAGE_WAKE_SHIPMENT_STATUSES.map((st) => sql`${st}`))})
+        AND (s.status <> 'cancelled' OR s.tracking_code IS NOT NULL)
         AND s.status_at IS NOT NULL
         AND s.status_at >= ${since}::timestamptz
         AND o.status = 'confirmed'
@@ -259,7 +285,7 @@ export const crmWakeShipments = defineQuery({
         AND o.confirmed_at >= ${since}::timestamptz
         AND EXISTS (
           SELECT 1 FROM ludy_crm.shipping_carrier_config cfg
-          WHERE cfg.org_id = o.org_id AND cfg.carrier = 'ghn' AND cfg.enabled = true
+          WHERE cfg.org_id = o.org_id AND cfg.carrier IN ('ghn', 'ghtk', 'viettel_post') AND cfg.enabled = true
         )
         AND EXISTS (
           SELECT 1 FROM ludy_crm.sales_order_line l

@@ -8,8 +8,8 @@ import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
-import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
-import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload } from '@ludy/mod-crm';
+import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
+import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
@@ -21,6 +21,7 @@ import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYIN
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, LISTENING_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { runChannelAvatarSyncJob } from './channel-avatar-sync.ts';
+import { sweepConversationFaqMining } from './inbox-faq-mining.ts';
 import { sweepFeeds } from './feeds.ts';
 import { sweepSocialListening } from './social-listening-worker.ts';
 import { SECURITY_SWEEP_MS, sweepSecuritySignals, type SecurityThresholds } from './security-signals.ts';
@@ -105,7 +106,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_RETAINER_RENEWAL_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmRetainerRenewals, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -1028,8 +1029,8 @@ export interface WorkerDeps {
   meetingsImportExtractor?: MediaAudioExtractor | null;
   // crove-media's own MEDIA_MAX_INPUT_BYTES (config.MEDIA_MAX_INPUT_BYTES): bounds the parts of a joined platform recording (#3175).
   meetingsImportMediaInputBytes?: number;
-  // Vy's reply drafts (CV8, #2310) and Dy's attachment summaries (#9833); null runs without AI.
-  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment'>>) | null;
+  // Vy's reply drafts (CV8, #2310), Dy's attachment summaries (#9833), and Uy/Dy weekly FAQ mining (#12306); null runs without AI.
+  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions'>>) | null;
   // Org provisioning (#7278): makes an org's default Vy at the agent gateway and ends a disabled one; null or the no-op port runs without it (the sweep is not scheduled).
   agentProvisioning?: AgentProvisioningPort | null;
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
@@ -1041,6 +1042,8 @@ export interface WorkerDeps {
   emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Dy's words before a customer booking (#6512): the model that writes a short summary and points from a contact's deal facts; null prepares every booking as facts alone.
   bookingBriefReader?: Pick<InboxReader, 'meetingBrief'> | null;
+  // Dy's recurring retainer renewal check-in drafter (#12304, Wave E2): writes polite lead-in and closing; null uses deterministic Vietnamese template.
+  retainerRenewalWriter?: Pick<InboxReader, 'retainerRenewalWords'> | null;
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
   // null runs without AI (cron unscheduled, no runs or writes).
   meetingsBriefWriter?: MeetingsBriefWriter | null;
@@ -1139,7 +1142,7 @@ export interface WorkerDeps {
     // The meeting platform adapters this deployment offers (C1, #3173), by provider id: the sandbox, then Google Meet, Zoom and Teams (C2 to C4).
     meetingPlatforms?: Readonly<Partial<Record<string, MeetingPlatformAdapter>>>;
     // The shipping carrier adapters for CRM sales orders (#6823, GHN first): host-allowlisted to online-gateway.ghn.vn.
-    shippingCarriers?: Readonly<Partial<Record<'ghn', ShippingCarrierAdapter>>>;
+    shippingCarriers?: Readonly<Partial<Record<ShippingCarrierId, ShippingCarrierAdapter>>>;
     // GitHub, GitLab, and Bitbucket REST clients for Projects Git Integration hydration and outbound sync (#5158, #7031, ADR-0060).
     github?: GithubClient;
     gitlab?: GitlabClient;
@@ -2206,7 +2209,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
     });
-    // GHN shipping fee quote (#6823): calls GHN's read-only fee quote API using the org's sealed GHN token.
+    // Multi-carrier shipping fee quote (#6823, #12305): calls the carrier's read-only fee quote API using the org's sealed token.
     await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentQuote, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
       const { orgId, shipmentId } = job.data;
@@ -2221,9 +2224,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         return;
       }
       const broker = deps.channels?.broker;
-      const ghn = deps.channels?.shippingCarriers?.ghn;
-      if (!broker || !ghn) {
-        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED', onlyUnclaimed: true }, { actor, orgId });
+      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
+      if (!broker || !adapter) {
+        const notConfigured = payload.carrier === 'ghn' ? 'GHN_NOT_CONFIGURED' : 'CARRIER_NOT_CONFIGURED';
+        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: notConfigured, onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       let token: string;
@@ -2231,22 +2235,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
         token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
-        const code = error instanceof DomainError ? error.code : 'GHN_CREDENTIAL_ERROR';
+        const code = error instanceof DomainError ? error.code : payload.carrier === 'ghn' ? 'GHN_CREDENTIAL_ERROR' : 'CARRIER_CREDENTIAL_ERROR';
         await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'quoting' }, { actor, orgId });
       if (!claim.claimed) return;
-      const quoted = await ghn.quoteFee({
+      const quoted = await adapter.quoteFee({
         token,
         shopId: payload.shopId,
         fromDistrictId: payload.fromDistrictId,
         fromWardCode: payload.fromWardCode,
+        fromProvince: payload.fromProvince,
+        fromDistrict: payload.fromDistrict,
+        fromProvinceId: payload.fromProvinceId,
         toDistrictId: payload.toDistrictId,
         toWardCode: payload.toWardCode,
+        toProvince: payload.toProvince,
+        toDistrict: payload.toDistrict,
+        toProvinceId: payload.toProvinceId,
         weightGrams: payload.weightGrams,
         serviceTypeId: payload.serviceTypeId,
         insuranceValueVnd: payload.orderTotalVnd,
+        codAmountVnd: payload.codAmountVnd,
       });
       await deps.runtime.execute(
         'crm.order.shipment_quote_settle',
@@ -2260,7 +2271,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
     });
-    // GHN shipment creation (#6823): creates a GHN shipment only after human approval (or direct AI-off click).
+    // Multi-carrier shipment creation (#6823, #12305): creates a carrier shipment only after human approval (or direct AI-off click).
     // Never retried blindly (retryLimit: 0): ambiguous provider responses settle as 'unknown'.
     await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentCreate, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
@@ -2276,9 +2287,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         return;
       }
       const broker = deps.channels?.broker;
-      const ghn = deps.channels?.shippingCarriers?.ghn;
-      if (!broker || !ghn) {
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED', onlyUnclaimed: true }, { actor, orgId });
+      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
+      if (!broker || !adapter) {
+        const notConfigured = payload.carrier === 'ghn' ? 'GHN_NOT_CONFIGURED' : 'CARRIER_NOT_CONFIGURED';
+        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: notConfigured, onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       let token: string;
@@ -2286,24 +2298,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
         token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
-        const code = error instanceof DomainError ? error.code : 'GHN_CREDENTIAL_ERROR';
+        const code = error instanceof DomainError ? error.code : payload.carrier === 'ghn' ? 'GHN_CREDENTIAL_ERROR' : 'CARRIER_CREDENTIAL_ERROR';
         await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'queued' }, { actor, orgId });
       if (!claim.claimed) return;
-      const created = await ghn.createShipment({
+      const created = await adapter.createShipment({
         token,
         shopId: payload.shopId,
-        clientOrderCode: payload.orderNumber,
+        clientOrderCode: `${payload.orderNumber.slice(0, 41)}-${payload.shipmentId.slice(0, 8)}`,
         fromName: payload.fromName,
         fromPhone: payload.fromPhone,
         fromAddress: payload.fromAddress,
+        fromProvince: payload.fromProvince,
+        fromDistrict: payload.fromDistrict,
+        fromProvinceId: payload.fromProvinceId,
         fromDistrictId: payload.fromDistrictId,
         fromWardCode: payload.fromWardCode,
         toName: payload.recipientName,
         toPhone: payload.recipientPhone,
         toAddress: payload.recipientAddress,
+        toProvince: payload.toProvince,
+        toDistrict: payload.toDistrict,
+        toProvinceId: payload.toProvinceId,
         toDistrictId: payload.toDistrictId,
         toWardCode: payload.toWardCode,
         weightGrams: payload.weightGrams,
@@ -2322,6 +2340,92 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           actualFeeVnd: created.kind === 'created' ? created.actualFeeVnd : null,
           expectedDeliveryAt: created.kind === 'created' ? created.expectedDeliveryAt : null,
           errorCode: created.kind === 'created' ? null : created.code,
+        },
+        { actor, orgId },
+      );
+    });
+    // Live carrier shipment cancellation (#12305): calls carrier cancel API using the org's sealed token.
+    await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentCancel, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, shipmentId } = job.data;
+      const actor = { type: 'system' as const, component: 'crm.order.shipment' };
+      const payload = await deps.runtime.query<OrderShipmentWorkerPayload | null>(
+        'crm.order.shipment_send_read',
+        { shipmentId, expectedStatus: 'cancel' },
+        { actor, orgId },
+      );
+      if (!payload || !payload.trackingCode) {
+        await deps.runtime.execute(
+          'crm.order.shipment_cancel_settle',
+          { shipmentId, outcome: 'failed', errorCode: 'SKIPPED_BEFORE_CANCEL' },
+          { actor, orgId },
+        );
+        return;
+      }
+      const broker = deps.channels?.broker;
+      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
+      if (!broker || !adapter || !adapter.cancelShipment) {
+        await deps.runtime.execute('crm.order.shipment_cancel_settle', { shipmentId, outcome: 'failed', errorCode: 'CARRIER_CANCEL_UNSUPPORTED' }, { actor, orgId });
+        return;
+      }
+      let token: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'CARRIER_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.order.shipment_cancel_settle', { shipmentId, outcome: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      const res = await adapter.cancelShipment({
+        token,
+        shopId: payload.shopId,
+        trackingCode: payload.trackingCode,
+        carrierOrderId: payload.carrierOrderId,
+      });
+      await deps.runtime.execute(
+        'crm.order.shipment_cancel_settle',
+        {
+          shipmentId,
+          outcome: res.kind === 'cancelled' ? 'cancelled' : 'failed',
+          errorCode: res.kind === 'cancelled' ? null : res.code,
+        },
+        { actor, orgId },
+      );
+    });
+    // Worker-executed shipping carrier connection test (#12305): opens sealed token only inside worker and records closed test status.
+    await boss.work<{ orgId: string; carrier: ShippingCarrierId }>(QUEUES.crmShippingCarrierTest, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, carrier } = job.data;
+      const actor = { type: 'system' as const, component: 'crm.shipping.carrier_test' };
+      const payload = await deps.runtime.query<ShippingCarrierTestPayload | null>(
+        'crm.shipping.carrier_test_read',
+        { carrier },
+        { actor, orgId },
+      );
+      if (!payload) return;
+      const broker = deps.channels?.broker;
+      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
+      if (!broker || !adapter || !adapter.testConnection) {
+        await deps.runtime.execute('crm.shipping.carrier_test_record', { carrier, status: 'failed', errorCode: 'CARRIER_NOT_CONFIGURED' }, { actor, orgId });
+        return;
+      }
+      let token: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'CARRIER_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.shipping.carrier_test_record', { carrier, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      const tested = await adapter.testConnection({ token, shopId: payload.shopId });
+      await deps.runtime.execute(
+        'crm.shipping.carrier_test_record',
+        {
+          carrier,
+          status: tested.status,
+          errorCode: tested.status === 'ok' ? null : tested.code,
         },
         { actor, orgId },
       );
@@ -2376,7 +2480,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             runtime: deps.runtime,
             workerDb: deps.workerDb,
             broker: deps.channels?.broker ?? null,
-            ghn: deps.channels?.shippingCarriers?.ghn ?? null,
+            carriers: deps.channels?.shippingCarriers ?? null,
           });
           if (changed > 0) console.log(`[crm-order-shipment-track] polled ${polled} shipments, updated ${changed} in ${orgs} orgs`);
         } finally {
@@ -2428,6 +2532,27 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
     });
     await boss.schedule(QUEUES.crmEnrichmentBatchSweep, CRM_ENRICHMENT_SWEEP_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // Daily CRM recurring retainer auto-renewal sweep (#12304, Wave E2): opens due renewal deals and files Dy quote + check-in proposals in Inbox.
+    await boss.work(QUEUES.crmRetainerRenewal, { batchSize: 1 }, async () => {
+      await deps.workerDb.connection().execute(async (db) => {
+        const { rows: lock } = await sql<{ locked: boolean }>`SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('ludy.crm-retainer-renewal', 0)) AS locked`.execute(db);
+        if (!lock[0]?.locked) return;
+        try {
+          const { orgs, cyclesOpened, proposalsFiled } = await sweepCrmRetainerRenewals({
+            runtime: deps.runtime,
+            workerDb: deps.workerDb,
+            retainerRenewalWriter: deps.retainerRenewalWriter ?? null,
+            meter: deps.retainerRenewalWriter ? aiMeter : null,
+          });
+          if (cyclesOpened > 0 || proposalsFiled > 0) {
+            console.log(`[crm-retainer-renewal] orgs=${orgs} cycles=${cyclesOpened} proposals=${proposalsFiled}`);
+          }
+        } finally {
+          await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.crm-retainer-renewal', 0))`.execute(db);
+        }
+      });
+    });
+    await boss.schedule(QUEUES.crmRetainerRenewal, CRM_RETAINER_RENEWAL_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.crmImportExpire);
     await dropCron(QUEUES.crmDealStale);
@@ -2437,6 +2562,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.crmWhatsAppTemplateStale);
     await dropCron(QUEUES.crmOrderShipmentStale);
     await dropCron(QUEUES.crmEnrichmentBatchSweep);
+    await dropCron(QUEUES.crmRetainerRenewal);
   }
 
   // Meetings transcription (#2578, M4b): one job per run the recorder started, never retried by the queue (a retry would send the audio again).
@@ -4176,6 +4302,28 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     });
   }
 
+  // Weekly Uy/Dy repeated-question FAQ mining sweep (#12306, Wave E4): runs every Monday at 06:30 Asia/Ho_Chi_Minh.
+  // Works 100% deterministically when AI is unconfigured/off, and uses ConversationWriter (`provider:ai`) when configured.
+  await background.add(QUEUES.conversationFaqMine, () =>
+    boss.work<null>(QUEUES.conversationFaqMine, { batchSize: 1 }, async () => {
+      const res = await sweepConversationFaqMining({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        miner: draftWriter?.mineFaqSuggestions ? (req) => draftWriter.mineFaqSuggestions!(req) : null,
+        meter: aiMeter,
+        budget: draftBudget,
+      });
+      if (res.suggestionsCreated > 0) {
+        console.log(`[inbox-faq-mining] scanned ${res.orgsScanned} org(s), proposed ${res.suggestionsCreated} FAQ suggestion(s)`);
+      }
+    }),
+  );
+  await boss.schedule(QUEUES.conversationFaqMine, '30 6 * * 1', null, {
+    tz: RETENTION_TZ,
+    missed: 'once',
+    expireInSeconds: 1800,
+  });
+
   // The AI coworker's campaign drafts (ads W1b, #2295): the model reads a member's brief and a system command records the draft. Only where an AI endpoint is
   // configured; elsewhere a request is settled as none by the relay below.
   const adsWriter = deps.adsCampaignWriter;
@@ -4238,7 +4386,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (done.stored > 0 || done.dropped) console.log(`[mcp-wake-dossier] ${job.data.eventId.slice(0, 8)} stored ${done.stored}, handed over ${done.handedOver}${done.dropped ? ', dropped (older than 24 hours or dossier missing)' : ''}`);
       return;
     }
-    // Payment-collection webhook for a CRM quote (#6822): stages deterministic `proposed` match (never `paid`), works with AI off.
+    // Payment-collection webhook for a CRM quote (#6822) or sales order (#12303):
+    // stages deterministic `proposed` match (never `paid`), works with AI off.
     if (job.data.type === PAYMENT_COLLECTION_RECEIVED_EVENT) {
       if (!deps.runtime.installed('crm')) return;
       const rawRef = (job.data as { referenceId?: unknown }).referenceId;
@@ -4248,6 +4397,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           'crm.quote.sync_payment_matches',
           referenceId ? { referenceId } : {},
           { actor: { type: 'system', component: 'crm.quote_payment_sync' }, orgId: job.data.orgId },
+        );
+      } catch (error) {
+        if (moduleOffOf(error) === null) throw error;
+      }
+      try {
+        await deps.runtime.execute(
+          'crm.sales_order.sync_payment_matches',
+          referenceId ? { referenceId } : {},
+          { actor: { type: 'system', component: 'crm.order_payment_sync' }, orgId: job.data.orgId },
         );
       } catch (error) {
         if (moduleOffOf(error) === null) throw error;
@@ -6353,6 +6511,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryLimit: 0,
                 });
               }
+              if (crm && row.type === 'crm.order.shipment_cancel_requested') {
+                const shipmentId = String(row.payload.shipment_id ?? row.payload.shipmentId ?? '');
+                if (!shipmentId) return null;
+                return boss.send(QUEUES.crmOrderShipmentCancel, { orgId: row.org_id, shipmentId }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmOrderShipmentCancel, shipmentId),
+                  retryLimit: 0,
+                });
+              }
+              if (crm && row.type === 'crm.shipping.carrier_test_requested') {
+                const carrier = String(row.payload.carrier ?? '');
+                if (carrier !== 'ghn' && carrier !== 'ghtk' && carrier !== 'viettel_post') return null;
+                return boss.send(QUEUES.crmShippingCarrierTest, { orgId: row.org_id, carrier }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmShippingCarrierTest, carrier),
+                  singletonSeconds: 15,
+                  retryLimit: 0,
+                });
+              }
               if (crm && row.type === 'crm.dy_bundle.generate_requested') {
                 const genParsed = zDyBundleGenerateRequestedEvent.safeParse(row.payload);
                 if (!genParsed.success) return null;
@@ -6516,8 +6691,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
-              // Payment-collection webhook matched to a CRM quote (#6822): stage human-confirmable `proposed` status (runs with AI off).
-              if (row.type === PAYMENT_COLLECTION_RECEIVED_EVENT && row.payload?.referenceKind === 'quote' && deps.runtime.installed('crm')) {
+              // Payment-collection webhook matched to a CRM quote (#6822) or sales order (#12303): stage human-confirmable `proposed` status (runs with AI off).
+              if (
+                row.type === PAYMENT_COLLECTION_RECEIVED_EVENT &&
+                (row.payload?.referenceKind === 'quote' || row.payload?.referenceKind === 'sales_order') &&
+                deps.runtime.installed('crm')
+              ) {
                 const rawRefId = row.payload?.referenceId;
                 const refId =
                   typeof rawRefId === 'string' && rawRefId.trim().length > 0 && rawRefId.trim().length <= 128

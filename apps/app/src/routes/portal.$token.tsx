@@ -38,6 +38,7 @@ import { PortalMilestoneProgressStrip } from '../components/projects/portal-mile
 import { PortalPaymentStripCard } from '../components/projects/portal-payment-strip-card.tsx';
 import { PortalProofingSection } from '../components/projects/portal-proofing-section.tsx';
 import { PortalRetainerStatementCard } from '../components/projects/portal-retainer-statement-card.tsx';
+import { ProjectPortalSiteLogs } from '../components/projects/project-portal-site-logs.tsx';
 import { PortalWarrantyCard } from '../components/projects/portal-warranty-card.tsx';
 import { PortalWikiGuideCard } from '../components/projects/portal-wiki-guide-card.tsx';
 import { SafeRoadmapMarkdown } from '../components/roadmap-markdown.tsx';
@@ -902,6 +903,15 @@ export function PublicPortalView({
               onOtpRequired={onRetry}
               onInvalidLink={onRetry}
               onRefresh={onRetry}
+            />
+          )}
+
+          {(openView.siteLogs?.length ?? 0) > 0 && (
+            <ProjectPortalSiteLogs
+              siteLogs={openView.siteLogs ?? []}
+              token={token}
+              onOtpRequired={onRetry}
+              onInvalidLink={onRetry}
             />
           )}
 

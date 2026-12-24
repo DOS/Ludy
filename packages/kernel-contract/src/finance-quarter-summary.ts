@@ -4,6 +4,7 @@
 // Code computes and shows every figure; the finance coworker only phrases three to five sentences from fixed labels (rose, fell, steady, first time, none), each tied to one figure row. Amounts are decimal
 // strings in the book currency.
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
 import { zId, zLocalDate, zMoney } from './schemas.ts';
 
 // A quarter of this century only, as the ledger writes it ('2026-Q3').
@@ -82,7 +83,7 @@ export const zFinanceQuarterSummary = z.object({
   legalEntityId: zId,
   kind: z.enum(['household', 'company']),
   // The books the entity keeps on the quarter's last day (TT133 when it has no books row).
-  regime: z.enum(['tt133', 'tt99']),
+  regime: zAccountingRegime,
   // The first day the entity's books hold an entry (null when none): a basis that ends before it is not 0, it is not there.
   booksStart: zLocalDate.nullable(),
   // True when the books begin inside a quarter that is compared with: that comparison covers only part of it. The card says so.

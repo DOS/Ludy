@@ -82,7 +82,7 @@ function toIntentView(row: {
   id: string;
   legal_entity_id: string;
   provider: 'tingee' | 'sandbox';
-  reference_kind: 'invoice' | 'quote' | 'deposit' | 'manual';
+  reference_kind: 'invoice' | 'quote' | 'sales_order' | 'deposit' | 'manual';
   reference_id: string;
   party_id: string | null;
   amount: string;
@@ -577,7 +577,7 @@ const recordWebhookPayment = defineCommand({
     }
 
     let matchedIntentId: string | null = null;
-    let matchedReferenceKind: 'invoice' | 'quote' | 'deposit' | 'manual' | null = null;
+    let matchedReferenceKind: 'invoice' | 'quote' | 'sales_order' | 'deposit' | 'manual' | null = null;
     if (matchedReferenceId || input.accountNumber) {
       let candidateQuery = ctx.trx
         .selectFrom('ludy_finance.payment_collection_intent')

@@ -102,6 +102,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   // Human-confirmed quote paid and overdue unpaid quote wakes (#6822): ids, day, decimal amount, currency word only (zero PII).
   'engage.quote_paid': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', paid_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
   'engage.quote_overdue': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', valid_until: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
+  // Confirmed sales order remaining unpaid past 24h (#12303, Wave E1): order id, confirmed date, amount, and currency word only (zero PII).
+  'engage.order_unpaid': { scope: ENGAGE, fields: { order_id: 'id', confirmed_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
   'engage.booking_tomorrow': { scope: ENGAGE, fields: { booking_id: 'id', on: 'date' } },
   'engage.booking_no_show': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', on: 'date' } },
   'engage.email_campaign_sent': { scope: ENGAGE, fields: { campaign_id: 'id', sent_on: 'date' } },
