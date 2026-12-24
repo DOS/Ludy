@@ -10,6 +10,7 @@
 // the report carries `tainted: true`. Works with AI off for owners and admins (`ads.attribution.report`).
 import { Decimal } from 'decimal.js';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   ADS_ATTRIBUTION_MAX_DAYS,
@@ -17,6 +18,7 @@ import {
   plainLine,
   vietnamToday,
   zAdsAttributionInput,
+  zIsoDate,
   type AdsAttributionCampaign,
   type AdsAttributionInput,
   type AdsAttributionReport,
@@ -333,4 +335,73 @@ export const adsAttributionReport = defineQuery({
   handler: async (ctx, input): Promise<AdsAttributionReport> => loadMetaAttribution(ctx, input),
 });
 
-export const attributionQueries = [adsAttributionReport];
+export interface AdsAttributionSpendResult {
+  hasConnectedAds: boolean;
+  accountSpend: Array<{ currency: string; spend: string }>;
+  campaignSpend: Array<{ externalObjectId: string; objectName: string; currency: string; spend: string }>;
+}
+
+// Read-only cross-module spend aggregate for CRM cross-channel attribution & ROAS (#12390, Wave F4):
+// bounded to <= 366 days, zero PII, respects org_app_on('ads') and RLS via ctx.query().
+const zAdsAttributionSpendInput = z.strictObject({
+  fromDay: zIsoDate,
+  toDay: zIsoDate,
+});
+
+export const adsAttributionSpend = defineQuery({
+  name: 'ads.attribution.spend',
+  input: zAdsAttributionSpendInput,
+  access: ['owner', 'admin', 'member', 'viewer'],
+  handler: async (ctx, input): Promise<AdsAttributionSpendResult> => {
+    if (input.fromDay > input.toDay || (Date.parse(`${input.toDay}T00:00:00Z`) - Date.parse(`${input.fromDay}T00:00:00Z`)) / 86_400_000 > 366) {
+      throw new DomainError('ADS_RANGE_INVALID', 422, 'Khoảng ngày chi phí quảng cáo không hợp lệ');
+    }
+    const { rows: acctCount } = await sql<{ n: number }>`
+      SELECT pg_catalog.count(*)::int AS n
+      FROM ludy_ads.ad_account
+      WHERE org_id = ${ctx.orgId}::uuid
+    `.execute(ctx.trx);
+    const hasConnectedAds = (acctCount[0]?.n ?? 0) > 0;
+    if (!hasConnectedAds) {
+      return { hasConnectedAds: false, accountSpend: [], campaignSpend: [] };
+    }
+    const [acctSpendRes, campSpendRes] = await Promise.all([
+      sql<{ currency: string; spend: string }>`
+        SELECT
+          currency,
+          coalesce(pg_catalog.sum(spend), 0)::text AS spend
+        FROM ludy_ads.ad_spend_day
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND level = 'account'
+          AND day >= ${input.fromDay}::date
+          AND day <= ${input.toDay}::date
+        GROUP BY currency
+      `.execute(ctx.trx),
+      sql<{ external_object_id: string; object_name: string; currency: string; spend: string }>`
+        SELECT
+          external_object_id,
+          object_name,
+          currency,
+          coalesce(pg_catalog.sum(spend), 0)::text AS spend
+        FROM ludy_ads.ad_spend_day
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND level = 'campaign'
+          AND day >= ${input.fromDay}::date
+          AND day <= ${input.toDay}::date
+        GROUP BY external_object_id, object_name, currency
+      `.execute(ctx.trx),
+    ]);
+    return {
+      hasConnectedAds: true,
+      accountSpend: acctSpendRes.rows.map((r) => ({ currency: r.currency, spend: r.spend })),
+      campaignSpend: campSpendRes.rows.map((r) => ({
+        externalObjectId: r.external_object_id,
+        objectName: r.object_name,
+        currency: r.currency,
+        spend: r.spend,
+      })),
+    };
+  },
+});
+
+export const attributionQueries = [adsAttributionReport, adsAttributionSpend];

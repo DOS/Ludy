@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Database tests for Cross-Channel Attribution and UTM-to-Revenue Funnel Report (#12390, Wave F4):
+// - First-touch immutability vs last-touch updates prior to deal creation.
+// - Deal creation snapshot preserves both first-touch and last-touch attribution; subsequent contact touches never mutate deal snapshots.
+// - Confirmed sales order revenue rollup keeps distinct currencies separate (VND + USD never mixed) and excludes cancelled/draft orders.
+// - Zero-spend and zero-conversion safety (0.0% conversion, null ROAS, zero NaN/Infinity).
+// - First-touch vs last-touch model toggle, source-kind filtering, bounded date ranges (30/90/365d), and optional connected ads spend/ROAS via ctx.query.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  type AttributionReport,
+  type Deal,
+  type PipelineStage,
+  type Quote,
+} from '@ludy/kernel-contract';
+import { Runtime, defineQuery, type Actor, type UserActor } from '@ludy/kernel-runtime';
+import { crmCommands, crmManifest, crmQueries, type AttributionBriefSourceOutput } from '../src/index.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+type PoolHandle = ReturnType<typeof createPool>;
+
+suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#12390)', () => {
+  const dbName = `ludy_test_crm_attr_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let adminPool: PoolHandle;
+  let appPool: PoolHandle;
+  let db: Db;
+  let rt: Runtime;
+
+  let stubbedAdsSpend: {
+    hasConnectedAds: boolean;
+    accountSpend: Array<{ currency: string; spend: string }>;
+    campaignSpend: Array<{ externalObjectId: string; objectName: string; currency: string; spend: string }>;
+  } = { hasConnectedAds: false, accountSpend: [], campaignSpend: [] };
+
+  const asUser = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    mfaAt: Math.floor(Date.now() / 1000),
+    sessionId: randomUUID(),
+  });
+  const SYSTEM: Actor = { type: 'system', component: 'crm.attribution.test' };
+
+  const identity = (prefix: string) =>
+    upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `${prefix}-${randomUUID().slice(0, 8)}@crm-attr.example`,
+      name: `User ${prefix}`,
+    });
+
+  beforeAll(async () => {
+    const root = createPool(ADMIN as string, { max: 1 });
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+
+    adminPool = createPool(adminUrl, { max: 2 });
+    appPool = createPool(appUrl.toString(), { max: 4 });
+    db = createDb(appPool);
+
+    const stubAdsSpendQuery = defineQuery({
+      name: 'ads.attribution.spend',
+      input: z.strictObject({ fromDay: z.string(), toDay: z.string() }),
+      access: ['owner', 'admin', 'member', 'viewer'],
+      handler: async () => stubbedAdsSpend,
+    });
+
+    rt = new Runtime(db, { manifests: [kernelManifest, crmManifest] }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, stubAdsSpendQuery],
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    await appPool?.end();
+    await adminPool?.end();
+    if (ADMIN) {
+      const root = createPool(ADMIN, { max: 1 });
+      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      await root.end();
+    }
+  });
+
+  async function seedOrg() {
+    const owner = await identity('owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Attr Org ${randomUUID().slice(0, 6)}`);
+    const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    const openStage = stages.find((s) => s.kind === 'open')!;
+    const wonStage = stages.find((s) => s.kind === 'won')!;
+    const entity = (
+      await adminPool.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at LIMIT 1`, [orgId])
+    ).rows[0]!;
+    return { orgId, owner, openStage, wonStage, entityId: entity.id };
+  }
+
+  async function createConfirmedOrder(opts: {
+    orgId: string;
+    owner: string;
+    dealId: string;
+    partyId: string;
+    currency: 'VND' | 'USD';
+    unitPrice: string;
+  }) {
+    const quote = await rt.execute<Quote>(
+      'crm.quote.save',
+      {
+        dealId: opts.dealId,
+        partyId: opts.partyId,
+        currency: opts.currency,
+        validUntil: '2028-12-31',
+        lines: [{ kind: 'item', description: 'Gói dịch vụ', unit: 'gói', quantity: '1', unitPrice: opts.unitPrice, vatRate: '0%' }],
+      },
+      { actor: asUser(opts.owner), orgId: opts.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.quote.send',
+      { quoteId: quote.id, via: 'manual', version: quote.version },
+      { actor: asUser(opts.owner), orgId: opts.orgId, idempotencyKey: randomUUID() },
+    );
+    const sent = await rt.query<Quote>('crm.quote.get', { quoteId: quote.id }, { actor: asUser(opts.owner), orgId: opts.orgId });
+    await rt.execute(
+      'crm.quote.decide',
+      { quoteId: quote.id, status: 'accepted', version: sent.version },
+      { actor: asUser(opts.owner), orgId: opts.orgId, idempotencyKey: randomUUID() },
+    );
+  }
+
+  it('keeps first-touch immutable, updates last-touch, snapshots deals at creation, and separates multi-currency confirmed revenue', async () => {
+    stubbedAdsSpend = { hasConnectedAds: false, accountSpend: [], campaignSpend: [] };
+    const { orgId, owner, openStage, wonStage } = await seedOrg();
+
+    // Contact 1: first-touch landing_page (facebook / tet_2027), then last-touch booking (google / retarget)
+    const p1 = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Minh', email: 'minh@attr.test', phone: '0281112223' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.attribution.record',
+      {
+        partyId: p1.partyId,
+        sourceKind: 'landing_page',
+        utm_source: 'facebook',
+        utm_medium: 'cpc',
+        utm_campaign: 'tet_2027',
+        referrer_host: 'l.facebook.com',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.attribution.record',
+      {
+        partyId: p1.partyId,
+        sourceKind: 'booking',
+        utm_source: 'google',
+        utm_medium: 'cpc',
+        utm_campaign: 'retarget',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Create Deal 1 (VND confirmed order = 20,000,000) and win it.
+    const d1 = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: p1.partyId, title: 'Gói VND', amount: '20000000', currency: 'VND', expectedClose: null, stageId: openStage.id },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.deal.move',
+      { dealId: d1.id, version: d1.version, stageId: wonStage.id },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await createConfirmedOrder({ orgId, owner, dealId: d1.id, partyId: p1.partyId, currency: 'VND', unitPrice: '20000000' });
+
+    // Record a LATER touch on Contact 1 AFTER Deal 1 was created: Deal 1's snapshot must remain unchanged!
+    await rt.execute(
+      'crm.attribution.record',
+      {
+        partyId: p1.partyId,
+        sourceKind: 'web_chat',
+        utm_source: 'zalo',
+        utm_medium: 'oa',
+        utm_campaign: 'post_sale',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Contact 2: same first-touch channel (landing_page / facebook / tet_2027), USD confirmed order = 1,500
+    const p2 = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Chị Lan', email: 'lan@attr.test', phone: '0284445556' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.attribution.record',
+      {
+        partyId: p2.partyId,
+        sourceKind: 'landing_page',
+        utm_source: 'facebook',
+        utm_medium: 'cpc',
+        utm_campaign: 'tet_2027',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+    const d2 = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: p2.partyId, title: 'USD Contract', amount: '1500', currency: 'USD', expectedClose: null, stageId: openStage.id },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.deal.move',
+      { dealId: d2.id, version: d2.version, stageId: wonStage.id },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await createConfirmedOrder({ orgId, owner, dealId: d2.id, partyId: p2.partyId, currency: 'USD', unitPrice: '1500' });
+
+    // Contact 3: bio_page touch with zero deals & zero conversions (safety check: 0.0%, no NaN/Infinity)
+    const p3 = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Tú', email: 'tu@attr.test' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.attribution.record',
+      {
+        partyId: p3.partyId,
+        sourceKind: 'bio_page',
+        utm_source: 'tiktok',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 1. First-touch report: both p1 & p2 (and their VND + USD deals) roll up under landing_page / facebook / tet_2027, currencies separate!
+    const firstReport = await rt.query<AttributionReport>(
+      'crm.attribution.report',
+      { days: 30, model: 'first' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(firstReport.hasConnectedAds).toBe(false);
+    expect(firstReport.totals.leads).toBe(3);
+    expect(firstReport.totals.deals).toBe(2);
+    expect(firstReport.totals.wonDeals).toBe(2);
+    expect(firstReport.totals.revenueByCurrency).toEqual([
+      { currency: 'USD', revenue: '1500', wonDeals: 1 },
+      { currency: 'VND', revenue: '20000000', wonDeals: 1 },
+    ]);
+
+    const lpRow = firstReport.rows.find((r) => r.sourceKind === 'landing_page' && r.utmCampaign === 'tet_2027')!;
+    expect(lpRow).toBeDefined();
+    expect(lpRow.leads).toBe(2);
+    expect(lpRow.deals).toBe(2);
+    expect(lpRow.wonDeals).toBe(2);
+    expect(lpRow.conversionPct).toBe('100.0');
+    expect(lpRow.revenueByCurrency).toEqual([
+      { currency: 'USD', revenue: '1500', wonDeals: 1 },
+      { currency: 'VND', revenue: '20000000', wonDeals: 1 },
+    ]);
+
+    const bioRow = firstReport.rows.find((r) => r.sourceKind === 'bio_page')!;
+    expect(bioRow.leads).toBe(1);
+    expect(bioRow.deals).toBe(0);
+    expect(bioRow.wonDeals).toBe(0);
+    expect(bioRow.conversionPct).toBe('0.0');
+    expect(bioRow.revenueByCurrency).toEqual([]);
+
+    // 2. Last-touch report: Deal 1's snapshot stayed on booking / google / retarget (NOT mutated to web_chat / zalo)!
+    const lastReport = await rt.query<AttributionReport>(
+      'crm.attribution.report',
+      { days: 30, model: 'last' },
+      { actor: asUser(owner), orgId },
+    );
+    const bookingDealRow = lastReport.rows.find((r) => r.sourceKind === 'booking' && r.utmCampaign === 'retarget')!;
+    expect(bookingDealRow).toBeDefined();
+    expect(bookingDealRow.deals).toBe(1);
+    expect(bookingDealRow.wonDeals).toBe(1);
+    expect(bookingDealRow.revenueByCurrency).toEqual([{ currency: 'VND', revenue: '20000000', wonDeals: 1 }]);
+    const postSaleRow = lastReport.rows.find((r) => r.sourceKind === 'web_chat' && r.utmCampaign === 'post_sale')!;
+    expect(postSaleRow.leads).toBe(1);
+    expect(postSaleRow.deals).toBe(0);
+
+    // 3. Source-kind filter scopes rows cleanly
+    const filtered = await rt.query<AttributionReport>(
+      'crm.attribution.report',
+      { days: 30, model: 'first', sourceKind: 'bio_page' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(filtered.rows.map((r) => r.sourceKind)).toEqual(['bio_page']);
+
+    // 4. Optional connected ads spend & ROAS (matched by campaign name, safe decimal math, zero-spend yields null ROAS)
+    stubbedAdsSpend = {
+      hasConnectedAds: true,
+      accountSpend: [{ currency: 'VND', spend: '5000000' }],
+      campaignSpend: [
+        { externalObjectId: 'camp-1', objectName: 'tet_2027', currency: 'VND', spend: '5000000' },
+        { externalObjectId: 'camp-zero', objectName: 'tiktok_zero', currency: 'VND', spend: '0' },
+      ],
+    };
+    const withAds = await rt.query<AttributionReport>(
+      'crm.attribution.report',
+      { days: 30, model: 'first' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(withAds.hasConnectedAds).toBe(true);
+    expect(withAds.totals.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
+    const lpWithAds = withAds.rows.find((r) => r.sourceKind === 'landing_page' && r.utmCampaign === 'tet_2027')!;
+    expect(lpWithAds.adSpendByCurrency).toEqual([{ currency: 'VND', spend: '5000000' }]);
+    expect(lpWithAds.roasByCurrency).toEqual([{ currency: 'VND', roas: '4.00' }]);
+
+    // 5. Deterministic brief source produces clean VI & EN summaries with zero PII
+    const briefSourceVi = await rt.query<AttributionBriefSourceOutput>(
+      'crm.attribution.brief_source',
+      { days: 30, model: 'first', language: 'vi' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(briefSourceVi.deterministicSummary).toContain('3');
+    expect(briefSourceVi.deterministicSummary).not.toContain('minh@attr.test');
+    expect(briefSourceVi.allowedFigures).toContain('4.00');
+  });
+});

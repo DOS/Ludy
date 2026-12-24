@@ -31,6 +31,8 @@ import {
   CONVERSATION_PREVIEW_CHARS,
   CONVERSATION_REPLY_ELAPSED_MS_MAX,
   CONVERSATION_WHATSAPP_CLOCK_SKEW_MS,
+  hasAnyPublicUtm,
+  sanitizePublicUtmPayload,
   classifyDraftEditBand,
   clampReplyTiming,
   type ConversationDraftEditBand,
@@ -1503,11 +1505,20 @@ export const conversationBioInquiryIngest = defineCommand({
     ]);
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select('id')
+      .select(['id', 'attribution'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
+    const bioUtm = sanitizePublicUtmPayload(input);
+    if (conv && conv.attribution === null && hasAnyPublicUtm(bioUtm)) {
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation')
+        .set({ attribution: JSON.stringify(bioUtm), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', conv.id)
+        .execute();
+    }
     ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
     return { ...result, conversationId: conv?.id ?? null };
   },
@@ -1554,11 +1565,20 @@ export const conversationWebChatIngest = defineCommand({
     ]);
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select('id')
+      .select(['id', 'attribution'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
+    const webChatUtm = sanitizePublicUtmPayload(input);
+    if (conv && conv.attribution === null && hasAnyPublicUtm(webChatUtm)) {
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation')
+        .set({ attribution: JSON.stringify(webChatUtm), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', conv.id)
+        .execute();
+    }
     ctx.audit({
       widget_id: input.widgetId,
       session_id: input.sessionId,
@@ -1739,6 +1759,8 @@ export const conversationLandingPageLeadIngest = defineCommand({
 
     // Acquire the org-level routing advisory lock before inserting/locking the new lead conversation row.
     await lockOrgRoutingIfEnabled(ctx);
+    const lpUtm = sanitizePublicUtmPayload(input);
+    const lpAttributionJson = hasAnyPublicUtm(lpUtm) ? JSON.stringify(lpUtm) : null;
     const conversation = await ctx.trx
       .insertInto('ludy_kernel.conversation')
       .values({
@@ -1755,6 +1777,7 @@ export const conversationLandingPageLeadIngest = defineCommand({
         lead_form_name: formName,
         lead_ad_name: adName,
         lead_form_id: input.slug.slice(0, 64),
+        attribution: lpAttributionJson,
         status: 'new',
         last_seq: 1,
         last_inbound_at: safeSentAt,

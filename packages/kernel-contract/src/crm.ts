@@ -214,6 +214,12 @@ export const zBookingRequest = z
     // Explicit PDPL consent for Zalo ZNS booking reminders (#6829): only recorded when both are set and phone is provided.
     znsConsent: z.boolean().optional(),
     znsConsentVersion: z.string().trim().min(1).max(64).optional(),
+    // Optional UTM & referrer attribution captured automatically on public booking links (#12390).
+    utmSource: z.string().max(300).nullable().optional(),
+    utmMedium: z.string().max(300).nullable().optional(),
+    utmCampaign: z.string().max(300).nullable().optional(),
+    utmContent: z.string().max(300).nullable().optional(),
+    referrerHost: z.string().max(512).nullable().optional(),
   })
   .refine((r) => !(r.dealId !== undefined && r.dealToken !== undefined), 'dealId and dealToken are mutually exclusive');
 export type BookingRequest = z.infer<typeof zBookingRequest>;

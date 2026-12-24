@@ -404,6 +404,26 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         let dealId: string | null = null;
         if (done.conversationId && done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
           try {
+            await deps.runtime.execute(
+              'crm.attribution.record',
+              {
+                partyId: done.partyId,
+                sourceKind: 'landing_page',
+                sourceRefId: leadInput.slug,
+                utmSource: leadInput.utmSource ?? null,
+                utmMedium: leadInput.utmMedium ?? null,
+                utmCampaign: leadInput.utmCampaign ?? null,
+                utmContent: leadInput.utmContent ?? null,
+                referrerHost: leadInput.referrerHost ?? null,
+                touchedAt: leadInput.consentedAt,
+              },
+              { actor: SYSTEM, orgId },
+            );
+          } catch (error) {
+            const code = error instanceof DomainError ? error.code : 'ATTRIBUTION_ERROR';
+            log(`landing page attribution record failed (${code})`);
+          }
+          try {
             const deal = await deps.runtime.execute<{ dealId: string; created: boolean }>(
               'crm.deal.create_from_lead',
               {

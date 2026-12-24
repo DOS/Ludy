@@ -6645,6 +6645,40 @@ export const personalDataErase = defineCommand({
            )
          RETURNING rc.id`.execute(ctx.trx);
       add('ludy_crm.retainer_cycle.checkin_draft', clearedPersonRetainerCycles.length);
+      // Cross-channel attribution (#12390): scrub optional UTM/source_ref_id/referrer_host on attribution_touch rows
+      // belonging to erased person parties while preserving source_kind and structural keys for aggregate funnel counts.
+      await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', ${ctx.orgId}, true)`.execute(ctx.trx);
+      try {
+        const { rows: clearedAttributionTouches } = await sql<{ id: string }>`
+          UPDATE ludy_crm.attribution_touch t
+             SET source_ref_id = NULL,
+                 utm_source = NULL,
+                 utm_medium = NULL,
+                 utm_campaign = NULL,
+                 utm_content = NULL,
+                 referrer_host = NULL,
+                 updated_at = ${ctx.now}
+           WHERE t.org_id = ${ctx.orgId}::uuid
+             AND (
+               t.source_ref_id IS NOT NULL
+               OR t.utm_source IS NOT NULL
+               OR t.utm_medium IS NOT NULL
+               OR t.utm_campaign IS NOT NULL
+               OR t.utm_content IS NOT NULL
+               OR t.referrer_host IS NOT NULL
+             )
+             AND t.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                WHERE lp.org_id = t.org_id
+                  AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                  AND lp.kind = 'person'
+             )
+           RETURNING t.id`.execute(ctx.trx);
+        add('ludy_crm.attribution_touch.utm_source', clearedAttributionTouches.length);
+      } finally {
+        await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
+      }
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).
@@ -6668,6 +6702,15 @@ export const personalDataErase = defineCommand({
            AND payload IS NOT NULL
         RETURNING id`.execute(ctx.trx);
       add('ludy_kernel.mail_message.payload', clearedRebookMails.length);
+      // Clear optional UTM attribution snapshot on erased bookings (#12390).
+      const { rows: clearedBookingAttribution } = await sql<{ id: string }>`
+        UPDATE ludy_crm.booking
+           SET attribution = NULL
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ANY(${bookings.map((b) => b.id)}::uuid[])
+           AND attribution IS NOT NULL
+        RETURNING id`.execute(ctx.trx);
+      add('ludy_crm.booking.attribution', clearedBookingAttribution.length);
     }
     // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking, of its own record or of one of its contact points: the words go with
     // a forgotten contact too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).

@@ -16,7 +16,12 @@ import {
   WEB_CHAT_WIDGET_HEADER,
   WEB_CHAT_WIDGET_KEY,
   WEB_CHAT_TOKEN_HEADER,
+  mergePublicUtm,
   normalizeWebChatOrigin,
+  sanitizePublicUtmPayload,
+  serializePublicUtmGuc,
+  zPublicUtmInputShape,
+  type PublicUtmFields,
   type WebChatAccent,
   type WebChatLocale,
   type WebChatSourceKind,
@@ -70,6 +75,7 @@ const zMessageSendBody = z.strictObject({
   visitorPhone: zCleanOptional(30),
   consent: z.boolean().optional(),
   consentVersion: z.string().trim().max(64).optional(),
+  ...zPublicUtmInputShape,
 });
 
 const zMarkReadBody = z.strictObject({
@@ -266,6 +272,7 @@ export async function webChatMessageSend(
   widgetKey: string,
   token: string,
   body: unknown,
+  fallbackUtm?: PublicUtmFields | null,
 ): Promise<{ clientMessageId: string; expiresAt: string } | null> {
   if (!isValidWebChatWidgetKey(widgetKey) || !isValidWebChatToken(token)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'web_chat' }, widgetKey))) return null;
@@ -297,10 +304,15 @@ export async function webChatMessageSend(
   }
   const tokenHash = sha256Hex(token);
   const expiresAt = new Date(Date.now() + WEB_CHAT_SESSION_TTL_MS).toISOString();
+  const mergedUtm = mergePublicUtm(sanitizePublicUtmPayload(d), fallbackUtm ?? sanitizePublicUtmPayload(null));
+  const utmGuc = serializePublicUtmGuc(mergedUtm);
 
   const clientMessageId = await runtime.orgless(async (db) => {
     try {
       const { rows } = await sql<{ id: string | null }>`
+        WITH _cfg AS MATERIALIZED (
+          SELECT pg_catalog.set_config('ludy.public_utm', ${utmGuc}, true) AS _v
+        )
         SELECT ludy_kernel.web_chat_message_enqueue(
           ${widgetKey},
           ${tokenHash},
@@ -310,6 +322,7 @@ export async function webChatMessageSend(
           ${visitorPhone},
           ${consentVersion}
         ) AS id
+        FROM _cfg
       `.execute(db);
       return rows[0]?.id ?? null;
     } catch (error) {
@@ -859,6 +872,23 @@ export function renderWebChatWidgetScript(): string {
       showError(null);
 
       var payload = { message: text };
+      try {
+        var qs = new URLSearchParams(window.location.search || '');
+        var uSrc = qs.get('utm_source');
+        var uMed = qs.get('utm_medium');
+        var uCam = qs.get('utm_campaign');
+        var uCon = qs.get('utm_content');
+        if (uSrc) payload.utm_source = uSrc.slice(0, 120);
+        if (uMed) payload.utm_medium = uMed.slice(0, 120);
+        if (uCam) payload.utm_campaign = uCam.slice(0, 120);
+        if (uCon) payload.utm_content = uCon.slice(0, 120);
+        if (document.referrer) {
+          try {
+            var refHost = new URL(document.referrer).hostname;
+            if (refHost) payload.referrer_host = refHost.slice(0, 253);
+          } catch (_refErr) {}
+        }
+      } catch (_utmErr) {}
       if (contactWrap && !(session && session.hasSent)) {
         var nm = nameInput ? nameInput.value.trim() : '';
         var ph = phoneInput ? phoneInput.value.trim() : '';

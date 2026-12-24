@@ -7,7 +7,10 @@ import {
   EMAIL_SIGNUP_EMBED_ORIGINS_MAX,
   normalizeEmailEmbedOrigin,
   normalizeEmailSignupRedirectUrl,
+  sanitizePublicUtmPayload,
+  serializePublicUtmGuc,
   type EmailSignupAccentPreset,
+  type PublicUtmFields,
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import { formatSignupConfirmMailBody, normalizeContactEmail, sanitizeContactText } from '@ludy/mod-email';
@@ -199,6 +202,7 @@ export async function emailSignupFormSubmit(
     expectedFormVersion?: string | null | undefined;
     mailer?: MailProvider | undefined;
     publicUrl: string;
+    utm?: PublicUtmFields | null | undefined;
   },
 ): Promise<{ status: string; doubleOptIn: boolean } | null> {
   if (!SLUG.test(opts.slug)) return null;
@@ -217,6 +221,7 @@ export async function emailSignupFormSubmit(
     opts.expectedFormVersion === undefined || opts.expectedFormVersion === null
       ? ''
       : opts.expectedFormVersion || '__MISSING__';
+  const utmGuc = serializePublicUtmGuc(opts.utm ?? sanitizePublicUtmPayload(null));
 
   const result = await runtime.orgless(async (db) => {
     try {
@@ -224,7 +229,8 @@ export async function emailSignupFormSubmit(
         WITH _cfg AS MATERIALIZED (
           SELECT pg_catalog.set_config('ludy_email.expected_form_version', ${expectedVerConfig}, true) AS _v,
                  pg_catalog.set_config('ludy_email.signup_phone', ${cleanPhone}, true) AS _p,
-                 pg_catalog.set_config('ludy_email.signup_company', ${cleanCompany}, true) AS _c
+                 pg_catalog.set_config('ludy_email.signup_company', ${cleanCompany}, true) AS _c,
+                 pg_catalog.set_config('ludy.public_utm', ${utmGuc}, true) AS _u
         )
         SELECT ludy_email.signup_form_submit(
           ${opts.slug},
@@ -434,6 +440,7 @@ export function renderSignupFormPage(opts: {
   staleForm?: boolean | undefined;
   embed?: boolean | undefined;
   scriptNonce?: string | null | undefined;
+  utm?: PublicUtmFields | undefined;
 }): string {
   const f = opts.form;
   const embed = Boolean(opts.embed);
@@ -476,9 +483,21 @@ export function renderSignupFormPage(opts: {
   const submitLabel = f.buttonLabel?.trim() || (f.doubleOptIn ? 'Đăng ký và nhận email xác nhận' : 'Đăng ký nhận email');
   const formAction = `/-/f/${encodeURIComponent(f.slug)}${embed ? '?embed=1' : ''}`;
   const formVersion = computeSignupFormVersion(f);
+  const utmHiddenInputs = opts.utm
+    ? [
+        opts.utm.utmSource ? `<input type="hidden" name="utm_source" value="${escapeHtml(opts.utm.utmSource)}" />` : '',
+        opts.utm.utmMedium ? `<input type="hidden" name="utm_medium" value="${escapeHtml(opts.utm.utmMedium)}" />` : '',
+        opts.utm.utmCampaign ? `<input type="hidden" name="utm_campaign" value="${escapeHtml(opts.utm.utmCampaign)}" />` : '',
+        opts.utm.utmContent ? `<input type="hidden" name="utm_content" value="${escapeHtml(opts.utm.utmContent)}" />` : '',
+        opts.utm.referrerHost ? `<input type="hidden" name="referrer_host" value="${escapeHtml(opts.utm.referrerHost)}" />` : '',
+      ]
+        .filter(Boolean)
+        .join('\n      ')
+    : '';
   const formHtml = `
     <form method="post" action="${escapeHtml(formAction)}">
       <input type="hidden" name="formVersion" value="${escapeHtml(formVersion)}" />
+      ${utmHiddenInputs}
       <label for="email">Địa chỉ email</label>
       <input id="email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="ten@example.com" />
       <label for="name">Họ và tên (không bắt buộc)</label>
