@@ -55266,6 +55266,7 @@ export const en = {
       highlight: {
         add: 'Mark a transcript line or range of a meeting as a highlight',
         list: 'Read the highlights of a meeting',
+        list_reel: 'Read a highlight reel across meetings',
         remove: 'Remove a highlight of a meeting',
       },
       assignee: {

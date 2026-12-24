@@ -2,6 +2,7 @@
 // Multi-meeting Highlight Reels (#12393): pure URL/search parsing, internal-only link builder (zero media
 // tickets/tokens), sequential navigation helpers, synced caption lookup, and local VI/EN bilingual copy map.
 import {
+  HIGHLIGHT_REEL_CAPTIONS_MAX,
   HIGHLIGHT_REEL_DEFAULT_LIMIT,
   HIGHLIGHT_REEL_LIMIT_MAX,
   HIGHLIGHT_REEL_MEETING_IDS_MAX,
@@ -451,8 +452,10 @@ export function findReelCaptionLine(
     }
   }
 
-  // Past the end of the last supplied caption (e.g. beyond the 20-caption server cap): clear instead of jumping back to line 1.
-  if (t >= maxEnd && maxEnd > first.startSeconds) {
+  // Only clear past maxEnd when the server truncated captionSegments at the 20-caption cap and the last started
+  // caption has a positive duration; uncapped clips (including single-line and zero-duration imports) hold their last line.
+  const isServerCapped = item.captionSegments.length >= HIGHLIGHT_REEL_CAPTIONS_MAX;
+  if (isServerCapped && t >= maxEnd && maxEnd > lastStarted.startSeconds) {
     return null;
   }
 

@@ -528,17 +528,25 @@ export function MeetingHighlightReelPlayer({
     storeRate(nextRate);
   }, []);
 
-  // Omit caller-specific `mine` filter from shared internal reel links so teammates see the linked clip.
+  // Omit caller-specific `mine` filter from shared internal reel links; when sharing from a `mine=1` view,
+  // scope directly to the active clip's source meeting so teammates always see that clip even if it is older
+  // than the wider org/target scope's 30-item limit.
   const internalReelUrl = useMemo(() => {
     if (!activeItem) return '';
+    const sharedSearch: MeetingReelSearch = search?.mine
+      ? {
+          meetingIds: activeItem.meetingId,
+          clip: activeItem.highlightId,
+        }
+      : {
+          ...search,
+          mine: undefined,
+          clip: activeItem.highlightId,
+        };
     return buildInternalReelUrl({
       origin,
       orgSlug: slug,
-      search: {
-        ...search,
-        mine: undefined,
-        clip: activeItem.highlightId,
-      },
+      search: sharedSearch,
     });
   }, [origin, slug, search, activeItem]);
 
@@ -686,7 +694,7 @@ export function MeetingHighlightReelPlayer({
 
         <CardContent className="space-y-4">
           {activeMediaKind === 'video' ? (
-            <div className="relative overflow-hidden rounded-lg border border-border bg-black/90" data-testid="reel-video-stage">
+            <div className="relative overflow-hidden rounded-lg border border-border bg-muted" data-testid="reel-video-stage">
               <video
                 key={activeItem.meetingId}
                 ref={videoRef}
@@ -701,7 +709,7 @@ export function MeetingHighlightReelPlayer({
                 <div
                   role="status"
                   aria-live="polite"
-                  className="absolute inset-0 flex items-center justify-center bg-black/60 text-sm text-white"
+                  className="absolute inset-0 flex items-center justify-center bg-background/80 text-sm text-foreground"
                   data-testid="reel-media-loading"
                 >
                   {copy.loadingMedia}

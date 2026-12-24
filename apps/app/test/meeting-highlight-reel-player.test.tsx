@@ -45,6 +45,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('../src/lib/api-base.ts', () => ({
   serverOrigin: () => 'http://localhost:3000',
+  apiUrl: (path: string, origin = 'http://localhost:3000') => `${origin}${path}`,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -452,7 +453,8 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     expect(state.revokedObjectUrls).toEqual(['blob:reel-audio-1']);
     expect(findByTestId(mounted.container, 'reel-text-fallback')?.textContent).toContain('Chi con van ban trich dan.');
 
-    // Copy internal reel link emits internal /acme/meetings/reel URL, omits caller-specific mine=1, and has ZERO forbidden params.
+    // Copy internal reel link from a `mine=1` view emits internal /acme/meetings/reel URL scoped to the active clip's
+    // meetingId (so teammates always reach older clips past top-30 wider scope), omits mine=1, and has ZERO forbidden params.
     const copyBtn = findByTestId(mounted.container, 'reel-copy-link')!;
     act(() => {
       clickNode(copyBtn);
@@ -461,10 +463,11 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     expect(state.copiedTexts).toHaveLength(1);
     const copiedUrl = new URL(state.copiedTexts[0]!);
     expect(copiedUrl.pathname).toBe('/acme/meetings/reel');
-    expect(copiedUrl.searchParams.get('targetKind')).toBe('deal');
-    expect(copiedUrl.searchParams.get('targetId')).toBe(DEAL_1);
+    expect(copiedUrl.searchParams.get('meetingIds')).toBe(MEETING_3);
     expect(copiedUrl.searchParams.get('clip')).toBe(HL_3);
     expect(copiedUrl.searchParams.has('mine')).toBe(false);
+    expect(copiedUrl.searchParams.has('targetKind')).toBe(false);
+    expect(copiedUrl.searchParams.has('targetId')).toBe(false);
     for (const forbidden of REEL_FORBIDDEN_PARAMS) {
       expect(copiedUrl.searchParams.has(forbidden)).toBe(false);
     }
@@ -478,6 +481,27 @@ describe('MeetingHighlightReelPlayer & reel entry points (#12393)', () => {
     expect(findByTestId(mounted.container, 'reel-clip-counter')?.textContent).toBe('1 / 3');
 
     mounted.unmount();
+
+    // Non-mine deal reel preserves targetKind + targetId + clip in copied internal URL.
+    const dealMounted = mount(
+      <MeetingHighlightReelPlayer
+        slug="acme"
+        items={[items[2]!]}
+        origin="https://app.ludy.vn"
+        search={{ targetKind: 'deal', targetId: DEAL_1 }}
+      />,
+    );
+    await flushMicrotasks();
+    act(() => {
+      clickNode(findByTestId(dealMounted.container, 'reel-copy-link')!);
+    });
+    await flushMicrotasks();
+    const dealCopied = new URL(state.copiedTexts[1]!);
+    expect(dealCopied.pathname).toBe('/acme/meetings/reel');
+    expect(dealCopied.searchParams.get('targetKind')).toBe('deal');
+    expect(dealCopied.searchParams.get('targetId')).toBe(DEAL_1);
+    expect(dealCopied.searchParams.get('clip')).toBe(HL_3);
+    dealMounted.unmount();
   });
 
   it('pauses and unloads outgoing video element when switching between two video meetings while playing', async () => {

@@ -137,7 +137,7 @@ suite('Highlight Reels on PostgreSQL (#12393)', () => {
       await sqlAdmin(
         `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source)
          VALUES ($1, $2, $3, $4, 'secret-audio.opus', 'audio/ogg', 100, 'meeting_audio')`,
-        [targetOrg, fileId, sha, `org/${targetOrg}/secret-audio-${sha}`],
+        [targetOrg, fileId, sha, `org/${targetOrg}/${sha}`],
       );
       await sqlAdmin(
         `INSERT INTO ludy_meetings.audio_segment (org_id, id, meeting_id, file_id, segment_order, start_offset_seconds, length_seconds)
@@ -153,7 +153,7 @@ suite('Highlight Reels on PostgreSQL (#12393)', () => {
       await sqlAdmin(
         `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source)
          VALUES ($1, $2, $3, $4, 'secret-video.webm', 'video/webm', 200, 'meeting_video')`,
-        [targetOrg, fileId, sha, `org/${targetOrg}/secret-video-${sha}`],
+        [targetOrg, fileId, sha, `org/${targetOrg}/${sha}`],
       );
       await sqlAdmin(
         `INSERT INTO ludy_meetings.meeting_video (org_id, id, meeting_id, file_id, length_seconds, video_retention_date)
@@ -305,6 +305,7 @@ suite('Highlight Reels on PostgreSQL (#12393)', () => {
     // Serialized payload must NEVER leak emails, storage keys, raw media URLs, or tickets.
     const serialized = JSON.stringify(lanReel);
     expect(serialized).not.toContain('@reel-secret.test');
+    expect(serialized).not.toContain(`org/${orgId}/`);
     expect(serialized).not.toContain('secret-audio');
     expect(serialized).not.toContain('secret-video');
     expect(serialized).not.toContain('/api/meetings/');

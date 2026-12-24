@@ -482,12 +482,13 @@ export const highlightListReel = defineQuery({
       max_start_seconds: number;
     }>`
       WITH ranges(highlight_id, meeting_id, start_s, end_s) AS (
-        SELECT * FROM pg_catalog.unnest(
-          ${sql.val(hIds)}::uuid[],
-          ${sql.val(hMeetingIds)}::uuid[],
-          ${sql.val(hStarts)}::int[],
-          ${sql.val(hEnds)}::int[]
-        )
+        SELECT u.highlight_id, u.meeting_id, u.start_s, u.end_s
+        FROM ROWS FROM (
+          pg_catalog.unnest(${hIds}::uuid[]),
+          pg_catalog.unnest(${hMeetingIds}::uuid[]),
+          pg_catalog.unnest(${hStarts}::int[]),
+          pg_catalog.unnest(${hEnds}::int[])
+        ) AS u(highlight_id, meeting_id, start_s, end_s)
       ),
       covered AS (
         SELECT

@@ -3,6 +3,7 @@
 // synced caption lookup, and VI/EN copy map invariants (#12393).
 import { describe, expect, it } from 'vitest';
 import {
+  HIGHLIGHT_REEL_CAPTIONS_MAX,
   HIGHLIGHT_REEL_DEFAULT_LIMIT,
   HIGHLIGHT_REEL_LIMIT_MAX,
   HIGHLIGHT_REEL_MEETING_IDS_MAX,
@@ -178,8 +179,46 @@ describe('meeting-reel pure helpers (#12393)', () => {
       speakerLabel: 'Chi Lan',
       text: 'Dong 1',
     });
-    // Past the end of the last supplied caption (e.g. >20 capped lines) clears caption instead of jumping back to line 1.
-    expect(findReelCaptionLine(captionItem, 30)).toBeNull();
+    // Uncapped clip (< 20 lines) holds its last supplied caption through clipEndSeconds (including zero-duration imports).
+    expect(findReelCaptionLine(captionItem, 30)).toEqual({
+      speakerLabel: 'Anh Minh',
+      text: 'Dong 2',
+    });
+    expect(
+      findReelCaptionLine(
+        {
+          startSeconds: 20,
+          clipEndSeconds: 35,
+          speakerLabel: 'Chi Lan',
+          quote: 'Zero duration line',
+          captionSegments: [{ startSeconds: 20, endSeconds: 20, speakerLabel: 'Chi Lan', text: 'Zero duration line' }],
+        },
+        27,
+      ),
+    ).toEqual({
+      speakerLabel: 'Chi Lan',
+      text: 'Zero duration line',
+    });
+
+    // Server-capped highlight (>= 20 captions) clears past maxEnd instead of holding stale text or jumping back to line 1.
+    const cappedCaptions = Array.from({ length: HIGHLIGHT_REEL_CAPTIONS_MAX }, (_, idx) => ({
+      startSeconds: idx * 5,
+      endSeconds: idx * 5 + 4,
+      speakerLabel: 'Chi Lan',
+      text: `Dong ${idx + 1}`,
+    }));
+    expect(
+      findReelCaptionLine(
+        {
+          startSeconds: 0,
+          clipEndSeconds: 150,
+          speakerLabel: 'Chi Lan',
+          quote: 'Capped quote',
+          captionSegments: cappedCaptions,
+        },
+        120,
+      ),
+    ).toBeNull();
 
     // Falls back to quote when captionSegments is empty.
     const fallback = findReelCaptionLine(
