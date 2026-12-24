@@ -173,6 +173,7 @@ export type ProjectViewMode =
   | 'site_logs'
   | 'snags_warranty'
   | 'subcontracts'
+  | 'material-receipts'
   | 'notes'
   | 'automations';
 export type ProjectStatusFilter = 'open' | ProjectStatus | 'all';
@@ -192,6 +193,7 @@ const PROJECT_VIEW_MODES = new Set<ProjectViewMode>([
   'site_logs',
   'snags_warranty',
   'subcontracts',
+  'material-receipts',
   'notes',
   'automations',
 ]);
