@@ -267,7 +267,7 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(negatedResolution.risk).toBe('warning');
       expect(negatedResolution.reasons).toContain('unresolved_pricing_objection');
 
-      // Positive/neutral phrases ("đánh giá cao", "cân nhắc gia hạn hợp đồng", "không có vướng mắc về giá") MUST NOT trigger pricing objection
+      // Positive/neutral phrases ("đánh giá cao", "chuyên gia cao cấp", "cân nhắc gia hạn hợp đồng", "không có vướng mắc về giá") MUST NOT trigger pricing objection
       const healthyReview = evaluateDealMeetingRisk({
         deal: makeDeal({ updatedAt: '2026-12-24T00:00:00.000Z' }),
         meetings: [
@@ -276,7 +276,9 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
             title: 'Họp đánh giá sản phẩm',
             startedAt: '2026-12-24T00:00:00.000Z',
             openItems: 0,
-            publishedSummary: 'Khách đánh giá cao sản phẩm, không có vướng mắc về giá và đang cân nhắc gia hạn hợp đồng năm tới.',
+            publishedSummary:
+              'Khách đánh giá cao sản phẩm, không có vướng mắc về giá và đang cân nhắc gia hạn hợp đồng năm tới.',
+            publishedDecisions: ['Bố trí chuyên gia cao cấp hỗ trợ triển khai'],
           },
         ],
         now: NOW,
@@ -502,6 +504,8 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(extractPaymentDueDate('Khách sẽ trả trước 1/3 giá trị hợp đồng', '2026-12-24')).toBeNull();
       expect(extractPaymentDueDate('Khách sẽ trả trước 1/3', '2026-12-24')).toBeNull();
       expect(extractPaymentDueDate('Khách sẽ trả trước ngày 1/3', '2026-12-24')).toBe('2027-03-01');
+      expect(extractPaymentDueDate('Khách sẽ thanh toán trước 30/12 số tiền 50 triệu', '2026-12-24')).toBe('2026-12-30');
+      expect(extractPaymentDueDate('Khách sẽ thanh toán trước 5/9', '2026-12-24')).toBe('2027-09-05');
     });
   });
 
@@ -935,6 +939,54 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       expect(clauseGuards.promises[2]).toMatchObject({ amount: '50000000', dueDate: '2026-12-30' });
       // Deduplicated decision + action item with whenDate: fraction 1/3 is ignored so whenDate '2026-12-29' wins
       expect(clauseGuards.promises[3]).toMatchObject({ amount: null, dueDate: '2026-12-29' });
+
+      // Real dd/mm deadlines before amount nouns, non-fraction day<month dates, unparsed committed deadline fallback skip,
+      // transfer fee in separate clause, and inline contract signing dates are handled safely.
+      const edgeDeadlineAndFeeGuards = extractMeetingPaymentPromises({
+        results: makeResults({
+          published: {
+            id: RESULT_ID_PUB,
+            feature: 'meetings.summary',
+            stage: 'published',
+            summary: '',
+            decisions: [
+              'Khách sẽ thanh toán trước 30/12 số tiền 50 triệu',
+              'Khách sẽ thanh toán trước 5/9',
+              'Gửi hợp đồng trước 28/12, khách sẽ thanh toán trước 05/01 số tiền 50 triệu',
+              'Khách cam kết thanh toán 50 triệu, phí chuyển khoản 2 triệu',
+              'Khách sẽ thanh toán 40 triệu theo hợp đồng ký 20/12/2026',
+            ],
+            tainted: false,
+            updatedAt: '2026-12-24T03:00:00.000Z',
+          },
+        }),
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(edgeDeadlineAndFeeGuards.promises).toHaveLength(5);
+      expect(edgeDeadlineAndFeeGuards.promises[0]).toMatchObject({ amount: '50000000', dueDate: '2026-12-30' });
+      expect(edgeDeadlineAndFeeGuards.promises[1]).toMatchObject({ amount: null, dueDate: '2027-09-05' });
+      expect(edgeDeadlineAndFeeGuards.promises[2]).toMatchObject({ amount: '50000000', dueDate: '2027-01-05' });
+      expect(edgeDeadlineAndFeeGuards.promises[3]).toMatchObject({ amount: null });
+      expect(edgeDeadlineAndFeeGuards.promises[4]).toMatchObject({ amount: '40000000', dueDate: null });
+
+      // When a committed clause has an impossible deadline date, never borrow an unrelated prior clause's deadline
+      const unparsedDeadlineNoBorrow = extractMeetingPaymentPromises({
+        results: makeResults({
+          published: {
+            id: RESULT_ID_PUB,
+            feature: 'meetings.summary',
+            stage: 'published',
+            summary: '',
+            decisions: ['Gửi hợp đồng trước 28/12, khách sẽ thanh toán 50 triệu trước 31/02/2026'],
+            tainted: false,
+            updatedAt: '2026-12-24T03:00:00.000Z',
+          },
+        }),
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(unparsedDeadlineNoBorrow.promises[0]).toMatchObject({ amount: '50000000', dueDate: null });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {

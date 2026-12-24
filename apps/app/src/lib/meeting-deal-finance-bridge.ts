@@ -408,7 +408,7 @@ function parseTimestampMs(raw: string | null | undefined): number | null {
 }
 
 const PRICING_OBJECTION_PATTERNS: readonly RegExp[] = [
-  /(?<!\bdanh\s)\bgia\s+(?:hoi\s+)?cao\b/,
+  /(?<!\b(?:danh|chuyen|quoc)\s)\bgia\s+(?:hoi\s+)?cao\b/,
   /\bvuong mac\s+(?:ve\s+)?gia(?!\s+han\b)\b/,
   /\bchi phi\s+(?:hoi\s+)?cao\b/,
   /\bvuot\s+ngan sach\b/,
@@ -1208,9 +1208,11 @@ function resolveYearForDayMonth(day: number, month: number, referenceDay: string
 }
 
 const FRACTION_AFTER_DM_RE =
-  /^\s*(?:gia tri|hop dong|tong(?:\s+(?:gia tri|hop dong|so tien|don hang))?|so tien|don hang|of(?:\s+the)?|total|contract)\b/;
+  /^\s*(?:gia tri|hop dong|tong(?:\s+(?:gia tri|hop dong|don hang))?|don hang|of(?:\s+the)?|total|contract)\b/;
 const PREPAYMENT_VERB_BEFORE_TRUOC_RE =
   /\b(?:tra|thanh toan|dat coc|tam ung|dong|nop|chuyen|coc)\s*$/;
+const COMMON_PREPAYMENT_FRACTIONS = new Set(['1/2', '1/3', '2/3', '1/4', '3/4']);
+const SIGNING_DATE_PREFIX_RE = /\b(?:ky(?:\s+ngay)?|da\s+ky(?:\s+ngay)?|signed(?:\s+on)?|dated)\s*$/;
 
 function isFractionNotDayMonthDate(
   text: string,
@@ -1220,25 +1222,48 @@ function isFractionNotDayMonthDate(
   day: number,
   month: number,
 ): boolean {
-  const after = normalizeAsciiCorpus(text.slice(matchEnd, Math.min(text.length, matchEnd + 36)));
-  if (FRACTION_AFTER_DM_RE.test(after)) return true;
-
   const before = normalizeAsciiCorpus(text.slice(Math.max(0, matchIndex - 24), matchIndex));
   if (/\b(?:dot|lan|phan|ty le|giai doan|ky)$/.test(before)) return true;
 
-  // In "trả trước 1/3", "thanh toán trước 1/2", "đặt cọc trước 1/3" (without "ngày"),
+  // Real dd/mm dates where day >= month (e.g. "30/12", "05/01") are never proper prepayment fractions.
+  if (day >= month) return false;
+
+  const after = normalizeAsciiCorpus(text.slice(matchEnd, Math.min(text.length, matchEnd + 36)));
+  if (FRACTION_AFTER_DM_RE.test(after)) return true;
+
+  // In "trả trước 1/3", "thanh toán trước 1/2", "đặt cọc trước 1/4" (without "ngày"),
   // "trước" is part of the prepayment verb ("prepay 1/3"), not a deadline preposition ("before March 1").
   const normMatch = normalizeAsciiCorpus(matchedText);
   if (
     /^truoc\s+\d+\/\d+$/.test(normMatch) &&
     PREPAYMENT_VERB_BEFORE_TRUOC_RE.test(before) &&
-    day >= 1 &&
-    day < month &&
-    month <= 10
+    COMMON_PREPAYMENT_FRACTIONS.has(`${day}/${month}`)
   ) {
     return true;
   }
   return false;
+}
+
+function hasUnparsedDeadlineCueInClause(clause: string): boolean {
+  DEADLINE_FULL_OR_DM_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = DEADLINE_FULL_OR_DM_RE.exec(clause)) !== null) {
+    const g = m.groups ?? {};
+    if (g.dmD && g.dmM) {
+      const day = Number(g.dmD);
+      const month = Number(g.dmM);
+      if (isFractionNotDayMonthDate(clause, m.index, m.index + m[0].length, m[0], day, month)) {
+        continue;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function isSigningDatePrefix(text: string, matchIndex: number): boolean {
+  const before = normalizeAsciiCorpus(text.slice(Math.max(0, matchIndex - 24), matchIndex));
+  return SIGNING_DATE_PREFIX_RE.test(before);
 }
 
 function extractDeadlineCuedDueDate(text: string, referenceDay: string): string | null {
@@ -1274,18 +1299,21 @@ function extractExplicitFullDueDate(text: string, referenceDay: string): string 
   ISO_DATE_IN_TEXT_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = ISO_DATE_IN_TEXT_RE.exec(text)) !== null) {
+    if (isSigningDatePrefix(text, m.index)) continue;
     const valid = formatValidCalendarDay(Number(m[1]), Number(m[2]), Number(m[3]));
     if (valid) return valid;
   }
 
   DMY_DATE_IN_TEXT_RE.lastIndex = 0;
   while ((m = DMY_DATE_IN_TEXT_RE.exec(text)) !== null) {
+    if (isSigningDatePrefix(text, m.index)) continue;
     const valid = formatValidCalendarDay(Number(m[4]), Number(m[3]), Number(m[1]));
     if (valid) return valid;
   }
 
   VI_NAMED_DATE_RE.lastIndex = 0;
   while ((m = VI_NAMED_DATE_RE.exec(text)) !== null) {
+    if (isSigningDatePrefix(text, m.index)) continue;
     const day = Number(m[1]);
     const month = Number(m[2]);
     if (m[3]) {
@@ -1593,6 +1621,7 @@ function selectUniqueMoneyFromMatches(matches: readonly IndexedMoneyAmount[]): P
 
 function selectCommittedMoneyAmount(committedClauses: readonly string[]): ParsedMeetingMoneyAmount | null {
   const perClauseSelections: ParsedMeetingMoneyAmount[] = [];
+  let sawAdditiveFeeClause = false;
   for (const clause of committedClauses) {
     const rawMatches = collectMeetingMoneyAmounts(clause);
     if (rawMatches.length === 0) continue;
@@ -1601,6 +1630,10 @@ function selectCommittedMoneyAmount(committedClauses: readonly string[]): Parsed
     // Never prefill a contract base value when the clause specifies a percentage or fraction ("đặt cọc 30% giá trị hợp đồng 500 triệu").
     if (PROPORTIONAL_PAYMENT_RE.test(normClause)) {
       return null;
+    }
+
+    if (rawMatches.some((m) => isAdditiveAuxiliaryFeeAmount(clause, m))) {
+      sawAdditiveFeeClause = true;
     }
 
     // Exclude amounts explicitly labeled as contract/order/total base value or discount/fee/penalty adjustments.
@@ -1639,6 +1672,7 @@ function selectCommittedMoneyAmount(committedClauses: readonly string[]): Parsed
     perClauseSelections.push(postVerbUnique);
   }
   if (perClauseSelections.length === 0) return null;
+  if (sawAdditiveFeeClause) return null;
   const distinct = new Map<string, ParsedMeetingMoneyAmount>();
   for (const m of perClauseSelections) {
     distinct.set(`${m.amount}|${m.currency}`, m);
@@ -1698,12 +1732,21 @@ export function extractMeetingPaymentPromises(input: {
     const parsedMoney = analyzed.hasContinuationAmountClause
       ? null
       : selectCommittedMoneyAmount(analyzed.committedClauses);
-    // Priority: committed-clause deadline-cued date -> structured server `whenDate` -> other active-clause deadline-cued date (excluding continuation installment clauses) -> committed-clause uncued full date -> committed-clause cued d/m.
+    // Priority: committed-clause deadline-cued date -> structured server `whenDate` -> other active-clause deadline-cued date (skipped if committed clause had an unparsed/rejected deadline cue, or continuation installment clauses) -> committed-clause uncued full date -> committed-clause cued d/m.
     // Non-committed clauses never contribute uncued dates (e.g. "Hợp đồng ký 20/12/2026") as the payment due date.
+    const committedDeadline = extractFirstDueDateFromClauses(
+      analyzed.committedClauses,
+      extractDeadlineCuedDueDate,
+      refDay,
+    );
+    const skipOtherClauseDeadlineFallback =
+      committedDeadline === null && analyzed.committedClauses.some((clause) => hasUnparsedDeadlineCueInClause(clause));
     const parsedDue =
-      extractFirstDueDateFromClauses(analyzed.committedClauses, extractDeadlineCuedDueDate, refDay) ??
+      committedDeadline ??
       validateIsoCalendarDay(candidate.fallbackDueDate) ??
-      extractFirstDueDateFromClauses(analyzed.fallbackDeadlineClauses, extractDeadlineCuedDueDate, refDay) ??
+      (skipOtherClauseDeadlineFallback
+        ? null
+        : extractFirstDueDateFromClauses(analyzed.fallbackDeadlineClauses, extractDeadlineCuedDueDate, refDay)) ??
       extractFirstDueDateFromClauses(analyzed.committedClauses, extractExplicitFullDueDate, refDay) ??
       extractFirstDueDateFromClauses(analyzed.committedClauses, extractCuedDayMonthDueDate, refDay);
 
