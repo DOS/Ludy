@@ -19,6 +19,7 @@ import {
   RETAINER_CHECKIN_DRAFT_MAX,
   RETAINER_DEFAULT_LEAD_DAYS,
   RETAINER_LIST_LIMIT_MAX,
+  STOCK_ITEM_LIST_IDS_MAX,
   advanceRetainerDate,
   keyBetween,
   subtractRetainerDays,
@@ -1063,26 +1064,37 @@ async function resolveRenewalQuoteLines(
 
   if (stockIds.length > 0 && (await isFinanceActive(ctx))) {
     const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
-    const lookup = await ctx.query<StockItem[]>('finance.stock_item.list', {
-      includeInactive: false,
-      ids: stockIds,
-      ...(legalEntityId ? { legalEntityId } : {}),
-      limit: Math.max(stockIds.length, 1),
-      offset: 0,
-    });
-    if (lookup.status === 'ok') {
-      stockLookupOk = true;
-      const activeItems: ItemPriceRef[] = [];
+    const activeItems: ItemPriceRef[] = [];
+    let allBatchesOk = true;
+    for (let i = 0; i < stockIds.length; i += STOCK_ITEM_LIST_IDS_MAX) {
+      const batch = stockIds.slice(i, i + STOCK_ITEM_LIST_IDS_MAX);
+      const lookup = await ctx.query<StockItem[]>('finance.stock_item.list', {
+        includeInactive: false,
+        ids: batch,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        limit: batch.length,
+        offset: 0,
+      });
+      if (lookup.status !== 'ok') {
+        allBatchesOk = false;
+        break;
+      }
+      const batchSet = new Set(batch);
       for (const item of lookup.value) {
-        if (stockIds.includes(item.id)) {
+        if (batchSet.has(item.id)) {
           activeStockIds.add(item.id);
           activeItems.push({ id: item.id, name: item.name, unit: item.unit.trim() || undefined });
         }
       }
+    }
+    if (allBatchesOk) {
+      stockLookupOk = true;
       if (activeItems.length > 0) {
         const prices = await loadLastSoldPrices(ctx, activeItems);
         for (const [id, price] of prices) lastSoldPrices.set(id, price);
       }
+    } else {
+      activeStockIds.clear();
     }
   }
 
