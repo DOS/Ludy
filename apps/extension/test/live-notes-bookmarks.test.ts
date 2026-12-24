@@ -15,9 +15,12 @@ import {
   clearSessionLiveNotes,
   detectLiveNoteQuickTagId,
   formatElapsedStamp,
+  formatMomentBookmarkPayload,
   formatSessionLiveNotesForCopy,
   loadSessionLiveNotes,
   readSessionLiveNotes,
+  type LiveNoteQuickTagId,
+  type LiveNoteQuickTagLang,
   type LiveNoteSessionEntry,
   type SessionStorageLike,
 } from '../src/live-notes-session.ts';
@@ -129,18 +132,30 @@ describe('session-only live notes storage helper (#8827)', () => {
     expect(await loadSessionLiveNotes(session, MEETING_ID)).toEqual([]);
   });
 
-  it('detects and applies non-stacking VI/EN quick-tag prefixes while preserving unrelated brackets (#9708)', () => {
-    expect(LIVE_NOTE_QUICK_TAGS.map((t) => t.id)).toEqual(['decision', 'action', 'question']);
+  it('detects, applies, and formats 1-tap VI/EN Moment Tags while remaining backward-tolerant for legacy [Câu hỏi]/[Question] (#9708, #12365)', () => {
+    expect(LIVE_NOTE_QUICK_TAGS.map((t) => t.id)).toEqual(['important', 'action', 'decision', 'pricing']);
+    expect(LIVE_NOTE_QUICK_TAGS.map((t) => t.elementId)).toEqual([
+      'rec-tag-important',
+      'rec-tag-action',
+      'rec-tag-decision',
+      'rec-tag-pricing',
+    ]);
 
-    expect(detectLiveNoteQuickTagId('[Quyết định] Chốt giá 15tr', 'vi')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('[Quan trọng] Mốc bàn giao', 'vi')).toBe('important');
     expect(detectLiveNoteQuickTagId('[Việc cần làm] Gửi hợp đồng', 'vi')).toBe('action');
-    expect(detectLiveNoteQuickTagId('[Câu hỏi] Khi nào nghiệm thu?', 'vi')).toBe('question');
-    expect(detectLiveNoteQuickTagId('[Decision] Finalize scope', 'en')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('[Quyết định] Chốt giá 15tr', 'vi')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('[Giá/Chốt] Giảm 10%', 'vi')).toBe('pricing');
+    expect(detectLiveNoteQuickTagId('[Important] Key milestone', 'en')).toBe('important');
     expect(detectLiveNoteQuickTagId('[Action] Send quote', 'en')).toBe('action');
-    expect(detectLiveNoteQuickTagId('[Question] Timeline?', 'en')).toBe('question');
+    expect(detectLiveNoteQuickTagId('[Decision] Finalize scope', 'en')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('[Pricing/Deal] 10% discount', 'en')).toBe('pricing');
     // Recognizes canonical prefixes across both languages.
     expect(detectLiveNoteQuickTagId('[Decision] Chốt giá', 'vi')).toBe('decision');
     expect(detectLiveNoteQuickTagId('[Quyết định] Finalize', 'en')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('[Pricing/Deal] Chốt giá', 'vi')).toBe('pricing');
+    // Legacy [Câu hỏi]/[Question] is no longer an active canonical chip, but is stripped cleanly on replace.
+    expect(detectLiveNoteQuickTagId('[Câu hỏi] Khi nào nghiệm thu?', 'vi')).toBeNull();
+    expect(detectLiveNoteQuickTagId('[Question] Timeline?', 'en')).toBeNull();
     // Preserves unrelated bracketed text.
     expect(detectLiveNoteQuickTagId('[Sprint 12] Chốt giá', 'vi')).toBeNull();
     expect(detectLiveNoteQuickTagId('Chốt giá [Quyết định]', 'vi')).toBeNull();
@@ -149,15 +164,38 @@ describe('session-only live notes storage helper (#8827)', () => {
     expect(applyLiveNoteQuickTagPrefix('', 'decision', 'vi')).toBe('[Quyết định] ');
     expect(applyLiveNoteQuickTagPrefix('Chốt giá 15tr', 'decision', 'vi')).toBe('[Quyết định] Chốt giá 15tr');
     expect(applyLiveNoteQuickTagPrefix('  Send invoice', 'action', 'en')).toBe('[Action] Send invoice');
+    expect(applyLiveNoteQuickTagPrefix('Chốt gói năm', 'pricing', 'vi')).toBe('[Giá/Chốt] Chốt gói năm');
     // Unrelated [bracket] text is preserved after the canonical tag.
-    expect(applyLiveNoteQuickTagPrefix('[Sprint 12] Chốt giá', 'question', 'vi')).toBe('[Câu hỏi] [Sprint 12] Chốt giá');
-    // Switching tags never stacks, even across VI <-> EN.
+    expect(applyLiveNoteQuickTagPrefix('[Sprint 12] Chốt giá', 'important', 'vi')).toBe('[Quan trọng] [Sprint 12] Chốt giá');
+    // Switching tags never stacks, including from legacy [Câu hỏi]/[Question] and across VI <-> EN.
     expect(applyLiveNoteQuickTagPrefix('[Quyết định] Chốt giá', 'action', 'vi')).toBe('[Việc cần làm] Chốt giá');
-    expect(applyLiveNoteQuickTagPrefix('[Decision] Chốt giá', 'question', 'vi')).toBe('[Câu hỏi] Chốt giá');
+    expect(applyLiveNoteQuickTagPrefix('[Decision] Chốt giá', 'pricing', 'vi')).toBe('[Giá/Chốt] Chốt giá');
+    expect(applyLiveNoteQuickTagPrefix('[Câu hỏi] Khi nào giao?', 'important', 'vi')).toBe('[Quan trọng] Khi nào giao?');
+    expect(applyLiveNoteQuickTagPrefix('[Question] Timeline?', 'decision', 'en')).toBe('[Decision] Timeline?');
     expect(applyLiveNoteQuickTagPrefix('[Việc cần làm]', 'decision', 'en')).toBe('[Decision] ');
     // Respects LIVE_NOTE_TEXT_MAX cap.
     const longBody = 'a'.repeat(LIVE_NOTE_TEXT_MAX);
     expect(applyLiveNoteQuickTagPrefix(longBody, 'action', 'vi')).toHaveLength(LIVE_NOTE_TEXT_MAX);
+
+    // formatMomentBookmarkPayload: empty/whitespace/invisible -> 1-tap [Tag] (no trailing space).
+    expect(formatMomentBookmarkPayload('important', 'vi')).toBe('[Quan trọng]');
+    expect(formatMomentBookmarkPayload('action', 'vi', '')).toBe('[Việc cần làm]');
+    expect(formatMomentBookmarkPayload('decision', 'vi', '   \t\n  ')).toBe('[Quyết định]');
+    expect(formatMomentBookmarkPayload('pricing', 'vi', '\u200B\uFEFF')).toBe('[Giá/Chốt]');
+    expect(formatMomentBookmarkPayload('important', 'en')).toBe('[Important]');
+    expect(formatMomentBookmarkPayload('action', 'en', '  ')).toBe('[Action]');
+    expect(formatMomentBookmarkPayload('decision', 'en', '')).toBe('[Decision]');
+    expect(formatMomentBookmarkPayload('pricing', 'en')).toBe('[Pricing/Deal]');
+
+    // formatMomentBookmarkPayload: non-empty draft -> applies, switches, or toggles off without stacking.
+    expect(formatMomentBookmarkPayload('important', 'vi', 'Chốt hợp đồng')).toBe('[Quan trọng] Chốt hợp đồng');
+    expect(formatMomentBookmarkPayload('pricing', 'vi', '[Quan trọng] Chốt hợp đồng')).toBe('[Giá/Chốt] Chốt hợp đồng');
+    expect(formatMomentBookmarkPayload('pricing', 'vi', '[Giá/Chốt] Chốt hợp đồng')).toBe('Chốt hợp đồng');
+    expect(formatMomentBookmarkPayload('decision', 'vi', '[Decision] Chốt hợp đồng')).toBe('Chốt hợp đồng');
+    expect(formatMomentBookmarkPayload('important', 'vi', '[Quan trọng] ')).toBe('');
+    expect(formatMomentBookmarkPayload('decision', 'en', '[Câu hỏi] Timeline?')).toBe('[Decision] Timeline?');
+    expect(formatMomentBookmarkPayload('important', 'fr' as LiveNoteQuickTagLang)).toBe('[Quan trọng]');
+    expect(formatMomentBookmarkPayload('invalid' as LiveNoteQuickTagId, 'vi', '  Ghi chú  ')).toBe('Ghi chú');
   });
 
   it('exports session live notes chronologically as plain text and returns empty string when empty (#9708)', () => {
@@ -412,13 +450,17 @@ describe('session live notes hardening (#10277)', () => {
   });
 
   it('normalizes Vietnamese NFD quick-tag prefixes and strips leading Cf/zero-width chars without stacking', () => {
+    const nfdImportant = '[Quan trọng] Điểm nhấn'.normalize('NFD');
     const nfdDecision = '[Quyết định] Chốt giá 15tr'.normalize('NFD');
     const nfdAction = '[Việc cần làm] Gửi hợp đồng'.normalize('NFD');
-    const nfdQuestion = '[Câu hỏi] Khi nào giao hàng?'.normalize('NFD');
+    const nfdPricing = '[Giá/Chốt] 15tr/tháng'.normalize('NFD');
+    const nfdLegacyQuestion = '[Câu hỏi] Khi nào giao hàng?'.normalize('NFD');
 
+    expect(detectLiveNoteQuickTagId(nfdImportant, 'vi')).toBe('important');
     expect(detectLiveNoteQuickTagId(nfdDecision, 'vi')).toBe('decision');
     expect(detectLiveNoteQuickTagId(nfdAction, 'vi')).toBe('action');
-    expect(detectLiveNoteQuickTagId(nfdQuestion, 'vi')).toBe('question');
+    expect(detectLiveNoteQuickTagId(nfdPricing, 'vi')).toBe('pricing');
+    expect(detectLiveNoteQuickTagId(nfdLegacyQuestion, 'vi')).toBeNull();
     expect(detectLiveNoteQuickTagId(`\u200B\uFEFF\u202E ${nfdDecision}`, 'vi')).toBe('decision');
     expect(detectLiveNoteQuickTagId('\u200B[Decision]\u200B Finalize', 'en')).toBe('decision');
     expect(detectLiveNoteQuickTagId('[Decision]\u202EChốt', 'en')).toBeNull();
@@ -427,8 +469,9 @@ describe('session live notes hardening (#10277)', () => {
     // Re-applying or switching tags on NFD input replaces cleanly in NFC with zero stacking.
     expect(applyLiveNoteQuickTagPrefix(nfdDecision, 'decision', 'vi')).toBe('[Quyết định] Chốt giá 15tr');
     expect(applyLiveNoteQuickTagPrefix(nfdDecision, 'action', 'vi')).toBe('[Việc cần làm] Chốt giá 15tr');
-    expect(applyLiveNoteQuickTagPrefix(nfdAction, 'question', 'vi')).toBe('[Câu hỏi] Gửi hợp đồng');
-    expect(applyLiveNoteQuickTagPrefix(nfdQuestion, 'decision', 'en')).toBe('[Decision] Khi nào giao hàng?');
+    expect(applyLiveNoteQuickTagPrefix(nfdAction, 'pricing', 'vi')).toBe('[Giá/Chốt] Gửi hợp đồng');
+    expect(applyLiveNoteQuickTagPrefix(nfdLegacyQuestion, 'decision', 'en')).toBe('[Decision] Khi nào giao hàng?');
+    expect(formatMomentBookmarkPayload('important', 'vi', nfdImportant)).toBe('Điểm nhấn');
     expect(applyLiveNoteQuickTagPrefix(`\u200B\uFEFF ${nfdDecision}`, 'action', 'vi')).toBe(
       '[Việc cần làm] Chốt giá 15tr',
     );
@@ -634,12 +677,14 @@ describe('session live notes hardening (#10277)', () => {
   });
 });
 
-describe('bilingual live quick notes strings (#8827, #9708)', () => {
-  it('keeps all live quick-note strings <= 75 chars without em dashes in both VI and EN', () => {
+describe('bilingual live quick notes strings (#8827, #9708, #12365)', () => {
+  it('keeps all live quick-note and moment bookmark strings <= 75 chars without em dashes in both VI and EN', () => {
     const keys = [
       'recBookmark',
       'recBookmarkLabel',
       'recQuickTagGroupLabel',
+      'recMomentSaved',
+      'consentRemembered',
       'recNoteTimestampTitle',
       'recNoteTimestampFrozenTitle',
       'recQuickNoteLabel',
@@ -664,6 +709,12 @@ describe('bilingual live quick notes strings (#8827, #9708)', () => {
         expect(text.length, `${key}`).toBeLessThanOrEqual(75);
         expect(text, `${key}`).not.toContain('\u2014');
       }
+    }
+    for (const tag of LIVE_NOTE_QUICK_TAGS) {
+      expect(VIETNAMESE.recMomentTags[tag.id]).toBe(tag.labels.vi);
+      expect(ENGLISH.recMomentTags[tag.id]).toBe(tag.labels.en);
+      expect(VIETNAMESE.recMomentTags[tag.id]).not.toContain('\u2014');
+      expect(ENGLISH.recMomentTags[tag.id]).not.toContain('\u2014');
     }
   });
 });
@@ -996,7 +1047,7 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
     }
   });
 
-  it('supports quick-tag chips, frozen [mm:ss] badge, failure draft preservation, and 1-click session notes copy (#9708)', async () => {
+  it('supports 1-tap Moment Bookmarks on empty input, prefix/toggle on typed notes, frozen [mm:ss], concurrent guard, and 1-click session copy (#9708, #12365)', async () => {
     vi.resetModules();
     const idMap = new Map<string, FakeNode>();
     const rootRef: { current: FakeNode | null } = { current: null };
@@ -1039,6 +1090,8 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
     };
 
     let failNextAppend = false;
+    let deferNextAppend = false;
+    const deferredAppend: { resolve: (() => void) | null } = { resolve: null };
     const appendedPayloads: Array<Record<string, unknown>> = [];
     const copiedTexts: string[] = [];
     let failCopy = false;
@@ -1109,6 +1162,17 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
         });
       }
       if (url.endsWith('/api/rpc/meetings/notesAppend')) {
+        if (deferNextAppend) {
+          deferNextAppend = false;
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { json: Record<string, unknown> };
+          appendedPayloads.push(parsed.json);
+          await new Promise<void>((resolve) => {
+            deferredAppend.resolve = resolve;
+          });
+          return jsonResponse(200, {
+            json: { meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-17T10:01:05.000Z' },
+          });
+        }
         if (failNextAppend) {
           failNextAppend = false;
           return jsonResponse(500, { json: { code: 'INTERNAL', message: 'boom' } });
@@ -1158,54 +1222,85 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       await import('../src/popup.ts');
       await settle();
 
-      const decisionChip = idMap.get('rec-tag-decision')!;
+      const importantChip = idMap.get('rec-tag-important')!;
       const actionChip = idMap.get('rec-tag-action')!;
-      const questionChip = idMap.get('rec-tag-question')!;
+      const decisionChip = idMap.get('rec-tag-decision')!;
+      const pricingChip = idMap.get('rec-tag-pricing')!;
       const timestampEl = idMap.get('rec-note-timestamp')!;
       const noteInput = idMap.get('rec-note-input')!;
       const notesHeader = idMap.get('rec-notes-header')!;
+      const listEl = idMap.get('rec-notes-list')!;
       const copyBtn = idMap.get('rec-notes-copy')!;
       const statusEl = idMap.get('rec-note-status')!;
 
-      expect(decisionChip.textContent).toBe('Quyết định');
+      expect(idMap.get('rec-tag-grid')).toBeDefined();
+      expect(importantChip.textContent).toBe('Quan trọng');
       expect(actionChip.textContent).toBe('Việc cần làm');
-      expect(questionChip.textContent).toBe('Câu hỏi');
+      expect(decisionChip.textContent).toBe('Quyết định');
+      expect(pricingChip.textContent).toBe('Giá/Chốt');
       expect(noteInput.attributes['aria-describedby']).toBe('rec-note-timestamp');
       expect(timestampEl.textContent).toBe('[01:05]');
       expect(timestampEl.attributes['data-frozen']).toBe('false');
       expect(notesHeader.hidden).toBe(true);
 
-      // Clicking a chip freezes timestamp, inserts prefix, updates aria-pressed, and moves caret to end.
-      decisionChip.click();
-      expect(noteInput.value).toBe('[Quyết định] ');
-      expect(decisionChip.attributes['aria-pressed']).toBe('true');
-      expect(actionChip.attributes['aria-pressed']).toBe('false');
-      expect(timestampEl.textContent).toBe('[01:05]');
-      expect(timestampEl.attributes['data-frozen']).toBe('true');
-      expect(focusRef.active).toBe(noteInput);
-      expect(noteInput.selectionStart).toBe('[Quyết định] '.length);
-      expect(noteInput.selectionEnd).toBe('[Quyết định] '.length);
+      // 1-tap Moment Bookmark on empty input saves [Quan trọng] immediately and guards concurrent duplicate clicks.
+      deferNextAppend = true;
+      importantChip.click();
+      expect(importantChip.disabled).toBe(true);
+      expect(pricingChip.disabled).toBe(true);
+      pricingChip.click();
+      expect(appendedPayloads).toHaveLength(1);
+      expect(deferredAppend.resolve).not.toBeNull();
+      deferredAppend.resolve?.();
+      await settle();
 
-      // Clearing input unfreezes timestamp back to live time and resets chip aria-pressed.
+      expect(appendedPayloads).toEqual([
+        {
+          meetingId: MEETING_ID,
+          elapsedSeconds: 65,
+          text: '[Quan trọng]',
+        },
+      ]);
+      expect(importantChip.disabled).toBe(false);
+      expect(focusRef.active).toBe(importantChip);
+      expect(statusEl.textContent).toBe('Đã đánh dấu [01:05] · Quan trọng');
+      expect(notesHeader.hidden).toBe(false);
+      expect(idMap.get('rec-notes-count')?.textContent).toBe('Ghi chú phiên này (1)');
+      expect(listEl.textContentValue()).toContain('[Quan trọng]');
+
+      // Typing a note freezes timestamp; clicking Moment Tag pills prefixes, switches, and toggles off cleanly without submitting.
       nowMs = baseNow + 80_000;
-      noteInput.setValue('');
-      expect(timestampEl.textContent).toBe('[01:20]');
-      expect(timestampEl.attributes['data-frozen']).toBe('false');
-      expect(decisionChip.attributes['aria-pressed']).toBe('false');
-
-      // Re-clicking decision chip freezes at the new anchor (80s), then switching chip replaces prefix cleanly.
-      decisionChip.click();
+      noteInput.setValue('Gửi báo giá');
       expect(timestampEl.textContent).toBe('[01:20]');
       expect(timestampEl.attributes['data-frozen']).toBe('true');
 
       nowMs = baseNow + 90_000;
-      noteInput.setValue('[Quyết định] Gửi báo giá');
+      decisionChip.click();
+      expect(appendedPayloads).toHaveLength(1);
+      expect(noteInput.value).toBe('[Quyết định] Gửi báo giá');
+      expect(decisionChip.attributes['aria-pressed']).toBe('true');
+      expect(actionChip.attributes['aria-pressed']).toBe('false');
+      expect(focusRef.active).toBe(noteInput);
+      expect(noteInput.selectionStart).toBe('[Quyết định] Gửi báo giá'.length);
+      expect(noteInput.selectionEnd).toBe('[Quyết định] Gửi báo giá'.length);
+
       actionChip.click();
       expect(noteInput.value).toBe('[Việc cần làm] Gửi báo giá');
       expect(actionChip.attributes['aria-pressed']).toBe('true');
       expect(decisionChip.attributes['aria-pressed']).toBe('false');
       expect(timestampEl.textContent).toBe('[01:20]');
       expect(timestampEl.attributes['data-frozen']).toBe('true');
+
+      // Re-clicking active tag toggles prefix off cleanly.
+      actionChip.click();
+      expect(noteInput.value).toBe('Gửi báo giá');
+      expect(actionChip.attributes['aria-pressed']).toBe('false');
+      expect(timestampEl.textContent).toBe('[01:20]');
+
+      // Re-apply action tag before saving.
+      actionChip.click();
+      expect(noteInput.value).toBe('[Việc cần làm] Gửi báo giá');
+      expect(actionChip.attributes['aria-pressed']).toBe('true');
 
       // Failed save preserves draft and frozen anchor.
       failNextAppend = true;
@@ -1216,11 +1311,11 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       expect(timestampEl.attributes['data-frozen']).toBe('true');
       expect(statusEl.textContent).toBe(VIETNAMESE.recNoteFailed);
 
-      // Subsequent save succeeds at the frozen 80s anchor, clears input, unfreezes badge, and reveals copy header.
+      // Subsequent save succeeds at the frozen 80s anchor, clears input, unfreezes badge, and updates count.
       noteInput.pressKey('Enter');
       await settle();
-      expect(appendedPayloads).toHaveLength(1);
-      expect(appendedPayloads[0]).toEqual({
+      expect(appendedPayloads).toHaveLength(2);
+      expect(appendedPayloads[1]).toEqual({
         meetingId: MEETING_ID,
         elapsedSeconds: 80,
         text: '[Việc cần làm] Gửi báo giá',
@@ -1230,12 +1325,12 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       expect(timestampEl.textContent).toBe('[01:30]');
       expect(timestampEl.attributes['data-frozen']).toBe('false');
       expect(notesHeader.hidden).toBe(false);
-      expect(idMap.get('rec-notes-count')?.textContent).toBe('Ghi chú phiên này (1)');
+      expect(idMap.get('rec-notes-count')?.textContent).toBe('Ghi chú phiên này (2)');
 
       // 1-click copy writes chronological plain-text notes and announces success.
       copyBtn.click();
       await settle();
-      expect(copiedTexts).toEqual(['[01:20] [Việc cần làm] Gửi báo giá']);
+      expect(copiedTexts).toEqual(['[01:05] [Quan trọng]\n[01:20] [Việc cần làm] Gửi báo giá']);
       expect(statusEl.textContent).toBe(VIETNAMESE.recNotesCopied);
 
       // Clipboard failure surfaces error status inline.
@@ -1255,6 +1350,192 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       deferredCopy.resolve?.();
       await settle();
       expect(statusEl.textContent).toBe(VIETNAMESE.recNotesCopyFailed);
+    } finally {
+      root.replaceChildren();
+      nowSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses frozen elapsed timestamp for 1-tap Moment Bookmarks while paused and clears session notes on org switch and sign-out (#12365)', async () => {
+    vi.resetModules();
+    const idMap = new Map<string, FakeNode>();
+    const rootRef: { current: FakeNode | null } = { current: null };
+    const focusRef: { active: FakeNode | null } = { active: null };
+    const root = makeFakeNode('div', idMap, rootRef, focusRef);
+    root.id = 'root';
+    root.isConnected = true;
+    rootRef.current = root;
+
+    const sessionData: Record<string, unknown> = {};
+    const baseNow = Date.parse('2026-12-24T03:00:00.000Z');
+    let nowMs = baseNow + 120_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+    const localData: Record<string, unknown> = {
+      'ludy-extension-state': {
+        appAddress: 'https://app.ludy.vn',
+        apiAddress: 'https://api.ludy.vn',
+        activeOrg: 'org-1',
+        accounts: {
+          'org-1': {
+            orgId: 'org-1',
+            orgSlug: 'demo-1',
+            orgName: 'Demo 1',
+            token: `crx_${'b'.repeat(43)}`,
+            tokenId: 'tok-1',
+            expiresAt: '2027-01-01T00:00:00.000Z',
+          },
+          'org-2': {
+            orgId: 'org-2',
+            orgSlug: 'demo-2',
+            orgName: 'Demo 2',
+            token: `crx_${'c'.repeat(43)}`,
+            tokenId: 'tok-2',
+            expiresAt: '2027-01-01T00:00:00.000Z',
+          },
+        },
+        enabled: { meetings: true },
+      },
+      [RECORDING_KEY]: {
+        meetingId: MEETING_ID,
+        title: 'Họp báo giá',
+        startedAt: baseNow,
+        paused: true,
+        elapsedMs: 12_000,
+        orgId: 'org-1',
+        address: 'https://api.ludy.vn',
+        tokenId: 'tok-1',
+      },
+    };
+
+    const appendedPayloads: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal('document', {
+      getElementById: (id: string) => (id === 'root' ? root : idMap.get(id) ?? null),
+      createElement: (tag: string) => makeFakeNode(tag, idMap, rootRef, focusRef),
+    });
+    vi.stubGlobal('IDBKeyRange', {
+      bound: (lower: unknown, upper: unknown) => ({ lower, upper }),
+    });
+    vi.stubGlobal('indexedDB', {
+      databases: async () => [],
+      open: () => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          onversionchange: null as null | (() => void),
+          close: () => undefined,
+          transaction: () => ({
+            oncomplete: null as null | (() => void),
+            onerror: null as null | (() => void),
+            onabort: null as null | (() => void),
+            error: null as null | Error,
+            objectStore: () => ({
+              getAll: () => {
+                const req = { result: [] as unknown[], onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+              },
+            }),
+          }),
+        };
+        const openReq = { result: db, onsuccess: null as null | (() => void), onerror: null as null | (() => void), onupgradeneeded: null as null | (() => void) };
+        queueMicrotask(() => openReq.onsuccess?.());
+        return openReq;
+      },
+    });
+    vi.stubGlobal('navigator', { language: 'vi', userAgent: 'Chrome', clipboard: { writeText: async () => undefined } });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/extension/me')) {
+        const auth = new Headers(init?.headers).get('authorization');
+        const isSecond = auth === `Bearer crx_${'c'.repeat(43)}`;
+        return jsonResponse(200, {
+          tokenId: isSecond ? 'tok-2' : 'tok-1',
+          orgId: isSecond ? 'org-2' : 'org-1',
+          orgSlug: isSecond ? 'demo-2' : 'demo-1',
+          orgName: isSecond ? 'Demo 2' : 'Demo 1',
+          scopes: ['meetings'],
+          expiresAt: '2027-01-01T00:00:00.000Z',
+          features: { meetings: true, agenda: false, notes: false },
+        });
+      }
+      if (url.endsWith('/api/rpc/meetings/notesAppend')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { json: Record<string, unknown> };
+        appendedPayloads.push(parsed.json);
+        return jsonResponse(200, {
+          json: { meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-24T03:00:12.000Z' },
+        });
+      }
+      return jsonResponse(200, { json: {} });
+    });
+    vi.stubGlobal('chrome', {
+      i18n: { getUILanguage: () => 'vi' },
+      runtime: {
+        getManifest: () => ({ web_accessible_resources: [] }),
+        getURL: (p: string) => `chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/${p}`,
+        sendMessage: async () => ({ ok: false, reason: 'idle' }),
+      },
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter((k) => k in localData).map((k) => [k, localData[k]]));
+          },
+          set: async (items: Record<string, unknown>) => Object.assign(localData, items),
+          remove: async (key: string) => {
+            delete localData[key];
+          },
+        },
+        session: makeSessionArea(sessionData),
+      },
+      permissions: { contains: async () => true, request: async () => true, remove: async () => true },
+      tabs: { query: async () => [{ id: 1, url: 'https://meet.google.com/abc' }], create: async () => undefined },
+    });
+
+    try {
+      await import('../src/popup.ts');
+      await settle();
+
+      const pricingChip = idMap.get('rec-tag-pricing')!;
+      const statusEl = idMap.get('rec-note-status')!;
+      // Advance wall clock further while paused: elapsedSeconds must stay frozen at 12s.
+      nowMs = baseNow + 240_000;
+      pricingChip.click();
+      await settle();
+
+      expect(appendedPayloads).toEqual([
+        {
+          meetingId: MEETING_ID,
+          elapsedSeconds: 12,
+          text: '[Giá/Chốt]',
+        },
+      ]);
+      expect(statusEl.textContent).toBe('Đã đánh dấu [00:12] · Giá/Chốt');
+      expect(sessionData[LIVE_NOTES_SESSION_KEY]).toBeDefined();
+
+      // Org switch clears chrome.storage.session live notes.
+      const orgSelect = idMap.get('org')!;
+      orgSelect.value = 'org-2';
+      for (const cb of orgSelect.listeners.get('change') ?? []) cb();
+      await settle();
+      expect(sessionData[LIVE_NOTES_SESSION_KEY]).toBeUndefined();
+
+      // Re-seed session notes and verify sign-out clears chrome.storage.session too.
+      sessionData[LIVE_NOTES_SESSION_KEY] = {
+        meetingId: MEETING_ID,
+        entries: [
+          {
+            elapsedSeconds: 12,
+            stamp: '[00:12]',
+            text: '[Giá/Chốt]',
+            isBookmark: false,
+            savedAt: '2026-12-24T03:00:12.000Z',
+          },
+        ],
+      };
+      idMap.get('sign-out')!.click();
+      await settle();
+      expect(sessionData[LIVE_NOTES_SESSION_KEY]).toBeUndefined();
     } finally {
       root.replaceChildren();
       nowSpy.mockRestore();
