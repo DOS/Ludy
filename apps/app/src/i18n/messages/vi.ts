@@ -4781,7 +4781,7 @@ export const vi = {
           stale_lines: 'Còn {count} dòng lương cần tính lại trước khi duyệt.',
           unsynced_commissions: 'Còn khoản hoa hồng KPI chưa được đồng bộ vào bảng nháp.',
         },
-        acceptFlagsLabel: 'Tôi đã rà soát {count} dòng lương có cảnh báo và xác nhận tiếp tục duyệt.',
+        acceptFlagsLabel: 'Tôi đã rà soát các cảnh báo kiểm tra tuân thủ và xác nhận tiếp tục duyệt.',
         publishHeading: 'Phát hành & gửi phiếu lương',
         autoPublishLabel: 'Tự động phát hành phiếu lương ngay sau khi duyệt thành công',
         channelReceiptsLabel: 'Phát hành phiếu lương trong ứng dụng (chỉ biên nhận, không lộ số tiền ra ngoài)',

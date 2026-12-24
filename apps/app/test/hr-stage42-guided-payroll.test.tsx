@@ -1292,6 +1292,7 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
                     ]}
                     initialStep={3}
                     stateOverride={draftNoFlags}
+                    onSwitchToAdvanced={vi.fn()}
                     onScopeChange={onScopeChange}
                   />
                 </OrgCurrencyProvider>
@@ -1305,9 +1306,12 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
           approveBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
         });
 
-        // While approve is pending, both month and legal entity selectors MUST be disabled
+        // While approve is pending, both month and legal entity selectors AND switch-to-advanced MUST be disabled
         expect(container.querySelector('[data-testid="hr-guided-month-input"]')?.disabled).toBe(true);
         expect(container.querySelector('[data-testid="hr-guided-entity-select"]')?.disabled).toBe(true);
+        expect(
+          container.querySelector('[data-testid="hr-guided-open-advanced-btn"]')?.getAttribute('disabled'),
+        ).not.toBeNull();
 
         // Attempting to change month while pending must be ignored
         await act(async () => {
@@ -1351,6 +1355,16 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
       expect(vnHtml).toContain('data-testid="hr-guided-handoff-bank-export"');
       expect(vnHtml).toContain('data-testid="hr-guided-handoff-settlement"');
       expect(vnHtml).not.toContain('data-testid="hr-guided-handoff-global-csv"');
+
+      const vnPaid = makeVnState({
+        inputs: { ...makeVnState().inputs, run: { ...makeVnState().inputs.run, status: 'paid' } },
+      });
+      const vnPaidHtml = renderUi(
+        <HrGuidedPayrollWizard orgSlug="demo-org" initialStep={3} stateOverride={vnPaid} />,
+        { locale: 'vi', currency: 'VND' },
+      );
+      expect(vnPaidHtml).toMatch(/disabled[^>]*data-testid="hr-guided-handoff-vietqr"/);
+      expect(vnPaidHtml).toMatch(/disabled[^>]*data-testid="hr-guided-handoff-bank-export"/);
 
       const globalApproved = makeGlobalState({
         inputs: { ...makeGlobalState().inputs, run: { ...makeGlobalState().inputs.run, status: 'approved' } },
@@ -2001,6 +2015,87 @@ describe('Stage 42 S42-3 Web 3-Step Guided Payroll Run Wizard (#12352)', () => {
         expect(
           container.querySelector('[data-testid="hr-guided-approve-btn"]')?.getAttribute('disabled'),
         ).not.toBeNull();
+      } finally {
+        await domHarness.teardownScopedDom();
+      }
+    });
+
+    it('passes the selected legalEntityId and currency to onOpenDeductionRules in a 2-entity Global org', async () => {
+      const LE_B = '00000000-0000-7000-8000-000000004202';
+      const currentMonth = vietnamToday().slice(0, 7);
+      const onOpenDeductionRules = vi.fn();
+      const entityAState = makeGlobalState({
+        legalEntityId: LE_ID,
+        employerName: 'Acme US Inc.',
+        month: currentMonth,
+        recommendedStep: 1,
+      });
+      const entityBState = makeGlobalState({
+        legalEntityId: LE_B,
+        employerName: 'Acme UK Ltd.',
+        month: currentMonth,
+        recommendedStep: 1,
+        inputs: {
+          ...makeGlobalState().inputs,
+          run: { ...makeGlobalState().inputs.run, month: currentMonth, currency: 'GBP' },
+        },
+      });
+      cache.current.setQueryData(
+        ['hr', 'payroll', 'guided', 'state', { month: currentMonth, legalEntityId: LE_ID }],
+        entityAState,
+      );
+      cache.current.setQueryData(
+        ['hr', 'payroll', 'guided', 'state', { month: currentMonth, legalEntityId: LE_B }],
+        entityBState,
+      );
+
+      const domHarness = createScopedDomHarness();
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      try {
+        setActiveLocale('en');
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={cache.current}>
+              <I18nProvider>
+                <OrgCurrencyProvider currency="USD">
+                  <HrGuidedPayrollWizard
+                    orgSlug="acme-global"
+                    legalEntities={[
+                      { id: LE_ID, name: 'Acme US Inc.' },
+                      { id: LE_B, name: 'Acme UK Ltd.' },
+                    ]}
+                    isGlobalOrg={true}
+                    orgCurrency="USD"
+                    isOwnerOrAdmin={true}
+                    initialStep={1}
+                    onOpenDeductionRules={onOpenDeductionRules}
+                  />
+                </OrgCurrencyProvider>
+              </I18nProvider>
+            </QueryClientProvider>,
+          );
+        });
+
+        // Switch from Entity A to Entity B -> Manage deduction rules must receive Entity B + GBP
+        const entitySelect = container.querySelector('[data-testid="hr-guided-entity-select"]')!;
+        await act(async () => {
+          fakeInputValueSetter.call(entitySelect, LE_B);
+          entitySelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+        });
+        const rulesBtn = container.querySelector('[data-testid="hr-guided-manage-deduction-rules-btn"]');
+        expect(rulesBtn).toBeTruthy();
+        await act(async () => {
+          rulesBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        expect(onOpenDeductionRules).toHaveBeenCalledWith({
+          legalEntityId: LE_B,
+          currency: 'GBP',
+        });
       } finally {
         await domHarness.teardownScopedDom();
       }

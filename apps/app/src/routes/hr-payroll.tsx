@@ -2355,7 +2355,12 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   const [pinnedDefaultMode, setPinnedDefaultMode] = useState<HrGuidedPayrollMode | null>(null);
   const [guidedStep, setGuidedStep] = useState<HrGuidedPayrollStep | null>(initialGuided.step);
   const [guidedRunId, setGuidedRunId] = useState<string | null>(initialGuided.runId);
+  const [guidedMutationPending, setGuidedMutationPending] = useState(false);
   const [deductionRulesOpen, setDeductionRulesOpen] = useState(false);
+  const [deductionRulesScope, setDeductionRulesScope] = useState<{
+    legalEntityId?: string;
+    currency?: string;
+  } | null>(null);
   const meQ = useQuery({ ...orpc.me.get.queryOptions(), ...ONCE });
   const orgDetailQ = useQuery({ ...orpc.org.get.queryOptions(), ...ONCE });
   const orgRole = orgSlugProp ? meQ.data?.orgs.find((o) => o.slug === orgSlugProp)?.role : undefined;
@@ -2586,7 +2591,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     : null;
   if (pinnedDefaultMode === null && (list.isSuccess || list.isError)) {
     setPinnedDefaultMode(computedDefaultMode);
-    if (guidedRunId === null && priorMonthDraftRunId !== null) {
+    if (explicitMode === null && guidedRunId === null && priorMonthDraftRunId !== null) {
       setGuidedRunId(priorMonthDraftRunId);
     }
   }
@@ -2786,6 +2791,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                 size="sm"
                 variant={(defaultModeResolved && activeMode === 'advanced') || open !== null ? 'default' : 'outline'}
                 aria-pressed={(defaultModeResolved && activeMode === 'advanced') || open !== null}
+                disabled={guidedMutationPending}
                 className={PHONE_TARGET}
                 onClick={() => {
                   setExplicitMode('advanced');
@@ -2807,10 +2813,18 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               isGlobalOrg={isGlobalOrg}
               orgCurrency={orgCurrency}
               isOwnerOrAdmin={isOwnerOrAdmin}
-              onOpenDeductionRules={isGlobalOrg && isOwnerOrAdmin ? () => setDeductionRulesOpen(true) : undefined}
+              onOpenDeductionRules={
+                isGlobalOrg && isOwnerOrAdmin
+                  ? (scope) => {
+                      setDeductionRulesScope(scope ?? null);
+                      setDeductionRulesOpen(true);
+                    }
+                  : undefined
+              }
               onSwitchToAdvanced={handleSwitchToAdvanced}
               onStepChange={handleGuidedStepChange}
               onScopeChange={handleGuidedScopeChange}
+              onPendingChange={setGuidedMutationPending}
               onDataChanged={refresh}
             />
           )}
@@ -3020,10 +3034,24 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
       {isGlobalOrg && isOwnerOrAdmin && (
         <HrGlobalDeductionRulesDrawer
           open={deductionRulesOpen}
-          onOpenChange={setDeductionRulesOpen}
+          onOpenChange={(next) => {
+            setDeductionRulesOpen(next);
+            if (!next) setDeductionRulesScope(null);
+          }}
           isOwnerOrAdmin={isOwnerOrAdmin}
-          legalEntityId={openRunSummary?.legalEntityId ?? latestGlobalRun?.legalEntityId ?? latestRun?.legalEntityId ?? entities[0]?.id}
-          currency={openRunSummary?.currency ?? latestGlobalRun?.currency ?? orgCurrency}
+          legalEntityId={
+            deductionRulesScope?.legalEntityId ??
+            openRunSummary?.legalEntityId ??
+            latestGlobalRun?.legalEntityId ??
+            latestRun?.legalEntityId ??
+            entities[0]?.id
+          }
+          currency={
+            deductionRulesScope?.currency ??
+            openRunSummary?.currency ??
+            latestGlobalRun?.currency ??
+            orgCurrency
+          }
           employees={(employeesQ.data ?? []).map((emp) => ({ id: emp.id, name: emp.displayName }))}
           onChanged={refresh}
         />

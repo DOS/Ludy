@@ -4752,7 +4752,7 @@ export const en = {
           stale_lines: '{count} line(s) are stale and must be recalculated first.',
           unsynced_commissions: 'Unsynced KPI commissions remain pending for this period.',
         },
-        acceptFlagsLabel: 'I have reviewed the {count} flagged payroll line(s) and confirm approval.',
+        acceptFlagsLabel: 'I have reviewed the compliance check warnings and confirm approval.',
         publishHeading: 'Publish & deliver payslips',
         autoPublishLabel: 'Publish payslips right after approval succeeds',
         channelReceiptsLabel: 'In-app payslip receipts (receipt-only, zero salary figures leaked externally)',

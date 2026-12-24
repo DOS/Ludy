@@ -322,10 +322,11 @@ export interface HrGuidedPayrollWizardProps {
   isGlobalOrg?: boolean | undefined;
   orgCurrency?: string | undefined;
   isOwnerOrAdmin?: boolean | undefined;
-  onOpenDeductionRules?: (() => void) | undefined;
+  onOpenDeductionRules?: ((scope?: { legalEntityId?: string; currency?: string }) => void) | undefined;
   onSwitchToAdvanced?: ((opts?: { runId?: string | null; anchor?: string | null }) => void) | undefined;
   onStepChange?: ((step: HrGuidedPayrollStep, runId: string | null) => void) | undefined;
   onScopeChange?: ((runId: string | null) => void) | undefined;
+  onPendingChange?: ((pending: boolean) => void) | undefined;
   onDataChanged?: (() => Promise<void> | void) | undefined;
   /** Optional overrides for SSR and unit tests. */
   stateOverride?: HrPayrollGuidedStateResult | undefined;
@@ -347,6 +348,7 @@ export function HrGuidedPayrollWizard({
   onSwitchToAdvanced,
   onStepChange,
   onScopeChange,
+  onPendingChange,
   onDataChanged,
   stateOverride,
   aiStatusOverride,
@@ -701,7 +703,8 @@ export function HrGuidedPayrollWizard({
         try {
           await publishMut.mutateAsync(approvedRunId);
         } catch {
-          // Approve already succeeded and froze the run: surface inline idempotent retry for that exact run ID.
+          // Approve already succeeded and froze the run: always notify and surface inline idempotent retry.
+          toast.error(t('step3.publishPartialErrorTitle'));
           if (ctx?.token === scopeTokenRef.current) {
             setRetryPublishRunId(approvedRunId);
           }
@@ -732,6 +735,13 @@ export function HrGuidedPayrollWizard({
     quickAdjustMut.isPending ||
     approveMut.isPending ||
     publishMut.isPending;
+
+  useEffect(() => {
+    onPendingChange?.(anyMutationPending);
+    return () => {
+      onPendingChange?.(false);
+    };
+  }, [anyMutationPending, onPendingChange]);
 
   // Computed Step 2 lists & counts
   const sortedChecks = useMemo(
@@ -942,6 +952,7 @@ export function HrGuidedPayrollWizard({
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
+            disabled={anyMutationPending}
             onClick={() => onSwitchToAdvanced({ runId: activeRunId })}
             data-testid="hr-guided-open-advanced-btn"
           >
@@ -1286,7 +1297,12 @@ export function HrGuidedPayrollWizard({
                       variant="outline"
                       size="sm"
                       className={PHONE_TARGET}
-                      onClick={onOpenDeductionRules}
+                      onClick={() =>
+                        onOpenDeductionRules({
+                          ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
+                          currency: runCurrency,
+                        })
+                      }
                       data-testid="hr-guided-manage-deduction-rules-btn"
                     >
                       {t('step1.manageDeductionRulesBtn')}
@@ -2131,7 +2147,7 @@ export function HrGuidedPayrollWizard({
                       data-testid="hr-guided-accept-flags"
                     />
                     <span>
-                      {t('step3.acceptFlagsLabel', { count: String(data.finalize.flaggedCount) })}
+                      {t('step3.acceptFlagsLabel')}
                     </span>
                   </label>
                 )}
@@ -2426,7 +2442,7 @@ export function HrGuidedPayrollWizard({
                           variant="outline"
                           size="sm"
                           className={PHONE_TARGET}
-                          disabled={!isFinalized}
+                          disabled={runMeta.status !== 'approved'}
                           onClick={() =>
                             onSwitchToAdvanced?.({ runId: activeRunId, anchor: 'hr-payroll-vietqr' })
                           }
@@ -2440,7 +2456,7 @@ export function HrGuidedPayrollWizard({
                         variant="outline"
                         size="sm"
                         className={PHONE_TARGET}
-                        disabled={!isFinalized}
+                        disabled={runMeta.status !== 'approved'}
                         onClick={() =>
                           onSwitchToAdvanced?.({ runId: activeRunId, anchor: 'hr-payroll-bank-export' })
                         }
