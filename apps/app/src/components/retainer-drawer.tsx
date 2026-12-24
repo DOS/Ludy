@@ -44,7 +44,6 @@ import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { parseDealAmountInput } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { activePipelinesOf, normalizePipelines, stagesForPipeline } from '../lib/pipelines.ts';
@@ -103,7 +102,6 @@ export function RetainerSetupDialog({
 }: RetainerSetupDialogProps) {
   const t = useTranslations('deals.retainers');
   const tCommon = useTranslations('common');
-  const { sales } = useCoworkerNames();
   const isEdit = Boolean(existing);
 
   const pipelinesQuery = useQuery({
@@ -269,7 +267,7 @@ export function RetainerSetupDialog({
       <DialogContent className="sm:max-w-lg" closeLabel={tCommon('close')} data-testid="retainer-setup-dialog">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('dialogEditTitle') : t('dialogCreateTitle')}</DialogTitle>
-          <DialogDescription>{t('dialogDescription', { sales })}</DialogDescription>
+          <DialogDescription>{t('dialogDescription')}</DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
           <Field label={t('fields.title')}>
@@ -461,7 +459,6 @@ export function RetainerCard({
   allStages?: readonly PipelineStage[] | undefined;
 }) {
   const t = useTranslations('deals.retainers');
-  const { sales } = useCoworkerNames();
   const { locale } = useLocaleSetting();
   const [dialogOpen, setDialogOpen] = useState(false);
 
@@ -533,7 +530,7 @@ export function RetainerCard({
                 })}
               </p>
             ) : (
-              <p className="text-xs text-muted-foreground">{t('cardEmptyHint', { sales })}</p>
+              <p className="text-xs text-muted-foreground">{t('cardEmptyHint')}</p>
             )}
           </div>
 
@@ -654,7 +651,7 @@ export function RetainerCard({
                     <Badge variant="outline">{t(`cycle.status.${retainerCycleStatusKey(retainer.latestCycle)}`)}</Badge>
                     <Badge variant="outline">
                       {retainer.latestCycle.aiOrigin === 'ai'
-                        ? t('cycle.origin.ai', { sales })
+                        ? t('cycle.origin.ai')
                         : t('cycle.origin.deterministic')}
                     </Badge>
                   </div>
@@ -678,7 +675,7 @@ export function RetainerCard({
                     data-testid="retainer-latest-proposal-link"
                   >
                     {retainer.latestCycle.proposalStatus === 'pending'
-                      ? t('cycle.reviewProposal', { sales })
+                      ? t('cycle.reviewProposal')
                       : t('cycle.openProposal')}
                   </Link>
                 )}

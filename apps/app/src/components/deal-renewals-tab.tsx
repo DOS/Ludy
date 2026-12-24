@@ -31,7 +31,6 @@ import {
 import { DataTable, Empty, ErrorText, LoadError, MoneyText, TableSkeleton } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -62,7 +61,6 @@ export function DealRenewalsTab({
   allStages: readonly PipelineStage[];
 }) {
   const t = useTranslations('deals.retainers');
-  const { sales } = useCoworkerNames();
   const { locale } = useLocaleSetting();
   const [statusFilter, setStatusFilter] = useState<RetainerStatus | ''>('');
   const [editing, setEditing] = useState<RetainerView | null>(null);
@@ -123,7 +121,7 @@ export function DealRenewalsTab({
     <section className="space-y-4" aria-label={t('tabTitle')} data-testid="deal-renewals-tab">
       <div className="space-y-1">
         <h2 className="text-base font-semibold text-foreground">{t('tabTitle')}</h2>
-        <p className="text-xs text-muted-foreground">{t('tabHint', { sales })}</p>
+        <p className="text-xs text-muted-foreground">{t('tabHint')}</p>
       </div>
 
       <StatStrip className="grid-cols-2 lg:grid-cols-4" data-testid="retainers-kpi-strip">
@@ -139,7 +137,7 @@ export function DealRenewalsTab({
           hint={t('kpi.upcomingHint')}
         />
         <StatCard
-          label={t('kpi.pendingProposals', { sales })}
+          label={t('kpi.pendingProposals')}
           value={String(summary.pendingProposalCount)}
           hint={t('kpi.pendingHint')}
         />
@@ -299,7 +297,7 @@ export function DealRenewalsTab({
                             data-testid="retainer-row-proposal"
                           >
                             {latest.proposalStatus === 'pending'
-                              ? t('cycle.reviewProposal', { sales })
+                              ? t('cycle.reviewProposal')
                               : t('cycle.openProposal')}
                           </Link>
                         )}

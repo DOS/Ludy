@@ -6,7 +6,6 @@ import { useTranslations } from "use-intl";
 import { Badge } from "@ludy/ui/components/badge";
 import { Card } from "@ludy/ui/components/card";
 import { useFormat } from "../i18n/provider.tsx";
-import { useCoworkerNames } from "../lib/coworker-names.ts";
 import {
   CoworkerAttribution,
   type ProposalCoworkerKey,
@@ -589,7 +588,6 @@ export function EngageProposalCard({
   slug: string;
 }) {
   const t = useTranslations("inboxDetail");
-  const { sales } = useCoworkerNames();
   const fmt = useFormat();
   const coworker = client?.coworker ?? null;
   const kindKey = kind.replaceAll(".", "_");
@@ -671,7 +669,7 @@ export function EngageProposalCard({
       (f.value === "ai" || f.value === "deterministic")
     )
       return f.value === "ai"
-        ? t("engageAboutValue.retainer_origin_ai", { sales })
+        ? t("engageAboutValue.retainer_origin_ai")
         : t("engageAboutValue.retainer_origin_deterministic");
     if (
       f.key === "triggerKind" &&
@@ -965,11 +963,7 @@ export function EngageProposalCard({
         {t("engageChange")}
       </p>
       <p className="break-words text-base font-semibold text-foreground">
-        {isKindKey(kindKey)
-          ? kindKey === "crm_retainer_renewal"
-            ? t("engageKinds.crm_retainer_renewal", { sales })
-            : t(`engageKinds.${kindKey}`)
-          : kind}
+        {isKindKey(kindKey) ? t(`engageKinds.${kindKey}`) : kind}
       </p>
       {coworker && client ? (
         <>
@@ -1032,7 +1026,7 @@ export function EngageProposalCard({
             className="text-sm text-muted-foreground"
             data-testid="engage-coworker-tainted"
           >
-            {t("engageRetainerRenewalNote", { sales })}
+            {t("engageRetainerRenewalNote")}
           </p>
         </>
       ) : (
