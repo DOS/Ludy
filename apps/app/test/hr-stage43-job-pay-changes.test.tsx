@@ -385,12 +385,14 @@ async function type(root: FakeDomNode, id: string, value: string): Promise<void>
   });
 }
 
+const convertProbation = vi.fn();
 const drawer = (props: { signEnabled?: boolean } = {}) => (
   <HrJobPayChangeDrawer
     employee={EMPLOYEE}
     departments={[]}
     employer={null}
     signEnabled={props.signEnabled ?? false}
+    onConvertProbation={convertProbation}
     onClose={() => undefined}
   />
 );
@@ -512,6 +514,21 @@ describe('the drawer', () => {
     expect(api.asked.filter((item) => item.path === 'hr.jobPayChange.preview')).toHaveLength(1);
   });
 
+  it('sends nothing on an older date while a new one is half typed', async () => {
+    api.create.mockResolvedValue(change());
+    const root = await mount(drawer());
+    await type(root, 'hr-job-pay-change-amount', '6000');
+    await settle();
+    expect(must(root, 'hr-job-pay-change-submit').getAttribute('disabled')).toBeNull();
+    await type(root, 'hr-job-pay-change-date', '15/0');
+    expect(must(root, 'hr-job-pay-change-submit').getAttribute('disabled')).not.toBeNull();
+    await click(root, 'hr-job-pay-change-submit');
+    expect(api.create).not.toHaveBeenCalled();
+    await click(root, 'hr-job-pay-change-date-today');
+    await settle();
+    expect(must(root, 'hr-job-pay-change-submit').getAttribute('disabled')).toBeNull();
+  });
+
   it('does not send a change a check blocks', async () => {
     const blocked = briefOf('global');
     blocked.checks[0]!.severity = 'block';
@@ -613,6 +630,35 @@ describe('the approval queue', () => {
     expect(api.reject).toHaveBeenCalledWith({ changeId: CHANGE, decisionNote: 'Over budget' });
   });
 
+  it('shows the new manager, department and location before Approve', async () => {
+    api.queries['hr.jobPayChange.list'] = () => ({
+      items: [
+        change({
+          changeKind: 'transfer',
+          newBaseWage: null,
+          newManagerEmployeeId: BOSS,
+          newDepartmentId: 'dep-new',
+          previousDepartmentId: 'dep-old',
+          newHomeLocationId: 'loc-gone',
+        }),
+      ],
+    });
+    api.queries['hr.payroll.employees.list'] = () => [{ id: BOSS, displayName: 'Tran Boss' }];
+    api.queries['hr.departments.list'] = () => [
+      { id: 'dep-old', name: 'Sales' },
+      { id: 'dep-new', name: 'Delivery' },
+    ];
+    api.queries['hr.workLocations.list'] = () => ({ locations: [] });
+    const root = await mount(queue('pending_approval'));
+    await wait();
+    expect(must(root, 'hr-job-pay-change-detail-manager').textContent).toContain('- -> Tran Boss');
+    expect(must(root, 'hr-job-pay-change-detail-department').textContent).toContain('Sales -> Delivery');
+    expect(must(root, 'hr-job-pay-change-detail-location').textContent).toContain(
+      enMessages.hrEmployees.jobPayChange.unknownName,
+    );
+    expect(get(root, 'hr-job-pay-change-detail-pay')).toBeNull();
+  });
+
   it('stops asking for a second factor when the person cancels it', async () => {
     api.queries['hr.jobPayChange.list'] = () => ({ items: [change()] });
     api.approve.mockRejectedValue(Object.assign(new Error('step up'), { code: 'STEP_UP_REQUIRED' }));
@@ -684,6 +730,20 @@ describe('the lifecycle timeline', () => {
     const root = await mount(panel);
     expect(root.querySelectorAll('[data-testid="hr-lifecycle-row"]')).toHaveLength(4);
     expect(root.textContent).not.toMatch(/4,?321|5,?432|\$/);
+  });
+
+  it('offers a decision only once the full request is read', async () => {
+    api.queries['hr.timeline.get'] = () => timeline(false);
+    let root = await mount(panel);
+    expect(get(root, 'hr-job-pay-change-cancel')).toBeNull();
+    await dom.teardownScopedDom();
+    cache.current.clear();
+    api.queries['hr.jobPayChange.list'] = () => ({ items: [change({ status: 'scheduled', newJobTitle: 'Lead' })] });
+    root = await mount(panel);
+    await wait();
+    expect(get(root, 'hr-job-pay-change-cancel')).toBeTruthy();
+    expect(get(root, 'hr-job-pay-change-detail-title')).toBeTruthy();
+    expect(get(root, 'hr-job-pay-change-detail-pay')).toBeNull();
   });
 
   it('files a change with an addendum under contracts too', () => {

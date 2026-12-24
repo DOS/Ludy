@@ -9189,6 +9189,12 @@ export const vi = {
       newLocation: 'Nơi làm việc mới',
       newManager: 'Quản lý mới',
       keepCurrent: 'Giữ nguyên',
+      newPay: 'Mức lương mới',
+      unknownName: 'Không xem được tên',
+      dateIncomplete: 'Ngày vừa nhập chưa đầy đủ.',
+      keepDate: 'Dùng ngày {date}',
+      probationHint: 'Kết thúc thử việc sẽ lập điều khoản hợp đồng mới nên có biểu mẫu riêng.',
+      probationOpen: 'Mở biểu mẫu kết thúc thử việc',
       payBasis: 'Hình thức trả lương',
       newAmount: {
         monthly: 'Lương tháng mới ({currency})',

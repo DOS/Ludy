@@ -44,6 +44,7 @@ import { ErrorText, LoadError, TableSkeleton } from '../ui.tsx';
 import {
   HrJobPayChangeActions,
   HrJobPayChangeAddendumHandoff,
+  HrJobPayChangeDetails,
   JOB_PAY_ONCE,
   JOB_PAY_STATUS_BADGE,
   refreshJobPayChanges,
@@ -65,7 +66,8 @@ export const JOB_PAY_KIND_FIELDS: Record<HrJobPayChangeKind, readonly ChangeFiel
   manager_change: ['manager'],
   location_change: ['location'],
   pay_adjustment: ['pay'],
-  probation_conversion: ['title', 'pay'],
+  // Ending probation writes new contract terms, which only the conversion form does.
+  probation_conversion: [],
 };
 
 /** The first day of the month after an ISO date. */
@@ -186,12 +188,14 @@ export function HrJobPayChangeDrawer({
   departments,
   employer,
   signEnabled,
+  onConvertProbation,
   onClose,
 }: {
   employee: HrEmployee;
   departments: readonly HrDepartmentView[];
   employer: HrContractSignSource['employer'];
   signEnabled: boolean;
+  onConvertProbation: () => void;
   onClose: () => void;
 }) {
   const t = useTranslations('hrEmployees.jobPayChange');
@@ -219,6 +223,9 @@ export function HrJobPayChangeDrawer({
   useEffect(() => {
     if (saved) resultRef.current?.focus?.();
   }, [saved]);
+  // The date field keeps its last full date while a new one is half typed, and puts it back on leaving: nothing may be
+  // sent on that older date until the person says it is the one they want.
+  const [dateText, setDateText] = useState<'complete' | 'typing' | 'left'>('complete');
   const patch = (next: Partial<JobPayDraft>) => setDraft((cur) => ({ ...cur, ...next }));
   const fields = JOB_PAY_KIND_FIELDS[draft.kind];
 
@@ -276,7 +283,13 @@ export function HrJobPayChangeDrawer({
   const checks = asking ? (checksQ.data?.checks ?? []) : [];
   const blocked = checks.some((check) => check.severity === 'block');
   const ready =
-    input !== null && settled && previewQ.data !== undefined && !previewQ.error && checksQ.data !== undefined && !blocked;
+    input !== null &&
+    dateText === 'complete' &&
+    settled &&
+    previewQ.data !== undefined &&
+    !previewQ.error &&
+    checksQ.data !== undefined &&
+    !blocked;
 
   const submittedRef = useRef(false);
   const create = useMutation({
@@ -356,6 +369,7 @@ export function HrJobPayChangeDrawer({
                 </span>
               </div>
               <p className="text-sm text-muted-foreground">{t(`result.${created.status}`)}</p>
+              <HrJobPayChangeDetails change={created} />
               <HrJobPayChangeActions
                 change={created}
                 onChanged={(next) => setCreated((cur) => next ?? (cur ? { ...cur, status: 'applied' } : cur))}
@@ -390,6 +404,21 @@ export function HrJobPayChangeDrawer({
               </NativeSelect>
             </div>
 
+            {draft.kind === 'probation_conversion' && (
+              <div className="space-y-2 rounded-md border p-3 text-sm" data-testid="hr-job-pay-change-probation">
+                <p>{t('probationHint')}</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  className={TARGET}
+                  onClick={onConvertProbation}
+                  data-testid="hr-job-pay-change-probation-open"
+                >
+                  {t('probationOpen')}
+                </Button>
+              </div>
+            )}
+
             <div className="space-y-2">
               <Label htmlFor={`${id}-date`}>{t('effectiveOn')}</Label>
               <div className="flex flex-wrap gap-2">
@@ -401,20 +430,46 @@ export function HrJobPayChangeDrawer({
                     variant={draft.effectiveOn === preset.date ? 'default' : 'outline'}
                     className={TARGET}
                     aria-pressed={draft.effectiveOn === preset.date}
-                    onClick={() => patch({ effectiveOn: preset.date })}
+                    onClick={() => {
+                      setDateText('complete');
+                      patch({ effectiveOn: preset.date });
+                    }}
                     data-testid={`hr-job-pay-change-date-${preset.key}`}
                   >
                     {t(`presets.${preset.key}`)}
                   </Button>
                 ))}
               </div>
-              <DateInput
-                id={`${id}-date`}
-                className={TARGET}
-                value={draft.effectiveOn}
-                onChange={(effectiveOn) => patch({ effectiveOn })}
-                data-testid="hr-job-pay-change-date"
-              />
+              <div
+                onInputCapture={() => setDateText('typing')}
+                onBlur={() => setDateText((cur) => (cur === 'typing' ? 'left' : cur))}
+              >
+                <DateInput
+                  id={`${id}-date`}
+                  className={TARGET}
+                  value={draft.effectiveOn}
+                  onChange={(effectiveOn) => {
+                    setDateText('complete');
+                    patch({ effectiveOn });
+                  }}
+                  data-testid="hr-job-pay-change-date"
+                />
+              </div>
+              {dateText === 'left' && (
+                <div role="alert" className="flex flex-wrap items-center gap-2 text-xs" data-testid="hr-job-pay-change-date-incomplete">
+                  <span className="text-destructive">{t('dateIncomplete')}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={TARGET}
+                    onClick={() => setDateText('complete')}
+                    data-testid="hr-job-pay-change-date-keep"
+                  >
+                    {t('keepDate', { date: f.date(draft.effectiveOn) })}
+                  </Button>
+                </div>
+              )}
             </div>
 
             {fields.includes('title') && (

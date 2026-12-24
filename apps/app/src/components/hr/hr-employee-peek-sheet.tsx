@@ -2363,6 +2363,10 @@ export function Detail({
           departments={activeDepartments}
           employer={employerMeta}
           signEnabled={signEnabled}
+          onConvertProbation={() => {
+            setJobPayChangeOpen(false);
+            triggerRenewal(e.id, 'probation_conversion');
+          }}
           onClose={() => setJobPayChangeOpen(false)}
         />
       )}

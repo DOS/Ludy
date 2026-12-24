@@ -9160,6 +9160,12 @@ export const en = {
       newLocation: 'New work location',
       newManager: 'New manager',
       keepCurrent: 'Keep as is',
+      newPay: 'New pay',
+      unknownName: 'Name not available',
+      dateIncomplete: 'The date you typed was not complete.',
+      keepDate: 'Use {date}',
+      probationHint: 'Ending probation sets new contract terms, so it has its own form.',
+      probationOpen: 'Open the end-of-probation form',
       payBasis: 'Paid by',
       newAmount: {
         monthly: 'New monthly pay ({currency})',

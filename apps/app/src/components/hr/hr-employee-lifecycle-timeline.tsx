@@ -24,6 +24,7 @@ import { LoadError, TableSkeleton } from '../ui.tsx';
 import {
   HrJobPayChangeActions,
   HrJobPayChangeAddendumHandoff,
+  HrJobPayChangeDetails,
   JOB_PAY_ONCE,
   JOB_PAY_STATUS_BADGE,
 } from './hr-job-pay-change-actions.tsx';
@@ -81,6 +82,12 @@ export function HrEmployeeLifecycleTimelinePanel({
     const status = changeStatus(ev);
     return status === 'pending_approval' || status === 'scheduled';
   });
+  // The timeline carries title and pay only: the full request is read before anyone is offered a decision on it.
+  const requests = useQuery({
+    ...orpc.hr.jobPayChange.list.queryOptions({ input: { employeeId: employee.id, limit: 200 } }),
+    ...JOB_PAY_ONCE,
+    enabled: upcoming.length > 0,
+  });
   const upcomingIds = new Set(upcoming.map((ev) => ev.id));
   // Newest first: the latest change is what a person opens the history for.
   const shown = events
@@ -131,6 +138,7 @@ export function HrEmployeeLifecycleTimelinePanel({
   const renderEvent = (ev: HrTimelineEvent, ahead: boolean) => {
     const status = changeStatus(ev);
     const addendumId = ev.metadata.contractAddendumId;
+    const request = ahead ? requests.data?.items.find((item) => item.id === ev.refId) : undefined;
     return (
       <li
         key={ev.id}
@@ -145,12 +153,17 @@ export function HrEmployeeLifecycleTimelinePanel({
           </div>
           <span className="text-xs text-muted-foreground tabular-nums">{f.date(ev.occurredOn)}</span>
         </div>
-        {linesOf(ev).map((line) => (
+        {(request ? [] : linesOf(ev)).map((line) => (
           <p key={line} className="text-xs text-muted-foreground tabular-nums">
             {line}
           </p>
         ))}
-        {ahead && status && <HrJobPayChangeActions change={{ id: ev.refId, status, effectiveOn: ev.occurredOn }} />}
+        {request && (
+          <>
+            <HrJobPayChangeDetails change={request} showPay={salaryVisible} />
+            <HrJobPayChangeActions change={request} />
+          </>
+        )}
         {status && addendumId && (
           <HrJobPayChangeAddendumHandoff
             employee={employee}
@@ -183,6 +196,9 @@ export function HrEmployeeLifecycleTimelinePanel({
               data-testid="hr-lifecycle-upcoming"
             >
               <h4 className="text-sm font-medium text-foreground">{t('upcomingTitle')}</h4>
+              {requests.error && (
+                <LoadError error={requests.error} refetch={requests.refetch} isFetching={requests.isFetching} />
+              )}
               <ul className="space-y-2">{upcoming.map((ev) => renderEvent(ev, true))}</ul>
             </section>
           )}

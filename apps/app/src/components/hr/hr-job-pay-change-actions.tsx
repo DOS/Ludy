@@ -334,6 +334,58 @@ export function useJobPayChangePaySummary() {
   };
 }
 
+/** Everything a change moves, before and after, so nobody approves a field they were not shown. */
+export function HrJobPayChangeDetails({ change, showPay = true }: { change: HrJobPayChangeView; showPay?: boolean }) {
+  const t = useTranslations('hrEmployees.jobPayChange');
+  const paySummary = useJobPayChangePaySummary();
+  const departments = useQuery({
+    ...orpc.hr.departments.list.queryOptions({ input: { includeArchived: true } }),
+    ...JOB_PAY_ONCE,
+    enabled: change.newDepartmentId !== null,
+  });
+  const locations = useQuery({
+    ...orpc.hr.workLocations.list.queryOptions({ input: { legalEntityId: change.legalEntityId, includeArchived: true } }),
+    ...JOB_PAY_ONCE,
+    enabled: change.newHomeLocationId !== null,
+  });
+  const people = useQuery({
+    ...orpc.hr.payroll.employees.list.queryOptions({ input: { status: 'all', limit: 200 } }),
+    ...JOB_PAY_ONCE,
+    enabled: change.newManagerEmployeeId !== null,
+  });
+  // An id with no name to show is still said to change: the row never goes missing.
+  const named = (id: string | null, name: string | undefined) => (id === null ? '-' : (name ?? t('unknownName')));
+  const department = (id: string | null) => named(id, departments.data?.find((row) => row.id === id)?.name);
+  const location = (id: string | null) => named(id, locations.data?.locations?.find((row) => row.id === id)?.name);
+  const person = (id: string | null) => named(id, people.data?.find((row) => row.id === id)?.displayName);
+
+  const lines: { key: string; label: string; text: string }[] = [];
+  const add = (key: string, label: string, before: string, after: string) =>
+    lines.push({ key, label, text: t('fromTo', { before, after }) });
+  if (change.newJobTitle !== null) add('title', t('newJobTitle'), change.previousJobTitle ?? '-', change.newJobTitle);
+  if (change.newDepartmentId !== null) {
+    add('department', t('newDepartment'), department(change.previousDepartmentId), department(change.newDepartmentId));
+  }
+  if (change.newHomeLocationId !== null) {
+    add('location', t('newLocation'), location(change.previousHomeLocationId), location(change.newHomeLocationId));
+  }
+  if (change.newManagerEmployeeId !== null) {
+    add('manager', t('newManager'), person(change.previousManagerEmployeeId), person(change.newManagerEmployeeId));
+  }
+  const pay = showPay ? paySummary(change) : null;
+  if (pay !== null) lines.push({ key: 'pay', label: t('newPay'), text: pay });
+  return (
+    <dl className="space-y-1 text-xs" data-testid="hr-job-pay-change-details">
+      {lines.map((line) => (
+        <div key={line.key} className="flex flex-wrap gap-x-2" data-testid={`hr-job-pay-change-detail-${line.key}`}>
+          <dt className="text-muted-foreground">{line.label}</dt>
+          <dd className="tabular-nums">{line.text}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 /** Changes waiting for approval, or approved ones waiting for their date (soonest first). */
 export function HrJobPayChangeQueue({
   status,
@@ -346,7 +398,6 @@ export function HrJobPayChangeQueue({
 }) {
   const t = useTranslations('hrEmployees.jobPayChange');
   const f = useFormat();
-  const paySummary = useJobPayChangePaySummary();
   const q = useQuery({
     ...orpc.hr.jobPayChange.list.queryOptions({ input: { status, limit: QUEUE_LIMIT } }),
     ...JOB_PAY_ONCE,
@@ -381,9 +432,7 @@ export function HrJobPayChangeQueue({
         </p>
       ) : (
         <ul className="space-y-2">
-          {items.map((change) => {
-            const pay = paySummary(change);
-            return (
+          {items.map((change) => (
               <li key={change.id} className="space-y-2 rounded-md border p-3 text-sm" data-testid="hr-job-pay-change-row">
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
@@ -402,15 +451,11 @@ export function HrJobPayChangeQueue({
                     {t('effectiveOnDate', { date: f.date(change.effectiveOn) })}
                   </span>
                 </div>
-                {change.newJobTitle !== null && (
-                  <p className="text-xs">{t('fromTo', { before: change.previousJobTitle ?? '-', after: change.newJobTitle })}</p>
-                )}
-                {pay !== null && <p className="text-xs tabular-nums">{pay}</p>}
+                <HrJobPayChangeDetails change={change} />
                 {change.note !== null && <p className="text-xs text-muted-foreground">{change.note}</p>}
                 <HrJobPayChangeActions change={change} />
               </li>
-            );
-          })}
+          ))}
         </ul>
       )}
       {items.length >= QUEUE_LIMIT && <p className="text-xs text-muted-foreground">{t('queue.capped', { count: QUEUE_LIMIT })}</p>}
