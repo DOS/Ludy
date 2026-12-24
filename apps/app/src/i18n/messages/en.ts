@@ -25833,6 +25833,7 @@ export const en = {
         adSpend: 'Ad spend',
       },
       tableHeading: 'Channel and UTM conversion funnel',
+      truncatedNotice: 'Showing and exporting the top 200 UTM groups; summary KPIs still include all data in this window.',
       cols: {
         channel: 'Channel / UTM campaign',
         utmSource: 'UTM Source',
@@ -52101,6 +52102,7 @@ export const en = {
     crm: {
       attribution: {
         record: 'Record a customer attribution touch and UTM parameters',
+        record_from_conversation: 'Record a customer attribution touch from a linked conversation',
         report: 'Read cross-channel attribution and UTM-to-revenue funnel report',
         brief_source: 'Read aggregate attribution metrics for the monthly channel-mix brief',
       },

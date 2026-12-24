@@ -110,19 +110,39 @@ export function attributionBriefInstructions(language: 'vi' | 'en' = 'vi'): stri
   ].join(' ');
 }
 
+const SAFE_UTM_PROMPT_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,47}$/;
+const PHONE_LIKE_DIGITS_RE = /\d{7,}/;
+
+function safePromptUtmCode(raw: string | null | undefined, fallbackLabel: string): string | null {
+  if (!raw) return null;
+  const cleaned = escapePromptFences(plainLine(raw, 48));
+  if (!cleaned) return null;
+  if (
+    cleaned.includes('@') ||
+    PHONE_LIKE_DIGITS_RE.test(cleaned) ||
+    !SAFE_UTM_PROMPT_TOKEN_RE.test(cleaned)
+  ) {
+    return fallbackLabel;
+  }
+  return cleaned;
+}
+
 export function attributionBriefPrompt(input: AttributionBriefInput): string {
   const fmtRev = (items: readonly AttributionBriefCurrencyRevenue[]) =>
     items.length > 0 ? items.map((i) => `${i.revenue} ${i.currency}`).join(', ') : 'none';
   const fmtSpend = (items: readonly AttributionBriefCurrencySpend[]) =>
     items.length > 0 ? items.map((i) => `${i.spend} ${i.currency}`).join(', ') : 'none';
   const fmtRoas = (items: readonly AttributionBriefCurrencyRoas[]) =>
-    items.length > 0 ? items.map((i) => `${i.currency}:${i.roas ?? 'n/a'}`).join(', ') : 'n/a';
+    items.length > 0 ? `[${items.map((i) => `${i.roas ?? 'n/a'}x ${i.currency}`).join(', ')}]` : 'n/a';
 
-  const rowLines = input.topRows.slice(0, 15).map((r) => {
+  const rowLines = input.topRows.slice(0, 15).map((r, idx) => {
+    const src = safePromptUtmCode(r.utmSource, `src_${idx + 1}`);
+    const med = safePromptUtmCode(r.utmMedium, `med_${idx + 1}`);
+    const cmp = safePromptUtmCode(r.utmCampaign, `cmp_${idx + 1}`);
     const utmParts = [
-      r.utmSource ? `src=${escapePromptFences(plainLine(r.utmSource, 48))}` : null,
-      r.utmMedium ? `med=${escapePromptFences(plainLine(r.utmMedium, 48))}` : null,
-      r.utmCampaign ? `cmp=${escapePromptFences(plainLine(r.utmCampaign, 48))}` : null,
+      src ? `src=${src}` : null,
+      med ? `med=${med}` : null,
+      cmp ? `cmp=${cmp}` : null,
     ].filter((p): p is string => p !== null);
     const utmLabel = utmParts.length > 0 ? ` [${utmParts.join(', ')}]` : '';
     return `- ${r.sourceKind}${utmLabel}: leads=${r.leads}, deals=${r.deals}, won=${r.wonDeals}, conv=${r.conversionPct}%, rev=${fmtRev(r.revenueByCurrency)}, spend=${fmtSpend(r.adSpendByCurrency)}, roas=${fmtRoas(r.roasByCurrency)}`;
@@ -140,7 +160,7 @@ export function attributionBriefPrompt(input: AttributionBriefInput): string {
 }
 
 const BRIEF_NUMBER_WORD_RE =
-  /(?<![\p{L}])(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion|percent|dollars?|usd|euros?|eur|vnd|vnđ)(?![\p{L}])|(?<![\p{L}])(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mươi)\s+(?:mươi|mốt|lăm|trăm|nghìn|ngàn|triệu|tỷ|tỉ|ngày|tuần|tháng|quý|năm|đồng|đô|phần\s+trăm)(?![\p{L}])|(?<![\p{L}])(?:tỷ|tỉ)(?!\s+(?:lệ|trọng))(?=\s+(?:đồng|vnđ|usd|$)|(?![\p{L}]))/iu;
+  /(?<![\p{L}])(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion|percent|dollars?|euros?)(?![\p{L}])|(?<![\p{L}])(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mươi)\s+(?:mươi|mốt|lăm|trăm|nghìn|ngàn|triệu|tỷ|tỉ|ngày|tuần|tháng|quý|năm|đồng|đô|phần\s+trăm)(?![\p{L}])|(?<![\p{L}])(?:tỷ|tỉ)(?!\s+(?:lệ|trọng))(?=\s+(?:đồng|vnđ|usd|$)|(?![\p{L}]))/iu;
 
 function buildGroundedSources(input: AttributionBriefInput): string[] {
   // Never add untrusted UTM tag strings to trusted grounding sources so crafted UTM tags cannot whitelist injected numbers.

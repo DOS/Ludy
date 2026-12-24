@@ -53,7 +53,10 @@ export async function summarizeAttributionBriefWithUy(
   const source = await ports.readSource();
   const generatedAt = now().toISOString();
 
-  if (source.topRows.length === 0 || (source.totals.leads === 0 && source.totals.deals === 0)) {
+  if (
+    source.topRows.length === 0 ||
+    (source.totals.leads === 0 && source.totals.deals === 0 && source.totals.revenueByCurrency.length === 0)
+  ) {
     return deterministicFallback(source, 'empty', generatedAt);
   }
   if (!ai.reader || source.aiAutoDraftOff) {

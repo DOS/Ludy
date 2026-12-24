@@ -25862,6 +25862,7 @@ export const vi = {
         adSpend: 'Chi phí quảng cáo',
       },
       tableHeading: 'Phễu chuyển đổi theo kênh và chiến dịch UTM',
+      truncatedNotice: 'Hiển thị và xuất tối đa 200 nhóm UTM dẫn đầu; các thẻ tổng vẫn tính đủ toàn bộ dữ liệu trong kỳ.',
       cols: {
         channel: 'Kênh / Chiến dịch UTM',
         utmSource: 'UTM Source',
@@ -52134,6 +52135,7 @@ export const vi = {
     crm: {
       attribution: {
         record: 'Ghi nhận điểm chạm nguồn khách hàng và tham số UTM',
+        record_from_conversation: 'Ghi nhận điểm chạm nguồn khách hàng từ hội thoại đã gắn liên hệ',
         report: 'Xem báo cáo nguồn khách hàng và phễu chuyển đổi UTM',
         brief_source: 'Đọc số liệu tổng hợp nguồn khách cho bản tóm tắt tháng',
       },

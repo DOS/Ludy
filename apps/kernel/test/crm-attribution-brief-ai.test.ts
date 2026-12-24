@@ -133,7 +133,7 @@ describe('summarizeAttributionBriefWithUy (#12390)', () => {
     const budgetStub = { take: () => ({ allowed: true, refund, release }) } as unknown as DraftBudget;
     const exhaustedRes = await summarizeAttributionBriefWithUy(
       attributionBriefAi(
-        { summarizeAttributionBrief: vi.fn().mockRejectedValue(new AiBudgetExhaustedError('org-1', 100, 100)) },
+        { summarizeAttributionBrief: vi.fn().mockRejectedValue(new AiBudgetExhaustedError('org', '2027-07-01T00:00:00Z')) },
         budgetStub,
       ),
       'org-1',

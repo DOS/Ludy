@@ -8887,7 +8887,11 @@ export function createHttpApp(deps: HttpDeps) {
           corsOrigin = cors.corsOrigin;
           if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
           const payload = await c.req.json().catch(() => null);
-          const webChatFallbackUtm = extractUtmFromUrl(c.req.header('referer') ?? c.req.url, c.req.header('referer'));
+          const webChatFallbackUtm = extractUtmFromUrl(
+            c.req.header('referer') ?? c.req.url,
+            c.req.header('referer'),
+            new URL(c.req.url).hostname,
+          );
           const sent = await webChatMessageSend(runtime, widgetKey, token, payload, webChatFallbackUtm);
           if (!sent) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
           return c.json(

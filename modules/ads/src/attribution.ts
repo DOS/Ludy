@@ -18,7 +18,6 @@ import {
   plainLine,
   vietnamToday,
   zAdsAttributionInput,
-  zIsoDate,
   type AdsAttributionCampaign,
   type AdsAttributionInput,
   type AdsAttributionReport,
@@ -339,13 +338,14 @@ export interface AdsAttributionSpendResult {
   hasConnectedAds: boolean;
   accountSpend: Array<{ currency: string; spend: string }>;
   campaignSpend: Array<{ externalObjectId: string; objectName: string; currency: string; spend: string }>;
+  adToCampaign: Array<{ externalAdId: string; campaignExternalId: string; campaignName: string }>;
 }
 
 // Read-only cross-module spend aggregate for CRM cross-channel attribution & ROAS (#12390, Wave F4):
-// bounded to <= 366 days, zero PII, respects org_app_on('ads') and RLS via ctx.query().
+// bounded to <= 366 inclusive days, zero PII, respects org_app_on('ads') and RLS via ctx.query().
 const zAdsAttributionSpendInput = z.strictObject({
-  fromDay: zIsoDate,
-  toDay: zIsoDate,
+  fromDay: z.iso.date(),
+  toDay: z.iso.date(),
 });
 
 export const adsAttributionSpend = defineQuery({
@@ -353,7 +353,7 @@ export const adsAttributionSpend = defineQuery({
   input: zAdsAttributionSpendInput,
   access: ['owner', 'admin', 'member', 'viewer'],
   handler: async (ctx, input): Promise<AdsAttributionSpendResult> => {
-    if (input.fromDay > input.toDay || (Date.parse(`${input.toDay}T00:00:00Z`) - Date.parse(`${input.fromDay}T00:00:00Z`)) / 86_400_000 > 366) {
+    if (input.fromDay > input.toDay || (Date.parse(`${input.toDay}T00:00:00Z`) - Date.parse(`${input.fromDay}T00:00:00Z`)) / 86_400_000 >= 366) {
       throw new DomainError('ADS_RANGE_INVALID', 422, 'Khoảng ngày chi phí quảng cáo không hợp lệ');
     }
     const { rows: acctCount } = await sql<{ n: number }>`
@@ -363,9 +363,9 @@ export const adsAttributionSpend = defineQuery({
     `.execute(ctx.trx);
     const hasConnectedAds = (acctCount[0]?.n ?? 0) > 0;
     if (!hasConnectedAds) {
-      return { hasConnectedAds: false, accountSpend: [], campaignSpend: [] };
+      return { hasConnectedAds: false, accountSpend: [], campaignSpend: [], adToCampaign: [] };
     }
-    const [acctSpendRes, campSpendRes] = await Promise.all([
+    const [acctSpendRes, campSpendRes, objectRows] = await Promise.all([
       sql<{ currency: string; spend: string }>`
         SELECT
           currency,
@@ -390,7 +390,30 @@ export const adsAttributionSpend = defineQuery({
           AND day <= ${input.toDay}::date
         GROUP BY external_object_id, object_name, currency
       `.execute(ctx.trx),
+      ctx.trx
+        .selectFrom('ludy_ads.ad_object')
+        .select(['launch_id', 'level', 'external_id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('level', 'in', ['campaign', 'ad'])
+        .execute(),
     ]);
+    const campByLaunch = new Map<string, { externalId: string; name: string }>();
+    for (const row of objectRows) {
+      if (row.level === 'campaign') {
+        campByLaunch.set(row.launch_id, { externalId: row.external_id, name: row.name });
+      }
+    }
+    const adToCampaign: Array<{ externalAdId: string; campaignExternalId: string; campaignName: string }> = [];
+    for (const row of objectRows) {
+      if (row.level !== 'ad') continue;
+      const camp = campByLaunch.get(row.launch_id);
+      if (!camp) continue;
+      adToCampaign.push({
+        externalAdId: row.external_id,
+        campaignExternalId: camp.externalId,
+        campaignName: camp.name,
+      });
+    }
     return {
       hasConnectedAds: true,
       accountSpend: acctSpendRes.rows.map((r) => ({ currency: r.currency, spend: r.spend })),
@@ -400,6 +423,7 @@ export const adsAttributionSpend = defineQuery({
         currency: r.currency,
         spend: r.spend,
       })),
+      adToCampaign,
     };
   },
 });

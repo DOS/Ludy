@@ -3,8 +3,8 @@
 // - Lives under Engage -> Reports -> Sources & ROI (`/$slug/reports?area=attribution`).
 // - Supports bounded date ranges (30/90/365d), first-touch vs last-touch model toggle, channel filter,
 //   multi-currency safe confirmed sales order revenue rollup, optional connected ad spend/ROAS,
-//   formula-safe CSV export, and Uy's read-only Monthly Channel-Mix Brief with 100% deterministic AI-off fallback.
-// - Strictly honors Vy-only chat rule: zero "Hỏi Uy" buttons or coworker chat drawers.
+//   formula-safe CSV export, and the marketing coworker read-only Monthly Channel-Mix Brief with 100% deterministic AI-off fallback.
+// - Strictly honors Vy-only chat rule: zero coworker chat buttons or drawers.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
@@ -146,7 +146,11 @@ export function AttributionReportPanel({ slug }: { slug: string }) {
           <p className="text-xs text-subtle-foreground">{t('subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link to="/$slug/deals" params={{ slug }} className="text-sm text-link hover:underline">
+          <Link
+            to="/$slug/deals"
+            params={{ slug }}
+            className="inline-flex min-h-11 items-center text-sm text-link hover:underline md:min-h-9"
+          >
             {t('openDeals')}
           </Link>
           <Button
@@ -226,7 +230,7 @@ export function AttributionReportPanel({ slug }: { slug: string }) {
         <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
       ) : (
         <>
-          <StatStrip columns={showAdsColumns && report.totals.adSpendByCurrency.length > 0 ? 5 : 4}>
+          <StatStrip columns={4}>
             <StatCard label={t('kpi.leads')} value={f.number(report.totals.leads)} />
             <StatCard label={t('kpi.deals')} value={f.number(report.totals.deals)} />
             <StatCard
@@ -250,7 +254,10 @@ export function AttributionReportPanel({ slug }: { slug: string }) {
                 )
               }
             />
-            {showAdsColumns && report.totals.adSpendByCurrency.length > 0 && (
+          </StatStrip>
+
+          {showAdsColumns && report.totals.adSpendByCurrency.length > 0 && (
+            <StatStrip columns={2}>
               <StatCard
                 label={t('kpi.adSpend')}
                 value={
@@ -263,11 +270,16 @@ export function AttributionReportPanel({ slug }: { slug: string }) {
                   </div>
                 }
               />
-            )}
-          </StatStrip>
+            </StatStrip>
+          )}
 
           <div className="space-y-2">
             <h3 className="text-sm font-semibold text-foreground">{t('tableHeading')}</h3>
+            {report.truncated && (
+              <p className="text-xs text-subtle-foreground" data-testid="attribution-truncated-notice">
+                {t('truncatedNotice')}
+              </p>
+            )}
             <DataTable
               head={
                 showAdsColumns
@@ -355,7 +367,7 @@ export function AttributionReportPanel({ slug }: { slug: string }) {
         </>
       )}
 
-      {/* Uy Monthly Channel-Mix Brief (read-only analysis card; zero coworker chat buttons) */}
+      {/* Marketing coworker Monthly Channel-Mix Brief (read-only analysis card; zero coworker chat buttons) */}
       <Card className="block space-y-3 p-4" data-testid="attribution-uy-brief-card">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-0.5">

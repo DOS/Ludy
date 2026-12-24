@@ -18,7 +18,7 @@ import {
   type PipelineStage,
   type Quote,
 } from '@ludy/kernel-contract';
-import { Runtime, defineQuery, type Actor, type UserActor } from '@ludy/kernel-runtime';
+import { Runtime, defineModule, defineQuery, type Actor, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmManifest, crmQueries, type AttributionBriefSourceOutput } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -32,8 +32,11 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
   let adminUrl = '';
   let adminPool: PoolHandle;
   let appPool: PoolHandle;
+  let workerPool: PoolHandle;
   let db: Db;
+  let workerDb: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   let stubbedAdsSpend: {
     hasConnectedAds: boolean;
@@ -59,7 +62,7 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     });
 
   beforeAll(async () => {
-    const root = createPool(ADMIN as string, { max: 1 });
+    const root = createPool({ connectionString: ADMIN as string, max: 1 });
     await root.query(`CREATE DATABASE ${dbName}`);
     await root.end();
 
@@ -67,15 +70,27 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
-    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw' });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
 
-    adminPool = createPool(adminUrl, { max: 2 });
-    appPool = createPool(appUrl.toString(), { max: 4 });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+
+    adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(appPool);
+    workerDb = createDb(workerPool);
+
+    const stubAdsManifest = defineModule({
+      id: 'ads',
+      dependsOn: ['kernel'],
+      tables: {},
+    });
 
     const stubAdsSpendQuery = defineQuery({
       name: 'ads.attribution.spend',
@@ -84,17 +99,24 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
       handler: async () => stubbedAdsSpend,
     });
 
-    rt = new Runtime(db, { manifests: [kernelManifest, crmManifest] }).register({
-      commands: [...kernelCommands, ...crmCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, stubAdsSpendQuery],
+    const commands = [...kernelCommands, ...crmCommands];
+    const queries = [...kernelQueries({ inboundDomain: null }), ...crmQueries, stubAdsSpendQuery];
+    rt = new Runtime(db, { manifests: [kernelManifest, crmManifest, stubAdsManifest] }).register({
+      commands,
+      queries,
+    });
+    workerRt = new Runtime(workerDb, { manifests: [kernelManifest, crmManifest, stubAdsManifest] }).register({
+      commands,
+      queries,
     });
   }, 60_000);
 
   afterAll(async () => {
+    await workerPool?.end();
     await appPool?.end();
     await adminPool?.end();
     if (ADMIN) {
-      const root = createPool(ADMIN, { max: 1 });
+      const root = createPool({ connectionString: ADMIN, max: 1 });
       await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
       await root.end();
     }
@@ -116,7 +138,6 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     orgId: string;
     owner: string;
     dealId: string;
-    partyId: string;
     currency: 'VND' | 'USD';
     unitPrice: string;
   }) {
@@ -124,7 +145,6 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
       'crm.quote.save',
       {
         dealId: opts.dealId,
-        partyId: opts.partyId,
         currency: opts.currency,
         validUntil: '2028-12-31',
         lines: [{ kind: 'item', description: 'Gói dịch vụ', unit: 'gói', quantity: '1', unitPrice: opts.unitPrice, vatRate: '0%' }],
@@ -133,13 +153,13 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     );
     await rt.execute(
       'crm.quote.send',
-      { quoteId: quote.id, via: 'manual', version: quote.version },
+      { quoteId: quote.id, via: 'link', version: quote.version },
       { actor: asUser(opts.owner), orgId: opts.orgId, idempotencyKey: randomUUID() },
     );
     const sent = await rt.query<Quote>('crm.quote.get', { quoteId: quote.id }, { actor: asUser(opts.owner), orgId: opts.orgId });
     await rt.execute(
-      'crm.quote.decide',
-      { quoteId: quote.id, status: 'accepted', version: sent.version },
+      'crm.quote.accept',
+      { quoteId: quote.id, version: sent.version, acceptedVia: 'other' },
       { actor: asUser(opts.owner), orgId: opts.orgId, idempotencyKey: randomUUID() },
     );
   }
@@ -154,7 +174,7 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
       { kind: 'person', name: 'Anh Minh', email: 'minh@attr.test', phone: '0281112223' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await rt.execute(
+    await workerRt.execute(
       'crm.attribution.record',
       {
         partyId: p1.partyId,
@@ -166,7 +186,7 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
       },
       { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
     );
-    await rt.execute(
+    await workerRt.execute(
       'crm.attribution.record',
       {
         partyId: p1.partyId,
@@ -189,10 +209,10 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
       { dealId: d1.id, version: d1.version, stageId: wonStage.id },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await createConfirmedOrder({ orgId, owner, dealId: d1.id, partyId: p1.partyId, currency: 'VND', unitPrice: '20000000' });
+    await createConfirmedOrder({ orgId, owner, dealId: d1.id, currency: 'VND', unitPrice: '20000000' });
 
     // Record a LATER touch on Contact 1 AFTER Deal 1 was created: Deal 1's snapshot must remain unchanged!
-    await rt.execute(
+    await workerRt.execute(
       'crm.attribution.record',
       {
         partyId: p1.partyId,
@@ -210,7 +230,7 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
       { kind: 'person', name: 'Chị Lan', email: 'lan@attr.test', phone: '0284445556' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await rt.execute(
+    await workerRt.execute(
       'crm.attribution.record',
       {
         partyId: p2.partyId,
@@ -231,7 +251,7 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
       { dealId: d2.id, version: d2.version, stageId: wonStage.id },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await createConfirmedOrder({ orgId, owner, dealId: d2.id, partyId: p2.partyId, currency: 'USD', unitPrice: '1500' });
+    await createConfirmedOrder({ orgId, owner, dealId: d2.id, currency: 'USD', unitPrice: '1500' });
 
     // Contact 3: bio_page touch with zero deals & zero conversions (safety check: 0.0%, no NaN/Infinity)
     const p3 = await rt.execute<{ partyId: string }>(
@@ -239,7 +259,7 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
       { kind: 'person', name: 'Anh Tú', email: 'tu@attr.test' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await rt.execute(
+    await workerRt.execute(
       'crm.attribution.record',
       {
         partyId: p3.partyId,
@@ -333,6 +353,6 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
     );
     expect(briefSourceVi.deterministicSummary).toContain('3');
     expect(briefSourceVi.deterministicSummary).not.toContain('minh@attr.test');
-    expect(briefSourceVi.allowedFigures).toContain('4.00');
+    expect(briefSourceVi.allowedFigures).toContain('4');
   });
 });

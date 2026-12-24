@@ -9189,7 +9189,25 @@ export function createRpcHandler(
       bulkResolve: os.conversations.bulkResolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_resolve', input, { actor, orgId }))),
       bulkAssign: os.conversations.bulkAssign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_assign', input, { actor, orgId }))),
       note: os.conversations.note.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.note', input, { actor, orgId }))),
-      linkContact: os.conversations.linkContact.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.link_contact', input, { actor, orgId }))),
+      linkContact: os.conversations.linkContact.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const linked = await runtime.execute('kernel.conversation.link_contact', input, { actor, orgId });
+          if (input.partyId && runtime.installed('crm')) {
+            try {
+              if (await runtime.appOn(orgId, 'crm')) {
+                await runtime.execute(
+                  'crm.attribution.record_from_conversation',
+                  { conversationId: input.conversationId, partyId: input.partyId },
+                  { actor, orgId },
+                );
+              }
+            } catch {
+              // Attribution recording is best-effort and never blocks contact linking.
+            }
+          }
+          return linked;
+        }),
+      ),
       followUp: os.conversations.followUp.handler(({ context, input }) => keyed(context, 'kernel.conversation.follow_up', input)),
       tasks: os.conversations.tasks.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.tasks', input, { actor, orgId }))),
       suggestTaskTitle: os.conversations.suggestTaskTitle.handler(({ context, input }) =>

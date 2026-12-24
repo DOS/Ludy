@@ -6679,6 +6679,22 @@ export const personalDataErase = defineCommand({
       } finally {
         await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
       }
+      // Cross-channel attribution (#12390): also scrub raw UTM/referrer JSON stored on conversations linked to erased person parties.
+      const { rows: clearedConversationAttribution } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.conversation c
+           SET attribution = NULL,
+               updated_at = ${ctx.now}
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND c.attribution IS NOT NULL
+           AND c.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = c.org_id
+                AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                AND lp.kind = 'person'
+           )
+         RETURNING c.id`.execute(ctx.trx);
+      add('ludy_kernel.conversation.attribution', clearedConversationAttribution.length);
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).

@@ -69,8 +69,9 @@ CREATE INDEX IF NOT EXISTS attribution_touch_org_deal_idx
   ON ludy_crm.attribution_touch (org_id, deal_id)
   WHERE deal_id IS NOT NULL;
 
--- Enforce immutability of first-touch rows and deal-creation snapshots on UPDATE,
--- while permitting no-op updates and PDPL erasure scrubbing of UTM/source_ref_id columns.
+-- Enforce immutability of first-touch rows and deal-creation snapshots on UPDATE and DELETE,
+-- while permitting no-op updates, PDPL erasure scrubbing of UTM/source_ref_id columns,
+-- ON DELETE CASCADE when a deal is deleted, and ludy_kernel.org_purge cleanup.
 CREATE OR REPLACE FUNCTION ludy_crm.attribution_touch_immutable_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -78,8 +79,37 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_pdpl_org text := nullif(pg_catalog.current_setting('ludy.pdpl_erase', true), '');
+  v_purge_org text := nullif(pg_catalog.current_setting('ludy.org_purge', true), '');
+  v_purge_owner name;
   v_is_pdpl_scrub boolean := false;
 BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.touch_role = 'first' OR OLD.deal_id IS NOT NULL THEN
+      -- Allow ludy_kernel.org_purge running as its owning definer role with ludy.org_purge set to this org.
+      IF v_purge_org = OLD.org_id::text THEN
+        SELECT r.rolname
+          INTO v_purge_owner
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+         WHERE n.nspname = 'ludy_kernel'
+           AND p.proname = 'org_purge'
+         LIMIT 1;
+        IF current_user = v_purge_owner THEN
+          RETURN OLD;
+        END IF;
+      END IF;
+      -- Allow FK ON DELETE CASCADE when the parent deal row has already been deleted.
+      IF OLD.deal_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM ludy_crm.deal d WHERE d.org_id = OLD.org_id AND d.id = OLD.deal_id
+      ) THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'ATTRIBUTION_TOUCH_DELETE_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    RETURN OLD;
+  END IF;
+
   IF OLD.touch_role = 'first' OR OLD.deal_id IS NOT NULL THEN
     -- Allow pure no-op updates (e.g., timestamp touch without mutating attribution facts).
     IF NEW.org_id IS NOT DISTINCT FROM OLD.org_id
@@ -151,7 +181,7 @@ END $$;
 
 DROP TRIGGER IF EXISTS a_attribution_touch_immutable_guard ON ludy_crm.attribution_touch;
 CREATE TRIGGER a_attribution_touch_immutable_guard
-  BEFORE UPDATE ON ludy_crm.attribution_touch
+  BEFORE UPDATE OR DELETE ON ludy_crm.attribution_touch
   FOR EACH ROW EXECUTE FUNCTION ludy_crm.attribution_touch_immutable_guard();
 
 -- migration-lint: cross-module #12390 apply standard tenant RLS and agent_write_guard to ludy_crm.attribution_touch
@@ -652,13 +682,6 @@ DECLARE
   v_now timestamptz := pg_catalog.now();
   v_token_ts timestamptz;
   v_slug_org_id uuid;
-  v_utm_raw text := nullif(pg_catalog.current_setting('ludy.public_utm', true), '');
-  v_utm_json jsonb := NULL;
-  v_utm_source text := NULL;
-  v_utm_medium text := NULL;
-  v_utm_campaign text := NULL;
-  v_utm_content text := NULL;
-  v_referrer_host text := NULL;
 BEGIN
   IF p_slug IS NULL OR p_slug !~ '^[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$' THEN
     RETURN NULL;
@@ -1006,61 +1029,8 @@ BEGIN
     END IF;
   END IF;
 
-  -- Record email_campaign attribution touch for new or directly opted-in parties when CRM is active (#12390).
-  IF v_party_id IS NOT NULL AND (v_is_new_party OR NOT v_form.double_opt_in) AND ludy_kernel.org_app_on(v_form.org_id, 'crm') THEN
-    IF v_utm_raw IS NOT NULL THEN
-      BEGIN
-        v_utm_json := v_utm_raw::jsonb;
-        IF pg_catalog.jsonb_typeof(v_utm_json) = 'object' THEN
-          v_utm_source := pg_catalog.left(nullif(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(coalesce(v_utm_json ->> 'utm_source', ''), '[[:cntrl:]]+', ' ', 'g'), '[<>]', '', 'g')), ''), 120);
-          v_utm_medium := pg_catalog.left(nullif(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(coalesce(v_utm_json ->> 'utm_medium', ''), '[[:cntrl:]]+', ' ', 'g'), '[<>]', '', 'g')), ''), 120);
-          v_utm_campaign := pg_catalog.left(nullif(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(coalesce(v_utm_json ->> 'utm_campaign', ''), '[[:cntrl:]]+', ' ', 'g'), '[<>]', '', 'g')), ''), 120);
-          v_utm_content := pg_catalog.left(nullif(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(coalesce(v_utm_json ->> 'utm_content', ''), '[[:cntrl:]]+', ' ', 'g'), '[<>]', '', 'g')), ''), 120);
-          v_referrer_host := pg_catalog.left(nullif(pg_catalog.lower(pg_catalog.btrim(pg_catalog.regexp_replace(coalesce(v_utm_json ->> 'referrer_host', ''), '[[:cntrl:]]+', '', 'g'))), ''), 253);
-          IF v_referrer_host IS NOT NULL AND v_referrer_host !~ '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$' THEN
-            v_referrer_host := NULL;
-          END IF;
-        END IF;
-      EXCEPTION WHEN others THEN
-        v_utm_source := NULL;
-        v_utm_medium := NULL;
-        v_utm_campaign := NULL;
-        v_utm_content := NULL;
-        v_referrer_host := NULL;
-      END;
-    END IF;
-
-    INSERT INTO ludy_crm.attribution_touch (
-      org_id, party_id, touch_role, source_kind, source_ref_id,
-      utm_source, utm_medium, utm_campaign, utm_content, referrer_host,
-      touched_at, created_at, updated_at
-    ) VALUES (
-      v_form.org_id, v_party_id, 'first', 'email_campaign', pg_catalog.left('form:' || v_form.slug, 120),
-      v_utm_source, v_utm_medium, v_utm_campaign, v_utm_content, v_referrer_host,
-      v_now, v_now, v_now
-    )
-    ON CONFLICT (org_id, party_id, touch_role) WHERE deal_id IS NULL DO NOTHING;
-
-    INSERT INTO ludy_crm.attribution_touch (
-      org_id, party_id, touch_role, source_kind, source_ref_id,
-      utm_source, utm_medium, utm_campaign, utm_content, referrer_host,
-      touched_at, created_at, updated_at
-    ) VALUES (
-      v_form.org_id, v_party_id, 'last', 'email_campaign', pg_catalog.left('form:' || v_form.slug, 120),
-      v_utm_source, v_utm_medium, v_utm_campaign, v_utm_content, v_referrer_host,
-      v_now, v_now, v_now
-    )
-    ON CONFLICT (org_id, party_id, touch_role) WHERE deal_id IS NULL DO UPDATE
-      SET source_kind = EXCLUDED.source_kind,
-          source_ref_id = EXCLUDED.source_ref_id,
-          utm_source = EXCLUDED.utm_source,
-          utm_medium = EXCLUDED.utm_medium,
-          utm_campaign = EXCLUDED.utm_campaign,
-          utm_content = EXCLUDED.utm_content,
-          referrer_host = EXCLUDED.referrer_host,
-          touched_at = EXCLUDED.touched_at,
-          updated_at = EXCLUDED.updated_at;
-  END IF;
+  -- Attribution for email signup forms is recorded through Runtime.execute('crm.attribution.record')
+  -- in apps/kernel/src/email-signup.ts using partyId and recordAttribution returned below (one write path, #12390).
 
   v_version := ludy_email.normalize_consent_text_version(v_form.org_id, v_form.consent_text_version);
   v_evidence := pg_catalog.jsonb_build_object('consentTextVersion', v_version);
@@ -1120,6 +1090,8 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_form.org_id,
       'formId', v_form.id,
+      'partyId', v_party_id,
+      'recordAttribution', (v_party_id IS NOT NULL AND v_is_new_party),
       'doubleOptIn', true,
       'sendConfirmation', true,
       'messageId', v_msg_id,
@@ -1155,6 +1127,8 @@ BEGIN
   RETURN pg_catalog.jsonb_build_object(
     'orgId', v_form.org_id,
     'formId', v_form.id,
+    'partyId', v_party_id,
+    'recordAttribution', (v_party_id IS NOT NULL),
     'doubleOptIn', false,
     'sendConfirmation', false,
     'contactPointId', v_cp_id,
@@ -1263,7 +1237,7 @@ DECLARE
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
     'ludy_kernel.ai_step', 'ludy_kernel.coworker_provision_retry', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
     'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.balance_confirmation_request', 'ludy_finance.document_request_item', 'ludy_finance.document_request', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_collection_webhook_event', 'ludy_finance.payment_collection_intent', 'ludy_finance.virtual_account_assignment', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_profile', 'ludy_crm.sales_target', 'ludy_crm.rep_style_profile', 'ludy_crm.party_attention_seen', 'ludy_crm.party_whatsapp_consent', 'ludy_crm.whatsapp_template_send', 'ludy_crm.whatsapp_template', 'ludy_crm.whatsapp_template_config', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
-    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.attribution_touch', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
+    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page',
     'ludy_social.landing_page_submission', 'ludy_social.landing_page',
@@ -1504,6 +1478,9 @@ BEGIN
   IF v_pin_lc_messages THEN
     PERFORM pg_catalog.set_config('lc_messages', coalesce(v_prev_lc_messages, ''), true);
   END IF;
+  DELETE FROM ludy_crm.attribution_touch at WHERE at.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_crm.attribution_touch', v_n);
   PERFORM pg_catalog.set_config('ludy.org_purge', '', true);
 
   v_keep_proposal := ARRAY(

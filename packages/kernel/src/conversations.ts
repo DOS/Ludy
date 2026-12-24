@@ -1485,7 +1485,7 @@ export const conversationBioInquiryIngest = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null }> => {
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null; partyId: string | null }> => {
     requireSystem(ctx);
     const connectionId = await bioInquiryConnectionId(ctx);
     const contactId = phoneKey(input.phone) ?? input.phone.trim();
@@ -1505,7 +1505,7 @@ export const conversationBioInquiryIngest = defineCommand({
     ]);
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'attribution'])
+      .select(['id', 'party_id', 'attribution'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
       .where('external_thread_id', '=', threadId)
@@ -1520,7 +1520,7 @@ export const conversationBioInquiryIngest = defineCommand({
         .execute();
     }
     ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
-    return { ...result, conversationId: conv?.id ?? null };
+    return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null };
   },
 });
 
@@ -1533,7 +1533,7 @@ export const conversationWebChatIngest = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null }> => {
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null; partyId: string | null }> => {
     requireSystem(ctx);
     const widget = await ctx.trx
       .selectFrom('ludy_kernel.web_chat_widget')
@@ -1565,7 +1565,7 @@ export const conversationWebChatIngest = defineCommand({
     ]);
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'attribution'])
+      .select(['id', 'party_id', 'attribution'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
       .where('external_thread_id', '=', threadId)
@@ -1588,7 +1588,7 @@ export const conversationWebChatIngest = defineCommand({
       message_length: input.message.length,
       stored: result.stored,
     });
-    return { ...result, conversationId: conv?.id ?? null };
+    return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null };
   },
 });
 

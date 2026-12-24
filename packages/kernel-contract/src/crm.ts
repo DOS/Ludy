@@ -2,6 +2,7 @@
 // books with a member on a public page (C3, #1318). The slot rules they carry feed freeSlots() in calendar.ts.
 import { z } from 'zod';
 import { isTimeZone } from './calendar.ts';
+import { zPublicUtmInputShape } from './crm-attribution.ts';
 import { DEAL_STAGE_KINDS } from './crm-deals.ts';
 import { zId } from './schemas.ts';
 
@@ -215,11 +216,7 @@ export const zBookingRequest = z
     znsConsent: z.boolean().optional(),
     znsConsentVersion: z.string().trim().min(1).max(64).optional(),
     // Optional UTM & referrer attribution captured automatically on public booking links (#12390).
-    utmSource: z.string().max(300).nullable().optional(),
-    utmMedium: z.string().max(300).nullable().optional(),
-    utmCampaign: z.string().max(300).nullable().optional(),
-    utmContent: z.string().max(300).nullable().optional(),
-    referrerHost: z.string().max(512).nullable().optional(),
+    ...zPublicUtmInputShape,
   })
   .refine((r) => !(r.dealId !== undefined && r.dealToken !== undefined), 'dealId and dealToken are mutually exclusive');
 export type BookingRequest = z.infer<typeof zBookingRequest>;

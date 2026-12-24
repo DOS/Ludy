@@ -9,30 +9,34 @@ import {
   buildAttributionReportCsv,
   extractUtmFromUrl,
   mergePublicUtm,
-  sanitizeAttributionToken,
   sanitizePublicUtmPayload,
   sanitizeReferrerHost,
+  sanitizeUtmValue,
   serializePublicUtmGuc,
+  zAttributionRecordInput,
+  zBookingRequest,
   type AttributionReport,
 } from '../src/index.ts';
 
 describe('CRM attribution UTM sanitization (#12390)', () => {
   it('strips control characters, HTML tags, collapses whitespace, and caps tokens at 120 chars', () => {
-    expect(sanitizeAttributionToken('  <b>facebook</b>\r\n\tads  ')).toBe('facebook ads');
-    expect(sanitizeAttributionToken('\u0000\u001f')).toBeNull();
-    expect(sanitizeAttributionToken('   ')).toBeNull();
+    expect(sanitizeUtmValue('  <b>facebook</b>\r\n\tads  ')).toBe('facebook ads');
+    expect(sanitizeUtmValue('\u0000\u001f')).toBeNull();
+    expect(sanitizeUtmValue('   ')).toBeNull();
     const longVal = 'a'.repeat(ATTRIBUTION_UTM_MAX + 50);
-    expect(sanitizeAttributionToken(longVal)?.length).toBe(ATTRIBUTION_UTM_MAX);
+    expect(sanitizeUtmValue(longVal)?.length).toBe(ATTRIBUTION_UTM_MAX);
   });
 
   it('normalizes referrer host to bare hostname only (stripping path, query, credentials, and fragments)', () => {
     expect(sanitizeReferrerHost('https://user:pass@L.Facebook.COM:443/path?secret=token#frag')).toBe('l.facebook.com');
     expect(sanitizeReferrerHost('google.com.vn/search?q=pii')).toBe('google.com.vn');
     expect(sanitizeReferrerHost('javascript:alert(1)')).toBeNull();
+    expect(sanitizeReferrerHost('data:text/html,hi')).toBeNull();
     expect(sanitizeReferrerHost('not a host!')).toBeNull();
+    expect(sanitizeReferrerHost('bareword')).toBeNull();
   });
 
-  it('extracts UTMs from URL query parameters and merges body over fallback', () => {
+  it('extracts UTMs from URL query parameters, ignores same-origin Referer, and accepts snake_case & camelCase payloads', () => {
     const fromUrl = extractUtmFromUrl(
       'https://ludy.vn/b/shop-hoa?utm_source=zalo&utm_medium=oa&utm_campaign=tet_2027&utm_content=banner_1',
       'https://chat.zalo.me/thread/123?token=abc',
@@ -45,9 +49,13 @@ describe('CRM attribution UTM sanitization (#12390)', () => {
       referrerHost: 'chat.zalo.me',
     });
 
+    const sameOriginRef = extractUtmFromUrl('https://ludy.vn/b/shop-hoa/inquiry', 'https://ludy.vn/b/shop-hoa');
+    expect(sameOriginRef.referrerHost).toBeNull();
+
     const fromBody = sanitizePublicUtmPayload({
       utm_source: 'facebook',
       utmCampaign: 'spring_promo',
+      referrer_host: 'l.facebook.com',
     });
     const merged = mergePublicUtm(fromBody, fromUrl);
     expect(merged).toEqual({
@@ -55,15 +63,35 @@ describe('CRM attribution UTM sanitization (#12390)', () => {
       utmMedium: 'oa',
       utmCampaign: 'spring_promo',
       utmContent: 'banner_1',
-      referrerHost: 'chat.zalo.me',
+      referrerHost: 'l.facebook.com',
     });
+
+    expect(
+      zBookingRequest.safeParse({
+        startsAt: '2027-06-10T09:00:00+07:00',
+        name: 'Khach',
+        email: 'khach@example.com',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        utm_source: 'facebook',
+        utm_campaign: 'tet_2027',
+        referrer_host: 'l.facebook.com',
+      }).success,
+    ).toBe(true);
+    expect(
+      zAttributionRecordInput.safeParse({
+        partyId: '00000000-0000-4000-8000-000000000001',
+        sourceKind: 'landing_page',
+        utm_source: 'facebook',
+        referrer_host: 'l.facebook.com',
+      }).success,
+    ).toBe(true);
 
     expect(JSON.parse(serializePublicUtmGuc(merged))).toEqual({
       utm_source: 'facebook',
       utm_medium: 'oa',
       utm_campaign: 'spring_promo',
       utm_content: 'banner_1',
-      referrer_host: 'chat.zalo.me',
+      referrer_host: 'l.facebook.com',
     });
     expect(serializePublicUtmGuc(sanitizePublicUtmPayload(null))).toBe('');
   });

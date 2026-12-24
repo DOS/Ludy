@@ -16,7 +16,9 @@ import {
   hasAnyPublicUtm,
   sanitizePublicUtmPayload,
   sanitizeSourceRefId,
+  vietnamToday,
   zAttributionBriefQuery,
+  zAttributionRecordFromConversationInput,
   zAttributionRecordInput,
   zAttributionReportQuery,
   type AttributionChannelRow,
@@ -128,9 +130,15 @@ function formatDecimalFixed(value: DecimalValue): string {
   return fixed.replace(/\.?0+$/, '') || '0';
 }
 
+function shiftIsoDay(day: string, deltaDays: number): string {
+  const ms = Date.parse(`${day}T00:00:00Z`) + deltaDays * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
 function safeConversionPct(wonDeals: number, leads: number): string {
   if (leads <= 0 || wonDeals <= 0) return '0.0';
-  const pct = new Decimal(wonDeals).times(100).div(leads).toDecimalPlaces(1);
+  const clampedWon = Math.min(wonDeals, leads);
+  const pct = new Decimal(clampedWon).times(100).div(leads).toDecimalPlaces(1);
   if (!pct.isFinite()) return '0.0';
   return pct.toFixed(1);
 }
@@ -251,7 +259,23 @@ export async function snapshotDealAttribution(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
   params: SnapshotDealAttributionParams,
 ): Promise<void> {
-  const existingTouches = await ctx.trx
+  if (params.fallback) {
+    // Always record explicit incoming touch (e.g. Meta Lead Ads) before snapshotting:
+    // first-touch remains immutable via ON CONFLICT DO NOTHING while last-touch advances for returning leads.
+    await recordPartyAttributionTouch(ctx, {
+      partyId: params.partyId,
+      sourceKind: params.fallback.sourceKind,
+      sourceRefId: params.fallback.sourceRefId ?? null,
+      utmSource: params.fallback.utm?.utmSource ?? null,
+      utmMedium: params.fallback.utm?.utmMedium ?? null,
+      utmCampaign: params.fallback.utm?.utmCampaign ?? null,
+      utmContent: params.fallback.utm?.utmContent ?? null,
+      referrerHost: params.fallback.utm?.referrerHost ?? null,
+      touchedAt: ctx.now,
+    });
+  }
+
+  let touches = await ctx.trx
     .selectFrom('ludy_crm.attribution_touch')
     .select([
       'touch_role',
@@ -269,74 +293,59 @@ export async function snapshotDealAttribution(
     .where('deal_id', 'is', null)
     .execute();
 
-  let touches = existingTouches;
   if (touches.length === 0) {
-    if (params.fallback) {
+    // Auto-discover from the contact's latest linked conversation (if any) without manual setup.
+    const { rows: convRows } = await sql<{
+      provider: string | null;
+      referral_ad_id: string | null;
+      lead_form_id: string | null;
+      campaign_id: string | null;
+      attribution: unknown;
+      opened_at: Date;
+    }>`
+      SELECT
+        ch.provider,
+        c.referral_ad_id,
+        c.lead_form_id,
+        c.campaign_id,
+        c.attribution,
+        c.opened_at
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.channel_connection ch
+        ON ch.org_id = c.org_id
+       AND ch.id = c.channel_connection_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.party_id = ${params.partyId}::uuid
+      ORDER BY c.opened_at DESC, c.id DESC
+      LIMIT 1
+    `.execute(ctx.trx);
+
+    const conv = convRows[0];
+    if (conv) {
+      const parsed = parseStoredAttributionJson(conv.attribution);
+      const derivedKind = deriveSourceKindFromConversation({
+        provider: conv.provider,
+        referralAdId: conv.referral_ad_id,
+        leadFormId: conv.lead_form_id,
+        campaignId: conv.campaign_id,
+      });
       await recordPartyAttributionTouch(ctx, {
         partyId: params.partyId,
-        sourceKind: params.fallback.sourceKind,
-        sourceRefId: params.fallback.sourceRefId ?? null,
-        utmSource: params.fallback.utm?.utmSource ?? null,
-        utmMedium: params.fallback.utm?.utmMedium ?? null,
-        utmCampaign: params.fallback.utm?.utmCampaign ?? null,
-        utmContent: params.fallback.utm?.utmContent ?? null,
-        referrerHost: params.fallback.utm?.referrerHost ?? null,
-        touchedAt: ctx.now,
+        sourceKind: derivedKind,
+        sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
+        utmSource: parsed.utmSource,
+        utmMedium: parsed.utmMedium,
+        utmCampaign: parsed.utmCampaign,
+        utmContent: parsed.utmContent,
+        referrerHost: parsed.referrerHost,
+        touchedAt: conv.opened_at ?? ctx.now,
       });
     } else {
-      // Auto-discover from the contact's latest linked conversation (if any) without manual setup.
-      const { rows: convRows } = await sql<{
-        provider: string | null;
-        referral_ad_id: string | null;
-        lead_form_id: string | null;
-        campaign_id: string | null;
-        attribution: unknown;
-        opened_at: Date;
-      }>`
-        SELECT
-          ch.provider,
-          c.referral_ad_id,
-          c.lead_form_id,
-          c.campaign_id,
-          c.attribution,
-          c.opened_at
-        FROM ludy_kernel.conversation c
-        LEFT JOIN ludy_kernel.channel_connection ch
-          ON ch.org_id = c.org_id
-         AND ch.id = c.channel_connection_id
-        WHERE c.org_id = ${ctx.orgId}::uuid
-          AND c.party_id = ${params.partyId}::uuid
-        ORDER BY c.opened_at DESC, c.id DESC
-        LIMIT 1
-      `.execute(ctx.trx);
-
-      const conv = convRows[0];
-      if (conv) {
-        const parsed = parseStoredAttributionJson(conv.attribution);
-        const derivedKind = deriveSourceKindFromConversation({
-          provider: conv.provider,
-          referralAdId: conv.referral_ad_id,
-          leadFormId: conv.lead_form_id,
-          campaignId: conv.campaign_id,
-        });
-        await recordPartyAttributionTouch(ctx, {
-          partyId: params.partyId,
-          sourceKind: derivedKind,
-          sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
-          utmSource: parsed.utmSource,
-          utmMedium: parsed.utmMedium,
-          utmCampaign: parsed.utmCampaign,
-          utmContent: parsed.utmContent,
-          referrerHost: parsed.referrerHost,
-          touchedAt: conv.opened_at ?? ctx.now,
-        });
-      } else {
-        await recordPartyAttributionTouch(ctx, {
-          partyId: params.partyId,
-          sourceKind: 'direct',
-          touchedAt: ctx.now,
-        });
-      }
+      await recordPartyAttributionTouch(ctx, {
+        partyId: params.partyId,
+        sourceKind: 'direct',
+        touchedAt: ctx.now,
+      });
     }
 
     touches = await ctx.trx
@@ -401,22 +410,91 @@ export const crmAttributionRecord = defineCommand({
     }
     const touchedAt = input.touchedAt ? new Date(input.touchedAt) : ctx.now;
     const validTouchedAt = Number.isNaN(touchedAt.getTime()) ? ctx.now : touchedAt;
+    const utm = sanitizePublicUtmPayload(input);
     const result = await recordPartyAttributionTouch(ctx, {
       partyId: input.partyId,
       sourceKind: input.sourceKind,
       sourceRefId: input.sourceRefId ?? null,
-      utmSource: input.utmSource,
-      utmMedium: input.utmMedium,
-      utmCampaign: input.utmCampaign,
-      utmContent: input.utmContent,
-      referrerHost: input.referrerHost,
+      utmSource: utm.utmSource,
+      utmMedium: utm.utmMedium,
+      utmCampaign: utm.utmCampaign,
+      utmContent: utm.utmContent,
+      referrerHost: utm.referrerHost,
       touchedAt: validTouchedAt,
     });
-    const utm = sanitizePublicUtmPayload(input);
     ctx.audit({
       partyId: input.partyId,
       sourceKind: input.sourceKind,
       hasUtm: hasAnyPublicUtm(utm),
+    });
+    return result;
+  },
+});
+
+export const crmAttributionRecordFromConversation = defineCommand({
+  name: 'crm.attribution.record_from_conversation',
+  input: zAttributionRecordFromConversationInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'kernel.party', id: input.partyId }),
+  handler: async (ctx, input): Promise<{ recorded: boolean }> => {
+    const { rows } = await sql<{
+      provider: string | null;
+      referral_ad_id: string | null;
+      lead_form_id: string | null;
+      campaign_id: string | null;
+      attribution: unknown;
+      opened_at: Date;
+    }>`
+      SELECT
+        ch.provider,
+        c.referral_ad_id,
+        c.lead_form_id,
+        c.campaign_id,
+        c.attribution,
+        c.opened_at
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.channel_connection ch
+        ON ch.org_id = c.org_id
+       AND ch.id = c.channel_connection_id
+      JOIN ludy_kernel.party p
+        ON p.org_id = c.org_id
+       AND p.id = c.party_id
+       AND p.erased_at IS NULL
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.id = ${input.conversationId}::uuid
+        AND c.party_id = ${input.partyId}::uuid
+      LIMIT 1
+    `.execute(ctx.trx);
+
+    const conv = rows[0];
+    if (!conv) {
+      return { recorded: false };
+    }
+    const parsed = parseStoredAttributionJson(conv.attribution);
+    const sourceKind = deriveSourceKindFromConversation({
+      provider: conv.provider,
+      referralAdId: conv.referral_ad_id,
+      leadFormId: conv.lead_form_id,
+      campaignId: conv.campaign_id,
+    });
+    const result = await recordPartyAttributionTouch(ctx, {
+      partyId: input.partyId,
+      sourceKind,
+      sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
+      utmSource: parsed.utmSource,
+      utmMedium: parsed.utmMedium,
+      utmCampaign: parsed.utmCampaign,
+      utmContent: parsed.utmContent,
+      referrerHost: parsed.referrerHost,
+      touchedAt: conv.opened_at ?? ctx.now,
+    });
+    ctx.audit({
+      partyId: input.partyId,
+      conversationId: input.conversationId,
+      sourceKind,
+      hasUtm: hasAnyPublicUtm(parsed),
     });
     return result;
   },
@@ -443,6 +521,7 @@ interface LeadAggRow {
   utm_source: string | null;
   utm_medium: string | null;
   utm_campaign: string | null;
+  meta_ref_id: string | null;
   leads: number;
 }
 
@@ -451,6 +530,7 @@ interface DealAggRow {
   utm_source: string | null;
   utm_medium: string | null;
   utm_campaign: string | null;
+  meta_ref_id: string | null;
   deals: number;
   won_deals: number;
 }
@@ -465,10 +545,17 @@ interface RevenueAggRow {
   won_deals: number;
 }
 
+interface TotalRevenueRow {
+  currency: string;
+  revenue: string;
+  won_deals: number;
+}
+
 interface AdsSpendLookupResult {
   hasConnectedAds: boolean;
   accountSpend: Array<{ currency: string; spend: string }>;
   campaignSpend: Array<{ externalObjectId: string; objectName: string; currency: string; spend: string }>;
+  adToCampaign?: Array<{ externalAdId: string; campaignExternalId: string; campaignName: string }>;
 }
 
 function addCurrencyMap(
@@ -509,24 +596,27 @@ function sortSpendByCurrency(map: Map<string, DecimalValue>): AttributionCurrenc
 }
 
 export async function loadAttributionReport(
-  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'now' | 'installed' | 'query'>,
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed' | 'query'>,
   input: { days: AttributionDays; model: AttributionModel; sourceKind?: AttributionSourceKind | undefined },
+  now: Date = new Date(),
 ): Promise<AttributionReport> {
-  const toDate = ctx.now;
-  const fromDate = new Date(toDate.getTime() - input.days * 86_400_000);
+  const toDay = vietnamToday(now);
+  const fromDay = shiftIsoDay(toDay, -(input.days - 1));
+  const fromDate = new Date(`${fromDay}T00:00:00+07:00`);
+  const toDate = new Date(`${toDay}T23:59:59.999+07:00`);
   const fromIso = fromDate.toISOString();
   const toIso = toDate.toISOString();
-  const fromDay = fromIso.slice(0, 10);
-  const toDay = toIso.slice(0, 10);
   const sourceKindFilter = input.sourceKind ?? null;
+  const sqlGroupLimit = ATTRIBUTION_REPORT_MAX_ROWS + 50;
 
-  const [leadsRes, dealsRes, revenueRes] = await Promise.all([
+  const [leadsRes, dealsRes, revenueRes, totalLeadsRes, totalDealsRes, totalRevenueRes] = await Promise.all([
     sql<LeadAggRow>`
       SELECT
         t.source_kind,
         t.utm_source,
         t.utm_medium,
         t.utm_campaign,
+        pg_catalog.max(t.source_ref_id) FILTER (WHERE t.source_kind = 'meta_ads') AS meta_ref_id,
         pg_catalog.count(DISTINCT t.party_id)::int AS leads
       FROM ludy_crm.attribution_touch t
       WHERE t.org_id = ${ctx.orgId}::uuid
@@ -536,33 +626,37 @@ export async function loadAttributionReport(
         AND t.touched_at <= ${toDate}
         AND (${sourceKindFilter}::text IS NULL OR t.source_kind = ${sourceKindFilter}::text)
       GROUP BY t.source_kind, t.utm_source, t.utm_medium, t.utm_campaign
+      ORDER BY leads DESC, t.source_kind ASC
+      LIMIT ${sqlGroupLimit}
     `.execute(ctx.trx),
     sql<DealAggRow>`
       SELECT
-        t.source_kind,
+        coalesce(t.source_kind, 'direct') AS source_kind,
         t.utm_source,
         t.utm_medium,
         t.utm_campaign,
+        pg_catalog.max(t.source_ref_id) FILTER (WHERE t.source_kind = 'meta_ads') AS meta_ref_id,
         pg_catalog.count(DISTINCT d.id)::int AS deals,
         pg_catalog.count(DISTINCT CASE WHEN s.kind = 'won' THEN d.id END)::int AS won_deals
-      FROM ludy_crm.attribution_touch t
-      JOIN ludy_crm.deal d
-        ON d.org_id = t.org_id
-       AND d.id = t.deal_id
+      FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s
         ON s.org_id = d.org_id
        AND s.id = d.stage_id
-      WHERE t.org_id = ${ctx.orgId}::uuid
-        AND t.deal_id IS NOT NULL
-        AND t.touch_role = ${input.model}
+      LEFT JOIN ludy_crm.attribution_touch t
+        ON t.org_id = d.org_id
+       AND t.deal_id = d.id
+       AND t.touch_role = ${input.model}
+      WHERE d.org_id = ${ctx.orgId}::uuid
         AND d.created_at >= ${fromDate}
         AND d.created_at <= ${toDate}
-        AND (${sourceKindFilter}::text IS NULL OR t.source_kind = ${sourceKindFilter}::text)
-      GROUP BY t.source_kind, t.utm_source, t.utm_medium, t.utm_campaign
+        AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
+      GROUP BY coalesce(t.source_kind, 'direct'), t.utm_source, t.utm_medium, t.utm_campaign
+      ORDER BY won_deals DESC, deals DESC, source_kind ASC
+      LIMIT ${sqlGroupLimit}
     `.execute(ctx.trx),
     sql<RevenueAggRow>`
       SELECT
-        t.source_kind,
+        coalesce(t.source_kind, 'direct') AS source_kind,
         t.utm_source,
         t.utm_medium,
         t.utm_campaign,
@@ -570,7 +664,7 @@ export async function loadAttributionReport(
         coalesce(pg_catalog.sum(so.total), 0)::text AS revenue,
         pg_catalog.count(DISTINCT so.deal_id)::int AS won_deals
       FROM ludy_crm.sales_order so
-      JOIN ludy_crm.attribution_touch t
+      LEFT JOIN ludy_crm.attribution_touch t
         ON t.org_id = so.org_id
        AND t.deal_id = so.deal_id
        AND t.touch_role = ${input.model}
@@ -579,14 +673,67 @@ export async function loadAttributionReport(
         AND so.deal_id IS NOT NULL
         AND coalesce(so.confirmed_at, so.created_at) >= ${fromDate}
         AND coalesce(so.confirmed_at, so.created_at) <= ${toDate}
+        AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
+      GROUP BY coalesce(t.source_kind, 'direct'), t.utm_source, t.utm_medium, t.utm_campaign, so.currency
+      ORDER BY coalesce(pg_catalog.sum(so.total), 0) DESC, source_kind ASC
+      LIMIT ${sqlGroupLimit}
+    `.execute(ctx.trx),
+    sql<{ leads: number }>`
+      SELECT pg_catalog.count(DISTINCT t.party_id)::int AS leads
+      FROM ludy_crm.attribution_touch t
+      WHERE t.org_id = ${ctx.orgId}::uuid
+        AND t.deal_id IS NULL
+        AND t.touch_role = ${input.model}
+        AND t.touched_at >= ${fromDate}
+        AND t.touched_at <= ${toDate}
         AND (${sourceKindFilter}::text IS NULL OR t.source_kind = ${sourceKindFilter}::text)
-      GROUP BY t.source_kind, t.utm_source, t.utm_medium, t.utm_campaign, so.currency
+    `.execute(ctx.trx),
+    sql<{ deals: number; won_deals: number }>`
+      SELECT
+        pg_catalog.count(DISTINCT d.id)::int AS deals,
+        pg_catalog.count(DISTINCT CASE WHEN s.kind = 'won' THEN d.id END)::int AS won_deals
+      FROM ludy_crm.deal d
+      JOIN ludy_crm.pipeline_stage s
+        ON s.org_id = d.org_id
+       AND s.id = d.stage_id
+      LEFT JOIN ludy_crm.attribution_touch t
+        ON t.org_id = d.org_id
+       AND t.deal_id = d.id
+       AND t.touch_role = ${input.model}
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.created_at >= ${fromDate}
+        AND d.created_at <= ${toDate}
+        AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
+    `.execute(ctx.trx),
+    sql<TotalRevenueRow>`
+      SELECT
+        so.currency,
+        coalesce(pg_catalog.sum(so.total), 0)::text AS revenue,
+        pg_catalog.count(DISTINCT so.deal_id)::int AS won_deals
+      FROM ludy_crm.sales_order so
+      LEFT JOIN ludy_crm.attribution_touch t
+        ON t.org_id = so.org_id
+       AND t.deal_id = so.deal_id
+       AND t.touch_role = ${input.model}
+      WHERE so.org_id = ${ctx.orgId}::uuid
+        AND so.status = 'confirmed'
+        AND so.deal_id IS NOT NULL
+        AND coalesce(so.confirmed_at, so.created_at) >= ${fromDate}
+        AND coalesce(so.confirmed_at, so.created_at) <= ${toDate}
+        AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
+      GROUP BY so.currency
     `.execute(ctx.trx),
   ]);
 
   let hasConnectedAds = false;
   const totalAdSpendMap = new Map<string, DecimalValue>();
-  const campaignSpendByKey = new Map<string, Map<string, DecimalValue>>();
+  interface CampaignSpendEntry {
+    canonicalKey: string;
+    byCurrency: Map<string, DecimalValue>;
+  }
+  const campaignSpendByCanonical = new Map<string, CampaignSpendEntry>();
+  const campaignSpendByLookupKey = new Map<string, CampaignSpendEntry>();
+  const adIdToCampaignLookupKey = new Map<string, string>();
 
   // Optional cross-module spend & ROAS read strictly via ctx.query (ADR-0031, zero cross-schema SQL).
   if (ctx.installed('ads')) {
@@ -600,18 +747,24 @@ export async function loadAttributionReport(
         }
         for (const row of adsRes.value.campaignSpend) {
           const spendVal = money(row.spend);
-          const keys = new Set<string>();
           const idKey = row.externalObjectId.trim().toLowerCase();
           const nameKey = row.objectName.trim().toLowerCase();
-          if (idKey) keys.add(idKey);
-          if (nameKey) keys.add(nameKey);
-          for (const k of keys) {
-            let byCurr = campaignSpendByKey.get(k);
-            if (!byCurr) {
-              byCurr = new Map();
-              campaignSpendByKey.set(k, byCurr);
-            }
-            byCurr.set(row.currency, (byCurr.get(row.currency) ?? money('0')).plus(spendVal));
+          const canonicalKey = idKey || nameKey;
+          if (!canonicalKey) continue;
+          let entry = campaignSpendByCanonical.get(canonicalKey);
+          if (!entry) {
+            entry = { canonicalKey, byCurrency: new Map() };
+            campaignSpendByCanonical.set(canonicalKey, entry);
+          }
+          entry.byCurrency.set(row.currency, (entry.byCurrency.get(row.currency) ?? money('0')).plus(spendVal));
+          if (idKey && !campaignSpendByLookupKey.has(idKey)) campaignSpendByLookupKey.set(idKey, entry);
+          if (nameKey && !campaignSpendByLookupKey.has(nameKey)) campaignSpendByLookupKey.set(nameKey, entry);
+        }
+        for (const link of adsRes.value.adToCampaign ?? []) {
+          const adKey = link.externalAdId.trim().toLowerCase();
+          const campKey = link.campaignExternalId.trim().toLowerCase() || link.campaignName.trim().toLowerCase();
+          if (adKey && campKey && !adIdToCampaignLookupKey.has(adKey)) {
+            adIdToCampaignLookupKey.set(adKey, campKey);
           }
         }
       }
@@ -627,6 +780,7 @@ export async function loadAttributionReport(
     utmSource: string | null;
     utmMedium: string | null;
     utmCampaign: string | null;
+    metaRefId: string | null;
     leads: number;
     deals: number;
     wonDeals: number;
@@ -639,6 +793,7 @@ export async function loadAttributionReport(
     utm_source: string | null;
     utm_medium: string | null;
     utm_campaign: string | null;
+    meta_ref_id?: string | null;
   }): MutableBucket => {
     const sourceKind: AttributionSourceKind = isAttributionSourceKind(raw.source_kind)
       ? raw.source_kind
@@ -654,12 +809,15 @@ export async function loadAttributionReport(
     if (!bucket) {
       bucket = {
         ...fields,
+        metaRefId: raw.meta_ref_id ?? null,
         leads: 0,
         deals: 0,
         wonDeals: 0,
         revenueMap: new Map(),
       };
       buckets.set(key, bucket);
+    } else if (!bucket.metaRefId && raw.meta_ref_id) {
+      bucket.metaRefId = raw.meta_ref_id;
     }
     return bucket;
   };
@@ -672,29 +830,53 @@ export async function loadAttributionReport(
     bucket.deals += row.deals;
     bucket.wonDeals += row.won_deals;
   }
-  const totalRevenueMap = new Map<string, { revenue: DecimalValue; wonDeals: number }>();
   for (const row of revenueRes.rows) {
     const bucket = ensureBucket(row);
     addCurrencyMap(bucket.revenueMap, row.currency, row.revenue, row.won_deals);
-    addCurrencyMap(totalRevenueMap, row.currency, row.revenue, row.won_deals);
   }
 
-  let totalLeads = 0;
-  let totalDeals = 0;
-  let totalWonDeals = 0;
+  const totalRevenueMap = new Map<string, { revenue: DecimalValue; wonDeals: number }>();
+  for (const row of totalRevenueRes.rows) {
+    addCurrencyMap(totalRevenueMap, row.currency, row.revenue, row.won_deals);
+  }
+  const totalLeads = totalLeadsRes.rows[0]?.leads ?? 0;
+  const totalDeals = totalDealsRes.rows[0]?.deals ?? 0;
+  const totalWonDeals = totalDealsRes.rows[0]?.won_deals ?? 0;
+
+  const sortedBuckets = [...buckets.values()].sort((a, b) => {
+    if (b.wonDeals !== a.wonDeals) return b.wonDeals - a.wonDeals;
+    if (b.deals !== a.deals) return b.deals - a.deals;
+    if (b.leads !== a.leads) return b.leads - a.leads;
+    if (a.sourceKind !== b.sourceKind) return a.sourceKind < b.sourceKind ? -1 : 1;
+    const sa = a.utmSource ?? '';
+    const sb = b.utmSource ?? '';
+    if (sa !== sb) return sa < sb ? -1 : 1;
+    const ca = a.utmCampaign ?? '';
+    const cb = b.utmCampaign ?? '';
+    return ca < cb ? -1 : ca > cb ? 1 : 0;
+  });
+
+  // Allocate each matched ad campaign's spend at most once across rows (highest-converting row first) to prevent double-counting.
+  const allocatedCampaigns = new Set<string>();
   const allRows: AttributionChannelRow[] = [];
 
-  for (const bucket of buckets.values()) {
-    totalLeads += bucket.leads;
-    totalDeals += bucket.deals;
-    totalWonDeals += bucket.wonDeals;
-
+  for (const bucket of sortedBuckets) {
     const revenueByCurrency = sortRevenueByCurrency(bucket.revenueMap);
     const matchedSpendMap = new Map<string, DecimalValue>();
-    if (hasConnectedAds && bucket.sourceKind === 'meta_ads' && bucket.utmCampaign) {
-      const campMap = campaignSpendByKey.get(bucket.utmCampaign.trim().toLowerCase());
-      if (campMap) {
-        for (const [curr, amt] of campMap.entries()) {
+    if (hasConnectedAds) {
+      let campaignEntry: CampaignSpendEntry | undefined;
+      if (bucket.utmCampaign) {
+        campaignEntry = campaignSpendByLookupKey.get(bucket.utmCampaign.trim().toLowerCase());
+      }
+      if (!campaignEntry && bucket.sourceKind === 'meta_ads' && bucket.metaRefId) {
+        const mappedKey = adIdToCampaignLookupKey.get(bucket.metaRefId.trim().toLowerCase());
+        if (mappedKey) {
+          campaignEntry = campaignSpendByLookupKey.get(mappedKey);
+        }
+      }
+      if (campaignEntry && !allocatedCampaigns.has(campaignEntry.canonicalKey)) {
+        allocatedCampaigns.add(campaignEntry.canonicalKey);
+        for (const [curr, amt] of campaignEntry.byCurrency.entries()) {
           matchedSpendMap.set(curr, amt);
         }
       }
@@ -724,21 +906,12 @@ export async function loadAttributionReport(
     });
   }
 
-  allRows.sort((a, b) => {
-    if (b.wonDeals !== a.wonDeals) return b.wonDeals - a.wonDeals;
-    if (b.deals !== a.deals) return b.deals - a.deals;
-    if (b.leads !== a.leads) return b.leads - a.leads;
-    if (a.sourceKind !== b.sourceKind) return a.sourceKind < b.sourceKind ? -1 : 1;
-    const sa = a.utmSource ?? '';
-    const sb = b.utmSource ?? '';
-    if (sa !== sb) return sa < sb ? -1 : 1;
-    const ca = a.utmCampaign ?? '';
-    const cb = b.utmCampaign ?? '';
-    return ca < cb ? -1 : ca > cb ? 1 : 0;
-  });
-
-  const truncated = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS;
-  const rows = truncated ? allRows.slice(0, ATTRIBUTION_REPORT_MAX_ROWS) : allRows;
+  const sqlHitCap =
+    leadsRes.rows.length >= sqlGroupLimit ||
+    dealsRes.rows.length >= sqlGroupLimit ||
+    revenueRes.rows.length >= sqlGroupLimit;
+  const truncated = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS || sqlHitCap;
+  const rows = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS ? allRows.slice(0, ATTRIBUTION_REPORT_MAX_ROWS) : allRows;
 
   return {
     days: input.days,
@@ -814,7 +987,10 @@ export function buildDeterministicAttributionBrief(
       ? 'điểm chạm đầu tiên'
       : 'điểm chạm gần nhất';
 
-  if (report.rows.length === 0 || (report.totals.leads === 0 && report.totals.deals === 0)) {
+  if (
+    report.rows.length === 0 ||
+    (report.totals.leads === 0 && report.totals.deals === 0 && report.totals.revenueByCurrency.length === 0)
+  ) {
     return {
       summary: isEn
         ? `No attributed leads or deals were recorded in the last ${report.days} days (${modelLabel}).`
@@ -965,5 +1141,5 @@ export const crmAttributionBriefSource = defineQuery({
   },
 });
 
-export const attributionCommands = [crmAttributionRecord];
+export const attributionCommands = [crmAttributionRecord, crmAttributionRecordFromConversation];
 export const attributionQueries = [crmAttributionReport, crmAttributionBriefSource];

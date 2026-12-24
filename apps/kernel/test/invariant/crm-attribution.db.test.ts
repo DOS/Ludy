@@ -24,6 +24,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { Deal, PipelineStage } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type Actor, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries, type AttributionBriefSourceOutput } from '@ludy/mod-crm';
+import { contextToken } from './fixtures/context-token.ts';
 import {
   createDbClient,
   createDbPool,
@@ -92,10 +93,10 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
     const email = `khach-${label.toLowerCase()}-${randomUUID().slice(0, 6)}@attr-inv.test`;
     const party = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
-      { kind: 'person', name: `Khách ${label}`, email, phone: '0909123456' },
+      { kind: 'person', name: `Khách ${label}`, email, phone: '0289123456' },
       { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await rt.execute(
+    await workerRt.execute(
       'crm.attribution.record',
       {
         partyId: party.partyId,
@@ -165,16 +166,16 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
     // Cross-org RLS: Org B session sees 0 rows belonging to Org A
     await withClient(appUrl, async (c) => {
       await c.query('BEGIN');
-      await c.query(`SELECT ludy_kernel.enter_org_context($1::uuid, $2::uuid)`, [orgB.orgId, orgB.owner]);
+      await c.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgB.orgId, contextToken(orgB.owner, orgB.orgId)]);
       const seenA = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_crm.attribution_touch WHERE org_id = $1`, [orgA.orgId]);
       expect(Number(seenA.rows[0]?.n ?? 0)).toBe(0);
       await c.query('ROLLBACK');
     });
 
-    // Immutability triggers inside Org A: updating contact first-touch or deal snapshot fails closed
+    // Immutability triggers inside Org A: updating or deleting contact first-touch or deal snapshot fails closed
     await withClient(appUrl, async (c) => {
       await c.query('BEGIN');
-      await c.query(`SELECT ludy_kernel.enter_org_context($1::uuid, $2::uuid)`, [orgA.orgId, orgA.owner]);
+      await c.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgA.orgId, contextToken(orgA.owner, orgA.orgId)]);
 
       await c.query('SAVEPOINT sp_first');
       await expect(
@@ -195,6 +196,26 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
         ),
       ).rejects.toThrow(/ATTRIBUTION_DEAL_SNAPSHOT_IMMUTABLE/);
       await c.query('ROLLBACK TO SAVEPOINT sp_deal');
+
+      await c.query('SAVEPOINT sp_del_first');
+      await expect(
+        c.query(
+          `DELETE FROM ludy_crm.attribution_touch
+           WHERE org_id = $1 AND party_id = $2 AND deal_id IS NULL AND touch_role = 'first'`,
+          [orgA.orgId, orgA.partyId],
+        ),
+      ).rejects.toThrow(/ATTRIBUTION_TOUCH_DELETE_FORBIDDEN/);
+      await c.query('ROLLBACK TO SAVEPOINT sp_del_first');
+
+      await c.query('SAVEPOINT sp_del_deal');
+      await expect(
+        c.query(
+          `DELETE FROM ludy_crm.attribution_touch
+           WHERE org_id = $1 AND deal_id = $2`,
+          [orgA.orgId, orgA.dealId],
+        ),
+      ).rejects.toThrow(/ATTRIBUTION_TOUCH_DELETE_FORBIDDEN/);
+      await c.query('ROLLBACK TO SAVEPOINT sp_del_deal');
 
       await c.query('ROLLBACK');
     });
@@ -222,9 +243,9 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
     expect(baseline.aiAutoDraftOff).toBe(false);
     expect(baseline.aiBudgetSpent).toBe(false);
 
-    // 1. Global AI kill switch
+    // 1. Global AI kill switch (append-only via global_kill_switch_set)
     await withClient(adminUrl, async (c) => {
-      await c.query(`INSERT INTO ludy_kernel.global_kill_switch (scope, reason, engaged_by) VALUES ('ai', 'inv-test', 'test') ON CONFLICT DO NOTHING`);
+      await c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', true, 'inv-test', 'test')`);
     });
     try {
       const res = await rt.query<AttributionBriefSourceOutput>(
@@ -235,14 +256,14 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
       expect(res.aiStopped).toBe(true);
     } finally {
       await withClient(adminUrl, async (c) => {
-        await c.query(`UPDATE ludy_kernel.global_kill_switch SET released_at = now() WHERE scope = 'ai' AND released_at IS NULL`);
+        await c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', false, 'inv-test-done', 'test')`);
       });
     }
 
     // 2. Org-level kill switch
     await withClient(adminUrl, async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by) VALUES ($1, 'org', NULL, 'inv-test', $2)`,
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by) VALUES ($1, 'org', '*', 'inv-test', $2)`,
         [org.orgId, org.owner],
       );
     });
@@ -250,7 +271,7 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
       (await rt.query<AttributionBriefSourceOutput>('crm.attribution.brief_source', { days: 30, model: 'first' }, { actor: asMfa(org.owner), orgId: org.orgId })).aiStopped,
     ).toBe(true);
     await withClient(adminUrl, async (c) => {
-      await c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE org_id = $1 AND released_at IS NULL`, [org.orgId]);
+      await c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [org.orgId, org.owner]);
     });
 
     // 3. Module-level 'crm' kill switch
@@ -264,7 +285,7 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
       (await rt.query<AttributionBriefSourceOutput>('crm.attribution.brief_source', { days: 30, model: 'first' }, { actor: asMfa(org.owner), orgId: org.orgId })).aiStopped,
     ).toBe(true);
     await withClient(adminUrl, async (c) => {
-      await c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE org_id = $1 AND released_at IS NULL`, [org.orgId]);
+      await c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [org.orgId, org.owner]);
     });
 
     // 4. Module-level 'social' kill switch
@@ -278,7 +299,7 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
       (await rt.query<AttributionBriefSourceOutput>('crm.attribution.brief_source', { days: 30, model: 'first' }, { actor: asMfa(org.owner), orgId: org.orgId })).aiStopped,
     ).toBe(true);
     await withClient(adminUrl, async (c) => {
-      await c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE org_id = $1 AND released_at IS NULL`, [org.orgId]);
+      await c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [org.orgId, org.owner]);
     });
 
     // 5. conversation_setting.auto_draft = false
@@ -293,17 +314,13 @@ suite('CRM cross-channel attribution security invariants (#12390)', () => {
       (await rt.query<AttributionBriefSourceOutput>('crm.attribution.brief_source', { days: 30, model: 'first' }, { actor: asMfa(org.owner), orgId: org.orgId })).aiAutoDraftOff,
     ).toBe(true);
 
-    // 6. Monthly AI budget exhaustion
+    // 6. Monthly AI budget exhaustion (ludy_kernel.budget_policy hard_stop=true, monthly_limit=0)
     await withClient(adminUrl, async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.ai_budget (org_id, scope, target, monthly_cap_usd)
-         VALUES ($1, 'org', NULL, 0)
-         ON CONFLICT DO NOTHING`,
-        [org.orgId],
-      );
-      await c.query(
-        `UPDATE ludy_kernel.ai_budget SET monthly_cap_usd = 0 WHERE org_id = $1 AND scope = 'org' AND target IS NULL`,
-        [org.orgId],
+        `INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by)
+         VALUES ($1, 'org', '*', '0', 80, true, $2)
+         ON CONFLICT (org_id, scope, target) DO UPDATE SET monthly_limit = '0', hard_stop = true, updated_by = $2`,
+        [org.orgId, org.owner],
       );
     });
     expect(

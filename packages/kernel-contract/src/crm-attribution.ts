@@ -55,6 +55,7 @@ export function sanitizeUtmValue(raw: unknown): string | null {
   const cleaned = raw
     .normalize('NFC')
     .replace(/\p{Cc}+/gu, ' ')
+    .replace(/<[^>]*>/g, '')
     .replace(/[<>]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -96,11 +97,15 @@ export function sanitizeReferrerHost(raw: unknown): string | null {
     } catch {
       return null;
     }
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    // Reject non-HTTP(S) schemes such as javascript:, data:, mailto:, file:, ftp:.
+    return null;
   } else {
     host = trimmed.split('/')[0]?.split('?')[0]?.split('#')[0]?.split(':')[0]?.toLowerCase() ?? '';
   }
   host = host.replace(/\.$/, '');
   if (host.length === 0 || host.length > ATTRIBUTION_REFERRER_HOST_MAX) return null;
+  if (host !== 'localhost' && !host.includes('.')) return null;
   return HOSTNAME_RE.test(host) ? host : null;
 }
 
@@ -122,6 +127,7 @@ export function sanitizePublicUtmPayload(input?: {
   utm_medium?: unknown;
   utm_campaign?: unknown;
   utm_content?: unknown;
+  referrer_host?: unknown;
   referrer?: unknown;
 } | null): PublicUtmFields {
   if (!input || typeof input !== 'object') {
@@ -138,7 +144,7 @@ export function sanitizePublicUtmPayload(input?: {
     utmMedium: sanitizeUtmValue(input.utmMedium ?? input.utm_medium),
     utmCampaign: sanitizeUtmValue(input.utmCampaign ?? input.utm_campaign),
     utmContent: sanitizeUtmValue(input.utmContent ?? input.utm_content),
-    referrerHost: sanitizeReferrerHost(input.referrerHost ?? input.referrer),
+    referrerHost: sanitizeReferrerHost(input.referrerHost ?? input.referrer_host ?? input.referrer),
   };
 }
 
@@ -148,25 +154,39 @@ export function hasAnyPublicUtm(utm: PublicUtmFields): boolean {
 
 /**
  * Extracts sanitized UTM parameters from a URL's query string and an optional Referer header.
+ * Ignores same-origin Referer headers (matching `ownHost` or the request URL's hostname) so form POSTs
+ * never overwrite external referral attribution with the app's own host.
  */
-export function extractUtmFromUrl(url: string | null | undefined, referrerHeader?: string | null | undefined): PublicUtmFields {
+export function extractUtmFromUrl(
+  url: string | null | undefined,
+  referrerHeader?: string | null | undefined,
+  ownHost?: string | null | undefined,
+): PublicUtmFields {
   let params: URLSearchParams | null = null;
+  let derivedOwnHost: string | null = sanitizeReferrerHost(ownHost);
   if (typeof url === 'string' && url.length > 0) {
     try {
-      const parsed = url.startsWith('http://') || url.startsWith('https://')
-        ? new URL(url)
-        : new URL(url, 'https://ludy.invalid');
+      const isAbsolute = url.startsWith('http://') || url.startsWith('https://');
+      const parsed = isAbsolute ? new URL(url) : new URL(url, 'https://ludy.invalid');
       params = parsed.searchParams;
+      if (!derivedOwnHost && isAbsolute) {
+        derivedOwnHost = sanitizeReferrerHost(parsed.hostname);
+      }
     } catch {
       params = null;
     }
   }
+  const refFromHeader = sanitizeReferrerHost(referrerHeader);
+  const effectiveRef =
+    refFromHeader && derivedOwnHost && refFromHeader === derivedOwnHost
+      ? null
+      : refFromHeader;
   return sanitizePublicUtmPayload({
     utmSource: params?.get('utm_source'),
     utmMedium: params?.get('utm_medium'),
     utmCampaign: params?.get('utm_campaign'),
     utmContent: params?.get('utm_content'),
-    referrerHost: referrerHeader ?? params?.get('referrer'),
+    referrerHost: effectiveRef ?? params?.get('referrer'),
   });
 }
 
@@ -218,7 +238,18 @@ export const zPublicUtmInputShape = {
   utmCampaign: z.string().max(300).nullable().optional(),
   utmContent: z.string().max(300).nullable().optional(),
   referrerHost: z.string().max(512).nullable().optional(),
+  utm_source: z.string().max(300).nullable().optional(),
+  utm_medium: z.string().max(300).nullable().optional(),
+  utm_campaign: z.string().max(300).nullable().optional(),
+  utm_content: z.string().max(300).nullable().optional(),
+  referrer_host: z.string().max(512).nullable().optional(),
 } as const;
+
+export const zAttributionRecordFromConversationInput = z.strictObject({
+  conversationId: zId,
+  partyId: zId,
+});
+export type AttributionRecordFromConversationInput = z.infer<typeof zAttributionRecordFromConversationInput>;
 
 export const zAttributionRecordInput = z.strictObject({
   partyId: zId,
