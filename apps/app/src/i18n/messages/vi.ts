@@ -12797,7 +12797,12 @@ export const vi = {
           mismatchBadge: 'Sổ cái lệch thẻ kho',
           caption: 'Bảng tổng hợp số dư sổ cái hàng tồn kho và dự phòng giảm giá hàng tồn kho',
           accounts: {
+            '1200': 'Hàng hóa',
+            '1210': 'Nguyên liệu, vật liệu',
+            '1220': 'Chi phí sản xuất dở dang',
+            '1230': 'Thành phẩm',
             gross: 'Tổng vốn hàng tồn kho trên sổ cái',
+            grossIntl: 'Tổng vốn hàng tồn kho trên sổ cái (1200-1230)',
             provision: 'Dự phòng giảm giá hàng tồn kho',
           },
           subledgerLabel: 'Tổng giá trị thẻ kho',
@@ -12834,6 +12839,8 @@ export const vi = {
           targetInputPlaceholderWhole: 'Ví dụ: 15.000 hoặc 0 để hoàn nhập toàn bộ',
           targetInputHint:
             'Cao hơn số dư hiện tại sẽ trích lập bổ sung; thấp hơn sẽ lập bút toán hoàn nhập dự phòng.',
+          targetInputHintAccounts:
+            'Cao hơn số dư hiện tại: Nợ {expense} / Có {provision} (trích thêm). Thấp hơn: Nợ {provision} / Có {expense} (hoàn nhập).',
           draftErrors: {
             invalid_amount_decimal:
               'Vui lòng nhập số tiền {currency} không âm (tối đa {decimals} chữ số thập phân).',
@@ -12846,6 +12853,8 @@ export const vi = {
           direction: {
             top_up: 'Trích lập bổ sung dự phòng',
             reversal: 'Hoàn nhập dự phòng',
+            top_up_accounts: 'Trích lập bổ sung (Nợ {expense} / Có {provision})',
+            reversal_accounts: 'Hoàn nhập dự phòng (Nợ {provision} / Có {expense})',
           },
           roundedToBookCurrencyNote:
             'Phần chênh lệch đã được làm tròn theo độ chính xác tiền tệ sổ sách ({currency}).',

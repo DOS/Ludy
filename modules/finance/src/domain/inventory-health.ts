@@ -9,18 +9,22 @@ import {
   INVENTORY_HEALTH_UNPRICED_MAX,
   INVENTORY_PROVISION_LEGAL_CITATION_ID,
   inventoryProvisionKey,
+  type AccountingRegime,
   type FinanceInventoryHealthOut,
   type InventoryAgingBucketKey,
   type InventoryAgingBucketSummaryOut,
   type InventoryCogsHealthStatus,
   type InventoryNegativeStockSkuRowOut,
+  type InventoryProvisionContraAccount,
+  type InventoryProvisionExpenseAccount,
   type InventorySlowDeadBucketKey,
   type InventorySlowDeadSkuRowOut,
   type InventoryUnpricedSkuRowOut,
   type StockCostingMethod,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
-import { canonical, minorUnitStep, minorUnits } from './money.ts';
+import { accountFor, isInternationalRegime } from './account-map.ts';
+import { canonical, checkAmount, minorUnitStep, minorUnits } from './money.ts';
 import { monthEnd } from './stock-close.ts';
 import { previousMonth } from './stock-cost.ts';
 
@@ -62,6 +66,107 @@ export interface InventoryHealthSkuInput {
   readonly lastReceiptUnitCost: string | null;
 }
 
+export interface InventoryHealthAccountMap {
+  readonly rawMaterials: string;
+  readonly toolsOrWip: string;
+  readonly finishedGoods: string;
+  readonly merchandise: string;
+  readonly provision: InventoryProvisionContraAccount;
+  readonly shortage: string;
+  readonly cogs: InventoryProvisionExpenseAccount;
+  readonly pnlSummary: string;
+}
+
+/**
+ * Resolves the canonical inventory GL, provision, shortage, COGS, and P&L summary account codes
+ * for the active accounting regime:
+ * - Vietnam TT133/TT99: 152/153/155/156, provision 2294, shortage 1381, COGS 632, P&L summary 911
+ * - Global (US GAAP, UK GAAP, IFRS for SMEs): 1210/1220/1230/1200, provision 1290, shortage 1120, COGS 5000, P&L summary 8900
+ */
+export function inventoryHealthAccountsFor(regime: AccountingRegime): InventoryHealthAccountMap {
+  if (isInternationalRegime(regime)) {
+    return {
+      rawMaterials: accountFor(regime, 'inventory_raw_materials'),
+      toolsOrWip: accountFor(regime, 'inventory_wip'),
+      finishedGoods: accountFor(regime, 'inventory_finished_goods'),
+      merchandise: accountFor(regime, 'inventory_merchandise'),
+      provision: accountFor(regime, 'inventory_provision') as InventoryProvisionContraAccount,
+      shortage: accountFor(regime, 'other_receivables'),
+      cogs: accountFor(regime, 'cost_of_goods_sold') as InventoryProvisionExpenseAccount,
+      pnlSummary: accountFor(regime, 'pnl_summary'),
+    };
+  }
+  return {
+    rawMaterials: accountFor(regime, 'inventory_raw_materials'),
+    toolsOrWip: '153',
+    finishedGoods: accountFor(regime, 'inventory_finished_goods'),
+    merchandise: accountFor(regime, 'inventory_merchandise'),
+    provision: accountFor(regime, 'inventory_provision') as InventoryProvisionContraAccount,
+    shortage: '1381',
+    cogs: accountFor(regime, 'cost_of_goods_sold') as InventoryProvisionExpenseAccount,
+    pnlSummary: accountFor(regime, 'pnl_summary'),
+  };
+}
+
+/** Returns true when a SKU stock account belongs to the regime's merchandise inventory root (156% in VN, 1200% in Global). */
+export function isMerchandiseStockAccount(stockAccount: string, regime: AccountingRegime): boolean {
+  const merchandise = inventoryHealthAccountsFor(regime).merchandise;
+  return stockAccount === merchandise || stockAccount.startsWith(merchandise);
+}
+
+export interface InventoryProvisionJournalDraft {
+  readonly direction: 'top_up' | 'reversal';
+  readonly amount: string;
+  readonly currency: string;
+  readonly lines: readonly [
+    { readonly account: string; readonly debit: string; readonly credit: string },
+    { readonly account: string; readonly debit: string; readonly credit: string },
+  ];
+}
+
+/**
+ * Pure decimal.js builder for balanced inventory provision adjustment lines respecting the book
+ * currency's ISO 4217 minor units (whole-dong for VND; 2 decimals for USD/EUR/GBP/SGD, etc.) and
+ * the active regime's COGS/provision accounts (632/2294 for VN; 5000/1290 for Global).
+ * Returns null when target equals existing balance (no adjustment needed).
+ */
+export function buildInventoryProvisionLines(input: {
+  readonly regime: AccountingRegime;
+  readonly existingProvision: string;
+  readonly targetProvision: string;
+  readonly bookCurrency?: string | undefined;
+}): InventoryProvisionJournalDraft | null {
+  const currency = (input.bookCurrency ?? 'VND').trim().toUpperCase();
+  const scale = minorUnits(currency);
+  const targetStr = checkAmount(input.targetProvision, currency);
+  const targetDec = money(targetStr);
+  if (targetDec.lt(ZERO)) {
+    throw new RangeError('targetProvision must be non-negative');
+  }
+  const existingDec = money(input.existingProvision);
+  if (existingDec.lt(ZERO)) {
+    throw new RangeError('existingProvision must be non-negative');
+  }
+  const delta = targetDec.minus(existingDec).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+  if (delta.isZero()) return null;
+
+  const accounts = inventoryHealthAccountsFor(input.regime);
+  const direction: 'top_up' | 'reversal' = delta.gt(ZERO) ? 'top_up' : 'reversal';
+  const amount = checkAmount(canonical(delta.abs()), currency);
+  const debitAccount = direction === 'top_up' ? accounts.cogs : accounts.provision;
+  const creditAccount = direction === 'top_up' ? accounts.provision : accounts.cogs;
+
+  return {
+    direction,
+    amount,
+    currency,
+    lines: [
+      { account: debitAccount, debit: amount, credit: '0' },
+      { account: creditAccount, debit: '0', credit: amount },
+    ],
+  };
+}
+
 export interface BuildInventoryHealthInput {
   readonly period: string;
   readonly from: string;
@@ -70,7 +175,7 @@ export interface BuildInventoryHealthInput {
   readonly asOf: string;
   readonly periodDays: number;
   readonly legalEntityId: string;
-  readonly regime: 'tt133' | 'tt99';
+  readonly regime: AccountingRegime;
   readonly costingMethod: StockCostingMethod;
   readonly gl152: string;
   readonly gl153: string;
@@ -235,10 +340,6 @@ export function evaluateCogsHealthStatus(input: {
   return 'healthy';
 }
 
-function isAccount156(stockAccount: string): boolean {
-  return stockAccount === '156' || stockAccount.startsWith('156');
-}
-
 function resolveEstimatedUnitCost(
   lastReceiptUnitCost: string | null,
   fallbackUnitCost: string | null,
@@ -260,6 +361,7 @@ export function buildInventoryHealthWorkbench(
   const bookCurrency = (input.bookCurrency ?? 'VND').trim().toUpperCase();
   const bookScale = minorUnits(bookCurrency);
   const reconciliationTolerance = money(minorUnitStep(bookCurrency));
+  const accounts = inventoryHealthAccountsFor(input.regime);
   const slowDeadLimit = Math.min(
     Math.max(1, Math.trunc(input.slowDeadLimit ?? INVENTORY_HEALTH_SLOW_DEAD_MAX)),
     INVENTORY_HEALTH_SLOW_DEAD_MAX,
@@ -319,7 +421,7 @@ export function buildInventoryHealthWorkbench(
     const outQtyDec = money(sku.outQuantity);
 
     subledgerTotalDec = subledgerTotalDec.plus(closingValDec);
-    if (isAccount156(sku.stockAccount)) {
+    if (isMerchandiseStockAccount(sku.stockAccount, input.regime)) {
       subledger156Dec = subledger156Dec.plus(closingValDec);
     }
 
@@ -568,8 +670,8 @@ export function buildInventoryHealthWorkbench(
       proposalTag: inventoryProvisionKey(input.asOf),
       pendingProposalId: input.pendingProposalId,
       accounts: {
-        expense: '632',
-        provision: '2294',
+        expense: accounts.cogs,
+        provision: accounts.provision,
       },
       requiresHumanApproval: true,
     },

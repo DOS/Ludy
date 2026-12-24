@@ -16,6 +16,7 @@ import {
   zId,
   zLedgerPeriod,
   zLocalDate,
+  type AccountingRegime,
   type FinanceInventoryHealthOut,
   type StockCostingMethod,
 } from '@ludy/kernel-contract';
@@ -25,6 +26,7 @@ import { prefixConditionSql } from './account-prefix-sql.ts';
 import { orgBookCurrency } from './book-currency.ts';
 import {
   buildInventoryHealthWorkbench,
+  inventoryHealthAccountsFor,
   resolveUnclosedUpperMonth,
   selectUnclosedMonths,
   type InventoryHealthSkuInput,
@@ -49,7 +51,7 @@ import {
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
-import { statementsBooks } from './statements-regime.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import { readStockCostingMethod } from './stock-costing.ts';
 import {
   closedMonths,
@@ -80,12 +82,14 @@ interface GlInventoryBalances {
   waitingShortage1381: string;
 }
 
-/** Q1: Single sargable GL balance aggregate on TK 152/153/155/156, 2294, and 1381 as of `asOf`. */
+/** Q1: Single sargable GL balance aggregate on regime inventory accounts, provision, and shortage as of `asOf`. */
 async function readGlInventoryBalances(
   ctx: QueryContext,
   entity: string,
   asOf: string,
+  regime: AccountingRegime,
 ): Promise<GlInventoryBalances> {
+  const accounts = inventoryHealthAccountsFor(regime);
   const { rows } = await sql<{
     gl_152: string;
     gl_153: string;
@@ -95,12 +99,12 @@ async function readGlInventoryBalances(
     shortage_1381: string;
   }>`
     SELECT
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), '152')}), 0)::text AS gl_152,
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), '153')}), 0)::text AS gl_153,
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), '155')}), 0)::text AS gl_155,
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), '156')}), 0)::text AS gl_156,
-      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), '2294')}), 0)::text AS provision_2294,
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), '1381')}), 0)::text AS shortage_1381
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.rawMaterials)}), 0)::text AS gl_152,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.toolsOrWip)}), 0)::text AS gl_153,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.finishedGoods)}), 0)::text AS gl_155,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.merchandise)}), 0)::text AS gl_156,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.provision)}), 0)::text AS provision_2294,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('l.account_code'), accounts.shortage)}), 0)::text AS shortage_1381
     FROM ludy_finance.journal_line l
     JOIN ludy_finance.journal_entry j
       ON j.org_id = l.org_id AND j.id = l.entry_id
@@ -108,12 +112,12 @@ async function readGlInventoryBalances(
       AND l.legal_entity_id = ${entity}::uuid
       AND j.entry_date <= ${asOf}::date
       AND (
-        ${prefixConditionSql(sql.ref('l.account_code'), '152')}
-        OR ${prefixConditionSql(sql.ref('l.account_code'), '153')}
-        OR ${prefixConditionSql(sql.ref('l.account_code'), '155')}
-        OR ${prefixConditionSql(sql.ref('l.account_code'), '156')}
-        OR ${prefixConditionSql(sql.ref('l.account_code'), '2294')}
-        OR ${prefixConditionSql(sql.ref('l.account_code'), '1381')}
+        ${prefixConditionSql(sql.ref('l.account_code'), accounts.rawMaterials)}
+        OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.toolsOrWip)}
+        OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.finishedGoods)}
+        OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.merchandise)}
+        OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.provision)}
+        OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.shortage)}
       )`.execute(ctx.trx);
 
   const row = rows[0];
@@ -127,19 +131,21 @@ async function readGlInventoryBalances(
   };
 }
 
-/** Q2: Period net COGS (TK 632 debit - credit) excluding 911% closing entries in [from, flowTo]. */
-async function readPeriodCogs632(
+/** Q2: Period net COGS (debit - credit) excluding P&L summary closing entries (911% in VN, 8900% in Global) in [from, flowTo]. */
+async function readPeriodCogs(
   ctx: QueryContext,
   entity: string,
   from: string,
   flowTo: string,
+  regime: AccountingRegime,
 ): Promise<string> {
+  const accounts = inventoryHealthAccountsFor(regime);
   const { rows } = await sql<{ cogs: string }>`
     WITH entry_rollup AS (
       SELECT
         e.id,
-        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) AS touches_911,
-        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '632')}), 0) AS net_632
+        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), accounts.pnlSummary)}) AS touches_pnl_summary,
+        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), accounts.cogs)}), 0) AS net_cogs
       FROM ludy_finance.journal_entry e
       JOIN ludy_finance.journal_line jl
         ON jl.org_id = e.org_id
@@ -150,14 +156,14 @@ async function readPeriodCogs632(
         AND e.entry_date >= ${from}::date
         AND e.entry_date <= ${flowTo}::date
         AND (
-          ${prefixConditionSql(sql.ref('jl.account_code'), '632')}
-          OR ${prefixConditionSql(sql.ref('jl.account_code'), '911')}
+          ${prefixConditionSql(sql.ref('jl.account_code'), accounts.cogs)}
+          OR ${prefixConditionSql(sql.ref('jl.account_code'), accounts.pnlSummary)}
         )
       GROUP BY e.id
     )
-    SELECT COALESCE(pg_catalog.sum(er.net_632), 0)::text AS cogs
+    SELECT COALESCE(pg_catalog.sum(er.net_cogs), 0)::text AS cogs
     FROM entry_rollup er
-    WHERE er.touches_911 IS NOT TRUE`.execute(ctx.trx);
+    WHERE er.touches_pnl_summary IS NOT TRUE`.execute(ctx.trx);
 
   return canonical(money(rows[0]?.cogs ?? '0'));
 }
@@ -564,12 +570,7 @@ export async function financeInventoryHealthWorkbench(
   const flowTo = effectiveFlowTo(from, to, asOf);
   const periodDays = notStarted ? daysInclusive(from, to) : daysInclusive(from, flowTo);
 
-  const books = await statementsBooks(
-    ctx,
-    entity,
-    notStarted ? asOf : flowTo,
-    notStarted ? [{ from: asOf, to: asOf }] : [{ from, to: flowTo }],
-  );
+  const books = await effectiveBooksRegime(ctx, entity, notStarted ? asOf : flowTo);
 
   const proposalTag = inventoryProvisionKey(asOf);
 
@@ -577,8 +578,8 @@ export async function financeInventoryHealthWorkbench(
   // costing policy (Q4a), period lock (Q4b), closed stock period metadata (Q4c), pending [DPHTK:] proposal (Q7).
   const [glBalances, periodCogs, rawItems, policyMethod, lockedThrough, closedMeta, pendingProposalId] =
     await Promise.all([
-      readGlInventoryBalances(ctx, entity, asOf),
-      notStarted ? Promise.resolve('0') : readPeriodCogs632(ctx, entity, from, flowTo),
+      readGlInventoryBalances(ctx, entity, asOf, books.regime),
+      notStarted ? Promise.resolve('0') : readPeriodCogs(ctx, entity, from, flowTo, books.regime),
       ctx.trx
         .selectFrom('ludy_finance.stock_item')
         .select(['id', 'code', 'name', 'unit', 'stock_account', 'active'])
