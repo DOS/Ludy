@@ -21,6 +21,13 @@ export const vi = {
     currency: 'Loại tiền',
     memo: 'Diễn giải',
     sign: 'Ký, họ tên',
+    titles: {
+      cashReceipt: 'Phiếu thu',
+      cashPayment: 'Phiếu chi',
+      bankTransfer: 'Ủy nhiệm chi',
+      goodsReceipt: 'Phiếu nhập kho',
+      goodsIssue: 'Phiếu xuất kho',
+    },
   },
   common: {
     toasts: 'Thông báo kết quả',

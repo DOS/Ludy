@@ -65709,6 +65709,13 @@ export const en = {
     currency: 'Currency',
     memo: 'Memo',
     sign: 'Sign & name',
+    titles: {
+      cashReceipt: 'Cash Receipt Voucher',
+      cashPayment: 'Cash Payment Voucher',
+      bankTransfer: 'Bank Transfer Order',
+      goodsReceipt: 'Goods Receipt Note',
+      goodsIssue: 'Goods Issue Note',
+    },
   },
   adInvoicePosting: {
     unbookedTitle: 'Unbooked ad invoices',
