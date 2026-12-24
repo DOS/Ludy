@@ -88,6 +88,8 @@ const runtimeHarness = vi.hoisted(() => ({
   boundUserId: '00000000-0000-4000-8000-000000000101' as string | null,
   listeners: new Set<() => void>(),
   briefFactsMock: vi.fn(),
+  meetingGetMock: vi.fn(),
+  meetingResultsGetMock: vi.fn(),
   cacheLoadMock: vi.fn(),
   cacheClearScopeMock: vi.fn((..._args: unknown[]) => Promise.resolve()),
   cacheEvictMeetingMock: vi.fn((..._args: unknown[]) => Promise.resolve()),
@@ -193,6 +195,10 @@ vi.mock('../src/runtime.ts', async () => {
   return {
     clientFor: () => ({
       meetings: {
+        get: (payload: unknown) => runtimeHarness.meetingGetMock(payload),
+        results: {
+          get: (payload: unknown) => runtimeHarness.meetingResultsGetMock(payload),
+        },
         brief: {
           facts: (payload: unknown) => runtimeHarness.briefFactsMock(payload),
         },
@@ -1192,6 +1198,8 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     runtimeHarness.boundUserId = USER_1;
     runtimeHarness.listeners.clear();
     runtimeHarness.briefFactsMock.mockReset();
+    runtimeHarness.meetingGetMock.mockReset();
+    runtimeHarness.meetingResultsGetMock.mockReset();
     runtimeHarness.cacheLoadMock.mockReset();
     runtimeHarness.cacheClearScopeMock.mockReset();
     runtimeHarness.cacheEvictMeetingMock.mockReset();
@@ -1384,10 +1392,34 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     expect(Number(style['minWidth'])).toBeGreaterThanOrEqual(48);
     driver.unmount();
 
-    // 2. Online party-only mode: revalidates matched cached meeting on server; if denied (403/404),
+    // 2. Online party-only mode: revalidates the exact matched cached meeting via meetings.get +
+    // meetings.results.get; if the meeting is live-authorized, renders its exact published decisions
+    const snap = makeCachedSnapshot();
+    runtimeHarness.meetingGetMock.mockResolvedValueOnce(snap.details[MEETING_1]!.meeting);
+    runtimeHarness.meetingResultsGetMock.mockResolvedValueOnce(snap.details[MEETING_1]!.results);
+    const liveOnlineDriver = createDriver(PreRecordBriefCard);
+    tree = liveOnlineDriver.render({
+      agendaId: null,
+      partyId: PARTY_1,
+      partyName: 'Công ty Minh Anh',
+      meetingTitle: '',
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+    });
+    tree = await liveOnlineDriver.settle();
+    expect(runtimeHarness.meetingGetMock).toHaveBeenCalledWith({ meetingId: MEETING_1 });
+    expect(runtimeHarness.meetingResultsGetMock).toHaveBeenCalledWith({ meetingId: MEETING_1 });
+    expect(collectAllText(tree)).toContain('- Chốt giá 150 triệu');
+    liveOnlineDriver.unmount();
+
+    // 3. Online party-only mode when reader was removed (404 NOT_FOUND under RLS):
     // evicts the stale meeting and never renders revoked cached decisions
-    runtimeHarness.briefFactsMock.mockRejectedValueOnce(
-      Object.assign(new Error('Forbidden'), { status: 403 }),
+    runtimeHarness.meetingGetMock.mockRejectedValueOnce(
+      Object.assign(new Error('Not found'), { status: 404, code: 'NOT_FOUND' }),
     );
     const onlineDriver = createDriver(PreRecordBriefCard);
     tree = onlineDriver.render({
@@ -1403,10 +1435,6 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
       isReadOnly: false,
     });
     tree = await onlineDriver.settle();
-    expect(runtimeHarness.briefFactsMock).toHaveBeenCalledWith({
-      meetingId: MEETING_1,
-      agendaId: null,
-    });
     expect(runtimeHarness.cacheEvictMeetingMock).toHaveBeenCalledWith({
       serverUrl: SERVER,
       orgSlug: ORG,

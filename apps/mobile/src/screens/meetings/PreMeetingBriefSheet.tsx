@@ -11,7 +11,7 @@ import { Badge, Banner, Body, PrimaryButton, SecondaryButton, SectionHeading, Ti
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
-import { loadAgendaBriefFacts, loadMeetingBriefFacts } from './actions.ts';
+import { loadAgendaBriefFacts, loadMeetingDetail } from './actions.ts';
 import type { CachedMeetingsSnapshot } from './cache.ts';
 import { preBriefText } from './i18n-pre-brief-followup.ts';
 import {
@@ -22,6 +22,7 @@ import {
 import {
   buildOfflinePreMeetingBriefFromCache,
   buildPreMeetingBriefFromFacts,
+  buildPreMeetingBriefFromPublishedDetail,
   isValidBriefAgendaId,
   resolvePreMeetingRecordCtaState,
   sanitizeBriefOrFollowupLine,
@@ -759,9 +760,9 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
         locale,
       });
 
-      // Security: when online (!markOffline), revalidate the matched cached meeting against the
-      // server via meetings.brief.facts before displaying any prior decisions/actions so a member
-      // removed from that meeting's readers cannot view revoked cached content online.
+      // Security & accuracy: when online (!markOffline), revalidate read permission AND load the
+      // live published minutes of the exact matched meeting via loadMeetingDetail (meetings.get +
+      // meetings.results.get) rather than trusting stale cache or substituting a predecessor meeting.
       if (!markOffline) {
         if (!offlineModel.matchedMeetingId) {
           setModel(
@@ -779,7 +780,7 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
 
         const matchedId = offlineModel.matchedMeetingId;
         try {
-          const outcome = await loadMeetingBriefFacts(
+          const outcome = await loadMeetingDetail(
             {
               client,
               isOffline: false,
@@ -789,17 +790,34 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
                 }
               },
             },
-            { meetingId: matchedId, role },
+            { meetingId: matchedId },
           );
           if (!isStillCurrent()) return;
           if (outcome.ok) {
-            setModel(
-              buildPreMeetingBriefFromFacts({
-                facts: outcome.value,
-                locale,
-                fallbackCustomerName: partyNameRef.current,
-              }),
-            );
+            if (outcome.value.resultsRestricted || !outcome.value.results) {
+              if (typeof meetingsCache?.evictMeeting === 'function') {
+                void meetingsCache
+                  .evictMeeting({ serverUrl, orgSlug, userId, meetingId: matchedId })
+                  .catch(() => undefined);
+              }
+              setModel(
+                buildPreMeetingBriefFromFacts({
+                  facts: null,
+                  locale,
+                  fallbackCustomerName: partyNameRef.current,
+                }),
+              );
+            } else {
+              setModel(
+                buildPreMeetingBriefFromPublishedDetail({
+                  meeting: outcome.value.meeting,
+                  results: outcome.value.results,
+                  customerName: partyNameRef.current,
+                  locale,
+                  source: 'live',
+                }),
+              );
+            }
             setOfflineFallback(false);
             setLoadError(false);
             setLoading(false);
@@ -822,7 +840,7 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
             onScopeRevokedRef.current?.(outcome.reason);
             return;
           }
-          // Server denied or removed the cached meeting: evict it and never render unverified cache.
+          // Server denied or removed the cached meeting (404/RLS): evict it and never render cache.
           if (typeof meetingsCache?.evictMeeting === 'function') {
             void meetingsCache
               .evictMeeting({ serverUrl, orgSlug, userId, meetingId: matchedId })

@@ -287,7 +287,9 @@ export function containsExternalContactDetail(raw: string): boolean {
     }
     pattern.lastIndex = 0;
   }
-  return hasExternalPhoneNumber(cleaned);
+  // Strip raw UUIDs before phone scanning so embedded 36-char UUIDs (which scrubExternalShareLine
+  // already removes) are never misclassified as phone numbers.
+  return hasExternalPhoneNumber(stripRawUuids(cleaned));
 }
 
 /** Cleans an owner label for external sharing: drops emails, URLs, phone numbers, and raw UUIDs. */
@@ -697,6 +699,119 @@ function detailMatchesEventTitleTokens(
   ]);
   if (haystackSet.size === 0) return false;
   return tokens.every((token) => haystackSet.has(token));
+}
+
+/**
+ * Builds a Pre-Meeting Brief view model directly from a single server-authorized or cached meeting's
+ * PUBLISHED minutes and open action items (ADR-0047: never reads `results.draft` or `stage === 'draft'`).
+ */
+export function buildPreMeetingBriefFromPublishedDetail(input: {
+  meeting: Pick<CachedMeetingDetail['meeting'], 'id' | 'title' | 'startedAt' | 'createdAt'>;
+  results: MeetingResults | null | undefined;
+  customerName?: string | null;
+  inviteesCount?: number;
+  locale: Locale;
+  source: 'live' | 'offline-cache';
+}): PreMeetingBriefViewModel {
+  const localeKey: 'vi' | 'en' = input.locale === 'en' ? 'en' : 'vi';
+  const cleanCustomer = sanitizeBriefOrFollowupLine(input.customerName ?? '') || null;
+  const inviteesCount = normalizePositiveCount(input.inviteesCount);
+
+  if (!input.results) {
+    return {
+      source: input.source,
+      matchedMeetingId: null,
+      customerName: cleanCustomer,
+      inviteesCount,
+      previousMeetingTitle: null,
+      previousMeetingDateDisplay: null,
+      deals: [],
+      moreDeals: false,
+      receivableSummary: null,
+      supplierSummary: null,
+      signSummaryLines: [],
+      decisions: [],
+      omittedDecisions: 0,
+      openActions: [],
+      omittedActions: 0,
+      hasCachedMatch: false,
+      empty: cleanCustomer === null && inviteesCount === 0,
+    };
+  }
+
+  const allDecisions = (input.results.published?.decisions ?? [])
+    .map((d) => sanitizeBriefOrFollowupLine(d))
+    .filter((d) => d.length > 0);
+  const decisions = allDecisions.slice(0, PRE_BRIEF_MAX_DECISIONS);
+  const omittedDecisions = Math.max(0, allDecisions.length - decisions.length);
+
+  const allActions: PreMeetingBriefActionRow[] = [];
+  for (const item of input.results.items) {
+    if (!isOpenPublishedActionItem(item)) continue;
+    const title = sanitizeBriefOrFollowupLine(item.title);
+    if (title.length === 0) continue;
+    const owner = sanitizeBriefOrFollowupLine(item.who) || null;
+    const dueDisplay =
+      sanitizeBriefOrFollowupLine(formatActionItemDue(item, input.locale) ?? '') || null;
+    allActions.push({
+      title,
+      owner,
+      dueDisplay,
+      assigned: item.status === 'accepted',
+    });
+  }
+  const openActions = allActions.slice(0, PRE_BRIEF_MAX_OPEN_ACTIONS);
+  const omittedActions = Math.max(0, allActions.length - openActions.length);
+
+  if (decisions.length === 0 && openActions.length === 0) {
+    return {
+      source: input.source,
+      matchedMeetingId: null,
+      customerName: cleanCustomer,
+      inviteesCount,
+      previousMeetingTitle: null,
+      previousMeetingDateDisplay: null,
+      deals: [],
+      moreDeals: false,
+      receivableSummary: null,
+      supplierSummary: null,
+      signSummaryLines: [],
+      decisions: [],
+      omittedDecisions: 0,
+      openActions: [],
+      omittedActions: 0,
+      hasCachedMatch: false,
+      empty: cleanCustomer === null && inviteesCount === 0,
+    };
+  }
+
+  const prevTitle = sanitizeBriefOrFollowupLine(input.meeting.title) || null;
+  const rawDate = input.meeting.startedAt ?? input.meeting.createdAt;
+  const prevDate =
+    sanitizeBriefOrFollowupLine(formatIsoDayForLocale(rawDate, localeKey)) || null;
+  const hasCachedMatch =
+    prevTitle !== null || decisions.length > 0 || openActions.length > 0;
+  const hasContent = cleanCustomer !== null || inviteesCount > 0 || hasCachedMatch;
+
+  return {
+    source: input.source,
+    matchedMeetingId: input.meeting.id,
+    customerName: cleanCustomer,
+    inviteesCount,
+    previousMeetingTitle: prevTitle,
+    previousMeetingDateDisplay: prevDate,
+    deals: [],
+    moreDeals: false,
+    receivableSummary: null,
+    supplierSummary: null,
+    signSummaryLines: [],
+    decisions,
+    omittedDecisions,
+    openActions,
+    omittedActions,
+    hasCachedMatch,
+    empty: !hasContent,
+  };
 }
 
 /**
