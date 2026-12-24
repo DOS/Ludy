@@ -607,58 +607,66 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     expect(survivingAfterRemove).toHaveLength(0);
 
     // 5b. Unsend or edit landing BETWEEN candidate read and store (during AI refinement) skips the stale cluster
-    // so removed or edited customer text is NEVER written back into conversation_faq_suggestion.
+    // so removed or edited customer text is NEVER written back into conversation_faq_suggestion (isolated fresh org).
+    const oRace = await seedOrg();
     for (const [idx, text] of [
-      'Cửa hàng có gói quà sinh nhật miễn phí không?',
-      'Cho hỏi gói quà sinh nhật có tính phí không ạ?',
+      'Gói quà sinh nhật miễn phí phải không?',
+      'Bên shop có gói quà sinh nhật kèm thiệp?',
     ].entries()) {
       await worker.execute(
         'kernel.conversation.ingest',
         {
-          connectionId: o.fb,
+          connectionId: oRace.fb,
           events: [{ kind: 'direct', threadId: `fb-race-rm-${idx}`, messageId: `m-race-rm-${idx}`, direction: 'in', contact: { id: `c-race-rm-${idx}` }, text, at: nowIso }],
         },
-        { actor: SYSTEM, orgId: o.orgId },
+        { actor: SYSTEM, orgId: oRace.orgId },
       );
     }
     for (const [idx, text] of [
-      'Cửa hàng có bảo quản lạnh trái cây không?',
-      'Cho hỏi bảo quản lạnh trái cây giữ được mấy ngày?',
+      'Bảo quản lạnh trái cây được mấy ngày?',
+      'Nhiệt độ bảo quản lạnh trái cây tươi?',
     ].entries()) {
       await worker.execute(
         'kernel.conversation.ingest',
         {
-          connectionId: o.zalo,
+          connectionId: oRace.zalo,
           events: [{ kind: 'direct', threadId: `z-race-ed-${idx}`, messageId: `m-race-ed-${idx}`, direction: 'in', contact: { id: `c-race-ed-${idx}` }, text, at: nowIso }],
         },
-        { actor: SYSTEM, orgId: o.orgId },
+        { actor: SYSTEM, orgId: oRace.orgId },
       );
     }
-    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [o.orgId]);
-    await rows('UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1', [o.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() WHERE org_id = $1", [oRace.orgId]);
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_setting (org_id, auto_draft)
+       VALUES ($1, true)
+       ON CONFLICT (org_id) DO UPDATE SET auto_draft = true`,
+      [oRace.orgId],
+    );
 
+    let raceMinerCalled = 0;
     const raceRes = await runConversationFaqMiningForOrg({
       runtime: rt,
-      orgId: o.orgId,
-      actor: asUser(o.owner),
+      orgId: oRace.orgId,
+      actor: asUser(oRace.owner),
       days: 14,
       miner: async (input) => {
+        raceMinerCalled += 1;
         // Simulate concurrent customer unsend on cluster 1 and message edit on cluster 2 while AI runs outside TX.
         await worker.execute(
           'kernel.conversation.ingest',
           {
-            connectionId: o.fb,
+            connectionId: oRace.fb,
             events: [{ kind: 'direct', threadId: 'fb-race-rm-0', messageId: 'm-race-rm-0', direction: 'in', contact: { id: 'c-race-rm-0' }, text: '', removed: true, at: nowIso }],
           },
-          { actor: SYSTEM, orgId: o.orgId },
+          { actor: SYSTEM, orgId: oRace.orgId },
         );
         await worker.execute(
           'kernel.conversation.ingest',
           {
-            connectionId: o.zalo,
+            connectionId: oRace.zalo,
             events: [{ kind: 'direct', threadId: 'z-race-ed-0', messageId: 'm-race-ed-0', direction: 'in', contact: { id: 'c-race-ed-0' }, text: 'Mình hỏi nhầm rồi ạ', edited: true, at: nowIso }],
           },
-          { actor: SYSTEM, orgId: o.orgId },
+          { actor: SYSTEM, orgId: oRace.orgId },
         );
         return {
           kind: 'ok',
@@ -671,11 +679,12 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
         };
       },
     });
+    expect(raceMinerCalled).toBe(1);
     expect(raceRes.createdCount).toBe(0);
     const survivingAfterRace = await rows<{ sample_questions: string[] }>(
       `SELECT sample_questions FROM ludy_kernel.conversation_faq_suggestion
        WHERE org_id = $1 AND pg_catalog.cardinality(sample_questions) > 0`,
-      [o.orgId],
+      [oRace.orgId],
     );
     expect(survivingAfterRace).toHaveLength(0);
 
