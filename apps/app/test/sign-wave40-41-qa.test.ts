@@ -730,6 +730,8 @@ describe('Wave 42F QA (3): Audit timeline redaction, empty states, and large eve
       expect(cleaned).not.toContain(leaked);
     }
     expect(cleaned).not.toContain('[REDACTED]-');
+    // Trailing closing delimiters after a signing URL are preserved while the token is redacted.
+    expect(sanitizeAuditSummaryText('Link (/-/sign/rawTok1), ok')).toBe('Link ([REDACTED]), ok');
 
     // Legitimate Vietnamese business titles mentioning "pin" (battery) stay intact.
     expect(sanitizeAuditSummaryText('Hợp đồng mua pin: Lithium 48V - Công ty TNHH Đặng & Cộng Sự')).toBe(
@@ -1272,7 +1274,10 @@ describe('Wave 42F QA (6): Bilingual VI/EN i18n parity & 375px mobile 44px touch
       },
       {
         name: 'SignShortcutsLegend',
-        element: h(SignShortcutsLegend, { canWriteSign: true }),
+        element: h(
+          SignShortcutsLegend as (props: { canWriteSign?: boolean | undefined }) => ReactElement,
+          { canWriteSign: true },
+        ),
         minButtons: 0,
         requiredMarkers: ['<kbd', 'sign-shortcuts-safety-note'],
       },
