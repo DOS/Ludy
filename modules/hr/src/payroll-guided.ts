@@ -57,11 +57,14 @@ import {
   type PayrollSettlement,
 } from '@ludy/kernel-contract';
 import {
+  PAYROLL_RULES,
   countCompletedCalendarMonths,
   formatPayrollAmount,
+  listRulesUsed,
   money,
   payrollCurrencyMinorUnits,
   type DecimalValue,
+  type RuleRef,
 } from '@ludy/l10n-vn';
 import {
   DomainError,
@@ -140,16 +143,246 @@ function hasVnStatutoryLeak(line: {
   employee_insurance: string | null;
   employer_insurance: string | null;
   union_fee: string | null;
-  breakdown: unknown;
+  breakdown?: unknown;
+  has_insurance_funds?: boolean | null | undefined;
   rules_used: unknown;
 }): boolean {
   if (line.employee_insurance !== null && !money(line.employee_insurance).isZero()) return true;
   if (line.employer_insurance !== null && !money(line.employer_insurance).isZero()) return true;
   if (line.union_fee !== null && !money(line.union_fee).isZero()) return true;
   if (Array.isArray(line.rules_used) && line.rules_used.length > 0) return true;
+  if (line.has_insurance_funds === true) return true;
   const funds = (line.breakdown as { insurance?: { funds?: unknown } } | null)?.insurance?.funds;
   if (Array.isArray(funds) && funds.length > 0) return true;
   return false;
+}
+
+interface PendingStage6bCounts {
+  advance: number;
+  retroPay: number;
+  expenseReimbursement: number;
+  offsetDeduction: number;
+}
+
+function shouldSyncStage6bField(
+  fromRequests: boolean | null | undefined,
+  currentValue: string | null | undefined,
+): boolean {
+  return fromRequests === true || (fromRequests == null && money(currentValue ?? '0').isZero());
+}
+
+async function loadPendingStage6bByEmployee(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  month: string,
+): Promise<{
+  byEmployee: Map<string, PendingStage6bCounts>;
+  total: number;
+}> {
+  const [advLegacyRows, advInstRows, adjPendingRows, tripExpRows, staffExpRows] = await Promise.all(
+    [
+      // Legacy pre-installment approved salary advances (no installment rows), grouped per employee.
+      ctx.trx
+        .selectFrom('ludy_hr.salary_advance_request as r')
+        .select(['r.employee_id', sql<number>`COUNT(*)::int`.as('n')])
+        .where('r.org_id', '=', ctx.orgId)
+        .where('r.legal_entity_id', '=', legalEntityId)
+        .where('r.month', '=', month)
+        .where('r.status', '=', 'approved')
+        .where('r.payroll_run_id', 'is', null)
+        .where(legalEntityScopeSql('r.legal_entity_id'))
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('ludy_hr.salary_advance_installment as i')
+                .select('i.id')
+                .whereRef('i.org_id', '=', 'r.org_id')
+                .whereRef('i.request_id', '=', 'r.id'),
+            ),
+          ),
+        )
+        .groupBy('r.employee_id')
+        .execute(),
+      // Scheduled salary advance installments whose parent request is approved (mirrors loadApprovedStage6bByEmployee).
+      ctx.trx
+        .selectFrom('ludy_hr.salary_advance_installment as i')
+        .innerJoin('ludy_hr.salary_advance_request as r', (j) =>
+          j.onRef('r.org_id', '=', 'i.org_id').onRef('r.id', '=', 'i.request_id'),
+        )
+        .select(['i.employee_id', sql<number>`COUNT(*)::int`.as('n')])
+        .where('i.org_id', '=', ctx.orgId)
+        .where('i.legal_entity_id', '=', legalEntityId)
+        .where('i.month', '=', month)
+        .where('i.status', '=', 'scheduled')
+        .where('i.payroll_run_id', 'is', null)
+        .where('r.status', '=', 'approved')
+        .where(legalEntityScopeSql('i.legal_entity_id'))
+        .groupBy('i.employee_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_adjustment_item')
+        .select(['employee_id', 'kind', sql<number>`COUNT(*)::int`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('month', '=', month)
+        .where('status', '=', 'approved')
+        .where('payroll_run_id', 'is', null)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .groupBy(['employee_id', 'kind'])
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.business_trip_expense')
+        .select(['employee_id', sql<number>`COUNT(*)::int`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('status', '=', 'approved')
+        .where('settlement_mode', '=', 'payroll')
+        .where('settlement_month', '=', month)
+        .where('payroll_run_id', 'is', null)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .groupBy('employee_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.staff_expense_claim')
+        .select(['employee_id', sql<number>`COUNT(*)::int`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('status', '=', 'approved')
+        .where('settlement_mode', '=', 'payroll_reimbursement')
+        .where('settlement_month', '=', month)
+        .where('payroll_run_id', 'is', null)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .groupBy('employee_id')
+        .execute(),
+    ],
+  );
+
+  const byEmployee = new Map<string, PendingStage6bCounts>();
+  const ensure = (empId: string): PendingStage6bCounts => {
+    let bucket = byEmployee.get(empId);
+    if (!bucket) {
+      bucket = { advance: 0, retroPay: 0, expenseReimbursement: 0, offsetDeduction: 0 };
+      byEmployee.set(empId, bucket);
+    }
+    return bucket;
+  };
+
+  let total = 0;
+  for (const row of advLegacyRows) {
+    const n = Number(row.n);
+    ensure(row.employee_id).advance += n;
+    total += n;
+  }
+  for (const row of advInstRows) {
+    const n = Number(row.n);
+    ensure(row.employee_id).advance += n;
+    total += n;
+  }
+  for (const row of adjPendingRows) {
+    const n = Number(row.n);
+    const bucket = ensure(row.employee_id);
+    if (row.kind === 'retro_pay') bucket.retroPay += n;
+    else bucket.offsetDeduction += n;
+    total += n;
+  }
+  for (const row of tripExpRows) {
+    const n = Number(row.n);
+    ensure(row.employee_id).expenseReimbursement += n;
+    total += n;
+  }
+  for (const row of staffExpRows) {
+    const n = Number(row.n);
+    ensure(row.employee_id).expenseReimbursement += n;
+    total += n;
+  }
+
+  return { byEmployee, total };
+}
+
+function countUnsyncedLeaveForDraftPayLines(
+  payLines: readonly { employee_id: string; inputs: unknown }[],
+  draftLeaveEntries: readonly { employee_id: string; kind: string; days: string; approved: boolean }[],
+  localizationPack: LocalizationPack,
+): { unsyncedLeaveCount: number; overriddenLeaveMismatchCount: number } {
+  let unsyncedLeaveCount = 0;
+  let overriddenLeaveMismatchCount = 0;
+  if (payLines.length === 0) {
+    return { unsyncedLeaveCount, overriddenLeaveMismatchCount };
+  }
+
+  const unpaidByEmp = new Map<string, string>();
+  const sicknessByEmp = new Map<string, string>();
+  const maternityByEmp = new Map<string, string>();
+  for (const entry of draftLeaveEntries) {
+    if (entry.kind === 'unpaid_leave') {
+      unpaidByEmp.set(entry.employee_id, formatSyncUnpaidDays(entry.days));
+    } else if (localizationPack !== 'global' && entry.approved && entry.kind === 'sickness_bhxh') {
+      sicknessByEmp.set(entry.employee_id, formatSyncBhxhDays(entry.days));
+    } else if (localizationPack !== 'global' && entry.approved && entry.kind === 'maternity_bhxh') {
+      maternityByEmp.set(entry.employee_id, formatSyncBhxhDays(entry.days));
+    }
+  }
+
+  for (const line of payLines) {
+    const parsedInputs = parseInputs(line.inputs);
+    const ledgerUnpaid = unpaidByEmp.get(line.employee_id);
+    // Matches `syncLeaveForDraftRunCore`: untouched/pre-deploy `false`/`'0'` lines lack `unpaidLeaveManualOverride`
+    // and must still sync; explicit manual waivers (`unpaidLeaveManualOverride: true`) and non-zero edits are preserved.
+    const hasManualUnpaidOverride =
+      ledgerUnpaid !== undefined &&
+      parsedInputs.unpaidLeaveFromLedger === false &&
+      (parsedInputs.unpaidLeaveManualOverride === true ||
+        !money(parsedInputs.unpaidLeaveDays).isZero()) &&
+      !money(parsedInputs.unpaidLeaveDays).equals(money(ledgerUnpaid));
+    const unpaidOutOfSync =
+      (!hasManualUnpaidOverride &&
+        ledgerUnpaid !== undefined &&
+        !money(parsedInputs.unpaidLeaveDays).equals(money(ledgerUnpaid))) ||
+      (ledgerUnpaid === undefined &&
+        parsedInputs.unpaidLeaveFromLedger === true &&
+        !money(parsedInputs.unpaidLeaveDays).isZero());
+
+    const ledgerSick = sicknessByEmp.get(line.employee_id);
+    // Mirrors `resolveBhxhTarget`: `sicknessBhxhFromLedger === false` (including `'0'`) is always preserved.
+    const hasManualSickOverride =
+      ledgerSick !== undefined && parsedInputs.sicknessBhxhFromLedger === false;
+    const sickOutOfSync =
+      (!hasManualSickOverride &&
+        ledgerSick !== undefined &&
+        !money(parsedInputs.sicknessBhxhDays).equals(money(ledgerSick))) ||
+      (ledgerSick === undefined &&
+        parsedInputs.sicknessBhxhFromLedger === true &&
+        !money(parsedInputs.sicknessBhxhDays).isZero());
+
+    const ledgerMat = maternityByEmp.get(line.employee_id);
+    const hasManualMatOverride =
+      ledgerMat !== undefined && parsedInputs.maternityBhxhFromLedger === false;
+    const matOutOfSync =
+      (!hasManualMatOverride &&
+        ledgerMat !== undefined &&
+        !money(parsedInputs.maternityBhxhDays).equals(money(ledgerMat))) ||
+      (ledgerMat === undefined &&
+        parsedInputs.maternityBhxhFromLedger === true &&
+        !money(parsedInputs.maternityBhxhDays).isZero());
+
+    if (unpaidOutOfSync || sickOutOfSync || matOutOfSync) {
+      unsyncedLeaveCount += 1;
+    }
+    const hasOverriddenMismatch =
+      hasManualUnpaidOverride ||
+      (hasManualSickOverride &&
+        ledgerSick !== undefined &&
+        !money(parsedInputs.sicknessBhxhDays).equals(money(ledgerSick))) ||
+      (hasManualMatOverride &&
+        ledgerMat !== undefined &&
+        !money(parsedInputs.maternityBhxhDays).equals(money(ledgerMat)));
+    if (hasOverriddenMismatch) {
+      overriddenLeaveMismatchCount += 1;
+    }
+  }
+
+  return { unsyncedLeaveCount, overriddenLeaveMismatchCount };
 }
 
 const RECOVERABLE_FINANCE_CODES: ReadonlySet<string> = new Set([
@@ -301,6 +534,7 @@ export interface EvaluateGuidedPayrollChecksInput {
   onboardingBlockerEmployeeIds: readonly string[];
   varianceOutlierEmployeeIds: readonly string[];
   refusedCount: number;
+  refusedEmployeeIds?: readonly string[] | undefined;
   blockingRulesCount: number;
   complianceFlaggedEmployeeIds: readonly string[];
   vnStatutoryLeakEmployeeIds?: readonly string[] | undefined;
@@ -414,33 +648,39 @@ export function evaluateGuidedPayrollChecks(
   };
 
   const vnLeakEmpIds = isGlobal ? (input.vnStatutoryLeakEmployeeIds ?? []) : [];
-  const mergedComplianceIds = [...new Set([...input.complianceFlaggedEmployeeIds, ...vnLeakEmpIds])];
+  const refusedEmpIds = input.refusedEmployeeIds ?? [];
+  const refusedEmpIdSet = new Set(refusedEmpIds);
+  const effectiveRefusedCount = Math.max(0, input.refusedCount, refusedEmpIdSet.size);
+  const nonRefusedComplianceIds = [
+    ...new Set([...input.complianceFlaggedEmployeeIds, ...vnLeakEmpIds]),
+  ].filter((id) => !refusedEmpIdSet.has(id));
+  const complianceAliasesIds = [...new Set([...refusedEmpIds, ...nonRefusedComplianceIds])];
   const complianceCount =
-    input.refusedCount + input.blockingRulesCount + mergedComplianceIds.length;
+    effectiveRefusedCount + input.blockingRulesCount + nonRefusedComplianceIds.length;
   const complianceBlocking =
-    input.refusedCount > 0 || input.blockingRulesCount > 0 || vnLeakEmpIds.length > 0;
+    effectiveRefusedCount > 0 || input.blockingRulesCount > 0 || vnLeakEmpIds.length > 0;
   const complianceCheck: HrPayrollGuidedDeterministicCheck = {
     code: 'guided_compliance_blockers',
     severity: complianceBlocking
       ? 'block'
-      : mergedComplianceIds.length > 0
+      : nonRefusedComplianceIds.length > 0
         ? 'warn'
         : 'info',
     count: complianceCount,
     llmCost: 0,
-    aliases: aliasesFor(mergedComplianceIds, input.aliasByEmployeeId),
+    aliases: aliasesFor(complianceAliasesIds, input.aliasByEmployeeId),
     summaryVi:
       complianceCount === 0
         ? 'Không có cảnh báo tuân thủ hay dòng lương bị từ chối.'
         : isGlobal && vnLeakEmpIds.length > 0
-          ? `Phát hiện ${input.refusedCount} dòng từ chối tính, ${input.blockingRulesCount} quy tắc chờ xác nhận, ${vnLeakEmpIds.length} cảnh báo rò rỉ khoản trích theo quy định VN trên bảng lương Global và ${mergedComplianceIds.length} nhân sự có cờ tuân thủ.`
-          : `Phát hiện ${input.refusedCount} dòng từ chối tính, ${input.blockingRulesCount} quy tắc chờ xác nhận và ${mergedComplianceIds.length} nhân sự có cờ kiểm tra tuân thủ.`,
+          ? `Phát hiện ${effectiveRefusedCount} dòng từ chối tính, ${input.blockingRulesCount} quy tắc chờ xác nhận, ${vnLeakEmpIds.length} cảnh báo rò rỉ khoản trích theo quy định VN trên bảng lương Global và ${nonRefusedComplianceIds.length} nhân sự có cờ tuân thủ.`
+          : `Phát hiện ${effectiveRefusedCount} dòng từ chối tính, ${input.blockingRulesCount} quy tắc chờ xác nhận và ${nonRefusedComplianceIds.length} nhân sự có cờ kiểm tra tuân thủ.`,
     summaryEn:
       complianceCount === 0
         ? 'No compliance blockers or refused payroll lines detected.'
         : isGlobal && vnLeakEmpIds.length > 0
-          ? `Found ${input.refusedCount} refused line(s), ${input.blockingRulesCount} unconfirmed blocking rule(s), ${vnLeakEmpIds.length} Global Mode VN statutory leak guard alert(s), and ${mergedComplianceIds.length} employee(s) with compliance check flags.`
-          : `Found ${input.refusedCount} refused line(s), ${input.blockingRulesCount} unconfirmed blocking rule(s), and ${mergedComplianceIds.length} employee(s) with compliance check flags.`,
+          ? `Found ${effectiveRefusedCount} refused line(s), ${input.blockingRulesCount} unconfirmed blocking rule(s), ${vnLeakEmpIds.length} Global Mode VN statutory leak guard alert(s), and ${nonRefusedComplianceIds.length} employee(s) with compliance check flags.`
+          : `Found ${effectiveRefusedCount} refused line(s), ${input.blockingRulesCount} unconfirmed blocking rule(s), and ${nonRefusedComplianceIds.length} employee(s) with compliance check flags.`,
   };
 
   return [unsyncedCheck, onboardingCheck, varianceCheck, complianceCheck];
@@ -503,6 +743,7 @@ interface GuidedBriefInternalMeta {
   onboardingBlockerEmployeeIds: string[];
   onboardingMissingByEmployeeId: Map<string, string[]>;
   varianceOutlierEmployeeIds: string[];
+  refusedEmployeeIds: string[];
   complianceFlaggedEmployeeIds: string[];
   vnStatutoryLeakEmployeeIds: string[];
   allBriefEmployees: Array<{
@@ -614,11 +855,7 @@ async function computePayrollGuidedStateWithMeta(
     timesheetRow,
     leaveAggRows,
     otAggRows,
-    advLegacyRows,
-    advInstRows,
-    adjPendingRows,
-    tripExpRows,
-    staffExpRows,
+    pendingStage6b,
     allowanceAgg,
     attLogProbe,
     attPolicyProbe,
@@ -655,80 +892,7 @@ async function computePayrollGuidedStateWithMeta(
       .where(legalEntityScopeSql('legal_entity_id'))
       .groupBy('status')
       .execute(),
-    // Legacy pre-installment approved salary advances (no installment rows), grouped per employee.
-    ctx.trx
-      .selectFrom('ludy_hr.salary_advance_request as r')
-      .select(['r.employee_id', sql<number>`COUNT(*)::int`.as('n')])
-      .where('r.org_id', '=', ctx.orgId)
-      .where('r.legal_entity_id', '=', legalEntityId)
-      .where('r.month', '=', month)
-      .where('r.status', '=', 'approved')
-      .where('r.payroll_run_id', 'is', null)
-      .where(legalEntityScopeSql('r.legal_entity_id'))
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom('ludy_hr.salary_advance_installment as i')
-              .select('i.id')
-              .whereRef('i.org_id', '=', 'r.org_id')
-              .whereRef('i.request_id', '=', 'r.id'),
-          ),
-        ),
-      )
-      .groupBy('r.employee_id')
-      .execute(),
-    // Scheduled salary advance installments whose parent request is approved (mirrors loadApprovedStage6bByEmployee).
-    ctx.trx
-      .selectFrom('ludy_hr.salary_advance_installment as i')
-      .innerJoin('ludy_hr.salary_advance_request as r', (j) =>
-        j.onRef('r.org_id', '=', 'i.org_id').onRef('r.id', '=', 'i.request_id'),
-      )
-      .select(['i.employee_id', sql<number>`COUNT(*)::int`.as('n')])
-      .where('i.org_id', '=', ctx.orgId)
-      .where('i.legal_entity_id', '=', legalEntityId)
-      .where('i.month', '=', month)
-      .where('i.status', '=', 'scheduled')
-      .where('i.payroll_run_id', 'is', null)
-      .where('r.status', '=', 'approved')
-      .where(legalEntityScopeSql('i.legal_entity_id'))
-      .groupBy('i.employee_id')
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.payroll_adjustment_item')
-      .select(['employee_id', 'kind', sql<number>`COUNT(*)::int`.as('n')])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('month', '=', month)
-      .where('status', '=', 'approved')
-      .where('payroll_run_id', 'is', null)
-      .where(legalEntityScopeSql('legal_entity_id'))
-      .groupBy(['employee_id', 'kind'])
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.business_trip_expense')
-      .select(['employee_id', sql<number>`COUNT(*)::int`.as('n')])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('status', '=', 'approved')
-      .where('settlement_mode', '=', 'payroll')
-      .where('settlement_month', '=', month)
-      .where('payroll_run_id', 'is', null)
-      .where(legalEntityScopeSql('legal_entity_id'))
-      .groupBy('employee_id')
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.staff_expense_claim')
-      .select(['employee_id', sql<number>`COUNT(*)::int`.as('n')])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('status', '=', 'approved')
-      .where('settlement_mode', '=', 'payroll_reimbursement')
-      .where('settlement_month', '=', month)
-      .where('payroll_run_id', 'is', null)
-      .where(legalEntityScopeSql('legal_entity_id'))
-      .groupBy('employee_id')
-      .execute(),
+    loadPendingStage6bByEmployee(ctx, legalEntityId, month),
     ctx.trx
       .selectFrom('ludy_hr.recurring_allowance')
       .select([sql<number>`COUNT(*)::int`.as('n')])
@@ -818,48 +982,8 @@ async function computePayrollGuidedStateWithMeta(
     else overtimePending += Number(row.n);
   }
 
-  // Build per-employee pending Stage 6B counts (`payroll_run_id IS NULL`) from the exact same rows
-  // that feed `stage6bPendingSync`, so manual-override subtraction matches row-for-row with zero double counting.
-  const stage6bPendingByEmp = new Map<
-    string,
-    { advance: number; retroPay: number; expenseReimbursement: number; offsetDeduction: number }
-  >();
-  const ensurePendingStage6b = (empId: string) => {
-    let bucket = stage6bPendingByEmp.get(empId);
-    if (!bucket) {
-      bucket = { advance: 0, retroPay: 0, expenseReimbursement: 0, offsetDeduction: 0 };
-      stage6bPendingByEmp.set(empId, bucket);
-    }
-    return bucket;
-  };
-  let stage6bPendingSync = 0;
-  for (const row of advLegacyRows) {
-    const n = Number(row.n);
-    ensurePendingStage6b(row.employee_id).advance += n;
-    stage6bPendingSync += n;
-  }
-  for (const row of advInstRows) {
-    const n = Number(row.n);
-    ensurePendingStage6b(row.employee_id).advance += n;
-    stage6bPendingSync += n;
-  }
-  for (const row of adjPendingRows) {
-    const n = Number(row.n);
-    const bucket = ensurePendingStage6b(row.employee_id);
-    if (row.kind === 'retro_pay') bucket.retroPay += n;
-    else bucket.offsetDeduction += n;
-    stage6bPendingSync += n;
-  }
-  for (const row of tripExpRows) {
-    const n = Number(row.n);
-    ensurePendingStage6b(row.employee_id).expenseReimbursement += n;
-    stage6bPendingSync += n;
-  }
-  for (const row of staffExpRows) {
-    const n = Number(row.n);
-    ensurePendingStage6b(row.employee_id).expenseReimbursement += n;
-    stage6bPendingSync += n;
-  }
+  const stage6bPendingByEmp = pendingStage6b.byEmployee;
+  const stage6bPendingSync = pendingStage6b.total;
   const stage8cAllowances = Number(allowanceAgg?.n ?? 0);
   const attendancePayReady =
     localizationPack === 'vn' && (Boolean(attLogProbe) || Boolean(attPolicyProbe));
@@ -1014,6 +1138,7 @@ async function computePayrollGuidedStateWithMeta(
       onboardingBlockerEmployeeIds: onboardingBlockerIds,
       varianceOutlierEmployeeIds: [],
       refusedCount: 0,
+      refusedEmployeeIds: [],
       blockingRulesCount: 0,
       complianceFlaggedEmployeeIds: [],
       vnStatutoryLeakEmployeeIds: [],
@@ -1119,6 +1244,7 @@ async function computePayrollGuidedStateWithMeta(
         onboardingBlockerEmployeeIds: onboardingBlockerIds,
         onboardingMissingByEmployeeId,
         varianceOutlierEmployeeIds: [],
+        refusedEmployeeIds: [],
         complianceFlaggedEmployeeIds: [],
         vnStatutoryLeakEmployeeIds: [],
         allBriefEmployees: [],
@@ -1245,79 +1371,9 @@ async function computePayrollGuidedStateWithMeta(
 
   // Detect unsynced leave ledger entries on draft runs (respecting preserved manual overrides),
   // and count overridden lines whose value differs from the leave ledger so Step 2 review is recommended.
-  let unsyncedLeaveCount = 0;
-  let overriddenLeaveMismatchCount = 0;
-  if (isDraft && payLines.length > 0) {
-    const unpaidByEmp = new Map<string, string>();
-    const sicknessByEmp = new Map<string, string>();
-    const maternityByEmp = new Map<string, string>();
-    for (const entry of draftLeaveEntries) {
-      if (entry.kind === 'unpaid_leave') {
-        unpaidByEmp.set(entry.employee_id, formatSyncUnpaidDays(entry.days));
-      } else if (localizationPack !== 'global' && entry.approved && entry.kind === 'sickness_bhxh') {
-        sicknessByEmp.set(entry.employee_id, formatSyncBhxhDays(entry.days));
-      } else if (localizationPack !== 'global' && entry.approved && entry.kind === 'maternity_bhxh') {
-        maternityByEmp.set(entry.employee_id, formatSyncBhxhDays(entry.days));
-      }
-    }
-    for (const line of payLines) {
-      const parsedInputs = parseInputs(line.inputs);
-      const ledgerUnpaid = unpaidByEmp.get(line.employee_id);
-      // Matches `syncLeaveForDraftRunCore`: untouched/pre-deploy `false`/`'0'` lines lack `unpaidLeaveManualOverride`
-      // and must still sync; explicit manual waivers (`unpaidLeaveManualOverride: true`) and non-zero edits are preserved.
-      const hasManualUnpaidOverride =
-        ledgerUnpaid !== undefined &&
-        parsedInputs.unpaidLeaveFromLedger === false &&
-        (parsedInputs.unpaidLeaveManualOverride === true ||
-          !money(parsedInputs.unpaidLeaveDays).isZero()) &&
-        !money(parsedInputs.unpaidLeaveDays).equals(money(ledgerUnpaid));
-      const unpaidOutOfSync =
-        (!hasManualUnpaidOverride &&
-          ledgerUnpaid !== undefined &&
-          !money(parsedInputs.unpaidLeaveDays).equals(money(ledgerUnpaid))) ||
-        (ledgerUnpaid === undefined &&
-          parsedInputs.unpaidLeaveFromLedger === true &&
-          !money(parsedInputs.unpaidLeaveDays).isZero());
-
-      const ledgerSick = sicknessByEmp.get(line.employee_id);
-      // Mirrors `resolveBhxhTarget`: `sicknessBhxhFromLedger === false` (including `'0'`) is always preserved.
-      const hasManualSickOverride =
-        ledgerSick !== undefined && parsedInputs.sicknessBhxhFromLedger === false;
-      const sickOutOfSync =
-        (!hasManualSickOverride &&
-          ledgerSick !== undefined &&
-          !money(parsedInputs.sicknessBhxhDays).equals(money(ledgerSick))) ||
-        (ledgerSick === undefined &&
-          parsedInputs.sicknessBhxhFromLedger === true &&
-          !money(parsedInputs.sicknessBhxhDays).isZero());
-
-      const ledgerMat = maternityByEmp.get(line.employee_id);
-      const hasManualMatOverride =
-        ledgerMat !== undefined && parsedInputs.maternityBhxhFromLedger === false;
-      const matOutOfSync =
-        (!hasManualMatOverride &&
-          ledgerMat !== undefined &&
-          !money(parsedInputs.maternityBhxhDays).equals(money(ledgerMat))) ||
-        (ledgerMat === undefined &&
-          parsedInputs.maternityBhxhFromLedger === true &&
-          !money(parsedInputs.maternityBhxhDays).isZero());
-
-      if (unpaidOutOfSync || sickOutOfSync || matOutOfSync) {
-        unsyncedLeaveCount += 1;
-      }
-      const hasOverriddenMismatch =
-        hasManualUnpaidOverride ||
-        (hasManualSickOverride &&
-          ledgerSick !== undefined &&
-          !money(parsedInputs.sicknessBhxhDays).equals(money(ledgerSick))) ||
-        (hasManualMatOverride &&
-          ledgerMat !== undefined &&
-          !money(parsedInputs.maternityBhxhDays).equals(money(ledgerMat)));
-      if (hasOverriddenMismatch) {
-        overriddenLeaveMismatchCount += 1;
-      }
-    }
-  }
+  const { unsyncedLeaveCount, overriddenLeaveMismatchCount } = isDraft
+    ? countUnsyncedLeaveForDraftPayLines(payLines, draftLeaveEntries, localizationPack)
+    : { unsyncedLeaveCount: 0, overriddenLeaveMismatchCount: 0 };
 
   // Load any employees present on `lines` that were not in `activeEmployees` (e.g. historical/erased).
   const missingMetaEmpIds = [
@@ -1374,7 +1430,10 @@ async function computePayrollGuidedStateWithMeta(
     }
   }
 
-  const refusedCount = lines.filter((l) => l.status === 'refused').length;
+  const refusedLines = lines.filter((l) => l.status === 'refused');
+  const refusedCount = refusedLines.length;
+  const refusedEmployeeIds = [...new Set(refusedLines.map((l) => l.employee_id))];
+  const refusedEmployeeIdSet = new Set(refusedEmployeeIds);
   const rules = rulesOfLines(lines);
   const blockingRulesCount = rules.blocking.length;
   const headcount = payLines.length;
@@ -1499,7 +1558,10 @@ async function computePayrollGuidedStateWithMeta(
 
     flagsByEmp.set(line.employee_id, flags);
     if (flags.length > 0) flaggedCount += 1;
-    if (flags.some((f) => COMPLIANCE_CHECK_FLAGS.has(f))) {
+    if (
+      !refusedEmployeeIdSet.has(line.employee_id) &&
+      flags.some((f) => COMPLIANCE_CHECK_FLAGS.has(f))
+    ) {
       complianceFlaggedEmpIds.push(line.employee_id);
     }
   }
@@ -1658,6 +1720,7 @@ async function computePayrollGuidedStateWithMeta(
     onboardingBlockerEmployeeIds: onboardingBlockerIds,
     varianceOutlierEmployeeIds: varianceOutlierEmpIds,
     refusedCount,
+    refusedEmployeeIds,
     blockingRulesCount,
     complianceFlaggedEmployeeIds: complianceFlaggedEmpIds,
     vnStatutoryLeakEmployeeIds: vnStatutoryLeakEmpIds,
@@ -1824,7 +1887,7 @@ async function computePayrollGuidedStateWithMeta(
       isVarianceOutlier: varianceOutlierSet.has(row.employeeId),
       complianceFlags: flags,
       vnStatutoryLeak: vnStatutoryLeakEmpIdSet.has(row.employeeId),
-      refused: payLine?.status === 'refused',
+      refused: refusedEmployeeIdSet.has(row.employeeId),
       reasons: [...row.reasons],
     };
   });
@@ -1842,6 +1905,7 @@ async function computePayrollGuidedStateWithMeta(
       onboardingBlockerEmployeeIds: onboardingBlockerIds,
       onboardingMissingByEmployeeId,
       varianceOutlierEmployeeIds: varianceOutlierEmpIds,
+      refusedEmployeeIds,
       complianceFlaggedEmployeeIds: complianceFlaggedEmpIds,
       vnStatutoryLeakEmployeeIds: vnStatutoryLeakEmpIds,
       allBriefEmployees,
@@ -2907,6 +2971,14 @@ export const payrollGuidedBriefRead = defineQuery({
       addForbidden(dept.id);
     }
 
+    const refusedIdSet = new Set(briefMeta.refusedEmployeeIds);
+    const complianceFlaggedTotal = new Set(
+      [
+        ...briefMeta.complianceFlaggedEmployeeIds,
+        ...(runMeta.localizationPack === 'global' ? briefMeta.vnStatutoryLeakEmployeeIds : []),
+      ].filter((id) => !refusedIdSet.has(id)),
+    ).size;
+
     return {
       runId: runMeta.runId,
       legalEntityId: state.legalEntityId,
@@ -2944,10 +3016,7 @@ export const payrollGuidedBriefRead = defineQuery({
         flaggedCount: state.finalize.flaggedCount,
         onboardingBlockersTotal: state.inputs.onboardingBlockersTotal,
         varianceOutlierTotal: briefMeta.varianceOutlierEmployeeIds.length,
-        complianceFlaggedTotal: new Set([
-          ...briefMeta.complianceFlaggedEmployeeIds,
-          ...briefMeta.vnStatutoryLeakEmployeeIds,
-        ]).size,
+        complianceFlaggedTotal,
         vnStatutoryLeakTotal: briefMeta.vnStatutoryLeakEmployeeIds.length,
         missingBankCount: state.finalize.payout.missingBankCount,
         payslipReceiptsEligible: state.finalize.payslips.receipts.eligibleCount,
@@ -3025,18 +3094,630 @@ export interface GuidedPayrollTodayWatchSignals {
   } | null;
 }
 
+async function computeDraftRunTodayWatchSignal(
+  ctx: QueryContext,
+  draft: {
+    id: string;
+    legal_entity_id: string;
+    month: string;
+    currency: string;
+    localization_pack: string;
+  },
+  today: string,
+): Promise<{ count: number; hasBlocking: boolean }> {
+  const legalEntityId = draft.legal_entity_id;
+  const month = draft.month;
+  const currency = draft.currency;
+  const localizationPack: LocalizationPack =
+    draft.localization_pack === 'global' ? 'global' : 'vn';
+  const mStart = monthStart(month);
+  const mEnd = monthEnd(month);
+
+  // Batch 1: minimal signal reads ONLY (zero payslip delivery state, zero finance settlement,
+  // zero full variance breakdown/names/departments, zero full per-employee recalculation, zero ctx.openMany).
+  const [
+    timesheetRow,
+    leavePendingRow,
+    otPendingRow,
+    pendingStage6b,
+    lines,
+    activeEmployees,
+    baselineRun,
+    attPolicyProbe,
+    attLogProbe,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.timesheet_period')
+      .select(['status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', month)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.leave_request')
+      .select([sql<number>`pg_catalog.count(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('status', 'in', ['pending_l1', 'pending_final'])
+      .where('start_on', '<=', mEnd)
+      .where('end_on', '>=', mStart)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.overtime_request')
+      .select([sql<number>`pg_catalog.count(*)::int`.as('n')])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', month)
+      .where('credit_to_comp_off', '=', false)
+      .where('status', 'in', ['pending_l1', 'pending_final'])
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .executeTakeFirst(),
+    loadPendingStage6bByEmployee(ctx, legalEntityId, month),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_line')
+      .select([
+        'employee_id',
+        'employment_id',
+        'kind',
+        'status',
+        'inputs',
+        'checks',
+        'rules_used',
+        'gross',
+        'pit',
+        'net',
+        'employee_insurance',
+        'employer_insurance',
+        'union_fee',
+        sql<boolean>`CASE WHEN pg_catalog.jsonb_typeof(breakdown->'insurance'->'funds') = 'array' THEN pg_catalog.jsonb_array_length(breakdown->'insurance'->'funds') > 0 ELSE false END`.as(
+          'has_insurance_funds',
+        ),
+        sql<string | null>`breakdown->'tax'->>'mode'`.as('tax_mode'),
+        sql<number | null>`CASE WHEN pg_catalog.jsonb_typeof(breakdown->'tax'->'dependentsCounted') = 'number' THEN (breakdown->'tax'->>'dependentsCounted')::int ELSE NULL END`.as(
+          'dependents_counted',
+        ),
+        sql<string | null>`breakdown->'tax'->>'incomeAfterInsurance'`.as('tax_income_after_ins'),
+        sql<string | null>`breakdown->'tax'->>'personalDeduction'`.as('tax_personal_ded'),
+        sql<string | null>`breakdown->'tax'->>'dependentDeduction'`.as('tax_dependent_ded'),
+        sql<string | null>`breakdown->'tax'->>'pensionDeduction'`.as('tax_pension_ded'),
+        sql<unknown>`CASE WHEN pg_catalog.jsonb_typeof(breakdown->'appliedDeductionRules') = 'array' THEN breakdown->'appliedDeductionRules' ELSE NULL END`.as(
+          'applied_deduction_rules',
+        ),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', draft.id)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select([
+        'id',
+        'is_foreign',
+        'birth_date',
+        'phone',
+        'address',
+        'emergency_contact',
+        'bank_code',
+        sql<boolean>`national_id_sealed IS NOT NULL`.as('has_national_id'),
+        sql<boolean>`tax_code_sealed IS NOT NULL`.as('has_tax_code'),
+        sql<boolean>`insurance_number_sealed IS NOT NULL`.as('has_insurance_number'),
+        sql<boolean>`bank_account_sealed IS NOT NULL`.as('has_bank_account'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('erased_at', 'is', null)
+      .where((eb) => eb.or([eb('ended_on', 'is', null), eb('ended_on', '>=', mStart)]))
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run as r')
+      .select(['r.id'])
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.legal_entity_id', '=', legalEntityId)
+      .where('r.month', '<', month)
+      .where(legalEntityScopeSql('r.legal_entity_id'))
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_hr.payroll_line as l')
+            .select('l.id')
+            .whereRef('l.org_id', '=', 'r.org_id')
+            .whereRef('l.run_id', '=', 'r.id')
+            .where('l.kind', 'in', ['pay', 'adjustment']),
+        ),
+      )
+      .orderBy('r.month', 'desc')
+      .orderBy('r.id', 'asc')
+      .limit(1)
+      .executeTakeFirst(),
+    localizationPack === 'vn'
+      ? ctx.trx
+          .selectFrom('ludy_hr.attendance_bonus_policy')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('active', '=', true)
+          .where(legalEntityScopeSql('legal_entity_id'))
+          .limit(1)
+          .executeTakeFirst()
+      : Promise.resolve(undefined),
+    localizationPack === 'vn'
+      ? ctx.trx
+          .selectFrom('ludy_hr.attendance_log')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('work_date', '>=', mStart)
+          .where('work_date', '<=', mEnd)
+          .where(legalEntityScopeSql('legal_entity_id'))
+          .limit(1)
+          .executeTakeFirst()
+      : Promise.resolve(undefined),
+  ]);
+
+  const payLines = lines.filter((l) => l.kind === 'pay');
+  const payLineByEmp = new Map(payLines.map((l) => [l.employee_id, l]));
+  const payLineEmployeeIds = [...payLineByEmp.keys()];
+  const activeEmployeeIds = activeEmployees.map((e) => e.id);
+
+  // Batch 2: employment terms/docs for Stage 41 onboarding & line drift,
+  // draft leave ledger rows, grouped baseline net/refused aggregates,
+  // plus lightweight VN dependent counts / Global active deduction rules for non-structural staleness detection.
+  const [
+    empTermsRows,
+    validDocRows,
+    draftLeaveEntries,
+    baselineAggRows,
+    activeDepCountRows,
+    activeGlobalRuleRows,
+  ] = await Promise.all([
+    activeEmployeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_employment')
+          .select(['id', 'employee_id', 'contract_type', 'effective_from'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', activeEmployeeIds)
+          .orderBy('effective_from', 'asc')
+          .orderBy('id', 'asc')
+          .execute()
+      : Promise.resolve([]),
+    activeEmployeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.employee_document')
+          .select(['employee_id', 'document_kind'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', activeEmployeeIds)
+          .where('erased_at', 'is', null)
+          .where('status', '=', 'valid')
+          .where((eb) => eb.or([eb('expires_on', 'is', null), eb('expires_on', '>=', today)]))
+          .execute()
+      : Promise.resolve([]),
+    payLineEmployeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_leave_entry')
+          .select(['employee_id', 'kind', 'days', 'approved'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', payLineEmployeeIds)
+          .where('month', '=', month)
+          .where('kind', 'in', ['unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'])
+          .execute()
+      : Promise.resolve([]),
+    baselineRun
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_line')
+          .select([
+            'employee_id',
+            sql<string>`COALESCE(pg_catalog.sum(CASE WHEN status = 'calculated' AND gross IS NOT NULL THEN COALESCE(net, 0) ELSE 0 END), 0)::text`.as(
+              'net',
+            ),
+            sql<boolean>`COALESCE(pg_catalog.bool_or(status = 'refused'), false)`.as('has_refused'),
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('run_id', '=', baselineRun.id)
+          .where('kind', 'in', ['pay', 'adjustment'])
+          .groupBy('employee_id')
+          .execute()
+      : Promise.resolve([]),
+    localizationPack === 'vn' && payLineEmployeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_dependent')
+          .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', payLineEmployeeIds)
+          .where('registered_on', '<=', mEnd)
+          .where((eb) => eb.or([eb('ended_on', 'is', null), eb('ended_on', '>=', mStart)]))
+          .groupBy('employee_id')
+          .execute()
+      : Promise.resolve([]),
+    localizationPack === 'global' && payLineEmployeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.global_deduction_rule')
+          .select([
+            'id',
+            'code',
+            'label',
+            'kind',
+            'calc_mode',
+            'flat_amount',
+            'rate_pct',
+            'applies_to_all',
+            'employee_id',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('currency', '=', currency)
+          .where('active', '=', true)
+          .where(legalEntityScopeSql('legal_entity_id'))
+          .execute()
+      : Promise.resolve([]),
+  ]);
+
+  const termsAscByEmp = new Map<string, (typeof empTermsRows)[number][]>();
+  for (const t of empTermsRows) {
+    const list = termsAscByEmp.get(t.employee_id);
+    if (list) list.push(t);
+    else termsAscByEmp.set(t.employee_id, [t]);
+  }
+  const validDocsByEmp = new Map<string, Set<HrEmployeeDocumentKind>>();
+  for (const doc of validDocRows) {
+    let set = validDocsByEmp.get(doc.employee_id);
+    if (!set) {
+      set = new Set<HrEmployeeDocumentKind>();
+      validDocsByEmp.set(doc.employee_id, set);
+    }
+    set.add(doc.document_kind as HrEmployeeDocumentKind);
+  }
+  const activeDepCountByEmp = new Map<string, number>();
+  for (const depRow of activeDepCountRows) {
+    activeDepCountByEmp.set(depRow.employee_id, Number(depRow.n));
+  }
+
+  // Stage 41 onboarding payroll blockers + lightweight drift check (missing/changed/orphaned lines,
+  // VN foreign-insurance / progressive PIT dependent changes, and Global active deduction rule changes)
+  // without running per-employee payroll recalculation (`computeDraftRunStalenessCore` / `figuresOf`).
+  const eligibleTermIdByEmp = new Map<string, string>();
+  const isForeignByEmp = new Map<string, boolean>();
+  const onboardingBlockerEmpIds: string[] = [];
+  for (const emp of activeEmployees) {
+    const termForMonth = termsInForceForMonth(termsAscByEmp.get(emp.id) ?? [], month);
+    if (!termForMonth) continue;
+    eligibleTermIdByEmp.set(emp.id, termForMonth.id);
+    isForeignByEmp.set(emp.id, Boolean(emp.is_foreign));
+    const completeness = evaluateEmployeeCompleteness({
+      localizationPack,
+      erased: false,
+      contractType: (termForMonth.contract_type as HrContractType | null) ?? null,
+      hasBirthDate: emp.birth_date !== null,
+      hasPhone: emp.phone !== null && emp.phone.trim().length > 0,
+      hasAddress: emp.address !== null && emp.address.trim().length > 0,
+      hasEmergencyContact:
+        emp.emergency_contact !== null && emp.emergency_contact.trim().length > 0,
+      hasNationalId: emp.has_national_id === true,
+      hasTaxCode: emp.has_tax_code === true,
+      hasInsuranceNumber: emp.has_insurance_number === true,
+      hasBankCode: emp.bank_code !== null && emp.bank_code.trim().length > 0,
+      hasBankAccount: emp.has_bank_account === true,
+      validDocumentKinds: validDocsByEmp.get(emp.id) ?? new Set<HrEmployeeDocumentKind>(),
+    });
+    if (completeness.payrollBlockingMissing.length > 0) {
+      onboardingBlockerEmpIds.push(emp.id);
+    }
+  }
+
+  const globalMinorUnits = localizationPack === 'global' ? payrollCurrencyMinorUnits(currency) : 0;
+  let staleCount = 0;
+  for (const [empId, termId] of eligibleTermIdByEmp) {
+    const payLine = payLineByEmp.get(empId);
+    if (!payLine || payLine.employment_id !== termId) {
+      staleCount += 1;
+      continue;
+    }
+    if (payLine.status !== 'calculated') continue;
+
+    if (localizationPack === 'vn') {
+      const lineRules = Array.isArray(payLine.rules_used) ? (payLine.rules_used as RuleRef[]) : [];
+      const hasInsuranceRate = lineRules.some((r) => r.kind === 'insurance_rate');
+      if (hasInsuranceRate) {
+        const hasForeignRule = lineRules.some((r) => r.kind === 'foreign_insurance');
+        if (hasForeignRule !== Boolean(isForeignByEmp.get(empId))) {
+          staleCount += 1;
+          continue;
+        }
+      }
+      if (payLine.tax_mode === 'progressive') {
+        const currentDeps = activeDepCountByEmp.get(empId) ?? 0;
+        const storedDeps = payLine.dependents_counted ?? 0;
+        // Crossing between 0 and 1+ dependents changes `rules_used` (`pit_deduction/dependent*`) even when PIT stays 0.
+        if ((currentDeps === 0) !== (storedDeps === 0)) {
+          staleCount += 1;
+        } else if (currentDeps > storedDeps) {
+          if (safeMoney(payLine.pit).greaterThan(0)) {
+            staleCount += 1;
+          }
+        } else if (currentDeps < storedDeps) {
+          if (safeMoney(payLine.pit).greaterThan(0)) {
+            staleCount += 1;
+          } else {
+            const perDepDed =
+              storedDeps > 0 ? safeMoney(payLine.tax_dependent_ded).div(storedDeps) : money(0);
+            const newDepDed = perDepDed.mul(currentDeps);
+            const newAssessable = safeMoney(payLine.tax_income_after_ins)
+              .minus(safeMoney(payLine.tax_personal_ded))
+              .minus(newDepDed)
+              .minus(safeMoney(payLine.tax_pension_ded));
+            if (newAssessable.greaterThan(0)) {
+              staleCount += 1;
+            }
+          }
+        }
+      }
+    } else {
+      const matchingRules = activeGlobalRuleRows.filter(
+        (r) => r.applies_to_all || r.employee_id === empId,
+      );
+      const rawStored = Array.isArray(payLine.applied_deduction_rules)
+        ? (payLine.applied_deduction_rules as Array<Record<string, unknown>>)
+        : [];
+      const storedByRuleId = new Map<string, Record<string, unknown>>();
+      let storedValid = true;
+      for (const item of rawStored) {
+        if (!item || typeof item !== 'object' || typeof item.ruleId !== 'string') {
+          storedValid = false;
+          break;
+        }
+        storedByRuleId.set(item.ruleId, item);
+      }
+      const lineGross = safeMoney(payLine.gross);
+      const ruleSetChanged =
+        !storedValid ||
+        matchingRules.length !== storedByRuleId.size ||
+        matchingRules.some((rule) => {
+          const stored = storedByRuleId.get(rule.id);
+          if (!stored) return true;
+          if (
+            stored.code !== rule.code ||
+            stored.label !== rule.label ||
+            stored.kind !== rule.kind ||
+            stored.calcMode !== rule.calc_mode
+          ) {
+            return true;
+          }
+          const expectedAmount =
+            rule.calc_mode === 'flat'
+              ? safeMoney(rule.flat_amount).toDecimalPlaces(globalMinorUnits)
+              : lineGross
+                  .times(safeMoney(rule.rate_pct))
+                  .div(100)
+                  .toDecimalPlaces(globalMinorUnits);
+          return !safeMoney(stored.amount).equals(expectedAmount);
+        });
+      if (ruleSetChanged) {
+        staleCount += 1;
+      }
+    }
+  }
+  for (const empId of payLineByEmp.keys()) {
+    if (!eligibleTermIdByEmp.has(empId)) {
+      staleCount += 1;
+    }
+  }
+
+  let draftPaidStage6bPending = 0;
+  let skippedStage6bPendingItems = 0;
+  let hasStoredAttendanceInputs = false;
+  for (const line of payLineByEmp.values()) {
+    const parsedLineInputs = parseInputs(line.inputs);
+    if (
+      parsedLineInputs.attendanceWorkedDays != null ||
+      parsedLineInputs.attendanceBonusFromPolicy === true
+    ) {
+      hasStoredAttendanceInputs = true;
+    }
+    const pendingEmp = pendingStage6b.byEmployee.get(line.employee_id);
+    if (!pendingEmp) continue;
+    draftPaidStage6bPending +=
+      pendingEmp.advance +
+      pendingEmp.retroPay +
+      pendingEmp.expenseReimbursement +
+      pendingEmp.offsetDeduction;
+    if (
+      pendingEmp.advance > 0 &&
+      !shouldSyncStage6bField(parsedLineInputs.advanceFromRequests, parsedLineInputs.advance)
+    ) {
+      skippedStage6bPendingItems += pendingEmp.advance;
+    }
+    if (
+      pendingEmp.retroPay > 0 &&
+      !shouldSyncStage6bField(parsedLineInputs.retroPayFromAdjustments, parsedLineInputs.retroPay)
+    ) {
+      skippedStage6bPendingItems += pendingEmp.retroPay;
+    }
+    if (
+      pendingEmp.expenseReimbursement > 0 &&
+      !shouldSyncStage6bField(
+        parsedLineInputs.expenseReimbursementFromExpenses,
+        parsedLineInputs.expenseReimbursement,
+      )
+    ) {
+      skippedStage6bPendingItems += pendingEmp.expenseReimbursement;
+    }
+    if (
+      pendingEmp.offsetDeduction > 0 &&
+      !shouldSyncStage6bField(
+        parsedLineInputs.offsetFromAdjustments,
+        parsedLineInputs.offsetDeduction,
+      )
+    ) {
+      skippedStage6bPendingItems += pendingEmp.offsetDeduction;
+    }
+  }
+  const actionableStage6bPendingSync = Math.max(
+    0,
+    draftPaidStage6bPending - skippedStage6bPendingItems,
+  );
+
+  const eligibleEmployeeIds = [...eligibleTermIdByEmp.keys()];
+  const needsAttendancePayCheck =
+    localizationPack === 'vn' &&
+    payLines.length > 0 &&
+    (Boolean(attPolicyProbe) || Boolean(attLogProbe) || hasStoredAttendanceInputs);
+  const [unsyncedCommissions, unsyncedAttendancePayCount] = await Promise.all([
+    currency.toUpperCase() === 'VND' && eligibleEmployeeIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.commission_statement_line')
+          .select([sql<number>`pg_catalog.count(*)::int`.as('n')])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('period_month', '=', month)
+          .where('status', '=', 'approved')
+          .where('payroll_run_id', 'is', null)
+          .where('employee_id', 'in', eligibleEmployeeIds)
+          .where(legalEntityScopeSql('legal_entity_id'))
+          .executeTakeFirst()
+          .then((row) => Number(row?.n ?? 0))
+      : Promise.resolve(0),
+    needsAttendancePayCheck
+      ? countUnsyncedAttendancePayLinesCore(ctx, draft.id)
+      : Promise.resolve(0),
+  ]);
+
+  const { unsyncedLeaveCount } = countUnsyncedLeaveForDraftPayLines(
+    payLines,
+    draftLeaveEntries,
+    localizationPack,
+  );
+
+  // Fold current & baseline net per employee for exact >= 20% variance outliers + refused lines.
+  const currentNetByEmp = new Map<string, DecimalValue>();
+  const currentRefusedEmpIds = new Set<string>();
+  const varianceEmpIdSet = new Set<string>();
+  for (const line of lines) {
+    if (line.kind !== 'pay' && line.kind !== 'adjustment') continue;
+    varianceEmpIdSet.add(line.employee_id);
+    if (line.status === 'refused') {
+      currentRefusedEmpIds.add(line.employee_id);
+      continue;
+    }
+    if (line.status === 'calculated' && line.gross !== null) {
+      currentNetByEmp.set(
+        line.employee_id,
+        (currentNetByEmp.get(line.employee_id) ?? money(0)).plus(safeMoney(line.net)),
+      );
+    }
+  }
+
+  const baselineNetByEmp = new Map<string, DecimalValue>();
+  const baselineRefusedEmpIds = new Set<string>();
+  for (const bRow of baselineAggRows) {
+    varianceEmpIdSet.add(bRow.employee_id);
+    baselineNetByEmp.set(bRow.employee_id, safeMoney(bRow.net));
+    if (bRow.has_refused) baselineRefusedEmpIds.add(bRow.employee_id);
+  }
+
+  const hasBaselineRun = baselineRun !== undefined;
+  const varianceOutlierEmpIds: string[] = [];
+  for (const empId of varianceEmpIdSet) {
+    if (currentRefusedEmpIds.has(empId) || baselineRefusedEmpIds.has(empId)) {
+      varianceOutlierEmpIds.push(empId);
+      continue;
+    }
+    if (!hasBaselineRun) continue;
+    const baseNet = baselineNetByEmp.get(empId) ?? money(0);
+    if (baseNet.isZero()) continue;
+    const currNet = currentNetByEmp.get(empId) ?? money(0);
+    const deltaNet = currNet.minus(baseNet);
+    if (deltaNet.abs().mul(100).greaterThanOrEqualTo(baseNet.abs().mul(20))) {
+      varianceOutlierEmpIds.push(empId);
+    }
+  }
+
+  // Compliance blockers: refused lines, unconfirmed blocking rules, non-refused compliance flags,
+  // and Global Mode VN statutory leak guard.
+  const refusedLines = lines.filter((l) => l.status === 'refused');
+  const refusedCount = refusedLines.length;
+  const refusedEmployeeIds = [...new Set(refusedLines.map((l) => l.employee_id))];
+  const refusedEmployeeIdSet = new Set(refusedEmployeeIds);
+  const blockingRulesCount = listRulesUsed(
+    payLines
+      .filter((l) => l.status === 'calculated')
+      .map((l) => ({
+        rulesUsed: Array.isArray(l.rules_used) ? (l.rules_used as RuleRef[]) : [],
+      })),
+    PAYROLL_RULES,
+  ).commentary.length;
+
+  const complianceFlaggedEmpIds: string[] = [];
+  for (const line of payLines) {
+    if (refusedEmployeeIdSet.has(line.employee_id)) continue;
+    const lineChecks = checksOf(line.checks);
+    const minimum = lineChecks.find((c) => c.id === 'minimum_wage');
+    const hasNonRefusedComplianceFlag =
+      lineChecks.some(
+        (c) =>
+          (c.id === 'minimum_wage' || c.id === 'deduction_cap' || c.id === 'overtime_cap') &&
+          !c.ok,
+      ) ||
+      (minimum !== undefined && line.net !== null && money(line.net).lessThan(money(minimum.limit)));
+    if (hasNonRefusedComplianceFlag) {
+      complianceFlaggedEmpIds.push(line.employee_id);
+    }
+  }
+
+  const vnLeakEmpIdSet = new Set<string>();
+  if (localizationPack === 'global') {
+    for (const line of lines) {
+      if (hasVnStatutoryLeak(line)) {
+        vnLeakEmpIdSet.add(line.employee_id);
+      }
+    }
+  }
+
+  const timesheetStatus: HrGuidedTimesheetState = timesheetRow
+    ? (timesheetRow.status as HrGuidedTimesheetState)
+    : 'unopened';
+  const checks = evaluateGuidedPayrollChecks({
+    localizationPack,
+    currency,
+    runStatus: 'draft',
+    timesheetStatus,
+    leavePending: Number(leavePendingRow?.n ?? 0),
+    overtimePending: Number(otPendingRow?.n ?? 0),
+    stage6bPendingSync: actionableStage6bPendingSync,
+    unsyncedCommissions,
+    unsyncedLeaveCount,
+    unsyncedAttendancePayCount,
+    staleCount,
+    onboardingBlockersTotal: onboardingBlockerEmpIds.length,
+    onboardingBlockerEmployeeIds: onboardingBlockerEmpIds,
+    varianceOutlierEmployeeIds: varianceOutlierEmpIds,
+    refusedCount,
+    refusedEmployeeIds,
+    blockingRulesCount,
+    complianceFlaggedEmployeeIds: complianceFlaggedEmpIds,
+    vnStatutoryLeakEmployeeIds: [...vnLeakEmpIdSet],
+    aliasByEmployeeId: new Map(),
+  });
+
+  const count = checks.reduce((sum, c) => sum + c.count, 0);
+  const hasBlocking = checks.some((c) => c.severity === 'block');
+  return { count, hasBlocking };
+}
+
 /**
  * Loads Stage 42 content-free Vy guided payroll watch signals for `hr.today` (#12351).
  * Strictly owner/admin scoped via `legalEntityScopeSql`, zero `ctx.openMany` unsealing,
+ * uses a lightweight draft watch-signal loader (no full payslip/staleness/variance recomputation),
  * and returns counts/month/runId ONLY (zero employee names, zero salary amounts, zero PII).
  */
 export async function loadGuidedPayrollTodayWatchSignals(
   ctx: QueryContext,
 ): Promise<GuidedPayrollTodayWatchSignals> {
+  const today = vietnamDay(new Date());
   const [draftRuns, unpublishedRow] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'month'])
+      .select(['id', 'legal_entity_id', 'month', 'currency', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .where('status', '=', 'draft')
       .where(legalEntityScopeSql('legal_entity_id'))
@@ -3082,20 +3763,8 @@ export async function loadGuidedPayrollTodayWatchSignals(
 
   let readyToReview: GuidedPayrollTodayWatchSignals['readyToReview'] = null;
   for (const draft of draftRuns) {
-    const { state } = await computePayrollGuidedStateWithMeta(ctx, { runId: draft.id });
-    const unsynced = state.variance.checks.find((c) => c.code === 'guided_unsynced_inputs');
-    const onboarding = state.variance.checks.find(
-      (c) => c.code === 'guided_onboarding_payroll_blockers',
-    );
-    const variance = state.variance.checks.find((c) => c.code === 'guided_variance_outlier');
-    const compliance = state.variance.checks.find((c) => c.code === 'guided_compliance_blockers');
-    const count =
-      (unsynced?.count ?? 0) +
-      (onboarding?.count ?? 0) +
-      (variance?.count ?? 0) +
-      (compliance?.count ?? 0);
+    const { count, hasBlocking } = await computeDraftRunTodayWatchSignal(ctx, draft, today);
     if (count > 0) {
-      const hasBlocking = state.variance.checks.some((c) => c.severity === 'block');
       if (hasBlocking) {
         readyToReview = { runId: draft.id, month: draft.month, count, hasBlocking: true };
         break;
