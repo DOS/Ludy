@@ -11,6 +11,7 @@ import { useLegalEntity } from '../../components/entity-switcher.tsx';
 import { GlobalBooksSettingsCard } from '../../components/finance/global-books-settings-card.tsx';
 import { AccountingPartnerSettingsCard } from '../../components/finance/accounting-partner-settings-card.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
+import { ConversationFaqCard } from '../../components/conversation-faq-card.tsx';
 import { ConversationRoutingCard } from '../../components/conversation-routing-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
 import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
@@ -205,7 +206,7 @@ export function SettingsAppsPage() {
 // Bán hàng (lean nav F9, #4799): the pages Bán hàng, Báo giá and Lịch hẹn in one, as three collapsible sections. The first the person can open starts open; a link to a card (#fragment) opens the section that holds it. The sales
 // process and the quotes are owners' and admins', with the crm module (the wake rules also with social); the member's own working hours and the booking pages' event types (crm) are everyone's.
 const SALES_SECTION_CARDS = {
-  sales: [SETTINGS_CARD.salesProcess, 'conversation-routing', 'whatsapp-templates'],
+  sales: [SETTINGS_CARD.salesProcess, 'conversation-faq', 'conversation-routing', 'whatsapp-templates'],
   customFields: [SETTINGS_CARD.crmCustomFields],
   quotes: [SETTINGS_CARD.quoteSettings],
   bookings: [SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes],
@@ -243,6 +244,8 @@ export function SettingsSalesPage() {
                 <EngageWakeRulesCard key={`engage-wake-rules:${org.slug}`} />
                 {/* One fixed away message outside working hours (#6830, owner decision 2026-12-06): Messenger and Zalo OA only, text approved once by owner/admin. */}
                 <AwayAutoReplyCard key={`away-auto-reply:${org.slug}`} />
+                {/* Owner-approved fixed keyword/FAQ auto-replies and Uy/Dy weekly repeated-question mining (#12306, Wave E4). */}
+                <ConversationFaqCard key={`conversation-faq:${org.slug}`} />
                 {/* Opt-in deterministic Inbox smart routing, team auto-assignment rules, overdue-reply threshold, and Uy workload bottleneck digest (#12124, Wave D4). */}
                 <ConversationRoutingCard key={`conversation-routing:${org.slug}`} members={org.members} />
                 {/* Fixed Zalo OA share-info card copy (#8183, owner decision 2026-12-12): owner-configured title & subtitle for Decree 13 consent capture. */}

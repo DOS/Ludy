@@ -260,7 +260,7 @@ export interface KernelAdapters {
   // The AI invoice reader; null runs without AI (e-invoice XML still works, PDF and images do not).
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
-  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'draftLandingPage'>>) | null;
+  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'draftLandingPage'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, dynamic segment filters, and sequence funnel summaries (Email plan E9, #546, #8770, #8944, #8946, #10762); null runs without AI drafting.
   emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
@@ -271,7 +271,7 @@ export interface KernelAdapters {
   // Uy's campaign reply opt-out classifier (#9834); null uses deterministic keyword detection only.
   emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Vy's reply drafts for the conversation core (CV8, #2310) and Dy's attachment summaries (#9833) through the same endpoint; null runs without AI.
-  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment'>>) | null;
+  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions'>>) | null;
   // Vy's daily brief on Home (#2383) through the same endpoint; null: Home shows the plain template.
   today?: Pick<TodayWriter, 'brief'> | null;
   // Vy's "Tuần này" on Home (#3257) through the same endpoint; null: Home shows the template built from the figures.
@@ -2007,6 +2007,7 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.draftLandingPage ? { draftLandingPage: writer.draftLandingPage.bind(writer) } : {}),
     ...(writer.suggestLabels ? { suggestLabels: writer.suggestLabels.bind(writer) } : {}),
     ...(writer.analyzeInboxBottlenecks ? { analyzeInboxBottlenecks: writer.analyzeInboxBottlenecks.bind(writer) } : {}),
+    ...(writer.mineFaqSuggestions ? { mineFaqSuggestions: writer.mineFaqSuggestions.bind(writer) } : {}),
     ...(store && describe
       ? { describeStored: async (file, mime, language, maxChars) => describe({ image: await readVerified(store, file, file.sizeBytes), mime, language, maxChars: maxChars ?? null }) }
       : {}),

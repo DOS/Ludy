@@ -310,7 +310,7 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
       {
         orderPaymentReminderWords: async () => {
           aiCalled += 1;
-          return { kind: 'ok', words: { lead: 'Da em gui don hang a.', closing: 'Cam on anh/chi a.' } };
+          return { kind: 'words', words: { lead: 'Da em gui don hang a.', closing: 'Cam on anh/chi a.' } };
         },
       },
       new DraftBudget(),

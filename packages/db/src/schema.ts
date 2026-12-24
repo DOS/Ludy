@@ -1956,6 +1956,30 @@ export type ConversationRoutingRuleTable = Refine<
   }
 >;
 export type ConversationRoutingCursorTable = G.KernelConversationRoutingCursorTable;
+// Inbox owner-approved fixed keyword/FAQ auto-replies and Uy/Dy weekly repeated-question mining (#12306, Wave E4).
+export const CONVERSATION_FAQ_MATCH_MODES = ['contains', 'exact'] as const;
+export const CONVERSATION_FAQ_TEMPLATE_KEYS = ['hours', 'address', 'shipping', 'pricing'] as const;
+export const CONVERSATION_FAQ_SUGGESTION_COWORKERS = ['uy', 'dy'] as const;
+export const CONVERSATION_FAQ_SUGGESTION_SOURCES = ['deterministic', 'ai'] as const;
+export const CONVERSATION_FAQ_SUGGESTION_STATUSES = ['pending', 'approved', 'dismissed'] as const;
+export const MESSAGE_AUTO_REPLY_KINDS = ['away', 'faq'] as const;
+export type ConversationFaqRuleTable = Refine<
+  G.KernelConversationFaqRuleTable,
+  {
+    match_mode: Generated<(typeof CONVERSATION_FAQ_MATCH_MODES)[number]>;
+    template_key: (typeof CONVERSATION_FAQ_TEMPLATE_KEYS)[number] | null;
+  }
+>;
+export type ConversationFaqHitTable = G.KernelConversationFaqHitTable;
+export type ConversationFaqSuggestionTable = Refine<
+  G.KernelConversationFaqSuggestionTable,
+  {
+    coworker: (typeof CONVERSATION_FAQ_SUGGESTION_COWORKERS)[number];
+    source: Generated<(typeof CONVERSATION_FAQ_SUGGESTION_SOURCES)[number]>;
+    match_mode: Generated<(typeof CONVERSATION_FAQ_MATCH_MODES)[number]>;
+    status: Generated<(typeof CONVERSATION_FAQ_SUGGESTION_STATUSES)[number]>;
+  }
+>;
 export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
 export const MESSAGE_AUTHOR_KINDS = ['contact', 'member', 'system'] as const;
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
@@ -1990,6 +2014,7 @@ export type ConversationMessageTable = Refine<
     hide_request: (typeof MESSAGE_HIDE_REQUESTS)[number] | null;
     template_kind: ColumnType<(typeof MESSAGE_TEMPLATE_KINDS)[number] | null, (typeof MESSAGE_TEMPLATE_KINDS)[number] | null, G.NotGranted>;
     reply_assist_mode: ColumnType<(typeof REPLY_ASSIST_MODES)[number] | null, (typeof REPLY_ASSIST_MODES)[number] | null, G.NotGranted>;
+    auto_reply_kind: ColumnType<(typeof MESSAGE_AUTO_REPLY_KINDS)[number] | null, (typeof MESSAGE_AUTO_REPLY_KINDS)[number] | null, G.NotGranted>;
   }
 >;
 // A customer's media attachment of a message (#2357, #9833): pending while only the platform's address/ref is known,
@@ -5383,6 +5408,9 @@ type Refined = Tables<{
   'ludy_kernel.conversation_attachment': ConversationAttachmentTable;
   'ludy_kernel.conversation_composing': ConversationComposingTable;
   'ludy_kernel.conversation_draft': ConversationDraftTable;
+  'ludy_kernel.conversation_faq_hit': ConversationFaqHitTable;
+  'ludy_kernel.conversation_faq_rule': ConversationFaqRuleTable;
+  'ludy_kernel.conversation_faq_suggestion': ConversationFaqSuggestionTable;
   'ludy_kernel.conversation_note': ConversationNoteTable;
   'ludy_kernel.conversation_routing_cursor': ConversationRoutingCursorTable;
   'ludy_kernel.conversation_routing_rule': ConversationRoutingRuleTable;
