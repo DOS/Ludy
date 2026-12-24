@@ -300,6 +300,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/projects/portal/site-log/photo':
+    'public Projects client portal daily site log photo binary fetch (#12301, Wave 39B Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP and per-token-hash rate limits plus bounded concurrency before bodyLimit, verifies portal_visible = true site log photo ownership via ludy_projects.portal_site_log_photo_meta, and streams isolated BlobStore bytes with attachment CSP, nosniff, no-store, no-referrer, and noindex headers',
   '/api/order/view':
     'public Sales Order tracking and payment page JSON read (#12303, Wave E1 Step 0): POST JSON with 43-char 256-bit capability token in body only (never URL), per-IP rate limit, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, no-store, no-referrer, and noindex headers, returning only order summary, lines, VietQR/bank payment info, and shipment tracking status with zero buyer or recipient PII',
   '/api/order/logo':
@@ -446,6 +448,15 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     ]);
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => proofPaths.has(r.path));
     expect(registered.length).toBe(3);
+    for (const route of registered) {
+      expect(route.method, `${route.path} must be POST-only, found ${route.method}`).toBe('POST');
+    }
+  });
+
+  it('keeps /api/projects/portal/site-log/photo POST-only once registered (#12301)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter(
+      (r) => r.path === '/api/projects/portal/site-log/photo',
+    );
     for (const route of registered) {
       expect(route.method, `${route.path} must be POST-only, found ${route.method}`).toBe('POST');
     }
@@ -668,6 +679,9 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/projects/proofs/pinLinkTask'],
       ['POST', '/api/rpc/projects/proofs/decide'],
       ['POST', '/api/rpc/projects/proofs/archive'],
+      // Projects Daily Site Logs (Wave 39B Step 0, #12301): authenticated photo upload and download stay closed to extension tokens.
+      ['POST', `/api/projects/${UUID}/site-logs/${UUID}/photos`],
+      ['GET', `/api/projects/site-logs/photos/${UUID}`],
       ['GET', `/api/meetings/${UUID}/audio`],
       ['GET', `/api/meetings/${UUID}/video`],
       ['GET', `/api/files/${UUID}`],

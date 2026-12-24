@@ -232,6 +232,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/p/:slug': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_view gate org_app_on + entitlement -> opaque 404)' },
   '/p/:slug/submit': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_submit gate org_app_on + entitlement -> opaque 404)' },
   '/p/:slug/img/:file': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_file gate org_app_on + entitlement -> opaque 404)' },
+  // #12301 (Projects Wave 39B Step 0): pending Slice 1 PR moves this Client Portal daily site log photo route from 'pending' to 'sql'.
+  '/api/projects/portal/site-log/photo': { app: 'projects', gate: 'pending', why: '#12301 (Wave 39B Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_site_log_photo_meta gate org_app_on + entitlement -> opaque 404)' },
   // #12303 (Wave E1, Step 0): public Sales Order tracking and payment routes gated via publicPageAllowed + SQL definers in Step 1.
   '/api/order/view': { app: 'crm', gate: 'pending', why: '#12303 (Wave E1 Step 0: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_view gate org_app_on(crm) + entitlement -> opaque 404 in Step 1)' },
   '/api/order/logo': { app: 'crm', gate: 'pending', why: '#12303 (Wave E1 Step 0: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_logo gate org_app_on(crm) + entitlement -> opaque 404 in Step 1)' },

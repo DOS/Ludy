@@ -259,6 +259,10 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
+  // #12306 (Wave E4, Step 0): org-scoped deterministic Inbox FAQ auto-reply rules, per-conversation/rule cooldown hit log, and tainted Uy/Dy repeated-question suggestions (user/system read; owner/admin or system write). Land before their migration.
+  'ludy_kernel.conversation_faq_hit',
+  'ludy_kernel.conversation_faq_rule',
+  'ludy_kernel.conversation_faq_suggestion',
   // #12196 (Phase A2, Step 0 #12197 -> Step 1): ludy_kernel.member_nav_prefs graduated to active RLS checks.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): external_mcp_action_proposal, external_mcp_server, external_mcp_server_secret (MACHINERY), and external_mcp_tool graduated to active RLS checks.
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
@@ -295,6 +299,9 @@ const PENDING_TABLES = new Set<string>([
   // #11763 Step 0 (#11746) -> Slice 1 (Wave 37A): ludy_projects.project_budget_line graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #11829 Step 0 (#11799) -> Slice 1 (Wave 37C): ludy_projects.project_snag and ludy_projects.project_warranty graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_warranty).
   // #12078 Step 0 (#12051) -> Slice 1 (Wave 38A): ludy_projects.project_deliverable_proof, project_deliverable_proof_revision, and project_deliverable_proof_pin graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
+  // #12301 (Projects Wave 39B Step 0): daily site logs and before/after site log photos under #2604 project_visibility + user/system read + briefing_sealed_closed. Land before their tables.
+  'ludy_projects.project_site_log',
+  'ludy_projects.project_site_log_photo',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -456,6 +463,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.conversation_attachment', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_composing', () => 'false'], // Per member.
   ['ludy_kernel.conversation_draft', () => 'false'], // Per member.
+  ['ludy_kernel.conversation_faq_hit', () => 'false'], // Inbox FAQ auto-reply cooldown log (#12306); read in user and system contexts only, agent contexts read none.
+  ['ludy_kernel.conversation_faq_rule', () => 'false'], // Inbox owner-approved fixed FAQ auto-reply rules (#12306); read in user and system contexts only, agent contexts read none.
+  ['ludy_kernel.conversation_faq_suggestion', () => 'false'], // Inbox Uy/Dy weekly repeated-question FAQ suggestions (#12306); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.conversation_identity', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
@@ -585,6 +595,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_meta_field_value', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_site_log', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-project daily site logs, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_site_log_photo', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-site-log before/after progress photos, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_snag', () => 'false'], // Projects Wave 37C Step 0 (#11799); per-project defect snags, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_field_value', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
@@ -1009,6 +1021,9 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.conversation_faq_hit',
+  'ludy_kernel.conversation_faq_rule',
+  'ludy_kernel.conversation_faq_suggestion',
   'ludy_kernel.conversation_routing_cursor',
   'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
@@ -1041,6 +1056,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
   'ludy_projects.project_saved_view',
+  'ludy_projects.project_site_log',
+  'ludy_projects.project_site_log_photo',
   'ludy_projects.project_snag',
   'ludy_projects.project_task_field_value',
   'ludy_projects.project_task_label',
@@ -1085,6 +1102,9 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.conversation_faq_hit',
+  'ludy_kernel.conversation_faq_rule',
+  'ludy_kernel.conversation_faq_suggestion',
   'ludy_kernel.conversation_routing_cursor',
   'ludy_kernel.conversation_routing_rule',
   'ludy_kernel.external_mcp_server',
@@ -1095,6 +1115,9 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_faq_hit', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_faq_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.conversation_faq_suggestion', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_routing_cursor', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_routing_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.external_mcp_server', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1127,6 +1150,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_meta_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_site_log', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_site_log_photo', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_snag', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
@@ -1863,6 +1888,18 @@ const projectsDeliverableProofRevisionRow = (
     uploaded_by: o.owner,
   };
 };
+const projectsSiteLogRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  log_date: '2026-12-23',
+  title: 'RLS matrix daily site log',
+  summary: 'RLS matrix daily site log summary',
+  weather: 'sunny',
+  status: 'draft',
+  portal_visible: 'false',
+  created_by: o.owner,
+});
 const projectsTaskSetup = (o: { id: string; owner: string }) => {
   const project = projectsProjectRow(o);
   const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix task', source: 'human', created_by_type: 'user' };
@@ -7718,6 +7755,79 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #12306 (Wave E4, Step 0): per-conversation/rule FAQ auto-reply firing log for 24h per-rule and global cooldown guards (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_faq_hit': {
+    make: (o) => {
+      const connection = channelConnectionRow(o);
+      const thread = randomUUID();
+      const ruleId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
+          {
+            table: 'ludy_kernel.conversation_faq_rule',
+            values: {
+              org_id: o.id,
+              id: ruleId,
+              name: `FAQ rule ${tag()}`,
+              priority: 100,
+              enabled: 'false',
+              match_mode: 'contains',
+              keywords: '{gia}',
+              reply_text: 'Shop se gui bang gia ngay.',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          conversation_id: thread,
+          rule_id: ruleId,
+        },
+      };
+    },
+  },
+  // #12306 (Wave E4, Step 0): org-scoped deterministic owner-approved fixed FAQ auto-reply rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_faq_rule': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `FAQ rule ${tag()}`,
+        priority: 100,
+        enabled: 'false',
+        match_mode: 'contains',
+        keywords: '{gia,"bao nhieu"}',
+        reply_text: 'Cam on ban da nhan tin. Shop se gui bang gia ngay.',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // #12306 (Wave E4, Step 0): org-scoped tainted Uy/Dy weekly repeated-question FAQ suggestions awaiting owner/admin review (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.conversation_faq_suggestion': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        coworker: 'uy',
+        source: 'deterministic',
+        cluster_key: `cluster-${tag()}`,
+        title: `Repeated question ${tag()}`,
+        sample_count: 3,
+        keywords: '{"phi ship","giao hang"}',
+        match_mode: 'contains',
+        draft_reply_text: 'Phi giao hang noi thanh tu 20.000d.',
+        tainted: 'true',
+        status: 'pending',
+        window_start: '2026-12-01T00:00:00Z',
+        window_end: '2026-12-08T00:00:00Z',
+      },
+    }),
+  },
   // Who wrote: the platform's id for the person, once per provider; a party is linked by a person, never by the intake.
   'ludy_kernel.conversation_identity': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), provider: 'sandbox', external_user_id: `rls-${tag()}`, display_name: 'RLS matrix commenter' } }),
@@ -10431,6 +10541,47 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           view_mode: 'board',
           filters: '{}',
           shared: 'true',
+        },
+      };
+    },
+  },
+  // Projects Wave 39B Step 0 (#12301): per-project daily site log under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_site_log': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix daily site log updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsSiteLogRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 39B Step 0 (#12301): per-site-log before/after progress photo under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_site_log_photo': {
+    update: { set: 'caption = caption', blindSet: "caption = 'RLS matrix site log photo updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const siteLog = projectsSiteLogRow(o, project.id);
+      const id = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_site_log', values: siteLog },
+        ],
+        row: {
+          org_id: o.id,
+          id,
+          project_id: project.id,
+          site_log_id: siteLog.id,
+          photo_kind: 'progress',
+          caption: 'RLS matrix site log photo',
+          filename: 'site-log-photo.png',
+          content_type: 'image/png',
+          size_bytes: 1024,
+          sha256: hex64(),
+          storage_key: `projects/${o.id}/${id}`,
+          portal_visible: 'false',
+          uploaded_by: o.owner,
         },
       };
     },
@@ -14232,6 +14383,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('tool_name' in baseRow ? { tool_name: `tool_${tag()}` } : {}),
               ...('server_url' in baseRow ? { server_url: `https://mcp-${tag()}.example.com/v1` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
+              ...('cluster_key' in baseRow ? { cluster_key: `cluster-${tag()}` } : {}),
               ...('seq_no' in baseRow
                 ? (() => {
                     const nextSeq = ++freshSeqNo;
@@ -14263,6 +14415,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...(table === 'ludy_projects.project_deliverable_proof' && 'code' in baseRow ? { code: `PRF-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` } : {}),
               ...(table === 'ludy_projects.project_deliverable_proof_revision' && 'revision_no' in baseRow ? { revision_no: ++freshSeqNo } : {}),
               ...(table === 'ludy_projects.project_deliverable_proof_pin' && 'pin_no' in baseRow ? { pin_no: ++freshSeqNo } : {}),
+              ...(table === 'ludy_projects.project_site_log' && 'log_date' in baseRow
+                ? { log_date: new Date(Date.UTC(2026, 0, 1 + ++freshSeqNo)).toISOString().slice(0, 10) }
+                : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),

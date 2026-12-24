@@ -71,6 +71,18 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): ludy_email.provider_account_webhook_lookup and provider_event_enqueue graduated to CHECKED below.
   // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.portal_proof_{file,pin_create,decide} graduated to CHECKED below.
   // #12123 (Wave D3 campaign landing pages, graduated from Step 0 #12131): ludy_social.landing_page_{view,file,submit} graduated to CHECKED below.
+  // #12301 (Projects Wave 39B Step 0): Client Portal daily site log photo metadata public definer enforcing org_app_on(org_id, 'projects') + publicPageAllowed in projects-portal.ts.
+  {
+    fn: 'ludy_projects.portal_site_log_photo_meta(text,uuid,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12301 (Wave 39B Step 0: Client Portal daily site log photo metadata definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, and publicPageAllowed in projects-portal.ts)',
+    expires: '2027-07-31',
+  },
   // #12303 (Wave E1 Step 0): public Sales Order tracking and payment link view and logo definers enforcing org_app_on(org_id, 'crm') + publicPageAllowed in order-link.ts.
   {
     fn: 'ludy_crm.sales_order_link_view(text)',

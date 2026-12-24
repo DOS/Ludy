@@ -72,6 +72,7 @@ import { InstallmentScheduleCard } from '../components/sign/installment-schedule
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
 import { SignQuickFollowUpCard } from '../components/sign/SignQuickFollowUpCard.tsx';
+import { SignAuditTimelinePanel } from '../components/sign/SignAuditTimelinePanel.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
   SignerPanel,
@@ -88,11 +89,16 @@ import type {
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { BusinessHoursSendPanel } from '../components/sign/business-hours-send-panel.tsx';
 import { PreSendReadinessCard } from '../components/sign/pre-send-readiness-card.tsx';
+import { SignSendPreflightChecklist } from '../components/sign/SignSendPreflightChecklist.tsx';
+import {
+  buildSendPreflightChecks,
+  planSendPreflightJump,
+  type SendPreflightJumpTarget,
+} from '../features/sign/send-preflight.ts';
 import type { PreSendJumpTarget } from '../lib/sign-presend-validator.ts';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
 import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
-import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { Empty, ErrorText, isEmailAddress, ListSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -2084,6 +2090,101 @@ export function SignEnvelopeDetailPage() {
         fields: draftFields,
       })
     : 'NOT_INSPECTED';
+
+  const [sendPreflightNowMs, setSendPreflightNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (sendDialogOpen) {
+      setSendPreflightNowMs(Date.now());
+    }
+  }, [sendDialogOpen]);
+
+  const effectivePreflightExpiresAt = dirtyMetaFields.has('expiresAt')
+    ? fromDatetimeLocalValue(expiresAtInput)
+    : (envelope?.expiresAt ?? null);
+  const effectivePreflightAutoRemindExpiry = dirtyMetaFields.has('autoRemindBeforeExpiry')
+    ? autoRemindInput
+    : (envelope?.autoRemindBeforeExpiry ?? false);
+  const sendPreflightInput = useMemo(
+    () => ({
+      signers,
+      fields: draftFields,
+      expiresAt: effectivePreflightExpiresAt,
+      deposit: detailQuery.data?.deposit ?? null,
+      reminder: {
+        autoRemindBeforeExpiry: effectivePreflightAutoRemindExpiry,
+        autoRemindCadenceEnabled: envelope?.autoRemindCadenceEnabled ?? false,
+        reminderFirstDays: envelope?.reminderFirstDays ?? null,
+        reminderRepeatDays: envelope?.reminderRepeatDays ?? null,
+        reminderMaxCount: envelope?.reminderMaxCount ?? null,
+      },
+    }),
+    [
+      signers,
+      draftFields,
+      effectivePreflightExpiresAt,
+      detailQuery.data?.deposit,
+      effectivePreflightAutoRemindExpiry,
+      envelope?.autoRemindCadenceEnabled,
+      envelope?.reminderFirstDays,
+      envelope?.reminderRepeatDays,
+      envelope?.reminderMaxCount,
+    ],
+  );
+  const sendPreflightReport = useMemo(
+    () =>
+      buildSendPreflightChecks({
+        ...sendPreflightInput,
+        nowMs: sendPreflightNowMs,
+      }),
+    [sendPreflightInput, sendPreflightNowMs],
+  );
+
+  const handleJumpToSendPreflightFix = (target: SendPreflightJumpTarget) => {
+    const plan = planSendPreflightJump(target, studioOpen);
+    setSendDialogOpen(false);
+    if (plan.shouldCloseStudio) {
+      setStudioOpen(false);
+    }
+    setDetailTab('documents');
+    if (target.signerId) {
+      pendingActiveSignerIdRef.current = null;
+      setActiveSignerId(target.signerId);
+    }
+    if (plan.shouldFocusMainPage && typeof document !== 'undefined') {
+      const safeSignerId = target.signerId && /^[A-Za-z0-9_-]+$/.test(target.signerId) ? target.signerId : null;
+      const focusAction = () => {
+        const focusEl =
+          target.focusSection === 'meta'
+            ? document.getElementById('env-expires-at-input') ??
+              document.getElementById('env-title-input') ??
+              document.querySelector<HTMLElement>('[data-testid="sign-detail-settings-section"]')
+            : target.focusSection === 'signers'
+              ? (safeSignerId
+                  ? document.querySelector<HTMLElement>(`[data-testid="signer-select-${safeSignerId}"]`)
+                  : null) ?? document.querySelector<HTMLElement>('[data-testid="signer-list"]')
+              : document.querySelector<HTMLElement>('[data-testid="sign-open-studio-btn"]') ??
+                (safeSignerId
+                  ? document.querySelector<HTMLElement>(`[data-testid="signer-select-${safeSignerId}"]`)
+                  : null);
+        if (focusEl) {
+          focusEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          focusEl.focus();
+        }
+      };
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        if (plan.shouldCloseStudio) {
+          // Wait one extra frame after Prepare Studio unmounts and finishes its focus return.
+          window.requestAnimationFrame(() => {
+            window.requestAnimationFrame(focusAction);
+          });
+        } else {
+          window.requestAnimationFrame(focusAction);
+        }
+      } else {
+        focusAction();
+      }
+    }
+  };
 
   // eSign Slice 81 (#8503): send later. The same gates as Send now decide whether a draft can be scheduled.
   const scheduledSendAt = envelope ? scheduledSendAtOf(envelope) : null;
@@ -5172,57 +5273,14 @@ export function SignEnvelopeDetailPage() {
                 ) : null}
 
                 {eventsQuery.data?.events.length ? (
-                  <div className="space-y-1.5 border-t pt-2">
-                    <p className="font-medium text-foreground">{t('evidence.eventsHeading')}</p>
-                    <ul className="max-h-60 space-y-1.5 overflow-y-auto">
-                      {eventsQuery.data.events.map((ev) => {
-                        const payloadKind =
-                          ev.payload && typeof ev.payload === 'object'
-                            ? (ev.payload as { kind?: unknown }).kind
-                            : (ev as { detail?: { kind?: unknown } }).detail?.kind;
-                        const isExpiryExtended =
-                          ev.eventType === 'reminder_schedule_updated' && payloadKind === 'expiry_extended';
-                        const eventLabel = isExpiryExtended
-                          ? t('evidence.events.expiryExtended')
-                          : ev.eventType === 'signer_auto_reminded' ||
-                              ev.eventType === 'reminder_schedule_updated' ||
-                              ev.eventType === 'signer_reminded' ||
-                              ev.eventType === 'send_scheduled' ||
-                              ev.eventType === 'send_schedule_cancelled' ||
-                              ev.eventType === 'scheduled_send_failed'
-                            ? t(`evidence.events.${ev.eventType}`)
-                            : ev.eventType;
-                        return (
-                          <li key={ev.id} className="rounded border bg-card px-2 py-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className="text-xs font-medium text-foreground [overflow-wrap:anywhere]"
-                                  data-testid={
-                                    isExpiryExtended
-                                      ? 'sign-event-label-expiry_extended'
-                                      : `sign-event-label-${ev.eventType}`
-                                  }
-                                >
-                                  {eventLabel}
-                                </span>
-                                {ev.hostUserId ? (
-                                  <Badge variant="outline" className="text-xs">
-                                    {t('evidence.inPersonHostBadge')}
-                                  </Badge>
-                                ) : null}
-                              </div>
-                              <span className="text-xs text-muted-foreground">#{ev.seq}</span>
-                            </div>
-                            <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                              <span className="truncate">{ev.actorLabel ?? ev.actorType}</span>
-                              <span>{f.dateTime(ev.occurredAt)}</span>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
+                  <SignAuditTimelinePanel
+                    envelopeTitle={envelope.title}
+                    envelopeStatus={envelope.status}
+                    certificateCode={envelope.certificateCode}
+                    sealedSha256={envelope.sealedSha256}
+                    events={eventsQuery.data.events}
+                    formatTimestamp={(iso) => f.dateTime(iso)}
+                  />
                 ) : null}
               </CardContent>
             </Card>
@@ -5337,20 +5395,58 @@ export function SignEnvelopeDetailPage() {
         />
       ) : null}
 
-      <ConfirmDialog
-        open={sendDialogOpen}
-        onOpenChange={setSendDialogOpen}
-        title={t('sendConfirm.title')}
-        description={t('sendConfirm.description', {
-          title: titleInput.trim() || envelope.title,
-          signers: String(signers.length),
-          routing: t(`routing.${envelope.routingMode}`),
-        })}
-        confirm={t('sendConfirm.confirm')}
-        onConfirm={() => {
-          if (!sendMutation.isPending) void sendMutation.mutate();
-        }}
-      />
+      <Dialog open={sendDialogOpen} onOpenChange={setSendDialogOpen}>
+        <DialogContent className="sm:max-w-lg" closeLabel={common('close')} data-testid="sign-send-confirm-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('sendConfirm.title')}</DialogTitle>
+            <DialogDescription>
+              {t('sendConfirm.description', {
+                title: titleInput.trim() || envelope.title,
+                signers: String(signers.length),
+                routing: t(`routing.${envelope.routingMode}`),
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <SignSendPreflightChecklist
+            report={sendPreflightReport}
+            onJumpToFix={handleJumpToSendPreflightFix}
+          />
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setSendDialogOpen(false)}
+              data-testid="sign-send-confirm-cancel-btn"
+            >
+              {common('cancel')}
+            </Button>
+            <Button
+              type="button"
+              className="min-h-11"
+              loading={sendMutation.isPending}
+              disabled={sendMutation.isPending || sendPreflightReport.hasBlockers}
+              onClick={() => {
+                const freshNowMs = Date.now();
+                const latestReport = buildSendPreflightChecks({
+                  ...sendPreflightInput,
+                  nowMs: freshNowMs,
+                });
+                if (latestReport.hasBlockers) {
+                  setSendPreflightNowMs(freshNowMs);
+                  return;
+                }
+                if (!sendMutation.isPending) {
+                  void sendMutation.mutate();
+                }
+              }}
+              data-testid="sign-send-confirm-submit-btn"
+            >
+              {t('sendConfirm.confirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={voidDialogOpen} onOpenChange={setVoidDialogOpen}>
         <DialogContent className="sm:max-w-md" variant="destructive" closeLabel={common('close')}>
