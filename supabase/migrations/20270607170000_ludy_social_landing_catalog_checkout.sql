@@ -12,7 +12,7 @@
 --      and adds public `SECURITY DEFINER` RPCs `ludy_social.landing_page_promo_preview(text, jsonb)` and
 --      `ludy_social.landing_page_checkout(text, jsonb, text)` enforcing BOTH `org_app_on(..., 'social')` AND
 --      `org_app_on(..., 'crm')` (ludy_app EXECUTE only).
---   5. Restates `ludy_kernel.org_purge(integer)` verbatim from `20270607140000_ludy_crm_loyalty_tiers.sql`,
+--   5. Restates `ludy_kernel.org_purge(integer)` verbatim from `20270607160000_ludy_sign_member_ca_connection.sql`,
 --      inserting `'ludy_social.landing_page_catalog_item'` in `v_social` right ahead of `'ludy_social.landing_page_submission'`.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -1845,10 +1845,10 @@ GRANT EXECUTE ON FUNCTION ludy_social.landing_page_checkout(text, jsonb, text) T
 
 -- ============================================================================
 -- 5. Restate ludy_kernel.org_purge(integer) verbatim from
---    20270607140000_ludy_crm_loyalty_tiers.sql adding
+--    20270607160000_ludy_sign_member_ca_connection.sql adding
 --    'ludy_social.landing_page_catalog_item' ahead of 'ludy_social.landing_page_submission'.
 -- ============================================================================
--- migration-lint: cross-module #12504 org_purge restates the full cross-module table list from 20270607140000_ludy_crm_loyalty_tiers.sql to delete ludy_social.landing_page_catalog_item ahead of ludy_social.landing_page_submission
+-- migration-lint: cross-module #12504 org_purge restates the full cross-module table list from 20270607160000_ludy_sign_member_ca_connection.sql to delete ludy_social.landing_page_catalog_item ahead of ludy_social.landing_page_submission
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1900,7 +1900,7 @@ DECLARE
     'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.messaging_delivery', 'ludy_sign.messaging_settings', 'ludy_sign.org_seal_config', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
-    'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
+    'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection', 'ludy_sign.member_ca_connection',
     'ludy_sign.bulk_send_recipient', 'ludy_sign.bulk_send',
     'ludy_sign.template_catalog_source', 'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template_document', 'ludy_sign.template_approver', 'ludy_sign.template',
     'ludy_sign.envelope_anchor_receipt', 'ludy_sign.envelope_approval_step', 'ludy_sign.envelope_change_request',
