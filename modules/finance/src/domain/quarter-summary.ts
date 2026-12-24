@@ -8,10 +8,14 @@
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import {
   QUARTER_SUMMARY_STEADY_PERCENT,
+  isInternationalRegime,
+  type AccountingRegime,
   type QuarterSummaryFigure,
   type QuarterSummaryRow,
   type QuarterTrend,
 } from '@ludy/kernel-contract';
+import { accountFor } from './account-map.ts';
+import type { InternationalBalanceSheet, InternationalIncomeStatement } from './intl-reports.ts';
 import { canonical } from './money.ts';
 import type { ReportLine, UnmappedBalance } from './tt133-reports.ts';
 
@@ -97,6 +101,77 @@ export function resultColumn(lines: ReadonlyArray<Pick<ReportLine, 'code' | 'amo
   const costs = lineOf(lines, '11').plus(lineOf(lines, '22')).plus(lineOf(lines, '24')).plus(lineOf(lines, '32')).plus(split.costs);
   const profit = lineOf(lines, '50').minus(split.deductions).minus(split.costs).plus(split.income);
   return { revenue: canonical(revenue), otherIncome: canonical(otherIncome), costs: canonical(costs), profit: canonical(profit), includesUnmapped: split.any };
+}
+
+const VN_BALANCE_PREFIXES = ['111', '112', '113', '131', '331'] as const;
+
+/** Account prefixes for Quarter Summary balance sheet rows (cash, receivables, payables) by active regime. */
+export function quarterSummaryBalancePrefixesFor(regime: AccountingRegime): readonly string[] {
+  if (isInternationalRegime(regime)) {
+    return [
+      accountFor(regime, 'cash_on_hand'),
+      accountFor(regime, 'bank_account'),
+      accountFor(regime, 'cash_in_transit'),
+      accountFor(regime, 'accounts_receivable'),
+      accountFor(regime, 'accounts_payable'),
+    ];
+  }
+  return VN_BALANCE_PREFIXES;
+}
+
+/** PostgreSQL regex matching income/expense accounts for Quarter Summary results by active regime. */
+export function quarterSummaryResultsPatternFor(regime: AccountingRegime): string {
+  return isInternationalRegime(regime) ? '^[4-8]' : '^[5-8]';
+}
+
+/** Where international balances that buildInternationalIncomeStatement does not read belong. `amount` is debit minus credit. */
+export function splitIntlUnmapped(unmapped: ReadonlyArray<Pick<UnmappedBalance, 'accountCode' | 'amount'>>): UnmappedSplit {
+  let deductions = money(0);
+  let costs = money(0);
+  let income = money(0);
+  let any = false;
+  for (const row of unmapped) {
+    const net = money(row.amount);
+    if (net.isZero()) continue;
+    any = true;
+    if (row.accountCode.startsWith('41')) deductions = deductions.plus(net);
+    else if (/^(4|70)/.test(row.accountCode)) income = income.minus(net);
+    else costs = costs.plus(net);
+  }
+  return { deductions, costs, income, any };
+}
+
+/** One period's result figures from an International Income Statement (US GAAP, UK GAAP, IFRS for SMEs) and any unmapped class 4..8 balances. */
+export function intlResultColumn(report: InternationalIncomeStatement): ResultColumn {
+  const split = splitIntlUnmapped(report.unmapped);
+  const revenue = money(report.netRevenue).minus(split.deductions);
+  const otherIncome = money(report.financeIncome).plus(report.fxGain).plus(report.otherIncome).plus(split.income);
+  const costs = money(report.costOfGoodsSold)
+    .plus(report.totalOperatingExpenses)
+    .plus(report.financeExpense)
+    .plus(report.fxLoss)
+    .plus(report.otherExpense)
+    .plus(split.costs);
+  const profit = money(report.profitBeforeTax).minus(split.deductions).minus(split.costs).plus(split.income);
+  return {
+    revenue: canonical(revenue),
+    otherIncome: canonical(otherIncome),
+    costs: canonical(costs),
+    profit: canonical(profit),
+    includesUnmapped: split.any,
+  };
+}
+
+/** The cash, receivables and payables balances from an International Balance Sheet at one day. */
+export function intlBalanceColumn(report: InternationalBalanceSheet): BalanceColumn {
+  const cash = report.currentAssets.lines.find((l) => l.key === 'cash_and_equivalents')?.amount ?? '0';
+  const receivables = report.currentAssets.lines.find((l) => l.key === 'accounts_receivable')?.amount ?? '0';
+  const payables = report.currentLiabilities.lines.find((l) => l.key === 'accounts_payable')?.amount ?? '0';
+  return {
+    cash: canonical(money(cash)),
+    receivables: canonical(money(receivables)),
+    payables: canonical(money(payables)),
+  };
 }
 
 export interface BalanceColumn {
