@@ -141,6 +141,31 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_crm.shipment_track_orgs(uuid, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_crm.shipment_track_orgs(uuid, integer) TO ludy_worker;
 
+-- Include stale live cancel requests in ludy_crm.shipment_stale_orgs so lost cancel jobs are discovered and cleared (#12305).
+CREATE OR REPLACE FUNCTION ludy_crm.shipment_stale_orgs(p_before timestamptz, p_after uuid DEFAULT NULL, p_limit integer DEFAULT 200)
+RETURNS TABLE (org_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'CRM_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT DISTINCT s.org_id
+  FROM ludy_crm.sales_order_shipment s
+  JOIN ludy_kernel.tenant t ON t.org_id = s.org_id AND t.status = 'active'
+  WHERE (
+    (s.status = 'queued' AND s.claimed_at IS NOT NULL AND s.claimed_at < p_before)
+    OR (s.status = 'quoting' AND s.created_at < p_before AND COALESCE(s.claimed_at, s.created_at) < p_before)
+    OR (s.status IN ('created', 'picking') AND s.cancel_requested_at IS NOT NULL AND s.cancel_requested_at < p_before)
+  )
+    AND (p_after IS NULL OR s.org_id > p_after)
+    AND ludy_kernel.org_app_on(s.org_id, 'crm')
+  ORDER BY s.org_id
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 200), 1), 500);
+END $$;
+REVOKE ALL ON FUNCTION ludy_crm.shipment_stale_orgs(timestamptz, uuid, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_crm.shipment_stale_orgs(timestamptz, uuid, integer) TO ludy_worker;
+
 -- ============================================================================
 -- Restate ludy_kernel.mcp_write_row_ok verbatim from 20270605110000_ludy_crm_multiple_pipelines.sql
 -- widening ludy_crm.sales_order_shipment carrier to ('ghn', 'ghtk', 'viettel_post')

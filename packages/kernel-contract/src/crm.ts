@@ -674,6 +674,9 @@ export const zOrderShipmentQuoteRequest = z
       if (!val.toProvinceId && !val.toProvince) {
         ctx.addIssue({ code: 'custom', path: ['toProvince'], message: 'Cần tỉnh/thành hoặc mã tỉnh nhận hàng cho Viettel Post' });
       }
+      if (!val.toDistrict) {
+        ctx.addIssue({ code: 'custom', path: ['toDistrict'], message: 'Cần quận/huyện nhận hàng cho Viettel Post' });
+      }
     }
   });
 export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteRequest>;

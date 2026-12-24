@@ -120,6 +120,10 @@ export interface ShippingQuoteCandidateRow {
   errorCode?: string | null;
   weightGrams?: number;
   codAmountVnd?: string;
+  recipientPhone?: string | null;
+  recipientAddress?: string | null;
+  toProvince?: string | null;
+  toDistrict?: string | null;
 }
 
 /** Selects the freshest coherent set of quote/quoting/failed candidates per enabled carrier (same shipment batch). */
@@ -133,6 +137,19 @@ export function selectFreshShippingQuoteCandidates<T extends ShippingQuoteCandid
   const anchorCreatedMs = anchor ? Date.parse(anchor.createdAt) : Number.NaN;
   const anchorWeight = anchor?.weightGrams;
   const anchorCod = anchor?.codAmountVnd;
+  // Prefer the newest row within the batch window that still carries unredacted destination details as address anchor.
+  const addressAnchor =
+    rows.find(
+      (r) =>
+        (r.status === 'quoted' || r.status === 'quoting') &&
+        (!enabledSet || enabledSet.has(r.carrier)) &&
+        (!Number.isFinite(anchorCreatedMs) || Math.abs(anchorCreatedMs - Date.parse(r.createdAt)) <= QUOTE_BATCH_WINDOW_MS) &&
+        (r.recipientAddress !== undefined || r.recipientPhone !== undefined || r.toProvince !== undefined || r.toDistrict !== undefined),
+    ) ?? anchor;
+  const anchorPhone = addressAnchor?.recipientPhone ?? null;
+  const anchorAddress = addressAnchor?.recipientAddress ?? null;
+  const anchorProvince = addressAnchor?.toProvince ?? null;
+  const anchorDistrict = addressAnchor?.toDistrict ?? null;
 
   const latestByCarrier = new Map<ShippingCarrierId, T>();
   for (const row of rows) {
@@ -145,6 +162,10 @@ export function selectFreshShippingQuoteCandidates<T extends ShippingQuoteCandid
     }
     if (anchorWeight !== undefined && row.weightGrams !== undefined && row.weightGrams !== anchorWeight) continue;
     if (anchorCod !== undefined && row.codAmountVnd !== undefined && !money(row.codAmountVnd).equals(money(anchorCod))) continue;
+    if (anchorPhone && row.recipientPhone && row.recipientPhone !== anchorPhone) continue;
+    if (anchorAddress && row.recipientAddress && row.recipientAddress !== anchorAddress) continue;
+    if (anchorProvince && row.toProvince && row.toProvince !== anchorProvince) continue;
+    if (anchorDistrict && row.toDistrict && row.toDistrict !== anchorDistrict) continue;
     if (row.status === 'quoted') {
       if (row.piiRedactedAt) continue;
       if (!row.quotedAt) continue;
@@ -790,6 +811,10 @@ export const mcpOrderShipmentsList = defineQuery({
         'quoted_at',
         'settled_at',
         'pii_redacted_at',
+        'recipient_phone',
+        'recipient_address',
+        'to_province',
+        'to_district',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('order_id', '=', orderId)
@@ -846,6 +871,10 @@ export const mcpOrderShipmentsList = defineQuery({
         errorCode: r.error_code,
         weightGrams: r.weight_grams,
         codAmountVnd: formatMoney2(money(r.cod_amount_vnd)),
+        recipientPhone: r.recipient_phone,
+        recipientAddress: r.recipient_address,
+        toProvince: r.to_province,
+        toDistrict: r.to_district,
       })),
       { enabledCarriers },
     );
@@ -1043,7 +1072,7 @@ export const orderShipmentCompareRequest = defineCommand({
           continue;
         }
       } else if (cfg.carrier === 'viettel_post') {
-        if (!input.toProvinceId && !input.toProvince) {
+        if ((!input.toProvinceId && !input.toProvince) || !input.toDistrict) {
           skipped.push({ carrier: 'viettel_post', reason: 'MISSING_VTP_ADDRESS' });
           continue;
         }
@@ -1247,7 +1276,7 @@ export const orderShipmentCreate = defineCommand({
       (isGhn && input.toDistrictId !== undefined && input.toDistrictId !== existing.to_district_id) ||
       (isGhn && input.toWardCode !== undefined && input.toWardCode !== existing.to_ward_code) ||
       ((isGhtk || isVtp) && input.toProvince !== undefined && input.toProvince !== existing.to_province) ||
-      (isGhtk && input.toDistrict !== undefined && input.toDistrict !== existing.to_district) ||
+      ((isGhtk || isVtp) && input.toDistrict !== undefined && input.toDistrict !== existing.to_district) ||
       (isVtp && input.toProvinceId !== undefined && input.toProvinceId !== existing.to_province_id);
     if (mismatched) {
       throw new DomainError('SHIPMENT_QUOTE_MISMATCH', 409, `Thông tin vận đơn khác với báo phí ${carrierLabel}; hãy tính lại phí vận chuyển`);
@@ -1353,7 +1382,10 @@ export const orderShipmentCancel = defineCommand({
           `Kết nối ${shippingCarrierLabel(row.carrier)} không còn hoạt động để hủy vận đơn`,
         );
       }
-      if (row.cancel_requested_at === null) {
+      const cancelStale =
+        row.cancel_requested_at !== null &&
+        ctx.now.getTime() - new Date(row.cancel_requested_at).getTime() >= SHIPMENT_STALE_TIMEOUT_MINUTES * 60_000;
+      if (row.cancel_requested_at === null || cancelStale) {
         await ctx.trx
           .updateTable('ludy_crm.sales_order_shipment')
           .set({ cancel_requested_at: ctx.now, error_code: null })
@@ -1524,7 +1556,7 @@ export const orderShipmentSendRead = defineQuery({
       !row.cfg_enabled ||
       row.conn_status !== 'active' ||
       row.conn_provider !== shippingCarrierProvider(row.carrier) ||
-      row.order_status !== 'confirmed' ||
+      (input.expectedStatus !== 'cancel' && row.order_status !== 'confirmed') ||
       row.channel_connection_id !== row.cfg_channel_connection_id
     ) {
       return null;
@@ -1754,7 +1786,7 @@ const orderShipmentStaleSettle = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx): Promise<{ settled: number; settledQueued: number; settledQuoting: number }> => {
+  handler: async (ctx): Promise<{ settled: number; settledQueued: number; settledQuoting: number; settledCancel: number }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
     const cutoff = new Date(ctx.now.getTime() - SHIPMENT_STALE_TIMEOUT_MINUTES * 60_000);
     const queuedBatch = ctx.trx
@@ -1777,9 +1809,9 @@ const orderShipmentStaleSettle = defineCommand({
       .returning('id')
       .execute();
 
-    const remaining = Math.max(0, SHIPMENT_STALE_BATCH - queuedRows.length);
+    const remainingAfterQueued = Math.max(0, SHIPMENT_STALE_BATCH - queuedRows.length);
     const quotingRows =
-      remaining > 0
+      remainingAfterQueued > 0
         ? await ctx.trx
             .updateTable('ludy_crm.sales_order_shipment')
             .set({
@@ -1808,22 +1840,51 @@ const orderShipmentStaleSettle = defineCommand({
                 .where(sql<boolean>`COALESCE(claimed_at, created_at) < ${cutoff}::timestamptz`)
                 .orderBy('created_at')
                 .orderBy('id')
-                .limit(remaining),
+                .limit(remainingAfterQueued),
             )
             .returning('id')
             .execute()
         : [];
 
-    const settled = queuedRows.length + quotingRows.length;
+    const remainingAfterQuoting = Math.max(0, remainingAfterQueued - quotingRows.length);
+    const cancelRows =
+      remainingAfterQuoting > 0
+        ? await ctx.trx
+            .updateTable('ludy_crm.sales_order_shipment')
+            .set({ cancel_requested_at: null, error_code: 'STALE_CANCEL' })
+            .where('org_id', '=', ctx.orgId)
+            .where('status', 'in', ['created', 'picking'])
+            .where('cancel_requested_at', 'is not', null)
+            .where('cancel_requested_at', '<', cutoff)
+            .where(
+              'id',
+              'in',
+              ctx.trx
+                .selectFrom('ludy_crm.sales_order_shipment')
+                .select('id')
+                .where('org_id', '=', ctx.orgId)
+                .where('status', 'in', ['created', 'picking'])
+                .where('cancel_requested_at', 'is not', null)
+                .where('cancel_requested_at', '<', cutoff)
+                .orderBy('cancel_requested_at')
+                .orderBy('id')
+                .limit(remainingAfterQuoting),
+            )
+            .returning('id')
+            .execute()
+        : [];
+
+    const settled = queuedRows.length + quotingRows.length + cancelRows.length;
     if (settled > 0) {
       ctx.audit({
         settled,
         settledQueued: queuedRows.length,
         settledQuoting: quotingRows.length,
-        shipmentIds: [...queuedRows, ...quotingRows].slice(0, 50).map((r) => r.id),
+        settledCancel: cancelRows.length,
+        shipmentIds: [...queuedRows, ...quotingRows, ...cancelRows].slice(0, 50).map((r) => r.id),
       });
     }
-    return { settled, settledQueued: queuedRows.length, settledQuoting: quotingRows.length };
+    return { settled, settledQueued: queuedRows.length, settledQuoting: quotingRows.length, settledCancel: cancelRows.length };
   },
 });
 

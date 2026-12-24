@@ -108,6 +108,17 @@ function selectFreshBatchQuotes(
   const anchorCreatedMs = anchor ? Date.parse(anchor.createdAt) : Number.NaN;
   const anchorWeight = anchor?.weightGrams;
   const anchorCod = anchor?.codAmountVnd;
+  const addressAnchor =
+    rows.find(
+      (r) =>
+        (r.status === 'quoted' || r.status === 'quoting') &&
+        enabledSet.has(r.carrier) &&
+        (!Number.isFinite(anchorCreatedMs) || Math.abs(anchorCreatedMs - Date.parse(r.createdAt)) <= QUOTE_BATCH_WINDOW_MS),
+    ) ?? anchor;
+  const anchorPhone = addressAnchor?.recipientPhone ?? null;
+  const anchorAddress = addressAnchor?.recipientAddress ?? null;
+  const anchorProvince = addressAnchor?.toProvince ?? null;
+  const anchorDistrict = addressAnchor?.toDistrict ?? null;
 
   const latestByCarrier = new Map<ShippingCarrierId, OrderShipmentView>();
   for (const row of rows) {
@@ -120,6 +131,10 @@ function selectFreshBatchQuotes(
     }
     if (anchorWeight !== undefined && row.weightGrams !== anchorWeight) continue;
     if (anchorCod !== undefined && !money(row.codAmountVnd).equals(money(anchorCod))) continue;
+    if (anchorPhone && row.recipientPhone && row.recipientPhone !== anchorPhone) continue;
+    if (anchorAddress && row.recipientAddress && row.recipientAddress !== anchorAddress) continue;
+    if (anchorProvince && row.toProvince && row.toProvince !== anchorProvince) continue;
+    if (anchorDistrict && row.toDistrict && row.toDistrict !== anchorDistrict) continue;
     if (row.status === 'quoted') {
       if (row.piiRedactedAt !== null || !row.quotedAt) continue;
       const quotedMs = Date.parse(row.quotedAt);

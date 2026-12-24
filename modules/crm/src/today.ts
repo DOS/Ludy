@@ -157,7 +157,7 @@ export const crmToday = defineQuery({
       });
     }
 
-    // GHN shipment alerts (#8176): failed deliveries and GHN-delivered orders that still have unmarked goods lines.
+    // Multi-carrier shipment alerts (#8176, #12305): failed deliveries and carrier-delivered orders that still have unmarked goods lines.
     // Scoped to the org for owner/admin and to the member's own deals for member; viewers see none.
     if (ctx.role !== 'viewer') {
       // Ended confirmed bookings in the last 24h (#8185): Home prompt asking whether the customer showed up.
@@ -196,7 +196,7 @@ export const crmToday = defineQuery({
         JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id
         LEFT JOIN ludy_crm.deal d ON d.org_id = o.org_id AND d.id = o.deal_id
         WHERE s.org_id = ${ctx.orgId}::uuid
-          AND s.carrier = 'ghn'
+          AND s.carrier IN ('ghn', 'ghtk', 'viettel_post')
           AND s.status IN ('delivery_failed', 'delivered')
           AND o.status = 'confirmed'
           AND (${isManager}::boolean OR COALESCE(d.owner_user_id, o.created_by) = ${me}::uuid)`.execute(ctx.trx);

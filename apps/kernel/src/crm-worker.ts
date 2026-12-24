@@ -180,7 +180,7 @@ export async function sweepStaleOrderShipments(deps: { runtime: Runtime; workerD
     for (const row of rows) {
       try {
         if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
-        const done = await deps.runtime.execute<{ settled: number; settledQueued: number; settledQuoting: number }>('crm.order.shipment_stale_settle', {}, { actor: SHIPMENT_STALE_ACTOR, orgId: row.org_id });
+        const done = await deps.runtime.execute<{ settled: number; settledQueued: number; settledQuoting: number; settledCancel: number }>('crm.order.shipment_stale_settle', {}, { actor: SHIPMENT_STALE_ACTOR, orgId: row.org_id });
         settled += done.settled;
         orgs += 1;
       } catch (error) {

@@ -27,7 +27,7 @@ import {
 } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
-import { sweepShipmentTracking } from '../src/crm-worker.ts';
+import { sweepShipmentTracking, sweepStaleOrderShipments } from '../src/crm-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -380,16 +380,50 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     const order1Rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: order1 }, { actor: asUser(a.owner), orgId: a.orgId });
     expect(order1Rows.find((r) => r.id === ghtkQuoteId)?.status).toBe('in_transit');
 
-    // Live cancel on created GHN row queues remote cancel and settles to cancelled.
+    // Live cancel on created GHN row queues remote cancel; simulate a lost worker job (stale cancel_requested_at),
+    // recover via stale sweep, retry cancel, and settle cleanly.
     const liveCancel = await app.execute<OrderShipmentCancelResult>(
       'crm.order.shipment_cancel',
       { orderId: order2, shipmentId: ghnQuote2.shipmentId },
       { actor: asUser(a.owner), orgId: a.orgId },
     );
     expect(liveCancel).toMatchObject({ shipmentId: ghnQuote2.shipmentId, status: 'cancel_requested' });
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.sales_order_shipment SET cancel_requested_at = now() - interval '15 minutes' WHERE org_id = $1 AND id = $2`,
+        [a.orgId, ghnQuote2.shipmentId],
+      );
+    });
+    const staleSweep = await sweepStaleOrderShipments({ runtime: worker, workerDb });
+    expect(staleSweep.settled).toBeGreaterThanOrEqual(1);
+    const afterStaleRows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: order2 }, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(afterStaleRows.find((r) => r.id === ghnQuote2.shipmentId)?.cancelRequestedAt).toBeNull();
+    expect(afterStaleRows.find((r) => r.id === ghnQuote2.shipmentId)?.errorCode).toBe('STALE_CANCEL');
+
+    // Retry live cancel after stale recovery and settle to cancelled.
+    const retryCancel = await app.execute<OrderShipmentCancelResult>(
+      'crm.order.shipment_cancel',
+      { orderId: order2, shipmentId: ghnQuote2.shipmentId },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    expect(retryCancel).toMatchObject({ shipmentId: ghnQuote2.shipmentId, status: 'cancel_requested' });
     await worker.execute('crm.order.shipment_cancel_settle', { shipmentId: ghnQuote2.shipmentId, outcome: 'cancelled' }, { actor: SYSTEM, orgId: a.orgId });
     const order2Rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: order2 }, { actor: asUser(a.owner), orgId: a.orgId });
     expect(order2Rows.find((r) => r.id === ghnQuote2.shipmentId)?.status).toBe('cancelled');
     expect(order2Rows.find((r) => r.id === ghnQuote2.shipmentId)?.cancelRequestedAt).not.toBeNull();
+
+    // Non-GHN (GHTK) delivery_failed status must raise the Today shipment alert flag.
+    await worker.execute(
+      'crm.order.shipment_track_record',
+      { shipmentId: ghtkQuoteId, status: 'delivery_failed', statusAt: new Date().toISOString() },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    const todayFlags = await app.query<Array<{ id: string; count?: number }>>(
+      'crm.today',
+      {},
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    expect(todayFlags.some((f) => f.id === 'shipments-delivery-failed' && f.count === 1)).toBe(true);
   });
 });

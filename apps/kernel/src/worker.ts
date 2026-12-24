@@ -2304,7 +2304,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const created = await adapter.createShipment({
         token,
         shopId: payload.shopId,
-        clientOrderCode: payload.orderNumber,
+        clientOrderCode: `${payload.orderNumber.slice(0, 41)}-${payload.shipmentId.slice(0, 8)}`,
         fromName: payload.fromName,
         fromPhone: payload.fromPhone,
         fromAddress: payload.fromAddress,

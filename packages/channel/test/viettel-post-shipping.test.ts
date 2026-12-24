@@ -24,7 +24,10 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
     expect(resolveViettelPostProvinceId(null, 'Hà Nội')).toBe(1);
     expect(resolveViettelPostProvinceId(null, 'TP. Hồ Chí Minh')).toBe(2);
     expect(resolveViettelPostProvinceId(null, 'Đà Nẵng')).toBe(4);
-    expect(resolveViettelPostProvinceId(null, 'Cần Thơ')).toBe(59);
+    expect(resolveViettelPostProvinceId(null, 'Cần Thơ')).toBe(5);
+    expect(resolveViettelPostProvinceId(null, 'Bình Dương')).toBe(50);
+    expect(resolveViettelPostProvinceId(null, 'Kiên Giang')).toBe(59);
+    expect(resolveViettelPostProvinceId(null, 'Điện Biên')).toBe(64);
     expect(resolveViettelPostProvinceId(48, 'Ignored')).toBe(48);
     expect(resolveViettelPostProvinceId(null, 'Unknown Atlantis')).toBeNull();
   });
@@ -107,7 +110,9 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
         expect(JSON.parse(String(init?.body ?? ''))).toMatchObject({
           ORDER_NUMBER: 'DH-2026-0020',
           SENDER_PROVINCE: 2,
+          SENDER_ADDRESS: '10 Nguyen Hue, Quan 1, TP. Ho Chi Minh',
           RECEIVER_PROVINCE: 1,
+          RECEIVER_ADDRESS: '20 Kim Ma, Quan Ba Dinh, Ha Noi',
         });
         return jsonResponse({
           status: 200,
@@ -129,10 +134,12 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
       clientOrderCode: 'DH-2026-0020',
       fromAddress: '10 Nguyen Hue',
       fromProvince: 'TP. Ho Chi Minh',
+      fromDistrict: 'Quan 1',
       toName: 'Le Van C',
       toPhone: '0912345678',
       toAddress: '20 Kim Ma',
       toProvince: 'Ha Noi',
+      toDistrict: 'Quan Ba Dinh',
       toDistrictId: 0,
       toWardCode: '0',
       weightGrams: 1000,
