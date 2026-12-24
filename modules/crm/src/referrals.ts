@@ -822,7 +822,7 @@ interface PairValidationOk {
 
 interface PairValidationFail {
   ok: false;
-  reason: ReferralRejectionReason;
+  rejectionCode: ReferralRejectionReason;
   errorCode: string;
   message: string;
 }
@@ -900,7 +900,7 @@ async function validateReferralPairInTrx(
   if (!referrer.exists || !referee.exists || referrer.erased || referee.erased) {
     return {
       ok: false,
-      reason: 'party_erased',
+      rejectionCode: 'party_erased',
       errorCode: 'REFERRAL_PARTY_ERASED',
       message: 'Khách hàng đã bị xóa dữ liệu cá nhân nên không thể áp dụng giới thiệu',
     };
@@ -908,7 +908,7 @@ async function validateReferralPairInTrx(
   if (referrer.canonicalId === referee.canonicalId) {
     return {
       ok: false,
-      reason: 'self_referral',
+      rejectionCode: 'self_referral',
       errorCode: 'REFERRAL_SELF_NOT_ALLOWED',
       message: 'Không thể tự giới thiệu chính mình hoặc hồ sơ trùng đã gộp',
     };
@@ -921,7 +921,7 @@ async function validateReferralPairInTrx(
   if (sharedContact) {
     return {
       ok: false,
-      reason: 'contact_collision',
+      rejectionCode: 'contact_collision',
       errorCode: 'REFERRAL_CONTACT_COLLISION',
       message: 'Người giới thiệu và người được giới thiệu trùng số điện thoại hoặc email',
     };
@@ -942,7 +942,7 @@ async function validateReferralPairInTrx(
       if (await refereeHasPriorPurchaseInTrx(ctx, refereeCluster)) {
         return {
           ok: false,
-          reason: 'already_referred',
+          rejectionCode: 'already_referred',
           errorCode: 'REFERRAL_ALREADY_REFERRED',
           message: 'Khách hàng đã từng mua hàng trước đó nên không đủ điều kiện ưu đãi giới thiệu mới',
         };
@@ -959,7 +959,7 @@ async function validateReferralPairInTrx(
     }
     return {
       ok: false,
-      reason: 'already_referred',
+      rejectionCode: 'already_referred',
       errorCode: 'REFERRAL_ALREADY_REFERRED',
       message: 'Khách hàng này đã được ghi nhận giới thiệu trước đó',
     };
@@ -968,7 +968,7 @@ async function validateReferralPairInTrx(
   if (await refereeHasPriorPurchaseInTrx(ctx, refereeCluster)) {
     return {
       ok: false,
-      reason: 'already_referred',
+      rejectionCode: 'already_referred',
       errorCode: 'REFERRAL_ALREADY_REFERRED',
       message: 'Khách hàng đã từng mua hàng trước đó nên không đủ điều kiện ưu đãi giới thiệu mới',
     };
@@ -1048,13 +1048,13 @@ export async function resolveRefereePromoForReferralCode(
     refereePartyId: params.partyId,
   });
   if (!pair.ok) {
-    if (pair.reason === 'self_referral') {
+    if (pair.rejectionCode === 'self_referral') {
       throw new DomainError('REFERRAL_SELF_NOT_ALLOWED', 422, pair.message);
     }
-    if (pair.reason === 'contact_collision') {
+    if (pair.rejectionCode === 'contact_collision') {
       throw new DomainError('REFERRAL_CONTACT_COLLISION', 422, pair.message);
     }
-    if (pair.reason === 'already_referred') {
+    if (pair.rejectionCode === 'already_referred') {
       throw new DomainError('REFERRAL_ALREADY_REFERRED', 422, pair.message);
     }
     throw new DomainError('REFERRAL_PARTY_ERASED', 422, pair.message);
@@ -2096,7 +2096,7 @@ export const referralAttributeParty = defineCommand({
         referralAction: 'attribution_rejected',
         referralCodeId: codeRow.id,
         refereePartyId: input.refereePartyId,
-        rejectionCode: pair.reason,
+        rejectionCode: pair.rejectionCode,
       });
       return zReferralAttributePartyResult.parse({
         attributed: false,
@@ -2104,7 +2104,7 @@ export const referralAttributeParty = defineCommand({
         referrerPartyId: codeRow.party_id,
         refereePartyId: input.refereePartyId,
         status: 'rejected',
-        rejectionReason: pair.reason,
+        rejectionReason: pair.rejectionCode,
       });
     }
 

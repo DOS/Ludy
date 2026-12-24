@@ -633,7 +633,7 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(otherAfterCycle.earnedVouchers.filter((v) => v.status === 'available')).toEqual([]);
-    expect(otherAfterCycle.earnedVouchers.filter((v) => v.status === 'used')).toHaveLength(1);
+    expect(otherAfterCycle.earnedVouchers.filter((v) => v.status === 'redeemed')).toHaveLength(1);
 
     // 6b. attribute_party rejects mismatched dealId / salesOrderId (referrer's own deal or missing record)
     //     and promo_code.update protects restricted_party_id referral vouchers from member edits or term widening.
@@ -815,15 +815,15 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
       );
       await c.query(
         `INSERT INTO ludy_crm.sales_order_shipment
-           (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, to_district_id, to_ward_code, tracking_code, created_by, created_at)
-         VALUES ($1, $2, $3, $4, 'ghn', 'delivering', '25000', 500, 1442, '20101', 'GHN-KEEP-12423', $5, now() - interval '1 hour')`,
+           (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, tracking_code, created_by, created_at)
+         VALUES ($1, $2, $3, $4, 'ghn', 'delivering', '25000', 500, 'Advocate A', '0900000011', '123 Le Loi, Q1', 1442, '20101', 'GHN-KEEP-12423', $5, now() - interval '1 hour')`,
         [orgA.orgId, randomUUID(), advOrder.id, connId, orgA.owner],
       );
       for (let i = 0; i < 6; i += 1) {
         await c.query(
           `INSERT INTO ludy_crm.sales_order_shipment
-             (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, to_district_id, to_ward_code, tracking_code, created_by, created_at)
-           VALUES ($1, $2, $3, $4, 'ghn', 'failed', '25000', 500, 1442, '20101', NULL, $5, now() - make_interval(mins => $6))`,
+             (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, tracking_code, created_by, created_at)
+           VALUES ($1, $2, $3, $4, 'ghn', 'failed', '25000', 500, 'Advocate A', '0900000011', '123 Le Loi, Q1', 1442, '20101', NULL, $5, now() - make_interval(mins => $6))`,
           [orgA.orgId, randomUUID(), advOrder.id, connId, orgA.owner, i],
         );
       }

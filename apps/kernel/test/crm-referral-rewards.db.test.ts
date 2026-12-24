@@ -28,6 +28,7 @@ import type {
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
+import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { referralAi, suggestReferralCampaignForOrg, suggestReferralMessageForParty } from '../src/referral-ai.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -109,8 +110,8 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
     db = createDb(pool);
 
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...crmCommands, ...emailCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
+      commands: [...kernelCommands, ...crmCommands, ...emailCommands, ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries, ...socialQueries],
     });
   }, 240_000);
 
