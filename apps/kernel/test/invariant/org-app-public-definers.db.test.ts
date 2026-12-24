@@ -83,6 +83,62 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#12301 (Wave 39B Step 0: Client Portal daily site log photo metadata definer enforcing org_app_on(org_id, projects), portal_visible = true, optional OTP verification, and publicPageAllowed in projects-portal.ts)',
     expires: '2027-07-31',
   },
+  // #12307 (Wave E5 Step 0): website live chat widget public config, session creation, message enqueue/poll, and read receipt definers enforcing org_app_on(org_id, 'social') + publicPageAllowed in web-chat-http.ts.
+  {
+    fn: 'ludy_kernel.web_chat_widget_public_config(text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'web-chat-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12307 (Wave E5 Step 0: website live chat public widget config lookup definer enforcing org_app_on(org_id, social), active tenant, enabled widget, and publicPageAllowed in web-chat-http.ts)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_kernel.web_chat_session_create(text,text,text,text,text,timestamp with time zone)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'web-chat-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12307 (Wave E5 Step 0: website live chat visitor session creation definer enforcing org_app_on(org_id, social), active tenant, enabled widget, advisory-locked hourly session cap, SHA-256 token hashing only, and publicPageAllowed in web-chat-http.ts)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_kernel.web_chat_message_enqueue(text,text,text,text,text,text,text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'web-chat-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12307 (Wave E5 Step 0: website live chat visitor message enqueue definer enforcing org_app_on(org_id, social), active tenant, enabled widget, scoped session token hash, advisory-locked per-session and backlog caps, parking into conversation_inbound_pending, and publicPageAllowed in web-chat-http.ts)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_kernel.web_chat_messages_poll(text,text,bigint)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'web-chat-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12307 (Wave E5 Step 0: website live chat visitor message poll definer enforcing org_app_on(org_id, social), active tenant, enabled widget, scoped session token hash, bounded projection omitting internal metadata, delivery_state update, and publicPageAllowed in web-chat-http.ts)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_kernel.web_chat_session_mark_read(text,text,bigint)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'web-chat-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#12307 (Wave E5 Step 0: website live chat visitor read-receipt definer enforcing org_app_on(org_id, social), active tenant, enabled widget, scoped session token hash, outbound delivery_state read mark, and publicPageAllowed in web-chat-http.ts)',
+    expires: '2027-07-31',
+  },
   // #12303 (Wave E1 Step 0): public Sales Order tracking and payment link view and logo definers enforcing org_app_on(org_id, 'crm') + publicPageAllowed in order-link.ts.
   {
     fn: 'ludy_crm.sales_order_link_view(text)',
@@ -182,6 +238,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): all 9 partner_grant_* and partner_access_audit_record definers graduated to EXEMPT below.
   // #11758 (Pillar 3 External MCP Connectors, graduated from Step 0 #11796): all 3 external_mcp_secret_{put,get,drop} definers graduated to EXEMPT below.
   // #11940 (Wave C5b per-org BYO email provider accounts, graduated from Step 0 #11996): all 3 ludy_email.provider_account_secret_{put,get,drop} definers graduated to EXEMPT below.
+  [
+    'ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[])',
+    'sealed-context PDPL erasure helper deleting MACHINERY ludy_kernel.web_chat_session rows linked to erased conversations of ctx_org_id only; requires system context or active owner/admin user context and refuses agent/member/viewer/unsealed calls (#12307)',
+    { reason: '#12307 (Wave E5 Step 0: PDPL erasure cleanup of MACHINERY web_chat_session rows when conversations are erased)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
