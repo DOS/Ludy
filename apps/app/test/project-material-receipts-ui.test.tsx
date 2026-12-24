@@ -864,14 +864,15 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
     expect(findTestId('material-receipt-decide-reload-btn')).not.toBeNull();
   });
 
-  it('disables recordExpense when receipt total is 0 and sends expectedUpdatedAt on delete', async () => {
+  it('disables recordExpense when receipt total is 0 and immediately locks receipt on reject', async () => {
     const zeroReceipt = sampleReceipt({
       unitCost: '0.00',
       totalAmount: '0.00',
     });
+    let currentReceipt = zeroReceipt;
     rpcState.queryHandler = async (path) => {
-      if (path === 'projects.materialReceipts.list') return sampleListResult([zeroReceipt]);
-      if (path === 'projects.materialReceipts.get') return sampleDetailResult(zeroReceipt);
+      if (path === 'projects.materialReceipts.list') return sampleListResult([currentReceipt]);
+      if (path === 'projects.materialReceipts.get') return sampleDetailResult(currentReceipt);
       if (path === 'projects.budgetLines.list') return { lines: [sampleBudgetLine()] };
       if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
       return {};
@@ -905,7 +906,12 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
     expect(findTestId('material-receipt-decide-record-expense')!.disabled).toBe(true);
     expect(findTestId('material-receipt-decide-expense-disabled-reason')).not.toBeNull();
 
-    // Switch to reject mode and confirm delete flow as well
+    // Switch to reject mode and submit: rejecting immediately locks the receipt and hides delete
+    currentReceipt = sampleReceipt({
+      ...zeroReceipt,
+      status: 'rejected',
+      decidedAt: '2026-12-22T11:00:00Z',
+    });
     await act(async () => {
       clickFakeNode(findTestId('material-receipt-decide-mode-reject')!);
       setFakeInputValue(findTestId('material-receipt-decide-notes')!, 'Không đúng quy cách');
@@ -919,8 +925,43 @@ describe('ProjectMaterialReceiptsPanel interactive mounted flows', () => {
       recordExpense: false,
       notes: 'Không đúng quy cách',
     });
+    await waitForAct(() => findTestId('material-receipt-locked-badge') !== null);
+    expect(findTestId('material-receipt-delete-btn')).toBeNull();
+  });
 
-    // Open delete dialog and verify expectedUpdatedAt is passed AND deleted receipt is NEVER refetched via get
+  it('sends expectedUpdatedAt on delete and never refetches deleted receipt via get', async () => {
+    const editableReceipt = sampleReceipt({
+      status: 'submitted',
+      updatedAt: '2026-12-22T09:00:00Z',
+    });
+    rpcState.queryHandler = async (path) => {
+      if (path === 'projects.materialReceipts.list') return sampleListResult([editableReceipt]);
+      if (path === 'projects.materialReceipts.get') return sampleDetailResult(editableReceipt);
+      if (path === 'projects.budgetLines.list') return { lines: [sampleBudgetLine()] };
+      if (path === 'projects.siteLogs.list') return { items: [sampleSiteLog()] };
+      return {};
+    };
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectMaterialReceiptsPanel
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectStatus="active"
+            projectCurrency="VND"
+            canManage={true}
+            initialListData={sampleListResult([editableReceipt])}
+            initialDetailData={sampleDetailResult(editableReceipt)}
+            initialBudgetLines={[sampleBudgetLine()]}
+            initialSiteLogs={[sampleSiteLog()]}
+          />,
+        ),
+      );
+    });
+
     await waitForAct(() => findTestId('material-receipt-delete-btn') !== null);
     const queryCallsBeforeDelete = rpcState.queryCalls.length;
     rpcState.queryHandler = async (path) => {
