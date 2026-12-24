@@ -52,7 +52,6 @@ import {
 import { useFormat } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, orpc } from '../../lib/api.ts';
-import { useCoworkerNames } from '../../lib/coworker-names.ts';
 import type { SignEnvelopeSummary } from '../../lib/sign-api.ts';
 import {
   downloadBulkRosterCsv,
@@ -88,6 +87,7 @@ export interface PolicyAckTrackerDialogProps {
   readonly envelopes: readonly SignEnvelopeSummary[];
   readonly slug?: string | undefined;
   readonly orgName?: string | null | undefined;
+  readonly hasMore?: boolean | undefined;
   readonly canManage?: boolean | undefined;
   readonly canCopyIndividualLink?: ((envelope: SignEnvelopeSummary) => boolean) | undefined;
   readonly onCopyIndividualLink?: ((envelope: SignEnvelopeSummary) => void | Promise<void>) | undefined;
@@ -113,14 +113,15 @@ export function PolicyAckTrackerDialog({
   envelopes,
   slug,
   orgName,
+  hasMore = false,
   canManage = true,
   canCopyIndividualLink,
   onCopyIndividualLink,
   onVyDraftOverride,
 }: PolicyAckTrackerDialogProps) {
   const t = useTranslations('sign.policyTracker');
+  const common = useTranslations('common');
   const f = useFormat();
-  const { gm } = useCoworkerNames();
   const rawLocale = useLocale();
   const locale: PolicyAckLocale = rawLocale === 'en' ? 'en' : 'vi';
   const idPrefix = useId();
@@ -163,7 +164,7 @@ export function PolicyAckTrackerDialog({
   const aiAvailability = useAiAvailability('sign', { enabled: open && canManage });
   const aiUnavailable = aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop';
   const vyBlockedReason = !canManage
-    ? t('vyViewerBlockedReason', { gm })
+    ? t('vyViewerBlockedReason')
     : aiUnavailable
       ? t('vyAiOffNotice')
       : null;
@@ -203,7 +204,7 @@ export function PolicyAckTrackerDialog({
           return { result, slug: vars.slug, batchKey: vars.batchKey, tone: vars.tone, reqId: vars.reqId };
         }
       }
-      throw new Error(t('vyUnavailableToast', { gm }));
+      throw new Error(t('vyUnavailableToast'));
     },
     onSuccess: ({ result, slug: resSlug, batchKey, tone, reqId }) => {
       if (reqId !== vyReqSeqRef.current) return;
@@ -211,7 +212,7 @@ export function PolicyAckTrackerDialog({
     },
     onError: (err, vars) => {
       if (vars.reqId !== vyReqSeqRef.current) return;
-      toast(errorMessage(err) || t('vyUnavailableToast', { gm }), 'error');
+      toast(errorMessage(err) || t('vyUnavailableToast'), 'error');
     },
   });
 
@@ -321,7 +322,7 @@ export function PolicyAckTrackerDialog({
       ? `${activeVyResult.subject}\n\n${activeVyResult.message}`
       : activeVyResult.message;
     const copied = await copyTextToClipboard(text);
-    toast(copied ? t('vyCopySuccess', { gm }) : t('copyFailedToast'), copied ? 'success' : 'error');
+    toast(copied ? t('vyCopySuccess') : t('copyFailedToast'), copied ? 'success' : 'error');
   };
 
   const filterOptions: readonly { value: PolicyAckFilter; count: number }[] = activeBatch
@@ -336,6 +337,7 @@ export function PolicyAckTrackerDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        closeLabel={common('close')}
         className="max-h-[90vh] w-[calc(100vw-1rem)] max-w-4xl overflow-y-auto p-4 sm:p-6"
         data-testid="sign-policy-ack-tracker-dialog"
       >
@@ -343,6 +345,12 @@ export function PolicyAckTrackerDialog({
           <DialogTitle>{t('dialogTitle')}</DialogTitle>
           <DialogDescription>{t('dialogDescription')}</DialogDescription>
         </DialogHeader>
+
+        {hasMore ? (
+          <Alert data-testid="sign-policy-ack-truncated-note">
+            <AlertDescription>{t('truncatedNote')}</AlertDescription>
+          </Alert>
+        ) : null}
 
         {!activeBatch ? (
           <Card data-testid="sign-policy-ack-empty">
@@ -532,7 +540,7 @@ export function PolicyAckTrackerDialog({
             >
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-foreground">{t('vyHeading', { gm })}</p>
+                  <p className="text-xs font-medium text-foreground">{t('vyHeading')}</p>
                   <p className="text-xs text-muted-foreground">{t('vyHint')}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -559,7 +567,7 @@ export function PolicyAckTrackerDialog({
                     onClick={handleAskVyReminder}
                     data-testid="sign-policy-ack-vy-draft-btn"
                   >
-                    {t('vyDraftButton', { gm })}
+                    {t('vyDraftButton')}
                   </AiActionButton>
                 </div>
               </div>
@@ -579,7 +587,7 @@ export function PolicyAckTrackerDialog({
                   data-testid="sign-policy-ack-vy-proposal"
                 >
                   <div className="space-y-2">
-                    <CoworkerAttribution coworker="gm" title={t('vyProposalTitle', { gm })} />
+                    <CoworkerAttribution coworker="gm" title={t('vyProposalTitle')} />
                     {activeVyResult.subject ? (
                       <p className="text-xs font-semibold text-foreground">
                         {activeVyResult.subject}

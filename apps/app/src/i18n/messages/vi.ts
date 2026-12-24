@@ -62452,6 +62452,7 @@ export const vi = {
       copySingleButton: 'Chép nhắc ký',
       viewEnvelopeButton: 'Xem',
       noMatchesHint: 'Không có nhân sự nào khớp bộ lọc đang chọn.',
+      truncatedNote: 'Trình theo dõi hiện đọc 100 hồ sơ gần nhất. Với đợt gửi lớn hơn, mở mục Gửi hàng loạt để xem đủ.',
       noPendingToast: 'Tất cả nhân sự trong đợt này đã hoàn tất hoặc không còn mục chờ ký.',
       copyGroupSuccess: 'Đã sao chép lời nhắc Zalo/SMS cho {count} nhân sự chờ ký. Dán và tự gửi.',
       copySingleSuccess: 'Đã sao chép lời nhắc ký cho {name}. Dán và tự gửi.',

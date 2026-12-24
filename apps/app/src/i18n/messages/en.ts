@@ -62419,6 +62419,7 @@ export const en = {
       copySingleButton: 'Copy reminder',
       viewEnvelopeButton: 'View',
       noMatchesHint: 'No staff members match the current filter.',
+      truncatedNote: 'Tracker currently reads the latest 100 envelopes. For larger batches, open Bulk Send for the full roster.',
       noPendingToast: 'No pending staff remain in this batch.',
       copyGroupSuccess: 'Copied Zalo/SMS reminder for {count} pending staff. Paste and send manually.',
       copySingleSuccess: 'Copied reminder for {name}. Paste and send manually.',

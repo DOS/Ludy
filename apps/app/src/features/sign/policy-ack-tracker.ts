@@ -88,12 +88,20 @@ export function isPolicyKeywordTitle(title: string): boolean {
   return POLICY_KEYWORD_PATTERNS.some((re) => re.test(norm));
 }
 
+function resolvePrimarySigner(
+  envelope: Pick<SignEnvelopeSummary, 'recipients'>,
+) {
+  const recipients = envelope.recipients ?? [];
+  return recipients.find((r) => r.signerRole === 'signer') ?? recipients[0];
+}
+
 export function classifyPolicyAckStatus(
   envelope: Pick<SignEnvelopeSummary, 'status' | 'recipients'>,
 ): PolicyAckStatus {
   const recipients = envelope.recipients ?? [];
-  const primary = recipients[0];
-  if (envelope.status === 'completed' || (recipients.length <= 1 && primary?.status === 'signed')) {
+  const primary = resolvePrimarySigner(envelope);
+  const signerCount = recipients.filter((r) => r.signerRole === 'signer').length;
+  if (envelope.status === 'completed' || (signerCount <= 1 && recipients.length <= 1 && primary?.status === 'signed')) {
     return 'signed';
   }
   if (
@@ -111,7 +119,7 @@ function resolveStaffName(
   envelope: Pick<SignEnvelopeSummary, 'recipients' | 'id'>,
   locale: PolicyAckLocale,
 ): string {
-  const displayName = envelope.recipients?.[0]?.displayName?.trim();
+  const displayName = resolvePrimarySigner(envelope)?.displayName?.trim();
   if (displayName) return displayName;
   const fallbackPrefix = locale === 'en' ? 'Staff member' : 'Nhân sự';
   return `${fallbackPrefix} #${envelope.id.slice(-6)}`;
@@ -165,7 +173,7 @@ export function groupPolicyAckBatches(
     }
 
     const rows: PolicyAckStaffRow[] = bucket.envelopes.map((envelope) => {
-      const primary = envelope.recipients?.[0];
+      const primary = resolvePrimarySigner(envelope);
       const status = classifyPolicyAckStatus(envelope);
       return {
         envelopeId: envelope.id,
@@ -318,7 +326,9 @@ function formatStatusLabelForExport(
 
 function formatExportTimestamp(iso: string | null, locale: PolicyAckLocale): string {
   if (!iso) return '';
-  return formatIctDateTime(iso, locale);
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  return formatIctDateTime(ms, locale);
 }
 
 function slugifyFilenamePart(raw: string): string {

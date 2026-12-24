@@ -6049,6 +6049,7 @@ export function SignEnvelopesPage() {
             envelopes={allEnvelopesQuery.data?.items ?? overviewEnvelopes}
             slug={slug}
             orgName={currentOrgInfo?.name ?? null}
+            hasMore={Boolean(allEnvelopesQuery.data?.hasMore)}
             canManage={canWriteSign}
             canCopyIndividualLink={(env) => canManageEnvelope(env) && isEnvelopeNotExpired(env)}
             onCopyIndividualLink={handleCopyZaloReminder}

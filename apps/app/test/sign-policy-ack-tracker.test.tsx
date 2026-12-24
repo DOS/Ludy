@@ -313,6 +313,23 @@ describe('Wave 44B PolicyAckTracker (#12561)', () => {
     expect(html).not.toMatch(/[\u2013\u2014]/);
   });
 
+  it('picks the actual signer rather than a leading approver for staff name and status', () => {
+    const groups = groupPolicyAckBatches([
+      makeEnvelope({
+        id: '00000000-0000-7000-8000-000000000401',
+        title: 'Sổ tay nhân viên 2027',
+        status: 'in_progress',
+        recipients: [
+          { displayName: 'HR Approver', initials: 'HA', status: 'signed', signerRole: 'approver' },
+          { displayName: 'Phạm Thị Dung', initials: 'PD', status: 'pending', signerRole: 'signer' },
+        ],
+      }),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.rows[0]?.staffName).toBe('Phạm Thị Dung');
+    expect(groups[0]?.rows[0]?.status).toBe('pending');
+  });
+
   it('renders PolicyAckTrackerDialog cleanly via SSR in VI and EN with AI off and 44px touch targets', () => {
     const viHtml = renderDialog(
       <PolicyAckTrackerDialog
@@ -321,10 +338,12 @@ describe('Wave 44B PolicyAckTracker (#12561)', () => {
         envelopes={sampleBatchEnvelopes}
         slug="demo"
         orgName="Ludy Demo"
+        hasMore
       />,
       'vi',
     );
     expect(viHtml).toContain('sign-policy-ack-tracker-dialog');
+    expect(viHtml).toContain('sign-policy-ack-truncated-note');
     expect(viHtml).toContain('Nội quy lao động 2027');
     expect(viHtml).toContain('sign-policy-ack-copy-zalo-btn');
     expect(viHtml).toContain('sign-policy-ack-export-csv-btn');
