@@ -72,6 +72,7 @@ import {
   summarizePartyTotals,
   summarizeTrialBalanceTotals,
   trialBalanceCsvFilename,
+  type LedgerTrialBalanceRow,
   type TrialBalanceClassFilter,
 } from '../lib/ledger-csv.ts';
 import { yearOptions } from '../lib/vat.ts';
@@ -92,6 +93,7 @@ interface PartyLedger {
 }
 
 const NUM = 'text-right tabular-nums';
+const EMPTY_TB_ROWS: readonly LedgerTrialBalanceRow[] = [];
 
 function Balance({ value }: { value: string }) {
   const t = useTranslations('ledger');
@@ -333,7 +335,7 @@ function AccountLedger({
           ? isPartial
             ? t('csv.exportedAccountLedgerPartial', { shown: String(exportedCount), total: String(ledger.total), code: ledger.account.code })
             : t('csv.exportedAccountLedger', { count: String(exportedCount), code: ledger.account.code })
-          : t('shown', { shown: String(ledger.lines.length), total: String(ledger.total) })}
+          : ''}
       </p>
       <Button
         type="button"
@@ -439,7 +441,17 @@ function AccountLedger({
             {t('shown', { shown: String(ledger.lines.length), total: String(ledger.total) })}
           </p>
           {query.hasNextPage && (
-            <Button type="button" variant="outline" className="min-h-11" loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} data-testid="ledger-account-more">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              loading={query.isFetchingNextPage}
+              onClick={() => {
+                setExportedCount(null);
+                void query.fetchNextPage();
+              }}
+              data-testid="ledger-account-more"
+            >
               {t('showMore')}
             </Button>
           )}
@@ -1222,7 +1234,7 @@ export function LedgerPage() {
   // The trial balance, general ledger and party tabs wait for this report. The statements tab runs its own query, so a
   // period too large for the ledger report (PERIOD_TOO_LARGE) still gets its statements.
   const reportStatus = report.isPending ? <TableSkeleton columns={8} rows={8} /> : report.error ? <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} /> : null;
-  const rows = data?.trialBalance.rows ?? [];
+  const rows = data?.trialBalance.rows ?? EMPTY_TB_ROWS;
   // The account the general ledger shows: the one picked if the period has it, else the first one.
   const account = rows.find((r) => r.accountCode === picked)?.accountCode ?? rows[0]?.accountCode ?? null;
 

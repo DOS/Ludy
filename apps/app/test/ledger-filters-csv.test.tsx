@@ -171,6 +171,7 @@ vi.mock('../src/lib/api.ts', async () => {
     queryClient: testState.qc,
     apiFetch: vi.fn(),
     getCurrentOrg: () => testState.slug,
+    takeOrgLeftNotice: () => null,
     errorMessage: String,
   };
 });
@@ -419,6 +420,7 @@ function setInputValue(node: FakeDomNode, value: string): void {
   }
   fakeValueSetter.call(node, value);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
 function clickNode(node: FakeDomNode): void {
@@ -625,10 +627,21 @@ describe('ledger-csv pure filters, decimal.js math, and CSV hygiene (#12346)', (
     expect(partiesCsvFilename({ orgSlug: 'global-co', period: '2026-Q3' })).toBe('global-co-parties-ledger-2026-q3.csv');
   });
 
-  it('defers URL.revokeObjectURL via setTimeout when downloading CSV', () => {
+  it('defers URL.revokeObjectURL via setTimeout when downloading CSV', async () => {
     vi.useFakeTimers();
     const domHarness = createScopedDomHarness();
     domHarness.installScopedDom();
+    const clickSpy = vi.fn();
+    const origCreateElement = document.createElement.bind(document);
+    const createElementSpy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const node = origCreateElement(tag) as unknown as FakeDomNode & { download?: string; click?: () => void };
+      if (tag.toLowerCase() === 'a') {
+        node.click = () => {
+          clickSpy(node.download);
+        };
+      }
+      return node as unknown as HTMLElement;
+    }) as typeof document.createElement);
     const origCreateObjectUrl = URL.createObjectURL;
     const origRevokeObjectUrl = URL.revokeObjectURL;
     const revokeSpy = vi.fn();
@@ -637,13 +650,15 @@ describe('ledger-csv pure filters, decimal.js math, and CSV hygiene (#12346)', (
     try {
       const ok = downloadLedgerCsv('test.csv', `${LEDGER_CSV_UTF8_BOM}a,b\r\n1,2\r\n`);
       expect(ok).toBe(true);
+      expect(clickSpy).toHaveBeenCalledWith('test.csv');
       expect(revokeSpy).not.toHaveBeenCalled();
       vi.advanceTimersByTime(LEDGER_CSV_REVOKE_DELAY_MS);
       expect(revokeSpy).toHaveBeenCalledWith('blob:ledger-csv');
     } finally {
+      createElementSpy.mockRestore();
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
-      void domHarness.teardownScopedDom();
+      await domHarness.teardownScopedDom();
       vi.useRealTimers();
     }
   });
@@ -1017,8 +1032,11 @@ describe('LedgerPage mounted DOM: filters, WCAG 2.5.3 Label in Name, CSV exports
         await flushDom();
       });
 
-      // Filters reset on slug switch.
-      expect((rootNode.querySelector('[data-testid="tb-search-input"]') as FakeDomNode & { value: string }).value).toBe('');
+      // Filters reset on slug switch and isGlobalOrg falls back to false when !orgMatchesSlug.
+      const tbSearchAfterSwitch = rootNode.querySelector('[data-testid="tb-search-input"]') as FakeDomNode & { value: string };
+      expect(tbSearchAfterSwitch.value).toBe('');
+      expect(tbSearchAfterSwitch.getAttribute('placeholder')).toContain('131');
+      expect(tbSearchAfterSwitch.getAttribute('placeholder')).not.toContain('1100');
       // Export CSV button is disabled and click does NOT trigger download when !orgMatchesSlug.
       const tbExport = rootNode.querySelector('[data-testid="tb-export-csv"]')!;
       expect(tbExport.disabled).toBe(true);
