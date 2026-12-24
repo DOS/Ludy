@@ -1934,6 +1934,33 @@ export type CrmLoyaltyTierTable = Refine<
   }
 >;
 export type CrmPartyLoyaltyTable = G.CrmPartyLoyaltyTable;
+// Customer-group & loyalty-tier price lists and multi-line combo bundles (#12509, Wave G5).
+export const CRM_PRICE_LIST_STATUSES = ['active', 'archived'] as const;
+export const CRM_PRICE_LIST_ITEM_TARGET_KINDS = ['stock_item', 'quote_preset', 'description'] as const;
+export const CRM_PRICE_LIST_ITEM_PRICING_MODES = ['fixed', 'percent_discount'] as const;
+export const CRM_ITEM_BUNDLE_PRICING_MODES = ['sum_lines', 'fixed_bundle_price', 'percent_discount'] as const;
+export const CRM_ITEM_BUNDLE_STATUSES = ['active', 'archived'] as const;
+export type CrmPriceListTable = Refine<
+  G.CrmPriceListTable,
+  {
+    status: Generated<(typeof CRM_PRICE_LIST_STATUSES)[number]>;
+  }
+>;
+export type CrmPriceListItemTable = Refine<
+  G.CrmPriceListItemTable,
+  {
+    target_kind: (typeof CRM_PRICE_LIST_ITEM_TARGET_KINDS)[number];
+    pricing_mode: (typeof CRM_PRICE_LIST_ITEM_PRICING_MODES)[number];
+  }
+>;
+export type CrmItemBundleTable = Refine<
+  G.CrmItemBundleTable,
+  {
+    pricing_mode: Generated<(typeof CRM_ITEM_BUNDLE_PRICING_MODES)[number]>;
+    status: Generated<(typeof CRM_ITEM_BUNDLE_STATUSES)[number]>;
+  }
+>;
+export type CrmItemBundleLineTable = G.CrmItemBundleLineTable;
 // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
 export const CRM_PROMO_DISCOUNT_KINDS = ['percent', 'fixed'] as const;
 export const CRM_PROMO_STATUSES = ['active', 'paused', 'archived'] as const;
@@ -5236,6 +5263,8 @@ type Refined = Tables<{
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.item_bundle': CrmItemBundleTable;
+  'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
@@ -5246,6 +5275,8 @@ type Refined = Tables<{
   'ludy_crm.pipeline': CrmPipelineTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
+  'ludy_crm.price_list': CrmPriceListTable;
+  'ludy_crm.price_list_item': CrmPriceListItemTable;
   'ludy_crm.promo_code': CrmPromoCodeTable;
   'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;

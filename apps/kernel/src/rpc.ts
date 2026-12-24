@@ -6728,6 +6728,37 @@ export function createRpcHandler(
           }),
         ),
       },
+      priceLists: {
+        list: os.crm.priceLists.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.price_list.list', input, { actor, orgId })),
+        ),
+        get: os.crm.priceLists.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.price_list.get', input, { actor, orgId })),
+        ),
+        create: os.crm.priceLists.create.handler(crmCommand('crm.price_list.create')),
+        update: os.crm.priceLists.update.handler(crmCommand('crm.price_list.update')),
+        setStatus: os.crm.priceLists.setStatus.handler(crmCommand('crm.price_list.set_status')),
+        upsertItem: os.crm.priceLists.upsertItem.handler(crmCommand('crm.price_list_item.upsert')),
+        deleteItem: os.crm.priceLists.deleteItem.handler(crmCommand('crm.price_list_item.delete')),
+        setPartyPriceList: os.crm.priceLists.setPartyPriceList.handler(crmCommand('crm.party.price_list_set')),
+        resolveForParty: os.crm.priceLists.resolveForParty.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.price_list.resolve_for_party', input, { actor, orgId })),
+        ),
+      },
+      bundles: {
+        list: os.crm.bundles.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.item_bundle.list', input, { actor, orgId })),
+        ),
+        get: os.crm.bundles.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.item_bundle.get', input, { actor, orgId })),
+        ),
+        create: os.crm.bundles.create.handler(crmCommand('crm.item_bundle.create')),
+        update: os.crm.bundles.update.handler(crmCommand('crm.item_bundle.update')),
+        setStatus: os.crm.bundles.setStatus.handler(crmCommand('crm.item_bundle.set_status')),
+        expand: os.crm.bundles.expand.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.item_bundle.expand', input, { actor, orgId })),
+        ),
+      },
       salesOrders: {
         list: os.crm.salesOrders.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.list', input, { actor, orgId }))),
         get: os.crm.salesOrders.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.get', input, { actor, orgId }))),

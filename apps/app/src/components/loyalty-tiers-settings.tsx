@@ -31,6 +31,7 @@ interface TierDraft {
   name: string;
   minSpend: string;
   accentColor: LoyaltyAccentColor;
+  priceListId: string | null;
 }
 
 function slugifyTierCode(name: string, index: number): string {
@@ -55,6 +56,13 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
     retry: false,
   });
 
+  const priceListsQuery = useQuery({
+    ...orpc.crm.priceLists.list.queryOptions({ input: { status: 'active', limit: 100 } }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const activePriceLists = priceListsQuery.data?.items ?? [];
+
   const [windowMode, setWindowMode] = useState<LoyaltyWindowMode>('rolling_12m');
   const [rows, setRows] = useState<TierDraft[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -69,6 +77,7 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
         name: tier.name,
         minSpend: tier.minSpend,
         accentColor: tier.accentColor,
+        priceListId: tier.priceListId ?? null,
       })),
     );
   }, [tiersQuery.data, dirty]);
@@ -82,6 +91,7 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
           name: row.name.trim(),
           minSpend: row.minSpend.trim() === '' ? '0' : row.minSpend.trim(),
           accentColor: row.accentColor,
+          priceListId: row.priceListId,
         })),
       }),
     onSuccess: (saved) => {
@@ -94,11 +104,13 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
           name: tier.name,
           minSpend: tier.minSpend,
           accentColor: tier.accentColor,
+          priceListId: tier.priceListId ?? null,
         })),
       );
       void queryClient.invalidateQueries({ queryKey: orpc.crm.loyalty.tiers.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.crm.loyalty.getParty.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.list.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.priceLists.key() });
       toast(t('savedToast'), 'success');
     },
     onError: (err) => setFormError(errorMessage(err)),
@@ -134,6 +146,7 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
           name: '',
           minSpend: '0',
           accentColor: 'emerald',
+          priceListId: null,
         },
       ];
     });
@@ -214,7 +227,7 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
           {rows.map((row, idx) => (
             <div
               key={`${row.code}-${idx}`}
-              className="grid gap-2 rounded-md border border-border p-3 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,0.9fr)_auto] sm:items-end"
+              className="grid gap-2 rounded-md border border-border p-3 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_minmax(0,1.1fr)_auto] sm:items-end"
               data-testid={`loyalty-tier-row-${idx}`}
             >
               <div className="space-y-1">
@@ -264,6 +277,29 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
                   </NativeSelect>
                   <Badge variant={loyaltyBadgeVariant(row.accentColor)}>{row.name || row.code}</Badge>
                 </div>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor={`loyalty-pricelist-${idx}`} className="text-xs text-muted-foreground">
+                  {t('priceListLabel')}
+                </Label>
+                <NativeSelect
+                  id={`loyalty-pricelist-${idx}`}
+                  className="min-h-11 w-full"
+                  disabled={!canManage}
+                  value={row.priceListId ?? ''}
+                  onChange={(e) => updateRow(idx, { priceListId: e.target.value || null })}
+                  data-testid={`loyalty-tier-pricelist-${idx}`}
+                >
+                  <NativeSelectOption value="">{t('priceListNone')}</NativeSelectOption>
+                  {row.priceListId && !activePriceLists.some((pl) => pl.id === row.priceListId) && (
+                    <NativeSelectOption value={row.priceListId}>{t('priceListArchivedOption')}</NativeSelectOption>
+                  )}
+                  {activePriceLists.map((pl) => (
+                    <NativeSelectOption key={pl.id} value={pl.id}>
+                      {`${pl.name} (${pl.code})`}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
               </div>
               {canManage && (
                 <Button

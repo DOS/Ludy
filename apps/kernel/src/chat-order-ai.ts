@@ -11,10 +11,22 @@ import {
   type ChatOrderSuggestRequest,
   type InboxReader,
 } from '@ludy/agent';
-import type { ChatOrderSuggested, ChatOrderSuggestedPromo, ChatOrderSuggestInput } from '@ludy/kernel-contract';
+import {
+  CURRENCY_MINOR_UNITS,
+  type ChatOrderSuggested,
+  type ChatOrderSuggestedPromo,
+  type ChatOrderSuggestInput,
+} from '@ludy/kernel-contract';
 import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
-import { validatePromoRow, type ChatOrderSuggestPromo, type ChatOrderSuggestSource } from '@ludy/mod-crm';
+import {
+  matchSuggestedBundles,
+  normalizePriceItemKey,
+  resolveCustomerUnitPrice,
+  validatePromoRow,
+  type ChatOrderSuggestPromo,
+  type ChatOrderSuggestSource,
+} from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface ChatOrderAi {
@@ -140,6 +152,128 @@ export async function suggestChatOrderForConversation(
   return suggestChatOrderDraft(ai, orgId, actor.userId, source);
 }
 
+function applyPriceListToChatOrderLines(
+  source: ChatOrderSuggestSource,
+  lines: ChatOrderSuggested['lines'],
+): ChatOrderSuggested['lines'] {
+  const active = source.activePriceList;
+  if (!active || !active.priceList || lines.length === 0) return lines;
+  const minorUnits = CURRENCY_MINOR_UNITS[source.currency.trim().toUpperCase()] ?? 0;
+  const normalizeUnit = (value: string | null | undefined): string =>
+    value ? value.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ') : '';
+  type PresetEntry = { id: string | null; unitPrice: string; unit: string | null };
+  const presetsByKey = new Map<string, PresetEntry[]>();
+  const addPreset = (key: string, entry: PresetEntry) => {
+    if (!key) return;
+    const list = presetsByKey.get(key) ?? [];
+    list.push(entry);
+    presetsByKey.set(key, list);
+  };
+  for (const preset of source.presets) {
+    const entry: PresetEntry = { id: preset.id ?? null, unitPrice: preset.unitPrice, unit: preset.unit ?? null };
+    addPreset(normalizePriceItemKey(preset.description), entry);
+    addPreset(normalizePriceItemKey(preset.name), entry);
+  }
+  const matchPresetForLine = (description: string, lineUnit: string | null | undefined): PresetEntry | null => {
+    const candidates = presetsByKey.get(normalizePriceItemKey(description));
+    if (!candidates || candidates.length === 0) return null;
+    const wantUnit = normalizeUnit(lineUnit);
+    if (wantUnit) {
+      const exact = candidates.find((c) => normalizeUnit(c.unit) === wantUnit);
+      if (exact) return exact;
+      return candidates.find((c) => normalizeUnit(c.unit) === '') ?? null;
+    }
+    return candidates[0] ?? null;
+  };
+
+  return lines.map((line) => {
+    const matchedPreset = matchPresetForLine(line.description, line.unit);
+    const matchedPresetId = matchedPreset?.id ?? null;
+    const catalogBasePrice = matchedPreset?.unitPrice ?? (line.priceFrom === 'preset' ? line.unitPrice : null);
+    const isMessageManualPrice = line.priceFrom === 'message' && line.unitPrice !== null;
+    const isPriorPrice = line.priceFrom === 'earlier' && line.unitPrice !== null;
+    const resolved = resolveCustomerUnitPrice({
+      priceList: active.priceList,
+      items: active.items,
+      minorUnits,
+      line: {
+        stockItemId: line.stockItemId ?? null,
+        quotePresetId: matchedPresetId,
+        description: line.description,
+        unit: line.unit ?? null,
+        quantity: line.quantity,
+        baseUnitPrice: catalogBasePrice,
+        manualUnitPrice: isMessageManualPrice || isPriorPrice ? line.unitPrice : null,
+      },
+    });
+    if (isMessageManualPrice) {
+      if (resolved.floorUnitPrice !== null || resolved.matchedMinQuantity !== null) {
+        return {
+          ...line,
+          floorUnitPrice: resolved.floorUnitPrice,
+          belowFloor: resolved.belowFloor,
+          matchedMinQuantity: resolved.matchedMinQuantity,
+        };
+      }
+      return line;
+    }
+    if (isPriorPrice) {
+      if (
+        resolved.resolvedUnitPrice !== null &&
+        (resolved.appliedRule === 'item_fixed' ||
+          (catalogBasePrice !== null &&
+            resolved.appliedRule !== 'base_default' &&
+            resolved.appliedRule !== 'none'))
+      ) {
+        return {
+          ...line,
+          unitPrice: resolved.resolvedUnitPrice,
+          priceFrom: 'price_list',
+          floorUnitPrice: resolved.floorUnitPrice,
+          belowFloor:
+            resolved.floorUnitPrice !== null &&
+            money(resolved.resolvedUnitPrice).lt(money(resolved.floorUnitPrice)),
+          matchedMinQuantity: resolved.matchedMinQuantity,
+        };
+      }
+      if (resolved.floorUnitPrice !== null || resolved.matchedMinQuantity !== null) {
+        return {
+          ...line,
+          floorUnitPrice: resolved.floorUnitPrice,
+          belowFloor: resolved.belowFloor,
+          matchedMinQuantity: resolved.matchedMinQuantity,
+        };
+      }
+      return line;
+    }
+    if (
+      resolved.resolvedUnitPrice !== null &&
+      resolved.appliedRule !== 'base_default' &&
+      resolved.appliedRule !== 'none'
+    ) {
+      return {
+        ...line,
+        unitPrice: resolved.resolvedUnitPrice,
+        priceFrom: 'price_list',
+        floorUnitPrice: resolved.floorUnitPrice,
+        belowFloor:
+          resolved.floorUnitPrice !== null &&
+          money(resolved.resolvedUnitPrice).lt(money(resolved.floorUnitPrice)),
+        matchedMinQuantity: resolved.matchedMinQuantity,
+      };
+    }
+    if (resolved.floorUnitPrice !== null || resolved.matchedMinQuantity !== null) {
+      return {
+        ...line,
+        floorUnitPrice: resolved.floorUnitPrice,
+        belowFloor: resolved.belowFloor,
+        matchedMinQuantity: resolved.matchedMinQuantity,
+      };
+    }
+    return line;
+  });
+}
+
 export async function suggestChatOrderDraft(
   ai: ChatOrderAi,
   orgId: string,
@@ -147,6 +281,17 @@ export async function suggestChatOrderDraft(
   source: ChatOrderSuggestSource,
 ): Promise<ChatOrderSuggested> {
   const deterministicPromo = resolveSuggestedPromo(source, [], null);
+  const appliedPriceList =
+    source.activePriceList && source.activePriceList.info.source !== 'default'
+      ? source.activePriceList.info
+      : null;
+  const suggestedBundles =
+    source.wordsAllowed && source.activeBundles && source.activeBundles.length > 0
+      ? matchSuggestedBundles(
+          source.messages.map((m) => m.body),
+          source.activeBundles,
+        )
+      : [];
   const empty = (state: ChatOrderSuggested['ai']): ChatOrderSuggested => ({
     ai: state,
     tainted: true,
@@ -156,6 +301,8 @@ export async function suggestChatOrderDraft(
     citedMessageId: null,
     lines: [],
     ...(deterministicPromo ? { suggestedPromo: deterministicPromo } : {}),
+    ...(appliedPriceList ? { appliedPriceList } : {}),
+    ...(suggestedBundles.length > 0 ? { suggestedBundles } : {}),
   });
   const ask = ai.reader?.chatOrderDraft;
   if (!ask || source.aiStopped) return empty('off');
@@ -183,7 +330,8 @@ export async function suggestChatOrderDraft(
       console.error(`[chat-order-ai] suggestion refused: ${result.code}`);
       return empty('refused');
     }
-    const suggestedPromo = resolveSuggestedPromo(source, result.lines, result.mentionedPromoCode);
+    const pricedLines = applyPriceListToChatOrderLines(source, result.lines);
+    const suggestedPromo = resolveSuggestedPromo(source, pricedLines, result.mentionedPromoCode);
     return {
       ai: 'used',
       tainted: true,
@@ -191,8 +339,10 @@ export async function suggestChatOrderDraft(
       buyerPhone: result.buyerPhone,
       buyerAddress: result.buyerAddress,
       citedMessageId: result.citedMessageId,
-      lines: result.lines,
+      lines: pricedLines,
       ...(suggestedPromo ? { suggestedPromo } : {}),
+      ...(appliedPriceList ? { appliedPriceList } : {}),
+      ...(suggestedBundles.length > 0 ? { suggestedBundles } : {}),
     };
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) return empty('budget');
