@@ -136,6 +136,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
   const prevScopeRef = useRef(scopeKey);
   const requestSeqRef = useRef(0);
   const onlineLoadingRef = useRef(false);
+  const closeEmittedRef = useRef(false);
 
   const sessionMatchesTenant = isSessionMatchingTenant({
     serverUrl,
@@ -143,6 +144,12 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
     userId,
     requireWritable: false,
   });
+
+  const emitCloseOnce = () => {
+    if (!visibleRef.current || closeEmittedRef.current) return;
+    closeEmittedRef.current = true;
+    onCloseRef.current();
+  };
 
   const resetModalState = () => {
     requestSeqRef.current += 1;
@@ -169,17 +176,21 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
   useEffect(() => {
     const scopeChanged = prevScopeRef.current !== scopeKey;
     prevScopeRef.current = scopeKey;
+    if (scopeChanged) {
+      closeEmittedRef.current = false;
+    }
     if (scopeChanged || role === 'viewer' || isBlocked || !sessionMatchesTenant) {
       resetModalState();
-      if (visibleRef.current) {
-        onCloseRef.current();
-      }
+      emitCloseOnce();
+    } else {
+      closeEmittedRef.current = false;
     }
   }, [scopeKey, role, isBlocked, sessionMatchesTenant]);
 
   // Cancel any in-flight online request when modal closes.
   useEffect(() => {
     if (!visible) {
+      closeEmittedRef.current = false;
       requestSeqRef.current += 1;
       onlineLoadingRef.current = false;
       setOnlineLoading(false);
@@ -199,9 +210,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
       });
       if (!matchingTenant) {
         resetModalState();
-        if (visibleRef.current) {
-          onCloseRef.current();
-        }
+        emitCloseOnce();
         return;
       }
       const st = session.state();
@@ -360,7 +369,7 @@ export function QuickKnowledgeSearchModal(props: QuickKnowledgeSearchModalProps)
         if (!outcome.ok && (outcome.reason === 'module-disabled' || outcome.reason === 'auth')) {
           resetModalState();
           onScopeRevoked?.(outcome.reason);
-          onCloseRef.current();
+          emitCloseOnce();
           return;
         }
       }
