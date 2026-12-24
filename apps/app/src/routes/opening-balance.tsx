@@ -106,7 +106,7 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
     }
     setFile({ status: 'reading' });
     try {
-      const result = sheetToRows(await readFirstSheet(new Uint8Array(await picked.arrayBuffer())));
+      const result = sheetToRows(await readFirstSheet(new Uint8Array(await picked.arrayBuffer())), bookCurrency);
       if (current !== pick.current) return;
       setFile(result.ok ? { status: 'read', name: picked.name, rows: result.rows, extraColumns: result.extraColumns } : { status: 'problem', problem: result.problem });
     } catch (error) {
@@ -169,7 +169,7 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
     <>
       <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       <div className="accounting-entry-reveal space-y-4">
-        <OpeningInvoiceCarryOverBanner enabled={orgMatchesSlug} />
+        <OpeningInvoiceCarryOverBanner enabled={orgMatchesSlug} bookCurrency={bookCurrency} />
         <Card className="block p-4">
           <h2 className="text-sm font-medium text-foreground">{t('stepTemplate')}</h2>
           <p className="mt-1 text-sm text-muted-foreground">

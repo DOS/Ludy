@@ -66757,7 +66757,7 @@ export const en = {
         reference: 'Reference',
         date: 'Date',
         counterparty: 'Counterparty',
-        amount: 'Amount ({currency})',
+        amount: 'Amount (VND)',
       },
     },
     pairs: {

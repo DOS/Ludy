@@ -70,7 +70,9 @@ export function isValidOpeningInvoiceAmount(raw: string, bookCurrency: string): 
 export function sanitizeOpeningInvoiceAmountInput(raw: string, bookCurrency: string): string {
   const units = openingInvoiceMinorUnits(bookCurrency);
   if (units === 0) return raw.replace(/[^\d]/g, '').slice(0, 16);
-  const cleaned = raw.replace(/[^\d.]/g, '');
+  // Keep commas intact so locale-comma input like "1250,50" fails validation instead of silently becoming "125050".
+  const cleaned = raw.replace(/[^\d.,]/g, '');
+  if (cleaned.includes(',')) return cleaned.slice(0, 22);
   const dot = cleaned.indexOf('.');
   if (dot === -1) return cleaned.slice(0, 16);
   const intPart = cleaned.slice(0, dot).slice(0, 16);
@@ -601,7 +603,7 @@ export function OpeningInvoiceDraftPanel({
   bookCurrency,
 }: OpeningInvoiceDraftPanelProps = {}) {
   const entity = useChosenEntity();
-  const aiBlock = useAiBlock('finance');
+  const aiBlock = useAiBlock('finance', { enabled });
   const list = useQuery({
     ...orpc.openingInvoice.list.queryOptions({ input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {} }),
     enabled: enabled && entity.ready,
@@ -612,14 +614,16 @@ export function OpeningInvoiceDraftPanel({
       onSuccess: () => void queryClient.invalidateQueries(),
     }),
   );
+  const resetDraft = draft.reset;
+  const resetSave = save.reset;
   const prevEntityRef = useRef(entity.legalEntityId);
   useEffect(() => {
     if (prevEntityRef.current !== entity.legalEntityId) {
       prevEntityRef.current = entity.legalEntityId;
-      draft.reset();
-      save.reset();
+      resetDraft();
+      resetSave();
     }
-  }, [entity.legalEntityId, draft, save]);
+  }, [entity.legalEntityId, resetDraft, resetSave]);
 
   if (!enabled) return null;
   if (!entity.ready || list.isLoading) {

@@ -15,6 +15,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
+import { orgBookCurrency } from './book-currency.ts';
 import { dayAfter } from './books.ts';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -44,7 +45,10 @@ export const openingInvoiceDraftSource = defineQuery({
   access: MANAGERS,
   handler: async (ctx, input: OpeningInvoiceDraftSourceInput): Promise<OpeningInvoiceDraftSource> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
-    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const [entity, bookCurrency] = await Promise.all([
+      resolveLegalEntity(ctx, input.legalEntityId),
+      orgBookCurrency(ctx),
+    ]);
     const opening = await openingEntryInForce(ctx, entity);
     if (!opening) throw noOpeningEntry();
     const { regime } = await effectiveBooksRegime(ctx, entity, dayAfter(opening.entryDate));
@@ -73,6 +77,8 @@ export const openingInvoiceDraftSource = defineQuery({
       accountCode: input.accountCode,
       openingDate: opening.entryDate,
       lineAmount,
+      bookCurrency,
+      side,
     });
   },
 });

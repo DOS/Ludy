@@ -66790,7 +66790,7 @@ export const vi = {
         reference: 'Số chứng từ',
         date: 'Ngày',
         counterparty: 'Đối tác / Người nhận',
-        amount: 'Số tiền ({currency})',
+        amount: 'Số tiền (VND)',
       },
     },
     pairs: {

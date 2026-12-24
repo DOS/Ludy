@@ -16,7 +16,8 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 export function OpeningInvoiceCarryOverBanner({
   defaultOpen = false,
   enabled = true,
-}: { defaultOpen?: boolean; enabled?: boolean } = {}) {
+  bookCurrency,
+}: { defaultOpen?: boolean; enabled?: boolean; bookCurrency?: string | undefined } = {}) {
   const t = useTranslations('openingBalance.carryOver');
   const f = useFormat();
   const entity = useChosenEntity();
@@ -41,14 +42,15 @@ export function OpeningInvoiceCarryOverBanner({
     }),
   );
 
+  const resetCarryOver = carryOver.reset;
   const prevEntityRef = useRef(entity.legalEntityId);
   useEffect(() => {
     if (prevEntityRef.current !== entity.legalEntityId) {
       prevEntityRef.current = entity.legalEntityId;
       setShowDetails(defaultOpen);
-      carryOver.reset();
+      resetCarryOver();
     }
-  }, [entity.legalEntityId, defaultOpen, carryOver]);
+  }, [entity.legalEntityId, defaultOpen, resetCarryOver]);
 
   if (!enabled || !entity.ready) return null;
   if (!hasInert && !carryOver.data) return null;
@@ -151,7 +153,7 @@ export function OpeningInvoiceCarryOverBanner({
                         <TableCell className="font-mono text-muted-foreground">{item.accountCode}</TableCell>
                         <TableCell className="font-mono text-foreground">{item.invoiceNumber}</TableCell>
                         <TableCell className="text-muted-foreground tabular-nums">{f.date(item.issueDate)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{f.money(item.amount)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{f.money(item.amount, bookCurrency)}</TableCell>
                       </TableRow>
                     ))}
                   </DataTable>
@@ -178,7 +180,7 @@ export function OpeningInvoiceCarryOverBanner({
                         <TableCell className="font-mono text-muted-foreground">{item.accountCode}</TableCell>
                         <TableCell className="font-mono text-foreground">{item.invoiceNumber}</TableCell>
                         <TableCell className="text-muted-foreground tabular-nums">{f.date(item.issueDate)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{f.money(item.amount)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{f.money(item.amount, bookCurrency)}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">{t(`reasons.${item.reason}`)}</TableCell>
                       </TableRow>
                     ))}

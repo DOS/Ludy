@@ -6,13 +6,12 @@
 // - WCAG 2.5.3 Label in Name and 44px (min-h-11) mobile targets on EN & VI renders.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToString } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpeningInvoiceListResult } from '@ludy/kernel-contract';
-import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
-import { catalog } from '../src/i18n/runtime.ts';
-import { buildTemplate, templateGuideLines } from '../src/lib/opening-balance.ts';
-import { readFirstSheet } from '../src/lib/xlsx.ts';
+import { I18nProvider, OrgCurrencyProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { buildTemplate, sheetToRows, TEMPLATE_HEADERS, templateGuideLines } from '../src/lib/opening-balance.ts';
+import { readFirstSheet, type SheetRows } from '../src/lib/xlsx.ts';
 
 const state = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
@@ -107,6 +106,11 @@ beforeEach(() => {
   state.slug = 'global-co';
   state.entity = { ready: true, legalEntityId: '00000000-0000-0000-0000-000000000099' };
   state.accountsListInputs = [];
+  setActiveLocale('en');
+});
+
+afterEach(() => {
+  setActiveLocale('vi');
 });
 
 describe('Opening Invoice decimal validation & sanitization (#12512)', () => {
@@ -138,20 +142,24 @@ describe('Opening Invoice decimal validation & sanitization (#12512)', () => {
     expect(isValidOpeningInvoiceAmount('1000.5', 'JPY')).toBe(false);
   });
 
-  it('sanitizes amount input according to bookCurrency minor units', () => {
+  it('sanitizes amount input according to bookCurrency minor units without silently stripping decimal commas', () => {
     expect(sanitizeOpeningInvoiceAmountInput('125.567', 'USD')).toBe('125.56');
     expect(sanitizeOpeningInvoiceAmountInput('12.3.4', 'USD')).toBe('12.34');
     expect(sanitizeOpeningInvoiceAmountInput('12.3456', 'KWD')).toBe('12.345');
     expect(sanitizeOpeningInvoiceAmountInput('125.50', 'VND')).toBe('12550');
+    // Comma decimal input in USD is preserved so validation rejects it instead of silently multiplying by 100.
+    expect(sanitizeOpeningInvoiceAmountInput('1250,50', 'USD')).toBe('1250,50');
+    expect(isValidOpeningInvoiceAmount(sanitizeOpeningInvoiceAmountInput('1250,50', 'USD'), 'USD')).toBe(false);
   });
 });
 
 describe('OpeningInvoiceDraftPanelView Global pack & USD rendering (#12512)', () => {
   it('renders 1100/2000 labels, USD decimal amounts without truncation, decimal inputMode, and 44px controls', () => {
+    setActiveLocale('en');
     const enHtml = renderToString(
       <QueryClientProvider client={state.qc}>
         <OrgCurrencyProvider currency="USD">
-          <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+          <I18nProvider>
             <OpeningInvoiceDraftPanelView
               list={GLOBAL_LIST}
               aiBlock={{ kind: null, reason: null }}
@@ -167,7 +175,7 @@ describe('OpeningInvoiceDraftPanelView Global pack & USD rendering (#12512)', ()
               bookCurrency="USD"
               isGlobal
             />
-          </IntlProvider>
+          </I18nProvider>
         </OrgCurrencyProvider>
       </QueryClientProvider>,
     );
@@ -183,10 +191,11 @@ describe('OpeningInvoiceDraftPanelView Global pack & USD rendering (#12512)', ()
     expect(enHtml).toContain('aria-label="Remove invoice row 1"');
     expect(enHtml).toContain('>Remove</button>');
 
+    setActiveLocale('vi');
     const viHtml = renderToString(
       <QueryClientProvider client={state.qc}>
         <OrgCurrencyProvider currency="USD">
-          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <I18nProvider>
             <OpeningInvoiceDraftPanelView
               list={GLOBAL_LIST}
               aiBlock={{ kind: null, reason: null }}
@@ -202,7 +211,7 @@ describe('OpeningInvoiceDraftPanelView Global pack & USD rendering (#12512)', ()
               bookCurrency="USD"
               isGlobal
             />
-          </IntlProvider>
+          </I18nProvider>
         </OrgCurrencyProvider>
       </QueryClientProvider>,
     );
@@ -215,7 +224,7 @@ describe('OpeningInvoiceDraftPanelView Global pack & USD rendering (#12512)', ()
 });
 
 describe('Opening Balance Excel template Global vs VN instructions (#12512)', () => {
-  it('writes 1100/2000 and USD decimal instructions for Global and preserves 131/331 whole-VND for VN', async () => {
+  it('writes 1100/2000 and USD decimal instructions for Global, preserves 3-decimal KWD text cells, and keeps 131/331 for VN', async () => {
     const globalGuide = templateGuideLines({ isGlobal: true, bookCurrency: 'USD' }).join('\n');
     expect(globalGuide).toContain('1100');
     expect(globalGuide).toContain('2000');
@@ -244,11 +253,20 @@ describe('Opening Balance Excel template Global vs VN instructions (#12512)', ()
     expect(sheet.get(2)?.get(0)?.value).toBe('1010');
     expect(sheet.get(3)?.get(0)?.value).toBe('1100');
     expect(sheet.get(4)?.get(0)?.value).toBe('2000');
+
+    // KWD text cell "1.250" stays "1.250" rather than being stripped into "1250".
+    const kwdSheet: SheetRows = new Map([
+      [1, new Map(TEMPLATE_HEADERS.map((h, i) => [i, { kind: 'text' as const, value: h }]))],
+      [2, new Map([[0, { kind: 'text' as const, value: '1100' }], [2, { kind: 'text' as const, value: '1.250' }]])],
+    ]);
+    const kwdResult = sheetToRows(kwdSheet, 'KWD');
+    expect(kwdResult).toMatchObject({ ok: true, rows: [{ accountCode: '1100', debit: '1.250' }] });
   });
 });
 
 describe('OpeningBalancePage accounts.list scope and fail-closed orgMatchesSlug guard (#12512)', () => {
   it('passes { legalEntityId, date } to accounts.list and renders Global copy for a matching Global org', () => {
+    setActiveLocale('en');
     state.qc.setQueryData(
       ['org', 'get'],
       {
@@ -263,9 +281,9 @@ describe('OpeningBalancePage accounts.list scope and fail-closed orgMatchesSlug 
     const html = renderToString(
       <QueryClientProvider client={state.qc}>
         <OrgCurrencyProvider currency="USD">
-          <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+          <I18nProvider>
             <OpeningBalancePage />
-          </IntlProvider>
+          </I18nProvider>
         </OrgCurrencyProvider>
       </QueryClientProvider>,
     );
@@ -281,6 +299,7 @@ describe('OpeningBalancePage accounts.list scope and fail-closed orgMatchesSlug 
   });
 
   it('fails closed with skeleton when cached org slug does not match active route slug', () => {
+    setActiveLocale('en');
     state.slug = 'target-org';
     state.qc.setQueryData(
       ['org', 'get'],
@@ -296,9 +315,9 @@ describe('OpeningBalancePage accounts.list scope and fail-closed orgMatchesSlug 
     const html = renderToString(
       <QueryClientProvider client={state.qc}>
         <OrgCurrencyProvider currency="USD">
-          <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+          <I18nProvider>
             <OpeningBalancePage />
-          </IntlProvider>
+          </I18nProvider>
         </OrgCurrencyProvider>
       </QueryClientProvider>,
     );

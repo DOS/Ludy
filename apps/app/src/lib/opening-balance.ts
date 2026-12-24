@@ -115,17 +115,21 @@ const invoiceNumberOf = (cell: SheetCell | undefined) => {
   return text.slice(0, 60);
 };
 // A number cell's stored value may carry an exponent (Excel writes 1E+16); a typed text never does, so a text such as
-// "1e3" is sent as a value the kernel refuses instead of 1000 (#366).
-const amountOf = (cell: SheetCell | undefined) => {
+// "1e3" is sent as a value the kernel refuses instead of 1000 (#366). For 3+-decimal currencies (KWD/BHD/CLF), a lone
+// ".ddd" text value such as "1.250" is kept as a decimal instead of letting normalizeAmountText strip the dot (#12512).
+const amountOf = (cell: SheetCell | undefined, bookCurrency?: string) => {
   if (!cell) return '';
   if (cell.kind === 'number') return bounded(cell.value);
+  const raw = cell.value.trim();
+  const units = bookCurrency ? (CURRENCY_MINOR_UNITS[bookCurrency.trim().toUpperCase()] ?? 0) : 0;
+  if (units >= 3 && /^\d{1,3}\.\d{3}$/.test(raw)) return bounded(raw);
   const text = normalizeAmountText(cell.value);
   return /[eE]/.test(text) ? '?' : bounded(text);
 };
 
 // The rows of a filled template: row 1 must be the template's headers; every later row with any of its cells filled
 // is sent, with its sheet row number. The party and invoice columns are read only when row 1 names them (#689, #6905).
-export function sheetToRows(sheet: SheetRows): SheetImport {
+export function sheetToRows(sheet: SheetRows, bookCurrency?: string): SheetImport {
   const first = sheet.get(1);
   const named = (headers: readonly string[], from: number) => headers.every((h, i) => header(first?.get(from + i)?.value ?? '') === header(h));
   if (!named(TEMPLATE_HEADERS, 0)) return { ok: false, problem: 'template' };
@@ -152,8 +156,8 @@ export function sheetToRows(sheet: SheetRows): SheetImport {
       rowNo,
       accountCode: codeOf(cells?.get(0)),
       accountName: (cells?.get(1)?.value.trim() ?? '').slice(0, 200),
-      debit: amountOf(cells?.get(2)),
-      credit: amountOf(cells?.get(3)),
+      debit: amountOf(cells?.get(2), bookCurrency),
+      credit: amountOf(cells?.get(3), bookCurrency),
       ...(partyTaxCode ? { partyTaxCode } : {}),
       ...(partyName ? { partyName } : {}),
       ...(invoiceNumber ? { invoiceNumber } : {}),
