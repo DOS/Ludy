@@ -59,7 +59,7 @@ const zOptionalClean = (max: number) =>
 
 const zLandingSubmitBody = z.strictObject({
   pageId: z.string().trim().regex(UUID),
-  pageUpdatedAt: zOptionalClean(64),
+  pageUpdatedAt: z.string().trim().min(1).max(64).refine(noNul, 'invalid text'),
   name: zOptionalClean(120),
   email: zOptionalClean(254),
   phone: zOptionalClean(30),
@@ -129,6 +129,21 @@ export interface LandingPageRenderState {
   readonly utms?: LandingPageUtms | undefined;
   readonly referrerHost?: string | null | undefined;
   readonly turnstileSiteKey?: string | null | undefined;
+}
+
+// What a re-rendered form may give back. Values typed into another page (the slug was reassigned, or the
+// submission names no page) are all dropped. Consent was given to one page version, so a changed or
+// missing version clears both checkboxes.
+export function landingValuesForView(
+  values: LandingPageRenderValues,
+  submitted: { readonly pageId?: unknown; readonly pageUpdatedAt?: unknown },
+  view: Pick<LandingPagePublicView, 'pageId' | 'pageUpdatedAt'>,
+): LandingPageRenderValues {
+  if (typeof submitted.pageId !== 'string' || submitted.pageId.trim() !== view.pageId) return {};
+  const version = typeof submitted.pageUpdatedAt === 'string' ? Date.parse(submitted.pageUpdatedAt) : Number.NaN;
+  if (version === Date.parse(view.pageUpdatedAt)) return values;
+  const { consent: _consent, emailMarketingConsent: _emailMarketingConsent, ...typed } = values;
+  return typed;
 }
 
 export function isValidLandingSlug(slug: string): boolean {
@@ -260,15 +275,13 @@ export async function landingPageSubmit(
   if (r.pageId !== view.pageId) {
     throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng kiểm tra lại thông tin và gửi lại');
   }
-  if (r.pageUpdatedAt) {
-    const expectedMs = Date.parse(r.pageUpdatedAt);
-    const currentMs = Date.parse(view.pageUpdatedAt);
-    if (!Number.isFinite(expectedMs)) {
-      throw new DomainError('VALIDATION', 422, 'Thông tin phiên bản trang không hợp lệ');
-    }
-    if (!Number.isFinite(currentMs) || expectedMs !== currentMs) {
-      throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng kiểm tra lại thông tin và gửi lại');
-    }
+  const expectedMs = Date.parse(r.pageUpdatedAt);
+  const currentMs = Date.parse(view.pageUpdatedAt);
+  if (!Number.isFinite(expectedMs)) {
+    throw new DomainError('VALIDATION', 422, 'Thông tin phiên bản trang không hợp lệ');
+  }
+  if (!Number.isFinite(currentMs) || expectedMs !== currentMs) {
+    throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng kiểm tra lại thông tin và gửi lại');
   }
 
   const fields = view.formFields ?? LANDING_PAGE_DEFAULT_FORM_FIELDS;
@@ -286,7 +299,7 @@ export async function landingPageSubmit(
 
   const payload = {
     pageId: r.pageId,
-    pageUpdatedAt: r.pageUpdatedAt || view.pageUpdatedAt,
+    pageUpdatedAt: r.pageUpdatedAt,
     name: clean.name,
     email: clean.email,
     phone: clean.phone,

@@ -653,6 +653,7 @@ import {
   landingPageImage,
   landingPageSubmit,
   landingPageView,
+  landingValuesForView,
   renderLandingPage,
   type LandingPageRenderValues,
   type LandingPageUtms,
@@ -8202,12 +8203,14 @@ export function createHttpApp(deps: HttpDeps) {
     const renderLandingErrorPage = async (
       slug: string,
       state: Parameters<typeof renderLandingPage>[3],
+      submitted: Parameters<typeof landingValuesForView>[1] = {},
     ): Promise<string | null> => {
       if (!isValidLandingSlug(slug)) return null;
       const view = await landingPageView(runtime, slug).catch(() => null);
       if (!view) return null;
       return renderLandingPage(slug, view, config.BRAND_NAME, {
         ...state,
+        ...(state?.values ? { values: landingValuesForView(state.values, submitted, view) } : {}),
         turnstileSiteKey: landingTurnstileSiteKey,
       });
     };
@@ -8374,7 +8377,7 @@ export function createHttpApp(deps: HttpDeps) {
                       values: safeValues,
                       utms: safeUtms,
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
-                    })
+                    }, payloadObj)
                 : null,
               message,
               {
@@ -8426,7 +8429,7 @@ export function createHttpApp(deps: HttpDeps) {
                     values: safeValues,
                     utms: safeUtms,
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
-                  })
+                  }, payloadObj)
               : null,
             message,
             {

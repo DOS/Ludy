@@ -536,6 +536,39 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
     });
     expect(resHijack.status).toBe(202);
 
+    // #12310: a submission without the page version is refused, not bound to the latest version.
+    const unversioned = await app.request(`/p/${slug}/submit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ pageId: page.id, name: 'No Version', phone: '0900000333', consent: true, consentVersion: LANDING_PAGE_CONSENT_VERSION }),
+    });
+    expect(unversioned.status).toBe(422);
+
+    // A stale form gets its typed fields back with consent cleared; another page's id gets nothing back.
+    const resubmit = (pageId: string) =>
+      app.request(`/p/${slug}/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          pageId,
+          pageUpdatedAt: '2020-01-01T00:00:00.000Z',
+          name: 'Stale Visitor',
+          phone: '0900000444',
+          consent: 'on',
+          consentVersion: LANDING_PAGE_CONSENT_VERSION,
+        }).toString(),
+      });
+    const stale = await resubmit(page.id);
+    expect(stale.status).toBe(409);
+    const staleHtml = await stale.text();
+    expect(staleHtml).toContain('0900000444');
+    expect(staleHtml).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
+    const moved = await resubmit(randomUUID());
+    expect(moved.status).toBe(409);
+    const movedHtml = await moved.text();
+    expect(movedHtml).not.toContain('0900000444');
+    expect(movedHtml).not.toContain('Stale Visitor');
+
     const intake = await runConversationIntake({ workerDb, runtime: workerRt, log: () => {} });
     expect(intake.stored).toBeGreaterThanOrEqual(2);
     expect(intake.dropped).toBe(0);
