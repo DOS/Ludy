@@ -78,6 +78,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_site_log',
       'project_site_log_photo',
       'project_snag',
+      'project_subcontract',
+      'project_subcontract_cert',
       'project_task',
       'project_task_field_value',
       'project_task_label',
@@ -263,6 +265,16 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_site_log_photo.caption).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_site_log_photo.filename).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_site_log_photo.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.vendor_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.vendor_contact).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.scope_summary).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.contract_amount).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.work_summary).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.inspection_notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.net_payable).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.status).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
@@ -301,6 +313,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_site_log', table: 'project_site_log', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_site_log_photo', table: 'project_site_log_photo', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_snag', table: 'project_snag', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_subcontract', table: 'project_subcontract', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_subcontract_cert', table: 'project_subcontract_cert', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_warranty', table: 'project_warranty', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order', table: 'project_work_order', legalEntityScoped: false, audit: 'command' },
@@ -317,7 +331,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 248 commands and 161 queries with consistent module prefix', () => {
+  it('exports all 255 commands and 164 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -549,6 +563,13 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.sop_playbook.create',
       'projects.sop_playbook.run_now',
       'projects.sop_playbook.update',
+      'projects.subcontract.create',
+      'projects.subcontract.create_cert',
+      'projects.subcontract.decide_cert',
+      'projects.subcontract.delete',
+      'projects.subcontract.delete_cert',
+      'projects.subcontract.update',
+      'projects.subcontract.update_cert',
       'projects.task.add',
       'projects.task.attachment.create',
       'projects.task.attachment.delete',
@@ -768,6 +789,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.sop_playbook.list',
       'projects.sop_playbook.preview_from_note',
       'projects.sop_playbook.runs',
+      'projects.subcontract.get',
+      'projects.subcontract.list',
+      'projects.subcontract.summary',
       'projects.task.attachment.download_meta',
       'projects.task.attachment.list',
       'projects.task.bulk_triage_source',
