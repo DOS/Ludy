@@ -239,8 +239,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey(`${QUEUES.messengerHookSweep} handler`, QUEUES.messengerHookDeliver)]: { command: 'messenger.outgoing_webhook.create' },
   // Opt-in BYO CSC Cloud HSM PDF sealing (#11801, #11286): sign-pdf-seal (egress: 'none') delegates CSC-mode envelopes to the dedicated sign-pdf-seal-csc (['tenant_url']) queue; each exists only for a CSC endpoint an owner or admin configured through sign.seal_config.upsert (R2 external).
   [otherSendKey(`${QUEUES.signPdfSeal} handler`, QUEUES.signPdfSealCsc)]: { command: 'sign.seal_config.upsert' },
-  // Weekly Uy/Dy Inbox repeated-question FAQ mining sweep (#12306, Wave E4, Step 0): mines recent resolved conversations deterministically (100% AI-off parity), optionally enriches clusters via AI budget meter, and writes only tainted pending suggestions requiring explicit owner/admin approval; nothing is auto-enabled or sent to anyone.
-  [otherSendKey('startWorker', 'conversation-faq-mine')]: {
+  // Weekly Uy/Dy Inbox repeated-question FAQ mining sweep (#12306, Wave E4, Step 0b): mines recent resolved conversations deterministically (100% AI-off parity), optionally enriches clusters via AI budget meter, and writes only tainted pending suggestions requiring explicit owner/admin approval; nothing is auto-enabled or sent to anyone.
+  [otherSendKey('startWorker', 'kernel-conversation-faq-mine')]: {
     reason: 'weekly cron tick of Uy/Dy Inbox repeated-question FAQ mining sweep (#12306): mines recent resolved conversations deterministically (100% AI-off parity), optionally enriches clusters via AI budget meter, and writes only tainted pending suggestions requiring explicit owner/admin approval; nothing is auto-enabled or sent to anyone',
   },
 };
@@ -250,7 +250,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // any other. Remove the entry here once the site is on the base branch.
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, and messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  [otherSendKey('startWorker', 'conversation-faq-mine')]: '#12306',
+  [otherSendKey('startWorker', 'kernel-conversation-faq-mine')]: '#12306',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
