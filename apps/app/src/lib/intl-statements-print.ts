@@ -133,15 +133,18 @@ function renderTableHead(
   thAmt: string,
 ): string {
   const isEn = locale === 'en';
+  const hasComparisons = comparisons.length > 0;
+  const acctCls = hasComparisons ? `${thBase}` : thAcct;
+  const amtCls = hasComparisons ? `${thBase} num text-right tabular-nums` : thAmt;
   const cmpCols = comparisons
     .map((c) => {
       const suffix = comparisons.length > 1 && c.varianceSuffix ? ` ${c.varianceSuffix}` : '';
       const deltaAmtHead = isEn ? `Change${suffix} (${currency})` : `Chênh lệch${suffix} (${currency})`;
       const deltaPctHead = isEn ? `Change${suffix} (%)` : `Chênh lệch${suffix} (%)`;
-      return `<th class="${thAmt}">${escapeHtml(c.header)}</th><th class="${thAmt}">${escapeHtml(deltaAmtHead)}</th><th class="${thAmt}">${escapeHtml(deltaPctHead)}</th>`;
+      return `<th class="${amtCls}">${escapeHtml(c.header)}</th><th class="${amtCls}">${escapeHtml(deltaAmtHead)}</th><th class="${amtCls}">${escapeHtml(deltaPctHead)}</th>`;
     })
     .join('');
-  return `<thead><tr><th class="${thBase}">${escapeHtml(colLine)}</th><th class="${thAcct}">${escapeHtml(colAccounts)}</th><th class="${thAmt}">${escapeHtml(colAmount)}</th>${cmpCols}</tr></thead>`;
+  return `<thead><tr><th class="${thBase}">${escapeHtml(colLine)}</th><th class="${acctCls}">${escapeHtml(colAccounts)}</th><th class="${amtCls}">${escapeHtml(colAmount)}</th>${cmpCols}</tr></thead>`;
 }
 
 function renderComparisonWarnings(comparisons: readonly PrintComparisonColumn[], locale: 'en' | 'vi'): string {
@@ -404,7 +407,7 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
   </div>
   ${renderUnmapped(bs.unmapped, currency, locale)}
   ${renderComparisonWarnings(bsComparisons, locale)}
-  <table class="w-full table-fixed border-collapse">
+  <table class="w-full ${bsComparisons.length > 0 ? 'table-auto' : 'table-fixed'} border-collapse">
     ${renderTableHead(copy.colLine, copy.colAccounts, copy.colAmount, currency, bsComparisons, locale, thBase, thAcct, thAmt)}
     <tbody>
       ${renderSectionRows(bs.currentAssets, 'current_assets_total', currency, locale, bsComparisons)}
@@ -439,7 +442,7 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
   </div>
   ${renderUnmapped(is.unmapped, currency, locale)}
   ${renderComparisonWarnings(isComparisons, locale)}
-  <table class="w-full table-fixed border-collapse">
+  <table class="w-full ${isComparisons.length > 0 ? 'table-auto' : 'table-fixed'} border-collapse">
     ${renderTableHead(copy.colLine, copy.colAccounts, copy.colAmount, currency, isComparisons, locale, thBase, thAcct, thAmt)}
     <tbody>
       ${isRows}
@@ -461,7 +464,7 @@ export function buildInternationalStatementsPrintHtml(input: InternationalStatem
     </div>
     <span class="${cfBadgeCls}">${escapeHtml(cf.balanced ? copy.balanced : copy.outOfBalance(cf.diff))}</span>
   </div>
-  <table class="w-full table-fixed border-collapse">
+  <table class="w-full ${cfComparisons.length > 0 ? 'table-auto' : 'table-fixed'} border-collapse">
     ${renderTableHead(copy.colLine, copy.colAccounts, copy.colAmount, currency, cfComparisons, locale, thBase, thAcct, thAmt)}
     <tbody>
       ${renderSectionRows(cf.operating, 'operating_total', currency, locale, cfComparisons)}
@@ -514,6 +517,7 @@ section.statement { margin-bottom: 24px; }
 .warning-box { border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background: color-mix(in srgb, currentColor 6%, transparent); padding: 8px 10px; margin-bottom: 10px; border-radius: 6px; }
 .warning-box ul { margin: 4px 0 0; padding-left: 18px; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+table.table-auto { table-layout: auto; }
 th, td { border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); padding: 5px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 thead th { background: color-mix(in srgb, currentColor 6%, transparent); border-top: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-bottom: 1px solid color-mix(in srgb, currentColor 35%, transparent); font-weight: 600; }
 .w-acct { width: 18%; }

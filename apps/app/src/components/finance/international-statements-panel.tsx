@@ -3,7 +3,7 @@
 // Renders standard-specific bilingual International Financial Statements (US GAAP, UK GAAP, IFRS for SMEs):
 // Balance Sheet / Statement of Financial Position, Income Statement / Profit and Loss Account / Statement
 // of Profit or Loss, and Direct Cash Flow Statement in org baseCurrency with balanced/diff status badges
-// and a deterministic Ly active-standard context card (100% AI-off, zero "Hoi Ly" buttons, zero HTKK XML).
+// and a deterministic Ly active-standard context card (100% AI-off, zero coworker chat buttons, zero HTKK XML).
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {

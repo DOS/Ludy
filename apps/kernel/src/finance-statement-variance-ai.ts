@@ -71,7 +71,7 @@ export function buildStatementVarianceCommentaryFacts(
   const resolvedRegime: AccountingRegime =
     statements.international?.regime ??
     (statements.regime && isAccountingRegime(statements.regime) ? statements.regime : 'tt133');
-  const resolvedCurrency = (currency ?? statements.international?.currency ?? statements.currency ?? 'VND')
+  const resolvedCurrency = (statements.international?.currency ?? statements.currency ?? currency ?? 'VND')
     .trim()
     .toUpperCase() || 'VND';
 

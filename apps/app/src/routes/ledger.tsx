@@ -158,6 +158,9 @@ function PartyTable({
   useEffect(() => {
     setConfirmParty(null);
   }, [slug, legalEntityId, accountCode]);
+  useEffect(() => {
+    if (!canConfirm) setConfirmParty(null);
+  }, [canConfirm]);
   const taxColLabel = isGlobalOrg ? t('columns.taxId') : t('columns.taxCode');
   // Map Vietnam (131/331) and Global (1100/2000) AR/AP control accounts to the confirmation direction ('131' | '331').
   const confirmAccountCode: '131' | '331' | null =
@@ -251,7 +254,7 @@ function PartyTable({
           ))}
         </DataTable>
       </div>
-      {confirmParty && confirmAccountCode !== null && (
+      {showConfirm && confirmParty && confirmAccountCode !== null && (
         <PartyBalanceConfirmationDialog
           open={confirmParty !== null}
           onOpenChange={(open) => {

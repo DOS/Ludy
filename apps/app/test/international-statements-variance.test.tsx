@@ -669,21 +669,61 @@ describe('InternationalStatementsPanel comparative columns, variance badges, pri
     expect(printHtml).not.toMatch(/\bB0[123]\b/);
   });
 
-  it('fails closed on StatementVarianceCommentaryCard when orgMatchesSlug is false', () => {
-    const html = renderHtml(
-      <InternationalStatementsPanel
-        international={makeIntlPayload('ifrs_sme', 'SGD')}
-        period={{ period: '2026-Q2', kind: 'quarter', from: '2026-04-01', to: '2026-06-30' }}
-        legalEntityId={ENTITY_A}
-        orgMatchesSlug={false}
-        comparison={SAMPLE_COMPARISON}
-        variance={SAMPLE_VARIANCE}
-      />,
-      'en',
-      'SGD',
-    );
-    expect(html).not.toContain('data-testid="statement-commentary-ai-trigger"');
+  it('fails closed on StatementVarianceCommentaryCard when orgMatchesSlug is false (mounted with AI ready)', async () => {
+    const dom = createScopedDomHarness();
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
+
+    const payload = makeIntlPayload('ifrs_sme', 'SGD');
+    setActiveLocale('en');
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <OrgCurrencyProvider currency="SGD">
+            <I18nProvider>
+              <InternationalStatementsPanel
+                international={payload}
+                period={{ period: '2026-Q2', kind: 'quarter', from: '2026-04-01', to: '2026-06-30' }}
+                legalEntityId={ENTITY_A}
+                orgMatchesSlug
+                comparison={SAMPLE_COMPARISON}
+                variance={SAMPLE_VARIANCE}
+              />
+            </I18nProvider>
+          </OrgCurrencyProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+    // With orgMatchesSlug=true and AI ready, the opt-in trigger is available.
+    expect(container.querySelector('[data-testid="statement-commentary-ai-trigger"]')).not.toBeNull();
+
+    // Flipping orgMatchesSlug=false immediately hides the AI trigger and skips commentary RPC calls.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <OrgCurrencyProvider currency="SGD">
+            <I18nProvider>
+              <InternationalStatementsPanel
+                international={payload}
+                period={{ period: '2026-Q2', kind: 'quarter', from: '2026-04-01', to: '2026-06-30' }}
+                legalEntityId={ENTITY_A}
+                orgMatchesSlug={false}
+                comparison={SAMPLE_COMPARISON}
+                variance={SAMPLE_VARIANCE}
+              />
+            </I18nProvider>
+          </OrgCurrencyProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('[data-testid="statement-commentary-ai-trigger"]')).toBeNull();
     expect(testState.commentaryCalls).toHaveLength(0);
+    await dom.teardownScopedDom();
   });
 });
 
