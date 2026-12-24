@@ -679,6 +679,13 @@ export const zOrderShipmentQuoteRequest = z
       if (!val.toDistrict) {
         ctx.addIssue({ code: 'custom', path: ['toDistrict'], message: 'Cần quận/huyện nhận hàng cho Viettel Post' });
       }
+      if (val.toDistrictId !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['toDistrictId'],
+          message: 'toDistrictId chỉ áp dụng cho GHN; Viettel Post báo phí theo tỉnh/thành và dùng tên quận/huyện trong địa chỉ giao',
+        });
+      }
     }
   });
 export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteRequest>;

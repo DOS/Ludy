@@ -6530,14 +6530,17 @@ export function createRpcHandler(
               throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
             }
             const provider = shippingCarrierProvider(input.carrier);
+            // GHTK and Viettel Post treat shopId as an optional pickup/warehouse ID; bind the channel_connection
+            // to a stable carrier account identity so changing warehouse ID never orphans in-flight shipments.
+            const externalAccountId = input.carrier === 'ghn' ? input.shopId : input.carrier;
             let channelConnectionId: string | null = null;
             if (input.apiToken) {
-              const sealed = channels.broker.seal(input.apiToken, { orgId, provider, externalAccountId: input.shopId });
+              const sealed = channels.broker.seal(input.apiToken, { orgId, provider, externalAccountId });
               const connected = await runtime.execute<{ connectionId: string }>(
                 'kernel.channel.connect',
                 {
                   provider,
-                  externalAccountId: input.shopId,
+                  externalAccountId,
                   displayName: `${label} ${input.shopId}`,
                   scopes: ['shipping'],
                   expiresAt: null,

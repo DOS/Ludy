@@ -314,6 +314,7 @@ async function upsertCarrierConfig(
     fromDistrictId?: number | null | undefined;
     fromWardCode?: string | null | undefined;
     defaultServiceTypeId?: number | undefined;
+    credentialRotated?: boolean | undefined;
   },
 ): Promise<{ id: string; carrier: ShippingCarrierId; enabled: boolean }> {
   if (ctx.actor.type !== 'user' || !hasFreshMfa(ctx.actor)) {
@@ -962,6 +963,8 @@ async function insertShipmentQuoteRow(
       recipient_name: input.recipientName,
       recipient_phone: input.recipientPhone,
       recipient_address: input.recipientAddress,
+      // to_district_id / to_ward_code store GHN numeric/string location codes; GHTK uses to_province+to_district strings,
+      // and Viettel Post uses province-level pricing (to_province/to_province_id) plus to_district in RECEIVER_ADDRESS.
       to_district_id: carrier === 'ghn' ? (input.toDistrictId ?? 1) : 0,
       to_ward_code: carrier === 'ghn' ? (input.toWardCode ?? '0') : '0',
       to_province: input.toProvince ?? null,
@@ -1110,6 +1113,8 @@ export const orderShipmentCompareRequest = defineCommand({
           recipient_name: input.recipientName,
           recipient_phone: input.recipientPhone,
           recipient_address: input.recipientAddress,
+          // GHN numeric district IDs are not portable to GHTK or Viettel Post; store 0 for non-GHN rows
+          // (Viettel Post quotes at province level using to_province/to_province_id and includes to_district in RECEIVER_ADDRESS).
           to_district_id: cfg.carrier === 'ghn' ? (input.toDistrictId ?? 1) : 0,
           to_ward_code: cfg.carrier === 'ghn' ? (input.toWardCode ?? '0') : '0',
           to_province: input.toProvince ?? null,
