@@ -547,7 +547,7 @@ export async function peopleOf(
 
 export const parseInputs = (value: unknown): HrPayrollInputs => zHrPayrollInputs.parse(value ?? {});
 
-function formatSyncBhxhDays(raw: string): string {
+export function formatSyncBhxhDays(raw: string): string {
   const exact = money(raw);
   const normalized = exact.toDecimalPlaces(2).toFixed();
   if (exact.isNegative() || exact.greaterThan('99.99') || !/^\d{1,2}(\.\d{1,2})?$/.test(normalized)) {
@@ -2590,6 +2590,8 @@ export async function syncLeaveForDraftRunCore(
     let nextFromLedger: boolean | null = existing.unpaidLeaveFromLedger;
     let needsUnpaidStamp = false;
     let manualOverrideSkipped = false;
+    // Note: `defaultInputs` initializes untouched lines to `unpaidLeaveFromLedger: false` with `'0'`
+    // (asserted by `hr-leave-balance.db.test.ts`), so non-zero is required here to distinguish a manual edit.
     const hasManualUnpaidOverride =
       options?.preserveManualOverrides === true &&
       ledgerUnpaidDays !== undefined &&
@@ -2609,11 +2611,11 @@ export async function syncLeaveForDraftRunCore(
       needsUnpaidStamp = true;
     }
     const ledgerSickness = sicknessByEmployee.get(line.employee_id);
+    // BHXH flags default to `null` for untouched lines, so `false` (including `'0'`) is always a manual override.
     const hasManualSicknessOverride =
       options?.preserveManualOverrides === true &&
       ledgerSickness !== undefined &&
       existing.sicknessBhxhFromLedger === false &&
-      !money(existing.sicknessBhxhDays).isZero() &&
       !money(existing.sicknessBhxhDays).equals(money(ledgerSickness));
     const nextSickness = hasManualSicknessOverride
       ? { days: existing.sicknessBhxhDays, fromLedger: existing.sicknessBhxhFromLedger }
@@ -2629,7 +2631,6 @@ export async function syncLeaveForDraftRunCore(
       options?.preserveManualOverrides === true &&
       ledgerMaternity !== undefined &&
       existing.maternityBhxhFromLedger === false &&
-      !money(existing.maternityBhxhDays).isZero() &&
       !money(existing.maternityBhxhDays).equals(money(ledgerMaternity));
     const nextMaternity = hasManualMaternityOverride
       ? { days: existing.maternityBhxhDays, fromLedger: existing.maternityBhxhFromLedger }

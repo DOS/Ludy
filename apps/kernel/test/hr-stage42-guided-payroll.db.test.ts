@@ -762,4 +762,171 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       ).rejects.toMatchObject({ code: 'HR_RUN_NOT_FOUND', status: 404 });
     });
   }, 60_000);
+
+  it('handles two-decimal BHXH leave, zero BHXH manual override, and exact Stage 6B manual-override pending counts', async () => {
+    const o = await makeOrg('vn');
+    const empA = await o.exec<{ employeeId: string }>(o.owner, 'hr.payroll.employee.create', {
+      legalEntityId: o.legalEntityId,
+      code: 'VN-S42-BHXH-A',
+      displayName: 'Tran Thi TwoDecimal',
+      nationalId: '079092000111',
+      taxCode: '8000001111',
+      insuranceNumber: '7900001111',
+      bankAccount: '190011112222',
+      bankCode: 'VCB',
+    });
+    await o.exec(o.owner, 'hr.payroll.employment.add', {
+      employeeId: empA.employeeId,
+      effectiveFrom: '2026-01-01',
+      contractType: 'indefinite',
+      baseWage: '15000000',
+      region: 'I',
+    });
+
+    const empB = await o.exec<{ employeeId: string }>(o.owner, 'hr.payroll.employee.create', {
+      legalEntityId: o.legalEntityId,
+      code: 'VN-S42-BHXH-B',
+      displayName: 'Pham Van Retro',
+      nationalId: '079092000222',
+      taxCode: '8000002222',
+      insuranceNumber: '7900002222',
+      bankAccount: '190022223333',
+      bankCode: 'TCB',
+    });
+    await o.exec(o.owner, 'hr.payroll.employment.add', {
+      employeeId: empB.employeeId,
+      effectiveFrom: '2026-01-01',
+      contractType: 'indefinite',
+      baseWage: '16000000',
+      region: 'I',
+    });
+
+    // 1. Seed a valid two-decimal approved BHXH sickness entry (1.25 days) on 2026-10.
+    await o.exec(o.owner, 'hr.payroll.leave.set', {
+      employeeId: empA.employeeId,
+      month: '2026-10',
+      kind: 'sickness_bhxh',
+      days: '1.25',
+      approved: true,
+    });
+
+    const opened = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
+      month: '2026-10',
+      legalEntityId: o.legalEntityId,
+    });
+
+    // Both guided.state and guided.brief must handle two-decimal BHXH leave without throwing 422.
+    const stateTwoDec = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { runId: opened.runId },
+    );
+    expect(stateTwoDec.inputs.run.runId).toBe(opened.runId);
+    const briefTwoDec = await o.query<HrPayrollGuidedBriefResult>(
+      o.admin,
+      'hr.payroll.guided.brief',
+      { runId: opened.runId },
+    );
+    expect(briefTwoDec.aiUsed).toBe(false);
+
+    // 2. Override empA's sicknessBhxhDays manually to '0': sync_all preserves '0' and state does not pin to Step 1.
+    const sheetBeforeOverride = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: opened.runId,
+    });
+    const empALine = sheetBeforeOverride.lines.find((l) => l.employeeId === empA.employeeId)!;
+    expect(empALine.inputs.sicknessBhxhDays).toBe('1.25');
+
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: empALine.id,
+      inputs: { sicknessBhxhDays: '0' },
+    });
+
+    const syncZeroBhxh = await o.exec<HrPayrollGuidedSyncAllResult>(
+      o.owner,
+      'hr.payroll.guided.sync_all',
+      { runId: opened.runId },
+    );
+    const leaveSync = syncZeroBhxh.sources.find((s) => s.source === 'leave')!;
+    expect(leaveSync.skippedManualOverrides).toBe(1);
+
+    const stateAfterZeroBhxh = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { runId: opened.runId },
+    );
+    const unsyncedAfterZeroBhxh = stateAfterZeroBhxh.variance.checks.find(
+      (c) => c.code === 'guided_unsynced_inputs',
+    )!;
+    expect(unsyncedAfterZeroBhxh.count).toBe(0);
+    expect(stateAfterZeroBhxh.recommendedStep).toBe(2);
+
+    // 3. Stage 6B installment-1 manual override on empA must NOT double-count and hide empB's pending retro_pay.
+    const advReqId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.salary_advance_request
+         (org_id, id, legal_entity_id, employee_id, month, amount, status, installment_months, created_by)
+       VALUES ($1, $2, $3, $4, '2026-10', '2000000', 'approved', 2, $5)`,
+      [o.orgId, advReqId, o.legalEntityId, empA.employeeId, o.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.salary_advance_installment
+         (org_id, legal_entity_id, request_id, employee_id, installment_no, month, amount, status, created_by)
+       VALUES ($1, $2, $3, $4, 1, '2026-10', '1000000', 'scheduled', $5)`,
+      [o.orgId, o.legalEntityId, advReqId, empA.employeeId, o.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_adjustment_item
+         (org_id, legal_entity_id, employee_id, month, kind, amount, status, created_by)
+       VALUES ($1, $2, $3, '2026-10', 'retro_pay', '500000', 'approved', $4)`,
+      [o.orgId, o.legalEntityId, empB.employeeId, o.owner],
+    );
+    // Set manual advance override on empA so advance is skipped during Stage 6B sync.
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: empALine.id,
+      inputs: { advance: '300000' },
+    });
+
+    const stateAdvVsRetro = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { runId: opened.runId },
+    );
+    // Pending total is 2 (empA installment #1 + empB retro_pay); only 1 (empA advance) is overridden, so 1 remains actionable!
+    expect(stateAdvVsRetro.inputs.sources.stage6bPendingSync).toBe(2);
+    const unsyncedAdvVsRetro = stateAdvVsRetro.variance.checks.find(
+      (c) => c.code === 'guided_unsynced_inputs',
+    )!;
+    expect(unsyncedAdvVsRetro.count).toBe(1);
+    expect(stateAdvVsRetro.recommendedStep).toBe(1);
+
+    // Syncing now links empB's retro_pay while preserving empA's manual advance override.
+    await o.exec<HrPayrollGuidedSyncAllResult>(o.owner, 'hr.payroll.guided.sync_all', {
+      runId: opened.runId,
+    });
+
+    // 4. Stage 6B expenseReimbursement manual override on empA (without overriding retroPay) subtracts empA's pending expense.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_claim
+         (org_id, legal_entity_id, employee_id, category, expense_on, amount, status, settlement_mode, settlement_month, created_by)
+       VALUES ($1, $2, $3, 'meals', '2026-10-15', '400000', 'approved', 'payroll_reimbursement', '2026-10', $4)`,
+      [o.orgId, o.legalEntityId, empA.employeeId, o.owner],
+    );
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: empALine.id,
+      inputs: { expenseReimbursement: '150000' },
+    });
+
+    const stateReimbOverride = await o.query<HrPayrollGuidedStateResult>(
+      o.admin,
+      'hr.payroll.guided.state',
+      { runId: opened.runId },
+    );
+    // Both pending items (empA installment #1 + empA staff expense) are covered by empA's manual overrides -> actionable = 0.
+    expect(stateReimbOverride.inputs.sources.stage6bPendingSync).toBe(2);
+    const unsyncedAfterReimb = stateReimbOverride.variance.checks.find(
+      (c) => c.code === 'guided_unsynced_inputs',
+    )!;
+    expect(unsyncedAfterReimb.count).toBe(0);
+    expect(stateReimbOverride.recommendedStep).toBe(2);
+  }, 60_000);
 });

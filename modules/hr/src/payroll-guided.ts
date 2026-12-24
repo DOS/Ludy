@@ -95,6 +95,7 @@ import {
   employerName,
   failedChecks,
   fingerprintOf,
+  formatSyncBhxhDays,
   formatSyncUnpaidDays,
   loadApprovedStage6bByEmployee,
   lockOvertimeRun,
@@ -528,11 +529,11 @@ export async function computePayrollGuidedStateCore(
     timesheetRow,
     leaveAggRows,
     otAggRows,
-    advLegacyAgg,
-    advInstAgg,
-    adjAgg,
-    tripExpAgg,
-    staffExpAgg,
+    advLegacyRows,
+    advInstRows,
+    adjPendingRows,
+    tripExpRows,
+    staffExpRows,
     allowanceAgg,
     attLogProbe,
     attPolicyProbe,
@@ -569,10 +570,10 @@ export async function computePayrollGuidedStateCore(
       .where(legalEntityScopeSql('legal_entity_id'))
       .groupBy('status')
       .execute(),
-    // Legacy pre-installment approved salary advances (no installment rows).
+    // Legacy pre-installment approved salary advances (no installment rows), grouped per employee.
     ctx.trx
       .selectFrom('ludy_hr.salary_advance_request as r')
-      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .select(['r.employee_id', sql<number>`COUNT(*)::int`.as('n')])
       .where('r.org_id', '=', ctx.orgId)
       .where('r.legal_entity_id', '=', legalEntityId)
       .where('r.month', '=', month)
@@ -590,14 +591,15 @@ export async function computePayrollGuidedStateCore(
           ),
         ),
       )
-      .executeTakeFirst(),
+      .groupBy('r.employee_id')
+      .execute(),
     // Scheduled salary advance installments whose parent request is approved (mirrors loadApprovedStage6bByEmployee).
     ctx.trx
       .selectFrom('ludy_hr.salary_advance_installment as i')
       .innerJoin('ludy_hr.salary_advance_request as r', (j) =>
         j.onRef('r.org_id', '=', 'i.org_id').onRef('r.id', '=', 'i.request_id'),
       )
-      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .select(['i.employee_id', sql<number>`COUNT(*)::int`.as('n')])
       .where('i.org_id', '=', ctx.orgId)
       .where('i.legal_entity_id', '=', legalEntityId)
       .where('i.month', '=', month)
@@ -605,20 +607,22 @@ export async function computePayrollGuidedStateCore(
       .where('i.payroll_run_id', 'is', null)
       .where('r.status', '=', 'approved')
       .where(legalEntityScopeSql('i.legal_entity_id'))
-      .executeTakeFirst(),
+      .groupBy('i.employee_id')
+      .execute(),
     ctx.trx
       .selectFrom('ludy_hr.payroll_adjustment_item')
-      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .select(['employee_id', 'kind', sql<number>`COUNT(*)::int`.as('n')])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('month', '=', month)
       .where('status', '=', 'approved')
       .where('payroll_run_id', 'is', null)
       .where(legalEntityScopeSql('legal_entity_id'))
-      .executeTakeFirst(),
+      .groupBy(['employee_id', 'kind'])
+      .execute(),
     ctx.trx
       .selectFrom('ludy_hr.business_trip_expense')
-      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .select(['employee_id', sql<number>`COUNT(*)::int`.as('n')])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('status', '=', 'approved')
@@ -626,10 +630,11 @@ export async function computePayrollGuidedStateCore(
       .where('settlement_month', '=', month)
       .where('payroll_run_id', 'is', null)
       .where(legalEntityScopeSql('legal_entity_id'))
-      .executeTakeFirst(),
+      .groupBy('employee_id')
+      .execute(),
     ctx.trx
       .selectFrom('ludy_hr.staff_expense_claim')
-      .select([sql<number>`COUNT(*)::int`.as('n')])
+      .select(['employee_id', sql<number>`COUNT(*)::int`.as('n')])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('status', '=', 'approved')
@@ -637,7 +642,8 @@ export async function computePayrollGuidedStateCore(
       .where('settlement_month', '=', month)
       .where('payroll_run_id', 'is', null)
       .where(legalEntityScopeSql('legal_entity_id'))
-      .executeTakeFirst(),
+      .groupBy('employee_id')
+      .execute(),
     ctx.trx
       .selectFrom('ludy_hr.recurring_allowance')
       .select([sql<number>`COUNT(*)::int`.as('n')])
@@ -726,12 +732,48 @@ export async function computePayrollGuidedStateCore(
     else overtimePending += Number(row.n);
   }
 
-  const stage6bPendingSync =
-    Number(advLegacyAgg?.n ?? 0) +
-    Number(advInstAgg?.n ?? 0) +
-    Number(adjAgg?.n ?? 0) +
-    Number(tripExpAgg?.n ?? 0) +
-    Number(staffExpAgg?.n ?? 0);
+  // Build per-employee pending Stage 6B counts (`payroll_run_id IS NULL`) from the exact same rows
+  // that feed `stage6bPendingSync`, so manual-override subtraction matches row-for-row with zero double counting.
+  const stage6bPendingByEmp = new Map<
+    string,
+    { advance: number; retroPay: number; expenseReimbursement: number; offsetDeduction: number }
+  >();
+  const ensurePendingStage6b = (empId: string) => {
+    let bucket = stage6bPendingByEmp.get(empId);
+    if (!bucket) {
+      bucket = { advance: 0, retroPay: 0, expenseReimbursement: 0, offsetDeduction: 0 };
+      stage6bPendingByEmp.set(empId, bucket);
+    }
+    return bucket;
+  };
+  let stage6bPendingSync = 0;
+  for (const row of advLegacyRows) {
+    const n = Number(row.n);
+    ensurePendingStage6b(row.employee_id).advance += n;
+    stage6bPendingSync += n;
+  }
+  for (const row of advInstRows) {
+    const n = Number(row.n);
+    ensurePendingStage6b(row.employee_id).advance += n;
+    stage6bPendingSync += n;
+  }
+  for (const row of adjPendingRows) {
+    const n = Number(row.n);
+    const bucket = ensurePendingStage6b(row.employee_id);
+    if (row.kind === 'retro_pay') bucket.retroPay += n;
+    else bucket.offsetDeduction += n;
+    stage6bPendingSync += n;
+  }
+  for (const row of tripExpRows) {
+    const n = Number(row.n);
+    ensurePendingStage6b(row.employee_id).expenseReimbursement += n;
+    stage6bPendingSync += n;
+  }
+  for (const row of staffExpRows) {
+    const n = Number(row.n);
+    ensurePendingStage6b(row.employee_id).expenseReimbursement += n;
+    stage6bPendingSync += n;
+  }
   const stage8cAllowances = Number(allowanceAgg?.n ?? 0);
   const attendancePayReady =
     localizationPack === 'vn' && (Boolean(attLogProbe) || Boolean(attPolicyProbe));
@@ -1082,14 +1124,15 @@ export async function computePayrollGuidedStateCore(
       if (entry.kind === 'unpaid_leave') {
         unpaidByEmp.set(entry.employee_id, formatSyncUnpaidDays(entry.days));
       } else if (localizationPack !== 'global' && entry.approved && entry.kind === 'sickness_bhxh') {
-        sicknessByEmp.set(entry.employee_id, formatSyncUnpaidDays(entry.days));
+        sicknessByEmp.set(entry.employee_id, formatSyncBhxhDays(entry.days));
       } else if (localizationPack !== 'global' && entry.approved && entry.kind === 'maternity_bhxh') {
-        maternityByEmp.set(entry.employee_id, formatSyncUnpaidDays(entry.days));
+        maternityByEmp.set(entry.employee_id, formatSyncBhxhDays(entry.days));
       }
     }
     for (const line of payLines) {
       const parsedInputs = parseInputs(line.inputs);
       const ledgerUnpaid = unpaidByEmp.get(line.employee_id);
+      // Matches `syncLeaveForDraftRunCore`: untouched lines start at `unpaidLeaveFromLedger: false, '0'`.
       const hasManualUnpaidOverride =
         ledgerUnpaid !== undefined &&
         parsedInputs.unpaidLeaveFromLedger === false &&
@@ -1104,11 +1147,9 @@ export async function computePayrollGuidedStateCore(
           !money(parsedInputs.unpaidLeaveDays).isZero());
 
       const ledgerSick = sicknessByEmp.get(line.employee_id);
+      // Mirrors `resolveBhxhTarget`: `sicknessBhxhFromLedger === false` (including `'0'`) is always preserved.
       const hasManualSickOverride =
-        ledgerSick !== undefined &&
-        parsedInputs.sicknessBhxhFromLedger === false &&
-        !money(parsedInputs.sicknessBhxhDays).isZero() &&
-        !money(parsedInputs.sicknessBhxhDays).equals(money(ledgerSick));
+        ledgerSick !== undefined && parsedInputs.sicknessBhxhFromLedger === false;
       const sickOutOfSync =
         (!hasManualSickOverride &&
           ledgerSick !== undefined &&
@@ -1119,10 +1160,7 @@ export async function computePayrollGuidedStateCore(
 
       const ledgerMat = maternityByEmp.get(line.employee_id);
       const hasManualMatOverride =
-        ledgerMat !== undefined &&
-        parsedInputs.maternityBhxhFromLedger === false &&
-        !money(parsedInputs.maternityBhxhDays).isZero() &&
-        !money(parsedInputs.maternityBhxhDays).equals(money(ledgerMat));
+        ledgerMat !== undefined && parsedInputs.maternityBhxhFromLedger === false;
       const matOutOfSync =
         (!hasManualMatOverride &&
           ledgerMat !== undefined &&
@@ -1288,20 +1326,20 @@ export async function computePayrollGuidedStateCore(
       const overrideCheck = syncStage6bPatch(parsedLineInputs, empStage6b);
       if (overrideCheck.manualOverrides.length > 0) {
         flags.push('stage6b_manual_override');
-        if (empStage6b) {
+        const pendingEmp = stage6bPendingByEmp.get(line.employee_id);
+        if (pendingEmp) {
           const skippedFields = new Set(overrideCheck.skippedManualOverrideFields);
           if (skippedFields.has('advance')) {
-            skippedStage6bPendingItems +=
-              empStage6b.advanceIds.length + empStage6b.installmentIds.length;
+            skippedStage6bPendingItems += pendingEmp.advance;
           }
           if (skippedFields.has('retroPay')) {
-            skippedStage6bPendingItems +=
-              empStage6b.retroIds.length +
-              empStage6b.tripExpenseIds.length +
-              empStage6b.staffExpenseIds.length;
+            skippedStage6bPendingItems += pendingEmp.retroPay;
+          }
+          if (skippedFields.has('expenseReimbursement')) {
+            skippedStage6bPendingItems += pendingEmp.expenseReimbursement;
           }
           if (skippedFields.has('offsetDeduction')) {
-            skippedStage6bPendingItems += empStage6b.offsetIds.length;
+            skippedStage6bPendingItems += pendingEmp.offsetDeduction;
           }
         }
       }
