@@ -268,6 +268,11 @@ import {
   hrGlobalPayrollAi,
   type HrGlobalPayrollBriefPorts,
 } from './hr-global-payroll-ai.ts';
+import {
+  generateHrGuidedPayrollBrief,
+  hrGuidedPayrollAi,
+  type HrGuidedPayrollBriefPorts,
+} from './hr-guided-payroll-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -468,6 +473,7 @@ import type {
   HrCommissionBriefSourceData,
   HrBudgetBriefSourceData,
   HrGlobalPayrollBriefSourceData,
+  HrGuidedPayrollBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -1825,6 +1831,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const guidedPayrollAi = hrGuidedPayrollAi(
+    conversationReader?.hrGuidedPayrollBrief
+      ? { hrGuidedPayrollBrief: conversationReader.hrGuidedPayrollBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -2988,6 +3000,14 @@ export function createRpcHandler(
       (await runtime.query<{ aiStopped: boolean }>('hr.globalPayroll.ai_status', {}, { actor, orgId }))
         .aiStopped,
     record: (input) => runtime.execute('hr.globalPayroll.brief.audit', input, { actor, orgId }),
+  });
+  const hrGuidedPayrollPorts = (orgId: string, actor: UserActor): HrGuidedPayrollBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrGuidedPayrollBriefSourceData>('hr.payroll.guided.brief_read', input, { actor, orgId }),
+    isAiStopped: async () =>
+      (await runtime.query<{ aiStopped: boolean }>('hr.payroll.guided.ai_status', {}, { actor, orgId }))
+        .aiStopped,
+    record: (input) => runtime.execute('hr.payroll.guided.brief_audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -5064,7 +5084,20 @@ export function createRpcHandler(
           aiStatus: os.hr.payroll.guided.aiStatus.handler(
             hrQuery('hr.payroll.guided.ai_status'),
           ),
-          brief: os.hr.payroll.guided.brief.handler(hrQuery('hr.payroll.guided.brief')),
+          brief: os.hr.payroll.guided.brief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrGuidedPayrollBrief(
+                guidedPayrollAi,
+                hrGuidedPayrollPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
       },
       policies: {
