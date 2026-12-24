@@ -17,6 +17,7 @@ import type { Database } from '@ludy/db';
 import {
   ACCOUNTING_REGIMES,
   INTERNATIONAL_ACCOUNTING_REGIMES,
+  isInternationalRegime,
   zCostingProfitabilityReport,
   type AccountingRegime,
 } from '@ludy/kernel-contract';
@@ -27,7 +28,12 @@ import {
   buildCostingProfitability,
   costingAccountPrefixesFor,
 } from '../src/domain/costing.ts';
+import {
+  buildInternationalIncomeStatement,
+  trialBalanceFromEntries,
+} from '../src/domain/intl-reports.ts';
 import { canonical } from '../src/domain/money.ts';
+import type { ReportEntry } from '../src/domain/tt133-reports.ts';
 
 const ORG_ID = '0190a000-0000-7000-8000-000000000001';
 const ENTITY_ID = '0190a000-0000-7000-8000-000000000010';
@@ -72,7 +78,9 @@ function evaluateSyntheticEntries(
   channels: Array<{ channel: string; net_revenue: string; ledger_cogs: string }>;
 } {
   const prefixes = costingAccountPrefixesFor(regime);
-  const hasDed = prefixes.salesDeductions !== null;
+  const isIntl = isInternationalRegime(regime);
+  const dedPrefix = prefixes.salesDeductions;
+  const hasDed = dedPrefix !== null;
   let ledgerRev = money('0');
   let ledgerCogs = money('0');
   const custRev = new Map<string, ReturnType<typeof money>>();
@@ -84,7 +92,7 @@ function evaluateSyntheticEntries(
     if (e.date < from || e.date > last) continue;
     const touchesClosing = e.lines.some((l) => l.accountCode.startsWith(prefixes.closing));
     if (touchesClosing) continue;
-    const touchesDed = hasDed && e.lines.some((l) => l.accountCode.startsWith(prefixes.salesDeductions!));
+    const touchesDed = hasDed && e.lines.some((l) => l.accountCode.startsWith(dedPrefix));
 
     let drRev = money('0');
     let crRev = money('0');
@@ -99,7 +107,7 @@ function evaluateSyntheticEntries(
         drRev = drRev.plus(dr);
         crRev = crRev.plus(cr);
       }
-      if (hasDed && l.accountCode.startsWith(prefixes.salesDeductions!)) {
+      if (dedPrefix !== null && l.accountCode.startsWith(dedPrefix)) {
         drDed = drDed.plus(dr);
         crDed = crDed.plus(cr);
       }
@@ -108,14 +116,16 @@ function evaluateSyntheticEntries(
       }
     }
 
-    const entryNetRev = e.isReversal
-      ? drRev
-          .negated()
-          .minus(hasDed && touchesDed ? money('0') : crRev.negated())
-          .plus(hasDed ? crDed : money('0'))
-      : crRev
-          .minus(hasDed && touchesDed ? money('0') : drRev)
-          .minus(hasDed ? drDed : money('0'));
+    const entryNetRev = isIntl
+      ? crRev.minus(drRev).plus(crDed.minus(drDed))
+      : e.isReversal
+        ? drRev
+            .negated()
+            .minus(hasDed && touchesDed ? money('0') : crRev.negated())
+            .plus(hasDed ? crDed : money('0'))
+        : crRev
+            .minus(hasDed && touchesDed ? money('0') : drRev)
+            .minus(hasDed ? drDed : money('0'));
 
     ledgerRev = ledgerRev.plus(entryNetRev);
     ledgerCogs = ledgerCogs.plus(netCogs);
@@ -379,8 +389,13 @@ describe('Costing & Profitability Hub Global pack parity (#12437)', () => {
             { accountCode: '1200', debit: '0', credit: '6500.00' },
           ],
         },
-        // Current month 2026-10: gross revenue 12500.50 (4000), sales returns 500.25 (4100),
-        // contra transfer Dr 4000 / Cr 4100 (must NOT double-count deduction), COGS 7200.15 (5000)
+        // Current month 2026-10:
+        // - Gross revenue 12550.50 (4000.01)
+        // - Return 500.25 (Dr 4100), corrected by ordinary non-reversal voucher (Cr 4100 100.00 -> net return 400.25)
+        // - Combined voucher Dr 4000 100.00 + Dr 4100 50.00 / Cr 1100 150.00 (both 100 and 50 must reduce net revenue)
+        // - Contra transfer Dr 4000 450.25 / Cr 4100 450.25 (nets to 0, must NOT double-count)
+        // => Net revenue = 12550.50 - 500.25 + 100.00 - 100.00 - 50.00 = 12000.25
+        // => COGS = 7200.15 (5000)
         {
           id: 'e-oct-sale',
           date: '2026-10-10',
@@ -388,8 +403,8 @@ describe('Costing & Profitability Hub Global pack parity (#12437)', () => {
           channel: 'direct',
           partyId: CUST_ID,
           lines: [
-            { accountCode: '1100', debit: '12500.50', credit: '0', partyId: CUST_ID },
-            { accountCode: '4000.01', debit: '0', credit: '12500.50' },
+            { accountCode: '1100', debit: '12550.50', credit: '0', partyId: CUST_ID },
+            { accountCode: '4000.01', debit: '0', credit: '12550.50' },
           ],
         },
         {
@@ -404,14 +419,37 @@ describe('Costing & Profitability Hub Global pack parity (#12437)', () => {
           ],
         },
         {
+          id: 'e-oct-ded-credit-adj',
+          date: '2026-10-16',
+          isReversal: false,
+          channel: 'direct',
+          partyId: CUST_ID,
+          lines: [
+            { accountCode: '1100', debit: '100.00', credit: '0', partyId: CUST_ID },
+            { accountCode: '4100', debit: '0', credit: '100.00' },
+          ],
+        },
+        {
+          id: 'e-oct-combined-rev-ded',
+          date: '2026-10-17',
+          isReversal: false,
+          channel: 'direct',
+          partyId: CUST_ID,
+          lines: [
+            { accountCode: '4000', debit: '100.00', credit: '0' },
+            { accountCode: '4100', debit: '50.00', credit: '0' },
+            { accountCode: '1100', debit: '0', credit: '150.00', partyId: CUST_ID },
+          ],
+        },
+        {
           id: 'e-oct-ded-transfer',
           date: '2026-10-31',
           isReversal: false,
           channel: 'direct',
           partyId: CUST_ID,
           lines: [
-            { accountCode: '4000', debit: '500.25', credit: '0' },
-            { accountCode: '4100', debit: '0', credit: '500.25' },
+            { accountCode: '4000', debit: '450.25', credit: '0' },
+            { accountCode: '4100', debit: '0', credit: '450.25' },
           ],
         },
         {
@@ -490,10 +528,38 @@ describe('Costing & Profitability Hub Global pack parity (#12437)', () => {
       const report = await financeCostingProfitability(ctx, { month: '2026-10', legalEntityId: ENTITY_ID });
       const parsed = zCostingProfitabilityReport.parse(report);
 
+      // Reconcile costing net revenue & COGS against the real Global Income Statement engine
+      const stmtEntries: ReportEntry[] = globalEntries.map((e) => ({
+        legalEntityId: ENTITY_ID,
+        entryDate: e.date,
+        currency: 'USD',
+        reversal: e.isReversal,
+        lines: e.lines.map((l) => ({
+          accountCode: l.accountCode,
+          partyId: l.partyId ?? null,
+          debit: l.debit,
+          credit: l.credit,
+        })),
+      }));
+      const tb = trialBalanceFromEntries(stmtEntries, {
+        legalEntityId: ENTITY_ID,
+        from: '2026-10-01',
+        to: '2026-10-31',
+        bookCurrency: 'USD',
+        excludeAccountPrefixes: ['8900'],
+      });
+      const incomeStmt = buildInternationalIncomeStatement(regime, tb, { currency: 'USD' });
+      const stmtNetRev = incomeStmt.lines.find((l) => l.key === 'net_revenue')?.amount;
+      const stmtCogs = incomeStmt.lines.find((l) => l.key === 'cost_of_goods_sold')?.amount;
+      const stmtGrossProfit = incomeStmt.lines.find((l) => l.key === 'gross_profit')?.amount;
+
       expect(parsed.regime).toBe(regime);
       expect(parsed.totals.totalRevenue).toBe('12000.25');
+      expect(parsed.totals.totalRevenue).toBe(stmtNetRev);
       expect(parsed.totals.totalCogs).toBe('7200.15');
+      expect(parsed.totals.totalCogs).toBe(stmtCogs);
       expect(parsed.totals.totalGrossProfit).toBe('4800.1');
+      expect(parsed.totals.totalGrossProfit).toBe(stmtGrossProfit);
       expect(parsed.totals.overallMarginPct).toBe('40.00');
       expect(parsed.totals.priorOverallMarginPct).toBe('35.00');
       expect(parsed.totals.overallMarginDeltaPct).toBe('5.00');
@@ -521,14 +587,15 @@ describe('Costing & Profitability Hub Global pack parity (#12437)', () => {
       expect(queries.some((q) => q.sql.includes('legal_entity_books'))).toBe(false);
 
       // Verify all ledger, customer, and channel SQL queries use leakproof 4000/4100/5000/8900
-      // predicates, org_id + legal_entity_id scoping, and ZERO VN 511/521/632/911 prefixes
+      // predicates, plain net credit (credit - debit) matching the Global Income Statement,
+      // org_id + legal_entity_id scoping, and ZERO VN 511/521/632/911 prefixes
       const ledgerQueries = queries.filter(
         (q) =>
           q.sql.includes('FROM entry_rollup er') ||
           q.sql.includes('FROM rev_by_party rp') ||
           q.sql.includes('FROM by_channel bc'),
       );
-      expect(ledgerQueries.length).toBe(6);
+      expect(ledgerQueries).toHaveLength(6);
       for (const q of ledgerQueries) {
         expect(q.sql).toContain('COLLATE pg_catalog.ucs_basic');
         expect(q.sql).toContain('e.org_id =');
@@ -546,7 +613,13 @@ describe('Costing & Profitability Hub Global pack parity (#12437)', () => {
         expect(q.sql).not.toContain("'521'");
         expect(q.sql).not.toContain("'632'");
         expect(q.sql).not.toContain("'911'");
-        expect(q.parameters).toContain(true);
+        if (q.sql.includes('FROM rev_by_party rp')) {
+          expect(q.sql).toContain('el.credit - el.debit');
+          expect(q.sql).not.toContain('el.touches_ded');
+        } else {
+          expect(q.sql).toContain('pg_catalog.sum(jl.credit - jl.debit)');
+          expect(q.sql).not.toContain('er.touches_ded');
+        }
       }
     },
   );

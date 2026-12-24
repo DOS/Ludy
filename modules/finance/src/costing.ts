@@ -9,7 +9,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { zId, zMonth, type AccountingRegime } from '@ludy/kernel-contract';
+import { isInternationalRegime, zId, zMonth, type AccountingRegime } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
@@ -60,7 +60,6 @@ async function readLedgerCostingTotals(
   regime: AccountingRegime,
 ): Promise<{ revenue: string; cogs: string }> {
   const prefixes = costingAccountPrefixesFor(regime);
-  const hasDeductions = prefixes.salesDeductions !== null;
   const jlAcct = sql.ref('jl.account_code');
   const revPred = prefixConditionSql(jlAcct, prefixes.revenue);
   const dedPred =
@@ -70,6 +69,51 @@ async function readLedgerCostingTotals(
   const cogsPred = prefixConditionSql(jlAcct, prefixes.cogs);
   const closingPred = prefixConditionSql(jlAcct, prefixes.closing);
 
+  if (isInternationalRegime(regime)) {
+    const { rows } = await sql<{
+      net_revenue: string;
+      cogs: string;
+    }>`
+      WITH entry_rollup AS (
+        SELECT
+          e.id,
+          pg_catalog.bool_or(${closingPred}) AS touches_closing,
+          COALESCE(
+            pg_catalog.sum(jl.credit - jl.debit) FILTER (WHERE ${revPred} OR ${dedPred}),
+            0
+          ) AS net_rev,
+          COALESCE(
+            pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${cogsPred}),
+            0
+          ) AS net_cogs
+        FROM ludy_finance.journal_entry e
+        JOIN ludy_finance.journal_line jl
+          ON jl.org_id = e.org_id AND jl.entry_id = e.id
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.legal_entity_id = ${entity}::uuid
+          AND e.entry_date >= ${b.from}::date
+          AND e.entry_date <= ${b.last}::date
+          AND (
+            ${revPred}
+            OR ${dedPred}
+            OR ${cogsPred}
+            OR ${closingPred}
+          )
+        GROUP BY e.id
+      )
+      SELECT
+        COALESCE(pg_catalog.sum(er.net_rev), 0)::text AS net_revenue,
+        COALESCE(pg_catalog.sum(er.net_cogs), 0)::text AS cogs
+      FROM entry_rollup er
+      WHERE er.touches_closing IS NOT TRUE`.execute(ctx.trx);
+
+    return {
+      revenue: canonical(money(rows[0]?.net_revenue ?? '0')),
+      cogs: canonical(money(rows[0]?.cogs ?? '0')),
+    };
+  }
+
+  const hasDeductions = prefixes.salesDeductions !== null;
   const { rows } = await sql<{
     net_revenue: string;
     cogs: string;
@@ -226,6 +270,7 @@ async function readCustomerCostingRows(
   limit: number,
 ): Promise<CostingRawRow[]> {
   const prefixes = costingAccountPrefixesFor(regime);
+  const isIntl = isInternationalRegime(regime);
   const hasDeductions = prefixes.salesDeductions !== null;
   const jlAcct = sql.ref('jl.account_code');
   const elAcct = sql.ref('el.account_code');
@@ -240,7 +285,9 @@ async function readCustomerCostingRows(
       ? prefixConditionSql(elAcct, prefixes.salesDeductions)
       : sql<boolean>`false`;
   const elCogsPred = prefixConditionSql(elAcct, prefixes.cogs);
-  const revLineExpr = sql`
+  const revLineExpr = isIntl
+    ? sql`el.credit - el.debit`
+    : sql`
     CASE
       WHEN ${elRevPred} THEN
         CASE
@@ -268,7 +315,7 @@ async function readCustomerCostingRows(
         jl.debit,
         jl.credit,
         pg_catalog.bool_or(${jlClosingPred}) OVER (PARTITION BY e.id) AS touches_closing,
-        pg_catalog.bool_or(${jlDedPred}) OVER (PARTITION BY e.id) AS touches_ded,
+        ${isIntl ? sql`false` : sql`pg_catalog.bool_or(${jlDedPred}) OVER (PARTITION BY e.id)`} AS touches_ded,
         COALESCE(
           jl.party_id,
           CASE
@@ -364,6 +411,7 @@ async function readChannelCostingRows(
   stockPeriodId: string | null,
 ): Promise<CostingRawRow[]> {
   const prefixes = costingAccountPrefixesFor(regime);
+  const isIntl = isInternationalRegime(regime);
   const hasDeductions = prefixes.salesDeductions !== null;
   const jlAcct = sql.ref('jl.account_code');
   const revPred = prefixConditionSql(jlAcct, prefixes.revenue);
@@ -374,11 +422,75 @@ async function readChannelCostingRows(
   const cogsPred = prefixConditionSql(jlAcct, prefixes.cogs);
   const closingPred = prefixConditionSql(jlAcct, prefixes.closing);
 
-  const { rows: revRows } = await sql<{
-    channel: string;
-    net_revenue: string;
-    ledger_cogs: string;
-  }>`
+  const { rows: revRows } = isIntl
+    ? await sql<{
+        channel: string;
+        net_revenue: string;
+        ledger_cogs: string;
+      }>`
+    WITH entry_rollup AS (
+      SELECT
+        e.id,
+        CASE
+          WHEN COALESCE(orig.source_type, e.source_type) = ${JOURNAL_VOUCHER_SOURCE} AND cs.platform IS NOT NULL THEN pg_catalog.lower(cs.platform)
+          WHEN COALESCE(orig.source_type, e.source_type) = ${INVOICE_SOURCE} AND pd.direction = 'sale' THEN 'direct'
+          ELSE NULL
+        END AS channel,
+        pg_catalog.bool_or(${closingPred}) AS touches_closing,
+        COALESCE(
+          pg_catalog.sum(jl.credit - jl.debit) FILTER (WHERE ${revPred} OR ${dedPred}),
+          0
+        ) AS net_rev,
+        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${cogsPred}), 0) AS net_cogs
+      FROM ludy_finance.journal_entry e
+      LEFT JOIN ludy_finance.journal_entry orig
+        ON orig.org_id = e.org_id AND orig.id = e.reverses_entry_id
+      LEFT JOIN ludy_finance.journal_voucher jv
+        ON jv.org_id = e.org_id
+       AND COALESCE(orig.source_type, e.source_type) = ${JOURNAL_VOUCHER_SOURCE}
+       AND jv.id = COALESCE(orig.source_id, e.source_id)
+      LEFT JOIN ludy_finance.channel_settlement cs
+        ON cs.org_id = e.org_id AND cs.id = jv.settlement_id
+      LEFT JOIN ludy_finance.purchase_document pd
+        ON pd.org_id = e.org_id
+       AND COALESCE(orig.source_type, e.source_type) = ${INVOICE_SOURCE}
+       AND pd.id = COALESCE(orig.source_id, e.source_id)
+      JOIN ludy_finance.journal_line jl
+        ON jl.org_id = e.org_id AND jl.entry_id = e.id
+      WHERE e.org_id = ${ctx.orgId}::uuid
+        AND e.legal_entity_id = ${entity}::uuid
+        AND e.entry_date >= ${b.from}::date
+        AND e.entry_date <= ${b.last}::date
+        AND (
+          ${revPred}
+          OR ${dedPred}
+          OR ${cogsPred}
+          OR ${closingPred}
+        )
+      GROUP BY e.id, COALESCE(orig.source_type, e.source_type), cs.platform, pd.direction
+    ),
+    by_channel AS (
+      SELECT
+        er.channel,
+        COALESCE(pg_catalog.sum(er.net_rev), 0) AS net_revenue,
+        COALESCE(pg_catalog.sum(er.net_cogs), 0) AS ledger_cogs
+      FROM entry_rollup er
+      WHERE er.touches_closing IS NOT TRUE
+        AND er.channel IS NOT NULL
+      GROUP BY er.channel
+    )
+    SELECT
+      bc.channel,
+      bc.net_revenue::text AS net_revenue,
+      bc.ledger_cogs::text AS ledger_cogs
+    FROM by_channel bc
+    WHERE bc.net_revenue <> 0 OR bc.ledger_cogs <> 0
+    LIMIT ${COSTING_PROFITABILITY_LIMIT_MAX}`.execute(ctx.trx)
+    : await sql<{
+        channel: string;
+        net_revenue: string;
+        ledger_cogs: string;
+      }>`
     WITH entry_rollup AS (
       SELECT
         e.id,
