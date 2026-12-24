@@ -181,7 +181,7 @@ export const crmVi = {
       title: 'Phễu cơ hội bán hàng',
       totalBadge: '5 đang mở',
       barLabel: 'Tổng giá trị phễu',
-      totalValue: '910.000.000 ₫',
+      totalValue: '714.000.000 ₫',
       legend: ['Mới · 18 tr', 'Báo giá · 120 tr', 'Thương lượng · 480 tr', 'Thắng · 96 tr'],
       stages: [
         { name: 'Báo giá', tone: 'accent' as Tone, sum: '120 tr', deal: { title: 'Gạo sỉ vụ đông', party: 'Cửa hàng Hoa Mai', amount: '120 tr ₫', tag: '60%' } },

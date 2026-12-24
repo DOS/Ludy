@@ -4,6 +4,8 @@
 // - Public view response exposes ONLY bounded customer-facing summaries of Quotes, Sales Orders
 //   (with VietQR & zero-PII multi-carrier shipping tracking), Recurring Retainers, and verified Bookings.
 import { z } from 'zod';
+import { CRM_PROMO_DISCOUNT_KINDS } from './crm-promo-codes.ts';
+import { REFERRAL_VOUCHER_STATUSES } from './crm-referrals.ts';
 import { zPublicOrderVietQr, ORDER_FULFILLMENT_STATUSES } from './crm-sales-orders.ts';
 import { zCustomerPortalPublicFeedbackStatus } from './crm-feedback.ts';
 import { QUOTE_PAYMENT_STATUSES } from './crm-quotes.ts';
@@ -167,6 +169,37 @@ export const zCustomerPortalPublicBooking = z.strictObject({
 });
 export type CustomerPortalPublicBooking = z.infer<typeof zCustomerPortalPublicBooking>;
 
+export const zCustomerPortalPublicReferralVoucher = z.strictObject({
+  code: z.string(),
+  discountKind: z.enum(CRM_PROMO_DISCOUNT_KINDS),
+  discountValue: z.string(),
+  maxDiscountAmount: z.string().nullable(),
+  currency: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  issuedAt: z.string(),
+  status: z.enum(REFERRAL_VOUCHER_STATUSES),
+});
+export type CustomerPortalPublicReferralVoucher = z.infer<typeof zCustomerPortalPublicReferralVoucher>;
+
+export const zCustomerPortalPublicReferral = z.strictObject({
+  code: z.string(),
+  sharePath: z.string().nullable(),
+  currency: z.string(),
+  refereeDiscountKind: z.enum(CRM_PROMO_DISCOUNT_KINDS),
+  refereeDiscountValue: z.string(),
+  refereeMaxDiscountAmount: z.string().nullable(),
+  referrerRewardKind: z.enum(CRM_PROMO_DISCOUNT_KINDS),
+  referrerRewardValue: z.string(),
+  referrerMaxDiscountAmount: z.string().nullable(),
+  minOrderAmount: z.string(),
+  monthlyRewardCap: z.number().int(),
+  rewardsEarnedThisMonth: z.number().int(),
+  totalSuccessfulReferrals: z.number().int(),
+  pendingReferrals: z.number().int(),
+  earnedVouchers: z.array(zCustomerPortalPublicReferralVoucher),
+});
+export type CustomerPortalPublicReferral = z.infer<typeof zCustomerPortalPublicReferral>;
+
 export const zCustomerPortalPublicServicePackHistoryEntry = z.strictObject({
   entryKind: z.enum(SESSION_CREDIT_ENTRY_KINDS),
   delta: z.number().int(),
@@ -194,6 +227,7 @@ export const zCustomerPortalPublicHub = z.strictObject({
   orders: z.array(zCustomerPortalPublicOrder),
   retainers: z.array(zCustomerPortalPublicRetainer),
   bookings: z.array(zCustomerPortalPublicBooking),
+  referral: zCustomerPortalPublicReferral.nullable().optional(),
   servicePacks: z.array(zCustomerPortalPublicServicePack).default([]),
 });
 export type CustomerPortalPublicHub = z.infer<typeof zCustomerPortalPublicHub>;

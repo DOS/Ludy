@@ -32,6 +32,7 @@ const READ_FAULT_KEY = {
   'crm.wake.review_asks': 'crm_wake_review_asks',
   'crm.wake.due_back': 'crm_wake_due_back',
   'crm.wake.referrals': 'crm_wake_referrals',
+  'crm.wake.referral_rewards': 'crm_wake_referral_rewards',
   'crm.wake.zns_unknown': 'crm_wake_zns_unknown',
   'crm.wake.loyalty': 'crm_wake_loyalty',
   'crm.wake.service_packs': 'crm_wake_service_packs',

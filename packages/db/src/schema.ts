@@ -1709,6 +1709,7 @@ export const CRM_ATTRIBUTION_SOURCE_KINDS = [
   'booking',
   'meta_ads',
   'social_inbox',
+  'referral',
   'direct',
 ] as const;
 export type CrmAttributionSourceKind = (typeof CRM_ATTRIBUTION_SOURCE_KINDS)[number];
@@ -2040,6 +2041,45 @@ export type CrmPromoRedemptionTable = Refine<
   {
     target_kind: (typeof CRM_PROMO_REDEMPTION_TARGET_KINDS)[number];
     status: Generated<(typeof CRM_PROMO_REDEMPTION_STATUSES)[number]>;
+  }
+>;
+// Customer referral program, per-customer referral codes, and automated reward voucher ledger (#12507, Wave G3).
+export const CRM_REFERRAL_SHARE_TARGET_KINDS = ['auto', 'landing_page', 'bio_page'] as const;
+export const CRM_REFERRAL_CODE_STATUSES = ['active', 'paused', 'revoked'] as const;
+export const CRM_REFERRAL_CONVERSION_SOURCE_KINDS = ['sales_order', 'deal', 'landing_page', 'bio_page', 'quote', 'manual'] as const;
+export const CRM_REFERRAL_CONVERSION_STATUSES = ['pending', 'rewarded', 'capped', 'rejected', 'revoked'] as const;
+export const CRM_REFERRAL_REJECTION_REASONS = [
+  'program_disabled',
+  'code_inactive',
+  'self_referral',
+  'contact_collision',
+  'already_referred',
+  'below_minimum',
+  'currency_mismatch',
+  'monthly_cap_reached',
+  'party_erased',
+  'order_cancelled',
+] as const;
+export type CrmReferralProgramTable = Refine<
+  G.CrmReferralProgramTable,
+  {
+    referee_discount_kind: Generated<(typeof CRM_PROMO_DISCOUNT_KINDS)[number]>;
+    referrer_reward_kind: Generated<(typeof CRM_PROMO_DISCOUNT_KINDS)[number]>;
+    share_target_kind: Generated<(typeof CRM_REFERRAL_SHARE_TARGET_KINDS)[number]>;
+  }
+>;
+export type CrmCustomerReferralCodeTable = Refine<
+  G.CrmCustomerReferralCodeTable,
+  {
+    status: Generated<(typeof CRM_REFERRAL_CODE_STATUSES)[number]>;
+  }
+>;
+export type CrmReferralConversionTable = Refine<
+  G.CrmReferralConversionTable,
+  {
+    source_kind: Generated<(typeof CRM_REFERRAL_CONVERSION_SOURCE_KINDS)[number]>;
+    status: Generated<(typeof CRM_REFERRAL_CONVERSION_STATUSES)[number]>;
+    rejection_reason: (typeof CRM_REFERRAL_REJECTION_REASONS)[number] | null;
   }
 >;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
@@ -5359,6 +5399,7 @@ type Refined = Tables<{
   'ludy_crm.custom_field_definition': CrmCustomFieldDefinitionTable;
   'ludy_crm.custom_field_value': CrmCustomFieldValueTable;
   'ludy_crm.customer_feedback': CrmCustomerFeedbackTable;
+  'ludy_crm.customer_referral_code': CrmCustomerReferralCodeTable;
   'ludy_crm.customer_service_pack': CrmCustomerServicePackTable;
   'ludy_crm.attribution_touch': CrmAttributionTouchTable;
   'ludy_crm.deal': CrmDealTable;
@@ -5389,6 +5430,8 @@ type Refined = Tables<{
   'ludy_crm.promo_redemption': CrmPromoRedemptionTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
+  'ludy_crm.referral_conversion': CrmReferralConversionTable;
+  'ludy_crm.referral_program': CrmReferralProgramTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
   'ludy_crm.retainer': CrmRetainerTable;
   'ludy_crm.retainer_cycle': CrmRetainerCycleTable;

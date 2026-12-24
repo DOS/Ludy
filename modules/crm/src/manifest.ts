@@ -23,6 +23,8 @@ export const crmManifest = defineModule({
       customer_feedback: columns(['org_id', 'id', 'party_id', 'source_kind', 'sales_order_id', 'booking_id', 'token_hash', 'expires_at', 'created_by', 'revoked_at', 'revoked_by', 'submitted_at', 'rating', 'public_consent', 'moderation_status', 'moderated_by', 'moderated_at', 'recovery_status', 'recovery_resolved_by', 'recovery_resolved_at', 'erased_at', 'created_at', 'updated_at'], { comment: 'pii', display_name: 'pii', recovery_note: 'pii' }),
       // The hash of a unified customer self-service hub capability token, optional expiry, revocation metadata, and view metrics (#12389): no free text.
       customer_portal_link: columns(['org_id', 'id', 'party_id', 'token_sha256', 'expires_at', 'created_by', 'created_at', 'revoked_at', 'revoked_by', 'first_viewed_at', 'last_viewed_at', 'views']),
+      // Per-canonical-customer referral codes (#12507, Wave G3): structured uppercase codes and status only, no free text.
+      customer_referral_code: columns(['org_id', 'id', 'party_id', 'code', 'status', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       // Customer prepaid service packages (#12506, Wave G2): custom name and staff notes are classified pii for PDPL find/erase coverage; session counts, money, and status are internal.
       customer_service_pack: columns(['org_id', 'id', 'party_id', 'template_id', 'sales_order_id', 'quote_id', 'total_sessions', 'remaining_sessions', 'price', 'currency', 'eligible_event_type_ids', 'granted_at', 'expires_at', 'status', 'renewal_reminded_at', 'renewal_reminded_by', 'created_by', 'created_at', 'updated_by', 'updated_at'], { name: 'pii', notes: 'pii' }),
       deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id', 'source_conversation_id', 'referred_by_party_id', 'referred_by_origin', 'referral_won_at'], { title: 'pii', lost_reason: 'pii' }),
@@ -62,8 +64,8 @@ export const crmManifest = defineModule({
       // Customer-group and loyalty-tier price lists with per-item overrides and min-quantity breaks (#12509, Wave G5): org-configured catalog pricing, no personal data.
       price_list: columns(['org_id', 'id', 'code', 'name', 'description', 'currency', 'default_discount_percent', 'status', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       price_list_item: columns(['org_id', 'id', 'price_list_id', 'target_kind', 'stock_item_id', 'quote_preset_id', 'item_key', 'item_label', 'unit', 'min_quantity', 'pricing_mode', 'fixed_unit_price', 'discount_percent', 'floor_unit_price', 'created_by', 'created_at', 'updated_by', 'updated_at']),
-      // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1): org-configured catalog strings and structured redemption accounting, no personal data.
-      promo_code: columns(['org_id', 'id', 'code', 'name', 'description', 'discount_kind', 'discount_value', 'currency', 'min_order_amount', 'max_discount_amount', 'starts_at', 'expires_at', 'max_total_uses', 'max_uses_per_party', 'redemption_count', 'status', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at']),
+      // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1; #12507 restricted_party_id): org-configured catalog strings and structured redemption accounting, no personal data.
+      promo_code: columns(['org_id', 'id', 'code', 'name', 'description', 'discount_kind', 'discount_value', 'currency', 'min_order_amount', 'max_discount_amount', 'starts_at', 'expires_at', 'max_total_uses', 'max_uses_per_party', 'redemption_count', 'status', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'restricted_party_id']),
       promo_redemption: columns(['org_id', 'id', 'promo_code_id', 'target_kind', 'quote_id', 'sales_order_id', 'party_id', 'currency', 'order_subtotal', 'discount_amount', 'status', 'applied_by', 'applied_at', 'released_by', 'released_at', 'release_reason']),
       // The quote's free text is `remarks` (the API and the screens say notes): a column named `notes` is a personal-data fact of its own. Every text column is free text a
       // person typed and may name someone, so it is pii; the number, the status and the amounts are internal.
@@ -73,6 +75,9 @@ export const crmManifest = defineModule({
       quote_link: columns(['org_id', 'id', 'quote_id', 'token_sha256', 'expires_at', 'created_by', 'created_at', 'revoked_at', 'revoked_by', 'first_viewed_at', 'views']),
       quote_preset: columns(['org_id', 'id', 'name', 'description', 'unit', 'unit_price', 'vat_rate', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       quote_setting: columns(['org_id', 'id', 'valid_days', 'default_vat', 'set_by', 'created_at', 'updated_at', 'logo_file_id'], { default_terms: 'pii', phone: 'contact', email: 'contact', bank_note: 'payment' }),
+      // Customer referral conversions and org referral program settings (#12507, Wave G3): structured IDs, amounts, and closed-enum codes only, no free text.
+      referral_conversion: columns(['org_id', 'id', 'referral_code_id', 'referrer_party_id', 'referee_party_id', 'source_kind', 'source_ref_id', 'deal_id', 'sales_order_id', 'qualifying_amount', 'currency', 'status', 'rejection_reason', 'referee_promo_code_id', 'reward_promo_code_id', 'reward_issued_at', 'reward_month', 'created_by', 'created_at', 'updated_by', 'updated_at']),
+      referral_program: columns(['org_id', 'id', 'enabled', 'currency', 'referee_discount_kind', 'referee_discount_value', 'referee_max_discount_amount', 'referrer_reward_kind', 'referrer_reward_value', 'referrer_max_discount_amount', 'min_order_amount', 'monthly_reward_cap_per_referrer', 'voucher_validity_days', 'share_target_kind', 'share_target_slug', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314): default_sign_off is user-typed free text (pii); salutation/length_pref/style_hints are closed-vocabulary internal preferences.
       rep_style_profile: columns(['org_id', 'id', 'user_id', 'salutation', 'length_pref', 'style_hints', 'created_at', 'updated_at'], { default_sign_off: 'pii' }),
       // Recurring retainers and auto-renewal cycle tracking (#12304, Wave E2): free-text title, notes, cancel_reason, and checkin_draft are classified pii for PDPL find/erase coverage.
@@ -110,6 +115,7 @@ export const crmManifest = defineModule({
     { type: 'crm.company_dossier', table: 'company_dossier', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.custom_field', table: 'custom_field_definition', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.customer_feedback', table: 'customer_feedback', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.customer_referral_code', table: 'customer_referral_code', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.customer_service_pack', table: 'customer_service_pack', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.dy_bundle', table: 'dy_action_bundle', legalEntityScoped: false, audit: 'command' },
@@ -126,6 +132,8 @@ export const crmManifest = defineModule({
     { type: 'crm.promo_code', table: 'promo_code', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote', table: 'quote', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote_preset', table: 'quote_preset', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.referral_conversion', table: 'referral_conversion', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.referral_program', table: 'referral_program', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.retainer', table: 'retainer', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.sales_order', table: 'sales_order', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.sales_target', table: 'sales_target', legalEntityScoped: false, audit: 'command' },

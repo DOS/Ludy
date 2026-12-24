@@ -40,6 +40,7 @@ import {
   type CommandContext,
   type QueryContext,
 } from '@ludy/kernel-runtime';
+import { computeReferralRoiSummaryInTrx } from './referrals.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -1449,6 +1450,7 @@ export async function loadAttributionReport(
 
   const truncated = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS || sqlHitCap;
   const rows = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS ? allRows.slice(0, ATTRIBUTION_REPORT_MAX_ROWS) : allRows;
+  const referralRoi = await computeReferralRoiSummaryInTrx(ctx, input.days);
 
   return {
     days: input.days,
@@ -1465,6 +1467,7 @@ export async function loadAttributionReport(
       adSpendByCurrency: sortSpendByCurrency(effectiveTotalAdSpendMap),
     },
     rows,
+    referralRoi,
     truncated,
   };
 }
@@ -1486,6 +1489,7 @@ const SOURCE_LABELS_VI: Record<AttributionSourceKind, string> = {
   booking: 'Đặt lịch hẹn',
   meta_ads: 'Quảng cáo Meta',
   social_inbox: 'Hộp thư mạng xã hội',
+  referral: 'Giới thiệu khách hàng',
   direct: 'Trực tiếp',
 };
 
@@ -1497,6 +1501,7 @@ const SOURCE_LABELS_EN: Record<AttributionSourceKind, string> = {
   booking: 'Booking Page',
   meta_ads: 'Meta Ads',
   social_inbox: 'Social Inbox',
+  referral: 'Customer Referral',
   direct: 'Direct',
 };
 
