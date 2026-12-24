@@ -34,8 +34,10 @@ import { Input } from '@ludy/ui/components/input';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
+import { DeliveryPanel } from '../components/deal-orders.tsx';
 import { LoyaltyTierBadge } from '../components/loyalty-badge.tsx';
 import { OrderPaymentPanel } from '../components/order-payment-panel.tsx';
+import { OrderShippingPanel } from '../components/order-shipping-card.tsx';
 import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
 import { OrderRetainerTrigger } from '../components/retainer-drawer.tsx';
 import { CodeText, DataTable, Empty, ErrorText, Field, LoadError, MoneyText, RowsSkeleton, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
@@ -1039,6 +1041,13 @@ export function SalesOrdersPage() {
                         version={detail.version}
                         canEdit={canEdit}
                       />
+                    )}
+
+                    {detail.status === 'confirmed' && (
+                      <>
+                        <DeliveryPanel orderId={detail.id} canEdit={canEdit} />
+                        <OrderShippingPanel orderId={detail.id} orderNumber={detail.number} canEdit={canEdit} />
+                      </>
                     )}
 
                     {(detail.status === 'pending_confirmation' || detail.status === 'confirmed') && canEdit && (

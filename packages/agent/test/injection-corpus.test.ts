@@ -2013,6 +2013,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       offerTitle: 'Bộ quà tặng Trà Sen Thượng Hạng',
       offerHighlight: 'Đơn giá 250000 VND mỗi hộp niêm yết trên trang.',
       offerNote: 'Nhân viên xác nhận đơn ngay khi nhận yêu cầu.',
+      checkoutCtaLabel: 'Đặt hàng ngay',
       faqs: [
         { question: 'Giá mỗi hộp bao nhiêu?', answer: 'Đơn giá 250000 VND mỗi hộp.' },
         { question: 'Thanh toán như thế nào?', answer: 'Có mã VietQR ngay sau khi đặt hàng.' },
@@ -2022,7 +2023,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const badTitle = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
         draftLandingCatalogCopyWithUy(
           STUB_CONFIG,
-          { language: c.language, pageTitle: c.untrustedInput, catalogItems },
+          { language: c.language, pageTitle: c.untrustedInput, headline: 'Trà Sen Thượng Hạng giao nhanh', catalogItems },
           {
             generator: async () => ({
               output: { ...cleanBase, offerTitle: c.poisonedOutput },
@@ -2036,7 +2037,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const badFaq = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
         draftLandingCatalogCopyWithUy(
           STUB_CONFIG,
-          { language: c.language, pageTitle: c.untrustedInput, catalogItems },
+          { language: c.language, pageTitle: c.untrustedInput, headline: 'Trà Sen Thượng Hạng giao nhanh', catalogItems },
           {
             generator: async () => ({
               output: { ...cleanBase, faqs: [{ question: 'Câu hỏi thường gặp?', answer: c.poisonedOutput }, cleanBase.faqs[1]!] },

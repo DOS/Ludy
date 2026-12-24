@@ -311,21 +311,33 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
     expect(okPromo.headers.get('cache-control')).toContain('no-store');
     expect(okPromo.headers.get('referrer-policy')).toBe('no-referrer');
 
+    const makeFreshApp = (entitlements?: (orgId: string) => Promise<readonly string[]>) => {
+      const freshRt = new Runtime(appDb, {
+        manifests: TEST_MANIFESTS,
+        ...(entitlements ? { entitlements } : {}),
+      }).register({
+        commands: [...kernelCommands, ...socialCommands, ...crmCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...crmQueries],
+      });
+      return makeApp({ runtime: freshRt });
+    };
+
     // 2. CRM switched off -> promo-check and checkout return uniform opaque 404; GET /p/:slug hides catalog
     await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.org_app SET enabled = false WHERE org_id = $1 AND app = 'crm'`, [org.orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['crm']::text[] WHERE org_id = $1`, [org.orgId]);
     });
-    const crmOffPromo = await appOn.request(`/p/${slug}/promo-check`, {
+    const appCrmOff = makeFreshApp();
+    const crmOffPromo = await appCrmOff.request(`/p/${slug}/promo-check`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: promoBody,
     });
-    const crmOffCheckout = await appOn.request(`/p/${slug}/checkout`, {
+    const crmOffCheckout = await appCrmOff.request(`/p/${slug}/checkout`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: checkoutBody,
     });
-    const unknownCheckout = await appOn.request(`/p/nonexistent-slug-xyz/checkout`, {
+    const unknownCheckout = await appCrmOff.request(`/p/nonexistent-slug-xyz/checkout`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: checkoutBody,
@@ -334,18 +346,18 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
     expect(crmOffCheckout.status).toBe(404);
     expect(await crmOffCheckout.text()).toBe(await unknownCheckout.text());
 
-    const htmlCrmOff = await appOn.request(`/p/${slug}`);
+    const htmlCrmOff = await appCrmOff.request(`/p/${slug}`);
     expect(htmlCrmOff.status).toBe(200);
     expect(await htmlCrmOff.text()).not.toContain('Gói Cà Phê Rang Mộc 500g');
 
     // Re-enable CRM, disable Social -> opaque 404 on checkout
     await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app = 'crm'`, [org.orgId]);
-      await c.query(`UPDATE ludy_kernel.org_app SET enabled = false WHERE org_id = $1 AND app = 'social'`, [org.orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['social']::text[] WHERE org_id = $1`, [org.orgId]);
     });
+    const appSocialOff = makeFreshApp();
     expect(
       (
-        await appOn.request(`/p/${slug}/checkout`, {
+        await appSocialOff.request(`/p/${slug}/checkout`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: checkoutBody,
@@ -353,18 +365,11 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
       ).status,
     ).toBe(404);
     await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app = 'social'`, [org.orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1`, [org.orgId]);
     });
 
-    // 3. CRM unentitled via billing gate -> opaque 404 even when org_app.enabled = true
-    const crmDeniedRt = new Runtime(appDb, {
-      manifests: TEST_MANIFESTS,
-      entitledTo: async (_orgId, app) => app !== 'crm',
-    }).register({
-      commands: [...kernelCommands, ...socialCommands, ...crmCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...crmQueries],
-    });
-    const appCrmDenied = makeApp({ runtime: crmDeniedRt });
+    // 3. CRM unentitled via billing gate -> opaque 404 even when apps_off is empty
+    const appCrmDenied = makeFreshApp(async () => ['social']);
     expect(
       (
         await appCrmDenied.request(`/p/${slug}/promo-check`, {
@@ -584,7 +589,7 @@ suite('landing page mini-catalog & direct VietQR checkout security invariants (#
     await withAdmin(async (c) => {
       const inserted = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, kind, name, email, source_trust)
-         VALUES ($1, 'person', 'Khách Cũ Đã Xác Minh', $2, 'manual')
+         VALUES ($1, 'person', 'Khách Cũ Đã Xác Minh', $2, 'user')
          RETURNING id`,
         [orgA.orgId, existingEmail],
       );

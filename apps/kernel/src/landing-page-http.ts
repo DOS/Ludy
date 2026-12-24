@@ -312,6 +312,7 @@ export function normalizeLandingCatalogPayload(
 
 export async function landingPageView(runtime: Runtime, slug: string): Promise<LandingPagePublicView | null> {
   if (!isValidLandingSlug(slug)) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
   const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'landing_page' }, slug);
   if (!orgId) return null;
   const page = await runtime.orgless(async (db) => {
@@ -333,6 +334,7 @@ export async function landingPageImage(
   options?: { semaphore?: ConcurrencySemaphore | undefined },
 ): Promise<{ bytes: Uint8Array; contentType: string } | null> {
   if (!isValidLandingSlug(slug) || !UUID.test(fileId)) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'landing_page' }, slug))) return null;
   const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'landing_page' }, slug);
   if (!orgId) return null;
   if (!(await runtime.appEntitled(orgId, 'crm'))) {

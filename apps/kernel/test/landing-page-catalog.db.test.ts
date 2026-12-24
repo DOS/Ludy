@@ -425,7 +425,7 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     // Verify stored zero-PII Dy wake payload
     const wakeRows = await admin((c) =>
       c.query<{ type: string; body: Record<string, unknown> }>(
-        `SELECT type, body FROM ludy_kernel.mcp_wake_event WHERE org_id = $1 AND id = $2`,
+        `SELECT type, body FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1 AND id = $2`,
         [org.orgId, handedOver[0]!.id],
       ),
     );
