@@ -2408,6 +2408,11 @@ export const zConversationFaqSuggestionDismiss = z.strictObject({
 });
 export type ConversationFaqSuggestionDismissInput = z.infer<typeof zConversationFaqSuggestionDismiss>;
 
+export const zConversationFaqMineSourceMessage = z.strictObject({
+  id: zId,
+  bodySha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
 export const zConversationFaqMineCluster = z.strictObject({
   clusterKey: z.string().trim().min(1).max(120),
   title: z.string().min(1).max(CONVERSATION_FAQ_NAME_MAX),
@@ -2417,6 +2422,7 @@ export const zConversationFaqMineCluster = z.strictObject({
   sampleCount: z.number().int().min(1),
   sampleQuestions: z.array(z.string().min(1).max(300)).max(CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX),
   sourceConversationIds: z.array(zId).max(25).default([]),
+  sourceMessages: z.array(zConversationFaqMineSourceMessage).max(CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX).default([]),
   coworker: z.enum(CONVERSATION_FAQ_SUGGESTION_COWORKERS),
 });
 export type ConversationFaqMineCluster = z.infer<typeof zConversationFaqMineCluster>;

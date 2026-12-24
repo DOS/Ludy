@@ -45,6 +45,7 @@ import {
   defineCommand,
   defineQuery,
   DomainError,
+  sha256Hex,
   type CommandContext,
   type QueryContext,
 } from '@ludy/kernel-runtime';
@@ -353,6 +354,7 @@ export function vietnamIsoWeekKey(now: Date): string {
 }
 
 export interface FaqMiningInboundSample {
+  readonly messageId?: string;
   readonly conversationId: string;
   readonly provider: string;
   readonly body: string;
@@ -376,6 +378,7 @@ export function clusterRepeatedQuestions(
     readonly conversations: Set<string>;
     readonly sampleQuestions: string[];
     readonly sampleConversationIds: string[];
+    readonly sampleMessages: Array<{ id: string; bodySha256: string }>;
     readonly seenSamples: Set<string>;
     readonly extraPhrases: Map<string, number>;
     facebookCount: number;
@@ -445,6 +448,7 @@ export function clusterRepeatedQuestions(
           conversations: new Set(),
           sampleQuestions: [],
           sampleConversationIds: [],
+          sampleMessages: [],
           seenSamples: new Set(),
           extraPhrases: new Map(),
           facebookCount: 0,
@@ -468,6 +472,9 @@ export function clusterRepeatedQuestions(
         bucket.seenSamples.add(norm);
         bucket.sampleQuestions.push(scrubbed);
         bucket.sampleConversationIds.push(sample.conversationId);
+        if (sample.messageId) {
+          bucket.sampleMessages.push({ id: sample.messageId, bodySha256: sha256Hex(sample.body) });
+        }
       }
     }
   }
@@ -531,6 +538,7 @@ export function clusterRepeatedQuestions(
       // Always place the conversations whose scrubbed sample text was captured FIRST so none can be
       // truncated past the 25-id cap and every sample text remains erasable by source conversation id.
       sourceConversationIds: [...new Set([...b.sampleConversationIds, ...b.conversations])].slice(0, 25),
+      sourceMessages: b.sampleMessages,
       coworker,
     });
   }
@@ -778,7 +786,7 @@ async function mineFaqCandidatesInTx(
       .innerJoin('ludy_kernel.channel_connection as ch', (join) =>
         join.onRef('ch.org_id', '=', 'c.org_id').onRef('ch.id', '=', 'c.channel_connection_id'),
       )
-      .select(['m.conversation_id', 'ch.provider', 'm.body'])
+      .select(['m.id', 'm.conversation_id', 'ch.provider', 'm.body'])
       .where('m.org_id', '=', ctx.orgId)
       .where('c.kind', '=', 'direct')
       .where('c.status', '=', 'resolved')
@@ -809,6 +817,7 @@ async function mineFaqCandidatesInTx(
 
   const clusters = clusterRepeatedQuestions(
     inboundRows.map((row) => ({
+      messageId: row.id,
       conversationId: row.conversation_id,
       provider: row.provider,
       body: row.body,
@@ -853,6 +862,46 @@ async function storeFaqSuggestionsInTx(
   const windowEnd = ctx.now;
   const windowStart = new Date(ctx.now.getTime() - input.days * DAY_MS);
 
+  // Acquire batch-wide locks ONCE in canonical lock hierarchy (conversation FOR KEY SHARE -> conversation_message FOR SHARE,
+  // each in strictly ascending id order) so concurrent erase/unsend/edit transactions never deadlock with the store step
+  // and removed or edited customer text can never be reinserted after an unsend/edit landed during AI refinement.
+  const allConvIds = [
+    ...new Set(input.items.flatMap((it) => it.sourceConversationIds ?? [])),
+  ].sort();
+  const liveConvIds = new Set<string>();
+  if (allConvIds.length > 0) {
+    const convRows = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', allConvIds)
+      .orderBy('id', 'asc')
+      .forKeyShare()
+      .execute();
+    for (const r of convRows) liveConvIds.add(r.id);
+  }
+
+  const allMsgIds = [
+    ...new Set(input.items.flatMap((it) => (it.sourceMessages ?? []).map((m) => m.id))),
+  ].sort();
+  const liveMsgById = new Map<string, { bodySha256: string; removed: boolean }>();
+  if (allMsgIds.length > 0) {
+    const msgRows = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(['id', 'body', 'platform_removed_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', allMsgIds)
+      .orderBy('id', 'asc')
+      .forShare()
+      .execute();
+    for (const r of msgRows) {
+      liveMsgById.set(r.id, {
+        bodySha256: sha256Hex(r.body),
+        removed: r.platform_removed_at !== null,
+      });
+    }
+  }
+
   const created: FaqSuggestionRow[] = [];
   for (const item of input.items) {
     if (created.length >= remainingSlots) break;
@@ -860,19 +909,13 @@ async function storeFaqSuggestionsInTx(
     const keywords = normalizeFaqKeywords(item.keywords);
     if (keywords.length === 0) continue;
     const sourceIds = [...new Set(item.sourceConversationIds ?? [])].sort().slice(0, 25);
-    // Lock source conversations FOR KEY SHARE in ascending id order so a concurrent erase_contact /
-    // purge_expired / erase_channel never races with suggestion insertion and erased text is never reinserted.
-    if (sourceIds.length > 0) {
-      const liveSources = await ctx.trx
-        .selectFrom('ludy_kernel.conversation')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', 'in', sourceIds)
-        .orderBy('id', 'asc')
-        .forKeyShare()
-        .execute();
-      if (liveSources.length !== sourceIds.length) continue;
-    }
+    if (sourceIds.some((cid) => !liveConvIds.has(cid))) continue;
+    const sourceMessages = item.sourceMessages ?? [];
+    const sampleStale = sourceMessages.some((src) => {
+      const live = liveMsgById.get(src.id);
+      return !live || live.removed || live.bodySha256 !== src.bodySha256;
+    });
+    if (sampleStale) continue;
     pendingKeys.add(item.clusterKey);
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.conversation_faq_suggestion')

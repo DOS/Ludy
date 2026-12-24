@@ -163,7 +163,7 @@ export function validateInboxFaqMiningOutput(
     if (isUnsafeFaqText(title) || isUnsafeFaqText(suggestedReply)) {
       return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
     }
-    if ([...title].length > INBOX_FAQ_MINING_TITLE_MAX || [...suggestedReply].length > INBOX_FAQ_MINING_REPLY_MAX) {
+    if (title.length > INBOX_FAQ_MINING_TITLE_MAX || suggestedReply.length > INBOX_FAQ_MINING_REPLY_MAX) {
       return { kind: 'refused', code: 'TOO_LONG' };
     }
 
@@ -175,7 +175,7 @@ export function validateInboxFaqMiningOutput(
       if (isUnsafeFaqText(kw)) {
         return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
       }
-      if ([...kw].length > INBOX_FAQ_MINING_KEYWORD_MAX) {
+      if (kw.length > INBOX_FAQ_MINING_KEYWORD_MAX) {
         return { kind: 'refused', code: 'TOO_LONG' };
       }
       const lower = kw.toLowerCase();

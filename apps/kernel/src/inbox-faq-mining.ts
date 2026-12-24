@@ -14,11 +14,12 @@ import {
   type InboxFaqMiningCheckResult,
   type InboxFaqMiningInput,
 } from '@ludy/agent';
-import type {
-  ConversationFaqMineCandidatesOutput,
-  ConversationFaqMineCluster,
-  ConversationFaqMineResult,
-  ConversationFaqSuggestionView,
+import {
+  zConversationFaqMineCluster,
+  type ConversationFaqMineCandidatesOutput,
+  type ConversationFaqMineCluster,
+  type ConversationFaqMineResult,
+  type ConversationFaqSuggestionView,
 } from '@ludy/kernel-contract';
 import type { Runtime, SystemActor, UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -143,18 +144,27 @@ export async function runConversationFaqMiningForOrg(
           : await miner(aiInput);
         if (aiRes.kind === 'ok' && aiRes.suggestions.length > 0) {
           const byKey = new Map(aiRes.suggestions.map((s) => [s.clusterKey, s]));
+          let refinedAny = false;
           items = candidates.clusters.map((c) => {
             const refined = byKey.get(c.clusterKey);
             if (!refined) return c;
-            return {
+            const merged = {
               ...c,
               title: refined.title,
               keywords: [...refined.keywords],
               suggestedReply: refined.suggestedReply,
             };
+            const checked = zConversationFaqMineCluster.safeParse(merged);
+            if (!checked.success) return c;
+            refinedAny = true;
+            return checked.data;
           });
-          source = 'ai';
-          status = 'ok';
+          if (refinedAny) {
+            source = 'ai';
+            status = 'ok';
+          } else {
+            status = 'ai_off_deterministic';
+          }
         } else {
           status = 'ai_off_deterministic';
         }
@@ -214,6 +224,7 @@ export async function sweepConversationFaqMining(
   let cursor: string | null = null;
   let orgsScanned = 0;
   let suggestionsCreated = 0;
+  let failedOrgs = 0;
 
   for (let page = 0; page < 50; page += 1) {
     const { rows } = await sql<{ org_id: string }>`
@@ -237,6 +248,7 @@ export async function sweepConversationFaqMining(
         });
         suggestionsCreated += res.createdCount;
       } catch (error: unknown) {
+        failedOrgs += 1;
         console.warn(
           `[inbox-faq-mining] org ${row.org_id} skipped:`,
           error instanceof Error ? error.name : typeof error,
@@ -245,6 +257,11 @@ export async function sweepConversationFaqMining(
     }
 
     if (rows.length < limit) break;
+  }
+
+  // Rethrow after processing the remaining orgs so pg-boss retries unstamped orgs without repeating already-stamped ones.
+  if (failedOrgs > 0) {
+    throw new Error(`[inbox-faq-mining] ${failedOrgs} org(s) failed and will retry on next attempt`);
   }
 
   return { orgsScanned, suggestionsCreated };

@@ -597,6 +597,79 @@ suite('inbox fixed FAQ auto-replies & Uy/Dy mining on PostgreSQL (#12306)', () =
     );
     expect(survivingAfterRemove).toHaveLength(0);
 
+    // 5b. Unsend or edit landing BETWEEN candidate read and store (during AI refinement) skips the stale cluster
+    // so removed or edited customer text is NEVER written back into conversation_faq_suggestion.
+    for (const [idx, text] of [
+      'Cửa hàng có gói quà sinh nhật miễn phí không?',
+      'Cho hỏi gói quà sinh nhật có tính phí không ạ?',
+    ].entries()) {
+      await worker.execute(
+        'kernel.conversation.ingest',
+        {
+          connectionId: o.fb,
+          events: [{ kind: 'direct', threadId: `fb-race-rm-${idx}`, messageId: `m-race-rm-${idx}`, direction: 'in', contact: { id: `c-race-rm-${idx}` }, text, at: nowIso }],
+        },
+        { actor: SYSTEM, orgId: o.orgId },
+      );
+    }
+    for (const [idx, text] of [
+      'Cửa hàng có bảo quản lạnh trái cây không?',
+      'Cho hỏi bảo quản lạnh trái cây giữ được mấy ngày?',
+    ].entries()) {
+      await worker.execute(
+        'kernel.conversation.ingest',
+        {
+          connectionId: o.zalo,
+          events: [{ kind: 'direct', threadId: `z-race-ed-${idx}`, messageId: `m-race-ed-${idx}`, direction: 'in', contact: { id: `c-race-ed-${idx}` }, text, at: nowIso }],
+        },
+        { actor: SYSTEM, orgId: o.orgId },
+      );
+    }
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved' WHERE org_id = $1", [o.orgId]);
+    await rows('UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1', [o.orgId]);
+
+    const raceRes = await runConversationFaqMiningForOrg({
+      runtime: rt,
+      orgId: o.orgId,
+      actor: asUser(o.owner),
+      days: 14,
+      miner: async (input) => {
+        // Simulate concurrent customer unsend on cluster 1 and message edit on cluster 2 while AI runs outside TX.
+        await worker.execute(
+          'kernel.conversation.ingest',
+          {
+            connectionId: o.fb,
+            events: [{ kind: 'direct', threadId: 'fb-race-rm-0', messageId: 'm-race-rm-0', direction: 'in', contact: { id: 'c-race-rm-0' }, text: '', removed: true, at: nowIso }],
+          },
+          { actor: SYSTEM, orgId: o.orgId },
+        );
+        await worker.execute(
+          'kernel.conversation.ingest',
+          {
+            connectionId: o.zalo,
+            events: [{ kind: 'direct', threadId: 'z-race-ed-0', messageId: 'm-race-ed-0', direction: 'in', contact: { id: 'c-race-ed-0' }, text: 'Mình hỏi nhầm rồi ạ', edited: true, at: nowIso }],
+          },
+          { actor: SYSTEM, orgId: o.orgId },
+        );
+        return {
+          kind: 'ok',
+          suggestions: input.clusters.map((c) => ({
+            clusterKey: c.clusterKey,
+            title: 'Đề xuất đang đua xóa/sửa',
+            keywords: [...c.seedKeywords],
+            suggestedReply: 'Mẫu chờ duyệt [điền nội dung].',
+          })),
+        };
+      },
+    });
+    expect(raceRes.createdCount).toBe(0);
+    const survivingAfterRace = await rows<{ sample_questions: string[] }>(
+      `SELECT sample_questions FROM ludy_kernel.conversation_faq_suggestion
+       WHERE org_id = $1 AND pg_catalog.cardinality(sample_questions) > 0`,
+      [o.orgId],
+    );
+    expect(survivingAfterRace).toHaveLength(0);
+
     // 6. Weekly sweep skips already-stamped orgs (zero duplicate AI spend on retry), then mines cleanly when unstamped.
     for (const [idx, text] of [
       'Cửa hàng có hỗ trợ thanh toán chuyển khoản không?',

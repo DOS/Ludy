@@ -532,13 +532,6 @@ BEGIN
   END IF;
 END $$;
 
-ALTER TABLE ludy_kernel.conversation_message
-  VALIDATE CONSTRAINT conversation_message_auto_reply_kind_ck;
-ALTER TABLE ludy_kernel.conversation_message
-  VALIDATE CONSTRAINT conversation_message_auto_reply_flag_ck;
-ALTER TABLE ludy_kernel.conversation_message
-  VALIDATE CONSTRAINT conversation_message_auto_reply_rule_fk;
-
 -- ============================================================================
 -- 6. Worker-only org discovery definer for weekly FAQ repeated-question mining
 -- ============================================================================
