@@ -31,8 +31,10 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type {
   CustomerPortalLinkCreated,
   CustomerPortalPublicHub,
+  Deal,
   EngageWakeCrmReferralRewards,
   McpReferralStatusOutput,
+  PipelineStage,
   PromoCodePreviewResult,
   ReferralAttributePartyResult,
   ReferralConversionsListResult,
@@ -54,7 +56,7 @@ const suite = ADMIN ? describe : describe.skip;
 
 const ADVOCATE_NAME_CANARY = 'Tran Thi AdvocateCanary12507';
 const ADVOCATE_EMAIL_CANARY = 'advocate-canary-12507@referral-inv.test';
-const ADVOCATE_PHONE_CANARY = '+84 909 125 007';
+const ADVOCATE_PHONE_CANARY = '+84 900 000 001';
 
 suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invariants (#12507)', () => {
   const dbName = `ludy_test_inv_crm_referrals_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -292,7 +294,7 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     // 3. Anti-fraud: normalized phone/email collision across distinct parties blocked.
     const { partyId: phoneCollider } = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
-      { kind: 'person', name: 'Phone Clone', phone: '0909-125-007' },
+      { kind: 'person', name: 'Phone Clone', phone: '0900-000-001' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     const { partyId: emailCollider } = await rt.execute<{ partyId: string }>(
@@ -412,12 +414,13 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     expect(restrictedErr.code).toBe('PROMO_PARTY_RESTRICTED');
 
     // Public landing_page_submit also rejects a party-restricted reward voucher with uniform promo_code_invalid (P0002).
+    const lpId = randomUUID();
     const lpSlug = `lp-ref-inv-${randomUUID().slice(0, 8)}`;
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_social.landing_page (org_id, id, slug, title, headline, status, allow_promo_code, created_by)
          VALUES ($1, $2, $3, 'Promo LP', 'Special offer', 'published', true, $4)`,
-        [orgA.orgId, randomUUID(), lpSlug, orgA.owner],
+        [orgA.orgId, lpId, lpSlug, orgA.owner],
       ),
     );
     await expect(
@@ -425,9 +428,10 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
         c.query(`SELECT ludy_social.landing_page_submit($1, $2::jsonb)`, [
           lpSlug,
           JSON.stringify({
+            pageId: lpId,
             name: 'Stranger Lead',
             email: 'stranger-lp@referral-inv.test',
-            phone: '0911222333',
+            phone: '0912345678',
             consentVersion: 'lp-v1',
             promoCode: voucherCode,
           }),
@@ -435,21 +439,142 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
       ),
     ).rejects.toThrow(/promo_code_invalid/);
 
-    // 6. Order cancellation revokes the rewarded conversion and archives the unredeemed reward voucher.
+    // 6. Paid sales order cancellation remains blocked (409 ORDER_ALREADY_PAID guard preserved),
+    //    while cancelling an unpaid order revokes its pending conversion, and moving a rewarded won deal back
+    //    to lost revokes the conversion and archives its unredeemed RW- reward voucher.
     const rewardedOrderId = rewardedList[0]!.salesOrderId!;
     const rewardedOrder = paidOrders.find((o) => o.id === rewardedOrderId)!;
-    await rt.execute(
-      'crm.sales_order.cancel',
-      { orderId: rewardedOrder.id, version: rewardedOrder.version, reason: 'Customer refunded' },
+    const paidCancelErr = await refusal(
+      rt.execute(
+        'crm.sales_order.cancel',
+        { orderId: rewardedOrder.id, version: rewardedOrder.version, reason: 'Cannot cancel paid order' },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(paidCancelErr.status).toBe(409);
+    expect(paidCancelErr.code).toBe('ORDER_ALREADY_PAID');
+
+    // Capped referee cannot reuse the referral code for another conversion or referee discount.
+    const cappedRefereeId = cappedList[0]!.refereePartyId;
+    const cappedRetryErr = await refusal(
+      rt.execute(
+        'crm.sales_order.create_direct',
+        {
+          partyId: cappedRefereeId,
+          currency: 'VND',
+          promoCode: 'ADV12507',
+          lines: [{ kind: 'item', description: 'Second order after capped', unit: 'gói', quantity: '1', unitPrice: '300000', vatRate: '0%' }],
+        },
+        { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(cappedRetryErr.code).toBe('REFERRAL_ALREADY_REFERRED');
+
+    // Existing customer (prior paid order) cannot be attributed or claim a new-customer referral discount.
+    const { partyId: existingCustomer } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Existing Buyer', email: 'existing-buyer-12507@referral-inv.test' },
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
-    const afterCancel = await rt.query<ReferralPartySummary>(
+    const priorOrder = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: existingCustomer,
+        currency: 'VND',
+        lines: [{ kind: 'item', description: 'Prior order', unit: 'gói', quantity: '1', unitPrice: '250000', vatRate: '0%' }],
+      },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.sales_order.confirm_payment',
+      { orderId: priorOrder.id, version: priorOrder.version, mode: 'manual' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const existingCustAttr = await rt.execute<ReferralAttributePartyResult>(
+      'crm.referral.attribute_party',
+      { refereePartyId: existingCustomer, referralCode: 'ADV12507', sourceKind: 'manual' },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(existingCustAttr.attributed).toBe(false);
+    expect(existingCustAttr.rejectionReason).toBe('already_referred');
+
+    // Single-use referee RF- discount cannot be farmed across 2 unpaid orders by the same pending referee.
+    const { partyId: farmReferee } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Discount Farmer', email: 'farmer-12507@referral-inv.test' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const firstFarmOrder = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: farmReferee,
+        currency: 'VND',
+        promoCode: 'ADV12507',
+        lines: [{ kind: 'item', description: 'First RF order', unit: 'gói', quantity: '1', unitPrice: '300000', vatRate: '0%' }],
+      },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(firstFarmOrder.promoCode).toMatch(/^RF-/);
+    const secondFarmErr = await refusal(
+      rt.execute(
+        'crm.sales_order.create_direct',
+        {
+          partyId: farmReferee,
+          currency: 'VND',
+          promoCode: 'ADV12507',
+          lines: [{ kind: 'item', description: 'Second RF farm attempt', unit: 'gói', quantity: '1', unitPrice: '300000', vatRate: '0%' }],
+        },
+        { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(secondFarmErr.code).toBe('REFERRAL_ALREADY_REFERRED');
+
+    // Deal-reopen revocation: won deal rewarded for otherAdvocate -> moving deal to lost revokes conversion & archives RW- voucher.
+    const stages = await rt.execute<PipelineStage[]>(
+      'crm.pipeline.setup',
+      {},
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const openStage = stages.find((s) => s.kind === 'open')!;
+    const wonStage = stages.find((s) => s.kind === 'won')!;
+    const lostStage = stages.find((s) => s.kind === 'lost')!;
+    const { partyId: dealRef } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Deal Revoke Referee', email: 'deal-revoke-12507@referral-inv.test' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const revDeal = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: dealRef, title: 'Revocable deal', amount: '500000', currency: 'VND', expectedClose: null, stageId: openStage.id },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.referral.attribute_party',
+      { refereePartyId: dealRef, referralCode: 'OTHER125', sourceKind: 'deal', dealId: revDeal.id },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const wonDeal = await rt.execute<Deal>(
+      'crm.deal.move',
+      { dealId: revDeal.id, stageId: wonStage.id, version: revDeal.version },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const otherBeforeReopen = await rt.query<ReferralPartySummary>(
       'crm.referral.party_summary',
-      { partyId: advocate },
+      { partyId: otherAdvocate },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
-    const cancelledVoucher = afterCancel.earnedVouchers.find((v) => v.code === voucherCode);
-    expect(cancelledVoucher?.status).toBe('revoked');
+    expect(otherBeforeReopen.earnedVouchers[0]?.status).toBe('available');
+    await rt.execute(
+      'crm.deal.move',
+      { dealId: wonDeal.id, stageId: lostStage.id, version: wonDeal.version, lostReason: 'Customer cancelled' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const otherAfterReopen = await rt.query<ReferralPartySummary>(
+      'crm.referral.party_summary',
+      { partyId: otherAdvocate },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(otherAfterReopen.earnedVouchers[0]?.status).toBe('revoked');
 
     // 7. Cross-org isolation: Org B sees zero rows from Org A.
     const crossList = await rt.query<ReferralConversionsListResult>(
@@ -636,8 +761,8 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
       expect(memberRoleErr.status).toBe(401);
     }
 
-    const ownerGrantA = await orgA.grant(orgA.owner, ['ludy.read'], 'company');
-    const ownerMcpA = orgA.mcpActor(orgA.owner, ownerGrantA, ['ludy.read'], 'company');
+    const ownerGrantA = await orgA.grant(orgA.owner, ['ludy.read', 'ludy.engage.write'], 'company');
+    const ownerMcpA = orgA.mcpActor(orgA.owner, ownerGrantA, ['ludy.read', 'ludy.engage.write'], 'company');
     const mcpStatus = await rt.query<McpReferralStatusOutput>(
       'crm.mcp.referral_status',
       { partyId: advocateA },
@@ -654,13 +779,25 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
       {},
       { actor: ownerMcpA, orgId: orgA.orgId },
     );
-    expect(wakeRead.rewards.some((r) => r.referrerPartyId === advocateA)).toBe(true);
+    expect(wakeRead.items.some((r) => r.referrerPartyId === advocateA)).toBe(true);
     expect(JSON.stringify(wakeRead)).not.toContain(ADVOCATE_NAME_CANARY);
     expect(JSON.stringify(wakeRead)).not.toContain(advocateB);
 
     // 2b. Fail-closed suppression post-filtering in engageWakeFeed: suppressing advocateA's email suppresses engage.referral_reward_earned.
-    const beforeSuppressFeed = await engageWakeFeed(rt, orgA.orgId, ownerMcpA);
-    expect(beforeSuppressFeed.items.some((i) => i.type === 'engage.referral_reward_earned' && i.body.referrer_party_id === advocateA)).toBe(true);
+    const wakeFeed = engageWakeFeed(rt);
+    const wakeGrant = { orgId: orgA.orgId, grantId: ownerGrantA, userId: orgA.owner };
+    const wakePlan = {
+      kind: 'company' as const,
+      scopes: ['ludy.read', 'ludy.engage.write'],
+      appsOff: [] as string[],
+      unansweredHours: 4,
+      replyWindowHours: 3,
+      quoteDays: 5,
+    };
+    const beforeSuppressItems = await wakeFeed.read(wakeGrant, wakePlan);
+    expect(
+      beforeSuppressItems.some((i) => i.type === 'engage.referral_reward_earned' && i.data.referrer_party_id === advocateA),
+    ).toBe(true);
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.mail_suppression (org_id, id, to_hash, scope, reason)
@@ -668,8 +805,10 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
         [orgA.orgId, randomUUID(), ADVOCATE_EMAIL_CANARY],
       ),
     );
-    const afterSuppressFeed = await engageWakeFeed(rt, orgA.orgId, ownerMcpA);
-    expect(afterSuppressFeed.items.some((i) => i.type === 'engage.referral_reward_earned' && i.body.referrer_party_id === advocateA)).toBe(false);
+    const afterSuppressItems = await wakeFeed.read(wakeGrant, wakePlan);
+    expect(
+      afterSuppressItems.some((i) => i.type === 'engage.referral_reward_earned' && i.data.referrer_party_id === advocateA),
+    ).toBe(false);
 
     // 3. AI kill switches on Dy message suggestion & Uy campaign suggestion.
     let llmCalls = 0;

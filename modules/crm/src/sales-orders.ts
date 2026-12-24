@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { recomputePartyLoyaltyInTrx } from './loyalty.ts';
-import { revokeReferralRewardOnOrderCancelInTrx } from './referrals.ts';
+import { evaluateAndIssueReferralRewardInTrx, revokeReferralRewardOnOrderCancelInTrx } from './referrals.ts';
 import {
   CRM_QUOTE_PUBLIC_DECLINED_EVENT,
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
@@ -349,6 +349,18 @@ export const quoteAccept = defineCommand({
       ...(acceptedEnvelopeId ? { acceptedEnvelopeId } : {}),
     });
     await ctx.activity('kernel.party', quote.party_id, 'quote.accepted', 'Ghi nhận khách chấp nhận báo giá');
+    if (quote.payment_status === 'paid') {
+      await evaluateAndIssueReferralRewardInTrx(ctx, {
+        sourceKind: 'sales_order',
+        salesOrderId: orderId,
+        quoteId: quote.id,
+        dealId: quote.deal_id,
+        partyId: quote.party_id,
+        amount: money(quote.subtotal).toFixed(),
+        currency: quote.currency,
+        userId,
+      });
+    }
     await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId, newOrderId: orderId });
     // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
     await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
@@ -412,6 +424,7 @@ interface SelfAcceptedQuoteRow {
   deal_id: string;
   party_id: string;
   status: string;
+  payment_status: string;
   issuer_entity_id: string | null;
   buyer_name: string | null;
   buyer_tax_code: string | null;
@@ -582,6 +595,18 @@ async function ensurePublicAcceptedSalesOrder(
     });
   }
   await ctx.activity('kernel.party', quote.party_id, 'quote.self_accepted', 'Khách hàng tự chấp nhận báo giá qua liên kết');
+  if (quote.payment_status === 'paid') {
+    await evaluateAndIssueReferralRewardInTrx(ctx, {
+      sourceKind: 'sales_order',
+      salesOrderId: orderId,
+      quoteId: quote.id,
+      dealId: quote.deal_id,
+      partyId: quote.party_id,
+      amount: money(totals.subtotal).toFixed(),
+      currency: quote.currency,
+      userId: ownerUserId,
+    });
+  }
   await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId: ownerUserId, newOrderId: orderId });
   await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
 
@@ -627,6 +652,7 @@ export const quotePublicAcceptFinalize = defineCommand({
         'deal_id',
         'party_id',
         'status',
+        'payment_status',
         'issuer_entity_id',
         'buyer_name',
         'buyer_tax_code',
@@ -847,6 +873,7 @@ export const quotePublicAcceptRecover = defineCommand({
         'q.deal_id',
         'q.party_id',
         'q.status',
+        'q.payment_status',
         'q.issuer_entity_id',
         'q.buyer_name',
         'q.buyer_tax_code',
@@ -1220,6 +1247,7 @@ export const salesOrderCreateDirect = defineCommand({
           currency,
           subtotal: computed.subtotal,
           vatAmount: computed.vatAmount,
+          userId,
         })
       : null;
     const finalTotal = reservedPromo ? reservedPromo.total : computed.total;
@@ -1709,7 +1737,7 @@ export const salesOrderCancel = defineCommand({
       .execute();
     ctx.audit({ orderId: order.id, dealId: order.deal_id, partyId: order.party_id });
     await ctx.activity('kernel.party', order.party_id, 'order.cancelled', 'Hủy một đơn hàng');
-    await revokeReferralRewardOnOrderCancelInTrx(ctx, { salesOrderId: order.id, userId });
+    await revokeReferralRewardOnOrderCancelInTrx(ctx, { salesOrderId: order.id, dealId: order.deal_id, userId });
     await recomputePartyLoyaltyInTrx(ctx, order.party_id, { userId });
     const row = await base(ctx).where('o.id', '=', order.id).executeTakeFirstOrThrow();
     return summary(row);

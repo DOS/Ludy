@@ -8688,6 +8688,7 @@ export function createHttpApp(deps: HttpDeps) {
                       values: safeValues,
                       utms: safeUtms,
                       referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                      referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
                     })
                 : null,
               message,
@@ -8744,6 +8745,7 @@ export function createHttpApp(deps: HttpDeps) {
                     values: safeValues,
                     utms: safeUtms,
                     referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                    referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
                   })
               : null,
             message,

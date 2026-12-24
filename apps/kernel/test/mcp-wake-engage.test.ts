@@ -557,9 +557,18 @@ describe('Engage wake feed helpers', () => {
   });
 
   it('turns newly issued referral reward vouchers into zero-PII wake events with composite keys (#12507)', () => {
-    const [conversionId, referrerPartyId, voucherId] = [randomUUID(), randomUUID(), randomUUID()];
+    const [conversionId, referrerPartyId, promoCodeId] = [randomUUID(), randomUUID(), randomUUID()];
     const items = crmReferralRewardItems({
-      earned: [{ conversionId, referrerPartyId, voucherId, rewardedOn: '2026-12-22' }],
+      items: [
+        {
+          conversionId,
+          referrerPartyId,
+          promoCodeId,
+          rewardValue: '50000.0000',
+          currency: 'VND',
+          rewardedOn: '2026-12-22',
+        },
+      ],
     });
     expect(items).toEqual([
       {
@@ -568,7 +577,9 @@ describe('Engage wake feed helpers', () => {
         data: {
           conversion_id: conversionId,
           referrer_party_id: referrerPartyId,
-          voucher_id: voucherId,
+          promo_code_id: promoCodeId,
+          reward_value: '50000',
+          currency: 'vnd',
           rewarded_on: '2026-12-22',
         },
       },
@@ -578,6 +589,6 @@ describe('Engage wake feed helpers', () => {
       expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
-    expect(crmReferralRewardItems({ earned: [] })).toEqual([]);
+    expect(crmReferralRewardItems({ items: [] })).toEqual([]);
   });
 });

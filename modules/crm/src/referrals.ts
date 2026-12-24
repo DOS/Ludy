@@ -15,6 +15,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import { Decimal, money } from '@ludy/l10n-vn';
 import {
+  CURRENCY_MINOR_UNITS,
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_ROWS_MAX,
   REFERRAL_CODE_PATTERN,
@@ -298,12 +299,7 @@ async function resolveShareBasePath(
   targetSlug: string | null,
 ): Promise<string | null> {
   const socialCheck = await sql<{ enabled: boolean }>`
-    SELECT EXISTS (
-      SELECT 1 FROM ludy_kernel.org_app oa
-      WHERE oa.org_id = ${ctx.orgId}::uuid
-        AND oa.app_id = 'social'
-        AND oa.status = 'enabled'
-    ) AS enabled
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'social') AS enabled
   `.execute(ctx.trx);
   if (socialCheck.rows[0]?.enabled !== true) return null;
 
@@ -742,21 +738,47 @@ export async function previewReferralCodeDiscount(
         netSubtotal: sub,
       };
     }
+    if (check.existingRefereePromoCodeId) {
+      const existingPromo = await ctx.trx
+        .selectFrom('ludy_crm.promo_code')
+        .select(['status', 'redemption_count', 'expires_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', check.existingRefereePromoCodeId)
+        .executeTakeFirst();
+      const reusable =
+        existingPromo !== undefined &&
+        existingPromo.status === 'active' &&
+        existingPromo.redemption_count === 0 &&
+        (existingPromo.expires_at === null || new Date(existingPromo.expires_at).getTime() > Date.now());
+      if (!reusable) {
+        return {
+          matched: true,
+          valid: false,
+          reason: 'Khách hàng này đã sử dụng ưu đãi giới thiệu rồi',
+          code: codeRow.code,
+          name: 'Ưu đãi giới thiệu khách hàng mới',
+          discountKind: programRow.referee_discount_kind as PromoDiscountKind,
+          discountValue: trimDecimalString(programRow.referee_discount_value),
+          discountAmount: '0',
+          netSubtotal: sub,
+        };
+      }
+    }
   }
 
+  const minorUnits = CURRENCY_MINOR_UNITS[params.currency] ?? 0;
   const subtotalD = money(sub);
   let discount =
     programRow.referee_discount_kind === 'percent'
-      ? subtotalD.times(discountValue).dividedBy(100)
-      : discountValue;
+      ? subtotalD.times(discountValue).dividedBy(100).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP)
+      : discountValue.toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
   if (programRow.referee_max_discount_amount !== null) {
-    const cap = money(programRow.referee_max_discount_amount);
+    const cap = money(programRow.referee_max_discount_amount).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
     if (discount.gt(cap)) discount = cap;
   }
   if (discount.gt(subtotalD)) discount = subtotalD;
   if (discount.lt(0)) discount = money('0');
-  const dp = params.currency === 'VND' ? 0 : 2;
-  const rounded = discount.toDecimalPlaces(dp, Decimal.ROUND_HALF_UP);
+  const rounded = discount;
   const net = Decimal.max(money('0'), subtotalD.minus(rounded));
 
   return {
@@ -779,6 +801,7 @@ interface PairValidationOk {
   referrerCluster: string[];
   refereeCluster: string[];
   existingSameReferrerPendingId: string | null;
+  existingRefereePromoCodeId: string | null;
 }
 
 interface PairValidationFail {
@@ -786,6 +809,68 @@ interface PairValidationFail {
   reason: ReferralRejectionReason;
   errorCode: string;
   message: string;
+}
+
+/**
+ * Checks whether a canonical referee cluster already has a prior qualifying purchase
+ * (paid sales order, paid quote, or won deal), excluding the current transaction's own
+ * order/quote/deal if provided.
+ */
+async function refereeHasPriorPurchaseInTrx(
+  ctx: DbReader,
+  refereeCluster: readonly string[],
+  exclude: { salesOrderId?: string | null | undefined; quoteId?: string | null | undefined; dealId?: string | null | undefined } = {},
+): Promise<boolean> {
+  if (refereeCluster.length === 0) return false;
+  const exOrderId = exclude.salesOrderId ?? null;
+  const exQuoteId = exclude.quoteId ?? null;
+  const exDealId = exclude.dealId ?? null;
+  const res = await sql<{ has_prior: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1
+        FROM ludy_crm.sales_order so
+        WHERE so.org_id = ${ctx.orgId}::uuid
+          AND so.party_id = ANY(${[...refereeCluster]}::uuid[])
+          AND so.status = 'confirmed'
+          AND so.payment_status = 'paid'
+          AND (${exOrderId}::uuid IS NULL OR so.id <> ${exOrderId}::uuid)
+          AND (${exQuoteId}::uuid IS NULL OR so.quote_id IS NULL OR so.quote_id <> ${exQuoteId}::uuid)
+          AND (${exDealId}::uuid IS NULL OR so.deal_id IS NULL OR so.deal_id <> ${exDealId}::uuid)
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM ludy_crm.quote q
+        WHERE q.org_id = ${ctx.orgId}::uuid
+          AND q.party_id = ANY(${[...refereeCluster]}::uuid[])
+          AND q.payment_status = 'paid'
+          AND (${exQuoteId}::uuid IS NULL OR q.id <> ${exQuoteId}::uuid)
+          AND (${exDealId}::uuid IS NULL OR q.deal_id <> ${exDealId}::uuid)
+          AND (
+            ${exOrderId}::uuid IS NULL
+            OR NOT EXISTS (
+              SELECT 1
+              FROM ludy_crm.sales_order sx
+              WHERE sx.org_id = q.org_id
+                AND sx.id = ${exOrderId}::uuid
+                AND sx.quote_id = q.id
+            )
+          )
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM ludy_crm.deal d
+        JOIN ludy_crm.pipeline_stage ps
+          ON ps.org_id = d.org_id
+         AND ps.id = d.stage_id
+         AND ps.kind = 'won'
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.party_id = ANY(${[...refereeCluster]}::uuid[])
+          AND (${exDealId}::uuid IS NULL OR d.id <> ${exDealId}::uuid)
+      )
+    ) AS has_prior
+  `.execute(ctx.trx);
+  return res.rows[0]?.has_prior === true;
 }
 
 async function validateReferralPairInTrx(
@@ -828,16 +913,24 @@ async function validateReferralPairInTrx(
 
   const existing = await ctx.trx
     .selectFrom('ludy_crm.referral_conversion')
-    .select(['id', 'referrer_party_id', 'status'])
+    .select(['id', 'referrer_party_id', 'status', 'referee_promo_code_id'])
     .where('org_id', '=', ctx.orgId)
     .where('referee_party_id', 'in', refereeCluster)
-    .where('status', 'in', ['pending', 'rewarded'])
+    .where('status', 'in', ['pending', 'rewarded', 'capped'])
     .orderBy('created_at', 'asc')
     .limit(1)
     .executeTakeFirst();
 
   if (existing) {
     if (existing.status === 'pending' && referrerCluster.includes(existing.referrer_party_id)) {
+      if (await refereeHasPriorPurchaseInTrx(ctx, refereeCluster)) {
+        return {
+          ok: false,
+          reason: 'already_referred',
+          errorCode: 'REFERRAL_ALREADY_REFERRED',
+          message: 'Khách hàng đã từng mua hàng trước đó nên không đủ điều kiện ưu đãi giới thiệu mới',
+        };
+      }
       return {
         ok: true,
         canonicalReferrerId: referrer.canonicalId,
@@ -845,6 +938,7 @@ async function validateReferralPairInTrx(
         referrerCluster,
         refereeCluster,
         existingSameReferrerPendingId: existing.id,
+        existingRefereePromoCodeId: existing.referee_promo_code_id,
       };
     }
     return {
@@ -855,6 +949,15 @@ async function validateReferralPairInTrx(
     };
   }
 
+  if (await refereeHasPriorPurchaseInTrx(ctx, refereeCluster)) {
+    return {
+      ok: false,
+      reason: 'already_referred',
+      errorCode: 'REFERRAL_ALREADY_REFERRED',
+      message: 'Khách hàng đã từng mua hàng trước đó nên không đủ điều kiện ưu đãi giới thiệu mới',
+    };
+  }
+
   return {
     ok: true,
     canonicalReferrerId: referrer.canonicalId,
@@ -862,6 +965,7 @@ async function validateReferralPairInTrx(
     referrerCluster,
     refereeCluster,
     existingSameReferrerPendingId: null,
+    existingRefereePromoCodeId: null,
   };
 }
 
@@ -916,6 +1020,13 @@ export async function resolveRefereePromoForReferralCode(
     );
   }
 
+  // Acquire per-referee lock BEFORE reading/validating conversion rows so concurrent checkouts serialize cleanly.
+  const refereeInfo = await resolveCanonicalParty(ctx, params.partyId);
+  if (!refereeInfo.exists || refereeInfo.erased) {
+    throw new DomainError('REFERRAL_PARTY_ERASED', 422, 'Khách hàng đã bị xóa dữ liệu cá nhân nên không thể áp dụng giới thiệu');
+  }
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm:referral:referee:${ctx.orgId}:${refereeInfo.canonicalId}`}, 0))`.execute(ctx.trx);
+
   const pair = await validateReferralPairInTrx(ctx, {
     referrerPartyId: codeRow.party_id,
     refereePartyId: params.partyId,
@@ -933,48 +1044,32 @@ export async function resolveRefereePromoForReferralCode(
     throw new DomainError('REFERRAL_PARTY_ERASED', 422, pair.message);
   }
 
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm:referral:referee:${ctx.orgId}:${pair.canonicalRefereeId}`}, 0))`.execute(ctx.trx);
-
-  if (!pair.existingSameReferrerPendingId) {
-    await ctx.trx
-      .insertInto('ludy_crm.referral_conversion')
-      .values({
-        org_id: ctx.orgId,
-        id: randomUUID(),
-        referral_code_id: codeRow.id,
-        referrer_party_id: pair.canonicalReferrerId,
-        referee_party_id: pair.canonicalRefereeId,
-        source_kind: 'quote',
-        source_ref_id: null,
-        deal_id: null,
-        sales_order_id: null,
-        qualifying_amount: '0',
-        currency: programRow.currency,
-        status: 'pending',
-        rejection_reason: null,
-        reward_promo_code_id: null,
-        reward_issued_at: null,
-        reward_month: null,
-        created_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .execute();
-    await recordPartyAttributionTouch(ctx, {
-      partyId: pair.canonicalRefereeId,
-      sourceKind: 'referral',
-      sourceRefId: codeRow.id,
-      utmSource: 'referral',
-      utmMedium: 'quote',
-      utmCampaign: codeRow.code,
-      touchedAt: ctx.now,
-    });
+  // Never mint unlimited RF- vouchers for the same pending referee: reuse an unredeemed active RF- voucher if one
+  // already exists (for example after a draft quote was released), and refuse if it was already claimed or expired.
+  if (pair.existingRefereePromoCodeId) {
+    const existingPromo = await ctx.trx
+      .selectFrom('ludy_crm.promo_code')
+      .select(['code', 'status', 'redemption_count', 'expires_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', pair.existingRefereePromoCodeId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (
+      existingPromo &&
+      existingPromo.status === 'active' &&
+      existingPromo.redemption_count === 0 &&
+      (existingPromo.expires_at === null || new Date(existingPromo.expires_at).getTime() > ctx.now.getTime())
+    ) {
+      return { promoCode: existingPromo.code };
+    }
+    throw new DomainError('REFERRAL_ALREADY_REFERRED', 422, 'Khách hàng này đã sử dụng ưu đãi giới thiệu rồi');
   }
 
   const creatorId = await fallbackProgramActorId(ctx, params.userId ?? programRow.updated_by ?? programRow.created_by);
   const voucherCode = await allocateUniquePromoCode(ctx, 'RF-');
   const expiresAt = new Date(ctx.now.getTime() + programRow.voucher_validity_days * DAY_MS);
 
-  await ctx.trx
+  const insertedPromo = await ctx.trx
     .insertInto('ludy_crm.promo_code')
     .values({
       org_id: ctx.orgId,
@@ -998,9 +1093,56 @@ export async function resolveRefereePromoForReferralCode(
       created_at: ctx.now,
       updated_at: ctx.now,
     })
-    .execute();
+    .returning(['id', 'code'])
+    .executeTakeFirstOrThrow();
 
-  return { promoCode: voucherCode };
+  if (pair.existingSameReferrerPendingId) {
+    await ctx.trx
+      .updateTable('ludy_crm.referral_conversion')
+      .set({
+        referee_promo_code_id: insertedPromo.id,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', pair.existingSameReferrerPendingId)
+      .execute();
+  } else {
+    await ctx.trx
+      .insertInto('ludy_crm.referral_conversion')
+      .values({
+        org_id: ctx.orgId,
+        id: randomUUID(),
+        referral_code_id: codeRow.id,
+        referrer_party_id: pair.canonicalReferrerId,
+        referee_party_id: pair.canonicalRefereeId,
+        source_kind: 'quote',
+        source_ref_id: null,
+        deal_id: null,
+        sales_order_id: null,
+        qualifying_amount: '0',
+        currency: programRow.currency,
+        status: 'pending',
+        rejection_reason: null,
+        referee_promo_code_id: insertedPromo.id,
+        reward_promo_code_id: null,
+        reward_issued_at: null,
+        reward_month: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .execute();
+    await recordPartyAttributionTouch(ctx, {
+      partyId: pair.canonicalRefereeId,
+      sourceKind: 'referral',
+      sourceRefId: codeRow.id,
+      utmSource: 'referral',
+      utmMedium: 'quote',
+      utmCampaign: codeRow.code,
+      touchedAt: ctx.now,
+    });
+  }
+
+  return { promoCode: insertedPromo.code };
 }
 
 export interface ReferralRewardEvaluationResult {
@@ -1025,6 +1167,7 @@ export async function evaluateAndIssueReferralRewardInTrx(
     amount: string;
     currency: string;
     salesOrderId?: string | null | undefined;
+    quoteId?: string | null | undefined;
     dealId?: string | null | undefined;
     referredByPartyId?: string | null | undefined;
     userId: string | null;
@@ -1044,20 +1187,20 @@ export async function evaluateAndIssueReferralRewardInTrx(
 
   const refereeCluster = await loadPartyClusterIds(ctx, referee.canonicalId);
 
-  // Never issue a second reward for the same canonical referee cluster.
-  const alreadyRewarded = await ctx.trx
+  // Never issue a second reward (or retry a capped conversion) for the same canonical referee cluster.
+  const alreadyConverted = await ctx.trx
     .selectFrom('ludy_crm.referral_conversion')
-    .select('id')
+    .select(['id', 'status'])
     .where('org_id', '=', ctx.orgId)
     .where('referee_party_id', 'in', refereeCluster)
-    .where('status', '=', 'rewarded')
+    .where('status', 'in', ['rewarded', 'capped'])
     .limit(1)
     .executeTakeFirst();
-  if (alreadyRewarded) {
+  if (alreadyConverted) {
     return {
       issued: false,
-      conversionId: alreadyRewarded.id,
-      status: 'rewarded',
+      conversionId: alreadyConverted.id,
+      status: alreadyConverted.status as ReferralConversionStatus,
       reason: 'already_referred',
       rewardPromoCodeId: null,
       rewardPromoCode: null,
@@ -1140,6 +1283,15 @@ export async function evaluateAndIssueReferralRewardInTrx(
   const referrerCluster = await loadPartyClusterIds(ctx, referrer.canonicalId);
   if (await partiesShareContactPoint(ctx, referrerCluster, refereeCluster)) {
     return rejectPending('contact_collision');
+  }
+  if (
+    await refereeHasPriorPurchaseInTrx(ctx, refereeCluster, {
+      salesOrderId: params.salesOrderId,
+      quoteId: params.quoteId,
+      dealId: params.dealId,
+    })
+  ) {
+    return rejectPending('already_referred');
   }
 
   // Currency mismatch or below-minimum order does not issue a reward (keeps pending so a qualifying order can still qualify).
@@ -1348,18 +1500,72 @@ export async function evaluateAndIssueReferralRewardInTrx(
 }
 
 /**
- * Revokes any conversion linked to a cancelled sales order and archives its unredeemed reward voucher.
+ * Revokes any conversion linked to a cancelled sales order (or its deal) and archives its unredeemed reward voucher.
  */
 export async function revokeReferralRewardOnOrderCancelInTrx(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
-  params: { salesOrderId: string; userId: string },
+  params: { salesOrderId: string; dealId?: string | null | undefined; userId: string },
 ): Promise<number> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.referral_conversion')
     .select(['id', 'reward_promo_code_id'])
     .where('org_id', '=', ctx.orgId)
-    .where('sales_order_id', '=', params.salesOrderId)
-    .where('status', 'in', ['pending', 'rewarded'])
+    .where((eb) =>
+      params.dealId
+        ? eb.or([eb('sales_order_id', '=', params.salesOrderId), eb('deal_id', '=', params.dealId)])
+        : eb('sales_order_id', '=', params.salesOrderId),
+    )
+    .where('status', 'in', ['pending', 'rewarded', 'capped'])
+    .forUpdate()
+    .execute();
+
+  if (rows.length === 0) return 0;
+
+  for (const row of rows) {
+    await ctx.trx
+      .updateTable('ludy_crm.referral_conversion')
+      .set({
+        status: 'revoked',
+        rejection_reason: 'order_cancelled',
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .execute();
+
+    if (row.reward_promo_code_id) {
+      await ctx.trx
+        .updateTable('ludy_crm.promo_code')
+        .set({
+          status: 'archived',
+          updated_by: params.userId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.reward_promo_code_id)
+        .where('redemption_count', '=', 0)
+        .where('status', '<>', 'archived')
+        .execute();
+    }
+  }
+  return rows.length;
+}
+
+/**
+ * Revokes any deal-sourced conversion when a won deal is moved back to open or lost,
+ * and archives its unredeemed reward voucher.
+ */
+export async function revokeReferralRewardOnDealReopenInTrx(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  params: { dealId: string; userId: string },
+): Promise<number> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_crm.referral_conversion')
+    .select(['id', 'reward_promo_code_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('deal_id', '=', params.dealId)
+    .where('source_kind', '=', 'deal')
+    .where('status', 'in', ['rewarded', 'capped'])
     .forUpdate()
     .execute();
 
@@ -1824,6 +2030,11 @@ export const referralAttributeParty = defineCommand({
       });
     }
 
+    const refereeInfo = await resolveCanonicalParty(ctx, input.refereePartyId);
+    if (refereeInfo.exists) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm:referral:referee:${ctx.orgId}:${refereeInfo.canonicalId}`}, 0))`.execute(ctx.trx);
+    }
+
     const pair = await validateReferralPairInTrx(ctx, {
       referrerPartyId: codeRow.party_id,
       refereePartyId: input.refereePartyId,
@@ -1844,8 +2055,6 @@ export const referralAttributeParty = defineCommand({
         rejectionReason: pair.reason,
       });
     }
-
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm:referral:referee:${ctx.orgId}:${pair.canonicalRefereeId}`}, 0))`.execute(ctx.trx);
 
     if (pair.existingSameReferrerPendingId) {
       if (input.dealId) {
@@ -2149,7 +2358,7 @@ export const crmWakeReferralRewards = defineQuery({
     `.execute(ctx.trx);
 
     return zEngageWakeCrmReferralRewards.parse({
-      rewards: res.rows.map((r) => ({
+      items: res.rows.map((r) => ({
         conversionId: r.conversion_id,
         referrerPartyId: r.referrer_party_id,
         promoCodeId: r.promo_code_id,

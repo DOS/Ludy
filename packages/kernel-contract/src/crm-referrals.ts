@@ -192,13 +192,24 @@ export const zReferralProgramSaveInput = z
     shareTargetSlug: z.string().regex(REFERRAL_SLUG_PATTERN).nullable().optional(),
   })
   .superRefine((v, ctx) => {
-    if (v.refereeDiscountKind === 'percent' && v.refereeDiscountValue !== undefined && Number(v.refereeDiscountValue) > 100) {
+    const compareDecimal = (a: string, b: string): number => {
+      const [ai = '0', af = ''] = a.split('.');
+      const [bi = '0', bf = ''] = b.split('.');
+      const aInt = BigInt(ai);
+      const bInt = BigInt(bi);
+      if (aInt !== bInt) return aInt < bInt ? -1 : 1;
+      const len = Math.max(af.length, bf.length);
+      const aFrac = af.padEnd(len, '0');
+      const bFrac = bf.padEnd(len, '0');
+      return aFrac < bFrac ? -1 : aFrac > bFrac ? 1 : 0;
+    };
+    if (v.refereeDiscountKind === 'percent' && v.refereeDiscountValue !== undefined && compareDecimal(v.refereeDiscountValue, '100') > 0) {
       ctx.addIssue({ code: 'custom', path: ['refereeDiscountValue'], message: 'Percent discount cannot exceed 100' });
     }
-    if (v.referrerRewardKind === 'percent' && v.referrerRewardValue !== undefined && Number(v.referrerRewardValue) > 100) {
+    if (v.referrerRewardKind === 'percent' && v.referrerRewardValue !== undefined && compareDecimal(v.referrerRewardValue, '100') > 0) {
       ctx.addIssue({ code: 'custom', path: ['referrerRewardValue'], message: 'Percent reward cannot exceed 100' });
     }
-    if (v.referrerRewardValue !== undefined && Number(v.referrerRewardValue) <= 0) {
+    if (v.referrerRewardValue !== undefined && compareDecimal(v.referrerRewardValue, '0') <= 0) {
       ctx.addIssue({ code: 'custom', path: ['referrerRewardValue'], message: 'Referrer reward value must be greater than zero' });
     }
     if (v.shareTargetKind && v.shareTargetKind !== 'auto' && !v.shareTargetSlug) {

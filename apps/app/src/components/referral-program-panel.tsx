@@ -74,7 +74,10 @@ export function ReferralProgramPanel({
   const monthlyCapId = useId();
   const validityDaysId = useId();
   const shareTargetId = useId();
+  const shareTargetSlugId = useId();
   const statusFilterId = useId();
+  const campaignSubjectId = useId();
+  const campaignBodyId = useId();
 
   const programQuery = useQuery({
     ...orpc.crm.referrals.getProgram.queryOptions({ input: {} }),
@@ -109,6 +112,7 @@ export function ReferralProgramPanel({
   const [monthlyRewardCap, setMonthlyRewardCap] = useState('5');
   const [voucherValidityDays, setVoucherValidityDays] = useState('60');
   const [shareTargetKind, setShareTargetKind] = useState<ReferralShareTargetKind>('auto');
+  const [shareTargetSlug, setShareTargetSlug] = useState('');
   const [dirty, setDirty] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -129,6 +133,7 @@ export function ReferralProgramPanel({
     setMonthlyRewardCap(String(p.monthlyRewardCapPerReferrer));
     setVoucherValidityDays(String(p.voucherValidityDays));
     setShareTargetKind(p.shareTargetKind);
+    setShareTargetSlug(p.shareTargetSlug ?? '');
   }, [programQuery.data, dirty]);
 
   const saveMutation = useMutation({
@@ -149,7 +154,7 @@ export function ReferralProgramPanel({
           Math.min(REFERRAL_VOUCHER_VALIDITY_MAX_DAYS, Number.parseInt(voucherValidityDays, 10) || 60),
         ),
         shareTargetKind,
-        shareTargetSlug: shareTargetKind === 'auto' ? null : (programQuery.data?.shareTargetSlug ?? null),
+        shareTargetSlug: shareTargetKind === 'auto' ? null : (shareTargetSlug.trim() || null),
       }),
     onSuccess: (saved) => {
       setDirty(false);
@@ -163,6 +168,7 @@ export function ReferralProgramPanel({
       setMonthlyRewardCap(String(saved.monthlyRewardCapPerReferrer));
       setVoucherValidityDays(String(saved.voucherValidityDays));
       setShareTargetKind(saved.shareTargetKind);
+      setShareTargetSlug(saved.shareTargetSlug ?? '');
       void queryClient.invalidateQueries({ queryKey: orpc.crm.referrals.key() });
       toast(t('savedToast'), 'success');
     },
@@ -201,7 +207,7 @@ export function ReferralProgramPanel({
   const conversions = conversionsQuery.data?.items ?? [];
 
   return (
-    <div className="space-y-6" id="crm-referrals" data-testid="referral-program-panel">
+    <div className="space-y-6" id={compactSettings ? undefined : 'crm-referrals'} data-testid="referral-program-panel">
       <Card className="space-y-4 p-4" data-testid="referral-program-settings-card">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
@@ -387,13 +393,32 @@ export function ReferralProgramPanel({
                 }}
                 data-testid="referral-share-target"
               >
-                {REFERRAL_SHARE_TARGET_KINDS.filter((k) => k === 'auto' || k === program?.shareTargetKind).map((kind) => (
+                {REFERRAL_SHARE_TARGET_KINDS.map((kind) => (
                   <NativeSelectOption key={kind} value={kind}>
                     {t(`shareTargets.${kind}`)}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
             </div>
+
+            {shareTargetKind !== 'auto' && (
+              <div className="space-y-1">
+                <Label htmlFor={shareTargetSlugId}>{t('shareTargetSlugLabel')}</Label>
+                <Input
+                  id={shareTargetSlugId}
+                  type="text"
+                  className="min-h-11 font-mono text-sm"
+                  disabled={!canManage}
+                  placeholder={t('shareTargetSlugPlaceholder')}
+                  value={shareTargetSlug}
+                  onChange={(e) => {
+                    setDirty(true);
+                    setShareTargetSlug(e.target.value);
+                  }}
+                  data-testid="referral-share-target-slug"
+                />
+              </div>
+            )}
           </div>
 
           {program?.resolvedShareBasePath && (
@@ -608,21 +633,21 @@ export function ReferralProgramPanel({
                     tag={campaignDraft.tainted ? 'ai' : null}
                   />
                   <div className="space-y-1">
-                    <Label htmlFor="referral-campaign-subject" className="text-xs">
+                    <Label htmlFor={campaignSubjectId} className="text-xs">
                       {t('campaign.subjectLabel')}
                     </Label>
                     <Input
-                      id="referral-campaign-subject"
+                      id={campaignSubjectId}
                       value={campaignSubject}
                       onChange={(e) => setCampaignSubject(e.target.value)}
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="referral-campaign-body" className="text-xs">
+                    <Label htmlFor={campaignBodyId} className="text-xs">
                       {t('campaign.bodyLabel')}
                     </Label>
                     <Textarea
-                      id="referral-campaign-body"
+                      id={campaignBodyId}
                       rows={5}
                       value={campaignBody}
                       onChange={(e) => setCampaignBody(e.target.value)}

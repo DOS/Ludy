@@ -274,7 +274,7 @@ export function crmLoyaltyItems(read: EngageWakeCrmLoyalty): LineWakeItem[] {
 // Customer referral reward voucher issued wake rule (crm.wake.referral_rewards, #12507, Wave G3): zero-PII ids, decimal reward value, currency word, and Vietnam day only.
 export function crmReferralRewardItems(read: EngageWakeCrmReferralRewards): LineWakeItem[] {
   const out: LineWakeItem[] = [];
-  for (const r of read.rewards) {
+  for (const r of read.items) {
     const rewardValue = wakeAmount(r.rewardValue);
     if (rewardValue !== null) {
       out.push({
@@ -842,13 +842,13 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           plan,
           (raw) => parsedOrNote('crm.wake.referral_rewards', grant, zEngageWakeCrmReferralRewards, raw, tracker),
           (pages) => ({
-            rewards: pages.flatMap((p) => p.rewards),
+            items: pages.flatMap((p) => p.items),
           }),
-          (p) => p.hasMore === true || p.rewards.length >= ENGAGE_WAKE_ROWS_MAX,
+          (p) => p.hasMore === true || p.items.length >= ENGAGE_WAKE_ROWS_MAX,
           tracker,
         );
-        if (referralRewards && referralRewards.rewards.length > 0) {
-          const uniqueReferrerIds = [...new Set(referralRewards.rewards.map((r) => r.referrerPartyId))];
+        if (referralRewards && referralRewards.items.length > 0) {
+          const uniqueReferrerIds = [...new Set(referralRewards.items.map((r) => r.referrerPartyId))];
           const suppressed = new Set<string>();
           let suppressionOk = true;
           try {
@@ -870,7 +870,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           if (suppressionOk) {
             out.push(
               ...crmReferralRewardItems({
-                rewards: referralRewards.rewards.filter((r) => !suppressed.has(r.referrerPartyId)),
+                items: referralRewards.items.filter((r) => !suppressed.has(r.referrerPartyId)),
               }),
             );
           }

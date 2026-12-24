@@ -677,7 +677,9 @@ export const salesOrderConfirmPayment = defineCommand({
         'party_id',
         'status',
         'currency',
+        'subtotal',
         'total',
+        'quote_id',
         'version',
         'payment_status',
         'payment_proposed_source',
@@ -752,9 +754,10 @@ export const salesOrderConfirmPayment = defineCommand({
     await evaluateAndIssueReferralRewardInTrx(ctx, {
       sourceKind: 'sales_order',
       salesOrderId: order.id,
+      quoteId: order.quote_id,
       dealId: order.deal_id,
       partyId: order.party_id,
-      amount: paidAmount,
+      amount: money(order.subtotal).toFixed(),
       currency: order.currency,
       userId,
     });

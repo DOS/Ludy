@@ -1958,6 +1958,7 @@ export interface CrmReferralConversionTable {
   currency: Generated<string>;
   status: Generated<string>;
   rejection_reason: string | null;
+  referee_promo_code_id: string | null;
   reward_promo_code_id: string | null;
   reward_issued_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   reward_month: string | null;

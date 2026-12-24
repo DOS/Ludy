@@ -24549,6 +24549,8 @@ export const en = {
       monthlyCapLabel: 'Max rewards / referrer / month',
       validityDaysLabel: 'Reward voucher validity (days)',
       shareTargetLabel: 'Shareable link destination',
+      shareTargetSlugLabel: 'Target page slug',
+      shareTargetSlugPlaceholder: 'e.g. summer-offer',
       shareTargets: {
         auto: 'Auto (published landing page or bio page)',
         landing_page: 'Landing page',

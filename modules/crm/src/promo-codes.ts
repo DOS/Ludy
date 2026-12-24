@@ -521,6 +521,7 @@ export async function claimPromoRedemption(
     subtotal: params.subtotal,
     vatAmount: params.vatAmount,
     excludeQuoteId: params.excludeQuoteId,
+    userId: params.appliedBy,
   });
   await insertPromoRedemptionRow(ctx, {
     promoCodeId: reserved.promoCodeId,

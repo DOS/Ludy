@@ -50,7 +50,7 @@ import type { Database, MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
-import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
+import { evaluateAndIssueReferralRewardInTrx, revokeReferralRewardOnDealReopenInTrx } from './referrals.ts';
 import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { DEAL_DEFAULT_SORT, dealFields, dealSortColumns, dealSortText, dealsAfter } from './deal-filter.ts';
 import { closeNextSteps } from './next-steps.ts';
@@ -697,6 +697,9 @@ export const dealMove = defineCommand({
     }
     if (firstReferralWon && before.referred_by_party_id !== null) {
       await ctx.activity('kernel.party', before.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
+    }
+    if (before.stage_kind === 'won' && stage.kind !== 'won') {
+      await revokeReferralRewardOnDealReopenInTrx(ctx, { dealId: input.dealId, userId });
     }
     if (!sameClosedKind && stage.kind === 'won' && before.amount !== null && money(before.amount).gt(0)) {
       const linkedOrder = await ctx.trx

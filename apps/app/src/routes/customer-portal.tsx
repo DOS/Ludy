@@ -588,7 +588,7 @@ function CustomerPortalView({ token }: { token: string | null }) {
                       <p className="text-muted-foreground tabular-nums">
                         {voucher.discountKind === 'percent'
                           ? `${voucher.discountValue}%`
-                          : f.money(voucher.discountValue, voucher.currency || 'VND')}
+                          : f.money(voucher.discountValue, voucher.currency ?? hub.referral.currency ?? 'VND')}
                         {voucher.expiresAt ? ` · ${t('referral.expiresOn', { date: f.date(voucher.expiresAt) })}` : ''}
                       </p>
                     </div>

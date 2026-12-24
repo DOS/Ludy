@@ -24,6 +24,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { loadQuote } from './quotes.ts';
+import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // 32 unambiguous uppercase alphanumeric characters (excludes I, O, 0, 1).
@@ -244,6 +245,8 @@ export const quoteConfirmPayment = defineCommand({
         'deal_id',
         'party_id',
         'status',
+        'currency',
+        'subtotal',
         'total',
         'version',
         'payment_status',
@@ -316,6 +319,25 @@ export const quoteConfirmPayment = defineCommand({
       'quote.payment_confirmed',
       paidSource === 'manual' ? 'Xác nhận thủ công đã thanh toán báo giá' : 'Xác nhận đề xuất đã thanh toán báo giá',
     );
+    if (quote.status === 'accepted') {
+      const linkedOrder = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select(['id', 'subtotal', 'currency'])
+        .where('org_id', '=', ctx.orgId)
+        .where('quote_id', '=', quote.id)
+        .where('status', '=', 'confirmed')
+        .executeTakeFirst();
+      await evaluateAndIssueReferralRewardInTrx(ctx, {
+        sourceKind: 'sales_order',
+        salesOrderId: linkedOrder?.id ?? null,
+        quoteId: quote.id,
+        dealId: quote.deal_id,
+        partyId: quote.party_id,
+        amount: money(linkedOrder ? linkedOrder.subtotal : quote.subtotal).toFixed(),
+        currency: linkedOrder ? linkedOrder.currency : quote.currency,
+        userId,
+      });
+    }
     return loadQuote(ctx, quote.id, ctx.now);
   },
 });

@@ -157,12 +157,13 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
     expect(glDef.minOrderAmount).toBe('50');
 
     // 2. Publish a landing page so shareable link auto-resolves to `/p/<slug>?ref=<code>`.
+    const lpId = randomUUID();
     const lpSlug = `offer-vn-${randomUUID().slice(0, 8)}`;
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_social.landing_page (org_id, id, slug, title, headline, status, created_by)
          VALUES ($1, $2, $3, 'Trang ưu đãi VN', 'Ưu đãi khách hàng mới', 'published', $4)`,
-        [orgVn.orgId, randomUUID(), lpSlug, orgVn.owner],
+        [orgVn.orgId, lpId, lpSlug, orgVn.owner],
       ),
     );
 
@@ -185,7 +186,7 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
       { partyId: advocate },
       { actor: asUser(orgVn.member), orgId: orgVn.orgId, idempotencyKey: randomUUID() },
     );
-    expect(ensured.code).toMatch(/^RF-/);
+    expect(ensured.code).toMatch(/^REF-/);
     expect(ensured.sharePath).toBe(`/p/${lpSlug}?ref=${ensured.code}`);
 
     // 4. Friend submits landing page with `?ref=<code>` and verifies referralCode is queued cleanly in inbound payload,
@@ -196,6 +197,7 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
         [
           lpSlug,
           JSON.stringify({
+            pageId: lpId,
             name: 'Le Thi Friend',
             email: 'friend-flow@referrals-flows.test',
             phone: '0912345678',
@@ -211,7 +213,7 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
     const queuedBody = await admin((c) =>
       c
         .query<{ body: Buffer }>(
-          `SELECT body FROM ludy_kernel.conversation_inbound_pending WHERE provider = 'landing_page' ORDER BY id DESC LIMIT 1`,
+          `SELECT body FROM ludy_kernel.conversation_inbound_pending WHERE provider = 'landing_page' ORDER BY seq DESC LIMIT 1`,
         )
         .then((r) => JSON.parse(r.rows[0]!.body.toString('utf8')) as { referralCode?: string; submissionId?: string }),
     );
@@ -329,8 +331,38 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
     expect(roi.vouchersIssued).toBe(2);
     expect(roi.vouchersRedeemed).toBe(1);
     const vndRoi = roi.byCurrency.find((r) => r.currency === 'VND');
-    expect(vndRoi?.referredRevenue).toBe('1450000');
-    expect(vndRoi?.rewardCost).toBe('50000');
+    expect(vndRoi?.referredRevenue).toBe('1500000');
+    expect(vndRoi?.rewardCost).toBe('100000');
+
+    // 7b. Exact min_order_amount boundary: a 200,000 VND order with 10% referee discount (net 180,000 VND)
+    //     still qualifies on pre-discount subtotal (200,000 VND >= 200,000 VND) and issues a reward voucher.
+    const { partyId: friendBoundary } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Hoang Boundary Friend', email: 'friend-boundary@referrals-flows.test' },
+      { actor: asUser(orgVn.owner), orgId: orgVn.orgId, idempotencyKey: randomUUID() },
+    );
+    const boundaryOrder = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: friendBoundary,
+        currency: 'VND',
+        promoCode: ensured.code!,
+        lines: [{ kind: 'item', description: 'Gói cơ bản', unit: 'gói', quantity: '1', unitPrice: '200000', vatRate: '0%' }],
+      },
+      { actor: asUser(orgVn.member), orgId: orgVn.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(boundaryOrder.total).toBe('180000');
+    await rt.execute(
+      'crm.sales_order.confirm_payment',
+      { orderId: boundaryOrder.id, version: boundaryOrder.version, mode: 'manual' },
+      { actor: asUser(orgVn.owner), orgId: orgVn.orgId, idempotencyKey: randomUUID() },
+    );
+    const advAfterBoundary = await rt.query<ReferralPartySummary>(
+      'crm.referral.party_summary',
+      { partyId: advocate },
+      { actor: asUser(orgVn.member), orgId: orgVn.orgId },
+    );
+    expect(advAfterBoundary.totalSuccessfulReferrals).toBe(3);
 
     // 8. Wave F4 Attribution report includes Referral ROI summary and `'referral'` source rows.
     const attrReport = await rt.query<AttributionReport>(
@@ -338,7 +370,7 @@ suite('Customer Referral Codes & Automated Reward Vouchers Product Flows (#12507
       { days: 90, model: 'first' },
       { actor: asUser(orgVn.owner), orgId: orgVn.orgId },
     );
-    expect(attrReport.referralRoi?.rewardedConversions).toBe(2);
+    expect(attrReport.referralRoi?.rewardedConversions).toBe(3);
     expect(attrReport.rows.some((r) => r.sourceKind === 'referral')).toBe(true);
 
     // 9. Dy & Uy work 100% deterministically with AI off (null reader).

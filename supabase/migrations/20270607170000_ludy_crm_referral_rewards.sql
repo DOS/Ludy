@@ -9,7 +9,7 @@
 --   7. Restate ludy_crm.customer_portal_link_view(text) preserving #12423 fixes + zero-UUID/zero-PII referral section.
 --   8. Restate ludy_social.landing_page_submit(text, jsonb) & ludy_social.bio_page_inquiry_submit(...) to capture
 --      non-enumerating ?ref=<code> and block party-restricted reward vouchers on public landing pages.
---   9. Restate ludy_kernel.org_purge(integer) verbatim from 20270607140000_ludy_crm_loyalty_tiers.sql adding the
+--   9. Restate ludy_kernel.org_purge(integer) verbatim from 20270607160000_ludy_sign_member_ca_connection.sql adding the
 --      three referral tables ahead of ludy_crm.promo_redemption.
 SET LOCAL lock_timeout = '2s';
 
@@ -136,6 +136,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.referral_conversion (
       'order_cancelled'
     )
   ),
+  referee_promo_code_id uuid,
   reward_promo_code_id uuid,
   reward_issued_at timestamptz,
   reward_month text CHECK (reward_month IS NULL OR reward_month ~ '^[0-9]{4}-[0-9]{2}$'),
@@ -153,16 +154,21 @@ CREATE TABLE IF NOT EXISTS ludy_crm.referral_conversion (
   FOREIGN KEY (org_id, referee_party_id) REFERENCES ludy_kernel.party (org_id, id) ON DELETE CASCADE,
   FOREIGN KEY (org_id, deal_id) REFERENCES ludy_crm.deal (org_id, id) ON DELETE SET NULL (deal_id),
   FOREIGN KEY (org_id, sales_order_id) REFERENCES ludy_crm.sales_order (org_id, id) ON DELETE SET NULL (sales_order_id),
-  FOREIGN KEY (org_id, reward_promo_code_id) REFERENCES ludy_crm.promo_code (org_id, id) ON DELETE SET NULL (reward_promo_code_id)
+  FOREIGN KEY (org_id, referee_promo_code_id) REFERENCES ludy_crm.promo_code (org_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (org_id, reward_promo_code_id) REFERENCES ludy_crm.promo_code (org_id, id) ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_referral_conversion_active_referee
   ON ludy_crm.referral_conversion (org_id, referee_party_id)
-  WHERE status IN ('pending', 'rewarded');
+  WHERE status IN ('pending', 'rewarded', 'capped');
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_referral_conversion_active_order
   ON ludy_crm.referral_conversion (org_id, sales_order_id)
-  WHERE sales_order_id IS NOT NULL AND status IN ('pending', 'rewarded');
+  WHERE sales_order_id IS NOT NULL AND status IN ('pending', 'rewarded', 'capped');
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_referral_conversion_referee_promo
+  ON ludy_crm.referral_conversion (org_id, referee_promo_code_id)
+  WHERE referee_promo_code_id IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_referral_conversion_reward_promo
   ON ludy_crm.referral_conversion (org_id, reward_promo_code_id)
@@ -736,7 +742,7 @@ BEGIN
       v_month_key := pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM');
 
       SELECT
-        pg_catalog.count(*) FILTER (WHERE rc.status = 'rewarded')::int,
+        pg_catalog.count(*) FILTER (WHERE rc.status IN ('rewarded', 'capped'))::int,
         pg_catalog.count(*) FILTER (WHERE rc.status = 'rewarded' AND rc.reward_month = v_month_key)::int,
         pg_catalog.count(*) FILTER (WHERE rc.status = 'pending')::int
       INTO v_total_successful, v_rewards_this_month, v_pending_referrals
@@ -1318,7 +1324,7 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_social.bio_page_inquiry_submit(text, text, text, text, text) TO ludy_app;
 
 -- ============================================================================
--- 9. Restate ludy_kernel.org_purge(integer) verbatim from 20270607140000_ludy_crm_loyalty_tiers.sql
+-- 9. Restate ludy_kernel.org_purge(integer) verbatim from 20270607160000_ludy_sign_member_ca_connection.sql
 --    adding ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program
 --    ahead of ludy_crm.promo_redemption.
 -- ============================================================================

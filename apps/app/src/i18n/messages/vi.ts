@@ -24578,6 +24578,8 @@ export const vi = {
       monthlyCapLabel: 'Giới hạn thưởng / người / tháng',
       validityDaysLabel: 'Hạn sử dụng voucher thưởng (ngày)',
       shareTargetLabel: 'Trang đích của liên kết chia sẻ',
+      shareTargetSlugLabel: 'Đường dẫn (slug) trang đích',
+      shareTargetSlugPlaceholder: 'vd: uu-dai-he',
       shareTargets: {
         auto: 'Tự động (trang đích hoặc trang Bio đang công khai)',
         landing_page: 'Trang đích',
