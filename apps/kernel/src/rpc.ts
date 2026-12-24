@@ -642,6 +642,7 @@ import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './pro
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
+import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booking-deposit-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   analyzeSignAuditReadiness,
@@ -2177,6 +2178,12 @@ export function createRpcHandler(
           ...(conversationReader.loyaltyMessageWords ? { loyaltyMessageWords: conversationReader.loyaltyMessageWords.bind(conversationReader) } : {}),
           ...(conversationReader.loyaltyCampaignWords ? { loyaltyCampaignWords: conversationReader.loyaltyCampaignWords.bind(conversationReader) } : {}),
         }
+      : null,
+    suggestionBudget(),
+  );
+  const bookingDepositCoworker = bookingDepositAi(
+    conversationReader?.bookingDepositReminderWords
+      ? { bookingDepositReminderWords: conversationReader.bookingDepositReminderWords.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -7277,6 +7284,18 @@ export function createRpcHandler(
         confirmZnsConsent: os.crm.bookings.confirmZnsConsent.handler(crmCommand('crm.booking.confirm_zns_consent')),
         markNoShow: os.crm.bookings.markNoShow.handler(crmCommand('crm.booking.mark_no_show')),
         rebookInvite: os.crm.bookings.rebookInvite.handler(crmCommand('crm.booking.rebook_invite')),
+        depositInfo: os.crm.bookings.depositInfo.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.booking.deposit_info', input, { actor, orgId })),
+        ),
+        confirmDeposit: os.crm.bookings.confirmDeposit.handler(crmCommand('crm.booking.confirm_deposit')),
+        dismissDepositProposal: os.crm.bookings.dismissDepositProposal.handler(crmCommand('crm.booking.dismiss_deposit_proposal')),
+        resolveLateDeposit: os.crm.bookings.resolveLateDeposit.handler(crmCommand('crm.booking.resolve_late_deposit')),
+        cancelDepositForRefund: os.crm.bookings.cancelDepositForRefund.handler(crmCommand('crm.booking.cancel_deposit_for_refund')),
+        syncDepositMatches: os.crm.bookings.syncDepositMatches.handler(crmCommand('crm.booking.sync_deposit_matches')),
+        sendDepositReminder: os.crm.bookings.sendDepositReminder.handler(crmCommand('crm.booking.send_deposit_reminder')),
+        draftDepositReminder: os.crm.bookings.draftDepositReminder.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftBookingDepositReminderForBooking(runtime, bookingDepositCoworker, orgId, actor, input)),
+        ),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
         // for when the deployment's model can read it (a paid call, on the drafts' budget), else the next free ones.
         // Read-only: the member sends the reply. A model that fails or is off leaves the next free slots and says so.

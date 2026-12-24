@@ -41,24 +41,32 @@ describe('Engage wake feed helpers', () => {
     }
   });
 
-  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow, a no-show booking, and a quiet past customer', () => {
-    const [step, deal, booking, noShowBooking, eventType, party, quietDeal, conv] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow, a no-show booking, booking deposits, and a quiet past customer', () => {
+    const [step, deal, booking, noShowBooking, eventType, party, quietDeal, conv, depPendingBooking, depPaidBooking] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const items = crmItems({
       quoteSteps: [{ stepId: step, dealId: deal, sinceOn: '2026-11-14', dealAmount: '15000000.00', currency: 'VND' }],
       bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }],
       bookingsNoShow: [{ bookingId: noShowBooking, eventTypeId: eventType, on: '2026-11-19' }],
+      bookingsDepositPending: [{ bookingId: depPendingBooking, eventTypeId: eventType, expiresOn: '2026-11-19', amount: '200000.0000', currency: 'VND' }],
+      bookingsDepositConfirmed: [{ bookingId: depPaidBooking, eventTypeId: eventType, paidOn: '2026-11-19', amount: '200000.0000', currency: 'VND' }],
       quietCustomers: [{ partyId: party, dealId: quietDeal, conversationId: conv, channel: 'email', lastContactOn: '2026-09-10' }],
     });
     expect(items.map((i) => i.data)).toEqual([
       { deal_id: deal, next_step_id: step, since: '2026-11-14', deal_amount: '15000000', currency: 'vnd' },
       { booking_id: booking, on: '2026-11-20' },
       { booking_id: noShowBooking, event_type_id: eventType, on: '2026-11-19' },
+      { booking_id: depPendingBooking, event_type_id: eventType, expires_on: '2026-11-19', amount: '200000', currency: 'vnd' },
+      { booking_id: depPaidBooking, event_type_id: eventType, paid_on: '2026-11-19', amount: '200000', currency: 'vnd' },
       { party_id: party, deal_id: quietDeal, conversation_id: conv, channel: 'email', last_contact_on: '2026-09-10' },
     ]);
     expect(items[2]?.type).toBe('engage.booking_no_show');
     expect(items[2]?.key).toBe(`engage_booking_no_show:${noShowBooking}:2026-11-19`);
-    expect(items[3]?.type).toBe('engage.customer_quiet');
-    expect(items[3]?.key).toBe(`engage_customer_quiet:${party}:2026-09-10`);
+    expect(items[3]?.type).toBe('engage.booking_deposit_pending');
+    expect(items[3]?.key).toBe(`engage_booking_deposit_pending:${depPendingBooking}:2026-11-19`);
+    expect(items[4]?.type).toBe('engage.booking_deposit_confirmed');
+    expect(items[4]?.key).toBe(`engage_booking_deposit_confirmed:${depPaidBooking}:2026-11-19`);
+    expect(items[5]?.type).toBe('engage.customer_quiet');
+    expect(items[5]?.key).toBe(`engage_customer_quiet:${party}:2026-09-10`);
     const withoutQuiet = crmItems(
       {
         quoteSteps: [],

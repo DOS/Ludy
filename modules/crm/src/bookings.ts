@@ -23,33 +23,96 @@
 // upcoming bookings of it, ties by member id); a collective booking holds an event on every host's calendar, the
 // lead's (or the first host's still able to host) in calendar_event_id and the others in hold_event_ids. Hosts who
 // may no longer host (they left the org, or became viewers) are skipped. A cancel or a move acts on every held event.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sql } from 'kysely';
-import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, isProvenZnsConsentSource, normalizeVietnamZnsPhone, zBookingCancel, zBookingConfirmContact, zBookingCreate, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMarkNoShow, zBookingMove, zBookingRebookInvite, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
+import {
+  BOOKING_DEAL_LIST_MAX,
+  BOOKING_DEPOSIT_PAYMENT_CODE_PREFIX,
+  GOOGLE_CALENDAR_EVENTS_SCOPE,
+  MEET_URL,
+  freeSlots,
+  isProvenZnsConsentSource,
+  normalizeVietnamZnsPhone,
+  vietnamDayOf,
+  zBookingCancel,
+  zBookingConfirmContact,
+  zBookingCreate,
+  zBookingDealLink,
+  zBookingDealUnlink,
+  zBookingListQuery,
+  zBookingMarkNoShow,
+  zBookingMove,
+  zBookingRebookInvite,
+  zDealBookingsQuery,
+  zId,
+  zonedDate,
+  zoneOffsetMs,
+  type BookingDealChanged,
+  type BookingDepositPaidSource,
+  type BookingDepositStatus,
+  type BookingItem,
+  type DealBookings,
+  type FinanceBookingDepositMatchResult,
+  type Interval,
+  type WorkingHours,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, isEmailUnsubscribed, isSuppressed, mailAddressHash, workingHoursOf } from '@ludy/kernel';
+import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { parseStoredAttributionJson, recordPartyAttributionTouch } from './attribution.ts';
 import { openDealsFor, suggestDeals } from './booking-deals.ts';
 import { maybeQueueAutoZnsReminder, verifiedZaloSharedPhones } from './booking-zns.ts';
+import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 
 const DAY_MS = 86_400_000;
 // Who may still host a booking: anyone who can change their own calendar.
 const HOST_ROLES = new Set(['owner', 'admin', 'member']);
 export const BOOKING_MAIL_TEMPLATE = 'crm.booking';
+// 32 unambiguous uppercase alphanumeric characters (excludes I, O, 0, 1).
+const DEPOSIT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const DEPOSIT_CODE_BODY_LENGTH = 8;
+const DEPOSIT_CODE_MAX_ATTEMPTS = 8;
 
-type Outcome = { bookingId: string; status: 'confirmed' | 'refused' | 'pending' | 'cancelled' | 'no_show'; refusal?: 'taken' | 'unavailable' };
+export function randomBookingDepositPaymentCode(): string {
+  const bytes = randomBytes(DEPOSIT_CODE_BODY_LENGTH);
+  let body = '';
+  for (let i = 0; i < DEPOSIT_CODE_BODY_LENGTH; i += 1) {
+    body += DEPOSIT_CODE_ALPHABET[bytes[i]! & 31]!;
+  }
+  return `${BOOKING_DEPOSIT_PAYMENT_CODE_PREFIX}${body}`;
+}
+
+export async function allocateBookingDepositPaymentCode(ctx: Pick<CommandContext, 'trx' | 'orgId'>): Promise<string> {
+  for (let attempt = 0; attempt < DEPOSIT_CODE_MAX_ATTEMPTS; attempt += 1) {
+    const candidate = randomBookingDepositPaymentCode();
+    const taken = await ctx.trx
+      .selectFrom('ludy_crm.booking')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('deposit_payment_code', '=', candidate)
+      .executeTakeFirst();
+    if (!taken) return candidate;
+  }
+  throw new DomainError('BOOKING_DEPOSIT_CODE_EXHAUSTED', 503, 'Không thể cấp mã chuyển khoản đặt cọc duy nhất; hãy thử lại');
+}
+
+type Outcome = {
+  bookingId: string;
+  status: 'awaiting_deposit' | 'confirmed' | 'refused' | 'pending' | 'cancelled' | 'no_show' | 'deposit_expired';
+  refusal?: 'taken' | 'unavailable';
+};
 
 // Takes every host's lock, in one order, so two bookings of overlapping teams cannot wait on each other.
-async function lockHosts(ctx: CommandContext, hostUserIds: readonly string[]): Promise<void> {
+export async function lockHosts(ctx: CommandContext, hostUserIds: readonly string[]): Promise<void> {
   for (const id of [...new Set(hostUserIds)].sort()) {
     await acquireAdvisoryXactLock(ctx.trx, hostCalendarLockKey(ctx.orgId, id));
   }
 }
 
 // "09:30 ngày 02/11/2026" on the host's wall clock, for the party's timeline.
-function wallTime(timeZone: string, at: number): string {
+export function wallTime(timeZone: string, at: number): string {
   const date = zonedDate(timeZone, at);
   const minutes = Math.round(((at + zoneOffsetMs(timeZone, at)) % DAY_MS) / 60_000);
   const [y, m, d] = date.split('-');
@@ -85,13 +148,13 @@ async function partyFor(
   return { partyId: created.id, matchedExisting: false };
 }
 
-type EventType = Awaited<ReturnType<typeof eventTypeOf>>;
-const eventTypeOf = (ctx: Pick<CommandContext, 'trx' | 'orgId'>, id: string) =>
+export type BookingEventTypeRow = Awaited<ReturnType<typeof eventTypeOf>>;
+export const eventTypeOf = (ctx: Pick<CommandContext, 'trx' | 'orgId'>, id: string) =>
   ctx.trx.selectFrom('ludy_crm.event_type').selectAll().where('org_id', '=', ctx.orgId).where('id', '=', id).executeTakeFirstOrThrow();
 
 // The type's hosts who may still be booked (members who keep a calendar), lead first: the lead alone for a single
 // type. None when the type is archived.
-async function hostsOf(ctx: Pick<CommandContext, 'trx' | 'orgId'>, type: EventType): Promise<string[]> {
+export async function hostsOf(ctx: Pick<CommandContext, 'trx' | 'orgId'>, type: BookingEventTypeRow): Promise<string[]> {
   if (!type.active) return [];
   const ids = type.assignment === 'single' ? [type.host_user_id] : [type.host_user_id, ...type.co_host_user_ids];
   const members = await ctx.trx
@@ -106,7 +169,7 @@ async function hostsOf(ctx: Pick<CommandContext, 'trx' | 'orgId'>, type: EventTy
 
 // Whether the host's Google connection can make a Meet now: active, with write-back on and the permission to write events. The system sees every member's
 // connection; nothing of it but this yes or no is used.
-async function meetReady(ctx: CommandContext, userId: string): Promise<boolean> {
+export async function meetReady(ctx: CommandContext, userId: string): Promise<boolean> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.calendar_connection')
     .select('id')
@@ -122,14 +185,14 @@ async function meetReady(ctx: CommandContext, userId: string): Promise<boolean> 
 }
 
 // Of the round-robin hosts free at a time, the one with the fewest upcoming bookings of the type (ties by member id).
-async function leastBooked(ctx: CommandContext, type: EventType, free: readonly string[]): Promise<string> {
+async function leastBooked(ctx: CommandContext, type: BookingEventTypeRow, free: readonly string[]): Promise<string> {
   const counts = await ctx.trx
     .selectFrom('ludy_crm.booking as b')
     .innerJoin('ludy_kernel.calendar_event as ev', (j) => j.onRef('ev.org_id', '=', 'b.org_id').onRef('ev.id', '=', 'b.calendar_event_id'))
     .select(['ev.user_id', (eb) => eb.fn.countAll<string>().as('n')])
     .where('b.org_id', '=', ctx.orgId)
     .where('b.event_type_id', '=', type.id)
-    .where('b.status', '=', 'confirmed')
+    .where('b.status', 'in', ['confirmed', 'awaiting_deposit'])
     .where('b.starts_at', '>=', ctx.now)
     .where('ev.user_id', 'in', free)
     .groupBy('ev.user_id')
@@ -140,9 +203,9 @@ async function leastBooked(ctx: CommandContext, type: EventType, free: readonly 
 
 // Whether [start, end) is one of the type's free slots of this host now: 'free', or why not. A booking being moved passes its own
 // calendar event and its own row, so it does not stand in its own way.
-async function slotCheck(
+export async function slotCheck(
   ctx: CommandContext,
-  type: EventType,
+  type: BookingEventTypeRow,
   hostUserId: string,
   hours: WorkingHours,
   start: number,
@@ -157,7 +220,7 @@ async function slotCheck(
     .select('starts_at')
     .where('org_id', '=', ctx.orgId)
     .where('event_type_id', '=', type.id)
-    .where('status', '=', 'confirmed')
+    .where('status', 'in', ['confirmed', 'awaiting_deposit'])
     .where('starts_at', '>=', from)
     .where('starts_at', '<', to)
     .$if(own !== undefined, (q) => q.where('id', '<>', own?.bookingId as string))
@@ -189,8 +252,8 @@ async function slotCheck(
   return busy.some(overlaps) ? 'taken' : 'unavailable';
 }
 
-export type BookingMailKind = 'confirmed' | 'moved' | 'cancelled' | 'reminder' | 'rebook_invite';
-interface BookingForMail {
+export type BookingMailKind = 'confirmed' | 'moved' | 'cancelled' | 'reminder' | 'rebook_invite' | 'deposit_hold' | 'deposit_remind';
+export interface BookingForMail {
   id: string;
   revision: number;
   starts_at: Date | string;
@@ -202,16 +265,18 @@ interface BookingForMail {
 
 // Subjects name the event type only: the stored subject and merge data stay free of the visitor's details, which the
 // template reads when it sends the mail (crm.booking.mail_data), so an erasure of the visitor reaches queued mail too.
-const SUBJECTS: Record<BookingMailKind, { visitor: (title: string) => string; host: (title: string) => string }> = {
+export const SUBJECTS: Record<BookingMailKind, { visitor: (title: string) => string; host: (title: string) => string }> = {
   confirmed: { visitor: (t) => `Đã xác nhận lịch hẹn: ${t}`, host: (t) => `Lịch hẹn mới: ${t}` },
   moved: { visitor: (t) => `Lịch hẹn đã đổi giờ: ${t}`, host: (t) => `Lịch hẹn đã đổi giờ: ${t}` },
   cancelled: { visitor: (t) => `Lịch hẹn đã hủy: ${t}`, host: (t) => `Lịch hẹn đã hủy: ${t}` },
   reminder: { visitor: (t) => `Nhắc lịch hẹn: ${t}`, host: (t) => `Nhắc lịch hẹn: ${t}` },
   rebook_invite: { visitor: (t) => `Mời bạn đặt lại lịch hẹn: ${t}`, host: (t) => `Mời bạn đặt lại lịch hẹn: ${t}` },
+  deposit_hold: { visitor: (t) => `Đã giữ chỗ lịch hẹn - cần đặt cọc: ${t}`, host: (t) => `Giữ chỗ chờ đặt cọc lịch hẹn: ${t}` },
+  deposit_remind: { visitor: (t) => `Nhắc đặt cọc giữ chỗ lịch hẹn: ${t}`, host: (t) => `Nhắc đặt cọc giữ chỗ lịch hẹn: ${t}` },
 };
 
 // A host the booking holds: whose calendar, which event there, and their working hours (whose zone their mails use).
-interface Held {
+export interface Held {
   userId: string;
   eventId: string;
   hours: WorkingHours;
@@ -220,13 +285,14 @@ interface Held {
 // Queues the booking's mails of one kind (template crm.booking): to the visitor, and to each host it holds. The merge
 // data holds no secret and no detail of the visitor; the template reads those, and mints the visitor's manage link, at
 // send time.
-async function queueBookingMails(
+export async function queueBookingMails(
   ctx: CommandContext,
   kind: BookingMailKind,
   booking: BookingForMail,
-  type: EventType,
+  type: BookingEventTypeRow,
   hosts: readonly Pick<Held, 'userId' | 'hours'>[],
   toHost = true,
+  extraPayload?: Record<string, unknown>,
 ): Promise<void> {
   if (!booking.email || !booking.visitor_name) return;
   const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['slug', 'name']).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
@@ -251,6 +317,7 @@ async function queueBookingMails(
     endsAt: new Date(booking.ends_at).toISOString(),
     locationKind: type.location_kind,
     location: type.location_value,
+    ...extraPayload,
   };
   const source = `crm.booking.${kind}`;
   const subject = SUBJECTS[kind];
@@ -286,14 +353,14 @@ async function queueBookingMails(
   ctx.audit({ bookingId: booking.id, mails: kind, ...sent });
 }
 
-const scheduled = (ctx: CommandContext, bookingId: string, startsAt: Date | string) =>
+export const scheduled = (ctx: CommandContext, bookingId: string, startsAt: Date | string) =>
   ctx.emit('crm.booking.scheduled', { booking_id: bookingId, starts_at: new Date(startsAt).toISOString() });
 
 type SlotPickResult =
   | { ok: true; holding: { userId: string; hours: WorkingHours }[] }
   | { ok: false; refusal: 'taken' | 'unavailable' };
 
-async function checkAndPickHosts(ctx: CommandContext, type: EventType, hosts: readonly string[], start: number, end: number): Promise<SlotPickResult> {
+async function checkAndPickHosts(ctx: CommandContext, type: BookingEventTypeRow, hosts: readonly string[], start: number, end: number): Promise<SlotPickResult> {
   if (hosts.length === 0) return { ok: false, refusal: 'unavailable' };
   await lockHosts(ctx, hosts);
   const checked: { userId: string; hours: WorkingHours; check: 'free' | 'taken' | 'unavailable' }[] = [];
@@ -316,16 +383,22 @@ async function checkAndPickHosts(ctx: CommandContext, type: EventType, hosts: re
 
 async function insertBookingEvents(
   ctx: CommandContext,
-  type: EventType,
+  type: BookingEventTypeRow,
   holding: readonly { userId: string; hours: WorkingHours }[],
   startsAt: Date | string,
   endsAt: Date | string,
   visitorName: string,
+  deferConference = false,
 ): Promise<{ held: Held[]; wantsMeet: boolean; meet: boolean }> {
   // A Meet is made only for a single-host type, through its host's own Google connection. A type that asks for one when the host cannot make it now (the
   // connection is gone, or write-back is off) is `failed` from the start, so the host is told and the visitor gets the type's fixed link, if it has one.
   const wantsMeet = type.location_kind === 'google_meet';
-  const meet = wantsMeet && type.assignment === 'single' && holding.length === 1 && (await meetReady(ctx, (holding[0] as { userId: string }).userId));
+  const meet =
+    !deferConference &&
+    wantsMeet &&
+    type.assignment === 'single' &&
+    holding.length === 1 &&
+    (await meetReady(ctx, (holding[0] as { userId: string }).userId));
   const held: Held[] = [];
   for (const host of holding) {
     let event: { id: string };
@@ -402,7 +475,17 @@ export const bookingConfirm = defineCommand({
     const end = new Date(booking.ends_at).getTime();
     const picked = await checkAndPickHosts(ctx, type, hosts, start, end);
     if (!picked.ok) return refuse(picked.refusal);
-    const { held, wantsMeet, meet } = await insertBookingEvents(ctx, type, picked.holding, booking.starts_at, booking.ends_at, booking.visitor_name);
+    const requiresDeposit =
+      type.deposit_required === true && type.deposit_amount !== null && money(type.deposit_amount).greaterThan(0);
+    const { held, wantsMeet, meet } = await insertBookingEvents(
+      ctx,
+      type,
+      picked.holding,
+      booking.starts_at,
+      booking.ends_at,
+      booking.visitor_name,
+      requiresDeposit,
+    );
     const [primary, ...more] = held as [Held, ...Held[]];
     const { partyId, matchedExisting } = await partyFor(ctx, booking.visitor_name, booking.email, booking.phone);
     // An unsigned public booking that matched an existing live contact by typed email stays unverified until a member
@@ -428,6 +511,65 @@ export const bookingConfirm = defineCommand({
         upgradedZnsSource = 'zalo_share_info';
       }
     }
+
+    if (requiresDeposit && type.deposit_amount !== null) {
+      const depositAmount = money(type.deposit_amount).toFixed(0);
+      const depositPaymentCode = await allocateBookingDepositPaymentCode(ctx);
+      const rawExpiryMs = ctx.now.getTime() + type.deposit_hold_minutes * 60_000;
+      const startMs = new Date(booking.starts_at).getTime();
+      const depositExpiresAt = new Date(Math.min(rawExpiryMs, startMs));
+      if (!partyUnverified) {
+        await ctx.activity(
+          'kernel.party',
+          partyId,
+          'crm.booking.deposit_hold',
+          `Giữ chỗ lịch hẹn ${type.title} lúc ${wallTime(primary.hours.timeZone, start)} (chờ đặt cọc)`,
+        );
+      }
+      await ctx.trx
+        .updateTable('ludy_crm.booking')
+        .set({
+          status: 'awaiting_deposit',
+          calendar_event_id: primary.eventId,
+          hold_event_ids: more.map((h) => h.eventId),
+          party_id: partyId,
+          party_unverified: partyUnverified,
+          ...(upgradedZnsSource ? { zns_consent_source: upgradedZnsSource } : {}),
+          decided_at: ctx.now,
+          meeting_state: 'none',
+          deposit_status: 'pending',
+          deposit_amount: depositAmount,
+          deposit_currency: 'VND',
+          deposit_payment_code: depositPaymentCode,
+          deposit_expires_at: depositExpiresAt,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', booking.id)
+        .execute();
+      ctx.audit({
+        bookingId: booking.id,
+        eventTypeId: type.id,
+        status: 'awaiting_deposit',
+        calendarEventId: primary.eventId,
+        ...(more.length > 0 ? { holdEventIds: more.map((h) => h.eventId) } : {}),
+        hostUserIds: held.map((h) => h.userId),
+        partyId,
+        depositAmount,
+        depositCurrency: 'VND',
+        depositHoldMinutes: type.deposit_hold_minutes,
+        ...(partyUnverified ? { partyUnverified: true } : {}),
+        ...(upgradedZnsSource ? { znsConsentSource: upgradedZnsSource } : {}),
+        ...(booking.deal_id !== null ? { dealId: booking.deal_id } : {}),
+      });
+      await queueBookingMails(ctx, 'deposit_hold', booking, type, held, true, {
+        depositAmount,
+        depositCurrency: 'VND',
+        depositPaymentCode,
+        depositExpiresAt: depositExpiresAt.toISOString(),
+      });
+      return { bookingId: booking.id, status: 'awaiting_deposit' };
+    }
+
     if (!partyUnverified) {
       await ctx.activity('kernel.party', partyId, 'crm.booking.confirmed', `Đặt lịch hẹn ${type.title} lúc ${wallTime(primary.hours.timeZone, start)}`);
       const bookingUtm = parseStoredAttributionJson(booking.attribution);
@@ -487,6 +629,8 @@ export interface BookingMailData {
   visitor: { name: string | null; email: string | null; phone: string | null; note: string | null } | null;
   // The Google Meet of the booking as it is now (C7, #1375): ready with the join link, failed (the fixed link is used), or none.
   meeting: { state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null };
+  // Whether a pending deposit hold is still payable right now (checked at send time for `deposit_remind` mails; #12388).
+  depositPayable?: boolean;
 }
 
 // What a booking mail being sent now needs beyond its merge data (the worker's mail template asks for it): the
@@ -501,18 +645,84 @@ export const bookingMailData = defineCommand({
   handler: async (ctx, input): Promise<BookingMailData> => {
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['revision', 'visitor_name', 'email', 'phone', 'note', 'meeting_state', 'meeting_url'])
+      .select([
+        'revision',
+        'status',
+        'visitor_name',
+        'email',
+        'phone',
+        'note',
+        'meeting_state',
+        'meeting_url',
+        'deposit_status',
+        'deposit_amount',
+        'deposit_currency',
+        'deposit_payment_code',
+        'deposit_expires_at',
+        'deposit_dismissed_source',
+        'deposit_dismissed_ref_id',
+        'deposit_dismissed_paired_ref_id',
+        'created_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bookingId)
       // Held until the token is read, so a move cannot commit between the revision check and the token.
       .forShare()
       .executeTakeFirst();
     const { rows } = await sql<{ token: string | null }>`SELECT ludy_crm.booking_manage_token(${input.bookingId}::uuid) AS token`.execute(ctx.trx);
+    let depositPayable = false;
+    if (
+      booking &&
+      booking.status === 'awaiting_deposit' &&
+      booking.deposit_status === 'pending' &&
+      booking.deposit_amount !== null &&
+      booking.deposit_currency === 'VND' &&
+      booking.deposit_payment_code !== null &&
+      booking.deposit_expires_at !== null &&
+      new Date(booking.deposit_expires_at).getTime() > ctx.now.getTime()
+    ) {
+      depositPayable = true;
+      // Fail closed at mail send time if Finance already recorded ANY live Tingee paid/partial intent OR ANY
+      // bank credit (exact, wrong-amount, duplicate, or ambiguous) carrying this booking's code (#12388).
+      if (await isFinanceActive(ctx)) {
+        const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+        if (legalEntityId) {
+          const matchLookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
+            bookings: [
+              {
+                bookingId: input.bookingId,
+                legalEntityId,
+                paymentCode: booking.deposit_payment_code,
+                amount: money(booking.deposit_amount).toFixed(0),
+                currency: 'VND',
+                createdOn: vietnamDayOf(booking.created_at),
+              },
+            ],
+          });
+          if (matchLookup.status !== 'ok' || matchLookup.value.truncated === true) {
+            depositPayable = false;
+          } else {
+            const dismissed = (source: string, refId: string) =>
+              (booking.deposit_dismissed_source === source && booking.deposit_dismissed_ref_id === refId) ||
+              (booking.deposit_dismissed_paired_ref_id !== null &&
+                booking.deposit_dismissed_source !== source &&
+                booking.deposit_dismissed_paired_ref_id === refId);
+            const hasSignal =
+              matchLookup.value.matches.some((m) => m.bookingId === input.bookingId && !dismissed(m.source, m.refId)) ||
+              (matchLookup.value.reviewEntries ?? []).some((e) => e.bookingId === input.bookingId && !dismissed(e.source, e.refId));
+            if (hasSignal) {
+              depositPayable = false;
+            }
+          }
+        }
+      }
+    }
     return {
       // A mail of an earlier revision (sent after a move) carries no link: links of earlier revisions are dead.
       token: booking?.revision === input.revision ? (rows[0]?.token ?? null) : null,
       visitor: booking ? { name: booking.visitor_name, email: booking.email, phone: booking.phone, note: booking.note } : null,
       meeting: { state: booking?.meeting_state ?? 'none', url: booking?.meeting_url ?? null },
+      depositPayable,
     };
   },
 });
@@ -561,7 +771,7 @@ export const bookingMeetingSettle = defineCommand({
 
 export type ManageOutcome = 'cancelled' | 'moved' | 'taken' | 'unavailable' | 'none';
 
-const lockBooking = (ctx: CommandContext, bookingId: string) =>
+export const lockBooking = (ctx: CommandContext, bookingId: string) =>
   ctx.trx.selectFrom('ludy_crm.booking').selectAll().where('org_id', '=', ctx.orgId).where('id', '=', bookingId).forUpdate().executeTakeFirst();
 type HeldBooking = NonNullable<Awaited<ReturnType<typeof lockBooking>>> & { calendar_event_id: string };
 // Who cancels or moves a booking: the visitor from a manage link, or the host (or an owner or admin) in the app.
@@ -574,7 +784,7 @@ const changeable = (ctx: CommandContext, b: NonNullable<Awaited<ReturnType<typeo
 
 // The calendar events a booking holds and whose calendars they are on: its own event first, then a collective
 // booking's holds. None before the worker confirmed it.
-async function eventsOf(ctx: Pick<CommandContext, 'trx' | 'orgId'>, booking: { calendar_event_id: string | null; hold_event_ids: string[] }): Promise<Omit<Held, 'hours'>[]> {
+export async function eventsOf(ctx: Pick<CommandContext, 'trx' | 'orgId'>, booking: { calendar_event_id: string | null; hold_event_ids: string[] }): Promise<Omit<Held, 'hours'>[]> {
   if (booking.calendar_event_id === null) return [];
   const ids = [booking.calendar_event_id, ...booking.hold_event_ids];
   const events = await ctx.trx.selectFrom('ludy_kernel.calendar_event').select(['id', 'user_id']).where('org_id', '=', ctx.orgId).where('id', 'in', ids).execute();
@@ -586,7 +796,7 @@ async function eventsOf(ctx: Pick<CommandContext, 'trx' | 'orgId'>, booking: { c
 }
 
 // Locks the hosts of these events and reads their working hours: what a cancel or a move of the booking needs.
-async function holdHosts(ctx: CommandContext, events: readonly Omit<Held, 'hours'>[]): Promise<Held[]> {
+export async function holdHosts(ctx: CommandContext, events: readonly Omit<Held, 'hours'>[]): Promise<Held[]> {
   await lockHosts(ctx, events.map((e) => e.userId));
   const held: Held[] = [];
   for (const e of events) held.push({ ...e, hours: (await workingHoursOf(ctx, e.userId)).hours });
@@ -596,7 +806,7 @@ async function holdHosts(ctx: CommandContext, events: readonly Omit<Held, 'hours
 // Cancels a held booking: its calendar events are cancelled (the slots are free again), the revision rises (earlier
 // links stop working), the party's timeline says so, and the visitor is mailed (the hosts too when the visitor
 // cancelled).
-async function cancelHeld(ctx: CommandContext, booking: HeldBooking, type: EventType, held: readonly Held[], by: ChangedBy): Promise<void> {
+async function cancelHeld(ctx: CommandContext, booking: HeldBooking, type: BookingEventTypeRow, held: readonly Held[], by: ChangedBy): Promise<void> {
   const hours = (held[0] as Held).hours;
   await ctx.trx
     .updateTable('ludy_kernel.calendar_event')
@@ -633,7 +843,7 @@ async function cancelHeld(ctx: CommandContext, booking: HeldBooking, type: Event
 async function moveHeld(
   ctx: CommandContext,
   booking: HeldBooking,
-  type: EventType,
+  type: BookingEventTypeRow,
   held: readonly Held[],
   start: number,
   by: ChangedBy,
@@ -708,7 +918,11 @@ export const bookingManage = defineCommand({
 // admin cancels or moves it in the app. The visitor is mailed with a new link; a manage link from before stops working.
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
-async function hostBooking(ctx: CommandContext, bookingId: string): Promise<{ booking: HeldBooking; type: EventType; held: Held[] }> {
+async function hostBooking(
+  ctx: CommandContext,
+  bookingId: string,
+  options: { allowAwaitingDepositCancel?: boolean } = {},
+): Promise<{ booking: HeldBooking; type: BookingEventTypeRow; held: Held[] }> {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
   const userId = ctx.actor.userId;
   const booking = await lockBooking(ctx, bookingId);
@@ -717,6 +931,143 @@ async function hostBooking(ctx: CommandContext, bookingId: string): Promise<{ bo
   const events = await eventsOf(ctx, booking);
   if (ctx.role !== 'owner' && ctx.role !== 'admin' && type.host_user_id !== userId && !events.some((e) => e.userId === userId)) {
     throw new DomainError('BOOKING_HOST_FORBIDDEN', 403, 'Bạn chỉ đổi được lịch hẹn do chính mình chủ trì');
+  }
+  if (options.allowAwaitingDepositCancel && booking.status === 'awaiting_deposit' && booking.calendar_event_id !== null && events.length > 0) {
+    if (booking.deposit_status !== 'pending') {
+      throw new DomainError(
+        'BOOKING_DEPOSIT_LOCKED',
+        409,
+        'Lịch hẹn này đã có khoản khớp đặt cọc đang chờ xác nhận; hãy xác nhận hoặc bỏ qua đề xuất trước khi hủy',
+      );
+    }
+    // Check Finance under the booking lock before cancelling a pending hold so paid/partial or unsynced deposits
+    // are never silently dropped; fail closed if the Finance lookup fails or truncates (#12388).
+    if (
+      (await isFinanceActive(ctx)) &&
+      booking.deposit_currency === 'VND' &&
+      booking.deposit_payment_code !== null &&
+      booking.deposit_amount !== null
+    ) {
+      const legalEntityId = await resolveQuoteIssuerEntityId(ctx);
+      const amount = money(booking.deposit_amount).toFixed(0);
+      if (legalEntityId && money(amount).greaterThan(0)) {
+        const lookup = await ctx.query<FinanceBookingDepositMatchResult>('finance.bank.booking_deposit_matches', {
+          bookings: [
+            {
+              bookingId: booking.id,
+              legalEntityId,
+              paymentCode: booking.deposit_payment_code,
+              amount,
+              currency: 'VND',
+              createdOn: vietnamDayOf(booking.created_at),
+            },
+          ],
+        });
+        if (lookup.status !== 'ok' || lookup.value.truncated === true) {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_LOCKED',
+            409,
+            'Không thể kiểm tra giao dịch đặt cọc lúc này; hãy kiểm tra khớp cọc trước khi hủy lịch hẹn',
+          );
+        }
+        const isDismissed = (source: string, refId: string) =>
+          (booking.deposit_dismissed_source === source && booking.deposit_dismissed_ref_id === refId) ||
+          (booking.deposit_dismissed_paired_ref_id !== null &&
+            booking.deposit_dismissed_source !== source &&
+            booking.deposit_dismissed_paired_ref_id === refId);
+        const reviewItems = (lookup.value.reviewEntries ?? []).filter(
+          (e) => e.bookingId === booking.id && !isDismissed(e.source, e.refId),
+        );
+        const candidates = lookup.value.matches.filter(
+          (m) =>
+            m.bookingId === booking.id &&
+            money(m.amount).equals(money(booking.deposit_amount!)) &&
+            !isDismissed(m.source, m.refId),
+        );
+        const allRefIds = [...new Set([...reviewItems.map((e) => e.refId), ...candidates.map((m) => m.refId)])];
+        const claimedKeys = new Set<string>();
+        if (allRefIds.length > 0) {
+          const claimed = await ctx.trx
+            .selectFrom('ludy_crm.booking')
+            .select([
+              'id',
+              'deposit_status',
+              'deposit_proposed_source',
+              'deposit_proposed_ref_id',
+              'deposit_paid_source',
+              'deposit_paid_ref_id',
+              'deposit_refund_credits',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '<>', booking.id)
+            .where((eb) =>
+              eb.or([
+                eb.and([eb('deposit_status', 'in', ['proposed', 'late_received', 'refund_marked']), eb('deposit_proposed_ref_id', 'in', allRefIds)]),
+                eb.and([eb('deposit_status', '=', 'paid'), eb('deposit_paid_ref_id', 'in', allRefIds)]),
+                eb.and([
+                  eb('deposit_status', '=', 'refund_marked'),
+                  eb('deposit_refund_credits', 'is not', null),
+                  sql<boolean>`EXISTS (
+                    SELECT 1 FROM pg_catalog.jsonb_array_elements(deposit_refund_credits) AS rc
+                    WHERE rc ->> 'refId' = ANY(${allRefIds}::text[])
+                  )`,
+                ]),
+              ]),
+            )
+            .execute();
+          for (const c of claimed) {
+            if (
+              (c.deposit_status === 'proposed' || c.deposit_status === 'late_received' || c.deposit_status === 'refund_marked') &&
+              c.deposit_proposed_source &&
+              c.deposit_proposed_ref_id
+            ) {
+              claimedKeys.add(`${c.deposit_proposed_source}:${c.deposit_proposed_ref_id}`);
+            }
+            if (c.deposit_status === 'paid' && c.deposit_paid_source && c.deposit_paid_ref_id) {
+              claimedKeys.add(`${c.deposit_paid_source}:${c.deposit_paid_ref_id}`);
+            }
+            if (Array.isArray(c.deposit_refund_credits)) {
+              for (const raw of c.deposit_refund_credits) {
+                if (raw && typeof raw === 'object' && 'source' in raw && 'refId' in raw) {
+                  const s = (raw as { source?: unknown }).source;
+                  const r = (raw as { refId?: unknown }).refId;
+                  if (typeof s === 'string' && typeof r === 'string') claimedKeys.add(`${s}:${r}`);
+                }
+              }
+            }
+          }
+        }
+        // Fail closed on any non-dismissed, unclaimed collected payment, partial Tingee payment, or abnormal bank credit (#12388).
+        const activeReview = reviewItems.find((e) => !claimedKeys.has(`${e.source}:${e.refId}`));
+        if (activeReview) {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_LOCKED',
+            409,
+            activeReview.source === 'payment_collection'
+              ? 'Lịch hẹn này đã ghi nhận khoản thu đặt cọc từ cổng thanh toán; hãy hủy kèm đánh dấu hoàn tiền hoặc kiểm tra trước khi hủy'
+              : 'Đã phát hiện giao dịch chuyển khoản mang mã đặt cọc này; hãy hủy kèm đánh dấu hoàn tiền hoặc kiểm tra khớp cọc trước khi hủy',
+          );
+        }
+        if (
+          lookup.value.reviewEntries === undefined &&
+          (lookup.value.collectedBookingIds?.includes(booking.id) || lookup.value.needsReviewBookingIds?.includes(booking.id))
+        ) {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_LOCKED',
+            409,
+            'Lịch hẹn này đã ghi nhận giao dịch đặt cọc; hãy kiểm tra và xử lý trước khi hủy',
+          );
+        }
+        if (candidates.some((m) => !claimedKeys.has(`${m.source}:${m.refId}`))) {
+          throw new DomainError(
+            'BOOKING_DEPOSIT_LOCKED',
+            409,
+            'Đã phát hiện giao dịch chuyển khoản khớp mã đặt cọc; hãy bấm Kiểm tra khớp cọc trước khi hủy',
+          );
+        }
+      }
+    }
+    return { booking: booking as HeldBooking, type, held: await holdHosts(ctx, events) };
   }
   if (!changeable(ctx, booking) || events.length === 0) throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Lịch hẹn này đã hủy hoặc đã bắt đầu');
   return { booking, type, held: await holdHosts(ctx, events) };
@@ -828,7 +1179,7 @@ export const bookingCancel = defineCommand({
   sideEffect: 'external',
   access: STAFF,
   handler: async (ctx, input): Promise<{ bookingId: string; status: 'cancelled' }> => {
-    const { booking, type, held } = await hostBooking(ctx, input.bookingId);
+    const { booking, type, held } = await hostBooking(ctx, input.bookingId, { allowAwaitingDepositCancel: true });
     await cancelHeld(ctx, booking, type, held, 'host');
     ctx.audit({ bookingId: booking.id, eventTypeId: type.id, status: 'cancelled' });
     return { bookingId: booking.id, status: 'cancelled' };
@@ -856,19 +1207,27 @@ export const bookingMove = defineCommand({
 // a click. Whoever may read a booking may link it or take its link off: the host of its type, a host it holds, or an owner or admin; the deal is any deal of the org (deals are
 // read by every role). Past and cancelled bookings can be linked too, so the deal's history is complete. Nothing is mailed and no calendar event changes. A booking made
 // from a deal's "Đặt lịch" link carries the deal from the start (ludy_crm.booking_request_deal); these commands are the only other writers of ludy_crm.booking.deal_id.
-async function bookingOfCaller(ctx: CommandContext, bookingId: string): Promise<NonNullable<Awaited<ReturnType<typeof lockBooking>>>> {
+export async function bookingOfCaller(ctx: CommandContext, bookingId: string): Promise<NonNullable<Awaited<ReturnType<typeof lockBooking>>>> {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
   const userId = ctx.actor.userId;
   const booking = await lockBooking(ctx, bookingId);
   // A request the worker has not decided or refused is not a booking: the screen never lists it.
-  if (!booking || (booking.status !== 'confirmed' && booking.status !== 'cancelled' && booking.status !== 'no_show') || booking.calendar_event_id === null) {
+  if (
+    !booking ||
+    (booking.status !== 'awaiting_deposit' &&
+      booking.status !== 'confirmed' &&
+      booking.status !== 'cancelled' &&
+      booking.status !== 'no_show' &&
+      booking.status !== 'deposit_expired') ||
+    booking.calendar_event_id === null
+  ) {
     throw new DomainError('BOOKING_NOT_FOUND', 404, 'Không tìm thấy lịch hẹn này');
   }
   if (ctx.role !== 'owner' && ctx.role !== 'admin') {
     const type = await eventTypeOf(ctx, booking.event_type_id);
     const events = await eventsOf(ctx, booking);
     if (type.host_user_id !== userId && !events.some((e) => e.userId === userId)) {
-      throw new DomainError('BOOKING_HOST_FORBIDDEN', 403, 'Bạn chỉ liên kết được lịch hẹn do chính mình chủ trì');
+      throw new DomainError('BOOKING_HOST_FORBIDDEN', 403, 'Bạn chỉ thao tác được lịch hẹn do chính mình chủ trì');
     }
   }
   return booking;
@@ -1233,6 +1592,20 @@ async function loadBookings(
       'b.deal_link_source',
       'b.no_show_at',
       'b.rebook_invited_at',
+      'b.deposit_status',
+      'b.deposit_amount',
+      'b.deposit_currency',
+      'b.deposit_payment_code',
+      'b.deposit_expires_at',
+      'b.deposit_expired_at',
+      'b.deposit_proposed_at',
+      'b.deposit_proposed_source',
+      'b.deposit_proposed_amount',
+      'b.deposit_paid_at',
+      'b.deposit_paid_source',
+      'b.deposit_paid_amount',
+      'b.deposit_refund_marked_at',
+      'b.deposit_reminded_at',
       'dl.title as deal_title',
       'ds.name as deal_stage',
       'ds.kind as deal_status',
@@ -1245,7 +1618,7 @@ async function loadBookings(
         WHERE h.org_id = b.org_id AND h.id = ANY (b.hold_event_ids)), '{}')`.as('hold_user_ids'),
     ])
     .where('b.org_id', '=', ctx.orgId)
-    .where('b.status', 'in', 'day' in filter ? ['confirmed'] : ['confirmed', 'cancelled', 'no_show'])
+    .where('b.status', 'in', 'day' in filter ? ['confirmed'] : ['awaiting_deposit', 'confirmed', 'cancelled', 'no_show', 'deposit_expired'])
     .$if(filter.scope === 'mine', (q) =>
       q.where((eb) =>
         eb.or([
@@ -1310,6 +1683,25 @@ async function loadBookings(
       dealSuggestions: r.deal_id === null && options.suggest === true ? suggestDeals({ partyId: r.party_unverified ? null : r.party_id, email: r.email, phone: r.phone }, candidates) : [],
       noShowAt: r.no_show_at ? new Date(r.no_show_at).toISOString() : null,
       rebookInvitedAt: r.rebook_invited_at ? new Date(r.rebook_invited_at).toISOString() : null,
+      deposit:
+        r.deposit_status !== 'none'
+          ? {
+              status: r.deposit_status as BookingDepositStatus,
+              amount: r.deposit_amount !== null ? money(r.deposit_amount).toFixed(0) : null,
+              currency: r.deposit_currency,
+              paymentCode: r.deposit_payment_code,
+              expiresAt: r.deposit_expires_at ? new Date(r.deposit_expires_at).toISOString() : null,
+              expiredAt: r.deposit_expired_at ? new Date(r.deposit_expired_at).toISOString() : null,
+              proposedAt: r.deposit_proposed_at ? new Date(r.deposit_proposed_at).toISOString() : null,
+              proposedSource: (r.deposit_proposed_source as BookingDepositPaidSource | null) ?? null,
+              proposedAmount: r.deposit_proposed_amount !== null ? money(r.deposit_proposed_amount).toFixed(0) : null,
+              paidAt: r.deposit_paid_at ? new Date(r.deposit_paid_at).toISOString() : null,
+              paidSource: (r.deposit_paid_source as BookingDepositPaidSource | null) ?? null,
+              paidAmount: r.deposit_paid_amount !== null ? money(r.deposit_paid_amount).toFixed(0) : null,
+              refundMarkedAt: r.deposit_refund_marked_at ? new Date(r.deposit_refund_marked_at).toISOString() : null,
+              remindedAt: r.deposit_reminded_at ? new Date(r.deposit_reminded_at).toISOString() : null,
+            }
+          : null,
     };
   });
 }

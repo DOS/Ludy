@@ -3534,6 +3534,7 @@ export function createHttpApp(deps: HttpDeps) {
       const limited = budget(c, limits.views);
       if (limited) return limited;
       c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
       try {
         const page = await bookingView(runtime, c.req.param('org'), c.req.param('type'), { from: c.req.query('from'), to: c.req.query('to') });
         return page ? c.json(page) : notFound(c);
@@ -3543,6 +3544,7 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post('/api/booking/:org/:type', bodyLimit({ maxSize: 4096 }), async (c) => {
       c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
       const body: unknown = await c.req.json().catch(() => null);
       const org = c.req.param('org');
       const type = c.req.param('type');

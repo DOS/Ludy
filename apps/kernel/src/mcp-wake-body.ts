@@ -109,6 +109,9 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.customer_near_tier': { scope: ENGAGE, fields: { party_id: 'id', next_tier_id: 'id', remaining: 'amount', currency: WAKE_CURRENCIES, as_of: 'date' } },
   'engage.booking_tomorrow': { scope: ENGAGE, fields: { booking_id: 'id', on: 'date' } },
   'engage.booking_no_show': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', on: 'date' } },
+  // Booking deposit pending and human-confirmed paid wakes (#12388, Wave F2): ids, date, decimal amount, currency word only (zero PII).
+  'engage.booking_deposit_pending': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', expires_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
+  'engage.booking_deposit_confirmed': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', paid_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES } },
   'engage.email_campaign_sent': { scope: ENGAGE, fields: { campaign_id: 'id', sent_on: 'date' } },
   'engage.email_marketing_paused': { scope: ENGAGE, fields: { subject_id: 'id', paused_on: 'date' } },
   // Active topic gained confirmed subscribers this week with no published welcome template (#8187): topic id + Vietnam week Monday only.

@@ -102,13 +102,13 @@ suite('eSign Wave 37A-1 Vietnam SME starter templates DB (#11263)', () => {
     }
   }, 60_000);
 
-  it('lists all 10 starters via sign.template.list_starters and filters by category', async () => {
+  it('lists all 15 starters via sign.template.list_starters and filters by category', async () => {
     const all = await runtime.query<{ items: Array<{ key: string; category: string; fieldCount: number }> }>(
       'sign.template.list_starters',
       {},
       { actor: asViewerA(), orgId: orgAId },
     );
-    expect(all.items).toHaveLength(10);
+    expect(all.items).toHaveLength(15);
     expect(all.items.every((item) => item.fieldCount === 6)).toBe(true);
 
     const corporate = await runtime.query<{ items: Array<{ key: string }> }>(
@@ -117,6 +117,19 @@ suite('eSign Wave 37A-1 Vietnam SME starter templates DB (#11263)', () => {
       { actor: asOwnerA(), orgId: orgAId },
     );
     expect(corporate.items.map((item) => item.key)).toEqual(['corporate_poa']);
+
+    const internalTeam = await runtime.query<{ items: Array<{ key: string }> }>(
+      'sign.template.list_starters',
+      { category: 'internal_team' },
+      { actor: asOwnerA(), orgId: orgAId },
+    );
+    expect(internalTeam.items.map((item) => item.key)).toEqual([
+      'internal_advance_request',
+      'employee_asset_handover',
+      'internal_employee_nda',
+      'company_handbook_ack',
+      'internal_signing_auth',
+    ]);
   });
 
   it('installs a starter template atomically via Runtime.execute with tenant isolation and RBAC', async () => {

@@ -1567,6 +1567,26 @@
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
+      "name": "ludy_booking_send_deposit_reminder",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bookingId",
+        "note"
+      ],
+      "required": [
+        "bookingId"
+      ],
+      "inputSchemaSha256": "6d545769f049f356c66175f25befc7ddbbfd5d78e6fd8a72d084d8a322e7d1a6",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
       "name": "ludy_booking_slots",
       "module": "crm",
       "writeScope": null,

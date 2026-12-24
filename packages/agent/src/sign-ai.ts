@@ -205,7 +205,12 @@ export type SignStarterDraftTemplateKind =
   | 'freelancer_contract'
   | 'goods_purchase'
   | 'business_cooperation'
-  | 'combined_acceptance_liquidation';
+  | 'combined_acceptance_liquidation'
+  | 'internal_advance_request'
+  | 'employee_asset_handover'
+  | 'internal_employee_nda'
+  | 'company_handbook_ack'
+  | 'internal_signing_auth';
 
 export interface SignStarterBriefPrefillRequest {
   kind: SignStarterDraftTemplateKind;

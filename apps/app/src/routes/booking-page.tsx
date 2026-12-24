@@ -8,7 +8,18 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { BOOKING_ZNS_CONSENT_VERSION, DEAL_BOOKING_TOKEN_RE, extractUtmFromUrl, zonedDate, type BookingManage, type BookingPage as Page, type BookingStatus } from '@ludy/kernel-contract';
+import {
+  BOOKING_ZNS_CONSENT_VERSION,
+  DEAL_BOOKING_TOKEN_RE,
+  extractUtmFromUrl,
+  isSafeHttpsUrl,
+  zonedDate,
+  type BookingManage,
+  type BookingPage as Page,
+  type BookingStatus,
+  type PublicBookingDeposit,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -24,11 +35,303 @@ import { getConfig } from '../lib/auth.ts';
 import { errorMessage } from '../lib/api.ts';
 import { dayLabel, isVietnamZone, manageTokenOf, slotsByDay, timeIn, visitorTimeZone, weekRange, zoneOffset, weekOffset, zonePlace, type Slot } from '../lib/booking.ts';
 import { apiErrorFromResponse } from '../lib/errors.ts';
+import { formatMoney } from '../lib/format.ts';
+import { safeQrSvgPath } from '../lib/qr-svg.ts';
+import { copyTextToClipboard } from '../lib/sign-hash.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { loadTurnstile } from '../lib/turnstile.ts';
 
 // How long the page follows a request before it says the answer is late.
 const POLL_MS = 1000;
 const POLL_FOR_MS = 60_000;
+const DEPOSIT_POLL_MS = 5_000;
+
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hours > 0 ? `${pad(hours)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+// Public VietQR deposit panel (#12388, Wave F2): renders mobile-first QR + copy buttons + countdown while
+// awaiting deposit; strictly withholds VietQR, Tingee pending paymentCollection, and bankNote once settled,
+// proposed, partially collected, expired, or cancelled.
+function PublicBookingDepositPanel({
+  bookingStatus,
+  deposit,
+}: {
+  bookingStatus: BookingStatus['status'];
+  deposit: PublicBookingDeposit;
+}) {
+  const t = useTranslations('booking');
+  const { locale } = useLocaleSetting();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [copyNote, setCopyNote] = useState('');
+
+  const expiresMs = deposit.expiresAt ? Date.parse(deposit.expiresAt) : NaN;
+  const remainingMs = Number.isFinite(expiresMs) ? Math.max(0, expiresMs - nowMs) : 0;
+  const timerActive = bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && remainingMs > 0;
+
+  useEffect(() => {
+    if (!timerActive) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [timerActive]);
+
+  const handleCopy = async (value: string, key: 'copiedAccount' | 'copiedAmount' | 'copiedCode') => {
+    const ok = await copyTextToClipboard(value);
+    setCopyNote(ok ? t(`deposit.${key}`) : t('deposit.copyFailed'));
+  };
+
+  const currency = deposit.currency || 'VND';
+  const amountLabel = deposit.amount ? formatMoney(deposit.amount, locale, currency) : '';
+  const isPaid = deposit.status === 'paid';
+  const isLateReceived = deposit.status === 'late_received';
+  const isRefundMarked = deposit.status === 'refund_marked';
+  const hasPartial = deposit.hasPartialCollection === true;
+  const isExpired =
+    !isLateReceived &&
+    !isRefundMarked &&
+    (bookingStatus === 'deposit_expired' ||
+      deposit.status === 'expired' ||
+      (!hasPartial && bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && Number.isFinite(expiresMs) && remainingMs <= 0));
+  const isProposedOrPaidIntent =
+    !isPaid &&
+    !isLateReceived &&
+    !isRefundMarked &&
+    !isExpired &&
+    bookingStatus === 'awaiting_deposit' &&
+    (deposit.status === 'proposed' || deposit.paymentCollection?.status === 'paid');
+  const isPartialOnly = !isPaid && !isLateReceived && !isRefundMarked && !isExpired && bookingStatus === 'awaiting_deposit' && !isProposedOrPaidIntent && hasPartial;
+  const isAwaitingConfirm = isProposedOrPaidIntent;
+
+  const canPay = bookingStatus === 'awaiting_deposit' && deposit.status === 'pending' && !isExpired && !isAwaitingConfirm && !hasPartial && !isLateReceived && !isRefundMarked;
+  const pc = canPay ? deposit.paymentCollection : null;
+  const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
+  const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
+  const showPc = Boolean(canPay && pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl));
+  const vietQr = canPay ? deposit.vietQr : null;
+  const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
+  const showVietQr = Boolean(canPay && !showPc && vietQr && vietQr.status === 'pending' && vietQrSvg?.ok);
+  const showBankFallback = Boolean(canPay && !showPc && !showVietQr && (deposit.bankNote || deposit.paymentCode));
+  const plainAmount = deposit.amount ? deposit.amount.replace(/\.0+$/, '') : null;
+
+  return (
+    <section
+      className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+      aria-label={t('deposit.title')}
+      data-testid="public-booking-deposit-panel"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold text-foreground">{t('deposit.title')}</h2>
+          <Badge
+            variant={isPaid ? 'success' : isExpired || isRefundMarked ? 'outline' : 'warning'}
+            data-testid="public-booking-deposit-status"
+          >
+            {isPaid
+              ? t('deposit.statusPaid')
+              : isLateReceived
+                ? t('deposit.statusLateReceived')
+                : isRefundMarked
+                  ? t('deposit.statusRefundMarked')
+                  : isExpired
+                    ? t('deposit.statusExpired')
+                    : isPartialOnly
+                      ? t('deposit.statusPartial')
+                      : isAwaitingConfirm
+                        ? t('deposit.statusProposed')
+                        : t('deposit.statusPending')}
+          </Badge>
+        </div>
+        {amountLabel && (
+          <span className="text-base font-semibold tabular-nums text-foreground" data-testid="public-booking-deposit-amount">
+            {amountLabel}
+          </span>
+        )}
+      </div>
+
+      {timerActive && (
+        <p className="text-xs font-medium text-muted-foreground tabular-nums" data-testid="public-booking-deposit-countdown">
+          {t('deposit.holdCountdown', { time: formatCountdown(remainingMs) })}
+        </p>
+      )}
+
+      {isPaid && (
+        <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-paid">
+          {t('deposit.paidMessage')}
+        </p>
+      )}
+
+      {isAwaitingConfirm && (
+        <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-awaiting-confirm">
+          {t('deposit.proposedMessage')}
+        </p>
+      )}
+
+      {isPartialOnly && (
+        <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-partial">
+          {t('deposit.partialMessage')}
+        </p>
+      )}
+
+      {isLateReceived && (
+        <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-late-received">
+          {t('deposit.lateReceivedMessage')}
+        </p>
+      )}
+
+      {isRefundMarked && (
+        <p className="text-sm text-foreground" role="status" data-testid="public-booking-deposit-refund-marked">
+          {t('deposit.refundMarkedMessage')}
+        </p>
+      )}
+
+      {isExpired && (
+        <p className="text-sm text-muted-foreground" role="alert" data-testid="public-booking-deposit-expired">
+          {t('deposit.expiredMessage')}
+        </p>
+      )}
+
+      {canPay && (
+        <div className="space-y-3" data-testid="public-booking-deposit-pay">
+          <p className="text-xs text-muted-foreground">{t('deposit.payHint')}</p>
+
+          {showPc && pc && (
+            <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-background p-4 sm:flex-row sm:items-start" data-testid="public-booking-deposit-tingee">
+              {pcQrSvg && pcQrSvg.ok && (
+                <div className="w-fit rounded-md border border-border bg-image-surface p-2 text-foreground dark:text-background">
+                  <svg viewBox={pcQrSvg.viewBox} className="h-44 w-44" role="img" aria-label={t('deposit.qrAria')} shapeRendering="crispEdges">
+                    <path d={pcQrSvg.d} fill="currentColor" />
+                  </svg>
+                </div>
+              )}
+              <div className="w-full space-y-2 text-xs">
+                {pc.bankCode && (
+                  <p className="text-muted-foreground">
+                    {t('deposit.bankLabel')}: <span className="font-medium text-foreground">{pc.bankCode}</span>
+                  </p>
+                )}
+                {pc.virtualAccountNumber && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-sm font-medium text-foreground">{pc.virtualAccountNumber}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => void handleCopy(pc.virtualAccountNumber as string, 'copiedAccount')}
+                      data-testid="public-deposit-copy-account"
+                    >
+                      {t('deposit.copyAccount')}
+                    </Button>
+                  </div>
+                )}
+                {pcPayUrl && (
+                  <a
+                    href={pcPayUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center font-medium text-link underline ${PHONE_TARGET}`}
+                  >
+                    {t('deposit.openPayLink')}
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+
+          {showVietQr && vietQr && vietQrSvg && vietQrSvg.ok && (
+            <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-background p-4 sm:flex-row sm:items-start" data-testid="public-booking-deposit-vietqr">
+              <div className="w-fit rounded-md border border-border bg-image-surface p-2 text-foreground dark:text-background">
+                <svg viewBox={vietQrSvg.viewBox} className="h-44 w-44" role="img" aria-label={t('deposit.qrAria')} shapeRendering="crispEdges">
+                  <path d={vietQrSvg.d} fill="currentColor" />
+                </svg>
+              </div>
+              <div className="w-full space-y-2 text-xs">
+                {vietQr.bankCode && (
+                  <p className="text-muted-foreground">
+                    {t('deposit.bankLabel')}: <span className="font-medium text-foreground">{vietQr.bankCode}</span>
+                  </p>
+                )}
+                {vietQr.accountNumber && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-sm font-medium text-foreground">{vietQr.accountNumber}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => void handleCopy(vietQr.accountNumber as string, 'copiedAccount')}
+                      data-testid="public-deposit-copy-account"
+                    >
+                      {t('deposit.copyAccount')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {showBankFallback && deposit.bankNote && (
+            <div className="whitespace-pre-line rounded-lg border border-border bg-background p-3 text-xs text-foreground" data-testid="public-booking-deposit-bank-note">
+              {deposit.bankNote}
+            </div>
+          )}
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            {plainAmount && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <p className="text-muted-foreground">{t('deposit.amountLabel')}</p>
+                  <p className="font-semibold tabular-nums text-foreground">{amountLabel}</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  onClick={() => void handleCopy(plainAmount, 'copiedAmount')}
+                  data-testid="public-deposit-copy-amount"
+                >
+                  {t('deposit.copyAmount')}
+                </Button>
+              </div>
+            )}
+            {deposit.paymentCode && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <p className="text-muted-foreground">{t('deposit.memoLabel')}</p>
+                  <p className="font-mono font-semibold text-foreground" data-testid="public-deposit-memo">
+                    {deposit.paymentCode}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  onClick={() => void handleCopy(deposit.paymentCode as string, 'copiedCode')}
+                  data-testid="public-deposit-copy-code"
+                >
+                  {t('deposit.copyCode')}
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {copyNote && (
+            <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="public-deposit-copy-status">
+              {copyNote}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 async function call<T>(path: string, init?: RequestInit): Promise<T | null> {
   const res = await fetch(apiUrl(path), { credentials: 'omit', referrerPolicy: 'no-referrer', ...init });
@@ -161,7 +464,20 @@ function Followed({ path, token, when, onAgain }: { path: string; token: string;
   const status = useQuery({
     queryKey: ['booking-status', path, token],
     queryFn: () => post<BookingStatus>(path, { token }),
-    refetchInterval: (q) => (q.state.data?.status === 'pending' && Date.now() - since < POLL_FOR_MS ? POLL_MS : false),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      if (!data) return false;
+      if (data.status === 'pending' && Date.now() - since < POLL_FOR_MS) return POLL_MS;
+      if (data.status === 'awaiting_deposit') {
+        const exp = data.deposit?.expiresAt ? Date.parse(data.deposit.expiresAt) : NaN;
+        // Keep polling for up to 6 minutes past local expiry so the 5-minute expiry sweep or a late-arriving
+        // payment match updates the page automatically without stranding the visitor.
+        if (!Number.isFinite(exp) || exp + 6 * 60_000 > Date.now() || data.deposit?.status === 'proposed') {
+          return DEPOSIT_POLL_MS;
+        }
+      }
+      return false;
+    },
   });
   const s = status.data;
   if (status.error) return <RetryError error={status.error} onRetry={() => void status.refetch()} />;
@@ -175,11 +491,40 @@ function Followed({ path, token, when, onAgain }: { path: string; token: string;
       </p>
     );
   }
+  if (s.status === 'awaiting_deposit') {
+    return (
+      <div className="space-y-3" role="status">
+        <div className="space-y-1">
+          <p className="font-medium text-foreground">{t('deposit.slotHeldTitle')}</p>
+          <p className="text-sm text-muted-foreground">{t('confirmedAt', { when })}</p>
+        </div>
+        {s.deposit && <PublicBookingDepositPanel bookingStatus={s.status} deposit={s.deposit} />}
+      </div>
+    );
+  }
+  if (s.status === 'deposit_expired' || s.status === 'cancelled') {
+    const hasLatePayment = s.deposit?.status === 'late_received' || s.deposit?.status === 'refund_marked';
+    return (
+      <div className="space-y-3" role={hasLatePayment ? 'status' : 'alert'}>
+        {hasLatePayment && s.deposit ? (
+          <PublicBookingDepositPanel bookingStatus={s.status} deposit={s.deposit} />
+        ) : (
+          <p className="text-sm text-foreground">{s.status === 'cancelled' ? t('manage.isCancelled') : t('deposit.expiredMessage')}</p>
+        )}
+        <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} onClick={onAgain}>
+          {t('pickAnother')}
+        </Button>
+      </div>
+    );
+  }
   if (s.status === 'confirmed') {
     return (
-      <div className="space-y-1" role="status">
-        <p className="font-medium text-foreground">{t('confirmed')}</p>
-        <p className="text-sm text-muted-foreground">{t('confirmedAt', { when })}</p>
+      <div className="space-y-3" role="status">
+        <div className="space-y-1">
+          <p className="font-medium text-foreground">{t('confirmed')}</p>
+          <p className="text-sm text-muted-foreground">{t('confirmedAt', { when })}</p>
+        </div>
+        {s.deposit && s.deposit.status === 'paid' && <PublicBookingDepositPanel bookingStatus={s.status} deposit={s.deposit} />}
       </div>
     );
   }
@@ -203,7 +548,18 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
   const view = useQuery({
     queryKey: ['booking-manage', path, token],
     queryFn: () => post<BookingManage>(path, { manage: token }),
-    refetchInterval: (q) => (asked && q.state.data?.requestId === asked && q.state.data?.outcome === null && Date.now() - since < POLL_FOR_MS ? POLL_MS : false),
+    refetchInterval: (q) => {
+      if (asked && q.state.data?.requestId === asked && q.state.data?.outcome === null && Date.now() - since < POLL_FOR_MS) {
+        return POLL_MS;
+      }
+      if (q.state.data?.status === 'awaiting_deposit') {
+        const exp = q.state.data.deposit?.expiresAt ? Date.parse(q.state.data.deposit.expiresAt) : NaN;
+        if (!Number.isFinite(exp) || exp + 6 * 60_000 > Date.now() || q.state.data.deposit?.status === 'proposed') {
+          return DEPOSIT_POLL_MS;
+        }
+      }
+      return false;
+    },
   });
   const ask = useMutation({
     mutationFn: (body: Record<string, unknown>) => post<{ requestId: string }>(path, { manage: token, ...body }),
@@ -259,6 +615,13 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
     );
   } else if (b.status === 'cancelled') {
     body = <p className="text-sm text-muted-foreground">{t('manage.isCancelled')}</p>;
+  } else if (b.status === 'deposit_expired') {
+    body =
+      b.deposit && (b.deposit.status === 'late_received' || b.deposit.status === 'refund_marked') ? null : (
+        <p className="text-sm text-muted-foreground">{t('deposit.expiredMessage')}</p>
+      );
+  } else if (b.status === 'awaiting_deposit') {
+    body = <p className="text-sm text-muted-foreground">{t('deposit.slotHeldTitle')}</p>;
   } else if (!b.usable) {
     body = <p className="text-sm text-muted-foreground">{t('manage.used')}</p>;
   } else if (mode === 'cancel') {
@@ -286,6 +649,8 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
       </div>
     );
   } else {
+    const canMove = b.eventType.active && b.status === 'confirmed';
+    const canCancel = b.status === 'confirmed';
     body = (
       <div className="space-y-2">
         {answered === 'taken' || answered === 'unavailable' ? (
@@ -294,16 +659,18 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
           </p>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          {b.eventType.active ? (
-            <Button type="button" variant="outline" onClick={() => setMode('move')}>
+          {canMove ? (
+            <Button type="button" variant="outline" className={PHONE_TARGET} onClick={() => setMode('move')}>
               {t('manage.move')}
             </Button>
           ) : null}
-          <Button type="button" variant="outline" onClick={() => setMode('cancel')}>
-            {t('manage.cancel')}
-          </Button>
+          {canCancel ? (
+            <Button type="button" variant="outline" className={PHONE_TARGET} onClick={() => setMode('cancel')}>
+              {t('manage.cancel')}
+            </Button>
+          ) : null}
         </div>
-        {!b.eventType.active ? <p className="text-sm text-muted-foreground">{t('manage.noMove')}</p> : null}
+        {b.status === 'confirmed' && !b.eventType.active ? <p className="text-sm text-muted-foreground">{t('manage.noMove')}</p> : null}
       </div>
     );
   }
@@ -319,6 +686,9 @@ function Manage({ path, token, zone }: { path: string; token: string; zone: stri
       <Card className="block space-y-3 p-4">
         <p className="text-sm font-medium text-foreground">{t('manage.title')}</p>
         <p className="text-sm text-foreground">{t('manage.when', { when })}</p>
+        {b.deposit && b.deposit.status !== 'none' && (
+          <PublicBookingDepositPanel bookingStatus={b.status} deposit={b.deposit} />
+        )}
         {body}
         {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
       </Card>
@@ -489,6 +859,18 @@ function Book({ path, zone }: { path: string; zone: string }) {
         <p className="text-sm text-muted-foreground">
           {t('minutes', { count: String(eventType.durationMin) })} · {t(`locations.${eventType.locationKind}`)}
         </p>
+        {eventType.depositRequired && eventType.depositAmount && (
+          <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="booking-page-deposit-notice">
+            <Badge variant="warning">
+              {t('deposit.requiredBadge', {
+                amount: formatMoney(eventType.depositAmount, locale, eventType.depositCurrency || 'VND'),
+              })}
+            </Badge>
+            {eventType.depositHoldMinutes ? (
+              <span>{t('deposit.holdMinutesNotice', { minutes: String(eventType.depositHoldMinutes) })}</span>
+            ) : null}
+          </p>
+        )}
         {eventType.description && <p className="mt-2 whitespace-pre-line text-sm text-foreground">{eventType.description}</p>}
       </header>
       <Card className="block p-4">
