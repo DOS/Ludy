@@ -3029,7 +3029,8 @@ async function buildCommissionAttributionPlan(
     }
     const orderIdLower = order.orderId.toLowerCase();
     const isPriorMonthOrder = order.orderDate < periodStart;
-    const repUserId = order.ownerUserId ?? order.createdBy;
+    // Self-service landing-page orders have no deal owner by default; never credit the landing-page builder via createdBy (#12504).
+    const repUserId = order.ownerUserId ?? (order.sourceChannel === 'landing_page' ? null : order.createdBy);
     const emp = repUserId ? activeEmployeeByUserId.get(repUserId) : undefined;
     const planRow =
       explicitPlan ??

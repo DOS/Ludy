@@ -2214,6 +2214,7 @@ export const salesOrderCommissionFacts = defineQuery({
         'o.created_by',
         'o.order_date',
         'o.status',
+        'o.source_channel',
         'o.currency',
         'o.subtotal',
         'o.promo_discount_amount',
@@ -2260,8 +2261,8 @@ export const salesOrderCommissionFacts = defineQuery({
       );
     }
     q = input.includeCancelled
-      ? q.where('o.status', 'in', ['confirmed', 'cancelled'])
-      : q.where('o.status', '=', 'confirmed');
+      ? q.where('o.status', 'in', ['confirmed', 'cancelled']).where('o.confirmed_at', 'is not', null)
+      : q.where('o.status', '=', 'confirmed').where('o.confirmed_at', 'is not', null);
 
     const rows = await q
       .orderBy('o.order_date', 'asc')
@@ -2282,6 +2283,7 @@ export const salesOrderCommissionFacts = defineQuery({
         createdBy: r.created_by ?? null,
         orderDate: day(r.order_date),
         status: r.status as SalesOrderStatus,
+        sourceChannel: (r.source_channel as SalesOrderSourceChannel) ?? 'quote',
         currency: r.currency,
         subtotal: (netSubtotal.lessThan(0) ? money('0') : netSubtotal).toFixed(),
         vatAmount: r.vat_amount,

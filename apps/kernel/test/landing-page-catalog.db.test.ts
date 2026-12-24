@@ -461,12 +461,12 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     // Pending self-service orders MUST NOT appear in HR commission facts (even with includeCancelled: true)
     const pendingFactsNoCancel = await rt.query<{ items: Array<{ orderId: string }> }>(
       'crm.sales_order.commission_facts',
-      { includeCancelled: false },
+      { orderIds: [createdOrder.orderId], includeCancelled: false },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     const pendingFactsWithCancel = await rt.query<{ items: Array<{ orderId: string }> }>(
       'crm.sales_order.commission_facts',
-      { includeCancelled: true },
+      { orderIds: [createdOrder.orderId], includeCancelled: true },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     expect(pendingFactsNoCancel.items.some((i) => i.orderId === createdOrder.orderId)).toBe(false);
@@ -514,13 +514,15 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     );
     expect(confirmed.status).toBe('confirmed');
 
-    // Once confirmed, the order becomes eligible in crm.sales_order.commission_facts and WhatsApp send succeeds
-    const confirmedFacts = await rt.query<{ items: Array<{ orderId: string; status: string }> }>(
+    // Once confirmed, the order becomes eligible in crm.sales_order.commission_facts (with sourceChannel: 'landing_page') and WhatsApp send succeeds
+    const confirmedFacts = await rt.query<{ items: Array<{ orderId: string; status: string; sourceChannel?: string }> }>(
       'crm.sales_order.commission_facts',
-      { includeCancelled: true },
+      { orderIds: [createdOrder.orderId], includeCancelled: true },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
-    expect(confirmedFacts.items.find((i) => i.orderId === createdOrder.orderId)?.status).toBe('confirmed');
+    const fact = confirmedFacts.items.find((i) => i.orderId === createdOrder.orderId);
+    expect(fact?.status).toBe('confirmed');
+    expect(fact?.sourceChannel).toBe('landing_page');
 
     const queuedWa = await rt.execute<{ sendId: string; status: string }>(
       'crm.whatsapp.template_send',
