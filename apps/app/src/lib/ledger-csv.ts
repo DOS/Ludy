@@ -122,6 +122,7 @@ export interface AccountLedgerCsvLabels {
   turnoverRow: string;
   closingRow: string;
   reversalYes: string;
+  partialNotice?: string | undefined;
 }
 
 export interface PartiesCsvLabels {
@@ -290,8 +291,38 @@ function matchesTrialBalanceTokens(
 }
 
 /**
+ * Collects ancestor account codes that must stay visible when `hideZero` is enabled because
+ * at least one matching descendant has a non-zero closing balance (prevents un-netted subtotal inflation
+ * when offsetting sub-accounts sum to a zero-closing parent).
+ */
+function retainedZeroParentCodes<T extends LedgerTrialBalanceRow>(
+  matchedRows: readonly T[],
+  allRows: readonly T[],
+): Set<string> {
+  const parentByCode = new Map<string, string | null>();
+  for (const row of allRows) {
+    parentByCode.set(row.accountCode, row.parentCode);
+  }
+  const matchedCodes = new Set(matchedRows.map((row) => row.accountCode));
+  const keep = new Set<string>();
+  for (const row of matchedRows) {
+    if (isTrialBalanceRowZeroClosing(row)) continue;
+    const seen = new Set<string>([row.accountCode]);
+    let parent = row.parentCode;
+    while (parent !== null && !seen.has(parent)) {
+      if (matchedCodes.has(parent)) keep.add(parent);
+      seen.add(parent);
+      parent = parentByCode.get(parent) ?? null;
+    }
+  }
+  return keep;
+}
+
+/**
  * Filters Trial Balance rows by diacritic-insensitive account code/name search,
  * account-class filter, and optional hide-zero-closing-balance toggle.
+ * When `hideZero` is true, a zero-closing parent stays visible if any matching descendant
+ * has a non-zero closing balance so parent-netted totals remain accurate.
  */
 export function filterTrialBalanceRows<T extends LedgerTrialBalanceRow>(
   rows: readonly T[],
@@ -302,15 +333,18 @@ export function filterTrialBalanceRows<T extends LedgerTrialBalanceRow>(
   const hideZero = filters.hideZero ?? false;
   const tokens = parseSearchTokens(filters.query);
 
-  return rows.filter((row) => {
-    if (hideZero && isTrialBalanceRowZeroClosing(row)) return false;
+  const matched = rows.filter((row) => {
     if (accountClass !== 'all' && classifyTrialBalanceAccountClass(row, style) !== accountClass) return false;
     return matchesTrialBalanceTokens(row, tokens);
   });
+
+  if (!hideZero) return matched;
+  const keepParents = retainedZeroParentCodes(matched, rows);
+  return matched.filter((row) => !isTrialBalanceRowZeroClosing(row) || keepParents.has(row.accountCode));
 }
 
 /**
- * Computes per-class pill counts in a single O(n) pass for the active search query and hide-zero toggle.
+ * Computes per-class pill counts in a single pass consistent with `filterTrialBalanceRows`.
  */
 export function countTrialBalanceByClass(
   rows: readonly LedgerTrialBalanceRow[],
@@ -328,9 +362,11 @@ export function countTrialBalanceByClass(
     expense: 0,
   };
 
-  for (const row of rows) {
-    if (hideZero && isTrialBalanceRowZeroClosing(row)) continue;
-    if (!matchesTrialBalanceTokens(row, tokens)) continue;
+  const matched = rows.filter((row) => matchesTrialBalanceTokens(row, tokens));
+  const keepParents = hideZero ? retainedZeroParentCodes(matched, rows) : null;
+
+  for (const row of matched) {
+    if (hideZero && isTrialBalanceRowZeroClosing(row) && !keepParents?.has(row.accountCode)) continue;
     counts.all += 1;
     const cls = classifyTrialBalanceAccountClass(row, style);
     if (cls !== 'other') {
@@ -617,6 +653,24 @@ export function buildAccountLedgerCsv(
         isZeroDecimal(line.credit) ? '' : formatLedgerCsvDecimalCell(line.credit),
         formatLedgerCsvDecimalCell(line.balance),
         escapeLedgerCsvCell(line.reversal ? labels.reversalYes : ''),
+        escapeLedgerCsvCell(normalizedCurrency),
+      ].join(','),
+    );
+  }
+
+  if (labels.partialNotice) {
+    lines.push(
+      [
+        '',
+        '',
+        escapeLedgerCsvCell(labels.partialNotice),
+        escapeLedgerCsvCell(ledger.account.code),
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
         escapeLedgerCsvCell(normalizedCurrency),
       ].join(','),
     );

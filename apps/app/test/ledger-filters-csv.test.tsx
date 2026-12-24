@@ -57,6 +57,7 @@ const testState = vi.hoisted(() => ({
   orgPending: false,
   report: null as Record<string, unknown> | null,
   accountPage: null as Record<string, unknown> | null,
+  confirmDialogProps: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -104,7 +105,10 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
 }));
 
 vi.mock('../src/components/party-balance-confirmation-dialog.tsx', () => ({
-  PartyBalanceConfirmationDialog: () => null,
+  PartyBalanceConfirmationDialog: (props: Record<string, unknown>) => {
+    testState.confirmDialogProps.push(props);
+    return null;
+  },
 }));
 vi.mock('../src/components/period-lock.tsx', () => ({ PeriodLockPanel: () => null }));
 vi.mock('../src/components/year-archive.tsx', () => ({ YearArchivePanel: () => null }));
@@ -517,6 +521,57 @@ describe('ledger-csv pure filters, decimal.js math, and CSV hygiene (#12346)', (
       },
     ]);
     expect(bigTotals.closing).toBe('9007199254740993.3');
+
+    // Offsetting sub-accounts (1331 Dr 100, 1332 Cr 100 -> parent 133 nets to 0):
+    // hideZero keeps parent 133 visible so parent-netted closing totals remain 0/0 instead of inflating to 100/100.
+    const offsettingRows: LedgerTrialBalanceRow[] = [
+      {
+        accountCode: '133',
+        accountName: 'Thuế GTGT được khấu trừ',
+        parentCode: null,
+        level: 0,
+        openingDebit: '0',
+        openingCredit: '0',
+        debit: '100',
+        credit: '100',
+        closingDebit: '0',
+        closingCredit: '0',
+      },
+      {
+        accountCode: '1331',
+        accountName: 'Thuế GTGT hàng hóa',
+        parentCode: '133',
+        level: 1,
+        openingDebit: '0',
+        openingCredit: '0',
+        debit: '100',
+        credit: '0',
+        closingDebit: '100',
+        closingCredit: '0',
+      },
+      {
+        accountCode: '1332',
+        accountName: 'Thuế GTGT TSCĐ',
+        parentCode: '133',
+        level: 1,
+        openingDebit: '0',
+        openingCredit: '0',
+        debit: '0',
+        credit: '100',
+        closingDebit: '0',
+        closingCredit: '100',
+      },
+    ];
+    const filteredOffset = filterTrialBalanceRows(offsettingRows, { hideZero: true, style: 'vn' });
+    expect(filteredOffset.map((r) => r.accountCode)).toEqual(['133', '1331', '1332']);
+    expect(summarizeTrialBalanceTotals(filteredOffset, offsettingRows)).toEqual({
+      openingDebit: '0',
+      openingCredit: '0',
+      debit: '100',
+      credit: '100',
+      closingDebit: '0',
+      closingCredit: '0',
+    });
   });
 
   it('neutralizes raw and masked formula triggers (=, +, -, @, \\t, \\r), emits raw UTF-8 BOM + CRLF, and sanitizes filenames', () => {
@@ -582,10 +637,12 @@ describe('ledger-csv pure filters, decimal.js math, and CSV hygiene (#12346)', (
       turnoverRow: en.ledger.turnoverRow,
       closingRow: en.ledger.closingRow,
       reversalYes: en.ledger.csv.reversalYes,
+      partialNotice: 'Showing 2 of 5 lines',
     });
     expect(glCsv.startsWith(LEDGER_CSV_UTF8_BOM)).toBe(true);
     expect(glCsv).toContain('"\'+cmd|"" /C calc""!A0"');
     expect(glCsv).toContain('Opening balance');
+    expect(glCsv).toContain('Showing 2 of 5 lines');
     expect(glCsv).toContain('Closing balance');
 
     const partiesCsv = buildPartiesCsv(
@@ -730,6 +787,7 @@ describe('LedgerPage mounted DOM: filters, WCAG 2.5.3 Label in Name, CSV exports
     testState.legalEntityId = '0190a000-0000-7000-8000-000000000001';
     testState.search = { report: 'trialBalance', period: '2026-09' };
     testState.orgPending = false;
+    testState.confirmDialogProps = [];
     testState.org = { slug: 'vn-co', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' };
     testState.report = {
       period: { period: '2026-09', kind: 'month', from: '2026-09-01', to: '2026-09-30' },
@@ -910,6 +968,15 @@ describe('LedgerPage mounted DOM: filters, WCAG 2.5.3 Label in Name, CSV exports
       expect(glBtnEn.getAttribute('aria-label')?.startsWith('Export CSV')).toBe(true);
       expect(glBtnEn.getAttribute('aria-label')).toContain('2 of 5');
 
+      // Export partial account ledger CSV and verify explicit partial notice row inside the CSV.
+      await act(async () => {
+        clickNode(glBtnEn);
+        await flushDom();
+      });
+      expect(createdBlobs).toHaveLength(1);
+      const glPartialCsv = await createdBlobs[0]!.text();
+      expect(glPartialCsv).toContain('Showing 2 of 5 lines');
+
       await act(async () => {
         root.render(renderPage('vi'));
         await flushDom();
@@ -918,7 +985,23 @@ describe('LedgerPage mounted DOM: filters, WCAG 2.5.3 Label in Name, CSV exports
       expect(glBtnVi.textContent.trim()).toBe('Xuất CSV');
       expect(glBtnVi.getAttribute('aria-label')?.startsWith('Xuất CSV')).toBe(true);
 
-      // Parties tab on Global org (1100 / 2000 + Tax ID).
+      // VN Parties tab shows balance confirmation buttons passing '131' / '331'.
+      testState.search = { report: 'parties', period: '2026-09' };
+      await act(async () => {
+        root.render(renderPage('en', 'VND'));
+        await flushDom();
+      });
+      const vnConfirmBtn = rootNode.querySelectorAll('button').find((btn) =>
+        (btn.getAttribute('aria-label') ?? '').includes('Công ty TNHH Ánh Dương'),
+      );
+      expect(vnConfirmBtn).toBeDefined();
+      await act(async () => {
+        clickNode(vnConfirmBtn!);
+        await flushDom();
+      });
+      expect(testState.confirmDialogProps.at(-1)?.defaultAccountCode).toBe('131');
+
+      // Parties tab on Global org (1100 / 2000 + Tax ID): VN balance confirmation action is absent.
       testState.slug = 'global-co';
       testState.org = { slug: 'global-co', role: 'owner', localizationPack: 'global', baseCurrency: 'USD' };
       testState.report = {
@@ -943,6 +1026,10 @@ describe('LedgerPage mounted DOM: filters, WCAG 2.5.3 Label in Name, CSV exports
       });
       expect(rootNode.textContent).toContain('Accounts receivable (1100)');
       expect(rootNode.textContent).toContain('Accounts payable (2000)');
+      const globalConfirmBtn = rootNode.querySelectorAll('button').find((btn) =>
+        (btn.getAttribute('aria-label') ?? '').includes('Công ty TNHH Ánh Dương'),
+      );
+      expect(globalConfirmBtn).toBeUndefined();
 
       const partiesBtnEn = rootNode.querySelector('[data-testid="parties-export-csv"]')!;
       expect(partiesBtnEn.textContent.trim()).toBe('Export CSV');
@@ -959,8 +1046,8 @@ describe('LedgerPage mounted DOM: filters, WCAG 2.5.3 Label in Name, CSV exports
         clickNode(rootNode.querySelector('[data-testid="parties-export-csv"]')!);
         await flushDom();
       });
-      expect(createdBlobs).toHaveLength(1);
-      const csvText = await createdBlobs[0]!.text();
+      expect(createdBlobs).toHaveLength(2);
+      const csvText = await createdBlobs[1]!.text();
       expect(csvText).toContain('Tax ID');
       expect(csvText).toContain(',2000,');
       expect(csvText).toContain('Đoàn Minh Tuấn Logistics');

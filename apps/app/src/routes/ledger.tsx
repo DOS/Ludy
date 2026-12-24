@@ -152,6 +152,10 @@ function PartyTable({
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [confirmParty, setConfirmParty] = useState<{ id: string; name: string } | null>(null);
   const taxColLabel = isGlobalOrg ? t('columns.taxId') : t('columns.taxCode');
+  // Party balance confirmation currently supports Vietnam 131 / 331 ledgers only.
+  const confirmAccountCode: '131' | '331' | null =
+    accountCode === '131' || accountCode === '331' ? accountCode : null;
+  const showConfirm = canConfirm && confirmAccountCode !== null;
   if (ledger.rows.length === 0) {
     if (isFiltered) {
       return (
@@ -185,7 +189,7 @@ function PartyTable({
             t('columns.increase'),
             t('columns.decrease'),
             t('columns.closing'),
-            ...(canConfirm ? [''] : []),
+            ...(showConfirm ? [''] : []),
           ]}
           foot={
             <TableRow>
@@ -195,7 +199,7 @@ function PartyTable({
               <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(ledger.totals.increase)}</TableCell>
               <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(ledger.totals.decrease)}</TableCell>
               <TableCell data-label={t('columns.closing')} className={NUM}>{f.money(ledger.totals.closing)}</TableCell>
-              {canConfirm && <TableCell />}
+              {showConfirm && <TableCell />}
             </TableRow>
           }>
           {ledger.rows.map((row) => (
@@ -216,7 +220,7 @@ function PartyTable({
               <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(row.increase)}</TableCell>
               <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(row.decrease)}</TableCell>
               <TableCell data-label={t('columns.closing')} className={`${NUM} font-medium text-foreground`}>{f.money(row.closing)}</TableCell>
-              {canConfirm && (
+              {showConfirm && (
                 <TableCell className="text-right">
                   {row.partyId !== null && (
                     <Button
@@ -236,7 +240,7 @@ function PartyTable({
           ))}
         </DataTable>
       </div>
-      {confirmParty && (
+      {confirmParty && confirmAccountCode !== null && (
         <PartyBalanceConfirmationDialog
           open={confirmParty !== null}
           onOpenChange={(open) => {
@@ -245,7 +249,7 @@ function PartyTable({
           partyId={confirmParty.id}
           partyName={confirmParty.name}
           legalEntityId={legalEntityId}
-          defaultAccountCode={accountCode}
+          defaultAccountCode={confirmAccountCode}
           defaultFromDate={periodFrom}
           defaultAsOfDate={periodTo}
         />
@@ -315,6 +319,7 @@ function AccountLedger({
       turnoverRow: t('turnoverRow'),
       closingRow: t('closingRow'),
       reversalYes: t('csv.reversalYes'),
+      ...(isPartial ? { partialNotice: t('shown', { shown: String(ledger.lines.length), total: String(ledger.total) }) } : {}),
     });
     const filename = accountLedgerCsvFilename({
       orgSlug: slug,
