@@ -47,7 +47,7 @@ function isSessionActiveForScope(input: {
     return false;
   }
   if (typeof session?.state !== 'function' || typeof session?.boundUserId !== 'function') {
-    return true;
+    return false;
   }
   const st = session.state();
   const bound = session.boundUserId();
@@ -234,10 +234,13 @@ export function PostMeetingQuickFollowupBar(props: PostMeetingQuickFollowupBarPr
     if (!showApprovalsButton || !onOpenApprovals || approvalsTapLockedRef.current) return;
     if (!isSessionActiveForScope({ serverUrl, orgSlug, userId })) return;
     approvalsTapLockedRef.current = true;
-    onOpenApprovals();
-    queueMicrotask(() => {
-      approvalsTapLockedRef.current = false;
-    });
+    try {
+      onOpenApprovals();
+    } finally {
+      queueMicrotask(() => {
+        approvalsTapLockedRef.current = false;
+      });
+    }
   }
 
   return (

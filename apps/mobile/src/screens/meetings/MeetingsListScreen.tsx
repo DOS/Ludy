@@ -2136,6 +2136,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         />
       ) : null}
       <PreMeetingBriefSheet
+        key={`pre-brief-sheet:${serverUrl}:${orgSlug}:${userId ?? ''}`}
         visible={briefSheetEvent !== null && !isBlocked}
         event={briefSheetEvent}
         serverUrl={serverUrl}

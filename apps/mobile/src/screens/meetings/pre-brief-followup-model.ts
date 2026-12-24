@@ -31,10 +31,24 @@ const UUID_RE =
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
 const URL_RES: readonly RegExp[] = [
   /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>]*/gi,
-  /\b(?:[a-z0-9-]+\.)+(?:com|net|org|vn|io|me|us|app|dev|ai|co|so|ly|gl|link|info|test)(?::\d+)?[/?#][^\s<>]*/g,
-  /\/api\/[^\s<>]*/g,
+  /\b(?:[a-z0-9-]+\.)+(?:com|net|org|vn|io|me|us|app|dev|ai|co|so|ly|gl|link|info|test)(?::\d+)?[/?#][^\s<>]*/gi,
+  /\/api\/[^\s<>]*/gi,
 ];
 const PHONE_LIKE_RE = /\+?\d[\d\s().-]{7,}\d/;
+
+const CACHE_MATCH_STOP_WORDS = new Set<string>([
+  'cong', 'ty', 'tnhh', 'cp', 'co', 'phan', 'mtv', 'tm', 'dv', 'xnk', 'cty',
+  'hop', 'cuoc', 'buoi', 'voi', 'cua', 'cho', 've', 'va', 'cac', 'tai', 'tu', 'den',
+  'khach', 'hang', 'doi', 'tac', 'kh', 'nhom', 'phong', 'ban', 'du', 'an',
+  'tuan', 'thang', 'quy', 'nam', 'ngay', 'sang', 'chieu', 'toi', 'dau', 'cuoi',
+  'dinh', 'ky', 'danh', 'gia', 'trao', 'lam', 'viec', 'noi', 'bo', 'chot', 'bao',
+  'trien', 'khai', 'ke', 'hoach', 'tong', 'ket', 'cap', 'nhat', 'nhanh',
+  'meeting', 'call', 'sync', 'weekly', 'monthly', 'daily', 'quarterly', 'review',
+  'check', 'checkin', 'followup', 'follow', 'up', 'update', 'planning', 'kickoff',
+  'intro', 'demo', 'pitch', 'with', 'for', 'and', 'the', 'from', 'about', 'team',
+  'client', 'customer', 'partner', 'project', 'company', 'corp', 'corporation',
+  'ltd', 'limited', 'inc', 'llc', 'jsc', 'group',
+]);
 
 export interface PreMeetingBriefDealRow {
   title: string;
@@ -68,7 +82,7 @@ export interface PreMeetingBriefViewModel {
 export interface PreMeetingRecordCtaState {
   canRecord: boolean;
   disabled: boolean;
-  reason: 'viewer' | 'recording-active' | 'pending-upload' | 'already-recorded' | null;
+  reason: 'viewer' | 'recording-active' | 'offline' | 'pending-upload' | 'already-recorded' | null;
 }
 
 export type PostMeetingFollowupGate =
@@ -185,14 +199,31 @@ export function foldTextForCacheMatch(raw: string): string {
   return out.toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
-function extractMatchTokens(raw: string | null | undefined): string[] {
+function extractAllWordTokensSet(raw: string | null | undefined): Set<string> {
+  const words = new Set<string>();
+  if (!raw) return words;
+  const folded = foldTextForCacheMatch(raw);
+  if (folded.length === 0) return words;
+  for (const part of folded.split(/[^a-z0-9]+/)) {
+    const token = part.trim();
+    if (token.length >= 2) words.add(token);
+  }
+  return words;
+}
+
+function extractDistinctiveMatchTokens(raw: string | null | undefined): string[] {
   if (!raw) return [];
   const folded = foldTextForCacheMatch(raw);
   if (folded.length === 0) return [];
-  return folded
-    .split(/[^a-z0-9]+/)
-    .map((token) => token.trim())
-    .filter((token) => token.length >= 2);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of folded.split(/[^a-z0-9]+/)) {
+    const token = part.trim();
+    if (token.length < 2 || CACHE_MATCH_STOP_WORDS.has(token) || seen.has(token)) continue;
+    seen.add(token);
+    out.push(token);
+  }
+  return out;
 }
 
 function sliceCodePointsSafe(text: string, maxCodePoints: number): string {
@@ -239,7 +270,7 @@ export function buildPreMeetingBriefFromFacts(input: {
     : null;
   const previousMeetingDateDisplay = facts.previous
     ? sanitizeBriefOrFollowupLine(
-        formatIsoDayForLocale(facts.previous.startedAt.slice(0, 10), localeKey),
+        formatIsoDayForLocale(facts.previous.startedAt, localeKey),
       ) || null
     : null;
 
@@ -328,20 +359,27 @@ function detailSortTimestamp(detail: CachedMeetingDetail): number {
   return Number.isFinite(parsed) ? parsed : detail.cachedAt;
 }
 
-function detailMatchesTokens(detail: CachedMeetingDetail, tokens: readonly string[]): boolean {
+function detailMatchesTokens(
+  detail: CachedMeetingDetail,
+  tokens: readonly string[],
+  requireMinLengthIfSingle: boolean,
+): boolean {
   if (tokens.length === 0) return false;
-  const haystack = foldTextForCacheMatch(
+  if (requireMinLengthIfSingle && tokens.length === 1 && (tokens[0]?.length ?? 0) < 4) {
+    return false;
+  }
+  const haystackWords = extractAllWordTokensSet(
     `${detail.meeting.title} ${detail.meeting.place ?? ''}`,
   );
-  if (haystack.length === 0) return false;
-  return tokens.some((token) => haystack.includes(token));
+  if (haystackWords.size === 0) return false;
+  return tokens.every((token) => haystackWords.has(token));
 }
 
 /**
  * Offline / party-selection fallback built strictly from cached published minutes in `meetingsCache`.
  * ADR-0047 invariant: NEVER reads `results.draft` or `stage === 'draft'` action items.
- * Privacy invariant: only pulls decisions/actions from cached meetings matching the selected
- * customer name or event title tokens so unrelated meetings are never mixed in.
+ * Privacy invariant: drops generic business/meeting stop words and requires whole-word matching of
+ * every distinctive customer (or event-title) token so unrelated meetings are never mixed in.
  */
 export function buildOfflinePreMeetingBriefFromCache(input: {
   snapshot: CachedMeetingsSnapshot | null | undefined;
@@ -373,9 +411,12 @@ export function buildOfflinePreMeetingBriefFromCache(input: {
     return emptyResult;
   }
 
-  const customerTokens = extractMatchTokens(cleanCustomer);
-  const titleTokens = extractMatchTokens(input.eventTitle);
-  const searchTokens = customerTokens.length > 0 ? customerTokens : titleTokens;
+  // When a customer name is explicitly specified, never fall back to eventTitle if no distinctive
+  // customer tokens remain (prevents matching a different customer through shared title words).
+  const usingCustomerTokens = cleanCustomer !== null;
+  const searchTokens = usingCustomerTokens
+    ? extractDistinctiveMatchTokens(cleanCustomer)
+    : extractDistinctiveMatchTokens(input.eventTitle);
   if (searchTokens.length === 0) {
     return emptyResult;
   }
@@ -385,7 +426,10 @@ export function buildOfflinePreMeetingBriefFromCache(input: {
       if (!entry.results) return false;
       const hasPublishedDecisions = (entry.results.published?.decisions.length ?? 0) > 0;
       const hasPublishedOpenItems = entry.results.items.some(isOpenPublishedActionItem);
-      return (hasPublishedDecisions || hasPublishedOpenItems) && detailMatchesTokens(entry, searchTokens);
+      return (
+        (hasPublishedDecisions || hasPublishedOpenItems) &&
+        detailMatchesTokens(entry, searchTokens, !usingCustomerTokens)
+      );
     })
     .sort((a, b) => detailSortTimestamp(b) - detailSortTimestamp(a));
 
@@ -419,7 +463,7 @@ export function buildOfflinePreMeetingBriefFromCache(input: {
   const omittedActions = Math.max(0, allActions.length - openActions.length);
 
   const prevTitle = sanitizeBriefOrFollowupLine(latest.meeting.title) || null;
-  const rawDate = (latest.meeting.startedAt ?? latest.meeting.createdAt).slice(0, 10);
+  const rawDate = latest.meeting.startedAt ?? latest.meeting.createdAt;
   const prevDate =
     sanitizeBriefOrFollowupLine(formatIsoDayForLocale(rawDate, localeKey)) || null;
 
@@ -453,6 +497,7 @@ export function buildOfflinePreMeetingBriefFromCache(input: {
 export function resolvePreMeetingRecordCtaState(input: {
   role: OrgRole;
   isRecordingActive: boolean;
+  isReadOnly?: boolean;
   isPendingUpload?: boolean;
   recordedMeetingId?: string | null;
 }): PreMeetingRecordCtaState {
@@ -461,6 +506,9 @@ export function resolvePreMeetingRecordCtaState(input: {
   }
   if (input.isRecordingActive) {
     return { canRecord: false, disabled: true, reason: 'recording-active' };
+  }
+  if (input.isReadOnly) {
+    return { canRecord: false, disabled: true, reason: 'offline' };
   }
   if (input.isPendingUpload) {
     return { canRecord: false, disabled: true, reason: 'pending-upload' };
@@ -592,6 +640,7 @@ export function buildPostMeetingQuickFollowup(input: {
     shareTitle: cleanTitle,
     decisionsCount: decisions.length,
     openActionsCount: openItems.length,
-    publishedTainted: published?.tainted === true,
+    publishedTainted:
+      published?.tainted === true || openItems.some((item) => item.tainted === true),
   };
 }

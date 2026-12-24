@@ -600,7 +600,7 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
     ).toBe('Họp quý 4 -OK');
     expect(
       scrubExternalShareLine(
-        `Liên hệ a@example.com https://ludy.vn/a?ticket=1 /api/meetings/${MEETING_1}/audio`,
+        `Liên hệ a@example.com https://ludy.vn/a?ticket=1 LUDY.VN/secret /API/meetings/${MEETING_1}/audio`,
       ),
     ).toBe('Liên hệ');
     expect(foldTextForCacheMatch('Công ty Đặng Minh Anh')).toBe('cong ty dang minh anh');
@@ -648,9 +648,44 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
     expect(unrelatedCustomer.customerName).toBe('Khách hàng Hoàn Toàn Khác');
     expect(unrelatedCustomer.decisions).toHaveLength(0);
     expect(unrelatedCustomer.openActions).toHaveLength(0);
+
+    // Must not leak through shared legal-entity words ("Công ty"), generic meeting words ("Họp"),
+    // or short substring matches ("An" inside "Anh"/"đánh").
+    const sharedPrefixCustomer = buildOfflinePreMeetingBriefFromCache({
+      snapshot,
+      customerName: 'Công ty ABC',
+      locale: 'vi',
+    });
+    expect(sharedPrefixCustomer.decisions).toHaveLength(0);
+    expect(sharedPrefixCustomer.openActions).toHaveLength(0);
+
+    const sharedMeetingTitle = buildOfflinePreMeetingBriefFromCache({
+      snapshot,
+      eventTitle: 'Họp tuần với Hoàng Long',
+      locale: 'vi',
+    });
+    expect(sharedMeetingTitle.decisions).toHaveLength(0);
+    expect(sharedMeetingTitle.openActions).toHaveLength(0);
+
+    const substringTrapCustomer = buildOfflinePreMeetingBriefFromCache({
+      snapshot,
+      customerName: 'An',
+      locale: 'vi',
+    });
+    expect(substringTrapCustomer.decisions).toHaveLength(0);
+    expect(substringTrapCustomer.openActions).toHaveLength(0);
+
+    const stopWordOnlyCustomer = buildOfflinePreMeetingBriefFromCache({
+      snapshot,
+      customerName: 'Công ty TNHH',
+      eventTitle: 'Họp đánh giá Công ty Minh Anh',
+      locale: 'vi',
+    });
+    expect(stopWordOnlyCustomer.decisions).toHaveLength(0);
+    expect(stopWordOnlyCustomer.openActions).toHaveLength(0);
   });
 
-  it('enforces viewer, active-recording, pending-upload, and already-recorded CTA guards', () => {
+  it('enforces viewer, active-recording, offline, pending-upload, and already-recorded CTA guards', () => {
     expect(resolvePreMeetingRecordCtaState({ role: 'viewer', isRecordingActive: false })).toEqual({
       canRecord: false,
       disabled: true,
@@ -660,6 +695,17 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
       canRecord: false,
       disabled: true,
       reason: 'recording-active',
+    });
+    expect(
+      resolvePreMeetingRecordCtaState({
+        role: 'member',
+        isRecordingActive: false,
+        isReadOnly: true,
+      }),
+    ).toEqual({
+      canRecord: false,
+      disabled: true,
+      reason: 'offline',
     });
     expect(
       resolvePreMeetingRecordCtaState({
@@ -718,7 +764,14 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
       title: `Họp tuần 52 (${MEETING_1})`,
       heldAtLabel: '24/12/2026 09:00',
       results: makePublishedResults({
-        published: { summary: 'Tóm tắt', decisions: manyDecisions, tainted: false },
+        published: {
+          id: MEETING_1,
+          feature: 'manual',
+          stage: 'published',
+          summary: 'Tóm tắt',
+          decisions: manyDecisions,
+          tainted: false,
+        },
         items: manyItems as unknown as MeetingResults['items'],
       }),
       locale: 'vi',
@@ -727,6 +780,33 @@ describe('pre-brief-followup-model pure logic (#12446)', () => {
     if (out.status !== 'ready') return;
     expect(out.decisionsCount).toBe(FOLLOWUP_MAX_DECISIONS);
     expect(out.openActionsCount).toBe(FOLLOWUP_MAX_OPEN_ACTIONS);
+    expect(out.publishedTainted).toBe(false);
+
+    const taintedItemRes = buildPostMeetingQuickFollowup({
+      title: 'Họp có mục AI',
+      heldAtLabel: '24/12/2026',
+      results: makePublishedResults({
+        published: {
+          id: MEETING_1,
+          feature: 'manual',
+          stage: 'published',
+          summary: 'Tóm tắt',
+          decisions: [],
+          tainted: false,
+        },
+        items: [
+          {
+            ...manyItems[0]!,
+            tainted: true,
+          },
+        ] as unknown as MeetingResults['items'],
+      }),
+      locale: 'vi',
+    });
+    expect(taintedItemRes.status).toBe('ready');
+    if (taintedItemRes.status === 'ready') {
+      expect(taintedItemRes.publishedTainted).toBe(true);
+    }
     expect(out.text).toContain('Theo sát sau họp: Họp tuần 52');
     expect(out.text).toContain('(+2 quyết định khác)');
     expect(out.text).toContain('(+2 việc cần làm khác)');
@@ -901,6 +981,27 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     });
     expect(findByType(tree, stubComponents.PrimaryButton)[0]?.props['disabled']).toBe(true);
 
+    // Offline read-only mode disables CTA and ignores stale cross-tenant cachedSnapshot
+    const otherOrgSnap = { ...makeCachedSnapshot(), orgSlug: 'other-org' };
+    tree = driver.render({
+      visible: true,
+      event: makeEvent(),
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: true,
+      isRecordingActive: false,
+      cachedSnapshot: otherOrgSnap,
+      onClose,
+      onRecordNow,
+    });
+    tree = await driver.settle();
+    expect(findByType(tree, stubComponents.PrimaryButton)[0]?.props['disabled']).toBe(true);
+    expect(collectAllText(tree)).toContain('Đang ngoại tuyến: không thể bắt đầu ghi âm mới.');
+    expect(collectAllText(tree).join(' ')).not.toContain('Chốt giá 150 triệu');
+
     // Viewer role disables CTA
     tree = driver.render({
       visible: true,
@@ -953,6 +1054,74 @@ describe('Component behavior: UpcomingMeetingsCard, PreMeetingBriefSheet, PreRec
     expect(Number(style['minHeight'])).toBeGreaterThanOrEqual(48);
     expect(Number(style['minWidth'])).toBeGreaterThanOrEqual(48);
     driver.unmount();
+  });
+
+  it('PreRecordBriefCard does not re-fetch brief.facts when typing in meetingTitle and PreMeetingBriefSheet ignores cachedSnapshot churn', async () => {
+    runtimeHarness.briefFactsMock.mockResolvedValue(makeFacts());
+    const cardDriver = createDriver(PreRecordBriefCard);
+    const baseCardProps = {
+      agendaId: AGENDA_1,
+      partyId: PARTY_1,
+      partyName: 'Công ty Minh Anh',
+      meetingTitle: 'Họp',
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member' as const,
+      locale: 'vi' as const,
+      isReadOnly: false,
+    };
+    cardDriver.render(baseCardProps);
+    await cardDriver.settle();
+    expect(runtimeHarness.briefFactsMock).toHaveBeenCalledTimes(1);
+
+    cardDriver.render({ ...baseCardProps, meetingTitle: 'Họp chốt Q4' });
+    await cardDriver.settle();
+    cardDriver.render({ ...baseCardProps, meetingTitle: 'Họp chốt Q4 với Minh Anh' });
+    await cardDriver.settle();
+    expect(runtimeHarness.briefFactsMock).toHaveBeenCalledTimes(1);
+    cardDriver.unmount();
+
+    runtimeHarness.briefFactsMock.mockClear();
+    const sheetDriver = createDriver(PreMeetingBriefSheet);
+    const event = makeEvent();
+    const onClose = vi.fn();
+    const onRecordNow = vi.fn();
+    sheetDriver.render({
+      visible: true,
+      event,
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      isRecordingActive: false,
+      cachedSnapshot: makeCachedSnapshot(),
+      onClose,
+      onRecordNow,
+    });
+    await sheetDriver.settle();
+    expect(runtimeHarness.briefFactsMock).toHaveBeenCalledTimes(1);
+
+    // Passing a refreshed snapshot reference must not re-fetch brief.facts
+    sheetDriver.render({
+      visible: true,
+      event,
+      serverUrl: SERVER,
+      orgSlug: ORG,
+      userId: USER_1,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      isRecordingActive: false,
+      cachedSnapshot: { ...makeCachedSnapshot(), cachedAt: Date.now() + 1000 },
+      onClose,
+      onRecordNow,
+    });
+    await sheetDriver.settle();
+    expect(runtimeHarness.briefFactsMock).toHaveBeenCalledTimes(1);
+    sheetDriver.unmount();
   });
 
   it('PostMeetingQuickFollowupBar gates drafts, shares/copies published recaps, hides approvals for viewer, and fences stale async callbacks', async () => {

@@ -5318,22 +5318,24 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 ) : null}
               </View>
 
-              <PostMeetingQuickFollowupBar
-                key={`quick-followup:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
-                meetingId={meetingId}
-                meetingTitle={meeting.title}
-                heldAtLabel={dateLabel || null}
-                results={results}
-                serverUrl={serverUrl}
-                orgSlug={orgSlug}
-                userId={userId}
-                role={role}
-                locale={locale}
-                isReadOnly={effectiveReadOnly}
-                accessRevoked={accessRevoked}
-                sharePort={activeSharePort}
-                onOpenApprovals={onOpenApprovals}
-              />
+              {!resultsRestricted ? (
+                <PostMeetingQuickFollowupBar
+                  key={`quick-followup:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  heldAtLabel={dateLabel || null}
+                  results={results}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  locale={locale}
+                  isReadOnly={effectiveReadOnly}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onOpenApprovals={onOpenApprovals}
+                />
+              ) : null}
 
               {!effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted ? (
                 <CatchUpCard

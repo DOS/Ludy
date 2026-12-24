@@ -37,7 +37,7 @@ function isSessionActiveForScope(input: {
     return false;
   }
   if (typeof session?.state !== 'function' || typeof session?.boundUserId !== 'function') {
-    return true;
+    return false;
   }
   const st = session.state();
   const bound = session.boundUserId();
@@ -52,6 +52,21 @@ function isSessionActiveForScope(input: {
 
 function readCacheEpoch(): number {
   return typeof meetingsCache?.epoch === 'function' ? meetingsCache.epoch() : 0;
+}
+
+function isSnapshotForScope(
+  snap: CachedMeetingsSnapshot | null | undefined,
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+): snap is CachedMeetingsSnapshot {
+  return Boolean(
+    snap &&
+      userId &&
+      snap.serverUrl === serverUrl &&
+      snap.orgSlug === orgSlug &&
+      snap.userId === userId,
+  );
 }
 
 function BriefSectionsContent(props: {
@@ -246,6 +261,8 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
   onCloseRef.current = onClose;
   const onScopeRevokedRef = useRef(onScopeRevoked);
   onScopeRevokedRef.current = onScopeRevoked;
+  const cachedSnapshotRef = useRef<CachedMeetingsSnapshot | null>(cachedSnapshot);
+  cachedSnapshotRef.current = cachedSnapshot;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -293,6 +310,14 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
       return;
     }
 
+    if (!isSessionActiveForScope({ serverUrl, orgSlug, userId })) {
+      setLoading(false);
+      setModel(null);
+      setOfflineFallback(false);
+      setLoadError(false);
+      return;
+    }
+
     const seq = seqRef.current;
     const startEpoch = readCacheEpoch();
     const activeScope = scopeRef.current;
@@ -305,10 +330,19 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
       isSessionActiveForScope({ serverUrl, orgSlug, userId });
 
     const loadOfflineFallback = async (markOffline: boolean) => {
-      let snap = cachedSnapshot;
+      const candidate = cachedSnapshotRef.current;
+      let snap: CachedMeetingsSnapshot | null = isSnapshotForScope(
+        candidate,
+        serverUrl,
+        orgSlug,
+        userId,
+      )
+        ? candidate
+        : null;
       if (!snap && userId && typeof meetingsCache?.load === 'function') {
         try {
-          snap = await meetingsCache.load(serverUrl, orgSlug, userId);
+          const loaded = await meetingsCache.load(serverUrl, orgSlug, userId);
+          snap = isSnapshotForScope(loaded, serverUrl, orgSlug, userId) ? loaded : null;
         } catch {
           snap = null;
         }
@@ -329,12 +363,6 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
     if (isReadOnly || role === 'viewer' || !agendaId) {
       setLoading(true);
       void loadOfflineFallback(isReadOnly);
-      return;
-    }
-
-    if (!isSessionActiveForScope({ serverUrl, orgSlug, userId })) {
-      setLoading(false);
-      setModel(null);
       return;
     }
 
@@ -387,7 +415,7 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
         setLoadError(true);
         setLoading(false);
       });
-  }, [visible, event, agendaId, serverUrl, orgSlug, userId, role, locale, isReadOnly, cachedSnapshot, client, retryToken]);
+  }, [visible, event, agendaId, serverUrl, orgSlug, userId, role, locale, isReadOnly, client, retryToken]);
 
   if (!visible || !event) return null;
 
@@ -398,19 +426,24 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
   const recordCta = resolvePreMeetingRecordCtaState({
     role,
     isRecordingActive,
+    isReadOnly,
     isPendingUpload,
     recordedMeetingId: event.meetingId,
   });
 
   function handleRecordPress() {
     if (recordCta.disabled || recordTapLockedRef.current || !event) return;
+    if (!isSessionActiveForScope({ serverUrl, orgSlug, userId })) return;
     recordTapLockedRef.current = true;
     const target = event;
-    onClose();
-    onRecordNow(target);
-    queueMicrotask(() => {
-      recordTapLockedRef.current = false;
-    });
+    try {
+      onClose();
+      onRecordNow(target);
+    } finally {
+      queueMicrotask(() => {
+        recordTapLockedRef.current = false;
+      });
+    }
   }
 
   return (
@@ -483,6 +516,8 @@ export function PreMeetingBriefSheet(props: PreMeetingBriefSheetProps) {
           <Body tone="muted">{preBriefText(locale, 'preBriefViewerReadOnly')}</Body>
         ) : recordCta.reason === 'recording-active' ? (
           <Body tone="muted">{preBriefText(locale, 'preBriefRecordingActiveHint')}</Body>
+        ) : recordCta.reason === 'offline' ? (
+          <Body tone="muted">{preBriefText(locale, 'preBriefOfflineRecordHint')}</Body>
         ) : recordCta.reason === 'pending-upload' ? (
           <Body tone="muted">{preBriefText(locale, 'preBriefPendingUploadHint')}</Body>
         ) : recordCta.reason === 'already-recorded' ? (
@@ -554,6 +589,13 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
   const seqRef = useRef(0);
+  const partyNameRef = useRef(partyName);
+  partyNameRef.current = partyName;
+  const meetingTitleRef = useRef(meetingTitle);
+  meetingTitleRef.current = meetingTitle;
+  // Only re-run cache lookup on partyName resolution when no agendaId is linked; never re-trigger
+  // live meetings.brief.facts or cache reads when the user types in the meeting title field.
+  const partyOnlyNameKey = validAgendaId ? '' : (partyName ?? '');
 
   useEffect(() => {
     mountedRef.current = true;
@@ -593,6 +635,14 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
       return;
     }
 
+    if (!isSessionActiveForScope({ serverUrl, orgSlug, userId })) {
+      setLoading(false);
+      setModel(null);
+      setOfflineFallback(false);
+      setLoadError(false);
+      return;
+    }
+
     const seq = seqRef.current;
     const startEpoch = readCacheEpoch();
     const activeScope = scopeRef.current;
@@ -608,7 +658,8 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
       let snap: CachedMeetingsSnapshot | null = null;
       if (userId && typeof meetingsCache?.load === 'function') {
         try {
-          snap = await meetingsCache.load(serverUrl, orgSlug, userId);
+          const loaded = await meetingsCache.load(serverUrl, orgSlug, userId);
+          snap = isSnapshotForScope(loaded, serverUrl, orgSlug, userId) ? loaded : null;
         } catch {
           snap = null;
         }
@@ -617,8 +668,8 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
       setModel(
         buildOfflinePreMeetingBriefFromCache({
           snapshot: snap,
-          eventTitle: meetingTitle,
-          customerName: partyName,
+          eventTitle: meetingTitleRef.current,
+          customerName: partyNameRef.current,
           locale,
         }),
       );
@@ -630,12 +681,6 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
     if (!validAgendaId || isReadOnly || role === 'viewer') {
       setLoading(true);
       void loadCacheFallback(isReadOnly);
-      return;
-    }
-
-    if (!isSessionActiveForScope({ serverUrl, orgSlug, userId })) {
-      setLoading(false);
-      setModel(null);
       return;
     }
 
@@ -662,7 +707,7 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
             buildPreMeetingBriefFromFacts({
               facts: outcome.value,
               locale,
-              fallbackCustomerName: partyName,
+              fallbackCustomerName: partyNameRef.current,
             }),
           );
           setOfflineFallback(false);
@@ -691,8 +736,7 @@ export function PreRecordBriefCard(props: PreRecordBriefCardProps) {
     active,
     validAgendaId,
     validPartyId,
-    partyName,
-    meetingTitle,
+    partyOnlyNameKey,
     serverUrl,
     orgSlug,
     userId,
