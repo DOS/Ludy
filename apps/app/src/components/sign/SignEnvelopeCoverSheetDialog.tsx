@@ -220,7 +220,7 @@ function SignEnvelopeCoverSheetDialogBody({
           <header className="space-y-2 border-b-2 border-border pb-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0 space-y-0.5">
-                <p className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                <p className="text-xs font-semibold text-muted-foreground">
                   {t('sheetKicker')}
                 </p>
                 {model.orgName ? (
@@ -271,7 +271,7 @@ function SignEnvelopeCoverSheetDialogBody({
 
           {/* Core filing metadata */}
           <section aria-label={t('metaSectionTitle')} className="space-y-2">
-            <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            <h3 className="text-xs font-semibold text-muted-foreground">
               {t('metaSectionTitle')}
             </h3>
             <dl
@@ -384,7 +384,7 @@ function SignEnvelopeCoverSheetDialogBody({
               className="space-y-2"
               data-testid="sign-cover-sheet-financials"
             >
-              <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <h3 className="text-xs font-semibold text-muted-foreground">
                 {t('financialsSectionTitle')}
               </h3>
               <dl className="grid grid-cols-1 gap-2.5 rounded-lg border border-border bg-muted/20 p-3 text-xs sm:grid-cols-2 print:grid-cols-2 print:bg-transparent print:p-2.5">
@@ -438,7 +438,7 @@ function SignEnvelopeCoverSheetDialogBody({
           {/* Signer status & timestamp table */}
           <section aria-label={t('signersSectionTitle')} className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <h3 className="text-xs font-semibold text-muted-foreground">
                 {t('signersSectionTitle')}
               </h3>
               <span className="text-xs text-muted-foreground tabular-nums">
@@ -503,7 +503,10 @@ function SignEnvelopeCoverSheetDialogBody({
                               ) : null}
                             </div>
                           </TableCell>
-                          <TableCell className="text-xs text-foreground tabular-nums">
+                          <TableCell
+                            className="text-xs text-foreground tabular-nums"
+                            data-testid={`sign-cover-sheet-signer-signed-at-${signer.id}`}
+                          >
                             {signer.signedAtLabel ??
                               (signer.signerRole !== 'cc' &&
                               (signer.status === 'waiting' ||
@@ -535,7 +538,7 @@ function SignEnvelopeCoverSheetDialogBody({
               data-testid="sign-cover-sheet-approved-summary"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {t('approvedSummaryTitle')}
                 </h3>
                 <Badge variant="outline">{t('approvedSummaryBadge')}</Badge>
@@ -570,7 +573,7 @@ function SignEnvelopeCoverSheetDialogBody({
           >
             <div className="min-w-0 flex-1 space-y-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
-                <h3 className="font-semibold tracking-wide text-muted-foreground uppercase">
+                <h3 className="font-semibold text-muted-foreground">
                   {t('integritySectionTitle')}
                 </h3>
                 {model.sha256Source ? (

@@ -523,8 +523,8 @@ describe('SignEnvelopeCoverSheetDialog SSR & wiring', () => {
       expect(html).toContain('data-testid="sign-cover-sheet-approved-summary"');
       expect(html).toContain(locale === 'vi' ? '120.000.000 VND' : '120,000,000 VND');
       expect(html).toContain(locale === 'vi' ? '36.000.000 VND' : '36,000,000 VND');
-      // CC recipient row must render neutral '-' instead of Pending / Chưa ký.
-      expect(html).not.toContain(locale === 'vi' ? '>Chưa ký<' : '>Pending<');
+      // CC recipient row must render neutral '-' in the signed-at cell instead of Pending / Chưa ký.
+      expect(html).toContain('data-testid="sign-cover-sheet-signer-signed-at-s-3">-</td>');
       expect(html).not.toMatch(DASH_RE);
     }
 
