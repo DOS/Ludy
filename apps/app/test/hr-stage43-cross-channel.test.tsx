@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 43 S43-5 (#12522, docs/plan/payroll.md section 45): web side of the cross-channel contract for Job & Pay
-// Changes. apps/mobile/test/hr-stage43-cross-channel.test.ts pins the same server watch ids and hrefs on mobile. The
-// drawer, the approval queue, the second factor and the timeline are mounted in hr-stage43-job-pay-changes.test.tsx.
+// Changes: the server's watch ids and hrefs open the right web view. The mobile side follows S43-4 (#12521). The drawer,
+// the approval queue, the second factor and the timeline are mounted in hr-stage43-job-pay-changes.test.tsx.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
