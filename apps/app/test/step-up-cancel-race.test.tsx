@@ -181,11 +181,11 @@ function makeGuidedStep3State(): HrPayrollGuidedStateResult {
       baselineRunId: null,
       baselineMonth: null,
       totals: {
-        gross: { current: '55000000', baseline: null, deltaAmount: null, deltaPercent: null },
-        net: { current: '46200000', baseline: null, deltaAmount: null, deltaPercent: null },
-        employerCost: { current: '66825000', baseline: null, deltaAmount: null, deltaPercent: null },
-        employeeInsurance: { current: '5775000', baseline: null, deltaAmount: null, deltaPercent: null },
-        pit: { current: '3025000', baseline: null, deltaAmount: null, deltaPercent: null },
+        gross: { current: '55000000', baseline: '0', deltaAmount: '55000000', deltaPercent: null },
+        net: { current: '46200000', baseline: '0', deltaAmount: '46200000', deltaPercent: null },
+        employerCost: { current: '66825000', baseline: '0', deltaAmount: '66825000', deltaPercent: null },
+        employeeInsurance: { current: '5775000', baseline: '0', deltaAmount: '5775000', deltaPercent: null },
+        pit: { current: '3025000', baseline: '0', deltaAmount: '3025000', deltaPercent: null },
       },
       headcount: {
         current: 2,
