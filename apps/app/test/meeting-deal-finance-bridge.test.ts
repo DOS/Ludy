@@ -345,6 +345,10 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
       ['Cam kết thanh toán 2 triệu bảng Anh', '2000000', 'GBP', true],
       ['Client will remit 5 million RUB', '5000000', 'RUB', true],
       ['Client will remit 5 million XOF', '5000000', 'XOF', true],
+      ['Client will pay RMB 5 million by 30/12/2026', '5000000', 'CNY', true],
+      ['Client will pay HK$5 million by 30/12/2026', '5000000', 'HKD', true],
+      ['Cam kết chuyển khoản 50 triệu đôla', '50000000', 'USD', true],
+      ['Client will pay XOF 5 million by 30/12/2026', '5000000', 'XOF', true],
     ] as const)('parses "%s" cleanly into exact decimal string %s %s', (text, expectedAmount, expectedCurrency, expectedNonVnd) => {
       const parsed = parseMeetingMoneyAmount(text);
       expect(parsed).toEqual({
@@ -465,17 +469,25 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
           decisions: [
             'Khách hàng không thanh toán 50 triệu trong tháng này',
             'Khách hàng không cam kết thanh toán 50 triệu',
+            'Khách chưa cam kết sẽ thanh toán 50 triệu',
+            'Khách không đồng ý sẽ chuyển khoản 50 triệu',
             'Khách không cần đặt cọc 50 triệu',
             'Bên mua chưa thanh toán 25.000.000 đ đợt 1',
             'Client cannot pay 500 USD until Q2',
+            'Client will not be able to pay by 30/12',
+            'Client won\u2019t pay by 30/12',
             'Client refused to wire 500 USD',
             'Customer has not agreed to pay 500 USD',
             'Customer will not transfer deposit before sign-off',
             'Khách đã chuyển khoản 50 triệu cho đợt 1',
+            'Khách đã chuyển 50 triệu tiền đặt cọc',
+            'Đã nhận 50 triệu tiền đặt cọc',
             'Đã nhận chuyển khoản 50 triệu từ khách',
             'Đợt 1 đã được thanh toán 50 triệu',
             'Client already paid 500 USD deposit',
             'Client paid a deposit of 500 USD',
+            'Bên em sẽ chuyển khoản 20 triệu cho nhà cung cấp',
+            'We will pay the vendor 500 USD next week',
             'Kế toán nhắc khách thanh toán 25.000.000 đ trước 30/12',
             'Nhắc chị Hoa chuyển khoản 50 triệu trước thứ Sáu',
             'Nhắc nợ khách hàng tuần tới',
@@ -586,6 +598,8 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
           decisions: [
             'Khách cam kết đặt cọc 30% giá trị hợp đồng 500 triệu trước 30/12/2026',
             'Với hợp đồng 500 triệu khách sẽ đặt cọc trước 30/12/2026',
+            'Gói ERP 500 triệu khách sẽ đặt cọc trước 30/12/2026',
+            'Hợp đồng ERP 500 triệu khách sẽ đặt cọc trước 30/12/2026',
             'Hợp đồng ký ngày 20/12/2026. Khách cam kết chuyển khoản 45 triệu trước 30/12/2026',
           ],
           tainted: false,
@@ -597,10 +611,12 @@ describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
         isRecorder: false,
         referenceDay: '2026-12-24',
       });
-      expect(out.promises).toHaveLength(3);
+      expect(out.promises).toHaveLength(5);
       expect(out.promises[0]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
       expect(out.promises[1]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
-      expect(out.promises[2]).toMatchObject({ amount: '45000000', currency: 'VND', dueDate: '2026-12-30' });
+      expect(out.promises[2]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(out.promises[3]).toMatchObject({ amount: null, dueDate: '2026-12-30' });
+      expect(out.promises[4]).toMatchObject({ amount: '45000000', currency: 'VND', dueDate: '2026-12-30' });
     });
 
     it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {

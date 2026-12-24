@@ -302,6 +302,7 @@ export function sanitizeBridgeText(raw: string | null | undefined, maxChars?: nu
 
 function normalizeAsciiCorpus(raw: string): string {
   return raw
+    .replace(/[\u2018\u2019\u02BC]/g, "'")
     .replace(/Đ/g, 'D')
     .replace(/đ/g, 'd')
     .normalize('NFD')
@@ -734,11 +735,17 @@ function currencyCodeFromToken(rawCurrency: string | undefined): string | null {
   if (trimmed === '¥') return 'JPY';
   if (trimmed === '₩') return 'KRW';
   if (trimmed === '฿') return 'THB';
+  if (trimmed === '₹') return 'INR';
+  if (trimmed === '₽') return 'RUB';
   const norm = normalizeAsciiCorpus(trimmed);
   if (norm === 'vnd' || norm === 'dong' || norm === 'd') return 'VND';
-  if (norm === 'usd' || norm === 'us$' || norm === 'do' || norm === 'do la' || norm === 'dollar' || norm === 'dollars') return 'USD';
+  if (norm === 'usd' || norm === 'us$' || norm === 'do' || norm === 'do la' || norm === 'dola' || norm === 'dollar' || norm === 'dollars') return 'USD';
   if (norm === 'eur' || norm === 'euro' || norm === 'euros') return 'EUR';
   if (norm === 'sgd' || norm === 's$') return 'SGD';
+  if (norm === 'hkd' || norm === 'hk$') return 'HKD';
+  if (norm === 'nzd' || norm === 'nz$') return 'NZD';
+  if (norm === 'twd' || norm === 'nt$' || norm === 'tw$') return 'TWD';
+  if (norm === 'cad' || norm === 'c$' || norm === 'ca$') return 'CAD';
   if (norm === 'jpy' || norm === 'yen') return 'JPY';
   if (norm === 'gbp' || norm === 'pound' || norm === 'pounds' || norm === 'bang anh' || norm === 'bang') return 'GBP';
   if (norm === 'aud' || norm === 'a$') return 'AUD';
@@ -753,10 +760,14 @@ function currencyCodeFromToken(rawCurrency: string | undefined): string | null {
 
 const NUMBER_CORE = '(?:\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,4})?|\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,4})?|\\d{1,3}(?:\\s\\d{3})+(?:[.,]\\d{1,4})?|\\d+(?:[.,]\\d{1,4})?)';
 const SCALE_UNIT_SRC = '(?:t[yỷỉi]|tri[eệ]u|ngh[iì]n|ng[aà]n|billion|million|bn|tr|k)';
+const SHARED_ISO_CURRENCY_SRC =
+  'usd|eur|sgd|jpy|gbp|aud|cny|rmb|krw|thb|cad|chf|hkd|twd|myr|idr|php|nzd|inr|sek|nok|dkk|aed|sar|rub|brl|pln|mxn|zar|try|kwd|qar|czk|huf|ils|clp|cop|pen|ars|lak|khr|mmk|bnd';
+const SHARED_SYMBOL_CURRENCY_SRC = 'us\\$|hk\\$|nz\\$|nt\\$|tw\\$|ca\\$|s\\$|a\\$|c\\$|₫|đ|\\$|€|£|¥|₩|฿|₹|₽';
 const SUFFIX_CURRENCY_SRC =
-  '(?:vn[dđ]|đ[oồ]ng|dong|nhân\\s+dân\\s+tệ|nhan\\s+dan\\s+te|tệ|bảng\\s+anh|bang\\s+anh|bảng|euros?|y[eê]n|pounds?|won|baht|dollars?|đô\\s+la|do\\s+la|đô|usd|eur|sgd|jpy|gbp|aud|cny|rmb|krw|thb|cad|chf|hkd|twd|myr|idr|php|nzd|inr|rub|brl|pln|mxn|zar|try|kwd|qar|czk|huf|ils|clp|cop|pen|ars|lak|khr|mmk|bnd|₫|đ|\\$|€|£|¥|₩|฿)';
-const PREFIX_CURRENCY_SRC =
-  '(?:us\\$|s\\$|a\\$|usd|eur|sgd|jpy|gbp|aud|cny|krw|thb|cad|chf|hkd|twd|rub|vnd|\\$|€|£|¥|₩|฿)';
+  `(?:vn[dđ]|đ[oồ]ng|dong|nhân\\s+dân\\s+tệ|nhan\\s+dan\\s+te|tệ|bảng\\s+anh|bang\\s+anh|bảng|euros?|y[eê]n|pounds?|won|baht|dollars?|đô\\s*la|do\\s*la|đô|${SHARED_ISO_CURRENCY_SRC}|${SHARED_SYMBOL_CURRENCY_SRC})`;
+const PREFIX_CURRENCY_SRC = `(?:vn[dđ]|${SHARED_ISO_CURRENCY_SRC}|${SHARED_SYMBOL_CURRENCY_SRC})`;
+const PRECEDING_UNKNOWN_ISO_RE = /(?:^|[\s(,;:-])([A-Z]{3})\s*$/u;
+const PRECEDING_CURRENCY_SYM_RE = /([A-Z]{0,2}[$€£¥₩฿₹₽])\s*$/u;
 const NOT_LETTER_AFTER = '(?![a-zA-Z\\u00C0-\\u024F\\u1E00-\\u1EFF])';
 const NOT_NUM_CONT_AFTER = '(?!\\d|[.,]\\d|\\/(?=\\d))';
 
@@ -977,6 +988,21 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
       }
     }
 
+    // Check for any preceding unknown 3-letter ISO code or currency symbol before a scaled amount (e.g. "XOF 5 million", "R$5 million")
+    // so unrecognized foreign prefixes never default to VND.
+    if (!rawCur && rawScale) {
+      const prefixSlice = text.slice(Math.max(0, idx - 12), idx);
+      const prevIso = PRECEDING_UNKNOWN_ISO_RE.exec(prefixSlice);
+      if (prevIso?.[1] && !NON_CURRENCY_UPPER_ACRONYMS.has(prevIso[1])) {
+        rawCur = prevIso[1];
+      } else {
+        const prevSym = PRECEDING_CURRENCY_SYM_RE.exec(prefixSlice);
+        if (prevSym?.[1]) {
+          rawCur = prevSym[1];
+        }
+      }
+    }
+
     // Check for any trailing currency token or unknown uppercase 3-letter ISO code so foreign amounts never default to VND.
     if (!rawCur) {
       const trailingCur = TRAILING_CURRENCY_RE.exec(rest);
@@ -1003,7 +1029,7 @@ function collectMeetingMoneyAmounts(rawText: string): IndexedMoneyAmount[] {
       continue;
     }
 
-    const currency = currencyCodeFromToken(rawCur) ?? 'VND';
+    const currency = rawCur ? (currencyCodeFromToken(rawCur) ?? rawCur.trim().toUpperCase()) : 'VND';
     found.push({
       amount: toMoney(total),
       currency,
@@ -1152,8 +1178,8 @@ export function extractPaymentDueDate(
 // --- Payment Promise Commitment Detection with Clause-Level Negation, Completed-Payment & Internal-Reminder Guards ---
 
 const NEGATION_EXCLUSION_PATTERNS: readonly RegExp[] = [
-  /\bkhong\s+(?:the\s+|dong y\s+|cam ket\s+|co kha nang\s+|muon\s+|can\s+|phai\s+|chiu\s+|co nhu cau\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
-  /\bchua\s+(?:the\s+|duoc\s+|co\s+|dong y\s+|cam ket\s+|can\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
+  /\bkhong\s+(?:the\s+|dong y\s+|cam ket\s+|co kha nang\s+|muon\s+|can\s+|phai\s+|chiu\s+|co nhu cau\s+)?(?:se\s+|viec\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
+  /\bchua\s+(?:the\s+|duoc\s+|co\s+|dong y\s+|cam ket\s+|can\s+)?(?:se\s+|viec\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|dong tien)\b/,
   /\btu choi\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
   /\bhuy\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
   /\bngung\s+(?:thanh toan|chuyen khoan)\b/,
@@ -1162,6 +1188,8 @@ const NEGATION_EXCLUSION_PATTERNS: readonly RegExp[] = [
   /\bcan't\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\bwill not\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\bwon't\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\b(?:(?:will|would|may|might|is|are|was|were)\s+)?not\s+(?:be\s+)?able\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
+  /\bwon't\s+be\s+able\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\bunable to\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\brefus(?:e|ed|es|ing)\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
   /\bdeclin(?:e|ed|es|ing)\s+to\s+(?:pay|transfer|wire|remit|deposit)\b/,
@@ -1172,6 +1200,13 @@ const NEGATION_EXCLUSION_PATTERNS: readonly RegExp[] = [
   /\bnot\s+(?:yet\s+)?(?:paid|paying|going to pay)\b/,
   /\b(?:didn't|did not|haven't|have not)\s+pay\b/,
   /\bno\s+(?:payment|deposit|transfer)\b/,
+];
+
+const OUTGOING_PAYMENT_EXCLUSION_PATTERNS: readonly RegExp[] = [
+  /\b(?:cho|toi|den)\s+(?:nha cung cap|ncc|doi tac cung cap|nhan vien|nha thau|ben thu ba|don vi van chuyen|dai ly)\b/,
+  /\b(?:to|for)\s+(?:the\s+)?(?:supplier|vendor|contractor|employee|staff|landlord|subcontractor)\b/,
+  /\b(?:ben em|ben minh|ben toi|cong ty minh|cong ty em|phia chung toi|chung toi|we)\s+(?:se\s+|cam ket\s+|hen\s+|will\s+|promise[ds]?\s+to\s+|need\s+to\s+|have\s+to\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|tra tien|chi tra|pay|transfer|wire|remit)\b/,
+  /\b(?:hoan tien|hoan coc|tra lai coc|refund)\b/,
 ];
 
 const INTERNAL_REMINDER_EXCLUSION_PATTERNS: readonly RegExp[] = [
@@ -1188,6 +1223,7 @@ const INTERNAL_REMINDER_EXCLUSION_PATTERNS: readonly RegExp[] = [
 const COMPLETED_PAYMENT_PATTERNS: readonly RegExp[] = [
   /\b(?:da|vua|moi)\s+(?:nhan(?:\s+duoc)?\s+)?(?:thanh toan|chuyen khoan|dat coc|tam ung|dong tien|nop tien|tien\s+(?:coc|thanh toan|chuyen khoan))\b/,
   /\b(?:da|vua|moi)\s+duoc\s+(?:thanh toan|chuyen khoan|dat coc|tam ung)\b/,
+  /\b(?:da|vua|moi)\s+(?:chuyen\s+(?:khoan|tien|coc|\d)|nhan\s+(?:duoc\s+)?(?:tien|coc|chuyen khoan|thanh toan|\d)|tra\s+(?:tien|coc|truoc|\d)|dong\s+(?:tien|coc|phi|\d)|nop\s+(?:tien|coc|\d)|coc\s+(?:tien|truoc|\d))/,
   /\b(?:already|has|have|was|were)\s+(?:paid|transferred|wired|remitted|deposited|received)\b/,
   /(?<!\bnot\s+)(?<!\bnever\s+)(?<!\bto\s+)(?<!\bbe\s+)\b(?:paid|received)\s+(?:a\s+|the\s+)?(?:deposit|payment|advance|down\s+payment|\d|[\$€£¥]|usd|eur|vnd)\b/,
   /\b(?:deposit|payment)\s+(?:was|has been)\s+(?:paid|received|transferred|wired)\b/,
@@ -1240,6 +1276,7 @@ function splitPromiseClauses(text: string): string[] {
 
 function isExcludedClause(normClause: string): boolean {
   if (NEGATION_EXCLUSION_PATTERNS.some((re) => re.test(normClause))) return true;
+  if (OUTGOING_PAYMENT_EXCLUSION_PATTERNS.some((re) => re.test(normClause))) return true;
   if (
     COMPLETED_PAYMENT_PATTERNS.some((re) => re.test(normClause)) &&
     !EXPLICIT_FUTURE_COMMITMENT_PATTERNS.some((re) => re.test(normClause))
@@ -1330,33 +1367,17 @@ function selectCommittedMoneyAmount(committedClauses: readonly string[]): Parsed
     });
     if (matches.length === 0) continue;
 
-    // When a clause mentions BOTH an already-completed payment ("đã đặt cọc 50 triệu") AND a future commitment
-    // ("và sẽ thanh toán phần còn lại"), NEVER prefill the already-paid amount: accept ONLY amounts after the future verb.
-    if (COMPLETED_PAYMENT_PATTERNS.some((re) => re.test(normClause))) {
-      const futureVerbIdx = findFirstExplicitFutureIndexInClause(clause);
-      if (futureVerbIdx < 0) return null;
-      const postFutureMatches = matches.filter(
-        (m) => normalizeAsciiCorpus(clause.slice(0, m.index)).length >= futureVerbIdx,
-      );
-      if (postFutureMatches.length === 0) return null;
-      const postFutureUnique = selectUniqueMoneyFromMatches(postFutureMatches);
-      if (!postFutureUnique) return null;
-      perClauseSelections.push(postFutureUnique);
-      continue;
-    }
-
-    const single = selectUniqueMoneyFromMatches(matches);
-    if (single) {
-      perClauseSelections.push(single);
-      continue;
-    }
-    // Multiple distinct amounts in the same committed clause: prefer the amount tied after the payment verb;
-    // if > 1 distinct amounts remain, stay safe and return null (never prefill an ambiguous unitPrice).
-    const verbNormIdx = findFirstCommitmentIndexInClause(clause);
-    const postVerbMatches =
-      verbNormIdx >= 0
-        ? matches.filter((m) => normalizeAsciiCorpus(clause.slice(0, m.index)).length >= verbNormIdx)
-        : [];
+    // Always require the promised amount to follow the commitment verb (or the explicit future-commitment verb when
+    // the clause also mentions an already-completed payment). This prevents a lone pre-verb contract/package value
+    // ("Gói ERP 500 triệu khách sẽ đặt cọc trước 30/12") or already-paid deposit from being prefilled as unitPrice.
+    const anchorVerbIdx = COMPLETED_PAYMENT_PATTERNS.some((re) => re.test(normClause))
+      ? findFirstExplicitFutureIndexInClause(clause)
+      : findFirstCommitmentIndexInClause(clause);
+    if (anchorVerbIdx < 0) return null;
+    const postVerbMatches = matches.filter(
+      (m) => normalizeAsciiCorpus(clause.slice(0, m.index)).length >= anchorVerbIdx,
+    );
+    if (postVerbMatches.length === 0) return null;
     const postVerbUnique = selectUniqueMoneyFromMatches(postVerbMatches);
     if (!postVerbUnique) return null;
     perClauseSelections.push(postVerbUnique);
