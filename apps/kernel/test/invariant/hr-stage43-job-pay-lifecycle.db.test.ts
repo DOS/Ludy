@@ -456,6 +456,16 @@ suite('Stage 43 S43-5 Job & Pay Change Security Invariants (#12522)', () => {
       expect(await o.statusOf(id)).toBe(status);
     }
     expect(await o.employmentIds(employeeId)).toEqual(employments);
+
+    // A one-person company has nobody else to ask: its only owner approves, still with a fresh second factor.
+    const solo = await setupOrg('solo');
+    await adminPool.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [
+      solo.orgId,
+      solo.admin,
+    ]);
+    const own = await solo.create({ employeeId: await solo.addEmployee(NAME), newBaseWage: NEW_WAGE });
+    await expect(solo.approve(own.id, session(solo.owner, 301))).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
+    expect((await solo.approve(own.id, session(solo.owner))).status).toBe('scheduled');
   }, 120_000);
 
   it('isolates changes across organizations and legal entities, and refuses broken reporting lines', async () => {
