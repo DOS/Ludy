@@ -1330,6 +1330,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
       }
       void guidedStateQuery.refetch();
       void closeHubQuery.refetch();
+      void branchCostQuery.refetch();
       if (effectiveRunId) {
         void attendancePayPreviewQuery.refetch();
       }
@@ -1415,6 +1416,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     const targetRunId = stateSnapshot?.inputs.run.runId ?? '';
     const targetFingerprint = stateSnapshot?.inputs.run.fingerprint ?? '';
     const targetMonth = stateSnapshot?.month ?? effectiveMonth;
+    if (effectiveRunId && targetRunId && targetRunId !== effectiveRunId) {
+      return;
+    }
     const targetAcceptFlags = isGuidedFlagAckValid(
       guidedFlagAckTarget,
       targetRunId,
@@ -1536,8 +1540,14 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   }
 
   async function handleGuidedPublishPayslips(retryEmailsOnly: boolean) {
-    const targetRunId = guidedStateQuery.data?.inputs.run.runId ?? effectiveRunId;
-    const targetMonth = guidedStateQuery.data?.month ?? effectiveMonth;
+    const stateRunId = guidedStateQuery.data?.inputs.run.runId ?? '';
+    if (effectiveRunId && stateRunId && stateRunId !== effectiveRunId) {
+      return;
+    }
+    const targetRunId = effectiveRunId || stateRunId;
+    const targetMonth = effectiveRunId
+      ? (selectedRun?.month ?? effectiveMonth)
+      : (guidedStateQuery.data?.month ?? effectiveMonth);
     if (!gateUnlocked || isReadOnly || guidedPublishBusy || !targetRunId) return;
     const callScope = scopeRef.current;
     const callEpoch = requestEpochRef.current;
@@ -1937,6 +1947,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     ? resolveAttendancePayReadiness(attendancePayPreview, effectivePack)
     : null;
   const guidedMutationBusy = guidedSyncBusy || guidedApproveBusy || guidedPublishBusy;
+  const handleGuidedOpenVietQr = showVietQr ? handleLoadVietQr : undefined;
   const currentGuidedRunId = guidedStateQuery.data?.inputs.run.runId ?? null;
   const currentGuidedFingerprint = guidedStateQuery.data?.inputs.run.fingerprint ?? null;
   const guidedAcceptFlagsValid = isGuidedFlagAckValid(
@@ -2185,7 +2196,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               publishError={guidedPublishError}
               onPublishPayslips={() => void handleGuidedPublishPayslips(false)}
               onRetryFailedEmails={() => void handleGuidedPublishPayslips(true)}
-              onOpenVietQr={showVietQr ? handleLoadVietQr : undefined}
+              onOpenVietQr={handleGuidedOpenVietQr}
             />
           ) : null}
 

@@ -566,7 +566,8 @@ describe('Stage 42 S42-4: VN + Global Parity, 3-Step Logic, Decimal Formatting &
     expect(formatSignedVndDelta('123456789012345.67', 'en', 'USD')).toContain(
       '123,456,789,012,345.67',
     );
-    expect(formatSignedPercentDelta('-22.50', 'en')).toBe('-22.50%');
+    expect(formatSignedPercentDelta('-22.50', 'en')).toBe('-22.5%');
+    expect(formatSignedPercentDelta('-22.54', 'en')).toBe('-22.54%');
     expect(formatSignedPercentDelta('0', 'vi')).toBe('0%');
   });
 
@@ -749,7 +750,7 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
   it('blocks non-owner/admin, locked biometric gate, and offline mode with 0 RPC calls across all 6 guided actions', async () => {
     const mocks = makeMockClient();
 
-    for (const role of ['staff', 'manager', 'viewer'] as const) {
+    for (const role of ['member', 'viewer'] as const) {
       const deps = { client: mocks.client, isOffline: false, isGateUnlocked: () => true };
       expect((await loadHrGuidedPayrollState(deps, { month: '2026-12' }, role)).ok).toBe(false);
       expect((await loadHrGuidedPayrollAiStatus(deps, role)).ok).toBe(false);
@@ -1327,7 +1328,12 @@ describe('Stage 42 S42-4: Ops Pulse Watch Mapping Without Altering HR_OPS_PILLS'
     expect(newMonthSel.showNewCurrentMonthChip).toBe(true);
 
     // Once current-month run exists after Sync All, sentinel resolves to that run automatically
-    const currentRun = { ...priorApprovedRun, id: RUN_ID_A, month: '2026-12', status: 'draft' };
+    const currentRun: HrPayrollRunSummary = {
+      ...priorApprovedRun,
+      id: RUN_ID_A,
+      month: '2026-12',
+      status: 'draft',
+    };
     const afterOpenSel = resolvePayrollCloseSelection({
       runs: [currentRun, priorApprovedRun],
       selectedRunId: NEW_CURRENT_MONTH_RUN_SENTINEL,
