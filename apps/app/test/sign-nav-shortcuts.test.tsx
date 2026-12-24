@@ -426,11 +426,9 @@ function installFakeWindowAndDoc(
 describe('SignEnvelopesPage keyboard navigation shortcuts (mounted DOM)', () => {
   const pendingTimers: Array<ReturnType<typeof setTimeout>> = [];
   let restoreTimers: (() => void) | null = null;
-  const domHarness = createScopedDomHarness({
-    onTeardown: () => {
-      restoreTimers?.();
-      restoreTimers = null;
-    },
+  const domHarness = createScopedDomHarness(() => {
+    restoreTimers?.();
+    restoreTimers = null;
   });
 
   afterEach(async () => {
