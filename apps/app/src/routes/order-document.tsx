@@ -6,7 +6,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslations } from 'use-intl';
-import { isSafeHttpsUrl, type OrderPublicDocument } from '@ludy/kernel-contract';
+import { isSafeHttpsUrl, vietnamDayOf, type OrderPublicDocument } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
@@ -649,7 +649,7 @@ function OrderDocumentView({ token }: { token: string | null }) {
                       )}
                       {shipment.expectedDeliveryAt && (
                         <p className="text-muted-foreground">
-                          {t('fulfillment.expectedDelivery', { date: f.date(shipment.expectedDeliveryAt.slice(0, 10)) })}
+                          {t('fulfillment.expectedDelivery', { date: f.date(vietnamDayOf(shipment.expectedDeliveryAt)) })}
                         </p>
                       )}
                     </div>
