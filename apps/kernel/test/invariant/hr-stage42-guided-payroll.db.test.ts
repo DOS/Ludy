@@ -284,7 +284,13 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
     const edited = await sheetOf(o, runId);
     expect(edited.fingerprint).not.toBe(before.fingerprint);
 
-    // A later batch sync keeps the person's manual figures.
+    // A later batch sync keeps the person's manual figures, even with approved overtime that differs.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.overtime_request
+         (org_id, legal_entity_id, employee_id, month, work_date, day_type, is_night, hours, status, created_by)
+       VALUES ($1, $2, $3, '2026-09', '2026-09-10', 'weekday', false, 4, 'approved', $4)`,
+      [o.orgId, o.legalEntityId, state.variance.rows[0]!.employeeId, o.owner],
+    );
     const resync = await o.exec<HrPayrollGuidedSyncAllResult>(o.owner, 'hr.payroll.guided.sync_all', { runId });
     expect(resync.sources.find((s) => s.source === 'overtime')).toMatchObject({
       status: 'skipped',
@@ -387,7 +393,7 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
     expect(brief.checks.every((c) => c.llmCost === 0)).toBe(true);
     expect(brief.humanApprovalRequired).toBe(true);
 
-    // The prompt builder refuses a name, ID, bank account, email or UUID slipped into its source, AI on or off.
+    // The prompt builder refuses unknown source keys, and a forbidden value in an allowed field, AI on or off.
     const { source } = await o.query<HrGuidedPayrollBriefSourceData>(o.owner, 'hr.payroll.guided.brief_read', {
       runId,
       lang: 'vi',
@@ -406,6 +412,13 @@ suite('Stage 42 S42-5 Guided Payroll Security Invariants (#12354)', () => {
         );
       }
     }
+    const named = { ...source, employees: source.employees.map((e) => ({ ...e, reasons: ['zzleakedname'] })) };
+    await expect(askGuidedPayrollBrief({ source: named, language: 'vi' })).resolves.toMatchObject({
+      usedAi: false,
+    });
+    await expect(
+      askGuidedPayrollBrief({ source: named, language: 'vi' }, { forbidden: ['zzleakedname'] }),
+    ).rejects.toThrow(PayrollPromptLeakError);
 
     const draftWatch = (await o.query<TodayItem[]>(o.owner, 'hr.today', {})).find(
       (i) => i.id === 'hr-guided-payroll-ready-to-review',
