@@ -114,6 +114,14 @@ export interface ProjectsPulseViewProps {
         canWrite: boolean;
       }) => void)
     | undefined;
+  onOpenProofs?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
   onOpenTaskDetail?:
     | ((
         projectId: string,
@@ -165,6 +173,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onOpenFieldOps,
     onOpenSnagsWarranty,
     onOpenBoq,
+    onOpenProofs,
     onOpenTaskDetail,
     onToggleTaskStatus,
     onSelectTaskStatus,
@@ -309,18 +318,34 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           </View>
         </Pressable>
 
-        {onOpenTimeLog ? (
+        {onOpenTimeLog || onOpenProofs ? (
           <View style={styles.actionsRow}>
-            <SecondaryButton
-              label={t('teamwork.time.trigger')}
-              accessibilityLabel={t('teamwork.time.projectTriggerA11y', { name: project.name })}
-              onPress={() =>
-                onOpenTimeLog({
-                  projectId: project.id,
-                  projectName: project.name,
-                })
-              }
-            />
+            {onOpenTimeLog ? (
+              <SecondaryButton
+                label={t('teamwork.time.trigger')}
+                accessibilityLabel={t('teamwork.time.projectTriggerA11y', { name: project.name })}
+                onPress={() =>
+                  onOpenTimeLog({
+                    projectId: project.id,
+                    projectName: project.name,
+                  })
+                }
+              />
+            ) : null}
+            {onOpenProofs ? (
+              <SecondaryButton
+                label={t('teamwork.proofs.trigger')}
+                accessibilityLabel={t('teamwork.proofs.triggerA11y', { name: project.name })}
+                onPress={() =>
+                  onOpenProofs({
+                    projectId: project.id,
+                    projectName: project.name,
+                    canManage: project.canManage,
+                    canWrite: snapshot?.canWrite ?? false,
+                  })
+                }
+              />
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -711,6 +736,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           (onOpenFieldOps && headerName) ||
           (onOpenSnagsWarranty && headerName) ||
           (onOpenBoq && headerName && headerCanManage) ||
+          (onOpenProofs && headerName) ||
           renderHeaderActionSlot ? (
             <View style={styles.actionsRow}>
               {onOpenTimeLog && headerName ? (
@@ -762,6 +788,20 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                   accessibilityLabel={t('teamwork.boq.triggerA11y', { name: headerName })}
                   onPress={() =>
                     onOpenBoq({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenProofs && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.proofs.trigger')}
+                  accessibilityLabel={t('teamwork.proofs.triggerA11y', { name: headerName })}
+                  onPress={() =>
+                    onOpenProofs({
                       projectId: selectedProjectId,
                       projectName: headerName,
                       canManage: headerCanManage,

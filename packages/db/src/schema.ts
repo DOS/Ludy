@@ -4251,6 +4251,34 @@ export type ProjectsProjectDeliverableProofPinTable = Refine<
   }
 >;
 
+export const PROJECT_SITE_LOG_WEATHERS = ['sunny', 'cloudy', 'rainy', 'stormy', 'other'] as const;
+export type ProjectSiteLogWeather = (typeof PROJECT_SITE_LOG_WEATHERS)[number];
+
+export const PROJECT_SITE_LOG_STATUSES = ['draft', 'published'] as const;
+export type ProjectSiteLogStatus = (typeof PROJECT_SITE_LOG_STATUSES)[number];
+
+export const PROJECT_SITE_LOG_PHOTO_KINDS = ['before', 'after', 'progress', 'issue'] as const;
+export type ProjectSiteLogPhotoKind = (typeof PROJECT_SITE_LOG_PHOTO_KINDS)[number];
+
+export const PROJECT_SITE_LOG_PHOTO_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export type ProjectSiteLogPhotoContentType = (typeof PROJECT_SITE_LOG_PHOTO_CONTENT_TYPES)[number];
+
+export type ProjectsProjectSiteLogTable = Refine<
+  G.ProjectsProjectSiteLogTable,
+  {
+    weather: Generated<ProjectSiteLogWeather>;
+    status: Generated<ProjectSiteLogStatus>;
+  }
+>;
+
+export type ProjectsProjectSiteLogPhotoTable = Refine<
+  G.ProjectsProjectSiteLogPhotoTable,
+  {
+    photo_kind: Generated<ProjectSiteLogPhotoKind>;
+    content_type: ProjectSiteLogPhotoContentType;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5231,6 +5259,8 @@ type Refined = Tables<{
   'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
+  'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
+  'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;
   'ludy_projects.project_snag': ProjectsProjectSnagTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_field_value': G.ProjectsProjectTaskFieldValueTable;

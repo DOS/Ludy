@@ -524,6 +524,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_meta_field_value': ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
+  'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
+  'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;
   'ludy_projects.project_snag': ProjectsProjectSnagTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_field_value': ProjectsProjectTaskFieldValueTable;
@@ -9571,6 +9573,46 @@ export interface ProjectsProjectSavedViewTable {
   sort: ColumnType<unknown, string | null | undefined, string | null>;
   shared: Generated<boolean>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_site_log_photo */
+export interface ProjectsProjectSiteLogPhotoTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  site_log_id: string;
+  photo_kind: Generated<string>;
+  caption: Generated<string>;
+  sort_order: Generated<number>;
+  filename: string;
+  content_type: string;
+  size_bytes: string;
+  sha256: string;
+  storage_key: string;
+  portal_visible: Generated<boolean>;
+  uploaded_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_site_log */
+export interface ProjectsProjectSiteLogTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  log_date: string;
+  title: string;
+  summary: Generated<string>;
+  weather: Generated<string>;
+  crew_count: Generated<number>;
+  work_completed: Generated<string>;
+  blockers: Generated<string>;
+  safety_notes: Generated<string>;
+  status: Generated<string>;
+  portal_visible: Generated<boolean>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
