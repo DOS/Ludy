@@ -53,6 +53,7 @@ import { formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import { formatFileSize } from '../capture/validation.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { loadMeetingLinkTargets } from './actions.ts';
+import { PreRecordBriefCard } from './PreMeetingBriefSheet.tsx';
 import {
   meetingVisibilityLabelKey,
   type MeetingLinkTargetOption,
@@ -705,6 +706,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     selectedProjectId && projectTargets.some((p) => p.id === selectedProjectId) ? selectedProjectId : null;
   const effectivePartyId =
     selectedPartyId && partyTargets.some((p) => p.id === selectedPartyId) ? selectedPartyId : null;
+  const effectivePartyName =
+    effectivePartyId
+      ? (partyTargets.find((p) => p.id === effectivePartyId)?.name ?? null)
+      : null;
 
   useEffect(() => {
     const prev = prevScopeKeyRef.current;
@@ -2034,6 +2039,22 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             selectedId={effectivePartyId}
             onSelect={setSelectedPartyId}
           />
+
+          {pendingAgendaId || effectivePartyId ? (
+            <PreRecordBriefCard
+              key={`pre-record-brief:${serverUrl}:${orgSlug}:${userId ?? ''}:${pendingAgendaId ?? ''}:${effectivePartyId ?? ''}`}
+              agendaId={pendingAgendaId}
+              partyId={effectivePartyId}
+              partyName={effectivePartyName}
+              meetingTitle={title}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              isReadOnly={isReadOnly}
+            />
+          ) : null}
 
           {showConsentBox ? (
             <View style={{ gap: 10 }}>

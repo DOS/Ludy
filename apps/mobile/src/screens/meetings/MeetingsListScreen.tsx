@@ -107,6 +107,7 @@ import { HighlightReelModal } from './HighlightReelModal.tsx';
 import { reelText } from './i18n-reel-export.ts';
 import { canManageOrgMeetingsAdmin } from './slice3y-model.ts';
 import { OpenActionsView } from './OpenActionsView.tsx';
+import { PreMeetingBriefSheet } from './PreMeetingBriefSheet.tsx';
 import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
 import type { MeetingRecordingScope } from './recording-queue.ts';
@@ -125,6 +126,7 @@ interface MeetingsListScreenProps {
   locale: Locale;
   canSwitchOrg: boolean;
   onSwitchOrg: () => void;
+  onOpenApprovals?: () => void;
   isActiveTab?: boolean;
   isReadOnly?: boolean;
   initialMeetingId?: string | null;
@@ -322,6 +324,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     locale,
     canSwitchOrg,
     onSwitchOrg,
+    onOpenApprovals,
     isActiveTab = true,
     isReadOnly = false,
     initialMeetingId,
@@ -362,6 +365,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [personalSettingsOpen, setPersonalSettingsOpen] = useState(false);
   const [orgAdminOpen, setOrgAdminOpen] = useState(false);
   const [reelOpen, setReelOpen] = useState(false);
+  const [briefSheetEvent, setBriefSheetEvent] = useState<UpcomingAgendaEvent | null>(null);
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
   const [childRevocationReason, setChildRevocationReason] = useState<'module-disabled' | 'auth' | null>(null);
@@ -429,6 +433,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setPersonalSettingsOpen(false);
     setOrgAdminOpen(false);
     setReelOpen(false);
+    setBriefSheetEvent(null);
     setSubTab('meetings');
     setOpenActionsTotal(null);
     setChildRevocationReason(null);
@@ -488,6 +493,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     if (typeof session.subscribe !== 'function') return;
     return session.subscribe(() => {
       if (mountedRef.current) {
+        if (session.state().status !== 'active') {
+          setBriefSheetEvent(null);
+        }
         setSessionBindingTick((n) => n + 1);
       }
     });
@@ -1194,6 +1202,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       setOpenActionsTotal(null);
       setPersonalSettingsOpen(false);
       setOrgAdminOpen(false);
+      setBriefSheetEvent(null);
       setSelectedMeetingId(null);
       setSelectedMeetingSummary(null);
       setSelectedSegmentId(null);
@@ -1307,6 +1316,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedSearchQuery(null);
         }}
         onOpenMeeting={handleOpenMeetingById}
+        onOpenApprovals={onOpenApprovals}
         onMeetingNotFound={(notFoundId) => {
           setSelectedMeetingSummary((prev) => (prev?.id === notFoundId ? null : prev));
           setCachedSnapshot((prev) =>
@@ -1685,6 +1695,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 nowMs={agendaClockMs}
                 onOpenMeeting={handleOpenMeetingById}
                 onRecordEvent={handleRecordUpcomingEvent}
+                onOpenBrief={(event) => setBriefSheetEvent(event)}
               />
             ) : null}
 
@@ -2124,6 +2135,32 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           onOpenMeeting={handleOpenMeetingById}
         />
       ) : null}
+      <PreMeetingBriefSheet
+        visible={briefSheetEvent !== null && !isBlocked}
+        event={briefSheetEvent}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        isRecordingActive={isRecordingActive}
+        isPendingUpload={
+          briefSheetEvent !== null && pendingAgendaIds.has(briefSheetEvent.id.trim().toLowerCase())
+        }
+        cachedSnapshot={cachedSnapshot}
+        onClose={() => setBriefSheetEvent(null)}
+        onRecordNow={(event) => {
+          setBriefSheetEvent(null);
+          handleRecordUpcomingEvent(event);
+        }}
+        onScopeRevoked={(reason) => {
+          setBriefSheetEvent(null);
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
+      />
       <MeetingsPersonalSettingsModal
         visible={personalSettingsOpen && !isBlocked}
         serverUrl={serverUrl}
