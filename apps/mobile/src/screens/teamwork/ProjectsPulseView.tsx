@@ -129,6 +129,7 @@ export interface ProjectsPulseViewProps {
         projectStatus: CachedProjectPulseItem['status'];
         canManage: boolean;
         canWrite: boolean;
+        canAdvise?: boolean | undefined;
       }) => void)
     | undefined;
   onOpenTaskDetail?:
@@ -367,6 +368,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                     projectStatus: project.status,
                     canManage: project.canManage,
                     canWrite: snapshot?.canWrite ?? false,
+                    canAdvise: project.canManage || (snapshot?.canWrite ?? false),
                   })
                 }
               />
@@ -847,6 +849,7 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                       projectStatus: headerStatus,
                       canManage: headerCanManage,
                       canWrite: headerCanWrite,
+                      canAdvise: headerCanManage || headerCanWrite || (snapshot?.canWrite ?? false),
                     })
                   }
                 />

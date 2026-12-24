@@ -2641,6 +2641,7 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     ];
     const photo3Id = photos[2]!.id;
     const makeLoaded = (id: string) => ({
+      photoId: id,
       dataUri: `data:image/jpeg;base64,${id}`,
       mimeType: 'image/jpeg' as const,
       sizeBytes: NINE_MIB,
@@ -2779,9 +2780,10 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
   });
 
   it('photo queue memory budget & restart recovery: URI-backed files skip memory retention; URI-less deduplication restores lost memory bytes', async () => {
-    const kv = makeMemoryStore();
+    const kv = memoryStore();
     const store1 = createTeamworkSiteLogPhotoQueue(kv);
-    const scope = { serverUrl: SERVER_URL, orgId: ORG_1_ID, orgSlug: ORG_1_SLUG, userId: USER_1_ID };
+    const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
+    const nowMs = Date.parse('2026-12-24T08:00:00.000Z');
     const uriBytes = new Uint8Array([...PNG_BYTES, 0x41]);
     const memOnlyBytes = new Uint8Array([...PNG_BYTES, 0x42]);
 
@@ -2796,6 +2798,7 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
           headers: { 'content-type': 'application/json' },
         }),
       getAccessToken: async () => 'tok-live',
+      now: () => nowMs,
     });
 
     // 1. URI-backed asset MUST NOT pin raw bytes in memory
@@ -2865,6 +2868,7 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
         );
       },
       getAccessToken: async () => 'tok-live',
+      now: () => nowMs + 5_000,
     });
 
     // Re-capturing the same URI-less photo deduplicates AND restores memory bytes so drain succeeds!
@@ -2898,5 +2902,44 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     expect(drainRes.stoppedReason).toBe('completed');
     expect(drainRes.uploadedCount).toBe(2);
     expect(drainRes.items).toHaveLength(0);
+  });
+
+  it('reconciliation with context does not falsely match an existing same-SHA photo with a different kind or tokenized filename', async () => {
+    const rawShaHex = await computeBytesSha256Hex(counterCrypto(), PNG_BYTES);
+    const existingBefore = makePhoto({
+      id: PHOTO_1_ID,
+      photoKind: 'before',
+      caption: 'Before pour',
+      filename: buildSiteLogUploadHeaderFilename('same.png', 'image/png', 'aaaaaaaa-1111-4111-8111-111111111111'),
+      contentType: 'image/png',
+      sizeBytes: PNG_BYTES.byteLength,
+      sha256: rawShaHex,
+      uploadedBy: USER_1_ID,
+      createdAt: '2026-12-24T08:00:00.000Z',
+    });
+
+    // Same SHA-256 & bytes, but different queued item token and kind ('after' vs 'before'): must NOT match!
+    const mismatch = findMatchingSiteLogPhoto([existingBefore], rawShaHex, PNG_BYTES.byteLength, {
+      uploadedBy: USER_1_ID,
+      filename: buildSiteLogUploadHeaderFilename('same.png', 'image/png', 'bbbbbbbb-2222-4222-8222-222222222222'),
+      photoKind: 'after',
+      contentType: 'image/png',
+      caption: 'After pour',
+      minCreatedAtMs: Date.parse('2026-12-24T08:01:00.000Z'),
+      maxSizeBytes: PNG_BYTES.byteLength,
+    });
+    expect(mismatch).toBeNull();
+
+    // Matching tokenized filename + kind + caption + uploader reconciles cleanly
+    const matched = findMatchingSiteLogPhoto([existingBefore], rawShaHex, PNG_BYTES.byteLength, {
+      uploadedBy: USER_1_ID,
+      filename: buildSiteLogUploadHeaderFilename('same.png', 'image/png', 'aaaaaaaa-1111-4111-8111-111111111111'),
+      photoKind: 'before',
+      contentType: 'image/png',
+      caption: 'Before pour',
+      minCreatedAtMs: Date.parse('2026-12-24T08:00:00.000Z'),
+      maxSizeBytes: PNG_BYTES.byteLength,
+    });
+    expect(matched?.id).toBe(PHOTO_1_ID);
   });
 });

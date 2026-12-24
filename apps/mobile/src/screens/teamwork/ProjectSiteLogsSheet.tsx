@@ -144,6 +144,7 @@ export interface ProjectSiteLogsTarget {
   projectStatus: CachedProjectStatus;
   canManage: boolean;
   canWrite: boolean;
+  canAdvise?: boolean | undefined;
 }
 
 export interface ProjectSiteLogsSheetProps {
@@ -158,6 +159,7 @@ export interface ProjectSiteLogsSheetProps {
   projectStatus: CachedProjectStatus;
   canManageFallback: boolean;
   canWriteFallback: boolean;
+  canAdviseFallback?: boolean | undefined;
   locale: Locale;
   isOfflineOrReadOnly: boolean;
   gmName?: string;
@@ -209,6 +211,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     projectStatus,
     canManageFallback,
     canWriteFallback,
+    canAdviseFallback,
     locale,
     isOfflineOrReadOnly,
     gmName = DEFAULT_COWORKERS.gm,
@@ -433,8 +436,12 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     () => canWriteFallback || canManageEffective,
     [canWriteFallback, canManageEffective],
   );
+  const canAdviseEffective = useMemo(
+    () => (canAdviseFallback ?? canWriteEffective) || canManageEffective,
+    [canAdviseFallback, canWriteEffective, canManageEffective],
+  );
   const canCreateLog = canWriteSiteLogs(canWriteEffective, projectStatus) && !isOfflineOrReadOnly;
-  const showAdvisor = canShowSiteLogAdvisor(canWriteEffective, canManageEffective);
+  const showAdvisor = canShowSiteLogAdvisor(canAdviseEffective, canManageEffective);
   const canApplyProposalEffective = canApplySiteLogProposal(
     canWriteEffective,
     canManageEffective,
@@ -1258,10 +1265,6 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       }
 
       idempotencyStore.clearKey(scopeKey, actionKey);
-      sheetController.supersedeLoads();
-      setLoading(false);
-      setRefreshing(false);
-      setDetailLoading(false);
       const updated = res.value.siteLog;
       const nextDetail: CachedSiteLogDetailSnapshot = {
         siteLog: updated,
@@ -1269,9 +1272,16 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         canManage: detail.canManage,
         savedAt: Date.now(),
       };
-      setDetail(nextDetail);
-      setEditOpen(false);
-      setEditBaseline(null);
+      if (selectedLogIdRef.current === updated.id) {
+        sheetController.supersedeLoads();
+        setLoading(false);
+        setRefreshing(false);
+        setDetailLoading(false);
+        setDetail(nextDetail);
+        setDetailIsLive(true);
+        setEditOpen(false);
+        setEditBaseline(null);
+      }
       setSnapshot((prev) =>
         prev
           ? {
@@ -1366,10 +1376,6 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         }
 
         idempotencyStore.clearKey(scopeKey, actionKey);
-        sheetController.supersedeLoads();
-        setLoading(false);
-        setRefreshing(false);
-        setDetailLoading(false);
         const updated = res.value.siteLog;
         const nextDetail: CachedSiteLogDetailSnapshot = {
           siteLog: updated,
@@ -1377,18 +1383,25 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
           canManage: detail.canManage,
           savedAt: Date.now(),
         };
-        setDetail(nextDetail);
-        setEditBaseline((cur) =>
-          cur && cur.id === updated.id
-            ? {
-                ...cur,
-                status: updated.status,
-                portalVisible: updated.portalVisible,
-                updatedAt: updated.updatedAt,
-              }
-            : cur,
-        );
-        setEditPortalVisible(updated.portalVisible);
+        if (selectedLogIdRef.current === updated.id) {
+          sheetController.supersedeLoads();
+          setLoading(false);
+          setRefreshing(false);
+          setDetailLoading(false);
+          setDetail(nextDetail);
+          setDetailIsLive(true);
+          setEditBaseline((cur) =>
+            cur && cur.id === updated.id
+              ? {
+                  ...cur,
+                  status: updated.status,
+                  portalVisible: updated.portalVisible,
+                  updatedAt: updated.updatedAt,
+                }
+              : cur,
+          );
+          setEditPortalVisible(updated.portalVisible);
+        }
         setSnapshot((prev) =>
           prev
             ? {

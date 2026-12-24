@@ -6979,6 +6979,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             projectStatus={siteLogsTarget.projectStatus}
             canManageFallback={siteLogsTarget.canManage}
             canWriteFallback={siteLogsTarget.canWrite}
+            canAdviseFallback={siteLogsTarget.canAdvise}
             locale={locale}
             isOfflineOrReadOnly={projectsOfflineOrReadOnly}
             verifyingMfa={verifyingMfa}

@@ -1253,18 +1253,10 @@ export function findMatchingSiteLogPhoto(
   fallbackContext?: SiteLogPhotoReconcileContext,
 ): CachedSiteLogPhotoItem | null {
   const norm = sha256.trim().toLowerCase();
-  if (norm && Number.isFinite(sizeBytes) && sizeBytes > 0) {
-    for (const photo of photos) {
-      if (photo.sha256.toLowerCase() === norm && photo.sizeBytes === sizeBytes) {
-        return photo;
-      }
-    }
-  }
-  // Server strips EXIF/GPS/XMP metadata before hashing (potentially keeping a minimal 1-tag
-  // orientation segment). When reconciling an ambiguous retry where raw bytes contained removable
-  // metadata, fall back to exact uploader + per-item tokenized header filename + kind + MIME +
-  // caption + size/time bounds. Only called when `ambiguousUpload` is true.
   if (fallbackContext) {
+    // When reconciling a specific queued item, require per-item upload identity (uploader +
+    // tokenized header filename + MIME + kind + caption) so re-uploading the exact same
+    // metadata-free image with a different kind or caption never falsely matches an older photo.
     const expectedName = fallbackContext.filename.trim();
     const expectedCaption = fallbackContext.caption.trim();
     const expectedUser = fallbackContext.uploadedBy.trim().toLowerCase();
@@ -1274,12 +1266,33 @@ export function findMatchingSiteLogPhoto(
       if (photo.photoKind !== fallbackContext.photoKind) continue;
       if (photo.contentType !== fallbackContext.contentType) continue;
       if (photo.caption.trim() !== expectedCaption) continue;
+      const exactContentMatch =
+        Boolean(norm) &&
+        Number.isFinite(sizeBytes) &&
+        sizeBytes > 0 &&
+        photo.sha256.toLowerCase() === norm &&
+        photo.sizeBytes === sizeBytes;
+      if (exactContentMatch) {
+        return photo;
+      }
+      // Server strips EXIF/GPS/XMP metadata before hashing (potentially keeping a minimal 1-tag
+      // orientation segment). When raw bytes contained removable metadata, accept bounded size
+      // and timestamp for the matching tokenized filename + metadata.
       if (photo.sizeBytes <= 0 || photo.sizeBytes > fallbackContext.maxSizeBytes + 256) continue;
       const createdMs = Date.parse(photo.createdAt);
       if (Number.isFinite(createdMs) && createdMs < fallbackContext.minCreatedAtMs - 60_000) {
         continue;
       }
       return photo;
+    }
+    return null;
+  }
+
+  if (norm && Number.isFinite(sizeBytes) && sizeBytes > 0) {
+    for (const photo of photos) {
+      if (photo.sha256.toLowerCase() === norm && photo.sizeBytes === sizeBytes) {
+        return photo;
+      }
     }
   }
   return null;
@@ -1352,7 +1365,7 @@ export async function uploadSingleSiteLogPhoto(
     input.item.id,
   );
 
-  if (input.item.ambiguousUpload || input.item.attempts > 0) {
+  if (input.item.ambiguousUpload) {
     try {
       const rpcClient = deps.createClient(origin, input.scope.orgSlug, token);
       const detail = await rpcClient.projects.siteLogs.get({
@@ -1363,17 +1376,15 @@ export async function uploadSingleSiteLogPhoto(
         detail.siteLog.photos,
         sha256,
         loaded.bytes.byteLength,
-        input.item.ambiguousUpload
-          ? {
-              uploadedBy: input.scope.userId,
-              filename: uploadHeaderFilename,
-              photoKind: input.item.photoKind,
-              contentType: loaded.mimeType,
-              caption: input.item.caption,
-              minCreatedAtMs: input.item.createdAt,
-              maxSizeBytes: loaded.bytes.byteLength,
-            }
-          : undefined,
+        {
+          uploadedBy: input.scope.userId,
+          filename: uploadHeaderFilename,
+          photoKind: input.item.photoKind,
+          contentType: loaded.mimeType,
+          caption: input.item.caption,
+          minCreatedAtMs: input.item.createdAt,
+          maxSizeBytes: loaded.bytes.byteLength,
+        },
       );
       if (existing) {
         return {
