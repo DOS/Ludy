@@ -1450,4 +1450,49 @@ describe('TbSupportingDossierPanel Global pack, currency, slug guard & WCAG 2.5.
     expect(html).toContain('1100, 1130, 1300, 1350, 2000, 2100, 2400/2500');
     expect(html).not.toContain('131, 141, 242, 244, 331, 335, 341');
   });
+
+  it('follows resolved server regime (tt133) over Global localizationPack before configure_global_books() runs (#12513)', () => {
+    testState.cache.setQueryData(['org', 'get'], {
+      slug: 'acme-unconfigured',
+      role: 'owner',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+      countryCode: 'US',
+    });
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'tbSupportingRollForward', { month: '2026-10', legalEntityId: ENTITY_ID }],
+      {
+        ...SAMPLE_ROLL_FORWARD,
+        regime: 'tt133',
+        bookCurrency: 'USD',
+      },
+    );
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'taxAuditDossierPreview', { scope: 'month', period: '2026-10', legalEntityId: ENTITY_ID }],
+      {
+        ...SAMPLE_PREVIEW_MONTH,
+        regime: 'tt133',
+        bookCurrency: 'USD',
+      },
+    );
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+          <TbSupportingDossierPanel
+            slug="acme-unconfigured"
+            month="2026-10"
+            legalEntityId={ENTITY_ID}
+            ready={true}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    // Server returned tt133 -> stays aligned with 131..341 / TK 112 / Tax-Audit Dossier framing
+    expect(html).toContain('TK 131');
+    expect(html).toContain('Export tax-audit dossier (5-folder ZIP)');
+    expect(html).not.toContain('Export month-end supporting pack (5-folder ZIP)');
+    expect(html).not.toContain('Bank account (1010)');
+  });
 });

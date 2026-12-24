@@ -585,10 +585,11 @@ export function TbSupportingDossierPanel({
   const displayCurrency = normalizeOrgCurrency(
     rollForward?.bookCurrency ?? preview?.bookCurrency ?? bookCurrency,
   );
-  const activeRegime = rollForward?.regime ?? preview?.regime;
+  const activeRegime = orgMismatchedSlug ? undefined : (rollForward?.regime ?? preview?.regime);
   const isGlobal =
-    (orgMatchesSlug && isGlobalPack(orgQuery.data)) ||
-    (!orgMismatchedSlug && activeRegime !== undefined && isInternationalRegime(activeRegime));
+    activeRegime !== undefined
+      ? isInternationalRegime(activeRegime)
+      : orgMatchesSlug && isGlobalPack(orgQuery.data);
   const rollForwardKpis = useMemo(
     () => (rollForward ? computeTbRollForwardKpis(rollForward) : null),
     [rollForward],

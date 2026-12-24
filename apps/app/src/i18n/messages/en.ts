@@ -67196,7 +67196,7 @@ export const en = {
             description: '7-account balance-sheet roll-forward index and supporting evidence',
           },
           '04_CIT_Expense_Evidence': {
-            description: 'Per-invoice expense supporting-document checklist & summary',
+            description: 'Not evaluated under international standards; review purchase invoices in 01_Invoices',
           },
           '05_Tax_Filings': {
             description: 'Archived tax filing receipts and period filing summary',

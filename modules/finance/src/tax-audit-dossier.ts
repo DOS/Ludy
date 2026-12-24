@@ -1661,7 +1661,18 @@ async function collectTaxAuditDossierData(
   if (entityRow?.kind === 'household') {
     // Household entities file 01/CNKD (TT 40/TT 88), never 01/GTGT XML.
   } else if (dossierIsIntl) {
-    // International regimes (US GAAP, UK GAAP, IFRS for SMEs) do not generate Vietnam HTKK 01/GTGT XML.
+    // International regimes (US GAAP, UK GAAP, IFRS for SMEs) do not generate Vietnam HTKK 01/GTGT XML
+    // and do not run Vietnam Circular 96/78 CIT expense-evidence checks.
+    missingSourceFindings.push({
+      code: 'EXPENSE_EVIDENCE_NOT_EVALUATED',
+      folder: '04_CIT_Expense_Evidence',
+      periodYm: null,
+      severity: 'info',
+      messageVi:
+        'Bỏ qua đánh giá bảng kiểm chi phí theo quy định thuế TNDN Việt Nam trên chế độ kế toán quốc tế; vui lòng tự rà soát chứng từ hóa đơn đầu vào trong thư mục 01_Invoices.',
+      messageEn:
+        'Vietnam CIT expense-evidence rules are not evaluated under international accounting standards; review source purchase invoices directly in 01_Invoices.',
+    });
   } else if (!effectiveTaxCode) {
     missingSourceFindings.push({
       code: 'VAT_XML_SKIPPED_NO_TAX_CODE',

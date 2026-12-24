@@ -1138,6 +1138,47 @@ function buildFolder04Entries(
     compareCodePoints(a.month, b.month),
   );
 
+  if (ctx.isIntl) {
+    const periodRows = sortedChecklists.map((cl) => [
+      cl.month,
+      'not_evaluated',
+      'Vietnam CIT expense-evidence rules do not apply under international accounting standards; review purchase invoices in 01_Invoices.',
+    ]);
+    const summaryNotEvalRows = [
+      ...sortedChecklists.map((cl) => [
+        cl.month,
+        'not_evaluated',
+        'Not evaluated under international accounting standards',
+      ]),
+      [
+        'TOTAL',
+        'not_evaluated',
+        'Vietnam CIT expense-evidence rules skipped for international regime',
+      ],
+    ];
+    return [
+      {
+        path: '04_CIT_Expense_Evidence/expense_evidence.csv',
+        folder: '04_CIT_Expense_Evidence',
+        group: 'Expense evidence status (not evaluated on Global regime)',
+        period: input.period,
+        data: buildNeutralizedCsvBytes(['Period', 'Status', 'Notes'], periodRows),
+        compression: 'deflate',
+      },
+      {
+        path: '04_CIT_Expense_Evidence/expense_evidence_summary.csv',
+        folder: '04_CIT_Expense_Evidence',
+        group: 'Expense evidence summary (not evaluated on Global regime)',
+        period: input.period,
+        data: buildNeutralizedCsvBytes(
+          ['Period', 'Evaluation status', 'Notes'],
+          summaryNotEvalRows,
+        ),
+        compression: 'deflate',
+      },
+    ];
+  }
+
   const invoiceRows: Array<Array<string | number>> = [];
   const summaryRows: Array<Array<string | number>> = [];
   const uniqueInvoicesByDocId = new Map<
@@ -1150,36 +1191,20 @@ function buildFolder04Entries(
   for (const cl of sortedChecklists) {
     rawScannedSum += cl.summary.scannedDocumentCount;
 
-    summaryRows.push(
-      ctx.isIntl
-        ? [
-            cl.month,
-            cl.summary.scannedDocumentCount,
-            cl.summary.flaggedInvoiceCount,
-            cl.summary.completeInvoiceCount,
-            cl.summary.pendingReviewInvoiceCount,
-            cl.summary.waitingClientInvoiceCount,
-            cl.summary.incompleteInvoiceCount,
-            cl.summary.totalRequiredItems,
-            cl.summary.uploadedItemCount,
-            cl.summary.missingItemCount,
-            cl.summary.sourceTruncated ? 'yes' : 'no',
-          ]
-        : [
-            cl.month,
-            cl.summary.scannedDocumentCount,
-            cl.summary.flaggedInvoiceCount,
-            cl.summary.completeInvoiceCount,
-            cl.summary.pendingReviewInvoiceCount,
-            cl.summary.waitingClientInvoiceCount,
-            cl.summary.incompleteInvoiceCount,
-            cl.summary.totalRequiredItems,
-            cl.summary.uploadedItemCount,
-            cl.summary.missingItemCount,
-            cl.summary.totalCitExposureVnd,
-            cl.summary.sourceTruncated ? 'yes' : 'no',
-          ],
-    );
+    summaryRows.push([
+      cl.month,
+      cl.summary.scannedDocumentCount,
+      cl.summary.flaggedInvoiceCount,
+      cl.summary.completeInvoiceCount,
+      cl.summary.pendingReviewInvoiceCount,
+      cl.summary.waitingClientInvoiceCount,
+      cl.summary.incompleteInvoiceCount,
+      cl.summary.totalRequiredItems,
+      cl.summary.uploadedItemCount,
+      cl.summary.missingItemCount,
+      cl.summary.totalCitExposureVnd,
+      cl.summary.sourceTruncated ? 'yes' : 'no',
+    ]);
 
     const sortedInvoices = [...cl.invoices].sort(
       (a, b) =>
@@ -1196,42 +1221,23 @@ function buildFolder04Entries(
         .filter((it) => it.state !== 'uploaded')
         .map((it) => `${it.kind}:${it.state}`)
         .join(';');
-      invoiceRows.push(
-        ctx.isIntl
-          ? [
-              cl.month,
-              inv.invoiceDate,
-              inv.invoiceSeries,
-              inv.invoiceNumber,
-              inv.sellerName,
-              inv.sellerTaxCode ?? '',
-              inv.total,
-              inv.categories.join(';'),
-              inv.status,
-              inv.requiredCount,
-              inv.uploadedCount,
-              inv.missingCount,
-              missingKinds,
-              inv.documentId,
-            ]
-          : [
-              cl.month,
-              inv.invoiceDate,
-              inv.invoiceSeries,
-              inv.invoiceNumber,
-              inv.sellerName,
-              inv.sellerTaxCode ?? '',
-              inv.total,
-              inv.citExposure,
-              inv.categories.join(';'),
-              inv.status,
-              inv.requiredCount,
-              inv.uploadedCount,
-              inv.missingCount,
-              missingKinds,
-              inv.documentId,
-            ],
-      );
+      invoiceRows.push([
+        cl.month,
+        inv.invoiceDate,
+        inv.invoiceSeries,
+        inv.invoiceNumber,
+        inv.sellerName,
+        inv.sellerTaxCode ?? '',
+        inv.total,
+        inv.citExposure,
+        inv.categories.join(';'),
+        inv.status,
+        inv.requiredCount,
+        inv.uploadedCount,
+        inv.missingCount,
+        missingKinds,
+        inv.documentId,
+      ]);
     }
   }
 
@@ -1256,124 +1262,69 @@ function buildFolder04Entries(
   const grandFlagged = uniqueInvoicesByDocId.size;
   const grandScanned = Math.max(grandFlagged, rawScannedSum - duplicateFlaggedOccurrences);
 
-  summaryRows.push(
-    ctx.isIntl
-      ? [
-          'TOTAL',
-          grandScanned,
-          grandFlagged,
-          grandComplete,
-          grandPending,
-          grandWaiting,
-          grandIncomplete,
-          grandRequired,
-          grandUploaded,
-          grandMissing,
-          sortedChecklists.some((c) => c.summary.sourceTruncated) ? 'yes' : 'no',
-        ]
-      : [
-          'TOTAL',
-          grandScanned,
-          grandFlagged,
-          grandComplete,
-          grandPending,
-          grandWaiting,
-          grandIncomplete,
-          grandRequired,
-          grandUploaded,
-          grandMissing,
-          grandExposure.toFixed(),
-          sortedChecklists.some((c) => c.summary.sourceTruncated) ? 'yes' : 'no',
-        ],
-  );
+  summaryRows.push([
+    'TOTAL',
+    grandScanned,
+    grandFlagged,
+    grandComplete,
+    grandPending,
+    grandWaiting,
+    grandIncomplete,
+    grandRequired,
+    grandUploaded,
+    grandMissing,
+    grandExposure.toFixed(),
+    sortedChecklists.some((c) => c.summary.sourceTruncated) ? 'yes' : 'no',
+  ]);
 
   return [
     {
-      path: ctx.isIntl
-        ? '04_CIT_Expense_Evidence/expense_evidence.csv'
-        : '04_CIT_Expense_Evidence/cit_expense_evidence.csv',
+      path: '04_CIT_Expense_Evidence/cit_expense_evidence.csv',
       folder: '04_CIT_Expense_Evidence',
-      group: ctx.isIntl
-        ? 'Expense supporting-documents checklist'
-        : 'Danh mục hồ sơ chi phí được trừ thuế TNDN',
+      group: 'Danh mục hồ sơ chi phí được trừ thuế TNDN',
       period: input.period,
       data: buildNeutralizedCsvBytes(
-        ctx.isIntl
-          ? [
-              'Period',
-              'Invoice date',
-              'Series',
-              'Invoice number',
-              'Supplier',
-              'Supplier tax ID',
-              `Total (${ctx.bookCurrency})`,
-              'Expense categories',
-              'Evidence status',
-              'Required items',
-              'Uploaded items',
-              'Missing items',
-              'Missing item details',
-              'Document ID',
-            ]
-          : [
-              'Kỳ kế toán',
-              'Ngày hóa đơn',
-              'Ký hiệu',
-              'Số hóa đơn',
-              'Nhà cung cấp',
-              'MST NCC',
-              `Tổng thanh toán (${ctx.bookCurrency})`,
-              `Rủi ro thuế TNDN ước tính (${ctx.bookCurrency})`,
-              'Nhóm chi phí đặc thù',
-              'Trạng thái hồ sơ',
-              'Số mục yêu cầu',
-              'Số mục đã có',
-              'Số mục còn thiếu',
-              'Chi tiết mục chưa đủ',
-              'Mã chứng từ',
-            ],
+        [
+          'Kỳ kế toán',
+          'Ngày hóa đơn',
+          'Ký hiệu',
+          'Số hóa đơn',
+          'Nhà cung cấp',
+          'MST NCC',
+          `Tổng thanh toán (${ctx.bookCurrency})`,
+          `Rủi ro thuế TNDN ước tính (${ctx.bookCurrency})`,
+          'Nhóm chi phí đặc thù',
+          'Trạng thái hồ sơ',
+          'Số mục yêu cầu',
+          'Số mục đã có',
+          'Số mục còn thiếu',
+          'Chi tiết mục chưa đủ',
+          'Mã chứng từ',
+        ],
         invoiceRows,
       ),
       compression: 'deflate',
     },
     {
-      path: ctx.isIntl
-        ? '04_CIT_Expense_Evidence/expense_evidence_summary.csv'
-        : '04_CIT_Expense_Evidence/cit_expense_evidence_summary.csv',
+      path: '04_CIT_Expense_Evidence/cit_expense_evidence_summary.csv',
       folder: '04_CIT_Expense_Evidence',
-      group: ctx.isIntl
-        ? 'Expense supporting-documents summary by period'
-        : 'Tổng hợp hồ sơ chi phí TNDN theo kỳ',
+      group: 'Tổng hợp hồ sơ chi phí TNDN theo kỳ',
       period: input.period,
       data: buildNeutralizedCsvBytes(
-        ctx.isIntl
-          ? [
-              'Period',
-              'Purchase invoices scanned',
-              'Flagged invoices',
-              'Complete',
-              'Pending review',
-              'Waiting client',
-              'Incomplete',
-              'Total required items',
-              'Uploaded items',
-              'Missing items',
-              'Scan cap reached',
-            ]
-          : [
-              'Kỳ kế toán',
-              'HĐ mua vào đã quét',
-              'HĐ cần hồ sơ TNDN',
-              'Đủ hồ sơ',
-              'Chờ duyệt',
-              'Chờ đối tác',
-              'Thiếu hồ sơ',
-              'Tổng mục yêu cầu',
-              'Mục đã tải lên',
-              'Mục còn thiếu',
-              `Tổng rủi ro TNDN (${ctx.bookCurrency})`,
-              'Chạm giới hạn quét',
-            ],
+        [
+          'Kỳ kế toán',
+          'HĐ mua vào đã quét',
+          'HĐ cần hồ sơ TNDN',
+          'Đủ hồ sơ',
+          'Chờ duyệt',
+          'Chờ đối tác',
+          'Thiếu hồ sơ',
+          'Tổng mục yêu cầu',
+          'Mục đã tải lên',
+          'Mục còn thiếu',
+          `Tổng rủi ro TNDN (${ctx.bookCurrency})`,
+          'Chạm giới hạn quét',
+        ],
         summaryRows,
       ),
       compression: 'deflate',

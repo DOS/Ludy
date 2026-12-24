@@ -1274,7 +1274,8 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(byCode.get('341')?.deltaNet).toBe('6500.25');
     expect(byCode.get('341')?.balanceChange).toBe('increased');
 
-    // 2. Preview must NOT trigger VN CIT import/threshold findings or VN HTKK XML missing-tax-code finding
+    // 2. Preview must NOT trigger VN CIT import/threshold findings or VN HTKK XML missing-tax-code finding,
+    //    and MUST explicitly surface EXPENSE_EVIDENCE_NOT_EVALUATED (info) so Folder 04 is never a false all-clear
     const preview = await rt.query<TaxAuditDossierPreviewOut>(
       'finance.tax_audit_dossier.preview',
       { scope: 'month', period: '2026-10', legalEntityId: entity },
@@ -1287,8 +1288,17 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(preview.periodStatuses[0]?.citIncompleteInvoiceCount).toBe(0);
     expect(preview.missingSourceFindings.some((f) => f.code === 'CIT_EVIDENCE_INCOMPLETE')).toBe(false);
     expect(preview.missingSourceFindings.some((f) => f.code === 'VAT_XML_SKIPPED_NO_TAX_CODE')).toBe(false);
+    expect(
+      preview.missingSourceFindings.some(
+        (f) =>
+          f.code === 'EXPENSE_EVIDENCE_NOT_EVALUATED' &&
+          f.folder === '04_CIT_Expense_Evidence' &&
+          f.severity === 'info',
+      ),
+    ).toBe(true);
 
-    // 3. Export produces valid Global Supporting Pack ZIP with USD headers, Account_2400-2500, and zero VN leakage
+    // 3. Export produces valid Global Supporting Pack ZIP with USD headers, Account_2400-2500,
+    //    explicit not_evaluated Folder 04 status, and zero VN leakage
     const exported = await rt.execute<TaxAuditDossierExportOut>(
       'finance.tax_audit_dossier.export',
       { scope: 'month', period: '2026-10', legalEntityId: entity },
@@ -1298,6 +1308,9 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(exported.fileName).toBe('Ludy_SupportingPack_2026-10.zip');
     expect(exported.regime).toBe('us_gaap');
     expect(exported.bookCurrency).toBe('USD');
+    expect(
+      exported.missingSourceFindings.some((f) => f.code === 'EXPENSE_EVIDENCE_NOT_EVALUATED'),
+    ).toBe(true);
 
     const entries = parseDeterministicZip(Buffer.from(exported.contentBase64, 'base64'));
     const entryMap = new Map(entries.map((e) => [e.path, Buffer.from(e.data).toString('utf8')]));
@@ -1306,9 +1319,14 @@ suite('TB supporting roll-forward & 5-folder Tax-Audit Dossier DB & RLS (#11096)
     expect(entryMap.has('02_Bank_Reconciliation/bank_1010_reconciliation.csv')).toBe(true);
     expect(entryMap.get('01_Invoices/00_Invoices_Register.csv')).toContain('(USD)');
     expect(entryMap.get('01_Invoices/00_Invoices_Register.csv')).not.toContain('(VND)');
+    expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')).toContain('not_evaluated');
     expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')).not.toContain('Estimated exposure');
     expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')).not.toContain('TNDN');
     expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence.csv')).not.toContain('import_goods');
+    expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence_summary.csv')).toContain('not_evaluated');
+    expect(entryMap.get('04_CIT_Expense_Evidence/expense_evidence_summary.csv')).not.toContain(
+      'Purchase invoices scanned',
+    );
 
     const manifest = JSON.parse(entryMap.get('MANIFEST.sha256.json')!);
     expect(manifest.regime).toBe('us_gaap');

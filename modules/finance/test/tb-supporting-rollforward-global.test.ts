@@ -531,14 +531,18 @@ describe('tb-supporting-rollforward Global pack & 5-regime parity (#12513)', () 
       ['invSummaryCsv', invSummaryCsv],
       ['bankCsv', bankCsv],
       ['tbIndexCsv', tbIndexCsv],
-      ['expCsv', expCsv],
     ] as const) {
       expect(csv, label).toContain('(USD)');
       expect(csv, label).not.toContain('(VND)');
       expect(csv, label).not.toContain('TK 112');
       expect(csv, label).not.toContain('TNDN');
     }
+    expect(expCsv).toContain('not_evaluated');
+    expect(expCsv).not.toContain('Purchase invoices scanned');
     expect(expCsv).not.toContain('Estimated exposure');
+    expect(expCsv).not.toContain('(VND)');
+    expect(expSummaryCsv).toContain('not_evaluated');
+    expect(expSummaryCsv).not.toContain('Purchase invoices scanned');
     expect(expSummaryCsv).not.toContain('Estimated exposure');
     expect(expSummaryCsv).not.toContain('(VND)');
     expect(tbIndexCsv).toContain('1100');

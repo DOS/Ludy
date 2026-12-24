@@ -67229,7 +67229,7 @@ export const vi = {
             description: 'Hồ sơ giải trình số dư và kế thừa chứng từ 7 nhóm tài khoản bảng cân đối kế toán',
           },
           '04_CIT_Expense_Evidence': {
-            description: 'Bảng kiểm chứng từ chi phí theo từng hóa đơn mua vào',
+            description: 'Chưa đánh giá theo chuẩn kế toán quốc tế; rà soát hóa đơn đầu vào tại 01_Invoices',
           },
           '05_Tax_Filings': {
             description: 'Biên nhận nộp tờ khai đã lưu trữ và bảng tổng hợp kỳ',
