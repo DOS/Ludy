@@ -92,6 +92,8 @@ export interface MeetingEcosystemHubInput {
   modules: EcosystemHubModules;
   meetingOccurredAt?: string | null | undefined;
   linkedDeal?: DealRiskSnapshot | null | undefined;
+  /** Optional server-computed openItems count from cached `meetings.links.byTarget` for exact parity with the Deal banner. */
+  serverOpenItems?: number | null | undefined;
   now?: Date | undefined;
 }
 
@@ -683,16 +685,23 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
     referenceDay: toVietnamCalendarDay(input.meetingOccurredAt) ?? toVietnamCalendarDay(input.now) ?? undefined,
   });
 
-  const openPublishedCount = context.publishedActionItems.filter((item) => item.status === 'suggested').length;
+  const fallbackOpenPublishedCount = context.publishedActionItems.filter(
+    (item) => item.status === 'suggested' || (item.status === 'accepted' && item.taskId === null),
+  ).length;
+  const openPublishedCount =
+    typeof input.serverOpenItems === 'number' && Number.isFinite(input.serverOpenItems) && input.serverOpenItems >= 0
+      ? Math.floor(input.serverOpenItems)
+      : fallbackOpenPublishedCount;
   // Any published non-dismissed item (including already-accepted tasks) means a next step exists after the meeting.
   const hasConfirmedNextStep = context.publishedActionItems.length > 0;
+  // Require `input.results` to be loaded before evaluating deal risk so loading/failed/revoked states never emit false alerts.
   const evaluatedDealRisk =
-    input.modules.crm && targets.deal !== null && input.linkedDeal
+    input.results !== undefined && input.modules.crm && targets.deal !== null && input.linkedDeal
       ? evaluateDealMeetingRisk({
           deal: input.linkedDeal,
           meetings: [
             {
-              meetingId: input.results?.meetingId ?? targets.deal.meetingId,
+              meetingId: input.results.meetingId ?? targets.deal.meetingId,
               title: input.title,
               startedAt: input.meetingOccurredAt ?? null,
               openItems: openPublishedCount,
