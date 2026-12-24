@@ -322,6 +322,10 @@ export async function webChatMessageSend(
         );
       }
       if (code === '54000') {
+        const msg = (error as { message?: string } | null)?.message ?? '';
+        if (msg.includes('session limit')) {
+          throw new DomainError('WEB_CHAT_SESSION_FULL', 409, 'Phiên chat đã đạt giới hạn tin nhắn, vui lòng bắt đầu phiên mới');
+        }
         throw new DomainError('RATE_LIMITED', 429, 'Bạn đã gửi quá nhiều tin nhắn, vui lòng thử lại sau');
       }
       throw error;
@@ -879,7 +883,7 @@ export function renderWebChatWidgetScript(): string {
           });
         })
         .then(function (res) {
-          if (res.status === 404 || res.status === 401) {
+          if (res.status === 404 || res.status === 401 || res.status === 409) {
             resetSessionState();
             throw new Error('send');
           }

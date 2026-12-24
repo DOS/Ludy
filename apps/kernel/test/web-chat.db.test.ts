@@ -533,6 +533,46 @@ suite('website live chat widget end-to-end (#12307)', () => {
       { actor: asUser(o.owner), orgId: o.orgId },
     );
 
+    // 8c. Google review-ask 180-day cooldown is enforced on web_chat replies (immediate sent state still records engage.review_ask_sent).
+    const reviewParty = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Trần Lan' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    await rt.execute(
+      'kernel.conversation.link_contact',
+      { conversationId: convId!, partyId: reviewParty.partyId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const placeId = 'ChIJWebChatReviewTest01';
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, provider, external_account_id, display_name, status, connected_by, place_id)
+         VALUES ($1, 'google_business', 'gbp-wc-1', 'Cửa hàng Test', 'active', $2, $3)`,
+        [o.orgId, o.owner, placeId],
+      ),
+    );
+    const reviewReply = await rt.execute<{ messageId: string; seq: number }>(
+      'kernel.conversation.reply',
+      {
+        conversationId: convId!,
+        body: `Cảm ơn chị Lan! Mời chị đánh giá tại https://search.google.com/local/writereview?placeid=${placeId}`,
+        lastSeenSeq: replyRes.seq,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    await expect(
+      rt.execute(
+        'kernel.conversation.reply',
+        {
+          conversationId: convId!,
+          body: `Mời chị đánh giá lại tại https://search.google.com/local/writereview?placeid=${placeId}`,
+          lastSeenSeq: reviewReply.seq,
+        },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'REVIEW_ASK_ALREADY_SENT', status: 409 });
+
     // 9. PDPL erasure via kernel.conversation.erase_contact deletes both the conversation and its web_chat_session.
     const erased = await rt.execute<{ threads: number; messages: number }>(
       'kernel.conversation.erase_contact',

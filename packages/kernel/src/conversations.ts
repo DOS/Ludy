@@ -1520,6 +1520,15 @@ export const conversationWebChatIngest = defineCommand({
   access: 'system',
   handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null }> => {
     requireSystem(ctx);
+    const widget = await ctx.trx
+      .selectFrom('ludy_kernel.web_chat_widget')
+      .select('enabled')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.widgetId)
+      .executeTakeFirst();
+    if (!widget?.enabled) {
+      throw new DomainError('WEB_CHAT_DISABLED', 409, 'Khung chat trực tuyến website đã tắt');
+    }
     const connectionId = await webChatConnectionId(ctx);
     const threadId = `web_chat:${input.sessionId}`;
     const messageId = `wc-msg:${input.clientMessageId}`;
@@ -4930,7 +4939,8 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       await ctx.trx.updateTable('ludy_kernel.saved_reply').set({ use_count: sql<number>`use_count + 1` }).where('org_id', '=', ctx.orgId).where('id', '=', input.savedReplyId).execute();
     }
     if (conversation.kind === 'email') await queueEmailReply(ctx, conversation, message.id, input.body);
-    else if (!isWebChat) await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: message.id, connectionId: conversation.channel_connection_id });
+    else if (isWebChat) await recordReviewAskSentIfNeeded(ctx, message.id);
+    else await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: message.id, connectionId: conversation.channel_connection_id });
     ctx.audit({
       conversation_id: conversation.id,
       message_id: message.id,
