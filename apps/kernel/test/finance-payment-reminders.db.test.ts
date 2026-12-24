@@ -27,8 +27,10 @@ suite('customer payment reminders (#2488)', () => {
   const dbName = `ludy_test_payment_reminders_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
@@ -184,9 +186,18 @@ suite('customer payment reminders (#2488)', () => {
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
   });
 
   afterAll(async () => {
+    await workerPool?.end();
     await pool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -1537,7 +1548,7 @@ suite('customer payment reminders (#2488)', () => {
     expect(qrLookup.qrPayload).toBeNull();
     expect(qrLookup.payTo?.[0]?.qrPayload).toBeNull();
 
-    const zaloTarget = await rt.query<{ connectionId: string; recipientId: string } | null>(
+    const zaloTarget = await workerRt.query<{ connectionId: string; recipientId: string } | null>(
       'finance.payment_reminder.zalo_target',
       { partyId: p },
       { actor: { type: 'system', component: 'finance.payment_reminder.zalo' }, orgId: g.orgId },
