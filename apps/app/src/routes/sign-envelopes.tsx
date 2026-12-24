@@ -217,6 +217,11 @@ const SignCounterKioskQueueDialog = lazy(() =>
     default: m.SignCounterKioskQueueDialog,
   })),
 );
+const PolicyAckTrackerDialog = lazy(() =>
+  import('../components/sign/policy-ack-tracker.tsx').then((m) => ({
+    default: m.PolicyAckTrackerDialog,
+  })),
+);
 
 function useEverOpened(open: boolean): boolean {
   const [everOpened, setEverOpened] = useState(open);
@@ -2702,9 +2707,11 @@ export function SignEnvelopesPage() {
   const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
+  const [policyTrackerOpen, setPolicyTrackerOpen] = useState(false);
   const [onboardingPacketOpen, setOnboardingPacketOpen] = useState(false);
   const mountAnalyticsDrawer = useEverOpened(analyticsOpen);
   const mountFieldResponsesDrawer = useEverOpened(fieldResponsesOpen);
+  const mountPolicyTracker = useEverOpened(policyTrackerOpen);
   const mountOnboardingPacketDrawer = useEverOpened(onboardingPacketOpen);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -3147,6 +3154,7 @@ export function SignEnvelopesPage() {
     Boolean(kioskQueueState) ||
     analyticsOpen ||
     fieldResponsesOpen ||
+    policyTrackerOpen ||
     onboardingPacketOpen;
 
   useEffect(() => {
@@ -4194,6 +4202,12 @@ export function SignEnvelopesPage() {
                   data-testid="sign-open-team-digest-btn"
                 >
                   {t('teamDigest.openButton')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setPolicyTrackerOpen(true)}
+                  data-testid="sign-open-policy-tracker-btn"
+                >
+                  {t('policyTracker.openButton')}
                 </DropdownMenuItem>
                 {canWriteSign ? (
                   <>
@@ -6041,6 +6055,21 @@ export function SignEnvelopesPage() {
             }
             folders={folders}
             canAskVy={canAskVy}
+          />
+        </Suspense>
+      ) : null}
+      {mountPolicyTracker ? (
+        <Suspense fallback={null}>
+          <PolicyAckTrackerDialog
+            open={policyTrackerOpen}
+            onOpenChange={setPolicyTrackerOpen}
+            envelopes={allEnvelopesQuery.data?.items ?? overviewEnvelopes}
+            slug={slug}
+            orgName={currentOrgInfo?.name ?? null}
+            hasMore={(allEnvelopesQuery.data?.items ?? overviewEnvelopes).length >= 100}
+            canManage={canWriteSign}
+            canCopyIndividualLink={(env) => canManageEnvelope(env) && isEnvelopeNotExpired(env)}
+            onCopyIndividualLink={handleCopyZaloReminder}
           />
         </Suspense>
       ) : null}
