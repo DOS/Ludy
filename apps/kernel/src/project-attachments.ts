@@ -50,6 +50,7 @@ import {
   sanitizeAttachmentFilename,
 } from './attachment-helpers.ts';
 import { actorOf, type AuthUser } from './auth.ts';
+import { stripSiteLogPhotoMetadata } from './image-metadata-strip.ts';
 
 export const PROJECT_ATTACHMENT_CSP =
   "sandbox; default-src 'none'; style-src 'none'; script-src 'none'";
@@ -741,18 +742,22 @@ export async function handleProjectSiteLogPhotoUpload(deps: {
     sortOrder = parsed;
   }
 
-  const sha256 = sha256Hex(bytes);
+  const cleanedBytes = stripSiteLogPhotoMetadata(bytes, contentType);
+  if (cleanedBytes.byteLength > PROJECT_SITE_LOG_PHOTO_MAX_BYTES) {
+    throw new DomainError('TOO_LARGE', 413, 'Ảnh nhật ký công trường vượt quá dung lượng tối đa 10 MB');
+  }
+  const sha256 = sha256Hex(cleanedBytes);
   const photoId = randomUUID();
   const storageKey = projectTaskAttachmentKey(deps.orgId, photoId);
 
   // Per-org daily upload cap (#7263): admit before writing the isolated site log photo blob.
   await deps.runtime.execute(
     'kernel.file.upload.admit',
-    { sizeBytes: bytes.byteLength },
+    { sizeBytes: cleanedBytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
   );
 
-  await deps.store.put(storageKey, bytes, contentType);
+  await deps.store.put(storageKey, cleanedBytes, contentType);
   let created: ProjectSiteLogPhotoUploadResult;
   try {
     created = await deps.runtime.execute<ProjectSiteLogPhotoUploadResult>(
@@ -767,7 +772,7 @@ export async function handleProjectSiteLogPhotoUpload(deps: {
         ...(sortOrder !== undefined ? { sortOrder } : {}),
         filename,
         contentType,
-        sizeBytes: bytes.byteLength,
+        sizeBytes: cleanedBytes.byteLength,
         sha256,
         storageKey,
       },
