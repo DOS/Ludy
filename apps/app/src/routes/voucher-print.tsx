@@ -46,7 +46,7 @@ export function VoucherPrintPage() {
   const entry = useQuery({ ...orpc.journal.get.queryOptions({ input: { id: voucher.data?.journalEntryId ?? '' } }), enabled: state === 'ready' });
   const entities = useQuery(orpc.legalEntities.list.queryOptions());
 
-  if (voucher.isLoading) return <RowsSkeleton />;
+  if (voucher.isLoading || org.isLoading || (org.data !== undefined && !orgMatchesSlug)) return <RowsSkeleton />;
   if (voucher.error) return <ErrorText>{errorMessage(voucher.error)}</ErrorText>;
   const back = (
     <Link

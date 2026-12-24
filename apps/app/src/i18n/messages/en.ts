@@ -30908,7 +30908,7 @@ export const en = {
     csv: {
       export: 'Export CSV',
       exportPartial: 'Export partial CSV',
-      exportAria: 'Export CSV ({count, number} vouchers)',
+      exportAria: 'Export CSV ({count, plural, one {# voucher} other {# vouchers}})',
       exportPartialAria: 'Export partial CSV ({count, number} of {loaded, number} loaded vouchers)',
       headers: {
         code: 'Voucher number',

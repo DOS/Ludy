@@ -10,13 +10,12 @@ import { resolve } from 'node:path';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CashVoucherPage, CashVoucherView, LegalEntity } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider, OrgCurrencyProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { englishAmountInWords, formatVoucherAmountInWords } from '../src/lib/voucher-print.ts';
 import {
   VOUCHERS_CSV_REVOKE_DELAY_MS,
@@ -310,15 +309,18 @@ const EN_CSV_LABELS: VouchersCsvLabels = {
 };
 
 function renderStatic(node: ReactNode, locale: 'en' | 'vi' = 'en', currency = 'USD'): string {
-  return renderToStaticMarkup(
-    <QueryClientProvider client={testState.qc}>
-      <OrgCurrencyProvider currency={currency}>
-        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
-          {node}
-        </IntlProvider>
-      </OrgCurrencyProvider>
-    </QueryClientProvider>,
-  );
+  setActiveLocale(locale);
+  try {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={testState.qc}>
+        <OrgCurrencyProvider currency={currency}>
+          <I18nProvider>{node}</I18nProvider>
+        </OrgCurrencyProvider>
+      </QueryClientProvider>,
+    );
+  } finally {
+    setActiveLocale('vi');
+  }
 }
 
 async function flushDom(): Promise<void> {
@@ -437,6 +439,8 @@ describe('vouchers-csv pure helpers (#12345)', () => {
           fxSettlements: [
             {
               documentId: 'doc-1',
+              invoiceSeries: '1C26TAA',
+              invoiceNumber: '0000001',
               currency: 'USD',
               foreignAmount: '60',
               bookRate: '25000',
@@ -601,6 +605,7 @@ describe('Global non-VND voucher print amount-in-words (#12345)', () => {
 
     // 3+ decimals or unknown ISO currency preserve exact fraction without rounding.
     expect(englishAmountInWords('12.345', 'USD')).toBe('Twelve US dollars and 345/1000');
+    expect(englishAmountInWords('12.005', 'USD')).toBe('Twelve US dollars and 5/1000');
     expect(englishAmountInWords('125.50', 'CHF')).toBe('One hundred twenty-five CHF and 5/10');
     expect(englishAmountInWords('-5', 'USD')).toBeNull();
     expect(englishAmountInWords('1000000000000000000', 'USD')).toBeNull();
@@ -676,6 +681,7 @@ describe('VouchersPage SSR and mounted DOM (#12345)', () => {
   });
 
   afterEach(async () => {
+    setActiveLocale('vi');
     vi.useRealTimers();
     vi.restoreAllMocks();
     await domHarness.teardownScopedDom();
@@ -713,15 +719,18 @@ describe('VouchersPage SSR and mounted DOM (#12345)', () => {
     });
     URL.revokeObjectURL = vi.fn();
 
-    const renderPage = (locale: 'en' | 'vi' = 'en', currency = 'USD') => (
-      <QueryClientProvider client={testState.qc}>
-        <OrgCurrencyProvider currency={currency}>
-          <IntlProvider locale={locale} messages={catalog(locale)} timeZone="UTC">
-            <VouchersPage />
-          </IntlProvider>
-        </OrgCurrencyProvider>
-      </QueryClientProvider>
-    );
+    const renderPage = (locale: 'en' | 'vi' = 'en', currency = 'USD') => {
+      setActiveLocale(locale);
+      return (
+        <QueryClientProvider client={testState.qc}>
+          <OrgCurrencyProvider currency={currency}>
+            <I18nProvider>
+              <VouchersPage />
+            </I18nProvider>
+          </OrgCurrencyProvider>
+        </QueryClientProvider>
+      );
+    };
 
     try {
       await act(async () => {
@@ -789,9 +798,9 @@ describe('VouchersPage SSR and mounted DOM (#12345)', () => {
       // WCAG 2.5.3 Label in Name on Export CSV button (EN) + download raw UTF-8 BOM Blob.
       const exportBtn = rootNode.querySelector('[data-testid="vouchers-export-csv"]');
       expect(exportBtn).not.toBeNull();
-      expect(exportBtn?.disabled).toBe(false);
-      expect(exportBtn?.textContent).toBe(en.vouchers.csv.export);
-      expect(exportBtn?.getAttribute('aria-label')?.startsWith(exportBtn.textContent)).toBe(true);
+      expect(exportBtn!.disabled).toBe(false);
+      expect(exportBtn!.textContent).toBe(en.vouchers.csv.export);
+      expect(exportBtn!.getAttribute('aria-label')?.startsWith(exportBtn!.textContent)).toBe(true);
 
       await act(async () => {
         clickNode(exportBtn!);
@@ -814,8 +823,9 @@ describe('VouchersPage SSR and mounted DOM (#12345)', () => {
         await flushDom();
       });
       const viExportBtn = rootNode.querySelector('[data-testid="vouchers-export-csv"]');
-      expect(viExportBtn?.textContent).toBe(viMessages.vouchers.csv.export);
-      expect(viExportBtn?.getAttribute('aria-label')?.startsWith(viExportBtn.textContent)).toBe(true);
+      expect(viExportBtn).not.toBeNull();
+      expect(viExportBtn!.textContent).toBe(viMessages.vouchers.csv.export);
+      expect(viExportBtn!.getAttribute('aria-label')?.startsWith(viExportBtn!.textContent)).toBe(true);
 
       await act(async () => {
         root.unmount();
@@ -858,13 +868,14 @@ describe('VouchersPage SSR and mounted DOM (#12345)', () => {
     URL.revokeObjectURL = vi.fn();
 
     try {
+      setActiveLocale('en');
       await act(async () => {
         root.render(
           <QueryClientProvider client={testState.qc}>
             <OrgCurrencyProvider currency="USD">
-              <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+              <I18nProvider>
                 <VouchersPage />
-              </IntlProvider>
+              </I18nProvider>
             </OrgCurrencyProvider>
           </QueryClientProvider>,
         );
@@ -874,8 +885,9 @@ describe('VouchersPage SSR and mounted DOM (#12345)', () => {
       const rootNode = container as unknown as FakeDomNode;
       expect(rootNode.querySelector('[data-testid="vouchers-summary-partial-disclosure"]')?.textContent).toContain('4 newest loaded');
       const enExportBtn = rootNode.querySelector('[data-testid="vouchers-export-csv"]');
-      expect(enExportBtn?.textContent).toBe(en.vouchers.csv.exportPartial);
-      expect(enExportBtn?.getAttribute('aria-label')?.startsWith(en.vouchers.csv.exportPartial)).toBe(true);
+      expect(enExportBtn).not.toBeNull();
+      expect(enExportBtn!.textContent).toBe(en.vouchers.csv.exportPartial);
+      expect(enExportBtn!.getAttribute('aria-label')?.startsWith(en.vouchers.csv.exportPartial)).toBe(true);
 
       await act(async () => {
         clickNode(enExportBtn!);
@@ -886,21 +898,23 @@ describe('VouchersPage SSR and mounted DOM (#12345)', () => {
       expect(csvText).toContain(en.vouchers.csv.partialRowLabel);
 
       // Verify VI partial button WCAG 2.5.3 Label in Name as well.
+      setActiveLocale('vi');
       await act(async () => {
         root.render(
           <QueryClientProvider client={testState.qc}>
             <OrgCurrencyProvider currency="VND">
-              <IntlProvider locale="vi" messages={catalog('vi')} timeZone="UTC">
+              <I18nProvider>
                 <VouchersPage />
-              </IntlProvider>
+              </I18nProvider>
             </OrgCurrencyProvider>
           </QueryClientProvider>,
         );
         await flushDom();
       });
       const viPartialBtn = rootNode.querySelector('[data-testid="vouchers-export-csv"]');
-      expect(viPartialBtn?.textContent).toBe(viMessages.vouchers.csv.exportPartial);
-      expect(viPartialBtn?.getAttribute('aria-label')?.startsWith(viMessages.vouchers.csv.exportPartial)).toBe(true);
+      expect(viPartialBtn).not.toBeNull();
+      expect(viPartialBtn!.textContent).toBe(viMessages.vouchers.csv.exportPartial);
+      expect(viPartialBtn!.getAttribute('aria-label')?.startsWith(viMessages.vouchers.csv.exportPartial)).toBe(true);
 
       await act(async () => {
         root.unmount();
@@ -918,15 +932,18 @@ describe('VouchersPage SSR and mounted DOM (#12345)', () => {
     const root = createRoot(container);
     domHarness.setMountedRoot(root);
 
-    const renderPage = () => (
-      <QueryClientProvider client={testState.qc}>
-        <OrgCurrencyProvider currency="USD">
-          <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
-            <VouchersPage />
-          </IntlProvider>
-        </OrgCurrencyProvider>
-      </QueryClientProvider>
-    );
+    const renderPage = () => {
+      setActiveLocale('en');
+      return (
+        <QueryClientProvider client={testState.qc}>
+          <OrgCurrencyProvider currency="USD">
+            <I18nProvider>
+              <VouchersPage />
+            </I18nProvider>
+          </OrgCurrencyProvider>
+        </QueryClientProvider>
+      );
+    };
 
     await act(async () => {
       root.render(renderPage());

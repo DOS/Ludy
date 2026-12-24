@@ -192,8 +192,9 @@ export function englishAmountInWords(amount: string, currency: string): string |
     return `${capitalized} ${majorLabel} and ${centsWords} ${minorLabel}`;
   }
 
+  const numerator = fracDigits.replace(/^0+/, '');
   const denominator = `1${'0'.repeat(fracDigits.length)}`;
-  return `${capitalized} ${majorLabel} and ${fracDigits}/${denominator}`;
+  return `${capitalized} ${majorLabel} and ${numerator}/${denominator}`;
 }
 
 /**

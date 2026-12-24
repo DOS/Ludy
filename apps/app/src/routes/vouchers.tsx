@@ -1155,7 +1155,12 @@ export function VouchersPage() {
     type !== '' ||
     from !== '' ||
     to !== '';
-  const exportDisabled = org.isPending || !orgMatchesSlug || filteredVouchers.length === 0;
+  const exportDisabled =
+    org.isPending ||
+    !orgMatchesSlug ||
+    !entity.ready ||
+    vouchers.isPlaceholderData ||
+    filteredVouchers.length === 0;
   useEffect(() => {
     setExportAnnouncement(null);
   }, [deferredSearchQuery, statusFilter, directionFilter, type, from, to, rows.length]);
@@ -1169,7 +1174,7 @@ export function VouchersPage() {
     }
   };
   const handleExportCsv = () => {
-    if (org.isPending || !orgMatchesSlug || filteredVouchers.length === 0) return;
+    if (exportDisabled) return;
     const csv = buildVouchersCsv({
       items: filteredVouchers,
       currency: effectiveCurrency,
