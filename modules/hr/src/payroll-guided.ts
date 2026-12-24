@@ -1132,9 +1132,14 @@ export async function computePayrollGuidedStateCore(
     for (const line of payLines) {
       const parsedInputs = parseInputs(line.inputs);
       const ledgerUnpaid = unpaidByEmp.get(line.employee_id);
-      // Matches `syncLeaveForDraftRunCore`: untouched lines start at `null`; `false` (including `'0'`) is a manual edit.
+      // Matches `syncLeaveForDraftRunCore`: untouched/pre-deploy `false`/`'0'` lines lack `unpaidLeaveManualOverride`
+      // and must still sync; explicit manual waivers (`unpaidLeaveManualOverride: true`) and non-zero edits are preserved.
       const hasManualUnpaidOverride =
-        ledgerUnpaid !== undefined && parsedInputs.unpaidLeaveFromLedger === false;
+        ledgerUnpaid !== undefined &&
+        parsedInputs.unpaidLeaveFromLedger === false &&
+        (parsedInputs.unpaidLeaveManualOverride === true ||
+          !money(parsedInputs.unpaidLeaveDays).isZero()) &&
+        !money(parsedInputs.unpaidLeaveDays).equals(money(ledgerUnpaid));
       const unpaidOutOfSync =
         (!hasManualUnpaidOverride &&
           ledgerUnpaid !== undefined &&

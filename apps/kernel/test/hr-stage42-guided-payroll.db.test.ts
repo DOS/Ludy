@@ -828,12 +828,19 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     });
 
     // Both guided.state and guided.brief must handle two-decimal BHXH leave without throwing 422.
+    // On this untouched/pre-deploy-format draft line (`unpaidLeaveFromLedger: false, '0'`, no override marker),
+    // empB's 2 unpaid leave days MUST be detected as unsynced (Step 1) and applied by `sync_all`.
     const stateTwoDec = await o.query<HrPayrollGuidedStateResult>(
       o.admin,
       'hr.payroll.guided.state',
       { runId: opened.runId },
     );
     expect(stateTwoDec.inputs.run.runId).toBe(opened.runId);
+    expect(stateTwoDec.recommendedStep).toBe(1);
+    const unsyncedBeforeFirstSync = stateTwoDec.variance.checks.find(
+      (c) => c.code === 'guided_unsynced_inputs',
+    )!;
+    expect(unsyncedBeforeFirstSync.count).toBeGreaterThanOrEqual(1);
     const briefTwoDec = await o.query<HrPayrollGuidedBriefResult>(
       o.admin,
       'hr.payroll.guided.brief',
@@ -855,6 +862,7 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     const empBLine = sheetBeforeOverride.lines.find((l) => l.employeeId === empB.employeeId)!;
     expect(empALine.inputs.sicknessBhxhDays).toBe('1.25');
     expect(empBLine.inputs.unpaidLeaveDays).toBe('2');
+    expect(empBLine.inputs.unpaidLeaveFromLedger).toBe(true);
 
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
       lineId: empALine.id,
@@ -885,6 +893,7 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     )!;
     expect(empBAfterWaive.inputs.unpaidLeaveDays).toBe('0');
     expect(empBAfterWaive.inputs.unpaidLeaveFromLedger).toBe(false);
+    expect(empBAfterWaive.inputs.unpaidLeaveManualOverride).toBe(true);
 
     const stateAfterZeroOverrides = await o.query<HrPayrollGuidedStateResult>(
       o.admin,

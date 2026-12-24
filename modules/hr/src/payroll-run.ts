@@ -1495,7 +1495,7 @@ export function initialInputsFor(
         ? { allowances: [] }
         : {}),
     ...(hasKpi && approvedKpi ? { kpiCommission: approvedKpi.kpiCommission, kpiCommissionFromEntries: true } : {}),
-    unpaidLeaveFromLedger: null,
+    unpaidLeaveFromLedger: false,
     sicknessBhxhDays: bhxh?.sicknessBhxhDays ?? '0',
     sicknessBhxhFromLedger: bhxh?.sicknessBhxhDays !== undefined ? true : null,
     maternityBhxhDays: bhxh?.maternityBhxhDays ?? '0',
@@ -2032,23 +2032,22 @@ export const lineInputsSet = defineCommand({
         'Số ngày phép năm chuẩn không được thấp hơn mức tối thiểu theo Bộ luật Lao động 2019 cho nhóm công việc này',
       );
     }
-    const existingFromLedger: boolean | null =
+    const existingFromLedger =
       existing.unpaidLeaveFromLedger !== null
         ? existing.unpaidLeaveFromLedger
-        : existing.unpaidLeaveDays === '0'
-          ? null
-          : (
-              await resolveLegacySyncedLineIds(ctx, run.id, run.month, run.created_at, [
-                { lineId: line.id, employeeId: line.employee_id },
-              ])
-            ).has(line.id);
-    const unpaidLeaveFromLedger: boolean | null =
-      input.inputs.unpaidLeaveDays === undefined ||
-      input.inputs.unpaidLeaveDays === existing.unpaidLeaveDays
-        ? input.inputs.unpaidLeaveFromLedger === undefined
-          ? existingFromLedger
-          : input.inputs.unpaidLeaveFromLedger
-        : false;
+        : existing.unpaidLeaveDays !== '0' &&
+          (await resolveLegacySyncedLineIds(ctx, run.id, run.month, run.created_at, [{ lineId: line.id, employeeId: line.employee_id }])).has(line.id);
+    const unpaidLeaveEdited =
+      input.inputs.unpaidLeaveDays !== undefined &&
+      input.inputs.unpaidLeaveDays !== existing.unpaidLeaveDays;
+    const unpaidLeaveFromLedger = unpaidLeaveEdited
+      ? false
+      : (input.inputs.unpaidLeaveFromLedger ?? existingFromLedger);
+    const unpaidLeaveManualOverride = unpaidLeaveEdited
+      ? true
+      : unpaidLeaveFromLedger === true
+        ? undefined
+        : (input.inputs.unpaidLeaveManualOverride ?? existing.unpaidLeaveManualOverride);
     const workedHours = input.inputs.workedHours === undefined ? existing.workedHours : input.inputs.workedHours;
     const pieceCount = input.inputs.pieceCount === undefined ? existing.pieceCount : input.inputs.pieceCount;
     const contractTermMonths =
@@ -2159,6 +2158,7 @@ export const lineInputsSet = defineCommand({
       leaveCategory,
       standardAnnualDays,
       unpaidLeaveFromLedger,
+      ...(unpaidLeaveManualOverride !== undefined ? { unpaidLeaveManualOverride } : {}),
       workedHours,
       pieceCount,
       sicknessBhxhDays,
@@ -2581,6 +2581,7 @@ export async function syncLeaveForDraftRunCore(
     existing: HrPayrollInputs;
     nextUnpaidDays: string;
     nextFromLedger: boolean | null;
+    clearUnpaidManualOverride: boolean;
     nextSickness: { days: string; fromLedger: boolean | null };
     nextMaternity: { days: string; fromLedger: boolean | null };
     needsPerDayRefresh: boolean;
@@ -2598,11 +2599,13 @@ export async function syncLeaveForDraftRunCore(
     let nextFromLedger: boolean | null = existing.unpaidLeaveFromLedger;
     let needsUnpaidStamp = false;
     let manualOverrideSkipped = false;
-    // Untouched lines default to `unpaidLeaveFromLedger: null`; `false` (including `'0'`) marks a manual edit.
+    // Untouched and pre-deploy lines hold `unpaidLeaveFromLedger: false, '0'` without `unpaidLeaveManualOverride`.
+    // Only explicit manual edits (`unpaidLeaveManualOverride: true`, including `'0'`) or legacy non-zero edits are preserved.
     const hasManualUnpaidOverride =
       options?.preserveManualOverrides === true &&
       ledgerUnpaidDays !== undefined &&
       existing.unpaidLeaveFromLedger === false &&
+      (existing.unpaidLeaveManualOverride === true || !money(existing.unpaidLeaveDays).isZero()) &&
       !money(existing.unpaidLeaveDays).equals(money(ledgerUnpaidDays));
     if (hasManualUnpaidOverride) {
       manualOverrideSkipped = true;
@@ -2611,7 +2614,7 @@ export async function syncLeaveForDraftRunCore(
       nextFromLedger = true;
     } else if (cameFromLedger) {
       nextUnpaidDays = '0';
-      nextFromLedger = null;
+      nextFromLedger = false;
     } else if (existing.unpaidLeaveFromLedger === null && existing.unpaidLeaveDays !== '0') {
       nextFromLedger = false;
       needsUnpaidStamp = true;
@@ -2682,12 +2685,15 @@ export async function syncLeaveForDraftRunCore(
         }),
       );
     }
+    const clearUnpaidManualOverride =
+      !hasManualUnpaidOverride && (ledgerUnpaidDays !== undefined || cameFromLedger);
     pendingChanges.push({
       line,
       person,
       existing,
       nextUnpaidDays,
       nextFromLedger,
+      clearUnpaidManualOverride,
       nextSickness,
       nextMaternity,
       needsPerDayRefresh,
@@ -2719,7 +2725,7 @@ export async function syncLeaveForDraftRunCore(
     const syncedAllowances = change.needsPerDayRefresh
       ? (refreshedAllowances.get(change.line.employee_id) ?? [])
       : change.existing.allowances;
-    const merged = zHrPayrollInputs.parse({
+    const mergedRaw: Record<string, unknown> = {
       ...change.existing,
       allowances: syncedAllowances,
       unpaidLeaveDays: change.nextUnpaidDays,
@@ -2728,7 +2734,11 @@ export async function syncLeaveForDraftRunCore(
       sicknessBhxhFromLedger: change.nextSickness.fromLedger,
       maternityBhxhDays: change.nextMaternity.days,
       maternityBhxhFromLedger: change.nextMaternity.fromLedger,
-    });
+    };
+    if (change.clearUnpaidManualOverride) {
+      delete mergedRaw.unpaidLeaveManualOverride;
+    }
+    const merged = zHrPayrollInputs.parse(mergedRaw);
     updates.push({
       lineId: change.line.id,
       employmentId: change.person.terms.id,
@@ -3000,7 +3010,7 @@ export async function syncEmployeeDraftPayrollLeave(
     currentFromLedger: boolean | null,
   ): { days: string; fromLedger: boolean | null } => {
     if (ledgerDays !== undefined) return { days: ledgerDays, fromLedger: true };
-    if (currentFromLedger === true) return { days: '0', fromLedger: null };
+    if (currentFromLedger === true) return { days: '0', fromLedger: false };
     return { days: currentDays, fromLedger: currentFromLedger };
   };
 
@@ -3049,7 +3059,7 @@ export async function syncEmployeeDraftPayrollLeave(
     );
     syncedAllowances = refreshed.get(employeeId) ?? [];
   }
-  const merged = zHrPayrollInputs.parse({
+  const mergedRaw: Record<string, unknown> = {
     ...existing,
     ...contractTermPatch,
     allowances: syncedAllowances,
@@ -3059,7 +3069,11 @@ export async function syncEmployeeDraftPayrollLeave(
     sicknessBhxhFromLedger: nextSickness.fromLedger,
     maternityBhxhDays: nextMaternity.days,
     maternityBhxhFromLedger: nextMaternity.fromLedger,
-  });
+  };
+  if (ledgerUnpaid !== undefined || existing.unpaidLeaveFromLedger === true) {
+    delete mergedRaw.unpaidLeaveManualOverride;
+  }
+  const merged = zHrPayrollInputs.parse(mergedRaw);
   const globalRules = await loadGlobalRulesForRun(ctx, payRun, [employeeId]);
   const f = figuresOf(person, merged, payRun.month, payRun.working_days, {
     localizationPack: payRun.localization_pack,

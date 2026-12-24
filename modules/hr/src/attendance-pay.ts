@@ -914,7 +914,9 @@ export async function syncAttendancePayForDraftRunCore(
       if (!allowancesManualOverride || resetThis) {
         if (hasPerDayCatalog || hadPerDayExisting || existing.attendanceWorkedDays != null) {
           nextAllowances = catalogList ?? [];
-          nextAllowancesFromCatalog = true;
+          // Match Stage 8C (`syncStage8cPatch`): empty catalog clears `allowancesFromCatalog` to `undefined`
+          // so repeated `sync_all` calls never flip-flop between Stage 8C and attendance-pay.
+          nextAllowancesFromCatalog = nextAllowances.length > 0 ? true : undefined;
           nextAttendanceWorkedDays = hasSnapshot ? (workedDaysByEmployee.get(line.employee_id) ?? null) : null;
         }
       } else if (hasPerDayCatalog || hadPerDayExisting) {
@@ -940,14 +942,19 @@ export async function syncAttendancePayForDraftRunCore(
     if (bonusChanged) syncedAttendanceBonusLines += 1;
     if (allowancesChanged) syncedPerDayAllowanceLines += 1;
 
-    const merged = zHrPayrollInputs.parse({
+    const mergedRaw: Record<string, unknown> = {
       ...existing,
       attendanceBonus: nextAttendanceBonus,
       attendanceBonusFromPolicy: nextAttendanceBonusFromPolicy,
       allowances: nextAllowances,
-      allowancesFromCatalog: nextAllowancesFromCatalog,
       ...(nextAttendanceWorkedDays !== undefined ? { attendanceWorkedDays: nextAttendanceWorkedDays } : {}),
-    });
+    };
+    if (nextAllowancesFromCatalog === undefined) {
+      delete mergedRaw.allowancesFromCatalog;
+    } else {
+      mergedRaw.allowancesFromCatalog = nextAllowancesFromCatalog;
+    }
+    const merged = zHrPayrollInputs.parse(mergedRaw);
 
     updates.push({
       lineId: line.id,

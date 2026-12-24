@@ -93,8 +93,10 @@ const zHrPayrollInputsObject = z.strictObject({
   standardAnnualDays: zHrAnnualLeaveBaseline.nullable().default(null),
   // What changed this month. `unpaidLeaveFromLedger` records whether `unpaidLeaveDays` was populated by `hr.payroll.run.sync_leave`
   // (`true` = synced from ledger, `false` = manual/imported, `null` = pre-upgrade row whose provenance has not been stamped yet).
+  // `unpaidLeaveManualOverride` distinguishes an explicit manual edit/waiver (including `'0'`) from untouched `false`/`'0'` lines.
   unpaidLeaveDays: zHrDays.default('0'),
   unpaidLeaveFromLedger: z.boolean().nullable().default(null),
+  unpaidLeaveManualOverride: z.boolean().optional(),
   attendanceWorkedDays: zHrBhxhDays.nullable().optional(),
   daysNotEmployed: zHrDays.default('0'),
   workedHours: zHrHours.nullable().default(null),
@@ -137,6 +139,7 @@ const zHrLineInputsEdit = zHrPayrollInputsObject
     leaveCategory: z.enum(HR_LEAVE_CATEGORIES).optional(),
     standardAnnualDays: zHrAnnualLeaveBaseline.nullable().optional(),
     unpaidLeaveFromLedger: z.boolean().nullable().optional(),
+    unpaidLeaveManualOverride: z.boolean().optional(),
     workedHours: zHrHours.nullable().optional(),
     pieceCount: zHrWorkUnits.nullable().optional(),
     sicknessBhxhDays: zHrBhxhDays.optional(),
