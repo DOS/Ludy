@@ -826,7 +826,8 @@ export function EmailAudiencesPanel({
                             if (preset.key === 'goldVip') {
                               const tiers = crmLoyaltyTiersQuery.data?.tiers ?? [];
                               if (tiers.length > 0) {
-                                const topCodes = tiers.slice(-2).map((tier) => tier.code);
+                                const nonBase = tiers.length > 1 ? tiers.slice(1) : tiers;
+                                const topCodes = nonBase.slice(-2).map((tier) => tier.code);
                                 resolvedFilter = { ...preset.filter, loyaltyTiers: topCodes };
                               }
                             }

@@ -8972,9 +8972,40 @@ export function createRpcHandler(
       update: os.parties.update.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.update', input, { actor, orgId }))),
       markDuplicate: os.parties.markDuplicate.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
+          let dupOverride: { tierCode: string; reason: string | null } | null = null;
+          try {
+            const [dupSummary, keepSummary] = await Promise.all([
+              runtime.query<{ manualTierCode: string | null; manualOverrideReason: string | null }>(
+                'crm.loyalty.party.get',
+                { partyId: input.partyId },
+                { actor, orgId },
+              ),
+              runtime.query<{ manualTierCode: string | null }>(
+                'crm.loyalty.party.get',
+                { partyId: input.keepId },
+                { actor, orgId },
+              ),
+            ]);
+            if (dupSummary.manualTierCode !== null && keepSummary.manualTierCode === null) {
+              dupOverride = {
+                tierCode: dupSummary.manualTierCode,
+                reason: dupSummary.manualOverrideReason,
+              };
+            }
+          } catch {
+            // Best-effort lookup when CRM module is disabled or party is unknown.
+          }
           const res = await runtime.execute<{ partyId: string; keepId: string }>('kernel.party.mark_duplicate', input, { actor, orgId });
           try {
-            await runtime.execute('crm.loyalty.recompute', { partyId: res.keepId }, { actor, orgId });
+            if (dupOverride !== null) {
+              await runtime.execute(
+                'crm.loyalty.override.set',
+                { partyId: res.keepId, tierCode: dupOverride.tierCode, reason: dupOverride.reason },
+                { actor, orgId },
+              );
+            } else {
+              await runtime.execute('crm.loyalty.recompute', { partyId: res.keepId }, { actor, orgId });
+            }
           } catch {
             // Best-effort projection refresh; live loyalty reads also group by COALESCE(duplicate_of, party_id).
           }

@@ -813,5 +813,34 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
       ),
     ]);
     expect(concurrentResults).toHaveLength(3);
+
+    // 7. Concurrent PDPL erase + org-wide loyalty recompute never resurrects erased manual_override_reason.
+    const ERASE_RACE_CANARY = 'erase-race-canary-12391@example.com';
+    await rt.execute(
+      'crm.loyalty.override.set',
+      { partyId: buyerB, tierCode: 'vip', reason: `VIP note for ${ERASE_RACE_CANARY}` },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    await Promise.all([
+      rt.execute(
+        'kernel.personal_data.erase',
+        { value: ERASE_RACE_CANARY },
+        { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+      rt.execute(
+        'crm.loyalty.recompute',
+        {},
+        { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    ]);
+    const afterRaceErase = await admin((c) =>
+      c
+        .query<{ manual_override_reason: string | null }>(
+          'SELECT manual_override_reason FROM ludy_crm.party_loyalty WHERE org_id = $1 AND party_id = $2',
+          [orgB.orgId, buyerB],
+        )
+        .then((r) => r.rows[0]),
+    );
+    expect(afterRaceErase?.manual_override_reason).toBeNull();
   });
 });

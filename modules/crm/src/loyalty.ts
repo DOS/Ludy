@@ -921,7 +921,10 @@ export async function recomputeOrgLoyaltyInTrx(
         computed_tier_id = EXCLUDED.computed_tier_id,
         computed_tier_code = EXCLUDED.computed_tier_code,
         manual_tier_id = EXCLUDED.manual_tier_id,
-        manual_override_reason = EXCLUDED.manual_override_reason,
+        manual_override_reason = CASE
+          WHEN EXCLUDED.manual_tier_id IS NULL THEN NULL
+          ELSE ludy_crm.party_loyalty.manual_override_reason
+        END,
         effective_tier_id = EXCLUDED.effective_tier_id,
         effective_tier_code = EXCLUDED.effective_tier_code,
         previous_tier_code = EXCLUDED.previous_tier_code,
@@ -1431,21 +1434,34 @@ export const crmWakeLoyalty = defineQuery({
         manual_tier_id: string | null;
         last_order_on: string;
       }>`
-        SELECT
-          pl.party_id,
-          COALESCE(agg.ltv_total, '0') AS ltv_total,
-          COALESCE(agg.window_spend, '0') AS window_spend,
-          ${config.currency} AS currency,
-          pl.manual_tier_id,
-          (pl.last_order_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS last_order_on
-        FROM ludy_crm.party_loyalty pl
-        JOIN ludy_kernel.party p
-          ON p.org_id = pl.org_id
-         AND p.id = pl.party_id
-         AND p.duplicate_of IS NULL
-         AND p.erased_at IS NULL
-        LEFT JOIN LATERAL (
+        WITH candidates AS (
           SELECT
+            pl.party_id,
+            pl.manual_tier_id,
+            pl.last_order_at,
+            (pl.last_order_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS last_order_on
+          FROM ludy_crm.party_loyalty pl
+          JOIN ludy_kernel.party p
+            ON p.org_id = pl.org_id
+           AND p.id = pl.party_id
+           AND p.duplicate_of IS NULL
+           AND p.erased_at IS NULL
+          WHERE pl.org_id = ${ctx.orgId}::uuid
+            AND pl.order_count >= 1
+            AND pl.last_order_at IS NOT NULL
+            AND pl.last_order_at >= ${activeSince}::timestamptz
+          ORDER BY pl.last_order_at DESC, pl.party_id
+          LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}
+        ),
+        member_parties AS (
+          SELECT p.id, COALESCE(p.duplicate_of, p.id) AS canonical_id
+          FROM ludy_kernel.party p
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND (p.id IN (SELECT party_id FROM candidates) OR p.duplicate_of IN (SELECT party_id FROM candidates))
+        ),
+        agg AS (
+          SELECT
+            mp.canonical_id AS party_id,
             COALESCE(pg_catalog.sum(so.total), 0)::text AS ltv_total,
             COALESCE(
               pg_catalog.sum(so.total) FILTER (
@@ -1454,21 +1470,23 @@ export const crmWakeLoyalty = defineQuery({
               0
             )::text AS window_spend
           FROM ludy_crm.sales_order so
-          JOIN ludy_kernel.party op
-            ON op.org_id = so.org_id
-           AND op.id = so.party_id
-          WHERE so.org_id = pl.org_id
-            AND COALESCE(op.duplicate_of, op.id) = pl.party_id
+          JOIN member_parties mp ON mp.id = so.party_id
+          WHERE so.org_id = ${ctx.orgId}::uuid
             AND so.status = 'confirmed'
             AND so.cancelled_at IS NULL
             AND so.currency = ${config.currency}
-        ) agg ON true
-        WHERE pl.org_id = ${ctx.orgId}::uuid
-          AND pl.order_count >= 1
-          AND pl.last_order_at IS NOT NULL
-          AND pl.last_order_at >= ${activeSince}::timestamptz
-        ORDER BY pl.last_order_at DESC, pl.party_id
-        LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}
+          GROUP BY mp.canonical_id
+        )
+        SELECT
+          c.party_id,
+          COALESCE(agg.ltv_total, '0') AS ltv_total,
+          COALESCE(agg.window_spend, '0') AS window_spend,
+          ${config.currency} AS currency,
+          c.manual_tier_id,
+          c.last_order_on
+        FROM candidates c
+        LEFT JOIN agg ON agg.party_id = c.party_id
+        ORDER BY c.last_order_at DESC, c.party_id
       `.execute(ctx.trx),
     ]);
 
@@ -1555,9 +1573,10 @@ export const loyaltySuggestMessageSource = defineQuery({
       `.execute(ctx.trx),
     ]);
 
+    const hasPositiveGap = summary.amountToNextTier !== null && money(summary.amountToNextTier).gt(0);
     const inferredKind: LoyaltyMessageKind =
       input.kind ??
-      (summary.nextTierName !== null && summary.progressPct >= 75
+      (summary.nextTierName !== null && hasPositiveGap && summary.progressPct >= 75
         ? 'near_tier'
         : summary.tierUpgradedAt !== null
           ? 'tier_upgrade'
@@ -1617,10 +1636,11 @@ export const loyaltySuggestCampaignSource = defineQuery({
       `.execute(ctx.trx),
     ]);
 
+    const nonBaseTiers = config.tiers.length > 1 ? config.tiers.slice(1) : config.tiers;
     const tiersFilter =
       input.loyaltyTiers && input.loyaltyTiers.length > 0
         ? [...new Set(input.loyaltyTiers)]
-        : config.tiers.slice(-2).map((t) => t.code);
+        : nonBaseTiers.slice(-2).map((t) => t.code);
     const minLtv = input.minLtv !== undefined ? money(input.minLtv).toFixed(4) : null;
     const repeatBuyer = input.repeatBuyer ?? null;
     const windowCutoff = new Date(Date.now() - ROLLING_WINDOW_DAYS * DAY_MS);

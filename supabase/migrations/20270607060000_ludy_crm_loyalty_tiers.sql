@@ -149,23 +149,23 @@ FROM (
     COALESCE(p.duplicate_of, so.party_id) AS canonical_party_id,
     t.base_currency AS currency,
     COALESCE(SUM(so.total), 0)::numeric(28,4) AS ltv_total,
-    COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0)::numeric(28,4) AS window_spend,
+    COALESCE(SUM(so.total) FILTER (WHERE so.confirmed_at >= pg_catalog.now() - interval '365 days'), 0)::numeric(28,4) AS window_spend,
     COUNT(*)::integer AS order_count,
-    COUNT(*) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365))::integer AS window_order_count,
+    COUNT(*) FILTER (WHERE so.confirmed_at >= pg_catalog.now() - interval '365 days')::integer AS window_order_count,
     MAX(COALESCE(so.confirmed_at, so.created_at)) AS last_order_at,
     CASE
       WHEN pg_catalog.upper(t.base_currency) = 'VND' THEN
         CASE
-          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 50000000 THEN 'vip'
-          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 20000000 THEN 'gold'
-          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 5000000 THEN 'silver'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.confirmed_at >= pg_catalog.now() - interval '365 days'), 0) >= 50000000 THEN 'vip'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.confirmed_at >= pg_catalog.now() - interval '365 days'), 0) >= 20000000 THEN 'gold'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.confirmed_at >= pg_catalog.now() - interval '365 days'), 0) >= 5000000 THEN 'silver'
           ELSE 'member'
         END
       ELSE
         CASE
-          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 2000 THEN 'vip'
-          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 800 THEN 'gold'
-          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 200 THEN 'silver'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.confirmed_at >= pg_catalog.now() - interval '365 days'), 0) >= 2000 THEN 'vip'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.confirmed_at >= pg_catalog.now() - interval '365 days'), 0) >= 800 THEN 'gold'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.confirmed_at >= pg_catalog.now() - interval '365 days'), 0) >= 200 THEN 'silver'
           ELSE 'member'
         END
     END AS tier_code
@@ -176,6 +176,7 @@ FROM (
     ON p.org_id = so.org_id
    AND p.id = so.party_id
   WHERE so.status = 'confirmed'
+    AND so.cancelled_at IS NULL
     AND so.currency = t.base_currency
   GROUP BY so.org_id, COALESCE(p.duplicate_of, so.party_id), t.base_currency
 ) agg
