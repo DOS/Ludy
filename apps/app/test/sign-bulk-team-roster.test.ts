@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it } from 'vitest';
-import { SignBulkTeamPicker } from '../src/components/sign/sign-bulk-wizard.tsx';
+import { SignBulkTeamPicker } from '../src/components/sign/SignBulkTeamPicker.tsx';
 import { analyzeBulkPreflight, cleanBulkDraftRows } from '../src/features/sign/bulk-csv-preflight.ts';
 import {
   buildTeamBulkDraftRows,
@@ -24,19 +24,19 @@ import { catalog } from '../src/i18n/runtime.ts';
 import { validateBulkDraftRows } from '../src/lib/sign-bulk-csv.ts';
 
 const SAMPLE_MEMBERS: readonly BulkTeamMemberCandidate[] = [
-  { userId: 'u-1', email: 'owner@congty.vn', displayName: 'Nguyễn Văn Ân', role: 'owner' },
-  { userId: 'u-2', email: 'admin@congty.vn', displayName: 'Trần Thị Bình', role: 'admin' },
-  { userId: 'u-3', email: 'le.cuong@congty.vn', displayName: '  Lê Cường  ', role: 'member' },
-  { userId: 'u-4', email: 'pham.dung@congty.vn', displayName: null, role: 'member' },
-  { userId: 'u-5', email: 'viewer@congty.vn', displayName: 'Đỗ Thị Lan', role: 'viewer' },
+  { userId: 'u-1', email: 'owner@example.com', displayName: 'Nguyễn Văn Ân', role: 'owner' },
+  { userId: 'u-2', email: 'admin@example.com', displayName: 'Trần Thị Bình', role: 'admin' },
+  { userId: 'u-3', email: 'le.cuong@example.com', displayName: '  Lê Cường  ', role: 'member' },
+  { userId: 'u-4', email: 'pham.dung@example.com', displayName: null, role: 'member' },
+  { userId: 'u-5', email: 'viewer@example.com', displayName: 'Đỗ Thị Lan', role: 'viewer' },
 ];
 
 describe('bulk-team-roster pure helpers (#12485)', () => {
   it('deduplicates userId and case-insensitive emails cleanly', () => {
     const raw: BulkTeamMemberCandidate[] = [
       ...SAMPLE_MEMBERS,
-      { userId: 'u-1', email: 'owner@congty.vn', displayName: 'Duplicate ID', role: 'owner' },
-      { userId: 'u-6', email: ' ADMIN@CONGTY.VN ', displayName: 'Duplicate Email', role: 'member' },
+      { userId: 'u-1', email: 'owner@example.com', displayName: 'Duplicate ID', role: 'owner' },
+      { userId: 'u-6', email: ' ADMIN@EXAMPLE.COM ', displayName: 'Duplicate Email', role: 'member' },
     ];
 
     const normalized = normalizeTeamMembers(raw);
@@ -60,7 +60,7 @@ describe('bulk-team-roster pure helpers (#12485)', () => {
     expect(filterTeamMembers(SAMPLE_MEMBERS, { role: 'all', search: 'do thi lan' }).map((m) => m.userId)).toEqual([
       'u-5',
     ]);
-    expect(filterTeamMembers(SAMPLE_MEMBERS, { role: 'admin', search: 'congty.vn' }).map((m) => m.userId)).toEqual([
+    expect(filterTeamMembers(SAMPLE_MEMBERS, { role: 'admin', search: 'example.com' }).map((m) => m.userId)).toEqual([
       'u-2',
     ]);
   });
@@ -68,7 +68,7 @@ describe('bulk-team-roster pure helpers (#12485)', () => {
   it('supports 1-click select all, filtered selection, individual exclusion, and 200-recipient batch cap', () => {
     const largeRoster: BulkTeamMemberCandidate[] = Array.from({ length: 215 }, (_, idx) => ({
       userId: `emp-${idx + 1}`,
-      email: `emp${idx + 1}@congty.vn`,
+      email: `emp${idx + 1}@example.com`,
       displayName: `Nhân sự ${idx + 1}`,
       role: idx === 0 ? 'owner' : idx < 10 ? 'admin' : 'member',
     }));
@@ -192,7 +192,7 @@ describe('bulk-team-roster pure helpers (#12485)', () => {
     expect(validation.validRecipients[0]).toMatchObject({
       rowIndex: 1,
       name: 'Nguyễn Văn Ân',
-      email: 'owner@congty.vn',
+      email: 'owner@example.com',
       crmPartyId: null,
       mergeValues: { phong_ban: 'Ban Giám Đốc' },
     });
@@ -203,15 +203,11 @@ describe('SignBulkTeamPicker SSR & i18n parity (#12485)', () => {
   it('renders accessible Vietnamese and English internal team picker with >= 44px touch targets and zero em dashes', () => {
     for (const locale of ['vi', 'en'] as const) {
       const html = renderToStaticMarkup(
-        createElement(
-          IntlProvider,
-          { locale, messages: catalog(locale) },
-          createElement(SignBulkTeamPicker, {
+        createElement(IntlProvider, {
+          locale,
+          messages: catalog(locale),
+          children: createElement(SignBulkTeamPicker, {
             members: SAMPLE_MEMBERS,
-            loading: false,
-            error: null,
-            isFetching: false,
-            onRetry: () => {},
             skippedDuplicateEmails: 1,
             selectedIds: ['u-1', 'u-2'],
             roleFilter: 'member',
@@ -225,7 +221,7 @@ describe('SignBulkTeamPicker SSR & i18n parity (#12485)', () => {
             capHit: true,
             hasMergeVariables: true,
           }),
-        ),
+        }),
       );
 
       expect(html).toContain('data-testid="sign-bulk-team-picker"');
