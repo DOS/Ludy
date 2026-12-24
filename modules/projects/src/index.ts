@@ -246,6 +246,32 @@ export {
   projectSubcontractUpdateCert,
 };
 import {
+  computeMaterialReceiptAmounts,
+  loadProjectMaterialReceiptSummary,
+  projectMaterialReceiptCommands,
+  projectMaterialReceiptCreate,
+  projectMaterialReceiptDecide,
+  projectMaterialReceiptDelete,
+  projectMaterialReceiptGet,
+  projectMaterialReceiptList,
+  projectMaterialReceiptQueries,
+  projectMaterialReceiptSummary,
+  projectMaterialReceiptUpdate,
+} from './material-receipts.ts';
+export {
+  computeMaterialReceiptAmounts,
+  loadProjectMaterialReceiptSummary,
+  projectMaterialReceiptCommands,
+  projectMaterialReceiptCreate,
+  projectMaterialReceiptDecide,
+  projectMaterialReceiptDelete,
+  projectMaterialReceiptGet,
+  projectMaterialReceiptList,
+  projectMaterialReceiptQueries,
+  projectMaterialReceiptSummary,
+  projectMaterialReceiptUpdate,
+};
+import {
   projectProofAdvisorCommands,
   projectProofAdvisorQueries,
   projectProofAdvisorSource,
@@ -1580,6 +1606,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectSiteLogAdvisorCommands,
   ...projectSubcontractCommands,
   ...projectSubcontractAdvisorCommands,
+  ...projectMaterialReceiptCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1677,6 +1704,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectSiteLogAdvisorQueries,
   ...projectSubcontractQueries,
   ...projectSubcontractAdvisorQueries,
+  ...projectMaterialReceiptQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

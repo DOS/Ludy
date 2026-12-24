@@ -87,6 +87,10 @@ import {
   PROJECT_SUBCONTRACT_VENDOR_CONTACT_MAX,
   PROJECT_SUBCONTRACT_VENDOR_NAME_MAX,
   PROJECT_SUBCONTRACT_WORK_SUMMARY_MAX,
+  PROJECT_MATERIAL_RECEIPT_MATERIAL_NAME_MAX,
+  PROJECT_MATERIAL_RECEIPT_NOTES_MAX,
+  PROJECT_MATERIAL_RECEIPT_SUPPLIER_CONTACT_MAX,
+  PROJECT_MATERIAL_RECEIPT_SUPPLIER_NAME_MAX,
   PROJECT_SNAG_DESCRIPTION_MAX,
   PROJECT_SNAG_LOCATION_MAX,
   PROJECT_SNAG_PHOTO_FILENAME_MAX,
@@ -2159,6 +2163,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Inspection notes on a project subcontract progress acceptance certificate (#12415) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_receipt.material_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Material description on a project site material delivery receipt (#12551) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_receipt.supplier_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Supplier display name on a project site material delivery receipt (#12551) which may name an individual supplier; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_receipt.supplier_contact': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Supplier contact detail on a project site material delivery receipt (#12551) which may carry a phone or email; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_material_receipt.notes': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Delivery notes on a project site material delivery receipt (#12551) which may mention a person; mentions are replaced with a redaction marker',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -5862,6 +5886,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_subcontract.scope_summary',
   'ludy_projects.project_subcontract_cert.work_summary',
   'ludy_projects.project_subcontract_cert.inspection_notes',
+  'ludy_projects.project_material_receipt.material_name',
+  'ludy_projects.project_material_receipt.supplier_name',
+  'ludy_projects.project_material_receipt.supplier_contact',
+  'ludy_projects.project_material_receipt.notes',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -9480,6 +9508,58 @@ export const personalDataErase = defineCommand({
                    ${freeTextMatch(probe, sql.ref('o.inspection_notes'))} AS inspection_notes`.execute(ctx.trx);
       add('ludy_projects.project_subcontract_cert.work_summary', subcontractCertRows.filter((r) => r.work_summary).length);
       add('ludy_projects.project_subcontract_cert.inspection_notes', subcontractCertRows.filter((r) => r.inspection_notes).length);
+
+      const matReceiptNameMatch = freeTextMatch(probe, sql.ref('pmr.material_name'));
+      const matReceiptSupplierNameMatch = freeTextMatch(probe, sql.ref('pmr.supplier_name'));
+      const matReceiptSupplierContactMatch = freeTextMatch(probe, sql.ref('pmr.supplier_contact'));
+      const matReceiptNotesMatch = freeTextMatch(probe, sql.ref('pmr.notes'));
+      const { rows: matReceiptRows } = await sql<{
+        material_name: boolean;
+        supplier_name: boolean;
+        supplier_contact: boolean;
+        notes: boolean;
+      }>`
+        UPDATE ludy_projects.project_material_receipt pmr
+           SET material_name = CASE
+                                 WHEN ${matReceiptNameMatch}
+                                   THEN COALESCE(
+                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pmr.material_name'), REDACTED_MARK)}, ${PROJECT_MATERIAL_RECEIPT_MATERIAL_NAME_MAX}::int)), ''),
+                                     ${REDACTED_MARK}
+                                   )
+                                 ELSE pmr.material_name
+                               END,
+               supplier_name = CASE
+                                 WHEN ${matReceiptSupplierNameMatch}
+                                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pmr.supplier_name'), REDACTED_MARK)}, ${PROJECT_MATERIAL_RECEIPT_SUPPLIER_NAME_MAX}::int)
+                                 ELSE pmr.supplier_name
+                               END,
+               supplier_contact = CASE
+                                    WHEN ${matReceiptSupplierContactMatch}
+                                      THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pmr.supplier_contact'), REDACTED_MARK)}, ${PROJECT_MATERIAL_RECEIPT_SUPPLIER_CONTACT_MAX}::int)
+                                    ELSE pmr.supplier_contact
+                                  END,
+               notes = CASE
+                         WHEN ${matReceiptNotesMatch}
+                           THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pmr.notes'), REDACTED_MARK)}, ${PROJECT_MATERIAL_RECEIPT_NOTES_MAX}::int)
+                         ELSE pmr.notes
+                       END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_material_receipt o
+         WHERE o.org_id = pmr.org_id AND o.id = pmr.id AND pmr.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${matReceiptNameMatch}
+             OR ${matReceiptSupplierNameMatch}
+             OR ${matReceiptSupplierContactMatch}
+             OR ${matReceiptNotesMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.material_name'))} AS material_name,
+                   ${freeTextMatch(probe, sql.ref('o.supplier_name'))} AS supplier_name,
+                   ${freeTextMatch(probe, sql.ref('o.supplier_contact'))} AS supplier_contact,
+                   ${freeTextMatch(probe, sql.ref('o.notes'))} AS notes`.execute(ctx.trx);
+      add('ludy_projects.project_material_receipt.material_name', matReceiptRows.filter((r) => r.material_name).length);
+      add('ludy_projects.project_material_receipt.supplier_name', matReceiptRows.filter((r) => r.supplier_name).length);
+      add('ludy_projects.project_material_receipt.supplier_contact', matReceiptRows.filter((r) => r.supplier_contact).length);
+      add('ludy_projects.project_material_receipt.notes', matReceiptRows.filter((r) => r.notes).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
