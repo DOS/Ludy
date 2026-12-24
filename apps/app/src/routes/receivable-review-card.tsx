@@ -1,31 +1,112 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The overdue receivables by invoice, for the year-end review of doubtful debts (#6881), on the Kế toán Tổng quan of a company: the longer bands (under 6 months, 6 months to under 1 year, 1 to under 2 years, 2 to under 3
-// years, 3 years or more) and each overdue invoice, read from the books (finance.receivable.review). A review aid: nothing is posted or provided for, the share per band is a reference (Circular 48/2019/TT-BTC Art. 6)
-// that waits for the accountant (#61), and the card says so. Every role reads. A household has no such list, so the screen does not mount this card for one.
+// The overdue receivables by invoice, for the year-end review of doubtful debts (#6881; Global pack parity, search/filter, decimal.js KPI, and formula-safe CSV #12571), on the Kế toán Tổng quan of a company:
+// the longer bands (under 6 months, 6 months to under 1 year, 1 to under 2 years, 2 to under 3 years, 3 years or more) and each overdue invoice, read from the books (finance.receivable.review).
+// A deterministic review aid (works 100% with AI off; zero coworker chat UI): nothing is posted or provided for, Vietnam orgs keep Circular 48/2019/TT-BTC Art. 6 reference wording while Global orgs see
+// international allowance-review framing (ASC 326 / FRS 102 / IFRS for SMEs), and a person (the accountant) decides which debts to provide for. Every role reads. A household has no such list.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { RECEIVABLE_REVIEW_BANDS, type ReceivableReview } from '@ludy/kernel-contract';
+import {
+  isGlobalPack,
+  RECEIVABLE_REVIEW_BANDS,
+  type ReceivableReview,
+  type ReceivableReviewBand,
+} from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, ErrorText, LoadError, TableSkeleton } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
-import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
+import { apiFetch, errorMessage, orpc } from '../lib/api.ts';
+import { isZeroAmount } from '../lib/decimal.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { sanitizeDownloadFilename } from '../lib/save-file.ts';
+import {
+  buildReceivableReviewCsv,
+  downloadReceivableReviewCsv,
+  filterReceivableReviewInvoices,
+  RECEIVABLE_REVIEW_FILTER_BANDS,
+  receivableReviewCsvFilename,
+  summarizeReceivableReviewInvoices,
+  type ReceivableReviewBandFilter,
+  type ReceivableReviewInvoiceRow,
+} from '../lib/receivable-review-csv.ts';
 
 // How many invoices are past their due date, over every band (the list itself may be cut short).
-const overdueInvoices = (data: ReceivableReview): number => data.bands.filter((b) => b.band !== 'not_due').reduce((sum, b) => sum + b.count, 0);
+const overdueInvoices = (data: ReceivableReview): number =>
+  data.bands.filter((b) => b.band !== 'not_due').reduce((sum, b) => sum + b.count, 0);
 
-// The bands and the overdue invoices of one read.
-export function ReceivableReviewTable({ data }: { data: ReceivableReview }) {
+const TOUCH_TARGET = 'min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring';
+const CHIP_TARGET = 'min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring';
+
+interface ReceivableReviewTableProps {
+  data: ReceivableReview;
+  isGlobalOrg?: boolean | undefined;
+  bookCurrency?: string | undefined;
+  searchQuery?: string | undefined;
+  onSearchQueryChange?: ((value: string) => void) | undefined;
+  searchInputRef?: RefObject<HTMLInputElement | null> | undefined;
+  bandFilter?: ReceivableReviewBandFilter | undefined;
+  onBandFilterChange?: ((band: ReceivableReviewBandFilter) => void) | undefined;
+  onClearFilters?: (() => void) | undefined;
+}
+
+// The bands, interactive search/filter/KPI strip, and the overdue invoices of one read.
+export function ReceivableReviewTable({
+  data,
+  isGlobalOrg,
+  bookCurrency,
+  searchQuery = '',
+  onSearchQueryChange,
+  searchInputRef,
+  bandFilter = 'all',
+  onBandFilterChange,
+  onClearFilters,
+}: ReceivableReviewTableProps) {
   const t = useTranslations('financeOverview.receivableReview');
   const f = useFormat();
+  const isGlobal = isGlobalOrg ?? data.localizationPack === 'global';
+  const currency = bookCurrency ?? data.currency;
+  const formatMoney = (value: string) => (currency ? f.money(value, currency) : f.money(value));
+  const formatInvoiceLabel = useCallback(
+    (invoice: ReceivableReviewInvoiceRow) =>
+      invoice.opening ? t('openingInvoiceName', { number: invoice.number }) : `${invoice.series} ${invoice.number}`.trim(),
+    [t],
+  );
+
   const overdueCount = overdueInvoices(data);
+  const filteredInvoices = useMemo(
+    () =>
+      filterReceivableReviewInvoices(data.invoices, {
+        query: searchQuery,
+        band: bandFilter,
+        formatInvoiceLabel,
+      }),
+    [data.invoices, searchQuery, bandFilter, formatInvoiceLabel],
+  );
+  const summary = useMemo(
+    () => summarizeReceivableReviewInvoices(filteredInvoices, data.bands),
+    [filteredInvoices, data.bands],
+  );
+  const bandCounts = useMemo(() => {
+    const counts = new Map<ReceivableReviewBandFilter, number>();
+    counts.set('all', data.invoices.length);
+    for (const invoice of data.invoices) {
+      if (invoice.band === 'not_due') continue;
+      counts.set(invoice.band, (counts.get(invoice.band) ?? 0) + 1);
+    }
+    return counts;
+  }, [data.invoices]);
+  const hasActiveFilters = searchQuery.trim() !== '' || bandFilter !== 'all';
+
   return (
     <>
       <p className="mb-3 text-xs text-warning" data-testid="receivable-review-caution">
-        {t('caution')}
+        {isGlobal ? t('cautionGlobal') : t('caution')}
       </p>
       <div className="accounting-table-region accounting-stacked-cv">
         <DataTable head={[t('colBand'), t('colCount'), t('colAmount'), t('colReference')]} stacked>
@@ -41,10 +122,12 @@ export function ReceivableReviewTable({ data }: { data: ReceivableReview }) {
                   {row.count}
                 </TableCell>
                 <TableCell className="tabular-nums" data-label={t('colAmount')}>
-                  {f.money(row.amount)}
+                  {formatMoney(row.amount)}
                 </TableCell>
                 <TableCell className="tabular-nums text-muted-foreground" data-label={t('colReference')}>
-                  {row.referencePercent === null || row.referenceAmount === null ? t('noReference') : t('reference', { percent: row.referencePercent, amount: f.money(row.referenceAmount) })}
+                  {row.referencePercent === null || row.referenceAmount === null
+                    ? t('noReference')
+                    : t('reference', { percent: row.referencePercent, amount: formatMoney(row.referenceAmount) })}
                 </TableCell>
               </TableRow>
             );
@@ -52,11 +135,11 @@ export function ReceivableReviewTable({ data }: { data: ReceivableReview }) {
         </DataTable>
       </div>
       <p className="mt-2 text-xs text-muted-foreground" data-testid="receivable-review-totals">
-        {t('totals', { overdue: f.money(data.overdueTotal), reference: f.money(data.referenceTotal) })}
+        {t('totals', { overdue: formatMoney(data.overdueTotal), reference: formatMoney(data.referenceTotal) })}
       </p>
-      {data.undated !== '0' && (
+      {!isZeroAmount(data.undated) && (
         <p className="mt-1 text-xs text-muted-foreground" data-testid="receivable-review-undated">
-          {t('undated', { amount: f.money(data.undated) })}
+          {t('undated', { amount: formatMoney(data.undated) })}
         </p>
       )}
       {overdueCount === 0 ? (
@@ -64,32 +147,150 @@ export function ReceivableReviewTable({ data }: { data: ReceivableReview }) {
           {t('empty')}
         </p>
       ) : (
-        <div className="mt-4">
-          <h3 className="mb-1 text-xs font-semibold text-muted-foreground">{t('listTitle')}</h3>
-          <div className="accounting-table-region accounting-stacked-cv">
-            <DataTable head={[t('colCustomer'), t('colInvoice'), t('colDue'), t('colOverdue'), t('colAmount'), t('colBand')]} stacked>
-              {data.invoices.map((i) => (
-                <TableRow key={i.documentId} data-testid="receivable-review-row">
-                  <TableCell className="font-medium" data-label={t('colCustomer')}>
-                    {i.partyName}
-                  </TableCell>
-                  <TableCell data-label={t('colInvoice')}>{i.opening ? t('openingInvoiceName', { number: i.number }) : `${i.series} ${i.number}`.trim()}</TableCell>
-                  <TableCell className="tabular-nums" data-label={t('colDue')}>
-                    {f.date(i.dueDate)}
-                  </TableCell>
-                  <TableCell className="tabular-nums" data-label={t('colOverdue')}>
-                    {t('overdueFor', { days: String(i.daysOverdue), months: String(i.monthsOverdue) })}
-                  </TableCell>
-                  <TableCell className="tabular-nums" data-label={t('colAmount')}>
-                    {f.money(i.amountDue)}
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground" data-label={t('colBand')}>
-                    {t(`band.${i.band}`)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </DataTable>
+        <div className="mt-4 space-y-3">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <h3 className="text-xs font-semibold text-muted-foreground">{t('listTitle')}</h3>
+            {data.invoices.length > 0 && (
+              <p className="text-xs text-subtle-foreground tabular-nums" data-testid="receivable-review-showing-count">
+                {t('kpi.showing', {
+                  shown: String(filteredInvoices.length),
+                  total: String(data.invoices.length),
+                })}
+              </p>
+            )}
           </div>
+          {data.invoices.length > 0 && (
+            <>
+              <div className="flex flex-wrap items-end gap-3" data-testid="receivable-review-controls">
+                <div className="min-w-56 flex-1 sm:max-w-xs">
+                  <Label htmlFor="receivable-review-search-input" className="text-xs text-subtle-foreground">
+                    {t('searchLabel')}
+                  </Label>
+                  <Input
+                    ref={searchInputRef}
+                    id="receivable-review-search-input"
+                    type="search"
+                    placeholder={t('searchPlaceholder')}
+                    className={`mt-1 w-full ${TOUCH_TARGET}`}
+                    value={searchQuery}
+                    onChange={(e) => onSearchQueryChange?.(e.target.value)}
+                    data-testid="receivable-review-search"
+                  />
+                </div>
+                {hasActiveFilters && onClearFilters && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className={TOUCH_TARGET}
+                    onClick={onClearFilters}
+                    data-testid="receivable-review-clear-filters"
+                  >
+                    {t('clearFilters')}
+                  </Button>
+                )}
+              </div>
+              <div
+                role="group"
+                aria-label={t('bandFilterLabel')}
+                className="flex flex-wrap items-center gap-2"
+                data-testid="receivable-review-band-chips"
+              >
+                {RECEIVABLE_REVIEW_FILTER_BANDS.map((chip) => {
+                  const selected = bandFilter === chip;
+                  const count = bandCounts.get(chip) ?? 0;
+                  const label = chip === 'all' ? t('bandAll') : t(`band.${chip}`);
+                  return (
+                    <Button
+                      key={chip}
+                      type="button"
+                      size="sm"
+                      variant={selected ? 'default' : 'outline'}
+                      aria-pressed={selected}
+                      className={CHIP_TARGET}
+                      onClick={() => onBandFilterChange?.(chip)}
+                      data-testid={`receivable-review-chip-${chip}`}
+                    >
+                      {label} ({count})
+                    </Button>
+                  );
+                })}
+              </div>
+              <section
+                aria-label={t('kpi.label')}
+                className="rounded-lg border border-border bg-muted/25 px-4 py-3"
+                data-testid="receivable-review-kpi-strip"
+              >
+                <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('kpi.invoices')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="receivable-review-kpi-count">
+                      {f.number(summary.invoiceCount)}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('kpi.customers')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="receivable-review-kpi-customers">
+                      {f.number(summary.customerCount)}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('kpi.overdueExposure')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="receivable-review-kpi-exposure">
+                      {formatMoney(summary.overdueExposure)}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('kpi.referenceAllowance')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="receivable-review-kpi-reference">
+                      {formatMoney(summary.referenceAllowance)}
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+            </>
+          )}
+          {filteredInvoices.length === 0 ? (
+            <div className="rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground" data-testid="receivable-review-filtered-empty">
+              <p>{t('filteredEmpty')}</p>
+              {hasActiveFilters && onClearFilters && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={`mt-2 ${TOUCH_TARGET}`}
+                  onClick={onClearFilters}
+                >
+                  {t('clearFilters')}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
+              <DataTable head={[t('colCustomer'), t('colInvoice'), t('colDue'), t('colOverdue'), t('colAmount'), t('colBand')]} stacked>
+                {filteredInvoices.map((i) => (
+                  <TableRow key={i.documentId} data-testid="receivable-review-row">
+                    <TableCell className="font-medium" data-label={t('colCustomer')}>
+                      {i.partyName}
+                    </TableCell>
+                    <TableCell data-label={t('colInvoice')}>{formatInvoiceLabel(i)}</TableCell>
+                    <TableCell className="tabular-nums" data-label={t('colDue')}>
+                      {f.date(i.dueDate)}
+                    </TableCell>
+                    <TableCell className="tabular-nums" data-label={t('colOverdue')}>
+                      {t('overdueFor', { days: String(i.daysOverdue), months: String(i.monthsOverdue) })}
+                    </TableCell>
+                    <TableCell className="tabular-nums" data-label={t('colAmount')}>
+                      {formatMoney(i.amountDue)}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground" data-label={t('colBand')}>
+                      {t(`band.${i.band}`)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </DataTable>
+            </div>
+          )}
         </div>
       )}
       {data.truncated && (
@@ -101,26 +302,199 @@ export function ReceivableReviewTable({ data }: { data: ReceivableReview }) {
   );
 }
 
-export function ReceivableReviewCard({ legalEntityId, ready }: { legalEntityId?: string | undefined; ready: boolean }) {
+export function ReceivableReviewCard({
+  slug,
+  legalEntityId,
+  ready,
+}: {
+  slug?: string | undefined;
+  legalEntityId?: string | undefined;
+  ready: boolean;
+}) {
   const t = useTranslations('financeOverview.receivableReview');
   const f = useFormat();
-  const read = useQuery({ ...orpc.financeReceivableReview.get.queryOptions({ input: legalEntityId ? { legalEntityId } : {} }), enabled: ready });
-  const data = read.data;
-  // The whole list as an Excel file for the year-end working papers (#6894); it carries the same reference-only caution.
+  const orgCurrency = useOrgCurrency();
+  const params = useParams({ strict: false }) as { slug?: string } | undefined;
+  const activeSlug = slug ?? params?.slug ?? '';
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [bandFilter, setBandFilter] = useState<ReceivableReviewBandFilter>('all');
+  const [exportedCount, setExportedCount] = useState<number | null>(null);
+  const [seenScope, setSeenScope] = useState(() => ({ slug: activeSlug, legalEntityId }));
+  if (seenScope.slug !== activeSlug || seenScope.legalEntityId !== legalEntityId) {
+    setSeenScope({ slug: activeSlug, legalEntityId });
+    setSearchQuery('');
+    setBandFilter('all');
+    setExportedCount(null);
+  }
+
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail-closed org slug guard: never leak a previous org's Global pack, book currency, rows, or exports across a tenant switch.
+  const orgMatchesSlug = Boolean(activeSlug) && org.data?.slug === activeSlug;
+  const read = useQuery({
+    ...orpc.financeReceivableReview.get.queryOptions({ input: legalEntityId ? { legalEntityId } : {} }),
+    enabled: ready && orgMatchesSlug,
+  });
+  const scopedData = orgMatchesSlug ? read.data : undefined;
+  const isGlobalOrg = orgMatchesSlug && (isGlobalPack(org.data) || scopedData?.localizationPack === 'global');
+  const bookCurrency = orgMatchesSlug
+    ? normalizeOrgCurrency(scopedData?.currency ?? org.data?.baseCurrency ?? orgCurrency)
+    : 'VND';
+
+  const formatInvoiceLabel = useCallback(
+    (invoice: ReceivableReviewInvoiceRow) =>
+      invoice.opening ? t('openingInvoiceName', { number: invoice.number }) : `${invoice.series} ${invoice.number}`.trim(),
+    [t],
+  );
+
+  const filteredInvoices = useMemo(
+    () =>
+      scopedData
+        ? filterReceivableReviewInvoices(scopedData.invoices, {
+            query: searchQuery,
+            band: bandFilter,
+            formatInvoiceLabel,
+          })
+        : [],
+    [scopedData, searchQuery, bandFilter, formatInvoiceLabel],
+  );
+
+  // The whole list as an Excel file for the year-end working papers (#6894, #12571); it carries the same reference-only caution.
   const download = useMutation({
     mutationFn: async () => {
+      if (!orgMatchesSlug) return;
       const response = await apiFetch(`/api/export/receivable-review.xlsx?${exportQuery({}, legalEntityId)}`);
       const url = URL.createObjectURL(await response.blob());
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = t('exportFile', { org: getCurrentOrg() ?? 'org' });
-      // Attached for the click and revoked a moment later: some browsers start the download asynchronously.
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 100);
+      let anchor: HTMLAnchorElement | null = null;
+      let clicked = false;
+      let revokeScheduled = false;
+      try {
+        anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = sanitizeDownloadFilename(
+          t(isGlobalOrg ? 'exportFileGlobal' : 'exportFile', { org: activeSlug || 'org' }),
+        );
+        anchor.rel = 'noopener noreferrer';
+        if (anchor.style && typeof anchor.style === 'object') {
+          anchor.style.display = 'none';
+        }
+        // Attached for the click and revoked a moment later: some browsers start the download asynchronously.
+        document.body.appendChild(anchor);
+        anchor.click();
+        clicked = true;
+      } finally {
+        try {
+          if (anchor && typeof anchor.remove === 'function') {
+            anchor.remove();
+          } else if (anchor?.parentNode && typeof anchor.parentNode.removeChild === 'function') {
+            anchor.parentNode.removeChild(anchor);
+          }
+        } catch {
+          // Best-effort DOM cleanup so click errors are not masked.
+        }
+        if (clicked && typeof setTimeout === 'function') {
+          try {
+            setTimeout(() => {
+              URL.revokeObjectURL(url);
+            }, 100);
+            revokeScheduled = true;
+          } catch {
+            // Fall through to immediate revoke below.
+          }
+        }
+        if (!revokeScheduled) {
+          URL.revokeObjectURL(url);
+        }
+      }
     },
   });
+  const resetDownload = download.reset;
+  useEffect(() => {
+    resetDownload();
+  }, [activeSlug, legalEntityId, resetDownload]);
+
+  function handleSearchChange(next: string) {
+    setSearchQuery(next);
+    setExportedCount(null);
+  }
+
+  function handleBandChange(next: ReceivableReviewBandFilter) {
+    setBandFilter(next);
+    setExportedCount(null);
+  }
+
+  function handleClearFilters() {
+    setSearchQuery('');
+    setBandFilter('all');
+    setExportedCount(null);
+  }
+
+  function handleExportCsv() {
+    if (!orgMatchesSlug || !scopedData) return;
+    // Evaluate synchronously against the live input value so there is zero deferred-query lag.
+    const liveQuery = searchInputRef.current ? searchInputRef.current.value : searchQuery;
+    const liveRows = filterReceivableReviewInvoices(scopedData.invoices, {
+      query: liveQuery,
+      band: bandFilter,
+      formatInvoiceLabel,
+    });
+    if (liveRows.length === 0) return;
+    const csv = buildReceivableReviewCsv(liveRows, {
+      asOf: scopedData.asOf,
+      currency: bookCurrency,
+      bands: scopedData.bands,
+      labels: {
+        headers: {
+          asOf: t('csvHeaders.asOf'),
+          customer: t('csvHeaders.customer'),
+          invoice: t('csvHeaders.invoice'),
+          invoiceDate: t('csvHeaders.invoiceDate'),
+          dueDate: t('csvHeaders.dueDate'),
+          daysOverdue: t('csvHeaders.daysOverdue'),
+          monthsOverdue: t('csvHeaders.monthsOverdue'),
+          band: t('csvHeaders.band'),
+          currency: t('csvHeaders.currency'),
+          amountDue: t('csvHeaders.amountDue'),
+          referencePercent: t('csvHeaders.referencePercent'),
+          referenceAllowance: t('csvHeaders.referenceAllowance'),
+        },
+        bandLabel: (band: ReceivableReviewBand) => t(`band.${band}`),
+        invoiceLabel: formatInvoiceLabel,
+      },
+    });
+    const filename = receivableReviewCsvFilename({
+      orgSlug: activeSlug,
+      asOf: scopedData.asOf,
+      band: bandFilter,
+      partial: scopedData.truncated,
+    });
+    if (downloadReceivableReviewCsv(filename, csv)) {
+      setExportedCount(liveRows.length);
+    }
+  }
+
+  const csvDisabled = !orgMatchesSlug || !scopedData || filteredInvoices.length === 0;
+  const excelDisabled = !orgMatchesSlug || download.isPending || !scopedData || scopedData.invoices.length === 0;
+  const isTruncated = Boolean(scopedData?.truncated);
+  const csvButtonLabel = isTruncated ? t('exportCsvPartial') : t('exportCsv');
+  const csvButtonAria = isTruncated
+    ? t('exportCsvPartialAria', {
+        count: String(filteredInvoices.length),
+        total: String(scopedData?.invoices.length ?? 0),
+      })
+    : t('exportCsvAria', { count: String(filteredInvoices.length) });
+
+  const liveStatusText = !orgMatchesSlug
+    ? t('loading')
+    : read.isError
+      ? ''
+      : exportedCount !== null
+        ? t('exportedCsvStatus', { count: String(exportedCount) })
+        : scopedData
+          ? `${t('title')}: ${f.number(overdueInvoices(scopedData))}`
+          : t('loading');
+
   return (
     <section aria-labelledby="overview-receivable-review" className="mt-8" data-testid="receivable-review">
       <h2 id="overview-receivable-review" className="text-sm font-semibold">
@@ -128,13 +502,13 @@ export function ReceivableReviewCard({ legalEntityId, ready }: { legalEntityId?:
       </h2>
       <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
       <Card className="mt-3 block p-4">
-        {/* Always on the page, so a screen reader hears that the read is running and then how many invoices are overdue. */}
+        {/* Always on the page, so a screen reader hears that the read is running, how many invoices are overdue, and CSV export confirmation. */}
         <p className="sr-only" role="status" aria-live="polite" data-testid="receivable-review-live-status">
-          {read.isError ? '' : data ? `${t('title')}: ${f.number(overdueInvoices(data))}` : t('loading')}
+          {liveStatusText}
         </p>
-        {read.isError ? (
+        {orgMatchesSlug && read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
-        ) : !data ? (
+        ) : !scopedData ? (
           <div aria-busy="true" className="accounting-shimmer" data-testid="receivable-review-skeleton">
             <Skeleton className="mb-3 h-4 w-3/4" />
             <TableSkeleton columns={4} rows={RECEIVABLE_REVIEW_BANDS.length} rowClassName="min-h-11 py-2" />
@@ -142,9 +516,38 @@ export function ReceivableReviewCard({ legalEntityId, ready }: { legalEntityId?:
           </div>
         ) : (
           <div className="accounting-entry-reveal">
-            <ReceivableReviewTable data={data} />
+            <ReceivableReviewTable
+              data={scopedData}
+              isGlobalOrg={isGlobalOrg}
+              bookCurrency={bookCurrency}
+              searchQuery={searchQuery}
+              onSearchQueryChange={handleSearchChange}
+              searchInputRef={searchInputRef}
+              bandFilter={bandFilter}
+              onBandFilterChange={handleBandChange}
+              onClearFilters={handleClearFilters}
+            />
             <div className="mt-3 flex flex-wrap items-center gap-3">
-              <Button variant="outline" className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" loading={download.isPending} disabled={download.isPending || data.invoices.length === 0} onClick={() => download.mutate()} data-testid="receivable-review-export">
+              <Button
+                type="button"
+                variant="outline"
+                className={TOUCH_TARGET}
+                disabled={csvDisabled}
+                aria-label={csvButtonAria}
+                onClick={handleExportCsv}
+                data-testid="receivable-review-export-csv"
+              >
+                {csvButtonLabel}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className={TOUCH_TARGET}
+                loading={download.isPending}
+                disabled={excelDisabled}
+                onClick={() => download.mutate()}
+                data-testid="receivable-review-export"
+              >
                 {t('export')}
               </Button>
               {download.error && (
