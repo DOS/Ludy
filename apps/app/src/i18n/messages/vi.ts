@@ -22145,6 +22145,7 @@ export const vi = {
         vietQrReady: 'Mã VietQR nội bộ đã sẵn sàng',
         noBankConfigured: 'Chưa cấu hình tài khoản ngân hàng VND. Bạn vẫn gửi được liên kết theo dõi đơn hàng cho khách.',
         proposalHint: 'Khớp {amount} (mã {code}) từ {source}. Hãy xác nhận để đánh dấu đơn hàng đã trả; thao tác này không tự hạch toán sổ kế toán.',
+        linkedQuoteSettledNote: 'Báo giá gốc đã ghi nhận thanh toán nên mã QR được ẩn. Bạn có thể xác nhận đơn đã thanh toán bên dưới.',
         manualConfirmTitle: 'Xác nhận đơn hàng đã thanh toán?',
         manualConfirmHint: 'Đánh dấu đơn hàng này đã thanh toán ({total}). Thao tác chỉ cập nhật trạng thái đơn hàng, không tự hạch toán sổ kế toán.',
         paidConfirmed: 'Đã xác nhận đơn hàng đã thanh toán.',

@@ -612,7 +612,7 @@ function hasStealthControlChar(value: string): boolean {
   return false;
 }
 
-function assertSafePaymentLinkProposalMessage(message: string): string {
+function assertSafePaymentLinkProposalMessage(message: string, allowedRefs: readonly (string | null | undefined)[]): string {
   const trimmed = message.trim();
   if (!trimmed || hasStealthControlChar(trimmed)) {
     throw new DomainError('VALIDATION', 422, 'Nội dung tin nhắn nhắc thanh toán chứa ký tự không hợp lệ');
@@ -620,7 +620,14 @@ function assertSafePaymentLinkProposalMessage(message: string): string {
   if (PAYMENT_LINK_MESSAGE_URL_RE.test(trimmed)) {
     throw new DomainError('VALIDATION', 422, 'Nội dung nhắc thanh toán không được chứa liên kết ngoài; hệ thống sẽ tự gắn liên kết đơn hàng chính thức');
   }
-  if (PAYMENT_LINK_MESSAGE_ACCOUNT_RE.test(trimmed)) {
+  // Allow the order's own official number (e.g. DH-2027-0001) and transfer code while rejecting arbitrary account/phone digits.
+  let withoutAllowedRefs = trimmed;
+  for (const ref of allowedRefs) {
+    if (!ref) continue;
+    const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    withoutAllowedRefs = withoutAllowedRefs.replace(new RegExp(escaped, 'gi'), ' ');
+  }
+  if (PAYMENT_LINK_MESSAGE_ACCOUNT_RE.test(withoutAllowedRefs)) {
     throw new DomainError('VALIDATION', 422, 'Nội dung nhắc thanh toán không được tự điền số tài khoản, số điện thoại hoặc số tiền; hệ thống lấy từ đơn hàng');
   }
   return trimmed;
@@ -637,18 +644,19 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
   target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
-    const safeMessage = assertSafePaymentLinkProposalMessage(input.payload.message);
 
     // Lock order first, then conversation (consistent lock order, no nullable LEFT JOIN FOR UPDATE),
     // so concurrent payment confirmation or party re-linking cannot slip between check and send.
     const { rows: orderRows } = await sql<{
       id: string;
+      number: string;
       status: string;
       payment_status: string;
+      payment_code: string | null;
       party_id: string;
       quote_id: string | null;
     }>`
-      SELECT id, status, payment_status, party_id, quote_id
+      SELECT id, number, status, payment_status, payment_code, party_id, quote_id
       FROM ludy_crm.sales_order
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.payload.orderId}::uuid
       FOR UPDATE`.execute(ctx.trx);
@@ -656,6 +664,7 @@ export const salesOrderSendPaymentLinkApproved = defineCommand({
     if (!order) {
       throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
     }
+    const safeMessage = assertSafePaymentLinkProposalMessage(input.payload.message, [order.number, order.payment_code]);
     if (order.status !== 'confirmed') {
       throw new DomainError('ORDER_CANCELLED', 409, 'Chỉ gửi liên kết thanh toán cho đơn hàng đang xác nhận');
     }

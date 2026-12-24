@@ -355,17 +355,18 @@ export const salesOrderPaymentInfo = defineQuery({
       order.quote_id
         ? ctx.trx
             .selectFrom('ludy_crm.quote')
-            .select(['payment_status'])
+            .select(['payment_status', 'payment_code'])
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', order.quote_id)
             .executeTakeFirst()
         : Promise.resolve(undefined),
     ]);
 
-    const rawPaymentStatus = order.payment_status as SalesOrderPaymentStatus;
-    const quoteAlreadySettled = linkedQuote !== undefined && linkedQuote.payment_status !== 'unpaid';
-    const paymentStatus: SalesOrderPaymentStatus =
-      rawPaymentStatus === 'unpaid' && quoteAlreadySettled ? 'proposed' : rawPaymentStatus;
+    const paymentStatus = order.payment_status as SalesOrderPaymentStatus;
+    const linkedQuotePaymentStatus = (linkedQuote?.payment_status as SalesOrderPaymentStatus | undefined) ?? null;
+    const quoteAlreadySettled = linkedQuotePaymentStatus === 'proposed' || linkedQuotePaymentStatus === 'paid';
+    const effectiveStatusForQr: SalesOrderPaymentStatus =
+      paymentStatus === 'unpaid' && quoteAlreadySettled ? 'proposed' : paymentStatus;
 
     let financeInfo: FinanceOrderVietQrInfoResult | null = null;
     const financeEnabled = ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
@@ -374,10 +375,11 @@ export const salesOrderPaymentInfo = defineQuery({
         orderId: order.id,
         issuerEntityId: order.issuer_entity_id,
         quoteId: order.quote_id,
+        quotePaymentCode: linkedQuote?.payment_code ?? null,
         paymentCode: order.payment_code,
         total: money(order.total).toFixed(),
         currency: order.currency,
-        paymentStatus,
+        paymentStatus: effectiveStatusForQr,
       });
       if (lookup.status === 'ok') {
         financeInfo = lookup.value;
@@ -386,12 +388,12 @@ export const salesOrderPaymentInfo = defineQuery({
 
     const rawPc = financeInfo?.paymentCollection ?? null;
     const paymentCollection: PublicPaymentCollectionView | null =
-      paymentStatus !== 'unpaid' && rawPc?.status === 'pending' ? null : rawPc;
+      effectiveStatusForQr !== 'unpaid' && rawPc?.status === 'pending' ? null : rawPc;
     const vietQr = buildLocalOrderVietQr({
       currency: order.currency,
       total: order.total,
       paymentCode: order.payment_code,
-      paymentStatus,
+      paymentStatus: effectiveStatusForQr,
       paymentPaidAt: order.payment_paid_at,
       status: order.status as SalesOrderStatus,
       financeInfo,
@@ -417,6 +419,7 @@ export const salesOrderPaymentInfo = defineQuery({
       total: money(order.total).toFixed(),
       paymentCode: order.payment_code,
       paymentStatus,
+      linkedQuotePaymentStatus,
       paymentProposedAt: order.payment_proposed_at ? iso(order.payment_proposed_at) : null,
       paymentProposedSource: (order.payment_proposed_source as SalesOrderPaymentProposedSource | null) ?? null,
       paymentProposedRefId: order.payment_proposed_ref_id,
@@ -424,7 +427,7 @@ export const salesOrderPaymentInfo = defineQuery({
       paymentPaidAt: order.payment_paid_at ? iso(order.payment_paid_at) : null,
       paymentPaidSource: (order.payment_paid_source as SalesOrderPaymentPaidSource | null) ?? null,
       paymentPaidAmount: order.payment_paid_amount !== null ? money(order.payment_paid_amount).toFixed() : null,
-      bankNote: setting?.bank_note ?? null,
+      bankNote: effectiveStatusForQr === 'unpaid' ? (setting?.bank_note ?? null) : null,
       vietQr,
       paymentCollection,
       links,
@@ -481,16 +484,33 @@ export const salesOrderSyncPaymentMatches = defineCommand({
       const rows = await query.orderBy('confirmed_at', 'desc').orderBy('id', 'desc').limit(SYNC_ORDERS_MAX).execute();
       if (rows.length === 0) break;
 
+      const quoteIds = [...new Set(rows.map((r) => r.quote_id).filter((id): id is string => id !== null))];
+      const quoteCodeById = new Map<string, string>();
+      if (quoteIds.length > 0) {
+        const quoteRows = await ctx.trx
+          .selectFrom('ludy_crm.quote')
+          .select(['id', 'payment_code'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', quoteIds)
+          .where('payment_code', 'is not', null)
+          .execute();
+        for (const qr of quoteRows) {
+          if (qr.payment_code) quoteCodeById.set(qr.id, qr.payment_code);
+        }
+      }
+
       const candidates: FinanceOrderPaymentMatchCandidate[] = rows.flatMap((row) => {
         if (!row.payment_code) return [];
         const total = money(row.total).toFixed();
         if (money(total).lessThanOrEqualTo(0)) return [];
+        const quotePaymentCode = row.quote_id ? (quoteCodeById.get(row.quote_id) ?? null) : null;
         return [
           {
             orderId: row.id,
             issuerEntityId: row.issuer_entity_id,
             paymentCode: row.payment_code,
             quoteId: row.quote_id,
+            ...(quotePaymentCode ? { quotePaymentCode } : {}),
             total,
             currency: 'VND' as const,
             confirmedOn: vietnamDayOf(row.confirmed_at),

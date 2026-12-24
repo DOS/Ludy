@@ -458,6 +458,7 @@ DECLARE
   v_tenant ludy_kernel.tenant;
   v_finance_on boolean := false;
   v_quote_payment_status text := 'unpaid';
+  v_quote_payment_code text := NULL;
   v_effective_payment_status text := 'unpaid';
   v_payment_collection jsonb := NULL;
   v_vietqr jsonb := NULL;
@@ -512,8 +513,8 @@ BEGIN
   v_finance_on := ludy_kernel.org_app_on(v_order.org_id, 'finance');
 
   IF v_order.quote_id IS NOT NULL THEN
-    SELECT COALESCE(q.payment_status, 'unpaid')
-    INTO v_quote_payment_status
+    SELECT COALESCE(q.payment_status, 'unpaid'), q.payment_code
+    INTO v_quote_payment_status, v_quote_payment_code
     FROM ludy_crm.quote q
     WHERE q.org_id = v_order.org_id AND q.id = v_order.quote_id;
   END IF;
@@ -531,7 +532,7 @@ BEGIN
         AND (v_order.issuer_entity_id IS NULL OR i.legal_entity_id = v_order.issuer_entity_id)
         AND (
           (i.reference_kind = 'sales_order' AND (i.reference_id = v_order.id::text OR (v_order.payment_code IS NOT NULL AND i.reference_id = v_order.payment_code)))
-          OR (v_order.quote_id IS NOT NULL AND i.reference_kind = 'quote' AND i.reference_id = v_order.quote_id::text)
+          OR (v_order.quote_id IS NOT NULL AND i.reference_kind = 'quote' AND (i.reference_id = v_order.quote_id::text OR (v_quote_payment_code IS NOT NULL AND i.reference_id = v_quote_payment_code)))
         )
         AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
     ) INTO v_has_partial_collection;
@@ -558,7 +559,7 @@ BEGIN
       AND (v_order.issuer_entity_id IS NULL OR i.legal_entity_id = v_order.issuer_entity_id)
       AND (
         (i.reference_kind = 'sales_order' AND (i.reference_id = v_order.id::text OR (v_order.payment_code IS NOT NULL AND i.reference_id = v_order.payment_code)))
-        OR (v_order.quote_id IS NOT NULL AND i.reference_kind = 'quote' AND i.reference_id = v_order.quote_id::text)
+        OR (v_order.quote_id IS NOT NULL AND i.reference_kind = 'quote' AND (i.reference_id = v_order.quote_id::text OR (v_quote_payment_code IS NOT NULL AND i.reference_id = v_quote_payment_code)))
       )
       AND i.amount = v_order.total
       AND i.currency = v_order.currency
@@ -763,6 +764,277 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_crm.sales_order_link_view(text) TO ludy_app;
+
+-- ---------------------------------------------------------------------------
+-- 5b. Restate ludy_crm.quote_link_view(text) so a quote whose linked sales order
+--     already has a proposed/paid payment or partial/paid order collection intent
+--     withholds pending VietQR and collection instructions (#12303, symmetric
+--     double-payment protection).
+-- ---------------------------------------------------------------------------
+-- migration-lint: cross-module #12303 restate audited ludy_crm.quote_link_view to suppress duplicate payment instructions when its linked sales order is paid or has an active collection
+CREATE OR REPLACE FUNCTION ludy_crm.quote_link_view(p_token text)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_link ludy_crm.quote_link;
+  v_quote ludy_crm.quote;
+  v_today date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+  v_payment_collection jsonb := NULL;
+  v_vietqr jsonb := NULL;
+  v_vietqr_candidates jsonb := NULL;
+  v_can_self_accept boolean := false;
+  v_can_respond boolean := false;
+  v_finance_on boolean := false;
+  v_order_cancelled boolean := false;
+  v_order_id uuid := NULL;
+  v_order_payment_code text := NULL;
+  v_order_payment_status text := 'unpaid';
+  v_order_payment_paid_at timestamptz := NULL;
+  v_order_settled boolean := false;
+  v_effective_payment_status text := 'unpaid';
+  v_has_partial_collection boolean := false;
+BEGIN
+  IF p_token IS NULL OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
+    RETURN NULL;
+  END IF;
+  SELECT l.* INTO v_link FROM ludy_crm.quote_link l
+  WHERE l.token_sha256 = pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8')), 'hex');
+  IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= pg_catalog.now() THEN
+    RETURN NULL;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.tenant t
+    WHERE t.org_id = v_link.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')
+  ) THEN
+    RETURN NULL;
+  END IF;
+  -- Locked first (a send of a revision waits), so the status read here is the one the two updates below act on.
+  SELECT q.* INTO v_quote FROM ludy_crm.quote q WHERE q.org_id = v_link.org_id AND q.id = v_link.quote_id FOR UPDATE;
+  IF v_quote.id IS NULL OR v_quote.status NOT IN ('sent', 'accepted', 'declined') THEN
+    RETURN NULL;
+  END IF;
+  -- The quote row first, then the link: the send of a revision locks them in that order too, so the two cannot deadlock.
+  IF v_quote.first_viewed_at IS NULL THEN
+    UPDATE ludy_crm.quote SET first_viewed_at = pg_catalog.now() WHERE org_id = v_quote.org_id AND id = v_quote.id AND status IN ('sent', 'accepted', 'declined');
+  END IF;
+  UPDATE ludy_crm.quote_link SET views = views + 1, first_viewed_at = coalesce(first_viewed_at, pg_catalog.now()) WHERE org_id = v_link.org_id AND id = v_link.id AND revoked_at IS NULL;
+
+  v_can_self_accept := (
+    v_quote.status = 'sent'
+    AND v_quote.valid_until >= v_today
+    AND v_quote.customer_response_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM ludy_crm.quote r
+      WHERE r.org_id = v_quote.org_id AND r.revises_id = v_quote.id AND r.status IN ('draft', 'sent')
+    )
+    AND EXISTS (
+      SELECT 1 FROM ludy_kernel.party p
+      WHERE p.org_id = v_quote.org_id AND p.id = v_quote.party_id AND p.erased_at IS NULL
+    )
+  );
+
+  IF v_quote.status = 'accepted' THEN
+    SELECT o.id, o.payment_code, COALESCE(o.payment_status, 'unpaid'), o.payment_paid_at, (o.status = 'cancelled')
+    INTO v_order_id, v_order_payment_code, v_order_payment_status, v_order_payment_paid_at, v_order_cancelled
+    FROM ludy_crm.sales_order o
+    WHERE o.org_id = v_quote.org_id AND o.quote_id = v_quote.id
+    LIMIT 1;
+    v_order_cancelled := COALESCE(v_order_cancelled, false);
+    v_order_payment_status := COALESCE(v_order_payment_status, 'unpaid');
+    v_order_settled := v_order_payment_status <> 'unpaid';
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1 FROM ludy_finance.payment_collection_intent i
+    WHERE i.org_id = v_quote.org_id
+      AND (v_quote.issuer_entity_id IS NULL OR i.legal_entity_id = v_quote.issuer_entity_id)
+      AND (
+        (i.reference_kind = 'quote' AND (i.reference_id = v_quote.id::text OR (v_quote.payment_code IS NOT NULL AND i.reference_id = v_quote.payment_code)))
+        OR (v_order_id IS NOT NULL AND i.reference_kind = 'sales_order' AND (i.reference_id = v_order_id::text OR (v_order_payment_code IS NOT NULL AND i.reference_id = v_order_payment_code)))
+      )
+      AND (i.status IN ('partial', 'paid') OR COALESCE(i.paid_amount, 0) > 0)
+  ) INTO v_has_partial_collection;
+
+  v_effective_payment_status := CASE
+    WHEN v_quote.payment_status = 'unpaid' AND v_order_payment_status = 'paid' THEN 'paid'
+    WHEN v_quote.payment_status = 'unpaid' AND v_order_payment_status = 'proposed' THEN 'proposed'
+    ELSE v_quote.payment_status
+  END;
+
+  v_can_respond := v_can_self_accept AND v_effective_payment_status = 'unpaid' AND NOT v_has_partial_collection;
+
+  v_finance_on := ludy_kernel.org_app_on(v_quote.org_id, 'finance');
+
+  IF v_quote.status IN ('sent', 'accepted') AND v_finance_on THEN
+    SELECT pg_catalog.jsonb_build_object(
+      'provider', i.provider,
+      'status', i.status,
+      'amount', pg_catalog.trim_scale(i.amount)::text,
+      'currency', i.currency,
+      'paymentUrl', CASE WHEN i.payment_url IS NOT NULL AND i.payment_url LIKE 'https://%' THEN i.payment_url ELSE NULL END,
+      'qrData', i.qr_data,
+      'virtualAccountNumber', i.virtual_account_number,
+      'bankCode', i.bank_code,
+      'expiresAt', CASE WHEN i.expires_at IS NOT NULL
+        THEN pg_catalog.to_char(i.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ELSE NULL END,
+      'paidAt', CASE WHEN i.paid_at IS NOT NULL
+        THEN pg_catalog.to_char(i.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ELSE NULL END
+    )
+    INTO v_payment_collection
+    FROM ludy_finance.payment_collection_intent i
+    WHERE i.org_id = v_quote.org_id
+      AND (v_quote.issuer_entity_id IS NULL OR i.legal_entity_id = v_quote.issuer_entity_id)
+      AND i.reference_kind = 'quote'
+      AND (i.reference_id = v_quote.id::text OR (v_quote.payment_code IS NOT NULL AND i.reference_id = v_quote.payment_code))
+      AND i.amount = v_quote.total
+      AND i.currency = v_quote.currency
+      AND (
+        i.status = 'paid'
+        OR (
+          i.status = 'pending'
+          AND v_effective_payment_status = 'unpaid'
+          AND NOT v_order_settled
+          AND NOT v_has_partial_collection
+          AND (v_quote.status = 'accepted' OR v_quote.customer_response_at IS NULL)
+          AND NOT v_order_cancelled
+          AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today)
+          AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now())
+        )
+      )
+    ORDER BY (i.status = 'paid') DESC, i.created_at DESC
+    LIMIT 1;
+
+    IF v_quote.currency = 'VND' AND v_quote.payment_code IS NOT NULL THEN
+      IF v_quote.payment_status = 'paid' THEN
+        v_vietqr := pg_catalog.jsonb_build_object(
+          'status', 'paid',
+          'transferCode', v_quote.payment_code,
+          'amount', pg_catalog.trim_scale(COALESCE(v_quote.payment_paid_amount, v_quote.total))::text,
+          'currency', 'VND',
+          'bankCode', NULL,
+          'accountNumber', NULL,
+          'paidAt', CASE WHEN v_quote.payment_paid_at IS NOT NULL
+            THEN pg_catalog.to_char(v_quote.payment_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END
+        );
+      ELSIF v_effective_payment_status = 'unpaid'
+        AND NOT v_order_settled
+        AND (v_quote.status = 'accepted' OR v_quote.customer_response_at IS NULL)
+        AND NOT v_order_cancelled
+        AND NOT v_has_partial_collection
+        AND v_quote.issuer_entity_id IS NOT NULL
+        AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today) THEN
+        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('bankCode', c.bank_code, 'accountNumber', c.account_number))
+        INTO v_vietqr_candidates
+        FROM (
+          SELECT b.bank_code, b.account_number
+          FROM ludy_finance.bank_account_number b
+          WHERE b.org_id = v_quote.org_id
+            AND b.legal_entity_id = v_quote.issuer_entity_id
+            AND b.bank_code IS NOT NULL
+            AND pg_catalog.left(b.bank_account, 4) <> '1122'
+          ORDER BY (pg_catalog.left(b.bank_account, 4) = '1121') DESC, b.created_at ASC, b.id ASC
+          LIMIT 10
+        ) c;
+        IF v_vietqr_candidates IS NOT NULL AND pg_catalog.jsonb_array_length(v_vietqr_candidates) > 0 THEN
+          v_vietqr := pg_catalog.jsonb_build_object(
+            'status', 'pending',
+            'transferCode', v_quote.payment_code,
+            'amount', pg_catalog.trim_scale(v_quote.total)::text,
+            'currency', 'VND',
+            'candidates', v_vietqr_candidates,
+            'paidAt', NULL
+          );
+        END IF;
+      END IF;
+    END IF;
+  END IF;
+
+  RETURN (
+    SELECT pg_catalog.jsonb_build_object(
+      'number', v_quote.number,
+      'revision', v_quote.revision,
+      'status', v_quote.status,
+      'expired', v_quote.status = 'sent' AND v_quote.valid_until < v_today,
+      'validUntil', v_quote.valid_until,
+      'sentAt', v_quote.sent_at,
+      'notes', v_quote.remarks,
+      'terms', v_quote.terms,
+      'currency', v_quote.currency,
+      'localizationPack', COALESCE(v_quote.sent_localization_pack, 'vn'),
+      'subtotal', v_quote.subtotal::text,
+      'vatAmount', v_quote.vat_amount::text,
+      'total', v_quote.total::text,
+      'canSelfAccept', v_can_self_accept,
+      'canRespond', v_can_respond,
+      'acceptedByName', v_quote.accepted_by_name,
+      'acceptedNote', v_quote.accepted_note,
+      'acceptedAt', CASE WHEN v_quote.accepted_at IS NOT NULL
+        THEN pg_catalog.to_char(v_quote.accepted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ELSE NULL END,
+      'customerResponseAction', v_quote.customer_response_action,
+      'customerResponseReasonCode', v_quote.customer_response_reason_code,
+      'customerResponseNote', NULL,
+      'customerResponseAt', CASE WHEN v_quote.customer_response_at IS NOT NULL
+        THEN pg_catalog.to_char(v_quote.customer_response_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ELSE NULL END,
+      'paymentStatus', v_effective_payment_status,
+      'paymentPaidAt', CASE
+        WHEN v_quote.payment_paid_at IS NOT NULL
+          THEN pg_catalog.to_char(v_quote.payment_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        WHEN v_order_payment_status = 'paid' AND v_order_payment_paid_at IS NOT NULL
+          THEN pg_catalog.to_char(v_order_payment_paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ELSE NULL END,
+      'seller', CASE WHEN v_quote.seller_name IS NOT NULL THEN pg_catalog.jsonb_build_object(
+          'name', v_quote.seller_name,
+          'taxCode', v_quote.seller_tax_code,
+          'address', v_quote.seller_address,
+          'phone', v_quote.seller_phone,
+          'email', v_quote.seller_email,
+          'bankNote', CASE WHEN v_effective_payment_status = 'unpaid' AND NOT v_order_settled THEN v_quote.seller_bank_note ELSE NULL END)
+        ELSE (
+        SELECT pg_catalog.jsonb_build_object(
+          'name', coalesce(e.name, t.name),
+          'taxCode', e.tax_code,
+          'address', t.address,
+          'phone', s.phone,
+          'email', s.email,
+          'bankNote', CASE WHEN v_effective_payment_status = 'unpaid' AND NOT v_order_settled THEN s.bank_note ELSE NULL END)
+        FROM ludy_kernel.tenant t
+        LEFT JOIN ludy_kernel.legal_entity e ON e.org_id = t.org_id AND e.id = v_quote.issuer_entity_id
+        LEFT JOIN ludy_crm.quote_setting s ON s.org_id = t.org_id
+        WHERE t.org_id = v_quote.org_id) END,
+      'hasLogo', EXISTS (
+        SELECT 1 FROM ludy_kernel.file f
+        WHERE f.org_id = v_quote.org_id AND f.source = 'social' AND f.content_type IN ('image/png', 'image/jpeg')
+          AND f.id = CASE WHEN v_quote.seller_logo_frozen THEN v_quote.seller_logo_file_id
+                          ELSE (SELECT s.logo_file_id FROM ludy_crm.quote_setting s WHERE s.org_id = v_quote.org_id) END),
+      'buyer', pg_catalog.jsonb_build_object('name', v_quote.buyer_name, 'taxCode', v_quote.buyer_tax_code, 'address', v_quote.buyer_address),
+      'lines', coalesce((
+        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+          'lineNo', l.line_no,
+          'kind', l.kind,
+          'description', l.description,
+          'unit', l.unit,
+          'quantity', l.quantity::text,
+          'unitPrice', l.unit_price::text,
+          'discountPercent', l.discount_percent::text,
+          'vatRate', l.vat_rate,
+          'amount', l.amount::text,
+          'vatAmount', l.vat_amount::text,
+          'optional', l.optional,
+          'selected', CASE
+            WHEN v_quote.status = 'accepted' AND v_quote.accepted_line_nos IS NOT NULL THEN (l.kind = 'text' OR l.line_no = ANY(v_quote.accepted_line_nos))
+            ELSE l.selected
+          END) ORDER BY l.line_no)
+        FROM ludy_crm.quote_line l
+        WHERE l.org_id = v_quote.org_id AND l.quote_id = v_quote.id), '[]'::jsonb),
+      'paymentCollection', v_payment_collection,
+      'vietQr', v_vietqr));
+END $$;
+REVOKE ALL ON FUNCTION ludy_crm.quote_link_view(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ludy_crm.quote_link_view(text) TO ludy_app;
 
 CREATE OR REPLACE FUNCTION ludy_crm.sales_order_link_logo(p_token text)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$

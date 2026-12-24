@@ -586,6 +586,7 @@ export const zOrderPaymentInfo = z.strictObject({
   total: z.string(),
   paymentCode: z.string().nullable(),
   paymentStatus: z.enum(QUOTE_PAYMENT_STATUSES),
+  linkedQuotePaymentStatus: z.enum(QUOTE_PAYMENT_STATUSES).nullable().optional(),
   paymentProposedAt: z.string().nullable(),
   paymentProposedSource: z.enum(QUOTE_PAYMENT_PROPOSED_SOURCES).nullable(),
   paymentProposedRefId: z.string().nullable(),
@@ -632,6 +633,7 @@ export const zFinanceOrderPaymentMatchCandidate = z.strictObject({
   issuerEntityId: zId,
   paymentCode: z.string().regex(ORDER_PAYMENT_CODE_PATTERN),
   quoteId: zId.nullable().optional(),
+  quotePaymentCode: z.string().regex(/^LDYQ[A-Z0-9]{8}$/).nullable().optional(),
   total: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
   currency: z.literal('VND'),
   confirmedOn: zDate,
@@ -661,6 +663,7 @@ export const zFinanceOrderVietQrInfoQuery = z.strictObject({
   orderId: zId,
   issuerEntityId: zId,
   quoteId: zId.nullable().optional(),
+  quotePaymentCode: z.string().regex(/^LDYQ[A-Z0-9]{8}$/).nullable().optional(),
   paymentCode: z.string().regex(ORDER_PAYMENT_CODE_PATTERN).nullable(),
   total: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
   currency: zBaseCurrency,
@@ -675,13 +678,43 @@ export const zFinanceOrderVietQrInfoResult = z.strictObject({
 });
 export type FinanceOrderVietQrInfoResult = z.infer<typeof zFinanceOrderVietQrInfoResult>;
 
+const ORDER_PAYMENT_PROPOSAL_BIDI_RE = /[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+const ORDER_PAYMENT_PROPOSAL_URL_RE =
+  /(?:https?:\/\/|www\.|\/-\/order\b|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/i;
+
+function hasOrderPaymentProposalControlChar(value: string): boolean {
+  if (ORDER_PAYMENT_PROPOSAL_BIDI_RE.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if ((code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) return true;
+  }
+  return false;
+}
+
 // Dy proposal-only action: send an order payment/tracking reminder link into a customer conversation (R2, human-approved).
-export const zSalesOrderSendPaymentLinkProposal = z.strictObject({
-  orderId: zId,
-  conversationId: zId,
-  message: z.string().trim().min(1).max(ORDER_PAYMENT_REMINDER_MAX),
-  lastSeenSeq: z.number().int().min(0).optional(),
-});
+export const zSalesOrderSendPaymentLinkProposal = z
+  .strictObject({
+    orderId: zId,
+    conversationId: zId,
+    message: z.string().trim().min(1).max(ORDER_PAYMENT_REMINDER_MAX),
+    lastSeenSeq: z.number().int().min(0).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (hasOrderPaymentProposalControlChar(val.message)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['message'],
+        message: 'Reminder message must not contain control or hidden characters',
+      });
+    }
+    if (ORDER_PAYMENT_PROPOSAL_URL_RE.test(val.message)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['message'],
+        message: 'Reminder message must not contain links or domains; Ludy appends the official order link automatically',
+      });
+    }
+  });
 export type SalesOrderSendPaymentLinkProposal = z.infer<typeof zSalesOrderSendPaymentLinkProposal>;
 
 // On-demand Dy reminder drafting for a confirmed sales order (read-only, metered, deterministic fallback with AI off).

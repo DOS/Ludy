@@ -11,7 +11,7 @@
 //     conversations, and approving creates active link + sends reply without leaking raw token or PII in proposal result.
 //   - `crm.wake.facts` emits zero-PII `ordersUnpaid` for confirmed unpaid orders older than 24h.
 // Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -22,6 +22,7 @@ import {
   ORDER_PAYMENT_CODE_PATTERN,
   type EngageWakeCrm,
   type OrderLinkCreated,
+  type OrderPaymentInfo,
   type OrderPublicDocument,
   type SalesOrder,
 } from '@ludy/kernel-contract';
@@ -272,6 +273,17 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
     expect(settledDoc.vietQr).toBeNull();
     expect(settledDoc.paymentCollection).toBeNull();
     expect(settledDoc.seller.bankNote).toBeNull();
+    // Seller payment_info keeps stored paymentStatus='unpaid' alongside linkedQuotePaymentStatus='paid' so human manual confirm works cleanly.
+    const settledPaymentInfo = await rt.query<OrderPaymentInfo>(
+      'crm.sales_order.payment_info',
+      { orderId: s.order.id },
+      { actor: asUser(s.member), orgId: s.orgId },
+    );
+    expect(settledPaymentInfo.paymentStatus).toBe('unpaid');
+    expect(settledPaymentInfo.linkedQuotePaymentStatus).toBe('paid');
+    expect(settledPaymentInfo.vietQr).toBeNull();
+    expect(settledPaymentInfo.paymentCollection).toBeNull();
+    expect(settledPaymentInfo.bankNote).toBeNull();
     await admin((c) => c.query('UPDATE ludy_crm.sales_order SET quote_id = NULL, deal_id = NULL WHERE org_id = $1 AND id = $2', [s.orgId, s.order.id]));
 
     // Non-VND orders never receive VND paymentCode or VietQR.
@@ -376,6 +388,52 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
       c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [orgA.orgId]).then((r) => Number(r.rows[0]!.n)),
     );
     expect(journalCount).toBe(0);
+
+    // Reverse double-payment protection: once the sales order is paid, a linked accepted overdue quote's
+    // public quote_link_view withholds VietQR/bankNote and crm.wake.facts excludes it from quotesOverdue.
+    const revStageId = randomUUID();
+    const revDealId = randomUUID();
+    const revQuoteId = randomUUID();
+    const revToken = randomBytes(32).toString('base64url');
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position) VALUES ($1, $2, 'Won Rev', 'won', 98)`, [
+        orgA.orgId,
+        revStageId,
+      ]);
+      await c.query(
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, amount, stage_id, sort_key, created_by, updated_by)
+         VALUES ($1, $2, $3, 'Deal Rev 12303', 2200000, $4, 'z1', $5, $5)`,
+        [orgA.orgId, revDealId, orgA.partyId, revStageId, orgA.member],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, buyer_name, currency, payment_code, payment_status, subtotal, vat_total, total)
+         VALUES ($1, $2, $3, $4, current_date - 2, $5, 'accepted', 'BG-REV-12303', now() - interval '3 days', 'link', $6, $7, 'VND', 'LDYQ99887766', 'unpaid', 2000000, 200000, 2200000)`,
+        [orgA.orgId, revQuoteId, revDealId, orgA.partyId, orgA.member, orgA.legalEntityId, BUYER_CANARY],
+      );
+      await c.query('UPDATE ludy_crm.sales_order SET deal_id = $3, quote_id = $4 WHERE org_id = $1 AND id = $2', [
+        orgA.orgId,
+        orgA.order.id,
+        revDealId,
+        revQuoteId,
+      ]);
+      await c.query(
+        `INSERT INTO ludy_crm.quote_link (org_id, quote_id, token_sha256, expires_at, created_by)
+         VALUES ($1, $2, pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to($3, 'UTF8')), 'hex'), now() + interval '7 days', $4)`,
+        [orgA.orgId, revQuoteId, revToken, orgA.member],
+      );
+    });
+    const revQuoteView = await pool!
+      .query<{ doc: { paymentStatus?: string; vietQr?: unknown; paymentCollection?: unknown; seller?: { bankNote?: string | null } } | null }>(
+        'SELECT ludy_crm.quote_link_view($1) AS doc',
+        [revToken],
+      )
+      .then((r) => r.rows[0]?.doc ?? null);
+    expect(revQuoteView?.paymentStatus).toBe('paid');
+    expect(revQuoteView?.vietQr).toBeNull();
+    expect(revQuoteView?.paymentCollection).toBeNull();
+    expect(revQuoteView?.seller?.bankNote ?? null).toBeNull();
+    const revWakeFacts = await rt.query<EngageWakeCrm>('crm.wake.facts', {}, { actor: mcpActor, orgId: orgA.orgId });
+    expect(revWakeFacts.quotesOverdue?.some((item) => item.quoteId === revQuoteId)).toBe(false);
   });
 
   it('enforces crm.sales_order.send_payment_link_approved guardrails and emits zero-PII ordersUnpaid wake facts', async () => {
@@ -427,9 +485,19 @@ suite('Sales Order VietQR, public link & human-only paid confirmation invariants
         rt.execute('kernel.proposal.approve', { id: aiProposal.proposalId, revision: 1 }, { actor: asUser(s.owner, true), orgId: s.orgId }),
       ).rejects.toMatchObject({ code: 'CONVERSATION_PARTY_UNVERIFIED' });
 
+      // External URL in reminder copy is rejected immediately at proposal creation time.
+      await expect(
+        rt.execute(
+          'crm.sales_order.send_payment_link_approved',
+          { payload: { orderId: s.order.id, conversationId: humanConvId, message: 'Anh/chị xem tại https://evil.example/pay nhé.' } },
+          { actor: mcpActor, orgId: s.orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION' });
+
+      // Official order number (e.g. DH-2027-0001) is allowed in reminder copy while invented account digits are rejected.
       const humanProposal = await rt.execute<{ proposalId: string }>(
         'crm.sales_order.send_payment_link_approved',
-        { payload: { orderId: s.order.id, conversationId: humanConvId, message: 'Dạ em gửi anh/chị liên kết thanh toán đơn hàng ạ.' } },
+        { payload: { orderId: s.order.id, conversationId: humanConvId, message: `Dạ em gửi anh/chị liên kết thanh toán đơn ${s.order.number} ạ.` } },
         { actor: mcpActor, orgId: s.orgId },
       );
       await rt.execute(

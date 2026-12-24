@@ -155,6 +155,8 @@ export function OrderPaymentPanel({
   });
 
   const info = infoQuery.data;
+  const linkedQuoteSettled =
+    info?.linkedQuotePaymentStatus === 'paid' || info?.linkedQuotePaymentStatus === 'proposed';
   const activeLinks = (info?.links ?? []).filter((l) => l.active);
   const vietQr = info?.vietQr ?? null;
   const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
@@ -227,7 +229,7 @@ export function OrderPaymentPanel({
           >
             {t('copyLink')}
           </Button>
-          {(!info || info.paymentStatus === 'unpaid') && (
+          {(!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled)) && (
             <Button
               type="button"
               size="sm"
@@ -300,7 +302,7 @@ export function OrderPaymentPanel({
       )}
 
       {/* VietQR / Payment Collection preview */}
-      {info && confirmed && info.paymentStatus !== 'paid' && (
+      {info && confirmed && info.paymentStatus !== 'paid' && !linkedQuoteSettled && (
         <>
           {pc && pc.status === 'pending' && (pcQrSvg?.ok || pcPayUrl) ? (
             <div className="flex flex-wrap items-start gap-3 rounded-md border border-border bg-background p-3" data-testid="order-payment-collection-preview">
@@ -353,6 +355,15 @@ export function OrderPaymentPanel({
             <p className="text-xs text-muted-foreground">{t('noBankConfigured')}</p>
           )}
         </>
+      )}
+
+      {info && confirmed && info.paymentStatus === 'unpaid' && linkedQuoteSettled && (
+        <div
+          className="rounded-md border border-border bg-background p-3 text-xs text-muted-foreground"
+          data-testid="order-linked-quote-settled-note"
+        >
+          {t('linkedQuoteSettledNote')}
+        </div>
       )}
 
       {/* Human-only payment match proposal / manual confirmation */}

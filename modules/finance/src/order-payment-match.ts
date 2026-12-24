@@ -86,11 +86,13 @@ export function matchOrderBankCredits(
   const byCode = new Map<string, FinanceOrderPaymentMatchCandidate>();
   const byId = new Map<string, FinanceOrderPaymentMatchCandidate>();
   const byQuoteId = new Map<string, FinanceOrderPaymentMatchCandidate>();
+  const byQuoteCode = new Map<string, FinanceOrderPaymentMatchCandidate>();
   for (const o of validOrders) {
     if (codeCounts.get(o.paymentCode) !== 1) continue;
     byCode.set(o.paymentCode, o);
     byId.set(o.orderId, o);
     if (o.quoteId) byQuoteId.set(o.quoteId, o);
+    if (o.quotePaymentCode) byQuoteCode.set(o.quotePaymentCode.toUpperCase(), o);
   }
   if (byCode.size === 0) return [];
 
@@ -147,7 +149,9 @@ export function matchOrderBankCredits(
       if (directByCode && directByCode.issuerEntityId === intent.legalEntityId) matched.add(directByCode);
     } else if (intent.referenceKind === 'quote') {
       const directByQuote = byQuoteId.get(intent.referenceId);
+      const directByQuoteCode = byQuoteCode.get(intent.referenceId.toUpperCase());
       if (directByQuote && directByQuote.issuerEntityId === intent.legalEntityId) matched.add(directByQuote);
+      if (directByQuoteCode && directByQuoteCode.issuerEntityId === intent.legalEntityId) matched.add(directByQuoteCode);
     }
     if (matched.size !== 1) continue;
     const [order] = matched;
@@ -248,6 +252,7 @@ export const financeOrderPaymentMatches = defineQuery({
           o.orderId,
           o.paymentCode,
           ...(o.quoteId ? [o.quoteId] : []),
+          ...(o.quotePaymentCode ? [o.quotePaymentCode] : []),
         ]),
       ),
     ];
@@ -289,6 +294,10 @@ export const financeOrderVietQrInfo = defineQuery({
   handler: async (ctx, input): Promise<FinanceOrderVietQrInfoResult> => {
     const orderTotal = money(input.total).toFixed();
     const orderRefs = [input.orderId, ...(input.paymentCode ? [input.paymentCode] : [])];
+    const quoteRefs = [
+      ...(input.quoteId ? [input.quoteId] : []),
+      ...(input.quotePaymentCode ? [input.quotePaymentCode] : []),
+    ];
 
     const intentRows = await ctx.trx
       .selectFrom('ludy_finance.payment_collection_intent')
@@ -314,8 +323,8 @@ export const financeOrderVietQrInfo = defineQuery({
           eb('reference_kind', '=', 'sales_order'),
           eb('reference_id', 'in', orderRefs),
         ]);
-        return input.quoteId
-          ? eb.or([orderCond, eb.and([eb('reference_kind', '=', 'quote'), eb('reference_id', '=', input.quoteId)])])
+        return quoteRefs.length > 0
+          ? eb.or([orderCond, eb.and([eb('reference_kind', '=', 'quote'), eb('reference_id', 'in', quoteRefs)])])
           : orderCond;
       })
       .orderBy('created_at', 'desc')

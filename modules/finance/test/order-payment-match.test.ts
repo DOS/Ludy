@@ -104,6 +104,25 @@ describe('matchOrderBankCredits (#12303)', () => {
       },
     ]);
 
+    const orderWithQuoteCode: FinanceOrderPaymentMatchCandidate = {
+      ...baseOrder,
+      quotePaymentCode: 'LDYQ12345678',
+    };
+    const quoteCodeIntent: OrderMatchPaidIntent = {
+      ...salesOrderIntent,
+      referenceKind: 'quote',
+      referenceId: 'LDYQ12345678',
+    };
+    expect(matchOrderBankCredits([orderWithQuoteCode], [], [quoteCodeIntent])).toEqual([
+      {
+        orderId: ORDER_A,
+        source: 'payment_collection',
+        refId: INTENT_1,
+        amount: '2200000',
+        matchedOn: '2026-12-12',
+      },
+    ]);
+
     expect(zFinanceOrderPaymentMatchCandidate.safeParse({ ...baseOrder, orderId: ORDER_B, currency: 'USD' }).success).toBe(false);
     const nonVndOrder = { ...baseOrder, orderId: ORDER_B, currency: 'USD' } as unknown as FinanceOrderPaymentMatchCandidate;
     expect(matchOrderBankCredits([nonVndOrder], [], [salesOrderIntent])).toEqual([]);

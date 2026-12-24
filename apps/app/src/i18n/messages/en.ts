@@ -22123,6 +22123,7 @@ export const en = {
         vietQrReady: 'Local VietQR ready',
         noBankConfigured: 'No VND bank account configured yet. You can still share the order tracking link with your customer.',
         proposalHint: 'Matched {amount} (code {code}) from {source}. Confirm to mark this order paid; this does not post automatically to the accounting ledger.',
+        linkedQuoteSettledNote: 'The source quote already recorded a payment, so QR is hidden. You can confirm payment manually below.',
         manualConfirmTitle: 'Confirm order as paid?',
         manualConfirmHint: 'Mark this order as paid ({total}). This updates order payment status only and does not post to the accounting ledger.',
         paidConfirmed: 'Order marked as paid.',

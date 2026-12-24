@@ -135,7 +135,7 @@ export const crmWakeFacts = defineQuery({
           q.status = 'accepted'
           AND EXISTS (
             SELECT 1 FROM ludy_crm.sales_order o
-            WHERE o.org_id = q.org_id AND o.quote_id = q.id AND o.status = 'cancelled'
+            WHERE o.org_id = q.org_id AND o.quote_id = q.id AND (o.status = 'cancelled' OR o.payment_status <> 'unpaid')
           )
         )
       ORDER BY q.valid_until DESC, q.id
