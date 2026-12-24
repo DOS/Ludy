@@ -2,7 +2,14 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { isCalendarDate, isGlobalPack, OPENING_BALANCE_MAX_ROWS, vietnamToday, type OpeningBalanceRow } from '@ludy/kernel-contract';
+import {
+  isCalendarDate,
+  isGlobalPack,
+  isInternationalRegime,
+  OPENING_BALANCE_MAX_ROWS,
+  vietnamToday,
+  type OpeningBalanceRow,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -60,8 +67,6 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
   const orgMatchesSlug = org.data?.slug === slug;
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
   const bookCurrency = orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency.trim().toUpperCase() : orgCurrency;
-  const arAccount = isGlobalOrg ? '1100' : '131';
-  const apAccount = isGlobalOrg ? '2000' : '331';
   const [asOf, setAsOf] = useState('');
   const [file, setFile] = useState<FileState>({ status: 'none' });
   // One key per checked sheet: a retry after the step-up is the same posting.
@@ -76,6 +81,18 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
   // Each entity has its own opening entry (#1280): checked and posted for the one chosen in the shell.
   const entity = useChosenEntity();
   const accountsDate = isCalendarDate(asOf) ? dayAfterIso(asOf) : vietnamToday();
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: {
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        date: accountsDate,
+      },
+    }),
+    enabled: orgMatchesSlug && allowed && entity.ready,
+  });
+  const usesInternationalChart = booksEffective.data ? isInternationalRegime(booksEffective.data.regime) : isGlobalOrg;
+  const arAccount = usesInternationalChart ? '1100' : '131';
+  const apAccount = usesInternationalChart ? '2000' : '331';
   const accounts = useQuery({
     ...orpc.accounts.list.queryOptions({
       input: {
@@ -121,7 +138,7 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
     saveBytes(
       buildTemplate(
         accounts.data.filter((a) => a.active),
-        { isGlobal: isGlobalOrg, bookCurrency },
+        { isGlobal: usesInternationalChart, bookCurrency },
       ),
       t('templateFile', { org: org.data?.slug ?? getCurrentOrg() ?? 'org' }),
     );
@@ -173,7 +190,7 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
         <Card className="block p-4">
           <h2 className="text-sm font-medium text-foreground">{t('stepTemplate')}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            {isGlobalOrg ? t('templateHintGlobal', { currency: bookCurrency }) : t('templateHint')}
+            {usesInternationalChart ? t('templateHintGlobal', { currency: bookCurrency }) : t('templateHint')}
           </p>
           <Button
             className="mt-3 max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
@@ -276,7 +293,7 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
                 </p>
                 {data.invoices > 0 && (
                   <p className="text-xs text-subtle-foreground">
-                    {isGlobalOrg ? t('invoicesSummaryGlobal', { count: data.invoices }) : t('invoicesSummary', { count: data.invoices })}
+                    {usesInternationalChart ? t('invoicesSummaryGlobal', { count: data.invoices }) : t('invoicesSummary', { count: data.invoices })}
                   </p>
                 )}
                 {skipped > 0 && <p className="text-xs text-subtle-foreground">{t('skipped', { count: skipped })}</p>}
@@ -391,7 +408,7 @@ function OpeningBalanceForm({ slug }: { slug: string }) {
             ) : null}
           </Card>
         )}
-        <OpeningInvoiceDraftPanel enabled={orgMatchesSlug} isGlobal={isGlobalOrg} bookCurrency={bookCurrency} />
+        <OpeningInvoiceDraftPanel enabled={orgMatchesSlug} isGlobal={usesInternationalChart} bookCurrency={bookCurrency} />
       </div>
     </>
   );

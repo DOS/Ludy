@@ -315,6 +315,10 @@ export function normalizeBookCurrencyAmount(raw: string, bookCurrency = 'VND'): 
     } else if (/^\d+,\d+$/.test(text)) {
       // Plain comma decimal (e.g. "1250,50").
       text = text.replace(',', '.');
+    } else if (units < 3 && /^\d{1,3}\.\d{3}$/.test(text)) {
+      // Ambiguous lone dot + 3 digits (e.g. "1.250" or "5.000") on 2-decimal currencies: could be European thousands (1250)
+      // while decimal.js strips trailing zeros so decimalPlaces() would be <= 2. Reject instead of silently dividing by 1000.
+      return null;
     }
   }
 

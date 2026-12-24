@@ -93,6 +93,9 @@ describe('opening-invoice-draft normalization and deterministic validation', () 
     expect(normalizeBookCurrencyAmount('$1,250.50', 'USD')).toBe('1250.5');
     expect(normalizeBookCurrencyAmount('749.55 USD', 'USD')).toBe('749.55');
     expect(normalizeBookCurrencyAmount('1250.555', 'USD')).toBeNull();
+    // Ambiguous lone dot+3-digits on 2-decimal currencies ("1.250" EUR / "5.000" USD) must be rejected, never divided by 1000.
+    expect(normalizeBookCurrencyAmount('1.250', 'EUR')).toBeNull();
+    expect(normalizeBookCurrencyAmount('5.000', 'USD')).toBeNull();
     // For 3-decimal KWD, "1.250" is 1.250 KWD (never multiplied by 1000 into 1250), and ambiguous "1,250" is rejected.
     expect(normalizeBookCurrencyAmount('1.250', 'KWD')).toBe('1.25');
     expect(normalizeBookCurrencyAmount('1.255 KWD', 'KWD')).toBe('1.255');
