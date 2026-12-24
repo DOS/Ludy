@@ -243,11 +243,17 @@ vi.mock('../src/lib/api.ts', async () => {
       },
     });
 
+  const apiProxy = makeApi([]);
   return {
-    orpc: makeApi([]),
+    orpc: apiProxy,
+    client: apiProxy,
     queryClient: state.client,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
     uploadMeetingMedia: vi.fn(),
+    assembleLivePieces: vi.fn(),
+    sendLiveChunk: vi.fn(),
+    claimImportedMedia: vi.fn(),
+    claimImportedTranscript: vi.fn(),
   };
 });
 
@@ -270,6 +276,7 @@ function setSelectValue(node: FakeDomNode, nextValue: string): void {
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 function typeValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
@@ -369,14 +376,12 @@ describe('MeetingPlaybookStudio viewer/recorder gates, a11y, and ADR-0047 compli
   it('renders cues, headings, Ludy deep-links, hides setTemplate for non-recorders, and dispatches ADR-0047-safe Vy prompt', async () => {
     const body = domHarness.installScopedDom();
     const dispatched: OpenVyDrawerDetail[] = [];
-    const origWindow = globalThis.window;
-    const prevDispatch = origWindow.dispatchEvent.bind(origWindow);
-    origWindow.dispatchEvent = ((evt: Event) => {
+    vi.stubGlobal('dispatchEvent', (evt: Event) => {
       if (evt.type === OPEN_VY_DRAWER_EVENT) {
         dispatched.push((evt as CustomEvent<OpenVyDrawerDetail>).detail);
       }
-      return prevDispatch(evt);
-    }) as typeof origWindow.dispatchEvent;
+      return true;
+    });
 
     const copiedTexts: string[] = [];
     vi.stubGlobal('navigator', {
@@ -523,6 +528,7 @@ describe('MeetingPlaybookStudio viewer/recorder gates, a11y, and ADR-0047 compli
     );
 
     // Live sign-out evicts storage and resets React studio state immediately.
+    expect(state.signedOutListeners.size).toBeGreaterThan(0);
     await act(async () => {
       for (const cb of state.signedOutListeners) cb();
     });
@@ -555,7 +561,7 @@ describe('MeetingRecordPage Playbook Picker & Live Checklist integration (#12575
   });
 
   it('syncs record-template when choosing a built-in or custom playbook before recording', async () => {
-    saveCustomMeetingPlaybook({
+    const savedCustom = saveCustomMeetingPlaybook({
       orgSlug: 'acme',
       userId: USER_A,
       title: 'Khảo sát nhà cung cấp mới',
@@ -563,6 +569,8 @@ describe('MeetingRecordPage Playbook Picker & Live Checklist integration (#12575
       cues: ['Báo giá gốc'],
       headings: ['Tổng quan NCC'],
     });
+    expect(savedCustom.ok).toBe(true);
+    const customId = savedCustom.ok ? savedCustom.playbook.id : '';
 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
@@ -578,6 +586,7 @@ describe('MeetingRecordPage Playbook Picker & Live Checklist integration (#12575
           </IntlProvider>
         </QueryClientProvider>,
       );
+      await Promise.resolve();
     });
 
     const templateSelect = container.querySelector('#record-template')!;
@@ -598,6 +607,11 @@ describe('MeetingRecordPage Playbook Picker & Live Checklist integration (#12575
       setSelectValue(playbookSelect, 'hiring_interview');
     });
     expect(templateSelect.value).toBe('one_on_one');
+
+    await act(async () => {
+      setSelectValue(playbookSelect, customId);
+    });
+    expect(templateSelect.value).toBe('supplier');
   });
 
   it('renders live tickable checklist during active recording with zero extra RPCs on tick and AI-off outline copy', async () => {
@@ -628,6 +642,7 @@ describe('MeetingRecordPage Playbook Picker & Live Checklist integration (#12575
             </IntlProvider>
           </QueryClientProvider>,
         );
+        await Promise.resolve();
       });
 
       // Clear initial query RPCs so we prove ticking & copying fire 0 extra RPCs.

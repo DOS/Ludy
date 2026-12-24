@@ -849,7 +849,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     setTitle((current) => (current.trim() === prevTitle.trim() ? '' : current));
   };
   const handleSelectPlaybook = (playbook: MeetingPlaybook | null) => {
-    if (titleLocked) return;
+    if (titleLocked && playbook !== null) return;
     setSelectedPlaybookId(playbook?.id ?? '');
     setTickedPlaybookCues(new Set());
     if (playbook) {

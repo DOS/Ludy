@@ -72,20 +72,32 @@ function useScopedPlaybooks(
   orgSlug: string | null | undefined,
   userId: string | null | undefined,
   locale: PlaybookLocale,
-  onSignedOut?: () => void,
+  options?: {
+    readonly onSignedOut?: (() => void) | undefined;
+    readonly onScopeChange?: (() => void) | undefined;
+  },
 ) {
   const storageKey = useMemo(() => buildMeetingPlaybooksStorageKey(orgSlug, userId), [orgSlug, userId]);
   const [trackedKey, setTrackedKey] = useState<string | null>(storageKey);
   const [customPlaybooks, setCustomPlaybooks] = useState<readonly MeetingPlaybook[]>(() =>
     storageKey !== null ? readCustomMeetingPlaybooks(orgSlug, userId) : [],
   );
-  const onSignedOutRef = useRef(onSignedOut);
-  onSignedOutRef.current = onSignedOut;
+  const onSignedOutRef = useRef(options?.onSignedOut);
+  onSignedOutRef.current = options?.onSignedOut;
+  const onScopeChangeRef = useRef(options?.onScopeChange);
+  onScopeChangeRef.current = options?.onScopeChange;
+  const prevStorageKeyRef = useRef<string | null>(storageKey);
 
   if (trackedKey !== storageKey) {
     setTrackedKey(storageKey);
     setCustomPlaybooks(storageKey !== null ? readCustomMeetingPlaybooks(orgSlug, userId) : []);
   }
+
+  useEffect(() => {
+    if (prevStorageKeyRef.current === storageKey) return;
+    prevStorageKeyRef.current = storageKey;
+    onScopeChangeRef.current?.();
+  }, [storageKey]);
 
   useEffect(
     () =>
@@ -426,6 +438,7 @@ function CustomPlaybooksDialog({
               <Label htmlFor={`pb-title-${instanceId}`}>{copy.fieldTitle}</Label>
               <Input
                 id={`pb-title-${instanceId}`}
+                type="text"
                 value={title}
                 maxLength={PLAYBOOK_TITLE_MAX}
                 placeholder={copy.fieldTitlePlaceholder}
@@ -439,6 +452,7 @@ function CustomPlaybooksDialog({
               <Label htmlFor={`pb-desc-${instanceId}`}>{copy.fieldDescription}</Label>
               <Input
                 id={`pb-desc-${instanceId}`}
+                type="text"
                 value={description}
                 maxLength={PLAYBOOK_DESCRIPTION_MAX}
                 placeholder={copy.fieldDescriptionPlaceholder}
@@ -578,9 +592,14 @@ export function MeetingRecordPlaybookPicker({
   const onSelectPlaybookRef = useRef(onSelectPlaybook);
   onSelectPlaybookRef.current = onSelectPlaybook;
   const { builtInPlaybooks, customPlaybooks, allPlaybooks, canPersist, savePlaybook, deletePlaybook } =
-    useScopedPlaybooks(orgSlug, userId, locale, () => {
-      setStudioOpen(false);
-      onSelectPlaybookRef.current(null);
+    useScopedPlaybooks(orgSlug, userId, locale, {
+      onSignedOut: () => {
+        setStudioOpen(false);
+        onSelectPlaybookRef.current(null);
+      },
+      onScopeChange: () => {
+        setStudioOpen(false);
+      },
     });
 
   const selectedPlaybook = useMemo(
@@ -694,7 +713,13 @@ export function MeetingRecordPlaybookChecklist({
   const copy = getMeetingPlaybooksCopy(locale);
   const selectId = useId();
   const cueIdPrefix = useId();
-  const { builtInPlaybooks, customPlaybooks, allPlaybooks } = useScopedPlaybooks(orgSlug, userId, locale);
+  const onSelectPlaybookIdRef = useRef(onSelectPlaybookId);
+  onSelectPlaybookIdRef.current = onSelectPlaybookId;
+  const { builtInPlaybooks, customPlaybooks, allPlaybooks } = useScopedPlaybooks(orgSlug, userId, locale, {
+    onSignedOut: () => {
+      onSelectPlaybookIdRef.current('');
+    },
+  });
 
   const activePlaybook = useMemo(
     () => allPlaybooks.find((pb) => pb.id === selectedPlaybookId) ?? null,
@@ -875,10 +900,15 @@ export function MeetingPlaybookStudio({
   const [studioOpen, setStudioOpen] = useState(false);
 
   const { builtInPlaybooks, customPlaybooks, allPlaybooks, canPersist, savePlaybook, deletePlaybook } =
-    useScopedPlaybooks(slug, userId, locale, () => {
-      setStudioOpen(false);
-      setSelectedPlaybookId('');
-      setTickedCues(new Set());
+    useScopedPlaybooks(slug, userId, locale, {
+      onSignedOut: () => {
+        setStudioOpen(false);
+        setSelectedPlaybookId('');
+        setTickedCues(new Set());
+      },
+      onScopeChange: () => {
+        setStudioOpen(false);
+      },
     });
 
   const defaultPlaybook = useMemo(
@@ -1046,6 +1076,7 @@ export function MeetingPlaybookStudio({
               onChange={(e) => {
                 setSelectedPlaybookId(e.target.value);
                 setTickedCues(new Set());
+                applyTemplateMutation.reset();
               }}
               data-testid="detail-playbook-select"
             >
@@ -1199,6 +1230,7 @@ export function MeetingPlaybookStudio({
         onSelectPlaybook={(pb) => {
           setSelectedPlaybookId(pb.id);
           setTickedCues(new Set());
+          applyTemplateMutation.reset();
         }}
       />
     </Card>
