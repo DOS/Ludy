@@ -124,6 +124,7 @@ import {
   resolvePayrollCloseSelection,
   resolveVisibleCloseHubOverallStatus,
   resolveVisibleCloseHubReadiness,
+  selectCurrentGuidedPayrollBrief,
   selectServerGlobalPayrollBrief,
   shouldShowVietQrSection,
   stepStatusBadgeTone,
@@ -1183,6 +1184,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setGlobalBriefBusy(false);
     setGlobalBriefState(null);
     setGlobalBriefError(null);
+    setGuidedSyncResult(null);
     setGuidedSyncError(null);
     setGuidedBriefBusy(false);
     setGuidedBriefState(null);
@@ -1190,6 +1192,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setGuidedFlagAckTarget(null);
     setGuidedApproveError(null);
     setGuidedApproveErrorReason(null);
+    setGuidedPublishResult(null);
     setGuidedPublishError(null);
     setDeepLinkMissingRun(false);
     setMfaFeedback(null);
@@ -1300,6 +1303,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         return;
       }
       setGuidedSyncResult(outcome.value);
+      setGuidedBriefState(null);
+      setGuidedBriefError(null);
       setGuidedFlagAckTarget(null);
       if (outcome.value.openedRun && outcome.value.runId) {
         setPendingOpenedRunId(outcome.value.runId);
@@ -1381,6 +1386,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         setGuidedBriefError(t(payrollCloseFailureMessageKey(outcome.reason)));
         setGuidedBriefState({
           source: 'local',
+          runId: stateSnapshot.inputs.run.runId ?? null,
+          fingerprint: stateSnapshot.inputs.run.fingerprint ?? null,
           data: buildDeterministicGuidedPayrollBrief({
             state: stateSnapshot,
             locale,
@@ -1390,7 +1397,12 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         });
         return;
       }
-      setGuidedBriefState({ source: 'server', data: outcome.value });
+      setGuidedBriefState({
+        source: 'server',
+        runId: stateSnapshot.inputs.run.runId ?? null,
+        fingerprint: stateSnapshot.inputs.run.fingerprint ?? null,
+        data: outcome.value,
+      });
     } finally {
       if (mountedRef.current && requestEpochRef.current === callEpoch) {
         setGuidedBriefBusy(false);
@@ -1507,6 +1519,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         setGuidedApproveError(t(payrollCloseFailureMessageKey(outcome.reason)));
         return;
       }
+      setGuidedBriefState(null);
+      setGuidedBriefError(null);
       setGuidedFlagAckTarget(null);
       setGuidedApproveSuccessMonth(targetMonth);
       void runsQuery.refetch();
@@ -2118,8 +2132,13 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               activeStep={guidedStep}
               onSelectStep={handleSelectGuidedStep}
               onReloadState={() => {
+                setGuidedSyncResult(null);
+                setGuidedBriefState(null);
+                setGuidedBriefError(null);
                 setGuidedApproveError(null);
                 setGuidedApproveErrorReason(null);
+                setGuidedPublishResult(null);
+                setGuidedPublishError(null);
                 void runsQuery.refetch();
                 void guidedStateQuery.refetch();
               }}
@@ -2133,7 +2152,11 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               syncError={guidedSyncError}
               onSyncAll={() => void handleGuidedSyncAll()}
               briefBusy={guidedBriefBusy}
-              briefResult={guidedBriefState?.data ?? null}
+              briefResult={selectCurrentGuidedPayrollBrief(
+                guidedBriefState,
+                currentGuidedRunId,
+                currentGuidedFingerprint,
+              )}
               briefError={guidedBriefError}
               onGenerateBrief={() => void handleGuidedGenerateBrief()}
               acceptFlags={guidedAcceptFlagsValid}

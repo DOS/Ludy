@@ -42,6 +42,7 @@ import {
   classifyPayrollCloseError,
   countGuidedRetryableEmailFailures,
   evictStaleRunGuidedPayrollQueries,
+  extractFailedPayslipEmailEmployeeIds,
   filterGuidedVarianceRows,
   formatSignedPercentDelta,
   formatSignedVndDelta,
@@ -70,6 +71,7 @@ import {
   purgePayrollCloseQueries,
   resetPayrollCloseRunScopedState,
   resolvePayrollCloseSelection,
+  selectCurrentGuidedPayrollBrief,
   type HrGuidedPayrollVarianceReason,
   type HrGuidedPayrollVarianceRow,
   type HrPayrollGuidedPublishPayslipsResult,
@@ -424,12 +426,17 @@ describe('Stage 42 S42-4: Contract Zod Schema Sync (@ludy/kernel-contract)', () 
       reason: 'invalid-month',
     });
 
-    const retryEmailInput = buildRetryFailedPayslipEmailsInput(RUN_ID_A);
+    const retryEmailInput = buildRetryFailedPayslipEmailsInput(RUN_ID_A, [
+      EMP_ID_1,
+      EMP_ID_1,
+      ' ',
+    ]);
     expect(retryEmailInput.ok).toBe(true);
     if (retryEmailInput.ok) {
       expect(retryEmailInput.payload).toEqual({
         runId: RUN_ID_A,
         noticeKind: 'payslip',
+        employeeIds: [EMP_ID_1],
         resendFailed: true,
       });
       expect(contract.zHrPayslipEmailSend.safeParse(retryEmailInput.payload).success).toBe(true);
@@ -624,11 +631,77 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
       buildDeterministicGuidedPayrollBrief({ state: makeGuidedState(), locale: 'vi' }),
     );
     const approve = vi.fn(async () => ({ runId: RUN_ID_A }));
+    const emailList = vi.fn(async () => ({
+      runId: RUN_ID_A,
+      month: '2026-12',
+      runStatus: 'approved',
+      summary: {
+        totalEligible: 2,
+        readyToSend: 1,
+        queued: 0,
+        sent: 0,
+        failed: 1,
+        skippedNoEmail: 0,
+      },
+      rows: [
+        {
+          id: null,
+          legalEntityId: LEGAL_ENTITY_ID,
+          runId: RUN_ID_A,
+          employeeId: EMP_ID_1,
+          employeeName: 'Nguyen Van A',
+          noticeKind: 'payslip' as const,
+          status: 'failed' as const,
+          mailMessageId: null,
+          recipientHint: 'a***@ludy.vn',
+          providerMessageId: null,
+          errorCode: 'SMTP_TEMP',
+          queuedAt: null,
+          sentAt: null,
+          failedAt: '2026-12-24T00:00:00Z',
+          updatedAt: '2026-12-24T00:00:00Z',
+        },
+        {
+          id: null,
+          legalEntityId: LEGAL_ENTITY_ID,
+          runId: RUN_ID_A,
+          employeeId: EMP_ID_2,
+          employeeName: 'Tran Thi B',
+          noticeKind: 'payslip' as const,
+          status: 'ready' as const,
+          mailMessageId: null,
+          recipientHint: 'b***@ludy.vn',
+          providerMessageId: null,
+          errorCode: null,
+          queuedAt: null,
+          sentAt: null,
+          failedAt: null,
+          updatedAt: null,
+        },
+        {
+          id: null,
+          legalEntityId: LEGAL_ENTITY_ID,
+          runId: RUN_ID_A,
+          employeeId: EMP_ID_2,
+          employeeName: 'Tran Thi B',
+          noticeKind: 'tax_03_tncn' as const,
+          status: 'failed' as const,
+          mailMessageId: null,
+          recipientHint: 'b***@ludy.vn',
+          providerMessageId: null,
+          errorCode: 'SMTP_TEMP',
+          queuedAt: null,
+          sentAt: null,
+          failedAt: '2026-12-24T00:00:00Z',
+          updatedAt: '2026-12-24T00:00:00Z',
+        },
+      ],
+    }));
     const emailSend = vi.fn(async () => ({
       runId: RUN_ID_A,
       noticeKind: 'payslip' as const,
       queuedCount: 1,
-      skippedAlreadySentCount: 1,
+      skippedAlreadySentCount: 0,
       skippedInFlightCount: 0,
       skippedFailedCount: 0,
       skippedNoEmailCount: 0,
@@ -656,11 +729,21 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
         payroll: {
           guided: { state, aiStatus, syncAll, brief, publishPayslips },
           runs: { approve },
-          payslips: { emailSend },
+          payslips: { emailList, emailSend },
         },
       },
     } as unknown as LudyClient;
-    return { client, state, aiStatus, syncAll, brief, approve, publishPayslips, emailSend };
+    return {
+      client,
+      state,
+      aiStatus,
+      syncAll,
+      brief,
+      approve,
+      publishPayslips,
+      emailList,
+      emailSend,
+    };
   }
 
   it('blocks non-owner/admin, locked biometric gate, and offline mode with 0 RPC calls across all 6 guided actions', async () => {
@@ -745,6 +828,7 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
     expect(mocks.brief).not.toHaveBeenCalled();
     expect(mocks.approve).not.toHaveBeenCalled();
     expect(mocks.publishPayslips).not.toHaveBeenCalled();
+    expect(mocks.emailList).not.toHaveBeenCalled();
     expect(mocks.emailSend).not.toHaveBeenCalled();
   });
 
@@ -795,20 +879,90 @@ describe('Stage 42 S42-4: RBAC, Biometric/Offline 0-RPC Guards, MFA Approve & Pu
       expect(countGuidedRetryableEmailFailures(pubRes.value, makeGuidedState())).toBe(1);
     }
 
-    // Retry only failed emails via hr.payroll.payslips.emailSend({ resendFailed: true })
+    // Retry ONLY failed payslip emails (ignoring ready rows and tax_03_tncn rows)
     const retryRes = await retryFailedHrPayslipEmails(deps, RUN_ID_A, 'owner');
     expect(retryRes.ok).toBe(true);
+    expect(mocks.emailList).toHaveBeenCalledWith({ runId: RUN_ID_A });
     expect(mocks.emailSend).toHaveBeenCalledWith({
       runId: RUN_ID_A,
       noticeKind: 'payslip',
+      employeeIds: [EMP_ID_1],
       resendFailed: true,
     });
     if (retryRes.ok) {
       const mapped = mapRetryFailedEmailResultToPublishSummary(retryRes.value, '2026-12');
       expect(mapped.emailsQueued).toBe(1);
-      expect(mapped.emailsAlreadySent).toBe(1);
       expect(mapped.emailsSkippedFailed).toBe(0);
     }
+
+    // When emailList has 0 failed payslip rows, retry returns 0 queued without calling emailSend
+    mocks.emailList.mockResolvedValueOnce({
+      runId: RUN_ID_A,
+      month: '2026-12',
+      runStatus: 'approved',
+      summary: {
+        totalEligible: 1,
+        readyToSend: 1,
+        queued: 0,
+        sent: 0,
+        failed: 0,
+        skippedNoEmail: 0,
+      },
+      rows: [
+        {
+          id: null,
+          legalEntityId: LEGAL_ENTITY_ID,
+          runId: RUN_ID_A,
+          employeeId: EMP_ID_2,
+          employeeName: 'Tran Thi B',
+          noticeKind: 'payslip' as const,
+          status: 'ready' as const,
+          mailMessageId: null,
+          recipientHint: 'b***@ludy.vn',
+          providerMessageId: null,
+          errorCode: null,
+          queuedAt: null,
+          sentAt: null,
+          failedAt: null,
+          updatedAt: null,
+        },
+      ],
+    });
+    mocks.emailSend.mockClear();
+    const emptyRetryRes = await retryFailedHrPayslipEmails(deps, RUN_ID_A, 'owner');
+    expect(emptyRetryRes.ok).toBe(true);
+    expect(mocks.emailSend).not.toHaveBeenCalled();
+    if (emptyRetryRes.ok) {
+      expect(emptyRetryRes.value.queuedCount).toBe(0);
+    }
+    expect(
+      extractFailedPayslipEmailEmployeeIds([
+        { employeeId: EMP_ID_1, noticeKind: 'payslip', status: 'failed' },
+        { employeeId: EMP_ID_2, noticeKind: 'payslip', status: 'ready' },
+        { employeeId: EMP_ID_2, noticeKind: 'tax_03_tncn', status: 'failed' },
+      ]),
+    ).toEqual([EMP_ID_1]);
+
+    // Clearing publishResult on refresh drops stale retryable count when server state reports 0 failed
+    expect(countGuidedRetryableEmailFailures(null, makeGuidedState())).toBe(0);
+
+    // Ly risk brief is bound to (runId, fingerprint) and automatically invalidated after Sync All / Approve
+    const sampleBrief = buildDeterministicGuidedPayrollBrief({
+      state: makeGuidedState(),
+      locale: 'vi',
+    });
+    const briefState = {
+      source: 'server' as const,
+      runId: RUN_ID_A,
+      fingerprint: VALID_FINGERPRINT,
+      data: sampleBrief,
+    };
+    expect(selectCurrentGuidedPayrollBrief(briefState, RUN_ID_A, VALID_FINGERPRINT)).toBe(
+      sampleBrief,
+    );
+    expect(selectCurrentGuidedPayrollBrief(briefState, RUN_ID_A, '0'.repeat(64))).toBeNull();
+    expect(selectCurrentGuidedPayrollBrief(briefState, RUN_ID_B, VALID_FINGERPRINT)).toBeNull();
+    expect(selectCurrentGuidedPayrollBrief(null, RUN_ID_A, VALID_FINGERPRINT)).toBeNull();
 
     // Compliance-flag ack is bound to (runId, fingerprint) and invalidates when either changes
     const ack = { runId: RUN_ID_A, fingerprint: VALID_FINGERPRINT };
@@ -1020,6 +1174,7 @@ describe('Stage 42 S42-4: 5-Trigger Cache Purge, gcTime: 0, Run-Switch Eviction 
     );
     expect(sectionSrc).toContain('purgeGuidedPayrollQueries(qc)');
     expect(sectionSrc).toContain('isTenantCurrent(');
+    expect(sectionSrc).toContain('selectCurrentGuidedPayrollBrief(');
     expect(sectionSrc).toContain('<HrGuidedPayrollWizardCard');
     // Wizard must render strictly AFTER the biometric `!gateUnlocked ? ... : (` gate branch
     const gateLockIdx = sectionSrc.indexOf('{!gateUnlocked ? (');

@@ -144,7 +144,23 @@ export const HR_GUIDED_PAYROLL_CHECK_CODES = [
 
 export interface GuidedPayrollBriefState {
   source: 'server' | 'local';
+  runId: string | null;
+  fingerprint: string | null;
   data: HrPayrollGuidedBriefResult;
+}
+
+export function selectCurrentGuidedPayrollBrief(
+  briefState: GuidedPayrollBriefState | null,
+  runId: string | null | undefined,
+  fingerprint: string | null | undefined,
+): HrPayrollGuidedBriefResult | null {
+  if (!briefState) return null;
+  const expectedRunId = runId ?? null;
+  const expectedFingerprint = fingerprint ?? null;
+  if (briefState.runId !== expectedRunId || briefState.fingerprint !== expectedFingerprint) {
+    return null;
+  }
+  return briefState.data;
 }
 
 export const HR_GLOBAL_PAYROLL_CHECK_CODES = [
@@ -1564,18 +1580,59 @@ export function buildGuidedPayrollSyncAllInput(params?: {
   };
 }
 
-export function buildRetryFailedPayslipEmailsInput(runId: string):
-  | { ok: true; payload: { runId: string; noticeKind: 'payslip'; resendFailed: true } }
+const MAX_RETRY_EMAIL_EMPLOYEE_IDS = 500;
+
+export function extractFailedPayslipEmailEmployeeIds(
+  rows: ReadonlyArray<{ employeeId: string; noticeKind: string; status: string }>,
+): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const row of rows) {
+    if (row.noticeKind !== 'payslip' || row.status !== 'failed') continue;
+    const id = row.employeeId.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+    if (ids.length >= MAX_RETRY_EMAIL_EMPLOYEE_IDS) break;
+  }
+  return ids;
+}
+
+export function buildRetryFailedPayslipEmailsInput(
+  runId: string,
+  employeeIds?: readonly string[],
+):
+  | {
+      ok: true;
+      payload: {
+        runId: string;
+        noticeKind: 'payslip';
+        employeeIds?: string[];
+        resendFailed: true;
+      };
+    }
   | { ok: false; reason: 'invalid-run-id' } {
   const trimmed = runId.trim();
   if (!trimmed) {
     return { ok: false, reason: 'invalid-run-id' };
+  }
+  const uniqueIds: string[] = [];
+  if (employeeIds && employeeIds.length > 0) {
+    const seen = new Set<string>();
+    for (const raw of employeeIds) {
+      const id = raw.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      uniqueIds.push(id);
+      if (uniqueIds.length >= MAX_RETRY_EMAIL_EMPLOYEE_IDS) break;
+    }
   }
   return {
     ok: true,
     payload: {
       runId: trimmed,
       noticeKind: 'payslip',
+      ...(uniqueIds.length > 0 ? { employeeIds: uniqueIds } : {}),
       resendFailed: true,
     },
   };

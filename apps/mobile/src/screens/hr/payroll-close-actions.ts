@@ -28,6 +28,7 @@ import {
   buildSelfAttendancePayInput,
   canAccessPayrollClose,
   classifyPayrollCloseError,
+  extractFailedPayslipEmailEmployeeIds,
   type HrAttendancePayPreviewResult,
   type HrBankFileSummary,
   type HrBranchPayrollCostResult,
@@ -409,9 +410,28 @@ export async function retryFailedHrPayslipEmails(
   }
   const blocked = guardGateAndNetwork<HrPayslipEmailSendResult>(deps);
   if (blocked) return blocked;
-  const built = buildRetryFailedPayslipEmailsInput(runId);
-  if (!built.ok) return { ok: false, reason: built.reason };
+  const runBuilt = buildPayrollRunIdInput(runId);
+  if (!runBuilt.ok) return { ok: false, reason: runBuilt.reason };
   try {
+    const list = await deps.client.hr.payroll.payslips.emailList(runBuilt.payload);
+    const failedEmployeeIds = extractFailedPayslipEmailEmployeeIds(list.rows);
+    if (failedEmployeeIds.length === 0) {
+      return {
+        ok: true,
+        value: {
+          runId: runBuilt.payload.runId,
+          noticeKind: 'payslip',
+          queuedCount: 0,
+          skippedAlreadySentCount: 0,
+          skippedInFlightCount: 0,
+          skippedFailedCount: 0,
+          skippedNoEmailCount: 0,
+          suppressedCount: 0,
+        },
+      };
+    }
+    const built = buildRetryFailedPayslipEmailsInput(runBuilt.payload.runId, failedEmployeeIds);
+    if (!built.ok) return { ok: false, reason: built.reason };
     const value = await deps.client.hr.payroll.payslips.emailSend(built.payload);
     return { ok: true, value };
   } catch (error) {
