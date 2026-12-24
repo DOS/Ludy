@@ -732,39 +732,38 @@ export function buildMeetingMinutesPrintModel(input: BuildMeetingMinutesPrintInp
     if (effectiveMode === 'bilingual' && translatedModel && translatedModel.sections !== baseModel.sections) {
       translatedSections = resolveSectionTitles(translatedModel.sections, sectionTitleOf);
     }
-    decisions = activePublishedModel.conclusions
-      .map((text, idx) => {
-        const clean = sanitizePrintInline(text);
-        if (clean === '') return null;
-        const translatedText =
-          effectiveMode === 'bilingual' && translatedModel
-            ? sanitizePrintInline(translatedModel.conclusions[idx])
-            : '';
-        return {
-          text: clean,
-          ...(translatedText !== '' && translatedText !== clean ? { translatedText } : {}),
-        };
-      })
-      .filter((entry): entry is MeetingMinutesPrintDecision => entry !== null);
+    decisions = [];
+    for (let idx = 0; idx < activePublishedModel.conclusions.length; idx += 1) {
+      const clean = sanitizePrintInline(activePublishedModel.conclusions[idx]);
+      if (clean === '') continue;
+      const translatedText =
+        effectiveMode === 'bilingual' && translatedModel
+          ? sanitizePrintInline(translatedModel.conclusions[idx])
+          : '';
+      decisions.push(
+        translatedText !== '' && translatedText !== clean
+          ? { text: clean, translatedText }
+          : { text: clean },
+      );
+    }
 
-    actions = activePublishedModel.actions
-      .map((action, idx) => {
-        const title = sanitizePrintInline(action.title);
-        if (title === '') return null;
-        const translatedTitle =
-          effectiveMode === 'bilingual' && translatedModel
-            ? sanitizePrintInline(translatedModel.actions[idx]?.title)
-            : '';
-        const owner = safeDisplayName(action.owner);
-        const due = sanitizePrintInline(action.due) || null;
-        return {
-          title,
-          ...(translatedTitle !== '' && translatedTitle !== title ? { translatedTitle } : {}),
-          owner,
-          due,
-        };
-      })
-      .filter((entry): entry is MeetingMinutesPrintAction => entry !== null);
+    actions = [];
+    for (let idx = 0; idx < activePublishedModel.actions.length; idx += 1) {
+      const action = activePublishedModel.actions[idx]!;
+      const title = sanitizePrintInline(action.title);
+      if (title === '') continue;
+      const translatedTitle =
+        effectiveMode === 'bilingual' && translatedModel
+          ? sanitizePrintInline(translatedModel.actions[idx]?.title)
+          : '';
+      const owner = safeDisplayName(action.owner);
+      const due = sanitizePrintInline(action.due) || null;
+      actions.push(
+        translatedTitle !== '' && translatedTitle !== title
+          ? { title, translatedTitle, owner, due }
+          : { title, owner, due },
+      );
+    }
   } else if (!isRecorder) {
     // Non-recorders NEVER see unpublished drafts.
     draftBlockedReason = 'unpublished';

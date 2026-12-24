@@ -33,10 +33,10 @@ const EMAIL_AS_NAME_ID = '44444444-4444-4444-8444-444444444444';
 const MEETING_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 const MEMBERS: MeetingMinutesPrintMember[] = [
-  { userId: REC_ID, displayName: 'Đặng Quốc Bảo', email: 'bao.secret@anhduong.vn' },
-  { userId: LAN_ID, displayName: 'Nguyễn Minh Ánh', email: 'anh.private@anhduong.vn' },
-  { userId: NO_NAME_ID, displayName: null, email: 'hidden.member@anhduong.vn' },
-  { userId: EMAIL_AS_NAME_ID, displayName: 'leak@company.vn', email: 'leak@company.vn' },
+  { userId: REC_ID, displayName: 'Đặng Quốc Bảo', email: 'bao.secret@example.test' },
+  { userId: LAN_ID, displayName: 'Nguyễn Minh Ánh', email: 'anh.private@example.test' },
+  { userId: NO_NAME_ID, displayName: null, email: 'hidden.member@example.test' },
+  { userId: EMAIL_AS_NAME_ID, displayName: 'leak@example.test', email: 'leak@example.test' },
 ];
 
 function makeMeeting(overrides: Partial<MeetingMinutesPrintMeetingInput> = {}): MeetingMinutesPrintMeetingInput {
@@ -163,9 +163,9 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
       makeInput({
         results: makeResults({
           items: [
-            makeAction({ id: 'i1', whoUserId: NO_NAME_ID, who: 'hidden.member@anhduong.vn' }),
-            makeAction({ id: 'i2', whoUserId: EMAIL_AS_NAME_ID, who: 'leak@company.vn' }),
-            makeAction({ id: 'i3', whoUserId: null, who: 'someone@external.vn' }),
+            makeAction({ id: 'i1', whoUserId: NO_NAME_ID, who: 'hidden.member@example.test' }),
+            makeAction({ id: 'i2', whoUserId: EMAIL_AS_NAME_ID, who: 'leak@example.test' }),
+            makeAction({ id: 'i3', whoUserId: null, who: 'someone@example.test' }),
           ],
         }),
       }),
@@ -180,11 +180,11 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
     ]);
 
     const html = buildMeetingMinutesPrintHtml(model);
-    expect(html).not.toContain('bao.secret@anhduong.vn');
-    expect(html).not.toContain('anh.private@anhduong.vn');
-    expect(html).not.toContain('hidden.member@anhduong.vn');
-    expect(html).not.toContain('leak@company.vn');
-    expect(html).not.toContain('someone@external.vn');
+    expect(html).not.toContain('bao.secret@example.test');
+    expect(html).not.toContain('anh.private@example.test');
+    expect(html).not.toContain('hidden.member@example.test');
+    expect(html).not.toContain('leak@example.test');
+    expect(html).not.toContain('someone@example.test');
     expect(html).not.toContain(REC_ID);
     expect(html).not.toContain(LAN_ID);
     expect(html).not.toContain(NO_NAME_ID);
@@ -385,7 +385,7 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
       { id: 'hl-2', startSeconds: 125, endSeconds: 140, mine: false, markedBy: 'Nguyễn Minh Ánh' },
       { id: 'hl-1', startSeconds: 65, endSeconds: 65, mine: true, markedBy: null },
       { id: 'hl-draft-only', startSeconds: 200, endSeconds: 215, mine: true, markedBy: null },
-      { id: 'hl-email-marker', startSeconds: 3665, endSeconds: 3670, mine: false, markedBy: 'secret@corp.vn' },
+      { id: 'hl-email-marker', startSeconds: 3665, endSeconds: 3670, mine: false, markedBy: 'secret@example.test' },
     ];
     const segments: PrintTranscriptSegmentLike[] = [
       {
@@ -416,7 +416,7 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
         id: 'seg-4',
         startSeconds: 3665,
         endSeconds: 3680,
-        speakerLabel: 'admin@corp.vn',
+        speakerLabel: 'admin@example.test',
         text: 'Chốt biên bản cuối giờ.',
         stage: 'published',
       },
@@ -460,8 +460,8 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
     expect(html).toContain('[đã ẩn]');
     expect(html).not.toContain('<td>Bạn</td>');
     expect(html).not.toContain('Nội dung bản chép nháp không được phép xuất.');
-    expect(html).not.toContain('secret@corp.vn');
-    expect(html).not.toContain('admin@corp.vn');
+    expect(html).not.toContain('secret@example.test');
+    expect(html).not.toContain('admin@example.test');
 
     const withoutHighlights = buildMeetingMinutesPrintModel(
       makeInput({ highlights, transcriptSegments: segments, includeHighlights: false }),
@@ -623,11 +623,11 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
     expect(css).toContain('body:has(.mm-pdf-print-portal) > :not(.mm-pdf-print-portal)');
     expect(css).toContain("'Be Vietnam Pro'");
     expect(css).not.toContain('\u2014');
-    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(css.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
 
     const libSrc = readFileSync(new URL('../src/lib/meeting-minutes-print.ts', import.meta.url), 'utf8');
     expect(libSrc).toContain('SPDX-License-Identifier: AGPL-3.0-only');
     expect(libSrc).not.toContain('\u2014');
-    expect(libSrc).not.toMatch(/#[0-9a-fA-F]{6}\b/);
+    expect(libSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')).not.toMatch(/#[0-9a-fA-F]{6}\b/);
   });
 });

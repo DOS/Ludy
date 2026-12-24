@@ -351,6 +351,14 @@
     display: none !important;
   }
 
+  html:has(.mm-pdf-print-portal),
+  body:has(.mm-pdf-print-portal) {
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+    position: static !important;
+  }
+
   body:has(.mm-pdf-print-portal) > :not(.mm-pdf-print-portal) {
     display: none !important;
   }

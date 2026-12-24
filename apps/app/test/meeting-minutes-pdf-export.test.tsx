@@ -34,7 +34,7 @@ const state = vi.hoisted(() => ({
   printInLightCalls: 0,
   queryFetches: [] as string[],
   failHighlightList: false,
-  meResponse: { userId: '22222222-2222-4222-8222-222222222222', email: 'anh@company.vn', displayName: 'Nguyễn Minh Ánh', orgs: [] },
+  meResponse: { userId: '22222222-2222-4222-8222-222222222222', email: 'anh@example.test', displayName: 'Nguyễn Minh Ánh', orgs: [] },
   highlightsResponse: [] as Highlight[],
 }));
 
@@ -145,8 +145,8 @@ const { MeetingMinutesPdfExport } = await import('../src/components/meeting-minu
 const { MinutesSheet } = await import('../src/routes/meeting-minutes.tsx');
 
 const MEMBERS: MeetingMinutesPrintMember[] = [
-  { userId: REC_ID, displayName: 'Đặng Quốc Bảo', email: 'bao@company.vn' },
-  { userId: LAN_ID, displayName: 'Nguyễn Minh Ánh', email: 'anh@company.vn' },
+  { userId: REC_ID, displayName: 'Đặng Quốc Bảo', email: 'bao@example.test' },
+  { userId: LAN_ID, displayName: 'Nguyễn Minh Ánh', email: 'anh@example.test' },
 ];
 
 const MEETING: MeetingMinutesPrintMeetingInput = {
@@ -346,8 +346,8 @@ describe('MeetingMinutesPdfExport component (#12392)', () => {
     expect(modal?.textContent).toContain('Họp giao ban sản phẩm tuần 46');
     expect(modal?.textContent).toContain('Đặng Quốc Bảo');
     expect(modal?.textContent).toContain('Nguyễn Minh Ánh');
-    expect(modal?.textContent).not.toContain('bao@company.vn');
-    expect(modal?.textContent).not.toContain('anh@company.vn');
+    expect(modal?.textContent).not.toContain('bao@example.test');
+    expect(modal?.textContent).not.toContain('anh@example.test');
     expect(body.querySelector('[data-testid="minutes-pdf-highlights-index"]')).not.toBeNull();
     expect(body.querySelector('[data-testid="minutes-pdf-highlights-index"]')?.textContent).toContain('[01:05 - 01:22]');
 
@@ -371,7 +371,8 @@ describe('MeetingMinutesPdfExport component (#12392)', () => {
 
     // afterprint cleans up the portal.
     await act(async () => {
-      for (const fn of [...afterPrintListeners]) fn();
+      const pending = Array.from(afterPrintListeners);
+      for (const fn of pending) fn();
     });
     expect(body.querySelector('[data-testid="meeting-minutes-pdf-portal"]')).toBeNull();
 
