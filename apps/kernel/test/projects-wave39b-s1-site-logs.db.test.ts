@@ -51,6 +51,8 @@ import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
+import { readJpegExifOrientation } from '../src/image-metadata-strip.ts';
+import { imageSize } from '../src/media-probe.ts';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { PROJECT_ATTACHMENT_CSP } from '../src/project-attachments.ts';
 import {
@@ -83,9 +85,122 @@ class MemoryStore implements BlobStore {
 }
 
 const enc = new TextEncoder();
-const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
-const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
-const WEBP_BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20]);
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+function containsAscii(bytes: Uint8Array, needle: string): boolean {
+  const target = enc.encode(needle);
+  if (target.byteLength === 0 || target.byteLength > bytes.byteLength) return false;
+  outer: for (let i = 0; i <= bytes.byteLength - target.byteLength; i += 1) {
+    for (let j = 0; j < target.byteLength; j += 1) {
+      if (bytes[i + j] !== target[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+const PNG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function buildPngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.byteLength);
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  view.setUint32(0, data.byteLength, false);
+  for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  let crc = 0xffffffff;
+  for (let i = 4; i < 8 + data.byteLength; i += 1) {
+    crc = PNG_CRC_TABLE[(crc ^ out[i]!) & 0xff]! ^ (crc >>> 8);
+  }
+  view.setUint32(8 + data.byteLength, (crc ^ 0xffffffff) >>> 0, false);
+  return out;
+}
+
+function buildValidPng(extraChunks: Uint8Array[] = []): Uint8Array {
+  const ihdr = new Uint8Array(13);
+  const view = new DataView(ihdr.buffer);
+  view.setUint32(0, 16, false);
+  view.setUint32(4, 8, false);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return concatBytes(
+    Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
+    buildPngChunk('IHDR', ihdr),
+    ...extraChunks,
+    buildPngChunk('IDAT', Uint8Array.of(0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01)),
+    buildPngChunk('IEND', new Uint8Array(0)),
+  );
+}
+
+function buildJpegSegment(marker: number, payload: Uint8Array): Uint8Array {
+  const out = new Uint8Array(4 + payload.byteLength);
+  out[0] = 0xff;
+  out[1] = marker;
+  new DataView(out.buffer, out.byteOffset, out.byteLength).setUint16(2, payload.byteLength + 2, false);
+  out.set(payload, 4);
+  return out;
+}
+
+function buildValidJpeg(preSofSegments: Uint8Array[] = []): Uint8Array {
+  const dqt = new Uint8Array(65);
+  dqt.fill(1, 1);
+  const sof = Uint8Array.of(8, 0, 8, 0, 16, 1, 1, 0x11, 0);
+  const dht = new Uint8Array(19);
+  dht[2] = 2;
+  dht[18] = 1;
+  return concatBytes(
+    Uint8Array.of(0xff, 0xd8),
+    ...preSofSegments,
+    buildJpegSegment(0xdb, dqt),
+    buildJpegSegment(0xc0, sof),
+    buildJpegSegment(0xc4, dht),
+    buildJpegSegment(0xda, Uint8Array.of(1, 1, 0, 0, 0x3f, 0)),
+    Uint8Array.of(0xaa, 0xff, 0x00, 0xbb),
+    Uint8Array.of(0xff, 0xd9),
+  );
+}
+
+function buildRiffChunk(fourcc: string, data: Uint8Array): Uint8Array {
+  const pad = data.byteLength & 1;
+  const out = new Uint8Array(8 + data.byteLength + pad);
+  for (let i = 0; i < 4; i += 1) out[i] = fourcc.charCodeAt(i);
+  new DataView(out.buffer, out.byteOffset, out.byteLength).setUint32(4, data.byteLength, true);
+  out.set(data, 8);
+  return out;
+}
+
+function buildValidWebp(chunks: Uint8Array[]): Uint8Array {
+  const body = concatBytes(...chunks);
+  const header = new Uint8Array(12);
+  header.set(enc.encode('RIFF'), 0);
+  new DataView(header.buffer).setUint32(4, 4 + body.byteLength, true);
+  header.set(enc.encode('WEBP'), 8);
+  return concatBytes(header, body);
+}
+
+const VALID_VP8_PAYLOAD = Uint8Array.of(0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x08, 0x00);
+const PNG_BYTES = buildValidPng();
+const JPEG_BYTES = buildValidJpeg();
+const WEBP_BYTES = buildValidWebp([buildRiffChunk('VP8 ', VALID_VP8_PAYLOAD)]);
 const PDF_BYTES = enc.encode('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n');
 const SVG_BYTES = enc.encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
 const HTML_BYTES = enc.encode('<!DOCTYPE html><html><body><script>alert(1)</script></body></html>');
@@ -1038,6 +1153,183 @@ suite('Wave 39B Slice 1 (#12328): Daily Site Logs, Before/After Photos & Client 
       body: JSON.stringify({ photoId: visiblePhoto.id }),
     });
     expect(revokedRes.status).toBe(404);
+  });
+
+  it('strips GPS/device/XMP metadata from JPEG, PNG, and WebP site log photos before storing and serving via Client Portal (#12339)', async () => {
+    const metaLog = zProjectSiteLogMutateResult.parse(
+      await exec<ProjectSiteLogMutateResult>(owner, 'projects.site_log.create', {
+        projectId,
+        logDate: '2026-12-15',
+        title: 'Nhat ky kiem thu EXIF strip',
+        status: 'published',
+        portalVisible: true,
+      }),
+    ).siteLog;
+
+    // 1. Build a JPEG carrying GPS EXIF + device Make/Model + XMP APP1 + COM + Orientation 6
+    const makeBytes = enc.encode('Apple\0');
+    const modelBytes = enc.encode('iPhone 16 Pro\0');
+    const gpsBytes = enc.encode('GPS_HOME_10.7769N_106.7009E\0');
+    const dataStart = 8 + 2 + 4 * 12 + 4;
+    const tiff = new Uint8Array(dataStart + makeBytes.byteLength + modelBytes.byteLength + gpsBytes.byteLength);
+    tiff[0] = 0x49; // II little-endian
+    tiff[1] = 0x49;
+    const tv = new DataView(tiff.buffer);
+    tv.setUint16(2, 42, true);
+    tv.setUint32(4, 8, true);
+    tv.setUint16(8, 4, true);
+    // Entry 0: Make
+    tv.setUint16(10, 0x010f, true);
+    tv.setUint16(12, 2, true);
+    tv.setUint32(14, makeBytes.byteLength, true);
+    tv.setUint32(18, dataStart, true);
+    // Entry 1: Model
+    tv.setUint16(22, 0x0110, true);
+    tv.setUint16(24, 2, true);
+    tv.setUint32(26, modelBytes.byteLength, true);
+    tv.setUint32(30, dataStart + makeBytes.byteLength, true);
+    // Entry 2: Orientation = 6
+    tv.setUint16(34, 0x0112, true);
+    tv.setUint16(36, 3, true);
+    tv.setUint32(38, 1, true);
+    tv.setUint16(42, 6, true);
+    // Entry 3: GPSInfo pointer
+    tv.setUint16(46, 0x8825, true);
+    tv.setUint16(48, 4, true);
+    tv.setUint32(50, 1, true);
+    tv.setUint32(54, dataStart + makeBytes.byteLength + modelBytes.byteLength, true);
+    tiff.set(makeBytes, dataStart);
+    tiff.set(modelBytes, dataStart + makeBytes.byteLength);
+    tiff.set(gpsBytes, dataStart + makeBytes.byteLength + modelBytes.byteLength);
+
+    const rawJpegWithExif = buildValidJpeg([
+      buildJpegSegment(0xe1, concatBytes(enc.encode('Exif\0\0'), tiff)),
+      buildJpegSegment(0xe1, enc.encode('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>JPEG_XMP_SECRET</x:xmpmeta>')),
+      buildJpegSegment(0xfe, enc.encode('JPEG_COMMENT_SECRET')),
+    ]);
+
+    // 2. Build a PNG carrying eXIf (GPS/device) + tEXt + iTXt (XMP)
+    const rawPngWithMeta = buildValidPng([
+      buildPngChunk('eXIf', enc.encode('MM\0*GPS_PNG_SECRET_IPHONE16')),
+      buildPngChunk('tEXt', enc.encode('Author\0PNG_TEXT_SECRET')),
+      buildPngChunk('iTXt', enc.encode('XML:com.adobe.xmp\0\0\0\0\0<x:xmpmeta>PNG_XMP_SECRET</x:xmpmeta>')),
+    ]);
+
+    // 3. Build an extended VP8X WebP carrying EXIF (GPS/device) + XMP chunks (flags 0x0c)
+    const vp8xPayload = Uint8Array.of(0x0c, 0, 0, 0, 15, 0, 0, 7, 0, 0);
+    const rawWebpWithMeta = buildValidWebp([
+      buildRiffChunk('VP8X', vp8xPayload),
+      buildRiffChunk('VP8 ', VALID_VP8_PAYLOAD),
+      buildRiffChunk('EXIF', enc.encode('MM\0*GPS_WEBP_SECRET_DEVICE')),
+      buildRiffChunk('XMP ', enc.encode('<x:xmpmeta>WEBP_XMP_SECRET</x:xmpmeta>')),
+    ]);
+
+    // Malformed truncated JPEG is rejected fail-closed with 415 and zero orphan blobs
+    const blobsBeforeBad = store.blobs.size;
+    const malformedJpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46);
+    const badRes = await uploadSiteLogPhoto(owner, projectId, metaLog.id, malformedJpeg, 'broken.jpg', {
+      declaredType: 'image/jpeg',
+      portalVisible: true,
+    });
+    expect(badRes.status).toBe(415);
+    expect(store.blobs.size).toBe(blobsBeforeBad);
+
+    const jpgUpload = await uploadSiteLogPhoto(owner, projectId, metaLog.id, rawJpegWithExif, 'camera-gps.jpg', {
+      declaredType: 'image/jpeg',
+      portalVisible: true,
+      sortOrder: 0,
+    });
+    expect(jpgUpload.status).toBe(201);
+    const jpgPhoto = zProjectSiteLogPhotoUploadResult.parse(jpgUpload.body).photo;
+
+    const pngUpload = await uploadSiteLogPhoto(owner, projectId, metaLog.id, rawPngWithMeta, 'screen-gps.png', {
+      declaredType: 'image/png',
+      portalVisible: true,
+      sortOrder: 1,
+    });
+    expect(pngUpload.status).toBe(201);
+    const pngPhoto = zProjectSiteLogPhotoUploadResult.parse(pngUpload.body).photo;
+
+    const webpUpload = await uploadSiteLogPhoto(owner, projectId, metaLog.id, rawWebpWithMeta, 'site-gps.webp', {
+      declaredType: 'image/webp',
+      portalVisible: true,
+      sortOrder: 2,
+    });
+    expect(webpUpload.status).toBe(201);
+    const webpPhoto = zProjectSiteLogPhotoUploadResult.parse(webpUpload.body).photo;
+
+    const portalToken = randomBytes(32).toString('base64url');
+    await exec<ProjectPortalLinkMutateResult>(owner, 'projects.portal.link.create', {
+      projectId,
+      label: 'Portal EXIF Verify',
+      tokenHash: tokenSha256(portalToken),
+      expiresInDays: 7,
+    });
+
+    const fetchPortalPhoto = async (photoId: string) => {
+      const res = await app.request('/api/projects/portal/site-log/photo', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [PORTAL_TOKEN_HEADER]: portalToken,
+        },
+        body: JSON.stringify({ photoId }),
+      });
+      expect(res.status).toBe(200);
+      return new Uint8Array(await res.arrayBuffer());
+    };
+
+    const jpgPortalBytes = await fetchPortalPhoto(jpgPhoto.id);
+    const pngPortalBytes = await fetchPortalPhoto(pngPhoto.id);
+    const webpPortalBytes = await fetchPortalPhoto(webpPhoto.id);
+
+    // JPEG: zero GPS/device/XMP/comment bytes, Orientation 6 preserved, stored sha256/sizeBytes match cleaned bytes
+    for (const secret of ['GPS_HOME_10.7769N_106.7009E', 'Apple', 'iPhone 16 Pro', 'JPEG_XMP_SECRET', 'JPEG_COMMENT_SECRET']) {
+      expect(containsAscii(jpgPortalBytes, secret)).toBe(false);
+    }
+    expect(readJpegExifOrientation(jpgPortalBytes)).toBe(6);
+    expect(imageSize(jpgPortalBytes, 'image/jpeg')).toEqual({ width: 8, height: 16 });
+    expect(jpgPhoto.sizeBytes).toBe(jpgPortalBytes.byteLength);
+    expect(jpgPhoto.sizeBytes).toBeLessThan(rawJpegWithExif.byteLength);
+    expect(jpgPhoto.sha256).toBe(sha256Hex(jpgPortalBytes));
+    expect(jpgPhoto.sha256).not.toBe(sha256Hex(rawJpegWithExif));
+
+    // PNG: zero eXIf/tEXt/iTXt bytes, stored sha256/sizeBytes match cleaned bytes
+    for (const secret of ['GPS_PNG_SECRET_IPHONE16', 'PNG_TEXT_SECRET', 'PNG_XMP_SECRET']) {
+      expect(containsAscii(pngPortalBytes, secret)).toBe(false);
+    }
+    expect(imageSize(pngPortalBytes, 'image/png')).toEqual({ width: 16, height: 8 });
+    expect(pngPhoto.sizeBytes).toBe(pngPortalBytes.byteLength);
+    expect(pngPhoto.sizeBytes).toBeLessThan(rawPngWithMeta.byteLength);
+    expect(pngPhoto.sha256).toBe(sha256Hex(pngPortalBytes));
+    expect(pngPhoto.sha256).not.toBe(sha256Hex(rawPngWithMeta));
+
+    // WebP: zero EXIF/XMP bytes, VP8X flags cleared, RIFF size updated, stored sha256/sizeBytes match cleaned bytes
+    for (const secret of ['GPS_WEBP_SECRET_DEVICE', 'WEBP_XMP_SECRET']) {
+      expect(containsAscii(webpPortalBytes, secret)).toBe(false);
+    }
+    expect(webpPortalBytes[20]).toBe(0x00);
+    expect(new DataView(webpPortalBytes.buffer, webpPortalBytes.byteOffset, webpPortalBytes.byteLength).getUint32(4, true)).toBe(
+      webpPortalBytes.byteLength - 8,
+    );
+    expect(webpPhoto.sizeBytes).toBe(webpPortalBytes.byteLength);
+    expect(webpPhoto.sizeBytes).toBeLessThan(rawWebpWithMeta.byteLength);
+    expect(webpPhoto.sha256).toBe(sha256Hex(webpPortalBytes));
+    expect(webpPhoto.sha256).not.toBe(sha256Hex(rawWebpWithMeta));
+
+    // Confirm persisted DB columns match cleaned bytes
+    const dbRows = await admin((c) =>
+      c.query<{ id: string; size_bytes: number; sha256: string }>(
+        `SELECT id, size_bytes, sha256
+           FROM ludy_projects.project_site_log_photo
+          WHERE org_id = $1 AND site_log_id = $2`,
+        [orgId, metaLog.id],
+      ),
+    );
+    const byId = new Map(dbRows.rows.map((r) => [r.id, r]));
+    expect(byId.get(jpgPhoto.id)).toEqual({ id: jpgPhoto.id, size_bytes: jpgPortalBytes.byteLength, sha256: sha256Hex(jpgPortalBytes) });
+    expect(byId.get(pngPhoto.id)).toEqual({ id: pngPhoto.id, size_bytes: pngPortalBytes.byteLength, sha256: sha256Hex(pngPortalBytes) });
+    expect(byId.get(webpPhoto.id)).toEqual({ id: webpPhoto.id, size_bytes: webpPortalBytes.byteLength, sha256: sha256Hex(webpPortalBytes) });
   });
 
   it('redacts all 7 site-log PII columns on PDPL erasure, exports in offboarding snapshot, and purges rows + blobs in org_purge', async () => {
