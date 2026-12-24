@@ -39074,7 +39074,7 @@ export const vi = {
         publishedOn: 'Phát hành {date}',
         portalShareToggleLabel: 'Cho phép hiển thị trên Cổng khách hàng',
         portalShareLiveHint: 'Khách hàng đang thấy nhật ký này (không bao gồm vướng mắc và ghi chú an toàn nội bộ).',
-        portalShareDraftHint: 'Nhật ký chỉ hiện với khách hàng sau khi bật tùy chọn này và bấm Phát hành nhật ký.',
+        portalShareDraftHint: 'Hãy phát hành nhật ký trước, sau đó bật tùy chọn này để hiển thị trên Cổng khách hàng.',
         summaryHeading: 'Tóm tắt trong ngày',
         workCompletedHeading: 'Công việc đã hoàn thành',
         noContent: 'Chưa có nội dung ghi nhận.',

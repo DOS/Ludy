@@ -93,7 +93,7 @@ export interface ProjectSiteLogsPanelProps {
   projectStatus: ProjectStatus;
   canWrite: boolean;
   canManage: boolean;
-  currentUserId?: string | undefined;
+  currentUserId?: string | null | undefined;
   onOpenPortalTab?: (() => void) | undefined;
   advisorSlot?: ReactNode | ((ctx: ProjectSiteLogsAdvisorContext) => ReactNode) | undefined;
   initialListData?: ProjectSiteLogListResult | undefined;
@@ -744,15 +744,22 @@ export function ProjectSiteLogsPanel({
   );
   const [recentSavedLog, setRecentSavedLog] = useState<ProjectSiteLogItem | null>(null);
   const pendingSelectedIdRef = useRef<string | null>(null);
+  const pendingListUpdatedAtRef = useRef<number | null>(null);
 
   const [formDialogOpen, setFormDialogOpen] = useState(false);
   const [formDialogMode, setFormDialogMode] = useState<'create' | 'edit'>('create');
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deleteTargetLog, setDeleteTargetLog] = useState<{
+    id: string;
+    title: string;
+    logDate: string;
+  } | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const selectedLogIdRef = useRef(selectedLogId);
   selectedLogIdRef.current = selectedLogId;
+  const scopeKeyRef = useRef(`${slug}:${projectId}`);
+  const filterKeyRef = useRef(`${statusFilter}|${visibilityFilter}|${fromDate}|${toDate}`);
 
   // Photo upload & manager state
   const [photoKindFilter, setPhotoKindFilter] = useState<'all' | ProjectSiteLogPhotoKind>('all');
@@ -827,18 +834,36 @@ export function ProjectSiteLogsPanel({
   };
   const effectiveCanManage = listQuery.data?.canManage ?? canManage;
 
+  // Clear pinned saved-log selection when user explicitly changes filters
+  useEffect(() => {
+    const nextFilterKey = `${statusFilter}|${visibilityFilter}|${fromDate}|${toDate}`;
+    if (filterKeyRef.current === nextFilterKey) return;
+    filterKeyRef.current = nextFilterKey;
+    pendingSelectedIdRef.current = null;
+    pendingListUpdatedAtRef.current = null;
+    setRecentSavedLog(null);
+  }, [statusFilter, visibilityFilter, fromDate, toDate]);
+
   useEffect(() => {
     const pendingId = pendingSelectedIdRef.current;
     if (pendingId) {
       if (listItems.some((item) => item.id === pendingId)) {
         pendingSelectedIdRef.current = null;
+        pendingListUpdatedAtRef.current = null;
+        setRecentSavedLog(null);
         if (selectedLogId !== pendingId) setSelectedLogId(pendingId);
         return;
       }
-      if (listQuery.isFetching || recentSavedLog?.id === pendingId) {
+      const refetchSettled =
+        pendingListUpdatedAtRef.current !== null &&
+        listQuery.dataUpdatedAt > pendingListUpdatedAtRef.current &&
+        !listQuery.isFetching;
+      if (!refetchSettled && (listQuery.isFetching || recentSavedLog?.id === pendingId)) {
         return;
       }
       pendingSelectedIdRef.current = null;
+      pendingListUpdatedAtRef.current = null;
+      setRecentSavedLog(null);
     }
     if (listQuery.data === undefined) {
       return;
@@ -850,7 +875,7 @@ export function ProjectSiteLogsPanel({
     if (!listItems.some((item) => item.id === selectedLogId)) {
       setSelectedLogId(listItems[0]!.id);
     }
-  }, [listItems, selectedLogId, listQuery.isFetching, recentSavedLog]);
+  }, [listItems, selectedLogId, listQuery.isFetching, listQuery.dataUpdatedAt, listQuery.data, recentSavedLog]);
 
   const detailQuery = useQuery({
     ...orpc.projects.siteLogs.get.queryOptions({
@@ -864,7 +889,7 @@ export function ProjectSiteLogsPanel({
   });
 
   const activeLog: ProjectSiteLogItem | null = useMemo(() => {
-    if (detailQuery.data && detailQuery.data.siteLog.id === selectedLogId) {
+    if (detailQuery.data?.siteLog && detailQuery.data.siteLog.id === selectedLogId) {
       return detailQuery.data.siteLog;
     }
     const fromList = listItems.find((item) => item.id === selectedLogId);
@@ -876,7 +901,7 @@ export function ProjectSiteLogsPanel({
   }, [detailQuery.data, listItems, selectedLogId, recentSavedLog]);
 
   const activeDetail: ProjectSiteLogDetail | null = useMemo(() => {
-    if (detailQuery.data && detailQuery.data.siteLog.id === selectedLogId) {
+    if (detailQuery.data?.siteLog && detailQuery.data.siteLog.id === selectedLogId) {
       return detailQuery.data;
     }
     if (!activeLog) return null;
@@ -916,15 +941,31 @@ export function ProjectSiteLogsPanel({
     void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
   }, [queryClient]);
 
-  // Revoke cached object URLs whenever org slug changes so cross-org URLs are never reused
+  // Reset selection, dialogs, and revoke cached object URLs whenever org slug or projectId changes
   useEffect(() => {
+    const nextScopeKey = `${slug}:${projectId}`;
+    if (scopeKeyRef.current === nextScopeKey) return;
+    scopeKeyRef.current = nextScopeKey;
     for (const url of objectUrlMapRef.current.values()) {
       URL.revokeObjectURL(url);
     }
     objectUrlMapRef.current.clear();
     setPhotoBlobMap({});
     setPhotoRetryTickById({});
-  }, [slug]);
+    pendingSelectedIdRef.current = null;
+    pendingListUpdatedAtRef.current = null;
+    setRecentSavedLog(null);
+    setSelectedLogId(initialDetailData?.siteLog.id ?? initialListData?.items[0]?.id ?? '');
+    setFormDialogOpen(false);
+    setDeleteTargetLog(null);
+    setDeleteError(null);
+    setEditingPhoto(null);
+    setConfirmDeletePhotoId(null);
+    setLightboxPhotoId(null);
+    setConflictError(null);
+    setActionError(null);
+    setUploadError(null);
+  }, [slug, projectId, initialDetailData, initialListData]);
 
   // Fetch authenticated photo blobs for the active log with bounded concurrency + full URL revocation
   const activePhotoIdsKey = (activeLog?.photos ?? []).map((p) => p.id).join(',');
@@ -1051,11 +1092,24 @@ export function ProjectSiteLogsPanel({
 
   const deleteLogMutation = useMutation(
     orpc.projects.siteLogs.delete.mutationOptions({
-      onSuccess: () => {
-        setDeleteDialogOpen(false);
+      onSuccess: (res) => {
+        setDeleteTargetLog(null);
         setDeleteError(null);
         setActionError(null);
+        if (pendingSelectedIdRef.current === res.siteLogId) {
+          pendingSelectedIdRef.current = null;
+          pendingListUpdatedAtRef.current = null;
+        }
+        setRecentSavedLog((prev) => (prev?.id === res.siteLogId ? null : prev));
+        if (selectedLogIdRef.current === res.siteLogId) {
+          setSelectedLogId('');
+        }
         toast(t('toasts.deleted'), 'success');
+        queryClient.removeQueries({
+          queryKey: orpc.projects.siteLogs.get.queryOptions({
+            input: { projectId, siteLogId: res.siteLogId },
+          }).queryKey,
+        });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.list.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.siteLogs.get.key() });
       },
@@ -1663,7 +1717,11 @@ export function ProjectSiteLogsPanel({
                           className="min-h-11 text-destructive hover:text-destructive"
                           onClick={() => {
                             setDeleteError(null);
-                            setDeleteDialogOpen(true);
+                            setDeleteTargetLog({
+                              id: activeLog.id,
+                              title: activeLog.title,
+                              logDate: activeLog.logDate,
+                            });
                           }}
                           data-testid="site-log-delete-btn"
                         >
@@ -2155,7 +2213,7 @@ export function ProjectSiteLogsPanel({
                                           type="button"
                                           size="sm"
                                           variant="ghost"
-                                          className="min-h-11 text-destructive hover:text-destructive"
+                                          className="min-h-11 min-w-11 text-destructive hover:text-destructive"
                                           aria-label={t('photos.deletePhotoAria', {
                                             name: photo.filename,
                                           })}
@@ -2194,7 +2252,9 @@ export function ProjectSiteLogsPanel({
         onSaved={(saved, isNew) => {
           setRecentSavedLog(saved);
           pendingSelectedIdRef.current = saved.id;
+          pendingListUpdatedAtRef.current = listQuery.dataUpdatedAt;
           if (isNew) {
+            filterKeyRef.current = 'all|all||';
             setStatusFilter('all');
             setVisibilityFilter('all');
             setFromDate('');
@@ -2206,12 +2266,14 @@ export function ProjectSiteLogsPanel({
         }}
       />
 
-      {/* Delete Site Log Confirmation Dialog */}
+      {/* Delete Site Log Confirmation Dialog (pinned to target opened by user) */}
       <Dialog
-        open={deleteDialogOpen}
+        open={deleteTargetLog !== null}
         onOpenChange={(open) => {
-          setDeleteDialogOpen(open);
-          if (open) setDeleteError(null);
+          if (!open) {
+            setDeleteTargetLog(null);
+            setDeleteError(null);
+          }
         }}
       >
         <DialogContent closeLabel={tc('close')} className="sm:max-w-md" data-testid="site-log-delete-dialog">
@@ -2219,8 +2281,8 @@ export function ProjectSiteLogsPanel({
             <DialogTitle>{t('dialogs.deleteTitle')}</DialogTitle>
             <DialogDescription>
               {t('dialogs.deleteDescription', {
-                title: activeLog?.title ?? '',
-                date: activeLog ? f.date(activeLog.logDate) : '',
+                title: deleteTargetLog?.title ?? '',
+                date: deleteTargetLog ? f.date(deleteTargetLog.logDate) : '',
               })}
             </DialogDescription>
           </DialogHeader>
@@ -2234,7 +2296,10 @@ export function ProjectSiteLogsPanel({
               type="button"
               variant="outline"
               className="min-h-11"
-              onClick={() => setDeleteDialogOpen(false)}
+              onClick={() => {
+                setDeleteTargetLog(null);
+                setDeleteError(null);
+              }}
               disabled={deleteLogMutation.isPending}
             >
               {tc('cancel')}
@@ -2244,12 +2309,12 @@ export function ProjectSiteLogsPanel({
               variant="destructive"
               className="min-h-11"
               loading={deleteLogMutation.isPending}
-              disabled={deleteLogMutation.isPending || !activeLog}
+              disabled={deleteLogMutation.isPending || !deleteTargetLog}
               onClick={() => {
-                if (!activeLog) return;
+                if (!deleteTargetLog) return;
                 deleteLogMutation.mutate({
                   projectId,
-                  siteLogId: activeLog.id,
+                  siteLogId: deleteTargetLog.id,
                   idempotencyKey: crypto.randomUUID(),
                 });
               }}

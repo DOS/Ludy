@@ -1043,11 +1043,13 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
       await rpcState.queryClient.invalidateQueries();
       await flushAsync();
     });
-    await waitForAct(() => container.innerHTML.includes('Updated by teammate B'));
+    await waitForAct(() => container.textContent.includes('Updated by teammate B'));
     const editTitleInput = container.querySelector('[data-testid="site-log-form-title"]');
     expect(editTitleInput).not.toBeNull();
     await act(async () => {
-      setInputValue(editTitleInput!, 'Tiêu đề đã sửa bởi người A');
+      setFakeInputValue(editTitleInput!, 'Tiêu đề đã sửa bởi người A');
+    });
+    await act(async () => {
       editTitleInput!.closest('form')!.dispatchEvent({
         type: 'submit',
         bubbles: true,
@@ -1264,6 +1266,13 @@ describe('Wave 39B Slice 2 (#12337): ProjectSiteLogsPanel internal studio UI', (
       portalVisible: false,
       photos: [ownPhoto, otherPhoto],
     });
+    rpcState.queryHandler = async (path) => {
+      if (path === 'projects.siteLogs.list') return sampleListResult([draftLog], false);
+      if (path === 'projects.siteLogs.get') {
+        return sampleDetailResult({ siteLog: draftLog, canEdit: true, canManage: false });
+      }
+      return {};
+    };
 
     let ownAttempts = 0;
     const doApiFetch = vi.fn(async (path: string) => {
@@ -1407,11 +1416,13 @@ describe('Wave 39B Slice 2 (#12337): ProjectPortalSiteLogs & PublicPortalView', 
       expect(headers[PORTAL_TOKEN_HEADER]).toBe(PORTAL_TOKEN);
     }
 
-    const html = container.innerHTML;
-    expect(html).toContain('Tiến độ công trường');
-    expect(html).toContain(`data-testid="portal-site-log-compare-${LOG_1_ID}"`);
-    expect(html).not.toContain('SECRET_MUST_NOT_RENDER_BLOCKER');
-    expect(html).not.toContain('SECRET_MUST_NOT_RENDER_SAFETY');
+    const text = container.textContent;
+    expect(text).toContain('Tiến độ công trường');
+    expect(
+      container.querySelector(`[data-testid="portal-site-log-compare-${LOG_1_ID}"]`),
+    ).not.toBeNull();
+    expect(text).not.toContain('SECRET_MUST_NOT_RENDER_BLOCKER');
+    expect(text).not.toContain('SECRET_MUST_NOT_RENDER_SAFETY');
 
     const firstBatchUrls = [...createdUrls];
     // Changing portal token revokes prior object URLs cleanly
@@ -1468,6 +1479,7 @@ describe('Wave 39B Slice 2 (#12337): ProjectPortalSiteLogs & PublicPortalView', 
 
     await waitForAct(() => onOtpRequired.mock.calls.length > 0);
     expect(onOtpRequired).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="portal-site-logs-error"]')).not.toBeNull();
 
     await act(async () => {
       root.unmount();

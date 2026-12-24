@@ -39049,7 +39049,7 @@ export const en = {
         publishedOn: 'Published {date}',
         portalShareToggleLabel: 'Show on Client Portal',
         portalShareLiveHint: 'Clients can see this log on the portal (internal blockers and safety notes are always excluded).',
-        portalShareDraftHint: 'This log appears on the Client Portal only when enabled here and published.',
+        portalShareDraftHint: 'Publish this log first, then turn on this option to show it on the Client Portal.',
         summaryHeading: 'Daily summary',
         workCompletedHeading: 'Work completed',
         noContent: 'No details recorded yet.',

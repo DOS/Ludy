@@ -462,7 +462,11 @@ export function ProjectPortalSiteLogs({
         </Badge>
       </div>
 
-      {sectionError && <ErrorText>{sectionError}</ErrorText>}
+      {sectionError && (
+        <div data-testid="portal-site-logs-error">
+          <ErrorText>{sectionError}</ErrorText>
+        </div>
+      )}
 
       <div className="space-y-3" data-testid="client-portal-site-logs-list">
         {siteLogs.map((log) => {
