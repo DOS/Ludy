@@ -26,7 +26,8 @@ describe('long notes are read once for all the cited seconds', () => {
       // Notes this long leave no room under the size cap for a line Vy adds: the feature then says SUMMARY_EMPTY, after it judged every line. The row after this one pins the output.
       if ((error as { code?: string }).code !== 'SUMMARY_EMPTY') throw error;
     }
-    expect(Date.now() - started).toBeLessThan(6_000);
+    // 15 s leaves headroom for slower GitHub Actions runners (which measure ~6.0-6.4 s) while still reliably failing against the > 30 s (~37 s on a developer machine) unfixed per-second re-read (#12432).
+    expect(Date.now() - started).toBeLessThan(15_000);
   }, 120_000);
 
   it('keeps the honest lines and drops a swapped date and an unknown name when the notes leave room under the size cap', () => {

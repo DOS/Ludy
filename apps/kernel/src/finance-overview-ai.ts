@@ -8,9 +8,21 @@
 // the member's calls are too frequent, the call fails or its text is refused, the answer names the state (`ai`) with no words and the screen shows the figures
 // alone. An answer is kept for a while by its figures, so reopening the screen or changing tabs does not pay for the same sentence twice. A failure is named,
 // never quoted: neither the figures nor the model's answer is logged.
-import { AiBudgetExhaustedError, overviewFactsText, overviewQuiet, type InboxReader, type OverviewFacts } from '@ludy/agent';
+import {
+  AiBudgetExhaustedError,
+  normalizeAgentCurrency,
+  overviewFactsText,
+  overviewQuiet,
+  type InboxReader,
+  type OverviewFacts,
+} from '@ludy/agent';
 import type { FinanceOverview, OverviewExplanation } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
+
+export interface OverviewAiOptions {
+  currency?: string | undefined;
+  regime?: OverviewFacts['regime'] | undefined;
+}
 
 export interface OverviewAi {
   reader: Pick<InboxReader, 'overviewSentence'> | null;
@@ -27,11 +39,18 @@ export function overviewAi(reader: OverviewAi['reader'], budget: DraftBudget): O
 }
 
 // The figures the sentence is written from: the four cards and the five cost groups, now and in the period before.
-export function overviewFacts(overview: FinanceOverview, language: 'vi' | 'en'): OverviewFacts {
+export function overviewFacts(
+  overview: FinanceOverview,
+  language: 'vi' | 'en',
+  options?: OverviewAiOptions,
+): OverviewFacts {
+  const currency = normalizeAgentCurrency(options?.currency);
   return {
     language,
     figures: (['cash', 'profit', 'receivables', 'payables'] as const).map((key) => ({ key, amount: overview[key].amount, previous: overview[key].previous })),
     expenses: overview.expenses.map((e) => ({ code: e.group, amount: e.amount, previous: e.previous })),
+    ...(currency !== 'VND' ? { currency } : {}),
+    ...(options?.regime !== undefined ? { regime: options.regime } : {}),
   };
 }
 
@@ -42,10 +61,11 @@ export async function explainOverview(
   overview: FinanceOverview,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  options?: OverviewAiOptions,
 ): Promise<OverviewExplanation> {
   const answer = (state: OverviewExplanation['ai'], text: string | null = null): OverviewExplanation => ({ ai: state, text });
   if (!ai.reader) return answer('off');
-  const facts = overviewFacts(overview, language);
+  const facts = overviewFacts(overview, language, options);
   if (overview.empty || overviewQuiet(facts)) return answer('quiet');
   const key = `${orgId}\n${language}\n${overviewFactsText(facts)}`;
   const hit = ai.kept.get(key);

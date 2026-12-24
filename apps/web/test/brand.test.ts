@@ -185,11 +185,11 @@ describe('brand on the landing page (#1683)', () => {
 
   it('names the products after the regrouped app shell (#3235, #3536, #3550, #8777, #8826)', () => {
     expect([vi.modules.notes.name, vi.modules.finance.name, vi.modules.crm.name, vi.modules.marketing.name, vi.modules.hr.name, vi.modules.sign.name]).toEqual([
-      'Ludy Cộng tác',
-      'Ludy Tài chính',
+      'Ludy Teamwork',
+      'Ludy Finance',
       'Ludy CRM',
       'Ludy Marketing',
-      'Ludy Nhân sự',
+      'Ludy HRM',
       'Ludy eSign',
     ]);
     expect([en.modules.notes.name, en.modules.finance.name, en.modules.crm.name, en.modules.marketing.name, en.modules.hr.name, en.modules.sign.name]).toEqual([
@@ -201,12 +201,12 @@ describe('brand on the landing page (#1683)', () => {
       'Ludy eSign',
     ]);
     expect(vi.appCards.apps.map((item: any) => [item.name, item.coworker])).toEqual([
-      ['Ludy Tài chính', N.finance],
-      ['Ludy Cộng tác', N.gm],
+      ['Ludy Finance', N.finance],
+      ['Ludy Teamwork', N.gm],
       ['Ludy CRM', N.sales],
       ['Ludy Marketing', N.marketing],
-      ['Ludy Nhân sự', N.finance],
-      ['Ludy Ký số', N.gm]
+      ['Ludy HRM', N.finance],
+      ['Ludy eSign', N.gm]
     ]);
     expect(en.appCards.apps.map((item: any) => [item.name, item.coworker])).toEqual([
       ['Ludy Finance', N.finance],

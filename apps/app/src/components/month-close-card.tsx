@@ -7,16 +7,24 @@ import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import type { MonthCloseItem, MonthCloseKey } from '@ludy/kernel-contract';
+import { isGlobalPack, type MonthCloseItem, type MonthCloseKey } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { cn } from '@ludy/ui/lib/utils';
 import { CardSkeleton, LoadError } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
+import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
-import { COUNTED_ITEMS, closeMonths, defaultCloseMonth, orderItems } from '../lib/month-close.ts';
+import {
+  COUNTED_ITEMS,
+  closeMonths,
+  defaultCloseMonth,
+  filterMonthCloseItems,
+  monthClosePhaseStates,
+  orderItems,
+} from '../lib/month-close.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
 // 44 px high on every screen: a link of the checklist is a target a thumb has to hit.
@@ -51,24 +59,41 @@ function ItemLink({ item, month, slug, children }: { item: MonthCloseItem; month
   }
 }
 
-function Row({ item, month, slug }: { item: MonthCloseItem; month: string; slug: string }) {
+function Row({
+  item,
+  month,
+  slug,
+  bookCurrency,
+  isGlobal,
+}: {
+  item: MonthCloseItem;
+  month: string;
+  slug: string;
+  bookCurrency: string;
+  isGlobal: boolean;
+}) {
   const t = useTranslations('financeOverview.monthClose');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const open = item.count > 0;
   const counted = COUNTED_ITEMS.includes(item.key);
   const bankMismatch = item.key === 'bank' ? item.bankBalanceMismatch : undefined;
+  const label = open
+    ? isGlobal && (item.key === 'cash' || item.key === 'advances' || item.key === 'opening_depreciation')
+      ? t(`items.${item.key}.openGlobal`, { count: item.count })
+      : t(`items.${item.key}.open`, { count: item.count })
+    : t(`items.${item.key}.done`);
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border py-1 first:border-t-0" data-testid={`month-close-item-${item.key}`} data-open={open ? 'true' : 'false'}>
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border py-1 first:border-t-0" data-testid={`month-close-item-${item.key}`} data-open={open || Boolean(bankMismatch) ? 'true' : 'false'}>
       <span className={cn('inline-flex min-h-11 min-w-16 items-center justify-center rounded-md px-2 text-xs font-medium', open || bankMismatch ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success')}>
         {counted && open ? <span className="font-mono text-sm tabular-nums" data-testid={`month-close-count-${item.key}`}>{item.count}</span> : open || bankMismatch ? t('status.open') : t('status.done')}
       </span>
       <div className="min-w-0 flex-1">
-        <span className="text-sm text-foreground">{open ? t(`items.${item.key}.open`, { count: item.count }) : t(`items.${item.key}.done`)}</span>
+        <span className="text-sm text-foreground">{label}</span>
         {bankMismatch && (
           <p className="mt-0.5 text-xs text-warning" data-testid="month-close-bank-balance-mismatch">
             {t('items.bank.balanceMismatch', {
               count: bankMismatch.count,
-              difference: formatMoney(bankMismatch.difference, locale),
+              difference: formatMoney(bankMismatch.difference, locale, bookCurrency),
             })}
           </p>
         )}
@@ -94,39 +119,45 @@ function useNote(input: { month: string; legalEntityId?: string }, ready: boolea
 export function MonthCloseCard({ slug, today = new Date() }: { slug: string; today?: Date }) {
   const t = useTranslations('financeOverview.monthClose');
   const entity = useChosenEntity();
+  const orgCurrency = useOrgCurrency();
   const [month, setMonth] = useState(() => defaultCloseMonth(today));
+  // Reset local picker state immediately when switching tenant or legal entity.
+  const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId: entity.legalEntityId }));
+  if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
+    setSeenScope({ slug, legalEntityId: entity.legalEntityId });
+    setMonth(defaultCloseMonth(today));
+  }
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail-closed org slug guard: never fire queries or leak a previous org's Global pack, book currency, or checklist while org is pending or mismatched.
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const bookCurrency = normalizeOrgCurrency(
+    orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency,
+  );
   const input = { month, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
   const live = useStreamLive();
-  const checklist = useQuery({ ...orpc.financeMonthClose.get.queryOptions({ input }), enabled: entity.ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
-  const data = checklist.data;
-  // The note is written from which items are open, so it is asked again only when that set changes: a poll that finds the same items keeps it, and the order does not jump.
-  const note = useNote(input, entity.ready && data !== undefined, data ? data.items.filter((item) => item.count > 0).map((item) => item.key).join(',') : '');
-  const items = data ? orderItems(data.items, note?.order ?? []) : [];
-  const openCount = items.filter((item) => item.count > 0).length;
-  const stepperSteps: StepperStep[] = (() => {
-    if (!data) return [];
-    const byKey = new Map(data.items.map((item) => [item.key, item]));
-    const phaseOpen = (keys: readonly MonthCloseKey[]) =>
-      keys.some((k) => {
-        const it = byKey.get(k);
-        return it ? it.count > 0 || (k === 'bank' && Boolean(it.bankBalanceMismatch)) : false;
-      });
-    const phases: ReadonlyArray<{ id: string; label: string; done: boolean }> = [
-      { id: 'documents', label: t('stepper.documents'), done: !phaseOpen(['proposals', 'invoices']) },
-      { id: 'bankCash', label: t('stepper.bankCash'), done: !phaseOpen(['bank', 'cash', 'advances', 'marketplace']) },
-      { id: 'taxAssets', label: t('stepper.taxAssets'), done: !phaseOpen(['stock', 'vat', 'depreciation', 'opening_depreciation']) },
-      { id: 'lock', label: t('stepper.lock'), done: !phaseOpen(['lock']) },
-    ];
-    let foundCurrent = false;
-    return phases.map((phase) => {
-      if (phase.done) return { id: phase.id, label: phase.label, status: 'completed' as const };
-      if (!foundCurrent) {
-        foundCurrent = true;
-        return { id: phase.id, label: phase.label, status: 'current' as const };
-      }
-      return { id: phase.id, label: phase.label, status: 'upcoming' as const };
-    });
-  })();
+  const checklist = useQuery({
+    ...orpc.financeMonthClose.get.queryOptions({ input }),
+    enabled: entity.ready && orgMatchesSlug,
+    refetchInterval: orgMatchesSlug ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+  });
+  const data = orgMatchesSlug ? checklist.data : undefined;
+  const visibleItems = data ? filterMonthCloseItems(data.items, { isGlobal: isGlobalOrg }) : [];
+  // The note is written from which items are open on VN books (suppressed on Global orgs where VN-only items are filtered client-side so the model never references hidden VAT/invoice/marketplace items).
+  const note = useNote(
+    input,
+    entity.ready && orgMatchesSlug && !isGlobalOrg && data !== undefined,
+    data ? visibleItems.filter((item) => item.count > 0).map((item) => item.key).join(',') : '',
+  );
+  const items = data ? orderItems(visibleItems, isGlobalOrg ? [] : (note?.order ?? [])) : [];
+  const openCount = items.filter((item) => item.count > 0 || (item.key === 'bank' && Boolean(item.bankBalanceMismatch))).length;
+  const stepperSteps: StepperStep[] = data
+    ? monthClosePhaseStates(visibleItems, { isGlobal: isGlobalOrg }).map((phase) => ({
+        id: phase.id,
+        label: phase.id === 'taxAssets' && isGlobalOrg ? t('stepper.stockAssets') : t(`stepper.${phase.id}`),
+        status: phase.status,
+      }))
+    : [];
   return (
     <section className="mt-6" aria-labelledby="month-close-title" data-testid="month-close">
       <Card className="p-4">
@@ -156,13 +187,13 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
             </label>
           </div>
         </div>
-        {checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
-        {!data && !checklist.isError && (
+        {orgMatchesSlug && checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
+        {!data && (!orgMatchesSlug || !checklist.isError) && (
           <div aria-busy="true" className="mt-3">
             <CardSkeleton />
           </div>
         )}
-        {data && note && (
+        {data && !isGlobalOrg && note && (
           <div className="mt-3 rounded-md bg-muted/50 p-3" data-testid="month-close-note">
             <p className="text-xs font-medium text-muted-foreground">{t('note.title')}</p>
             <p className="mt-1 text-sm text-foreground">{note.text}</p>
@@ -186,7 +217,7 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
         {data && (
           <ul className="mt-1">
             {items.map((item) => (
-              <Row key={item.key} item={item} month={month} slug={slug} />
+              <Row key={item.key} item={item} month={month} slug={slug} bookCurrency={bookCurrency} isGlobal={isGlobalOrg} />
             ))}
           </ul>
         )}
