@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslations } from 'use-intl';
+import { isGlobalPack } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -14,32 +15,37 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableRow } from '@ludy/ui/components/table';
-import { useFormat } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
+import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import {
   buildCashCountCsv,
   cashCountCsvFilename,
   cashCountDateLabel,
+  cashCountMinorUnits,
   cashGap,
   cashGapVoucher,
   denominationProblems,
   denominationTotal,
+  isInternationalCashAccountCode,
+  parseCashCountAmount,
+  resolveCashGapAccounts,
   type CashCountRecord,
   type CashGapKind,
   type DenominationRow,
 } from '../lib/cash-count.ts';
 import type { JournalCopy } from '../lib/journal-voucher.ts';
 import { downloadProjectTasksCsv } from '../lib/project-csv-export.ts';
-import { canEnterVoucher } from '../lib/vouchers.ts';
+import { canEnterVoucher, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 import { JournalVoucherFormPanel } from '../routes/journal-voucher.tsx';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 
 const FIELD = 'min-h-11 md:min-h-8';
-const AMOUNT = /^\d{1,15}(\.\d{1,2})?$/;
 
 interface RowDraft extends DenominationRow {
   id: number;
+  amountLocale: Locale;
 }
 
 function localToday(now: Date): string {
@@ -49,7 +55,19 @@ function localToday(now: Date): string {
 }
 
 // The record as it prints: the browser's own print dialog shows only this block (the rest of the page is hidden while it is mounted), laid out as the lines of a cash count record.
-function PrintedRecord({ record, gap, onDone }: { record: CashCountRecord; gap: ReturnType<typeof cashGap> | null; onDone: () => void }) {
+function PrintedRecord({
+  record,
+  gap,
+  currency,
+  isGlobalOrg,
+  onDone,
+}: {
+  record: CashCountRecord;
+  gap: ReturnType<typeof cashGap> | null;
+  currency: string;
+  isGlobalOrg: boolean;
+  onDone: () => void;
+}) {
   const t = useTranslations('financeOverview.cashCount');
   const f = useFormat();
   // The block is in the document once this render commits; print on the next frame, and unmount when the print dialog closes (`onDone` is stable, so this runs once per print).
@@ -61,11 +79,13 @@ function PrintedRecord({ record, gap, onDone }: { record: CashCountRecord; gap: 
       window.removeEventListener('afterprint', onDone);
     };
   }, [onDone]);
-  const amount = (value: string): string => f.money(value);
+  const amount = (value: string): string => f.money(value, currency);
   return createPortal(
     <div id="cash-count-print" className="p-8" data-testid="cash-count-print">
       <style>{'@media print { body > :not(#cash-count-print) { display: none !important; } #cash-count-print { color-scheme: light; color: CanvasText; background: Canvas; } } @media screen { #cash-count-print { display: none; } }'}</style>
-      <h1 className="text-center text-lg font-semibold">{t('record.title')}</h1>
+      <h1 className="text-center text-lg font-semibold">
+        {isGlobalOrg ? t('record.titleGlobal', { currency }) : t('record.title')}
+      </h1>
       <p className="mt-4 text-sm">
         {t('record.date')}: {f.date(record.date)} · {t('record.account')}: {record.account}
       </p>
@@ -90,7 +110,7 @@ function PrintedRecord({ record, gap, onDone }: { record: CashCountRecord; gap: 
               <TableCell className="border p-2 pl-6">
                 {t('record.denomination')} {row.denomination} × {row.count}
               </TableCell>
-              <TableCell className="border p-2 text-right tabular-nums">{amount(denominationTotal([row]) ?? '0')}</TableCell>
+              <TableCell className="border p-2 text-right tabular-nums">{amount(denominationTotal([row], currency) ?? '0')}</TableCell>
             </TableRow>
           ))}
           <TableRow>
@@ -121,9 +141,11 @@ function PrintedRecord({ record, gap, onDone }: { record: CashCountRecord; gap: 
 export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }: { slug: string; legalEntityId?: string | undefined; ready: boolean; today?: Date }) {
   const t = useTranslations('financeOverview.cashCount');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
   const [date, setDate] = useState(() => localToday(today));
   const [account, setAccount] = useState('');
   const [countedText, setCountedText] = useState('');
+  const [countedLocale, setCountedLocale] = useState<Locale>(locale);
   const [rows, setRows] = useState<RowDraft[]>([]);
   const [nextRowId, setNextRowId] = useState(1);
   const [reason, setReason] = useState('');
@@ -153,38 +175,103 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
     retry: false,
   });
   const org = useQuery(orpc.org.get.queryOptions());
+  const orgCurrency = useOrgCurrency();
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const bookCurrency = orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency;
+  const currencyDecimals = cashCountMinorUnits(bookCurrency);
   const data = read.data;
   const offered = data?.accounts.filter((a) => a.supported) ?? [];
   const chosen = offered.find((a) => a.account === account) ?? offered[0];
   const bookBalance = data?.bookAvailable && chosen ? chosen.bookBalance : null;
+  const useInternationalAccounts = chosen ? isInternationalCashAccountCode(chosen.account) : isGlobalOrg;
+  const suspenseAccounts = resolveCashGapAccounts({ account: chosen?.account, isGlobalPack: useInternationalAccounts });
 
-  const rowProblems = denominationProblems(rows);
-  const fromRows = rows.length > 0 ? denominationTotal(rows) : null;
+  // Reformat typed counted amount and denominations when UI locale switches mid-edit so decimal vs thousands separators never flip.
+  useEffect(() => {
+    if (countedLocale !== locale) {
+      const next = reformatVoucherLineAmount(countedText, countedLocale, locale, bookCurrency);
+      setCountedText(next.amount);
+      setCountedLocale(next.amountLocale);
+    }
+    setRows((current) => {
+      if (!current.some((r) => r.amountLocale !== locale)) return current;
+      return current.map((r) => {
+        if (r.amountLocale === locale) return r;
+        const next = reformatVoucherLineAmount(r.denomination, r.amountLocale, locale, bookCurrency);
+        return { ...r, denomination: next.amount, amountLocale: next.amountLocale };
+      });
+    });
+  }, [locale, bookCurrency, countedLocale, countedText]);
+
+  const normalizedRows = rows.map((row) => ({
+    ...row,
+    parsedDenomination: parseCashCountAmount(row.denomination, bookCurrency, row.amountLocale),
+  }));
+  const rowProblems = normalizedRows
+    .map((row, index) => (denominationProblems([{ denomination: row.denomination, count: row.count }], bookCurrency, row.amountLocale).length > 0 ? index : -1))
+    .filter((index) => index >= 0);
+  const fromRows =
+    rows.length > 0 && rowProblems.length === 0
+      ? denominationTotal(
+          normalizedRows.map((row) => ({ denomination: row.parsedDenomination ?? row.denomination, count: row.count })),
+          bookCurrency,
+        )
+      : null;
   const typed = countedText.trim();
-  const counted = rows.length > 0 ? fromRows : AMOUNT.test(typed) ? typed : null;
-  const countedBad = rows.length > 0 ? rowProblems.length > 0 : typed !== '' && !AMOUNT.test(typed);
+  const parsedTyped = parseCashCountAmount(typed, bookCurrency, countedLocale);
+  const counted = rows.length > 0 ? fromRows : parsedTyped;
+  const countedBad = rows.length > 0 ? rowProblems.length > 0 : typed !== '' && parsedTyped === null;
   const gap = bookBalance !== null && counted !== null ? cashGap(bookBalance, counted) : null;
-  const canPropose = canEnterVoucher(org.data?.role);
+  const canPropose = orgMatchesSlug && canEnterVoucher(org.data?.role);
   const household = data?.books === 'household';
 
   const record: CashCountRecord | null =
     chosen && counted !== null
-      ? { date, account: chosen.account, bookBalance, counted, rows: rows.map(({ denomination, count }) => ({ denomination: denomination.trim(), count: count.trim() })), reason, conclusion, accountantName, treasurerName }
+      ? {
+          date,
+          account: chosen.account,
+          bookBalance,
+          counted,
+          rows: normalizedRows.map(({ parsedDenomination, denomination, count }) => ({
+            denomination: parsedDenomination ?? denomination.trim(),
+            count: count.trim(),
+          })),
+          reason,
+          conclusion,
+          accountantName,
+          treasurerName,
+        }
       : null;
 
   const startVoucher = () => {
     if (!chosen || !gap) return;
-    const copy = cashGapVoucher(chosen.account, gap.difference, date, {
-      description: t('voucherDescription', { date: cashCountDateLabel(date) }),
-      note: t(gap.kind === 'surplus' ? 'voucherNoteSurplusBody' : 'voucherNoteShortageBody'),
-    });
+    const copy = cashGapVoucher(
+      chosen.account,
+      gap.difference,
+      date,
+      {
+        description: t('voucherDescription', { date: cashCountDateLabel(date) }),
+        note: useInternationalAccounts
+          ? t(gap.kind === 'surplus' ? 'voucherNoteSurplusGlobalBody' : 'voucherNoteShortageGlobalBody', {
+              account: gap.kind === 'surplus' ? suspenseAccounts.surplus : suspenseAccounts.shortage,
+            })
+          : t(gap.kind === 'surplus' ? 'voucherNoteSurplusBody' : 'voucherNoteShortageBody'),
+      },
+      {
+        currency: bookCurrency,
+        isGlobalPack: useInternationalAccounts,
+        shortageAccount: suspenseAccounts.shortage,
+        surplusAccount: suspenseAccounts.surplus,
+      },
+    );
     if (copy) setVoucher((prev) => ({ seq: (prev?.seq ?? 0) + 1, copy }));
   };
   const exportCsv = () => {
     if (!record) return;
     const kinds: Record<CashGapKind, string> = { shortage: t('kind.shortage'), surplus: t('kind.surplus'), none: t('kind.none') };
     const csv = buildCashCountCsv(record, {
-      title: t('record.title'),
+      title: isGlobalOrg ? t('record.titleGlobal', { currency: bookCurrency }) : t('record.title'),
       date: t('record.date'),
       account: t('record.account'),
       book: t('record.book'),
@@ -199,7 +286,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
       accountant: t('record.accountant'),
       treasurer: t('record.treasurer'),
     });
-    downloadProjectTasksCsv(cashCountCsvFilename(date), csv);
+    downloadProjectTasksCsv(cashCountCsvFilename(date, { isGlobalPack: isGlobalOrg }), csv);
   };
 
   return (
@@ -208,9 +295,12 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
         <h2 id="overview-cash-count" className="text-sm font-semibold">
           {t('title')}
         </h2>
-        <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
+        <p className="mt-1 text-xs text-subtle-foreground">
+          {isGlobalOrg ? t('subtitleGlobal', { account: chosen?.account ?? '1000' }) : t('subtitle')}
+        </p>
         <p className="mt-1 text-xs text-subtle-foreground" data-testid="cash-count-note">
-          {t('worksheetNote')} {t('layoutNote')}
+          {t('worksheetNote')}
+          {!isGlobalOrg && <> {t('layoutNote')}</>}
         </p>
         <div className="mt-3 flex flex-wrap items-end gap-3">
           <div>
@@ -257,19 +347,30 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
             <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm">
               <dt className="text-subtle-foreground">{t('bookBalance')}</dt>
               <dd className="text-right font-sans tabular-nums whitespace-nowrap" data-testid="cash-count-book">
-                {bookBalance === null ? '' : f.money(bookBalance)}
+                {bookBalance === null ? '' : f.money(bookBalance, bookCurrency)}
               </dd>
             </dl>
             <div>
               <Label htmlFor={rows.length > 0 ? undefined : 'cc-counted'} className="text-xs">
-                {t('counted')}
+                {isGlobalOrg ? t('countedGlobal', { currency: bookCurrency }) : t('counted')}
               </Label>
               {rows.length > 0 ? (
                 <p id="cc-counted" className="text-sm tabular-nums" data-testid="cash-count-counted-rows">
-                  {fromRows === null ? '' : f.money(fromRows)} <span className="text-xs text-subtle-foreground">{t('countedFromRows')}</span>
+                  {fromRows === null ? '' : f.money(fromRows, bookCurrency)} <span className="text-xs text-subtle-foreground">{t('countedFromRows')}</span>
                 </p>
               ) : (
-                <Input id="cc-counted" className={`${FIELD} w-56`} inputMode="decimal" autoComplete="off" value={countedText} aria-invalid={countedBad} onChange={(e) => setCountedText(e.target.value)} />
+                <Input
+                  id="cc-counted"
+                  className={`${FIELD} w-56`}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  value={countedText}
+                  aria-invalid={countedBad}
+                  onChange={(e) => {
+                    setCountedText(e.target.value);
+                    setCountedLocale(locale);
+                  }}
+                />
               )}
             </div>
             <div className="space-y-2" data-testid="cash-count-rows">
@@ -279,7 +380,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                 <div key={row.id} className="flex flex-wrap items-end gap-2" data-testid="cash-count-row">
                   <div>
                     <Label htmlFor={`cc-den-${row.id}`} className="text-xs">
-                      {t('denomination')}
+                      {isGlobalOrg ? t('denominationGlobal', { currency: bookCurrency }) : t('denomination')}
                     </Label>
                     <Input
                       id={`cc-den-${row.id}`}
@@ -288,7 +389,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                       autoComplete="off"
                       value={row.denomination}
                       aria-invalid={rowProblems.includes(index)}
-                      onChange={(e) => setRows(rows.map((r) => (r.id === row.id ? { ...r, denomination: e.target.value } : r)))}
+                      onChange={(e) => setRows(rows.map((r) => (r.id === row.id ? { ...r, denomination: e.target.value, amountLocale: locale } : r)))}
                     />
                   </div>
                   <div>
@@ -305,7 +406,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                       onChange={(e) => setRows(rows.map((r) => (r.id === row.id ? { ...r, count: e.target.value } : r)))}
                     />
                   </div>
-                  <span className="pb-2 text-sm tabular-nums">{rowProblems.includes(index) ? '' : f.money(denominationTotal([row]) ?? '0')}</span>
+                  <span className="pb-2 text-sm tabular-nums">{rowProblems.includes(index) ? '' : f.money(denominationTotal([row], bookCurrency, row.amountLocale) ?? '0', bookCurrency)}</span>
                   <Button type="button" variant="outline" className={FIELD} aria-label={`${t('removeRow')} ${index + 1}`} onClick={() => setRows(rows.filter((r) => r.id !== row.id))}>
                     {t('removeRow')}
                   </Button>
@@ -316,7 +417,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                 variant="outline"
                 className={FIELD}
                 onClick={() => {
-                  setRows([...rows, { id: nextRowId, denomination: '', count: '' }]);
+                  setRows([...rows, { id: nextRowId, denomination: '', count: '', amountLocale: locale }]);
                   setNextRowId(nextRowId + 1);
                 }}
               >
@@ -325,15 +426,15 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
             </div>
             {countedBad && (
               <p className="text-xs text-destructive" role="alert">
-                {t('invalid')}
+                {isGlobalOrg && currencyDecimals > 0 ? t('invalidGlobal', { decimals: String(currencyDecimals) }) : t('invalid')}
               </p>
             )}
             {gap && (
-              <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm" data-testid="cash-count-gap" data-kind={gap.kind}>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm" data-testid="cash-count-gap" data-kind={gap.kind} aria-live="polite">
                 <dt className="font-medium">{t('gap')}</dt>
                 <dd className="text-right font-sans font-medium tabular-nums whitespace-nowrap">
                   {t(`kind.${gap.kind}`)}
-                  {gap.kind === 'none' ? '' : `: ${f.money(gap.difference.replace('-', ''))}`}
+                  {gap.kind === 'none' ? '' : `: ${f.money(gap.difference.replace('-', ''), bookCurrency)}`}
                 </dd>
               </dl>
             )}
@@ -363,7 +464,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
               </Label>
               <Input id="cc-conclusion" className={`${FIELD} w-full max-w-xl`} autoComplete="off" maxLength={500} value={conclusion} onChange={(e) => setConclusion(e.target.value)} />
             </div>
-            {gap?.kind === 'shortage' && data.books === 'tt99' && (
+            {!isGlobalOrg && gap?.kind === 'shortage' && data.books === 'tt99' && (
               <p className="text-xs text-subtle-foreground" data-testid="cash-count-tt99">
                 {t('tt99Body')}
               </p>
@@ -390,7 +491,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
         )}
       </Card>
       {voucher && <JournalVoucherFormPanel key={`cash-count-${voucher.seq}`} slug={slug} onClose={() => setVoucher(null)} copyFrom={voucher.copy} />}
-      {printing && record && <PrintedRecord record={record} gap={gap} onDone={finishPrint} />}
+      {printing && record && <PrintedRecord record={record} gap={gap} currency={bookCurrency} isGlobalOrg={isGlobalOrg} onDone={finishPrint} />}
     </section>
   );
 }
