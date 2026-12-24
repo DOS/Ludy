@@ -1133,12 +1133,15 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
        VALUES ($1, $2, $3, '2026-10-05', '2026-10-05T08:00:00Z', '2026-10-05T17:00:00Z', 'web', 480, 'present')`,
       [o.orgId, o.legalEntityId, normalEmployeeId],
     );
-    const stateAfterAtt = await o.query<HrPayrollGuidedStateResult>(
-      o.owner,
-      'hr.payroll.guided.state',
-      { runId: syncRes.runId },
-    );
-    expect(stateAfterAtt.inputs.unsyncedAttendancePayCount).toBeGreaterThan(0);
+    const [stateAfterAtt, briefAfterAtt] = await Promise.all([
+      o.query<HrPayrollGuidedStateResult>(o.owner, 'hr.payroll.guided.state', {
+        runId: syncRes.runId,
+      }),
+      o.query<HrGuidedPayrollBriefSourceData>(o.owner, 'hr.payroll.guided.brief_read', {
+        runId: syncRes.runId,
+      }),
+    ]);
+    expect(briefAfterAtt.source.unsyncedAttendancePayCount).toBeGreaterThan(0);
     const expectedCountAfterAtt = stateAfterAtt.variance.checks.reduce(
       (sum, c) => sum + c.count,
       0,
@@ -1158,12 +1161,15 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
       `DELETE FROM ludy_hr.attendance_log WHERE org_id = $1 AND legal_entity_id = $2`,
       [o.orgId, o.legalEntityId],
     );
-    const stateAfterArchive = await o.query<HrPayrollGuidedStateResult>(
-      o.owner,
-      'hr.payroll.guided.state',
-      { runId: syncRes.runId },
-    );
-    expect(stateAfterArchive.inputs.unsyncedAttendancePayCount).toBeGreaterThan(0);
+    const [stateAfterArchive, briefAfterArchive] = await Promise.all([
+      o.query<HrPayrollGuidedStateResult>(o.owner, 'hr.payroll.guided.state', {
+        runId: syncRes.runId,
+      }),
+      o.query<HrGuidedPayrollBriefSourceData>(o.owner, 'hr.payroll.guided.brief_read', {
+        runId: syncRes.runId,
+      }),
+    ]);
+    expect(briefAfterArchive.source.unsyncedAttendancePayCount).toBeGreaterThan(0);
     const expectedCountAfterArchive = stateAfterArchive.variance.checks.reduce(
       (sum, c) => sum + c.count,
       0,

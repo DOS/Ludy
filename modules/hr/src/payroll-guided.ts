@@ -166,9 +166,9 @@ interface PendingStage6bCounts {
 
 function shouldSyncStage6bField(
   fromRequests: boolean | null | undefined,
-  currentValue: string,
+  currentValue: string | null | undefined,
 ): boolean {
-  return fromRequests === true || (fromRequests == null && money(currentValue).isZero());
+  return fromRequests === true || (fromRequests == null && money(currentValue ?? '0').isZero());
 }
 
 async function loadPendingStage6bByEmployee(
