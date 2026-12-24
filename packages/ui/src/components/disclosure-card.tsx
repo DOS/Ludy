@@ -46,7 +46,7 @@ function DisclosureCard({
       onOpenChange={handleOpenChange}
       render={<div {...props} />}
       className={cn(
-        "overflow-hidden rounded-xl border border-border bg-card text-card-foreground",
+        "overflow-clip rounded-xl border border-border bg-card text-card-foreground",
         className
       )}
     >
@@ -80,7 +80,7 @@ function DisclosureCard({
         keepMounted={keepMounted}
         className="ludy-disclosure-content text-sm"
       >
-        <div className="min-h-0 overflow-hidden">
+        <div className="min-h-0 overflow-clip">
           <div className="border-t border-border px-4 py-3">
             {children}
           </div>

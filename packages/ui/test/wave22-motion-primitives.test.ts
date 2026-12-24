@@ -105,6 +105,8 @@ describe('Wave 22 Collapsible and DisclosureCard primitives', () => {
     expect(keepMountedClosedHtml).toContain('hidden=""');
     expect(keepMountedClosedHtml).toContain('inert=""');
     expect(keepMountedClosedHtml).toContain('h-auto');
+    expect(keepMountedClosedHtml).toContain('overflow-clip');
+    expect(keepMountedClosedHtml).not.toContain('overflow-hidden');
     expect(keepMountedClosedHtml).toContain('data-closed:h-0');
     expect(keepMountedClosedHtml).toContain('data-starting-style:h-0');
     expect(keepMountedClosedHtml).toContain('data-ending-style:h-0');
