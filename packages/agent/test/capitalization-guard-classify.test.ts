@@ -412,7 +412,7 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
 
   it('supports Global pack accounts (6100/6200/6300/1220), strips foreign currency amounts, and rejects Circular 45 leakage (#12440)', async () => {
     const cleaned = sanitizeCapitalizationDescription(
-      'Dell laptops US$3250.75 A$2500 S$1800 HK$9500 USD 2500 €1800 £2000.50 from Acme Corp.',
+      'Dell laptops US$3250.75 A$2500 S$1800 HK$9500 USD 2500 €1800 £2000.50 bare 4125.99 from Acme Corp.',
     );
     expect(cleaned).toContain('Dell laptops');
     expect(cleaned).not.toContain('3250.75');
@@ -420,7 +420,23 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
     expect(cleaned).not.toContain('1800');
     expect(cleaned).not.toContain('9500');
     expect(cleaned).not.toContain('2000.50');
+    expect(cleaned).not.toContain('4125.99');
     expect(cleaned).not.toContain('Acme');
+
+    // Unit abbreviation "pcs" (pieces) must NOT trigger IT 36-month useful life; stays 60 months.
+    const cncFallback = deterministicCapitalizationGuardClassifyFallback({
+      language: 'en',
+      isGlobal: true,
+      candidates: [
+        {
+          row: 1,
+          sanitizedDescription: 'CNC milling machine, 2 pcs',
+          amountBand: '30m_to_100m',
+          accountPrefix: '6200',
+        },
+      ],
+    });
+    expect(cncFallback[0]?.usefulLifeMonths).toBe(60);
 
     const globalFacts: CapGuardClassifyFacts = {
       language: 'en',

@@ -334,11 +334,20 @@ describe('Capitalization Guard Global detection and decimal reclassification pro
           debitAmount: '1800.00',
           description: 'Standing desks and ergonomic chairs for office',
         }),
+        makeGlobalLine({
+          entryId: ENTRY_C,
+          debitAmount: '5000.00',
+          description: 'CNC milling machine, 2 pcs 3250.75',
+        }),
       ],
       priorReclassifications: [],
     });
-    expect(piiReport.candidates).toHaveLength(2);
-    const laptopsCand = piiReport.candidates[0]!;
+    expect(piiReport.candidates).toHaveLength(3);
+    const cncCand = piiReport.candidates.find((c) => c.entryId === ENTRY_C)!;
+    // Unit abbreviation "pcs" (pieces) must NOT trigger IT 36-month classification; stays 60 months.
+    expect(cncCand.classification.usefulLifeMonths).toBe(60);
+    expect(cncCand.sanitizedDescription).not.toContain('3250.75');
+    const laptopsCand = piiReport.candidates.find((c) => c.entryId === ENTRY_A)!;
     expect(laptopsCand.classification.usefulLifeMonths).toBe(36);
     expect(laptopsCand.sanitizedDescription).toContain('Dell laptops');
     expect(laptopsCand.sanitizedDescription).not.toContain('3250.75');
@@ -346,7 +355,7 @@ describe('Capitalization Guard Global detection and decimal reclassification pro
     expect(laptopsCand.sanitizedDescription).not.toContain('1800');
     expect(laptopsCand.sanitizedDescription).not.toContain('9500');
     expect(laptopsCand.sanitizedDescription).not.toContain('2000.50');
-    const furnitureCand = piiReport.candidates[1]!;
+    const furnitureCand = piiReport.candidates.find((c) => c.entryId === ENTRY_B)!;
     expect(furnitureCand.kind).toBe('prepaid_candidate');
     expect(furnitureCand.matchedKeywords).toContain('office_furniture_appliance');
   });

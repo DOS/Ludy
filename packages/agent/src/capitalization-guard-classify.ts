@@ -134,6 +134,7 @@ const CURRENCY_AMOUNT_RE =
   /(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?\s*(?:đ|₫|vnđ|vnd|đồng|dong|triệu|trieu|tr)(?![\p{L}\p{N}])/giu;
 const FOREIGN_CURRENCY_AMOUNT_RE =
   /(?<![\p{L}\p{N}])(?:(?:(?:us|au|ca|sg|hk|nz|a|c|s)\$|[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf))\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:(?:us|au|ca|sg|hk|nz|a|c|s)\$|[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf)))(?![\p{L}\p{N}])/giu;
+const BARE_DECIMAL_MONEY_RE = /(?<![\p{L}\p{N}])\d{1,12}[.,]\d{2,4}(?![\p{L}\p{N}])/gu;
 const GLOBAL_VN_STATUTE_ONLY_RE =
   /(?:circular\s*(?:45|96)|thông\s*tư\s*(?:45|96)|tt\s*(?:45|96)|tt-btc)/iu;
 const GLOBAL_VN_ACCOUNTS_RE = /(?<![\p{L}\p{N}])(?:211|213|242)(?![\p{L}\p{N}])/u;
@@ -213,7 +214,7 @@ function normalizeAscii(text: string): string {
 }
 
 const IT_OR_SOFTWARE_RE =
-  /\b(?:laptops?|macbooks?|may tinh|pcs?|servers?|may chu|workstations?|phan mem|software|ban quyen|licen[sc]es?|erp|websites?|apps?)\b/i;
+  /\b(?:laptops?|macbooks?|may tinh|pc|servers?|may chu|workstations?|phan mem|software|ban quyen|licen[sc]es?|erp|websites?|apps?)\b/i;
 const VEHICLE_RE = /\b(?:o to|xe tai|xe hoi|xe ban tai|vehicles?|trucks?|vans?|cars?)\b/i;
 const ANNUAL_SERVICE_PREPAID_RE =
   /\b(?:bao hiem|insurance|thue van phong|office rent|rent|leases?|subscriptions?|gia han|annual|yearly|12 thang|1 nam|domains?|ten mien|hosting|cloud|saas)\b/i;
@@ -249,6 +250,7 @@ export function sanitizeCapitalizationDescription(
     .replace(FORMATTED_MONEY_RE, ' ')
     .replace(CURRENCY_AMOUNT_RE, ' ')
     .replace(FOREIGN_CURRENCY_AMOUNT_RE, ' ')
+    .replace(BARE_DECIMAL_MONEY_RE, ' ')
     .replace(LONG_DIGIT_RUN_RE, ' ')
     .replace(/[\s,;|/-]+/g, ' ')
     .trim();

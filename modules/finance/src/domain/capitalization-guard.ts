@@ -221,7 +221,7 @@ const INTANGIBLE_ASSET_RE =
   /\b(?:phan mem|software|ban quyen|licen[sc]es?|erp|crm licen[sc]es?|quyen su dung dat|thuong hieu|trademarks?|sang che|patents?|copyrights?|websites?|source code|ma nguon|ung dung|app development)\b/i;
 
 const IT_OR_SOFTWARE_RE =
-  /\b(?:laptops?|macbooks?|may tinh|pcs?|servers?|may chu|workstations?|phan mem|software|ban quyen|licen[sc]es?|erp|websites?|apps?)\b/i;
+  /\b(?:laptops?|macbooks?|may tinh|pc|servers?|may chu|workstations?|phan mem|software|ban quyen|licen[sc]es?|erp|websites?|apps?)\b/i;
 const VEHICLE_RE = /\b(?:o to|xe tai|xe hoi|xe ban tai|vehicles?|trucks?|vans?|cars?)\b/i;
 const ANNUAL_SERVICE_PREPAID_RE =
   /\b(?:bao hiem(?!\s+(?:xa hoi|y te|that nghiep))|insurance|thue van phong|office rent|rent|leases?|subscriptions?|gia han|annual|yearly|12 thang|1 nam|domains?|ten mien|hosting|cloud|saas)\b/i;
@@ -238,6 +238,7 @@ const FALLBACK_FORMATTED_MONEY_RE =
   /(?<![\p{L}\p{N}])\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,4})?(?:\s*(?:đ|₫|vnđ|vnd|đồng|dong))?(?![\p{L}\p{N}])/giu;
 const FALLBACK_FOREIGN_MONEY_RE =
   /(?<![\p{L}\p{N}])(?:(?:(?:us|au|ca|sg|hk|nz|a|c|s)\$|[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf))\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:(?:us|au|ca|sg|hk|nz|a|c|s)\$|[$€£¥]|(?:usd|eur|gbp|jpy|krw|cny|sgd|thb|aud|cad|hkd|aed|nzd|inr|kwd|bhd|clf)))(?![\p{L}\p{N}])/giu;
+const FALLBACK_BARE_DECIMAL_MONEY_RE = /(?<![\p{L}\p{N}])\d{1,12}[.,]\d{2,4}(?![\p{L}\p{N}])/gu;
 const FALLBACK_LONG_DIGITS_RE = /(?<![\p{L}\p{N}])\d{7,20}(?:-\d{3})?(?![\p{L}\p{N}])/gu;
 const FALLBACK_LABEL_RE =
   /(?<![\p{L}\p{N}])(?:mst|mã\s+số\s+thuế|ma\s+so\s+thue|stk|tknh|số\s+tài\s+khoản|so\s+tai\s+khoan|lh|liên\s+hệ)\s*[:#.-]?\s*/giu;
@@ -412,6 +413,7 @@ function fallbackSanitizeDescription(
     .replace(FALLBACK_LABEL_RE, ' ')
     .replace(FALLBACK_FORMATTED_MONEY_RE, ' ')
     .replace(FALLBACK_FOREIGN_MONEY_RE, ' ')
+    .replace(FALLBACK_BARE_DECIMAL_MONEY_RE, ' ')
     .replace(FALLBACK_LONG_DIGITS_RE, ' ')
     .replace(/[\s,;|/-]+/g, ' ')
     .trim();

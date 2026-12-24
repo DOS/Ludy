@@ -520,7 +520,9 @@ export function CapitalizationGuardPanel({
       : orgMatchesSlug && isGlobalPack(org.data);
   const isGlobal =
     orgIsGlobal ||
-    (!orgMismatchedSlug && report !== undefined && isInternationalRegime(report.regime));
+    (!orgMismatchedSlug &&
+      report !== undefined &&
+      (isInternationalRegime(report.regime) || report.localizationPack === 'global'));
   const panelTitle = isGlobal ? t('global.title') : t('title');
 
   if (baseQuery.isError) {
