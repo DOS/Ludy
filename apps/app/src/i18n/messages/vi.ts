@@ -9218,6 +9218,8 @@ export const vi = {
       nothingYet: 'Nhập nội dung thay đổi để xem ảnh hưởng.',
       impact: {
         title: 'Trước và sau, tính theo tháng',
+        ratesTitle: 'Mức lương trước và sau',
+        perPiece: 'Lương tháng phụ thuộc số sản phẩm làm ra nên không hiện số theo tháng.',
         figure: 'Khoản',
         before: 'Trước',
         after: 'Sau',

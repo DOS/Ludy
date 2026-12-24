@@ -89,6 +89,12 @@ export function HrJobPayChangeActions({
       onChanged?.(next);
       await invalidation;
     },
+    onError: (error) => {
+      if (isStepUpRequired(error)) return;
+      // Someone else may have settled it: read the real state again. The row can go with it, so the reason is a toast too.
+      toast(errorMessage(error), 'error');
+      void refreshJobPayChanges();
+    },
     onSettled: () => {
       busyRef.current = false;
     },

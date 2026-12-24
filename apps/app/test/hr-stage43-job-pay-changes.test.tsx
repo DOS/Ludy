@@ -505,6 +505,21 @@ describe('the drawer', () => {
     expect(must(root, 'hr-job-pay-change-checks').querySelectorAll('li')).toHaveLength(5);
   });
 
+  it('compares rates, never months, when either side is paid by the piece', async () => {
+    const piece = { ...figure('5', '5'), payBasis: 'piece_rate' as const, pieceRate: '5' };
+    for (const before of [figure('5000', '4000'), { ...piece, pieceRate: '4' }]) {
+      cache.current.clear();
+      api.queries['hr.jobPayChange.preview'] = () => ({ ...preview('global', 'USD'), before, after: piece });
+      const root = await mount(drawer());
+      await type(root, 'hr-job-pay-change-amount', '6000');
+      await settle();
+      expect(get(root, 'hr-job-pay-change-impact')).toBeNull();
+      expect(get(root, 'hr-job-pay-change-mid-month')).toBeNull();
+      expect(must(root, 'hr-job-pay-change-rates').textContent).toContain('US$5.00 per piece');
+      await dom.teardownScopedDom();
+    }
+  });
+
   it('reads the preview once for a burst of typing', async () => {
     const root = await mount(drawer());
     await type(root, 'hr-job-pay-change-amount', '6');
@@ -668,6 +683,20 @@ describe('the approval queue', () => {
     expect(get(root, 'mock-step-up')).toBeNull();
     expect(get(root, 'hr-job-pay-change-approve')).toBeTruthy();
     expect(api.approve).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the queue again when a decision is refused', async () => {
+    let items = [change()];
+    api.queries['hr.jobPayChange.list'] = () => ({ items });
+    api.approve.mockImplementation(async () => {
+      items = [];
+      throw new Error('already settled');
+    });
+    const root = await mount(queue('pending_approval'));
+    await click(root, 'hr-job-pay-change-approve');
+    await wait();
+    expect(get(root, 'hr-job-pay-change-row')).toBeNull();
+    expect(get(root, 'hr-job-pay-changes-pending-empty')).toBeTruthy();
   });
 
   it('applies a due change, and offers only cancel before the date', async () => {

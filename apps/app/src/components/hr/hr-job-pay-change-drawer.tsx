@@ -146,6 +146,20 @@ function ImpactCard({ preview, stale }: { preview: HrJobPayChangePreviewResult; 
   const f = useFormat();
   const money = useHrMoney(preview.currency);
   const pack = preview.localizationPack;
+  // The server previews piece-rate pay for one piece: that is no month, so only the rates are compared.
+  if (preview.before.payBasis === 'piece_rate' || preview.after.payBasis === 'piece_rate') {
+    const rateOf = ({ payBasis, baseWage, hourlyRate, pieceRate }: HrJobPayChangePreviewResult['before']) =>
+      t(`rate.${payBasis}`, {
+        amount: money.format((payBasis === 'hourly' ? hourlyRate : payBasis === 'piece_rate' ? pieceRate : baseWage) ?? '0'),
+      });
+    return (
+      <div className="space-y-2 rounded-md border p-3 text-sm" aria-busy={stale} data-testid="hr-job-pay-change-rates">
+        <h3 className="font-medium text-foreground">{t('impact.ratesTitle')}</h3>
+        <p className="tabular-nums">{t('fromTo', { before: rateOf(preview.before), after: rateOf(preview.after) })}</p>
+        <p className="text-xs text-muted-foreground">{t('impact.perPiece')}</p>
+      </div>
+    );
+  }
   return (
     <div className="space-y-2 rounded-md border p-3" aria-busy={stale} data-testid="hr-job-pay-change-impact" data-pack={pack}>
       <h3 className="text-sm font-medium text-foreground">{t('impact.title')}</h3>

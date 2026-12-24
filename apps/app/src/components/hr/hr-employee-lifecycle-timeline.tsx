@@ -86,7 +86,7 @@ export function HrEmployeeLifecycleTimelinePanel({
   const requests = useQuery({
     ...orpc.hr.jobPayChange.list.queryOptions({ input: { employeeId: employee.id, limit: 200 } }),
     ...JOB_PAY_ONCE,
-    enabled: upcoming.length > 0,
+    enabled: events.some((ev) => ev.kind === 'job_pay_change'),
   });
   const upcomingIds = new Set(upcoming.map((ev) => ev.id));
   // Newest first: the latest change is what a person opens the history for.
@@ -138,7 +138,7 @@ export function HrEmployeeLifecycleTimelinePanel({
   const renderEvent = (ev: HrTimelineEvent, ahead: boolean) => {
     const status = changeStatus(ev);
     const addendumId = ev.metadata.contractAddendumId;
-    const request = ahead ? requests.data?.items.find((item) => item.id === ev.refId) : undefined;
+    const request = status ? requests.data?.items?.find((item) => item.id === ev.refId) : undefined;
     return (
       <li
         key={ev.id}
@@ -161,7 +161,7 @@ export function HrEmployeeLifecycleTimelinePanel({
         {request && (
           <>
             <HrJobPayChangeDetails change={request} showPay={salaryVisible} />
-            <HrJobPayChangeActions change={request} />
+            {ahead && <HrJobPayChangeActions change={request} />}
           </>
         )}
         {status && addendumId && (
@@ -189,6 +189,9 @@ export function HrEmployeeLifecycleTimelinePanel({
         <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />
       ) : (
         <>
+          {requests.error && (
+            <LoadError error={requests.error} refetch={requests.refetch} isFetching={requests.isFetching} />
+          )}
           {upcoming.length > 0 && (
             <section
               className="space-y-2 rounded-md bg-muted/40 p-3"
@@ -196,9 +199,6 @@ export function HrEmployeeLifecycleTimelinePanel({
               data-testid="hr-lifecycle-upcoming"
             >
               <h4 className="text-sm font-medium text-foreground">{t('upcomingTitle')}</h4>
-              {requests.error && (
-                <LoadError error={requests.error} refetch={requests.refetch} isFetching={requests.isFetching} />
-              )}
               <ul className="space-y-2">{upcoming.map((ev) => renderEvent(ev, true))}</ul>
             </section>
           )}

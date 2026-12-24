@@ -9189,6 +9189,8 @@ export const en = {
       nothingYet: 'Enter what changes to see the effect.',
       impact: {
         title: 'Before and after, per month',
+        ratesTitle: 'Pay rate before and after',
+        perPiece: 'Monthly pay depends on how many pieces are made, so no monthly figure is shown.',
         figure: 'Figure',
         before: 'Before',
         after: 'After',
