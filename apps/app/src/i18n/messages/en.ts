@@ -22977,6 +22977,7 @@ export const en = {
     totals: {
       subtotal: 'Subtotal',
       vat: 'VAT',
+      promoDiscount: 'Promo discount',
       total: 'Total',
     },
     fulfillment: {

@@ -22999,6 +22999,7 @@ export const vi = {
     totals: {
       subtotal: 'Tạm tính',
       vat: 'Thuế GTGT',
+      promoDiscount: 'Giảm giá ưu đãi',
       total: 'Tổng cộng',
     },
     fulfillment: {

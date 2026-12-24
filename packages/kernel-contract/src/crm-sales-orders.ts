@@ -514,6 +514,8 @@ export interface OrderPublicDocument {
   localizationPack: LocalizationPack;
   subtotal: string;
   vatAmount: string;
+  promoCode?: string | null;
+  promoDiscountAmount?: string;
   total: string;
   paymentCode: string | null;
   paymentStatus: SalesOrderPaymentStatus;

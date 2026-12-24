@@ -7,6 +7,7 @@
 import { sql } from 'kysely';
 import {
   QUOTE_DEFAULT_VAT,
+  vietnamToday,
   zChatOrderSuggestInput,
   type LocalizationPack,
   type StockItem,
@@ -264,20 +265,43 @@ export const chatOrderSuggestSource = defineQuery({
       .limit(CHAT_ORDER_SUGGEST_PROMOS_MAX)
       .execute();
 
+    const todayVn = vietnamToday(new Date());
+    const expiredByPromo = new Map<string, number>();
     const partyUsesByPromo = new Map<string, number>();
-    if (conv.party_id && promoRows.length > 0) {
+    if (promoRows.length > 0) {
       const promoIds = promoRows.map((p) => p.id);
-      const usageRows = await sql<{ promo_code_id: string; n: string }>`
-        SELECT promo_code_id, pg_catalog.count(*)::text AS n
-        FROM ludy_crm.promo_redemption
-        WHERE org_id = ${ctx.orgId}::uuid
-          AND party_id = ${conv.party_id}::uuid
-          AND status = 'applied'
-          AND promo_code_id = ANY(${promoIds}::uuid[])
-        GROUP BY promo_code_id
+      const expiredRows = await sql<{ promo_code_id: string; n: string }>`
+        SELECT r.promo_code_id, pg_catalog.count(*)::text AS n
+        FROM ludy_crm.promo_redemption r
+        JOIN ludy_crm.quote q
+          ON q.org_id = r.org_id AND q.id = r.quote_id
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND r.target_kind = 'quote'
+          AND r.status = 'applied'
+          AND r.promo_code_id = ANY(${promoIds}::uuid[])
+          AND q.status = 'sent'
+          AND q.valid_until < ${todayVn}::date
+        GROUP BY r.promo_code_id
       `.execute(ctx.trx);
-      for (const r of usageRows.rows) {
-        partyUsesByPromo.set(r.promo_code_id, Number(r.n));
+      for (const r of expiredRows.rows) {
+        expiredByPromo.set(r.promo_code_id, Number(r.n));
+      }
+      if (conv.party_id) {
+        const usageRows = await sql<{ promo_code_id: string; n: string }>`
+          SELECT r.promo_code_id, pg_catalog.count(*)::text AS n
+          FROM ludy_crm.promo_redemption r
+          LEFT JOIN ludy_crm.quote q
+            ON q.org_id = r.org_id AND q.id = r.quote_id
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.party_id = ${conv.party_id}::uuid
+            AND r.status = 'applied'
+            AND r.promo_code_id = ANY(${promoIds}::uuid[])
+            AND NOT (r.target_kind = 'quote' AND q.status = 'sent' AND q.valid_until < ${todayVn}::date)
+          GROUP BY r.promo_code_id
+        `.execute(ctx.trx);
+        for (const r of usageRows.rows) {
+          partyUsesByPromo.set(r.promo_code_id, Number(r.n));
+        }
       }
     }
 
@@ -294,7 +318,7 @@ export const chatOrderSuggestSource = defineQuery({
       expiresAt: p.expires_at === null ? null : new Date(p.expires_at).toISOString(),
       maxTotalUses: p.max_total_uses,
       maxUsesPerParty: p.max_uses_per_party,
-      redemptionCount: p.redemption_count,
+      redemptionCount: Math.max(0, p.redemption_count - (expiredByPromo.get(p.id) ?? 0)),
       partyActiveUses: partyUsesByPromo.get(p.id) ?? 0,
     }));
 

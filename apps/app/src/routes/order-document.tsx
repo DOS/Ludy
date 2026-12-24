@@ -578,6 +578,17 @@ function OrderDocumentView({ token }: { token: string | null }) {
                 <dd className="text-right text-foreground">{money(doc.vatAmount)}</dd>
               </>
             )}
+            {doc.promoDiscountAmount && hasPercent(doc.promoDiscountAmount) && (
+              <>
+                <dt className="text-muted-foreground">
+                  {t('totals.promoDiscount')}
+                  {doc.promoCode ? ` (${doc.promoCode})` : ''}
+                </dt>
+                <dd className="text-right text-success" data-testid="order-document-promo-discount">
+                  -{money(doc.promoDiscountAmount)}
+                </dd>
+              </>
+            )}
             <dt className="border-t border-border pt-1.5 font-semibold text-foreground">{t('totals.total')}</dt>
             <dd className="border-t border-border pt-1.5 text-right font-semibold text-foreground" data-testid="order-document-grand-total">
               {money(doc.total)}

@@ -2011,6 +2011,7 @@ export const salesOrderCommissionFacts = defineQuery({
         'o.status',
         'o.currency',
         'o.subtotal',
+        'o.promo_discount_amount',
         'o.vat_amount',
         'o.total',
         'o.confirmed_at',
@@ -2064,23 +2065,26 @@ export const salesOrderCommissionFacts = defineQuery({
       .execute();
 
     const truncated = rows.length > limit;
-    const items: SalesOrderCommissionFact[] = rows.slice(0, limit).map((r) => ({
-      orderId: r.id,
-      orderNumber: r.number,
-      dealId: r.deal_id,
-      partyId: r.party_id,
-      issuerEntityId: r.issuer_entity_id ?? null,
-      ownerUserId: r.owner_user_id ?? null,
-      createdBy: r.created_by ?? null,
-      orderDate: day(r.order_date),
-      status: r.status as SalesOrderStatus,
-      currency: r.currency,
-      subtotal: r.subtotal,
-      vatAmount: r.vat_amount,
-      total: r.total,
-      confirmedAt: iso(r.confirmed_at),
-      cancelledAt: r.cancelled_at === null ? null : iso(r.cancelled_at),
-    }));
+    const items: SalesOrderCommissionFact[] = rows.slice(0, limit).map((r) => {
+      const netSubtotal = money(r.subtotal).minus(money(r.promo_discount_amount));
+      return {
+        orderId: r.id,
+        orderNumber: r.number,
+        dealId: r.deal_id,
+        partyId: r.party_id,
+        issuerEntityId: r.issuer_entity_id ?? null,
+        ownerUserId: r.owner_user_id ?? null,
+        createdBy: r.created_by ?? null,
+        orderDate: day(r.order_date),
+        status: r.status as SalesOrderStatus,
+        currency: r.currency,
+        subtotal: (netSubtotal.lessThan(0) ? money('0') : netSubtotal).toFixed(),
+        vatAmount: r.vat_amount,
+        total: r.total,
+        confirmedAt: iso(r.confirmed_at),
+        cancelledAt: r.cancelled_at === null ? null : iso(r.cancelled_at),
+      };
+    });
 
     return { items, truncated };
   },

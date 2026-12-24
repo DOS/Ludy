@@ -15,6 +15,7 @@ import {
   type Deal,
   type LandingPageDetail,
   type LandingPageSubmissionItem,
+  type OrderLinkCreated,
   type PipelineStage,
   type PromoCodeDetail,
   type PromoCodePreviewResult,
@@ -24,6 +25,7 @@ import {
   type QuoteLinkCreated,
   type QuoteSent,
   type SalesOrder,
+  type SalesOrderCommissionFactsResult,
   type SalesOrderHandoff,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -34,6 +36,7 @@ import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from '../src/chat-order-ai.ts';
 import { runConversationIntake } from '../src/conversations-worker.ts';
 import { landingPageSubmit, landingPageView } from '../src/landing-page-http.ts';
+import { orderView } from '../src/order-link.ts';
 import { quoteAcceptPublic, quoteView } from '../src/quote-link.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -299,6 +302,26 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
         { actor: asUser(orgA.owner), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ code: 'ORDER_PROMO_DISCOUNTED', status: 422 });
+
+    // Sales commission pre-VAT basis deducts promoDiscountAmount (2,000,000 - 200,000 = 1,800,000).
+    const commFacts = await rt.query<SalesOrderCommissionFactsResult>(
+      'crm.sales_order.commission_facts',
+      { orderIds: [order.id] },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(commFacts.items[0]?.subtotal).toBe('1800000');
+    expect(commFacts.items[0]?.total).toBe('2000000');
+
+    // Public order tracking link exposes promoCode and promoDiscountAmount.
+    const orderLink = await rt.execute<OrderLinkCreated>(
+      'crm.sales_order.create_link',
+      { orderId: order.id },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const pubOrder = await orderView(rt, { token: orderLink.token });
+    expect(pubOrder?.promoCode).toBe('SAVE15');
+    expect(pubOrder?.promoDiscountAmount).toBe('200000');
+    expect(pubOrder?.total).toBe('2000000');
 
     // Cancel sales order -> releases redemption back to 0.
     await rt.execute(
