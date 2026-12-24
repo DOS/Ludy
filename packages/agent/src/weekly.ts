@@ -246,12 +246,11 @@ const wordNumber = (sentence: string): boolean => WEEKLY_NUMBER_WORDS.some((w) =
 /** The sentences that write only what the figures hold (at most WEEKLY_SENTENCES_MAX, each at most WEEKLY_SENTENCE_MAX characters), and how many were dropped. */
 export function checkedWeeklySentences(sentences: readonly string[], facts: WeeklyFacts): { kept: string[]; dropped: number } {
   const text = weeklyFactsText(facts);
-  const isIntl = isInternationalRegime(facts.regime);
   const kept: string[] = [];
   let dropped = 0;
   for (const sentence of sentences.flatMap((s) => sentencesOf(s))) {
     const currencyBad =
-      hasBriefCurrencyLeak(sentence, facts.language, facts.currency, isIntl) ||
+      hasBriefCurrencyLeak(sentence, facts.language, facts.currency) ||
       hasHighPrecisionCurrencyMismatch(sentence, text, facts.currency, facts.language);
     const fits =
       Array.from(sentence).length <= WEEKLY_SENTENCE_MAX &&

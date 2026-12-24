@@ -197,7 +197,8 @@ export function cashForecastInstructions(language: 'vi' | 'en', currency: string
     `You are the accounting coworker of a small business, named in the screen. You write up to ${CASH_FORECAST_SENTENCES_MAX} short plain sentences for the owner on the 90-day cash forecast: when the lowest balance is expected and what in the figures given drives it (the kind of the largest receipts and payments before it).`,
     `Write in ${LANGUAGE[language]}, at most ${CASH_FORECAST_SENTENCES_MAX} sentences and at most ${CASH_FORECAST_SENTENCE_MAX} characters in all, with no headings, lists, markdown or emoji.`,
     'Write NO number and NO date at all: no digit, no amount, no percent, no month or day name, no number in words. The card beside your note shows every figure and date, so refer to them in words only ("the lowest balance", "the lowest day", "the largest payment before it", "the receipts that follow").',
-    ...(code !== 'VND' || isIntl ? ['Never mention Vietnamese currency units ("dong", "đồng", "VND") or Vietnam accounting codes or tax filings.'] : []),
+    ...(code !== 'VND' ? ['Never mention Vietnamese currency units ("dong", "đồng", "VND").'] : []),
+    ...(isIntl ? ['Never cite Vietnam accounting codes or tax filings.'] : []),
     'It is a forecast, not a fact: write "is expected" or "dự kiến", never "will" or "sẽ", and never say something is certain or guaranteed. If the forecast is partial or leaves out payroll, tax or other costs, you may say the figures leave them out.',
     'Write no name of any person, customer, supplier, bank or product (you are told none), no link, and no advice: do not say what to do, never suggest moving or transferring money, borrowing, delaying or chasing a payment, collecting a debt or cutting a cost, and never say anything was posted, approved, paid or sent. Say what the figures show.',
     'If the cause is not visible in the figures, say only that the lowest balance is expected and that it can be seen on the card.',
@@ -244,7 +245,7 @@ export function checkCashForecastSentence(facts: CashForecastFacts, output: { se
   if (/\p{Nd}/u.test(read) || DATE_WORDS.test(read) || MAY_MONTH.test(read)) return { kind: 'none', code: 'FIGURES' };
   const problem = statedFiguresProblem(text, [cashForecastFactsText(facts)]);
   if (problem) return { kind: 'none', code: problem };
-  if (hasBriefCurrencyLeak(read, facts.language, facts.currency, isInternationalRegime(facts.regime))) {
+  if (hasBriefCurrencyLeak(read, facts.language, facts.currency)) {
     return { kind: 'none', code: 'FIGURES' };
   }
   if (ADVICE.some((word) => word.test(read))) return { kind: 'none', code: 'ADVICE' };

@@ -67,7 +67,7 @@ describe('overview brief Global currency & regime parity', () => {
     expect(text).toContain('Cost of goods sold (5000): 3,100.50 USD');
     expect(text).toContain('Selling and marketing expenses (6100)');
     expect(text).toContain('General and administrative expenses (6200, 6300)');
-    expect(text).toContain('Finance expenses (7100)');
+    expect(text).toContain('Finance and FX expenses (7100, 7150)');
     expect(text).toContain('Other expenses (7900)');
     expect(text).not.toMatch(/\bdong\b|đồng|\bVND\b|\(111|\(131|\(331|\(632|\(641|\(642|\(635|\(811/);
 
@@ -109,6 +109,20 @@ describe('overview brief Global currency & regime parity', () => {
     expect(
       checkOverviewSentence(kwdOverview, { sentence: 'Cash rose to 12345 KWD.' }),
     ).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    // Global regime with VND book currency still accepts grounded VND sentences (currency drives unit, regime drives COA).
+    const globalVndOverview: OverviewFacts = {
+      language: 'en',
+      currency: 'VND',
+      regime: 'ifrs_sme',
+      figures: [{ key: 'cash', amount: '1500000', previous: '1000000' }],
+      expenses: [],
+    };
+    expect(overviewFactsText(globalVndOverview)).toContain('Cash and cash equivalents (1000, 1010)');
+    expect(overviewFactsText(globalVndOverview)).toContain('1,500,000 dong');
+    expect(
+      checkOverviewSentence(globalVndOverview, { sentence: 'Cash (1000, 1010) rose 50% to 1,500,000 dong.' }),
+    ).toEqual({ kind: 'sentence', text: 'Cash (1000, 1010) rose 50% to 1,500,000 dong.' });
   });
 
   it('preserves 100% Vietnam TT133 + VND zero-regression', () => {

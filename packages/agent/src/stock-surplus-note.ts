@@ -166,7 +166,7 @@ export function checkStockSurplusNote(facts: StockSurplusFacts, output: { senten
   if (hasHighPrecisionCurrencyMismatch(text, factsText, facts.currency, facts.language)) {
     return { kind: 'none', code: 'FIGURES' };
   }
-  if (hasBriefCurrencyLeak(text, facts.language, facts.currency, isInternationalRegime(facts.regime))) {
+  if (hasBriefCurrencyLeak(text, facts.language, facts.currency)) {
     return { kind: 'none', code: 'FIGURES' };
   }
   // Only the Latin script (Vietnamese is Latin): a Cyrillic or Greek look-alike inside a word could hide a figure.

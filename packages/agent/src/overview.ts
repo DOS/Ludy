@@ -63,8 +63,9 @@ const GLOBAL_EXPENSE_LABEL: Record<'vi' | 'en', Readonly<Record<string, string>>
     '642': 'Chi phí quản lý và vận hành (6200, 6300)',
     '6200': 'Chi phí quản lý (6200)',
     '6300': 'Chi phí vận hành (6300)',
-    '635': 'Chi phí tài chính (7100)',
+    '635': 'Chi phí tài chính và tỷ giá (7100, 7150)',
     '7100': 'Chi phí tài chính (7100)',
+    '7150': 'Lỗ chênh lệch tỷ giá (7150)',
     '811': 'Chi phí khác (7900)',
     '7900': 'Chi phí khác (7900)',
   },
@@ -76,8 +77,9 @@ const GLOBAL_EXPENSE_LABEL: Record<'vi' | 'en', Readonly<Record<string, string>>
     '642': 'General and administrative expenses (6200, 6300)',
     '6200': 'General and administrative expenses (6200)',
     '6300': 'Operating expenses (6300)',
-    '635': 'Finance expenses (7100)',
+    '635': 'Finance and FX expenses (7100, 7150)',
     '7100': 'Finance expenses (7100)',
+    '7150': 'Foreign exchange losses (7150)',
     '811': 'Other expenses (7900)',
     '7900': 'Other expenses (7900)',
   },
@@ -148,7 +150,7 @@ export function overviewInstructions(language: 'vi' | 'en', currency: string = '
     'Use only the figures given, and write each number exactly as it is given: the same digits, separators and decimals. Never compute, round, shorten (no "million" or "triệu"), estimate or add up a number of your own, and write no number that is not given. Prefer the percent given for a change; say a fall in words, never with a minus sign.',
     ...(code !== 'VND' ? [`Use only the currency ${code} given in the figures; never write "dong", "đồng", or "VND".`] : []),
     ...(isIntl
-      ? ['Use only the international account codes given in the figures (such as 1000, 1010, 1100, 2000, 5000, 6100, 6200, 6300, 7100, 7900); never cite Vietnam Circular 133/99 or Vietnam account codes (111, 112, 131, 331, 632, 641, 642, 635, 811).']
+      ? ['Use only the international account codes given in the figures (such as 1000, 1010, 1100, 2000, 5000, 6100, 6200, 6300, 7100, 7150, 7900); never cite Vietnam Circular 133/99 or Vietnam account codes (111, 112, 131, 331, 632, 641, 642, 635, 811).']
       : []),
     'Write no date, no name of any person, customer, supplier, bank, account holder or product (you are told none), no link, and no advice or promise: say what changed, not what to do, and never say something was posted, approved or sent.',
     'If a cause is not visible in the figures, say only what changed.',
@@ -178,17 +180,16 @@ const NON_VND_LEAK_COMMON = /(?<![\p{L}])(?:vnd|vnđ|dong)(?![\p{L}])|₫/iu;
 const NON_VND_LEAK_EN_DONG = /(?<![\p{L}])đồng(?![\p{L}])/iu;
 const NON_VND_LEAK_VI_DONG = /(?<![\p{L}])(?:tiền|đơn\s+vị|bằng|tính\s+bằng|tính\s+theo|loại\s+tiền)\s+đồng(?![\p{L}])/iu;
 
-/** Rejects foreign currency units and VN currency leaks ("dong", "đồng", "VND", "₫") on non-VND or international briefs. */
+/** Rejects foreign currency units and VN currency leaks ("dong", "đồng", "VND", "₫") strictly based on the org's active book currency. */
 export function hasBriefCurrencyLeak(
   text: string,
   language: 'vi' | 'en',
   currency: string | undefined,
-  isIntlRegime = false,
 ): boolean {
   const code = normalizeAgentCurrency(currency);
   const read = text.normalize('NFKC');
   if (hasDisallowedCurrency(read, code)) return true;
-  if (code !== 'VND' || isIntlRegime) {
+  if (code !== 'VND') {
     if (NON_VND_LEAK_COMMON.test(read)) return true;
     if (language === 'en' && NON_VND_LEAK_EN_DONG.test(read)) return true;
     if (language === 'vi' && NON_VND_LEAK_VI_DONG.test(read)) return true;
@@ -228,7 +229,7 @@ export function checkOverviewSentence(facts: OverviewFacts, output: { sentence?:
   if (hasHighPrecisionCurrencyMismatch(text, factsText, facts.currency, facts.language)) {
     return { kind: 'none', code: 'FIGURES' };
   }
-  if (hasBriefCurrencyLeak(text, facts.language, facts.currency, isInternationalRegime(facts.regime))) {
+  if (hasBriefCurrencyLeak(text, facts.language, facts.currency)) {
     return { kind: 'none', code: 'FIGURES' };
   }
   return { kind: 'sentence', text };

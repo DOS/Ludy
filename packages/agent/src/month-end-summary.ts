@@ -198,7 +198,9 @@ const GLOBAL_CLOSE_ACTION_LABEL: Record<MonthEndCloseActionKey, { vi: string; en
 };
 
 const INTL_FORBIDDEN_VN_TERMS =
-  /(?<![\p{L}])(?:etax|htkk|gtgt|tndn|tt133|tt99|vnđ|vnd|dong|decree\s+132|circular\s+96|provisional\s+cit|nghị\s+định\s+132|thông\s+tư\s+96|tạm\s+nộp\s+80%|(?:tiền|đơn\s+vị|bằng|tính\s+bằng|tính\s+theo|loại\s+tiền)\s+đồng)(?![\p{L}])|01\/gtgt|₫|\d\s*đồng(?![\p{L}])/iu;
+  /(?<![\p{L}])(?:etax|htkk|gtgt|tndn|tt133|tt99|decree\s+132|circular\s+96|provisional\s+cit|nghị\s+định\s+132|thông\s+tư\s+96|tạm\s+nộp\s+80%)(?![\p{L}])|01\/gtgt/iu;
+const NON_VND_FORBIDDEN_TERMS =
+  /(?<![\p{L}])(?:vnđ|vnd|dong|(?:tiền|đơn\s+vị|bằng|tính\s+bằng|tính\s+theo|loại\s+tiền)\s+đồng)(?![\p{L}])|₫|\d\s*đồng(?![\p{L}])/iu;
 const INTL_EN_DONG = /(?<![\p{L}])đồng(?![\p{L}])/iu;
 
 const FOREIGN_SCRIPT = /[^\p{Script=Latin}\p{Script=Common}\p{M}]/u;
@@ -335,10 +337,15 @@ function checkTextSafety(
   if (draftLinksOutside(clean, []).length > 0) return 'LINK';
   if (PROMISE_WORDS.some((re) => re.test(clean))) return 'PROMISE';
   if (hasUngroundedNumber(clean, grounded)) return 'UNGROUNDED_NUMBER';
-  if (isIntl && (INTL_FORBIDDEN_VN_TERMS.test(clean) || (language === 'en' && INTL_EN_DONG.test(clean)))) {
+  if (isIntl && INTL_FORBIDDEN_VN_TERMS.test(clean)) return 'FORMAT';
+  if (
+    currency !== 'VND' &&
+    (hasDisallowedCurrency(clean, currency) ||
+      NON_VND_FORBIDDEN_TERMS.test(clean) ||
+      (language === 'en' && INTL_EN_DONG.test(clean)))
+  ) {
     return 'FORMAT';
   }
-  if (currency !== 'VND' && hasDisallowedCurrency(clean, currency)) return 'FORMAT';
   return null;
 }
 
