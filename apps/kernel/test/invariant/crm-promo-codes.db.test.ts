@@ -516,7 +516,7 @@ suite('CRM & Marketing promo codes security invariants (#12387)', () => {
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
-         VALUES ($1::uuid, 'org', NULL, 'org pause', $2::uuid)`,
+         VALUES ($1::uuid, 'org', '*', 'org pause', $2::uuid)`,
         [org.orgId, org.owner],
       ),
     );

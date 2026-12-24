@@ -148,6 +148,31 @@ type PromoValidationResult =
   | { ok: true; computed: ComputedPromoDiscount }
   | { ok: false; code: string; status: DomainError['status']; message: string };
 
+function throwPromoValidationError(
+  verdict: Extract<PromoValidationResult, { ok: false }>,
+  suffix = '',
+): never {
+  const message = `${verdict.message}${suffix}`;
+  switch (verdict.code) {
+    case 'PROMO_INACTIVE':
+      throw new DomainError('PROMO_INACTIVE', verdict.status, message);
+    case 'PROMO_NOT_STARTED':
+      throw new DomainError('PROMO_NOT_STARTED', verdict.status, message);
+    case 'PROMO_EXPIRED':
+      throw new DomainError('PROMO_EXPIRED', verdict.status, message);
+    case 'PROMO_CURRENCY_MISMATCH':
+      throw new DomainError('PROMO_CURRENCY_MISMATCH', verdict.status, message);
+    case 'PROMO_MIN_ORDER_NOT_MET':
+      throw new DomainError('PROMO_MIN_ORDER_NOT_MET', verdict.status, message);
+    case 'PROMO_USAGE_LIMIT_REACHED':
+      throw new DomainError('PROMO_USAGE_LIMIT_REACHED', verdict.status, message);
+    case 'PROMO_PARTY_LIMIT_REACHED':
+      throw new DomainError('PROMO_PARTY_LIMIT_REACHED', verdict.status, message);
+    default:
+      throw new DomainError(verdict.code, verdict.status, message);
+  }
+}
+
 export function validatePromoRow(
   promo: Pick<
     PromoCodeRow,
@@ -372,7 +397,7 @@ export async function reservePromoCode(
     },
   );
   if (!verdict.ok) {
-    throw new DomainError(verdict.code, verdict.status, verdict.message);
+    throwPromoValidationError(verdict);
   }
 
   // Conditional atomic UPDATE defends against any over-redemption even if constraints are bypassed or raced.
@@ -571,11 +596,7 @@ export async function recomputeQuotePromoAfterSave(
     skipUsageCapCheck: true,
   });
   if (!verdict.ok) {
-    throw new DomainError(
-      verdict.code,
-      verdict.status,
-      `${verdict.message}. Hãy gỡ mã ưu đãi trước khi lưu thay đổi này`,
-    );
+    throwPromoValidationError(verdict, '. Hãy gỡ mã ưu đãi trước khi lưu thay đổi này');
   }
   await ctx.trx
     .updateTable('ludy_crm.promo_redemption')
@@ -633,11 +654,7 @@ export async function assertQuotePromoStillValid(
     skipUsageCapCheck: true,
   });
   if (!verdict.ok) {
-    throw new DomainError(
-      verdict.code,
-      verdict.status,
-      `${verdict.message}. Hãy gỡ mã ưu đãi trước khi gửi báo giá`,
-    );
+    throwPromoValidationError(verdict, '. Hãy gỡ mã ưu đãi trước khi gửi báo giá');
   }
 }
 

@@ -308,7 +308,7 @@ suite('CRM & Marketing promo and voucher codes (#12387, Wave F1)', () => {
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(commFacts.items[0]?.subtotal).toBe('1800000');
-    expect(commFacts.items[0]?.total).toBe('2000000');
+    expect(money(commFacts.items[0]!.total).toFixed()).toBe('2000000');
 
     // Public order tracking link exposes promoCode and promoDiscountAmount.
     const orderLink = await rt.execute<OrderLinkCreated>(

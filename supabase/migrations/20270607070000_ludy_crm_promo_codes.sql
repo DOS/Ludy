@@ -84,6 +84,9 @@ CREATE TABLE IF NOT EXISTS ludy_crm.promo_redemption (
   )
 );
 
+CREATE INDEX IF NOT EXISTS promo_redemption_org_promo_idx
+  ON ludy_crm.promo_redemption (org_id, promo_code_id);
+
 CREATE INDEX IF NOT EXISTS promo_redemption_org_promo_party_idx
   ON ludy_crm.promo_redemption (org_id, promo_code_id, party_id)
   WHERE status = 'applied';
