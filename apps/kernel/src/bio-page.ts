@@ -115,21 +115,24 @@ export interface BioImageOptions {
 
 export async function bioView(runtime: Runtime, slug: string): Promise<BioView | null> {
   if (!SLUG.test(slug)) return null;
-  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'bio' }, slug);
-  if (!orgId) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'bio' }, slug))) return null;
   const raw = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ page: (BioView & { testimonials?: unknown }) | null }>`SELECT ludy_social.bio_page_view(${slug}) AS page`.execute(db);
     return rows[0]?.page ?? null;
   });
   if (!raw) return null;
-  const crmEntitled = runtime.installed('crm') && (await runtime.appEntitled(orgId, 'crm').catch(() => false));
-  const rawList = crmEntitled && Array.isArray(raw.testimonials) ? raw.testimonials : [];
+  const { testimonials: rawTestimonials, ...rest } = raw;
+  const hasRawTestimonials = Array.isArray(rawTestimonials) && rawTestimonials.length > 0;
+  if (!hasRawTestimonials || !runtime.installed('crm')) return rest;
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'social', kind: 'bio' }, slug);
+  const crmEntitled = Boolean(orgId) && (await runtime.appEntitled(orgId!, 'crm').catch(() => false));
+  if (!crmEntitled) return rest;
   const testimonials: PublicVerifiedTestimonial[] = [];
-  for (const entry of rawList) {
+  for (const entry of rawTestimonials) {
     const parsed = zPublicVerifiedTestimonial.safeParse(entry);
     if (parsed.success) testimonials.push(parsed.data);
   }
-  return { ...raw, testimonials };
+  return testimonials.length > 0 ? { ...rest, testimonials } : rest;
 }
 
 // The link behind a button or a shown post, counted unless the visitor is automated; null for anything else.

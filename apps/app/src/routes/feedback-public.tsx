@@ -245,14 +245,14 @@ function FeedbackPublicViewContent({ token }: { token: string | null }) {
               {rating !== null && (
                 <p className="text-xs text-muted-foreground" role="status">
                   {rating === 1
-                    ? t('ratingLabel.1')
+                    ? t('ratingLabel.s1')
                     : rating === 2
-                      ? t('ratingLabel.2')
+                      ? t('ratingLabel.s2')
                       : rating === 3
-                        ? t('ratingLabel.3')
+                        ? t('ratingLabel.s3')
                         : rating === 4
-                          ? t('ratingLabel.4')
-                          : t('ratingLabel.5')}
+                          ? t('ratingLabel.s4')
+                          : t('ratingLabel.s5')}
                 </p>
               )}
             </fieldset>

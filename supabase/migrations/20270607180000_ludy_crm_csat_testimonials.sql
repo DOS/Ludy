@@ -100,6 +100,12 @@ CREATE INDEX IF NOT EXISTS customer_feedback_org_recovery_idx
   ON ludy_crm.customer_feedback (org_id, submitted_at DESC, id DESC)
   WHERE submitted_at IS NOT NULL AND rating <= 3 AND recovery_status = 'open' AND erased_at IS NULL;
 
+CREATE INDEX IF NOT EXISTS customer_feedback_order_fk_idx
+  ON ludy_crm.customer_feedback (org_id, sales_order_id);
+
+CREATE INDEX IF NOT EXISTS customer_feedback_booking_fk_idx
+  ON ludy_crm.customer_feedback (org_id, booking_id);
+
 CREATE INDEX IF NOT EXISTS customer_feedback_org_party_idx
   ON ludy_crm.customer_feedback (org_id, party_id, created_at DESC);
 
@@ -199,7 +205,7 @@ DECLARE
   v_user_id uuid;
   v_role text;
 BEGIN
-  IF (ludy_kernel.ctx_actor_type() IS NULL AND NOT pg_catalog.pg_has_role(current_user, 'ludy_tenant', 'MEMBER'))
+  IF ludy_kernel.ctx_actor_type() IS NULL
      OR ludy_kernel.ctx_actor_type() = 'system'
      OR NEW IS NOT DISTINCT FROM OLD THEN
     RETURN NEW;

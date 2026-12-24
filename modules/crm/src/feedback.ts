@@ -232,7 +232,7 @@ export const feedbackLinkCreate = defineCommand({
   }),
   handler: async (ctx, input): Promise<FeedbackLinkCreated> => {
     const userId = requireHumanUser(ctx);
-    const callerRole = ctx.actor.type === 'user' ? ctx.actor.role : null;
+    const callerRole = ctx.role;
 
     let rawPartyId: string | null = null;
     if (input.sourceKind === 'order') {
