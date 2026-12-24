@@ -7,10 +7,10 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { EmailSequenceStepInput, EmailSequenceTriggerConfig, EmailSequenceTriggerKind, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import type { DirectOrderLineInput, EmailSequenceStepInput, EmailSequenceTriggerConfig, EmailSequenceTriggerKind, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
-import { crmEngageProposalCommands } from '@ludy/mod-crm';
+import { assertDirectOrderProposalLinesValid, crmEngageProposalCommands } from '@ludy/mod-crm';
 import { assertEmailSequenceProposalStepsValid, assertEmailSequenceProposalTriggerValid, emailEngageProposalCommands } from '@ludy/mod-email';
 import { occasionPackApplyApproved, postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
@@ -108,6 +108,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.sales_order.create_direct_approved',
+    tool: 'ludy_sales_order_create_direct',
+    title: 'Propose creating a direct sales order from a chat conversation',
+    description:
+      'Proposes creating a confirmed sales order directly from an Inbox conversation without a prior quote or deal (conversationId and messageId from ludy_conversation: messageId MUST cite the customer\'s own incoming, non-removed message asking to place the order; lines: 1 to 20 lines and <= 7500 serialized JSON chars with at least one priced item line having kind "item", description, quantity and unitPrice as decimal strings, optional unit, discountPercent, vatRate, and stockItemId; optional partyId, dealId, buyerName, buyerPhone, buyerAddress, buyerEmail, orderDate, currency, acceptedVia). When a person approves, the server verifies the cited message, auto-creates and links a person contact if the thread is unlinked, allocates the DH-YYYY-NNNN order number, and computes all totals deterministically via decimal.js. Never propose it for a message that only asks a price or has not confirmed items.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.event_type.create_approved',
     tool: 'ludy_booking_type_create',
     title: 'Propose creating a booking event type',
@@ -199,6 +208,15 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose cancelling a confirmed sales order',
     description:
       'Proposes cancelling a confirmed sales order with a reason (orderId and version from ludy_sales_order; reason: short text why the order is cancelled, e.g. after GHN returned, cancelled, or lost the shipment). Refused when a person approves if the order changed since (stale version) or already has an unreversed delivery.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.custom_field.fill_approved',
+    tool: 'ludy_crm_custom_field_fill_propose',
+    title: 'Propose filling CRM custom field values with citations',
+    description:
+      'Proposes filling 1 to 10 typed custom field values on ONE existing CRM Contact, Company, or Deal (`entityType`: "contact" | "company" | "deal", `entityId`, and `values`: array of `{ fieldId, value, citation, sourceKind?, sourceId? }` using field definitions from `ludy_crm_custom_fields`). Every entry must cite the source fact (`citation`) and match the field type (text, integer/decimal string, YYYY-MM-DD date, boolean, or exact select option key). A person approves in Ludy before any value is saved; human-verified values are never overwritten by AI proposals (refused with VERIFIED_VALUE_PROTECTED).' +
       HOW,
     module: 'crm',
   },
@@ -476,6 +494,9 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
             args.triggerConfig as EmailSequenceTriggerConfig | null | undefined,
           );
           assertEmailSequenceProposalStepsValid(args.steps as readonly EmailSequenceStepInput[]);
+        }
+        if (spec.command === 'crm.sales_order.create_direct_approved') {
+          assertDirectOrderProposalLinesValid(args.lines as readonly DirectOrderLineInput[]);
         }
         return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
       },

@@ -23,6 +23,7 @@ export type ContractRouter = {
   me: typeof coreContractParts.me;
   today: typeof coreContractParts.today;
   overview: typeof coreContractParts.overview;
+  navPrefs: typeof coreContractParts.navPrefs;
   org: typeof coreContractParts.org;
   legalEntities: typeof coreContractParts.legalEntities;
   calendar: typeof coreContractParts.calendar;
@@ -136,6 +137,7 @@ export const contract: ContractRouter = {
   me: coreContractParts.me,
   today: coreContractParts.today,
   overview: coreContractParts.overview,
+  navPrefs: coreContractParts.navPrefs,
   org: coreContractParts.org,
   legalEntities: coreContractParts.legalEntities,
   calendar: coreContractParts.calendar,

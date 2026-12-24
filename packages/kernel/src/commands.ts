@@ -67,6 +67,7 @@ import { createOrgCommand, myOrgs, orgCreateCommand, type OrgCreateLimits, type 
 import { syncExternalOrgCommand, syncExternalOrgSystemCommand } from './external-org-sync.ts';
 import { acceptInvite, createInvite, inviteCreateCommand, revokeInvite, type InviteLimits } from './invites.ts';
 import { mailCommands, queueContactMail, queueMemberMail } from './mail.ts';
+import { mailReplyStopCommands } from './mail-reply-stop.ts';
 import { auditLogCommands } from './audit-log.ts';
 import { personalDataCommands } from './personal-data.ts';
 import { notificationCommands } from './notifications.ts';
@@ -87,6 +88,7 @@ import { setTaxCode, setVatFilingPeriod } from './tax-code.ts';
 import { setApprovalPreset } from './approval-preset.ts';
 import { setAppCommand, type AppBusyProbe } from './org-apps.ts';
 import { homeLayoutCommands, type HomeLayoutAppsOptions } from './home-layout.ts';
+import { memberNavPrefsCommands } from './member-nav-prefs.ts';
 import { legalEntityCommands } from './legal-entities.ts';
 import { numberingCommands } from './numbering.ts';
 import { cancelMemberVyRuns, memberVyCommands } from './member-vy.ts';
@@ -1450,6 +1452,7 @@ const otherKernelCommands = [
   queueMemberMail,
   ...partyCommands,
   ...mailCommands,
+  ...mailReplyStopCommands,
   ...proposalReminderCommands,
   ...taxCalendarCommands,
   ...auditLogCommands,
@@ -1504,6 +1507,7 @@ export function buildKernelCommands(
     ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),
     ...taxLookupCommands,
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
+    ...memberNavPrefsCommands,
     setAppCommand({ ...(options.shippedModules ? { shipped: options.shippedModules } : {}), ...(options.appBusy ? { busy: options.appBusy } : {}) }),
     options.uploadBeginLimits || options.uploadBytesPerDay
       ? beginUploadCommand(options.uploadBeginLimits, options.uploadBytesPerDay)

@@ -5,6 +5,7 @@ export * from './external-mcp.ts';
 export * from './analytics.ts';
 export * from './messenger.ts';
 export * from './contact-detail.ts';
+export * from './social-landing-pages.ts';
 export * from './social-listening.ts';
 export * from './contract.ts';
 export * from './opening-balance.ts';
@@ -211,9 +212,10 @@ export type UploadPurpose = (typeof UPLOAD_PURPOSES)[number];
 // crm_deal and crm_party (#3293, crm.md section 5): a deal, or a party's contact details, changed; the deal board, the deals list and the contact panels read again. The id only,
 // as every hint. The names use an underscore, not the dot of the entity types (crm.deal), because the channel payload carries no dot (social_post is the same).
 // home_layout (#4925): a member's own Global Home layout changed (recipient-scoped to that user only); their other sessions re-fetch overview.homeLayout.get.
+// nav_prefs (#12196): a member's own pinned AppRail sub-apps changed (recipient-scoped to that user only); their other sessions re-fetch navPrefs.get.
 // conversation (#8202): a conversation thread, new message, note, draft, or composing state changed (scoped by direct-read permission and channel_access on the server; client receives { type, id } only).
 // conversation_message (#8202): an existing message in a conversation was updated or deleted in place (hidden, redacted, settled, erased, attachment stored, or private-replied), telling open threads to reconcile fully rather than only reading seq > afterSeq.
-export const STREAM_HINT_TYPES = ['proposal', 'file', 'extraction', 'journal_entry', 'document', 'social_post', 'social_notification', 'notification', 'note', 'todo', 'org_apps', 'crm_deal', 'crm_party', 'home_layout', 'conversation', 'conversation_message', 'messenger_channel', 'messenger_message'] as const;
+export const STREAM_HINT_TYPES = ['proposal', 'file', 'extraction', 'journal_entry', 'document', 'social_post', 'social_notification', 'notification', 'note', 'todo', 'org_apps', 'crm_deal', 'crm_party', 'home_layout', 'nav_prefs', 'conversation', 'conversation_message', 'messenger_channel', 'messenger_message'] as const;
 // The id a crm_deal or crm_party hint carries when a transaction changed more than 20 deals or contacts of the org (#3423: a contact import, the org purge, a member's removal): it names no row, and a stream
 // reads it as "many changed" and re-reads every view of that type, whichever row an open panel is about. The database sends it (ludy_kernel.stream_hint_bounded).
 export const STREAM_HINT_MANY_ID = '00000000-0000-0000-0000-000000000000';
@@ -228,10 +230,12 @@ export interface StreamHint {
 export const STREAM_CLOSE_REASONS = ['session', 'session_revoked_in_org', 'mfa', 'membership', 'expired', 'unavailable', 'shutdown'] as const;
 export type StreamCloseReason = (typeof STREAM_CLOSE_REASONS)[number];
 export * from './fixed-asset.ts';
+export * from './member-nav-prefs.ts';
 export * from './statements-htkk.ts';
 export * from './brand.ts';
 export * from './calendar.ts';
 export * from './crm.ts';
+export * from './crm-custom-fields.ts';
 export * from './hr.ts';
 export * from './hr-leave.ts';
 export * from './hr-attendance.ts';
@@ -357,6 +361,7 @@ export * from './ads-style-profile.ts';
 export * from './email.ts';
 export * from './email-lint.ts';
 export * from './email-text.ts';
+export * from './followup-optout.ts';
 export * from './email-utm.ts';
 export * from './manifest.ts';
 export * from './apps.ts';
@@ -417,6 +422,7 @@ export * from './projects-portal-cash-csat.ts';
 export * from './projects-budget-lines.ts';
 export * from './projects-snags-warranty.ts';
 export * from './projects-proofs.ts';
+export * from './projects-proof-advisor.ts';
 export * from './projects-warranty-advisor.ts';
 export * from './projects-boq-advisor.ts';
 export * from './accounting-standards.ts';

@@ -25,6 +25,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries, type FollowupSource } from '@ludy/mod-crm';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { crmFollowupAi, draftCrmFollowup } from '../src/crm-followup-ai.ts';
+import { dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -198,7 +199,7 @@ suite('SG1 contact attention list and per-member seen marks on PostgreSQL (#4993
       return url.toString();
     };
     pool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
-    appPool = new pg.Pool({ connectionString: login('ludy_app', 'test-app-pw'), max: 2 });
+    appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 2 });
     workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 });
     db = createDb(pool);
     const registered = { commands: [...kernelCommands, ...crmCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries] };
@@ -211,10 +212,7 @@ suite('SG1 contact attention list and per-member seen marks on PostgreSQL (#4993
     await appPool?.end();
     await workerPool?.end();
     if (!ADMIN) return;
-    const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('returns all 4 kinds newest-first with ids and dates only, hiding restricted conversations and enforcing 10-item cap', async () => {

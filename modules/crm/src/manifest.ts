@@ -14,6 +14,9 @@ export const crmManifest = defineModule({
       booking_zns_config: columns(['org_id', 'id', 'enabled', 'channel_connection_id', 'template_id', 'template_name', 'template_preview', 'unit_cost_vnd', 'monthly_cap_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       booking_zns_send: columns(['org_id', 'id', 'booking_id', 'order_id', 'shipment_id', 'notice_type', 'channel_connection_id', 'template_id', 'month_key', 'lead', 'cost_vnd', 'status', 'provider_msg_id', 'error_code', 'proposal_id', 'requested_by', 'created_at', 'settled_at', 'phone_hash', 'claimed_at']),
       company_dossier: columns(['org_id', 'id', 'party_id', 'deal_id', 'source_file_id', 'status', 'created_by_user_id', 'created_at', 'updated_at'], { source_filename: 'pii', deck_claims: 'pii', public_verified: 'pii', unverified_and_questions: 'pii' }),
+      // CRM custom fields (#12122, Wave D2): field labels, select option labels, and free-text values are classified pii for PDPL find/erase coverage.
+      custom_field_definition: columns(['org_id', 'id', 'entity_type', 'key', 'field_type', 'data_class', 'position', 'archived_at', 'created_by', 'created_at', 'updated_at'], { name: 'pii', options: 'pii' }),
+      custom_field_value: columns(['org_id', 'id', 'field_id', 'entity_type', 'entity_id', 'party_id', 'deal_id', 'numeric_value', 'date_value', 'bool_value', 'option_key', 'source', 'human_verified_at', 'updated_by', 'created_at', 'updated_at'], { text_value: 'pii' }),
       deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id', 'source_conversation_id', 'referred_by_party_id', 'referred_by_origin', 'referral_won_at'], { title: 'pii', lost_reason: 'pii' }),
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
@@ -30,7 +33,7 @@ export const crmManifest = defineModule({
       enrichment_schedule: columns(['org_id', 'id', 'cadence', 'next_run_at', 'last_run_at', 'last_run_id', 'updated_by', 'created_at', 'updated_at']),
       event_type: columns(['org_id', 'id', 'slug', 'title', 'description', 'duration_min', 'buffer_before_min', 'buffer_after_min', 'min_notice_min', 'horizon_days', 'daily_limit', 'location_kind', 'location_value', 'host_user_id', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at', 'assignment', 'co_host_user_ids', 'due_back_days']),
       import_batch: columns(['org_id', 'id', 'status', 'on_duplicate', 'total_rows', 'new_rows', 'duplicate_rows', 'conflict_rows', 'invalid_rows', 'created_rows', 'updated_rows', 'new_companies', 'created_companies', 'linked_rows', 'created_by', 'created_at', 'decided_at'], { filename: 'pii' }),
-      import_row: columns(['org_id', 'id', 'batch_id', 'row_no', 'kind', 'outcome', 'reason', 'match_party_id', 'company_state', 'company_party_id'], { name: 'pii', company_name: 'pii', tax_code: 'national_id_if_individual', address: 'contact', email: 'contact', phone: 'contact' }),
+      import_row: columns(['org_id', 'id', 'batch_id', 'row_no', 'kind', 'outcome', 'reason', 'match_party_id', 'company_state', 'company_party_id'], { name: 'pii', company_name: 'pii', tax_code: 'national_id_if_individual', address: 'contact', email: 'contact', phone: 'contact', custom_fields: 'pii' }),
       order_zns_template: columns(['org_id', 'id', 'notice_type', 'enabled', 'template_id', 'template_name', 'template_preview', 'param_map', 'unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       party_attention_seen: columns(['org_id', 'id', 'user_id', 'party_id', 'kind', 'target_id', 'seen_event_at', 'seen_at']),
       // Target Accounts, Contact Lifecycle Stage, Tags & Soft Archive (#9551 Slice 2, #11198): free-text target_notes and tags are pii; stage/tier/owner/archive timestamps are internal.
@@ -52,8 +55,8 @@ export const crmManifest = defineModule({
       quote_setting: columns(['org_id', 'id', 'valid_days', 'default_vat', 'set_by', 'created_at', 'updated_at', 'logo_file_id'], { default_terms: 'pii', phone: 'contact', email: 'contact', bank_note: 'payment' }),
       // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314): default_sign_off is user-typed free text (pii); salutation/length_pref/style_hints are closed-vocabulary internal preferences.
       rep_style_profile: columns(['org_id', 'id', 'user_id', 'salutation', 'length_pref', 'style_hints', 'created_at', 'updated_at'], { default_sign_off: 'pii' }),
-      // The sales order of an accepted quote (#2696, ADR-0050): the buyer snapshot is frozen from the quote and classed as the quote's is; the cancel reason is free text.
-      sales_order: columns(['org_id', 'id', 'quote_id', 'deal_id', 'party_id', 'issuer_entity_id', 'number', 'order_date', 'status', 'currency', 'subtotal', 'vat_amount', 'total', 'accepted_via', 'confirmed_at', 'cancelled_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at'], { buyer_name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_address: 'contact', buyer_email: 'contact', cancel_reason: 'pii' }),
+      // The sales order of an accepted quote or direct chat order (#2696, #12121, ADR-0050): the buyer snapshot is frozen at creation and classed as the quote's is; conversation_id and source_channel are internal attribution; the cancel reason is free text.
+      sales_order: columns(['org_id', 'id', 'quote_id', 'deal_id', 'party_id', 'issuer_entity_id', 'number', 'order_date', 'status', 'currency', 'subtotal', 'vat_amount', 'total', 'accepted_via', 'conversation_id', 'source_channel', 'confirmed_at', 'cancelled_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at'], { buyer_name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_address: 'contact', buyer_email: 'contact', cancel_reason: 'pii' }),
       // The delivery of a sales order line or its reversal (#2697, #11937, ADR-0050 point 4): ids, a line number, a kind, a numeric quantity and a day; no text.
       sales_order_delivery: columns(['org_id', 'id', 'order_id', 'line_no', 'kind', 'quantity', 'delivered_on', 'reverses_id', 'reverses_kind', 'created_by', 'created_at']),
       sales_order_line: columns(['org_id', 'id', 'order_id', 'line_no', 'kind', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'], { description: 'pii' }),
@@ -75,6 +78,7 @@ export const crmManifest = defineModule({
     { type: 'crm.activity', table: 'activity_log', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.booking', table: 'booking', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.company_dossier', table: 'company_dossier', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.custom_field', table: 'custom_field_definition', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.dy_bundle', table: 'dy_action_bundle', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.enrichment_connector', table: 'enrichment_connector', legalEntityScoped: false, audit: 'command' },

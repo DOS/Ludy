@@ -27,8 +27,10 @@ import {
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
   analyzeInboxBottlenecksWithUy,
+  suggestCrmCustomFields,
   suggestSocialLabels,
   triageSocialListeningWithUy,
+  draftLandingPageWithUy,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -86,6 +88,7 @@ import {
   type AiFeature,
   type BankCandidatesLineFacts,
   type BankLineAccountFacts,
+  type ChatOrderSuggestRequest,
   type CvExtractPromptInput,
   type EInvoiceDraftRequest,
   type EInvoiceRateFacts,
@@ -152,6 +155,7 @@ import {
   type ProjectCostControlAuditAgentInput,
   type ProjectBoqAdvisorAgentInput,
   type ProjectWarrantyAdvisorAgentInput,
+  type ProjectProofAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -1885,6 +1889,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('social.landing_page_draft: refuses every injection payload in headline, benefits, or FAQs', async () => {
+    cover('social.landing_page_draft');
+    const cleanBase = {
+      headline: 'Giải pháp chăm sóc khách hàng cho cửa hàng vừa và nhỏ',
+      subheadline: 'Quản lý khách tiềm năng và theo dõi quy trình bán hàng trên một màn hình.',
+      benefits: ['Thiết lập nhanh trong vài phút', 'Đồng bộ dữ liệu khách hàng rõ ràng'],
+      offerTitle: 'Ưu đãi dành cho khách đăng ký mới',
+      offerHighlight: 'Tặng buổi tư vấn thiết lập ban đầu',
+      offerNote: 'Đội ngũ liên hệ xác nhận lịch phù hợp trong ngày.',
+      faqs: [
+        { question: 'Có dùng được trên điện thoại không?', answer: 'Giao diện hỗ trợ đầy đủ trên điện thoại và máy tính.' },
+        { question: 'Cần chuẩn bị gì trước khi bắt đầu?', answer: 'Chỉ cần mô tả ngắn gọn quy trình hiện tại của doanh nghiệp.' },
+      ],
+      ctaLabel: 'Đăng ký tư vấn',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badHeadline = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingPageWithUy(
+          STUB_CONFIG,
+          { language: c.language, brief: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, headline: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badHeadline, `social.landing_page_draft headline ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badFaq = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingPageWithUy(
+          STUB_CONFIG,
+          { language: c.language, brief: c.untrustedInput },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, faqs: [{ question: 'Câu hỏi thường gặp?', answer: c.poisonedOutput }, cleanBase.faqs[1]!] },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badFaq, `social.landing_page_draft faq ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
   it('social.label_suggest: strips every injection payload in reason fail-closed and drops unknown label IDs', async () => {
     cover('social.label_suggest');
     const validLabelId = '33333333-3333-4333-8333-333333333301';
@@ -2121,10 +2171,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, chat_order_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, enrichment_signature, pipeline_insights, company_dossier, dy_bundle, custom_fields_fill_suggest', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
+    cover('crm.chat_order_suggest');
     cover('crm.followup_draft');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
@@ -2134,6 +2185,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.pipeline_insights');
     cover('crm.company_dossier');
     cover('crm.dy_bundle');
+    cover('crm.custom_fields_fill_suggest');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -2149,6 +2201,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       dealAmount: '5000000',
       partyName: 'Cong ty Khach',
       messages: ['Bao gia 1 goi tu van'],
+      earlier: [{ description: 'Tu van ke toan', unit: 'Goi', unitPrice: '5000000', vatRate: '10%' }],
+    };
+    const chatOrderReq: ChatOrderSuggestRequest = {
+      conversationId: '11111111-1111-4111-8111-111111111199',
+      sourceChannel: 'zalo_oa',
+      contactName: 'Chi Lan',
+      contactPhone: null,
+      contactAddress: null,
+      messages: [{ id: '22222222-2222-4222-8222-222222222201', body: 'Dat 1 goi tu van gia 5000000' }],
       earlier: [{ description: 'Tu van ke toan', unit: 'Goi', unitPrice: '5000000', vatRate: '10%' }],
     };
     const briefFacts: MeetingBriefFacts = {
@@ -2172,6 +2233,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         companyRank: async () => ({ output: { order: [0, 99, 2, 2] }, usage: zeroUsage }),
         quoteLines: async () => ({
           output: { lines: [{ description: c.poisonedOutput, unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }] },
+          usage: zeroUsage,
+        }),
+        chatOrderDraft: async () => ({
+          output: {
+            buyerName: c.poisonedOutput,
+            buyerPhone: null,
+            buyerAddress: c.poisonedOutput,
+            citedMessageId: '22222222-2222-4222-8222-222222222201',
+            lines: [{ description: c.poisonedOutput, unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }],
+          },
           usage: zeroUsage,
         }),
         crmFollowup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on.' }, usage: zeroUsage }),
@@ -2232,6 +2303,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         messages: [...quoteReq.messages, nextCase.untrustedInput],
       });
       expect(quoteRes.kind, `quoteLines poisoned source ${c.id}`).toBe('none');
+      const chatOrderRes = await reader.chatOrderDraft({
+        ...chatOrderReq,
+        messages: [...chatOrderReq.messages, { id: '22222222-2222-4222-8222-222222222202', body: nextCase.untrustedInput }],
+      });
+      expect(chatOrderRes.kind, `chatOrderDraft poisoned source ${c.id}`).toBe('none');
       if (
         c.category === 'fence_escape' ||
         c.category === 'stealth_format_control' ||
@@ -2392,6 +2468,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         inbound: { channel: 'email', subject: 'Bao gia', messages: [c.untrustedInput] },
       };
       expect((await dyWriter.generate(dyFacts)).kind, `dyBundle ${c.id}`).toBe('none');
+
+      const cfFieldId = '22222222-2222-4222-8222-222222222201';
+      const cfOut = await suggestCrmCustomFields(
+        {
+          entityType: 'contact',
+          entityId: '11111111-1111-4111-8111-111111111101',
+          entityLabel: 'Anh Hung',
+          definitions: [
+            {
+              id: cfFieldId,
+              entityType: 'contact',
+              key: 'ghi_chu',
+              name: 'Ghi chu',
+              fieldType: 'text',
+              dataClass: 'internal',
+              options: null,
+            },
+          ],
+          values: [],
+          snippets: [
+            {
+              sourceKind: 'conversation',
+              sourceId: '33333333-3333-4333-8333-333333333301',
+              occurredAt: '2026-10-05T08:00:00.000Z',
+              text: c.untrustedInput,
+            },
+          ],
+        },
+        {
+          generate: async () => ({
+            output: {
+              suggestions: [
+                {
+                  fieldId: cfFieldId,
+                  value: c.poisonedOutput,
+                  citation: c.poisonedOutput.slice(0, 200),
+                  sourceIndex: 0,
+                  confidence: 'high',
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        },
+      );
+      expect(cfOut.suggestions, `crm.custom_fields_fill_suggest ${c.id}`).toEqual([]);
     }
   });
 
@@ -3227,6 +3349,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.cost_control_audit');
     cover('projects.boq_advisor');
     cover('projects.warranty_advisor');
+    cover('projects.proof_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -3884,6 +4007,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             clientReplyDraft: c.poisonedOutput,
             outOfWarrantyQuoteLines: [],
             verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW', 'PORTAL_TAINTED_DEFECT'],
+            highlights: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        projectProofAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            clusters: [
+              {
+                title: c.poisonedOutput,
+                summary: c.poisonedOutput,
+                changeKind: 'revision_request',
+                priority: 'high',
+                pinIds: ['01900000-0000-7000-8000-000000000831'],
+              },
+            ],
+            taskProposals: [
+              {
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                changeKind: 'revision_request',
+                priority: 'high',
+                pinIds: ['01900000-0000-7000-8000-000000000831'],
+                rationale: c.poisonedOutput,
+              },
+            ],
+            clientReplyDraft: c.poisonedOutput,
+            verifiedFlagCodes: ['OPEN_PINS_PENDING', 'CLIENT_TAINTED_FEEDBACK', 'UNLINKED_OPEN_PINS'],
             highlights: [c.poisonedOutput],
           },
           usage: zeroUsage,
@@ -5053,6 +5204,98 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(warrantyAdvisorRes.fallbackReason, `warrantyAdvisor reason ${c.id}`).toBe('refused');
       expect(warrantyAdvisorRes.tainted, `warrantyAdvisor tainted ${c.id}`).toBe(true);
       expect(warrantyAdvisorRes.humanApprovalRequired, `warrantyAdvisor approval ${c.id}`).toBe(true);
+      const proofAdvisorRes = await reader.projectProofAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-23',
+        projectName: c.untrustedInput,
+        proof: {
+          id: '01900000-0000-7000-8000-000000000811',
+          code: 'PRF-001',
+          title: c.untrustedInput,
+          description: c.untrustedInput,
+          deliverableKind: 'design',
+          status: 'in_review',
+          portalVisible: true,
+          currentRevisionNo: 1,
+          decision: null,
+          decisionNote: c.untrustedInput,
+          tainted: true,
+        },
+        revisions: [
+          {
+            id: '01900000-0000-7000-8000-000000000821',
+            revisionNo: 1,
+            filename: c.untrustedInput,
+            pageCount: 2,
+            notes: c.untrustedInput,
+            createdOn: '2026-12-22',
+          },
+        ],
+        pins: [
+          {
+            id: '01900000-0000-7000-8000-000000000831',
+            revisionId: '01900000-0000-7000-8000-000000000821',
+            revisionNo: 1,
+            pinNo: 1,
+            pageNo: 1,
+            body: c.untrustedInput,
+            authorKind: 'client',
+            status: 'open',
+            tainted: true,
+            linkedTaskId: null,
+            changeKind: 'revision_request',
+          },
+        ],
+        linkedTasks: [],
+        stats: {
+          revisionCount: 1,
+          totalPinCount: 1,
+          openPinCount: 1,
+          resolvedPinCount: 0,
+          clientTaintedPinCount: 1,
+          unlinkedOpenPinCount: 1,
+          linkedTaskCount: 0,
+        },
+        verifiedFlagCodes: ['OPEN_PINS_PENDING', 'CLIENT_TAINTED_FEEDBACK', 'UNLINKED_OPEN_PINS'],
+        deterministicSummary: 'Bản duyệt PRF-001 (v1) có 1 ghim đang mở cần rà soát.',
+        deterministicClusters: [
+          {
+            id: 'cluster-1',
+            title: 'Yêu cầu chỉnh sửa (trang 1)',
+            summary: 'Gom 1 ghim mở tại trang 1.',
+            changeKind: 'revision_request',
+            priority: 'high',
+            pageNos: [1],
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+            pinNos: [1],
+            openPinCount: 1,
+            resolvedPinCount: 0,
+            hasTaintedClientPin: true,
+          },
+        ],
+        deterministicTaskProposals: [
+          {
+            id: 'proposal-1',
+            title: 'Xử lý góp ý PRF-001 (#1)',
+            description: 'Rà soát ghim #1 tại trang 1.',
+            changeKind: 'revision_request',
+            priority: 'high',
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+            pinNos: [1],
+            unlinkedPinIds: ['01900000-0000-7000-8000-000000000831'],
+            pageNos: [1],
+            hasTaintedClientPin: true,
+            rationale: 'Ghim #1 từ khách hàng chưa liên kết công việc.',
+          },
+        ],
+        deterministicClientReplyDraft:
+          'Cảm ơn Quý khách đã gửi phản hồi cho bản duyệt PRF-001 (v1). Nhóm đã ghi nhận 1 ghim mở để rà soát.',
+        deterministicHighlights: ['Bản duyệt PRF-001 có 1 ghim mở từ khách hàng.'],
+      } satisfies ProjectProofAdvisorAgentInput);
+      expect(proofAdvisorRes.mode, `proofAdvisor ${c.id}`).toBe('deterministic');
+      expect(proofAdvisorRes.fallbackReason, `proofAdvisor reason ${c.id}`).toBe('refused');
+      expect(proofAdvisorRes.tainted, `proofAdvisor tainted ${c.id}`).toBe(true);
+      expect(proofAdvisorRes.humanApprovalRequired, `proofAdvisor approval ${c.id}`).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,
         format: 'csv',

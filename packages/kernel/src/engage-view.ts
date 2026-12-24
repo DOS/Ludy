@@ -3,10 +3,24 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { ORDER_ZNS_NOTICE_TYPES, WHATSAPP_TEMPLATE_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageCardKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType, type WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import {
+  CURRENCY_MINOR_UNITS,
+  DIRECT_ORDER_PROPOSAL_LINES_MAX,
+  ORDER_ZNS_NOTICE_TYPES,
+  QUOTE_DEFAULT_VAT,
+  WHATSAPP_TEMPLATE_NOTICE_TYPES,
+  ZALO_BROADCAST_MAX_RECIPIENTS,
+  isEngageCardKind,
+  markHiddenText,
+  resolveBookingTypeCreateInput,
+  type BookingTypeCreateProposal,
+  type EngageProposalView,
+  type OrderZnsNoticeType,
+  type WhatsAppTemplateNoticeType,
+} from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
-import type { QueryContext } from '@ludy/kernel-runtime';
-import { money } from '@ludy/l10n-vn';
+import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { canonicalPhoneKey, conversationShowsContact } from './parties.ts';
 import { resolvePartyWhatsAppConsents } from './whatsapp-consent.ts';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
@@ -87,6 +101,8 @@ export async function engageAboutOf(
       return quoteAbout(trx, orgId, p);
     case 'crm.quote.accept_approved':
       return quoteAcceptAbout(trx, orgId, p);
+    case 'crm.sales_order.create_direct_approved':
+      return salesOrderCreateDirectAbout(trx, orgId, p, query);
     case 'crm.order.shipment_create_approved':
       return orderShipmentAbout(trx, orgId, p);
     case 'crm.order.zns_notify_approved':
@@ -96,6 +112,8 @@ export async function engageAboutOf(
     case 'crm.sales_order.deliver_approved':
     case 'crm.sales_order.cancel_approved':
       return salesOrderAbout(trx, orgId, p);
+    case 'crm.custom_field.fill_approved':
+      return crmCustomFieldFillAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -425,6 +443,222 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   push(out, 'contact', row.contact);
   push(out, 'customerMessage', row.said, 600);
   push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : row.linked_by !== 'person' ? 'linked_by_app' : !row.after_send ? 'before_send' : 'ok');
+  return out;
+}
+
+const normalizeStockUnit = (value: string): string => value.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+const cleanPreviewText = (value: string, max: number): string => markHiddenText(value.slice(0, max)).slice(0, max);
+
+// Creating a direct sales order from an Inbox conversation (#12121, ADR-0051): shows the channel, customer,
+// cited message with deterministic citationState, line summary with server-resolved stock SKU/name/unit,
+// and server-computed total (never trusts AI totals or blind stockItemId labels).
+async function salesOrderCreateDirectAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+  query?: QueryContext['query'],
+): Promise<About> {
+  const out: About = [];
+  const conversationId = idOf(p.conversationId);
+  const messageId = idOf(p.messageId);
+  const payloadPartyId = idOf(p.partyId);
+  if (conversationId) {
+    const { rows } = await sql<{
+      channel: string | null;
+      provider: string | null;
+      contact: string | null;
+      party_name: string | null;
+      conv_party_id: string | null;
+      linked_by: string | null;
+      said: string | null;
+      direction: string | null;
+      msg_conv_id: string | null;
+      removed: boolean | null;
+      by_customer: boolean | null;
+      found: boolean | null;
+    }>`
+      SELECT cc.display_name AS channel,
+             cc.provider AS provider,
+             COALESCE(a.display_name, ci.display_name) AS contact,
+             pt.name AS party_name,
+             c.party_id AS conv_party_id,
+             c.party_linked_by AS linked_by,
+             m.body AS said,
+             m.direction AS direction,
+             m.conversation_id AS msg_conv_id,
+             (m.platform_removed_at IS NOT NULL) AS removed,
+             (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer,
+             (m.id IS NOT NULL) AS found
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
+      LEFT JOIN ludy_kernel.conversation_identity ci ON ci.org_id = c.org_id AND ci.id = c.identity_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = c.org_id AND pt.id = c.party_id
+      LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = c.org_id AND m.id = ${messageId ?? '00000000-0000-0000-0000-000000000000'}::uuid
+      LEFT JOIN ludy_kernel.conversation_identity a ON a.org_id = m.org_id AND a.id = m.author_identity_id
+      WHERE c.org_id = ${orgId}::uuid AND c.id = ${conversationId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
+      // Always show server-owned linked party or verified thread contact (never AI-supplied buyerName, which stays in fields).
+      push(out, 'party', row.party_name ?? row.contact);
+      if (!messageId || !row.found || row.msg_conv_id !== conversationId) {
+        push(out, 'citationState', 'missing');
+      } else {
+        push(out, 'customerMessage', row.said, 600);
+        const partyMismatch = Boolean(payloadPartyId && (!row.conv_party_id || payloadPartyId !== row.conv_party_id));
+        const state =
+          row.direction !== 'in' || row.removed || !row.by_customer
+            ? 'not_customer'
+            : partyMismatch
+              ? 'wrong_thread'
+              : row.conv_party_id && row.linked_by !== 'person'
+                ? 'linked_by_app'
+                : 'ok';
+        push(out, 'citationState', state);
+      }
+    }
+  }
+  const [tenant, quoteSetting] = await Promise.all([
+    trx.selectFrom('ludy_kernel.tenant').select(['base_currency', 'localization_pack']).where('org_id', '=', orgId).executeTakeFirst(),
+    trx.selectFrom('ludy_crm.quote_setting').select(['default_vat']).where('org_id', '=', orgId).executeTakeFirst(),
+  ]);
+  const currency = (typeof p.currency === 'string' && p.currency.trim() !== '' ? p.currency : (tenant?.base_currency ?? 'VND')).trim().toUpperCase();
+  const defaultVat = quoteSetting?.default_vat ?? (tenant?.localization_pack === 'global' ? '0%' : QUOTE_DEFAULT_VAT);
+  const minorUnits = CURRENCY_MINOR_UNITS[currency] ?? 0;
+  if (Array.isArray(p.lines)) {
+    const lineSummaries: string[] = [];
+    const pricedTotals: Array<{ amount: string; vatAmount: string }> = [];
+    let totalValid = p.lines.length <= DIRECT_ORDER_PROPOSAL_LINES_MAX;
+    const boundedLines = p.lines.slice(0, DIRECT_ORDER_PROPOSAL_LINES_MAX);
+    const requestedStockIds = [
+      ...new Set(
+        boundedLines
+          .filter(
+            (raw): raw is Record<string, unknown> =>
+              typeof raw === 'object' && raw !== null && (raw as Record<string, unknown>).kind === 'item',
+          )
+          .map((raw) => idOf(raw.stockItemId))
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+    type StockItemPreview = { id: string; legalEntityId: string; code: string; name: string; unit: string; active: boolean };
+    const stockById = new Map<string, StockItemPreview>();
+    if (query && requestedStockIds.length > 0) {
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .orderBy('is_default', 'desc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (entity) {
+        try {
+          const res = await query<StockItemPreview[]>('finance.stock_item.list', {
+            legalEntityId: entity.id,
+            includeInactive: false,
+            ids: requestedStockIds,
+          });
+          if (res.status === 'ok') {
+            for (const s of res.value) {
+              if (s.active && s.legalEntityId.toLowerCase() === entity.id.toLowerCase()) {
+                stockById.set(s.id.toLowerCase(), s);
+              }
+            }
+          }
+        } catch (error) {
+          if (
+            !(
+              error instanceof DomainError &&
+              (error.code === 'MODULE_OFF' || error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED')
+            )
+          ) {
+            throw error;
+          }
+        }
+      }
+    }
+    type OrderStockLinkPreview =
+      | { line: number; status: 'ok'; code: string; name: string; unit: string }
+      | { line: number; status: 'unit_mismatch'; code: string; name: string; unit: string; lineUnit: string }
+      | { line: number; status: 'invalid' };
+    const stockLinks: OrderStockLinkPreview[] = [];
+    for (let idx = 0; idx < boundedLines.length; idx += 1) {
+      const raw = boundedLines[idx];
+      if (typeof raw !== 'object' || raw === null) {
+        totalValid = false;
+        continue;
+      }
+      const item = raw as Record<string, unknown>;
+      const desc = typeof item.description === 'string' ? item.description.trim() : '';
+      if (!desc) {
+        totalValid = false;
+        continue;
+      }
+      let stockSuffix = '';
+      if (item.kind === 'item' && typeof item.stockItemId === 'string' && item.stockItemId.trim() !== '') {
+        const sid = idOf(item.stockItemId);
+        const resolved = sid ? stockById.get(sid) : undefined;
+        if (!resolved) {
+          stockLinks.push({ line: idx + 1, status: 'invalid' });
+          stockSuffix = ' [stock: invalid]';
+        } else {
+          const rawLineUnit = typeof item.unit === 'string' ? item.unit.trim() : '';
+          const code = cleanPreviewText(resolved.code, 60);
+          const name = cleanPreviewText(resolved.name, 100);
+          const unit = cleanPreviewText(resolved.unit, 32);
+          if (rawLineUnit !== '' && normalizeStockUnit(rawLineUnit) !== normalizeStockUnit(resolved.unit)) {
+            const lineUnit = cleanPreviewText(rawLineUnit, 32);
+            stockLinks.push({ line: idx + 1, status: 'unit_mismatch', code, name, unit, lineUnit });
+            stockSuffix = ` [${code} - ${name} (${unit} != ${lineUnit})]`;
+          } else {
+            stockLinks.push({ line: idx + 1, status: 'ok', code, name, unit });
+            stockSuffix = ` [${code} - ${name} (${unit})]`;
+          }
+        }
+      }
+      if (item.kind === 'item') {
+        if (typeof item.quantity !== 'string' || typeof item.unitPrice !== 'string') {
+          totalValid = false;
+          if (lineSummaries.length < 20) lineSummaries.push(`${desc}${stockSuffix}`);
+          continue;
+        }
+        const rate = normalizeVatRate(typeof item.vatRate === 'string' ? item.vatRate : defaultVat) ?? defaultVat;
+        const discount = typeof item.discountPercent === 'string' ? item.discountPercent : '0';
+        try {
+          const calc = computeLineTotals({
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            discountPercent: discount,
+            vatRate: rate,
+            minorUnits,
+          });
+          pricedTotals.push({ amount: calc.amount, vatAmount: calc.vatAmount });
+          if (lineSummaries.length < 20) {
+            lineSummaries.push(`${money(item.quantity).toFixed()} x ${desc} (${money(item.unitPrice).toFixed()} ${currency})${stockSuffix}`);
+          }
+        } catch {
+          totalValid = false;
+          if (lineSummaries.length < 20) lineSummaries.push(`${item.quantity} x ${desc}${stockSuffix}`);
+        }
+      } else if (lineSummaries.length < 20) {
+        lineSummaries.push(desc);
+      }
+    }
+    if (lineSummaries.length > 0) {
+      const overflow = p.lines.length > 20 ? `; (+${p.lines.length - 20})` : '';
+      push(out, 'orderItems', `${lineSummaries.join('; ')}${overflow}`, 600);
+    }
+    if (stockLinks.length > 0) {
+      push(out, 'orderStockLinks', JSON.stringify(stockLinks), VALUE_MAX);
+    }
+    if (totalValid && pricedTotals.length > 0) {
+      const sums = sumLineTotals(pricedTotals);
+      push(out, 'orderTotal', `${money(sums.total).toFixed()} ${currency}`);
+    }
+  }
   return out;
 }
 
@@ -1012,5 +1246,143 @@ async function zaloBroadcastAbout(trx: Transaction<Database>, orgId: string, p: 
   push(out, 'zaloBroadcastCost', `${cost.toFixed(2)} VND`);
   push(out, 'zaloBroadcastCap', `${cap.toFixed(2)} VND`);
   if (cooldownActive && nextAllowed) push(out, 'zaloBroadcastCooldown', nextAllowed.toISOString());
+  return out;
+}
+
+// Dy structured CRM custom field auto-fill proposal (#12122): resolves the target Contact, Company, or Deal name,
+// each proposed field's label, field type, PDPL data class, current value, warning flags (archived, entity mismatch,
+// human-verified lock, erased target), and citation so a human approves with full WYSIWYG context.
+async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const entityType = typeof p.entityType === 'string' ? p.entityType : null;
+  const entityId = idOf(p.entityId);
+  if (!entityType || !entityId) return [];
+  const out: About = [];
+  let targetErased = false;
+  if (entityType === 'deal') {
+    const { rows } = await sql<{ title: string | null }>`
+      SELECT title FROM ludy_crm.deal WHERE org_id = ${orgId}::uuid AND id = ${entityId}::uuid LIMIT 1`.execute(trx);
+    const dealRow = rows[0];
+    push(
+      out,
+      'customFieldTarget',
+      dealRow
+        ? dealRow.title
+          ? `deal: ${dealRow.title}`
+          : 'deal'
+        : 'deal [WARNING: target record not found]',
+    );
+  } else {
+    const { rows } = await sql<{ name: string | null; erased_at: Date | string | null }>`
+      SELECT name, erased_at FROM ludy_kernel.party WHERE org_id = ${orgId}::uuid AND id = ${entityId}::uuid LIMIT 1`.execute(trx);
+    const partyRow = rows[0];
+    if (partyRow?.name) push(out, 'party', partyRow.name);
+    targetErased = partyRow?.erased_at !== null && partyRow?.erased_at !== undefined;
+    const targetSuffix = !partyRow
+      ? ' [WARNING: target record not found]'
+      : targetErased
+        ? ' [WARNING: target party erased - approving will fail]'
+        : '';
+    push(out, 'customFieldTarget', `${entityType}${targetSuffix}`);
+  }
+  const entries = Array.isArray(p.values) ? p.values : [];
+  const fieldIds = entries
+    .map((e) => (e && typeof e === 'object' ? idOf((e as Record<string, unknown>).fieldId) : null))
+    .filter((id): id is string => id !== null);
+  if (fieldIds.length > 0) {
+    const { rows: defs } = await sql<{
+      id: string;
+      name: string;
+      field_type: string;
+      data_class: string;
+      entity_type: string;
+      archived_at: Date | string | null;
+      options: Array<{ key: string; label: string }> | null;
+    }>`
+      SELECT id, name, field_type, data_class, entity_type, archived_at, options
+      FROM ludy_crm.custom_field_definition
+      WHERE org_id = ${orgId}::uuid AND id = ANY(${fieldIds}::uuid[])`.execute(trx);
+    const { rows: existing } = await sql<{
+      field_id: string;
+      text_value: string | null;
+      numeric_value: string | null;
+      date_value: string | Date | null;
+      bool_value: boolean | null;
+      option_key: string | null;
+      human_verified_at: Date | string | null;
+    }>`
+      SELECT field_id, text_value, numeric_value, date_value, bool_value, option_key, human_verified_at
+      FROM ludy_crm.custom_field_value
+      WHERE org_id = ${orgId}::uuid
+        AND entity_type = ${entityType}
+        AND entity_id = ${entityId}::uuid
+        AND field_id = ANY(${fieldIds}::uuid[])`.execute(trx);
+    const defById = new Map(defs.map((d) => [d.id, d]));
+    const currentByFieldId = new Map<string, string>();
+    const humanVerifiedFieldIds = new Set<string>();
+    for (const row of existing) {
+      if (row.human_verified_at !== null && row.human_verified_at !== undefined) {
+        humanVerifiedFieldIds.add(row.field_id);
+      }
+      const def = defById.get(row.field_id);
+      let cur: string | null = null;
+      if (row.text_value !== null) cur = row.text_value;
+      else if (row.numeric_value !== null) {
+        const rawNum = String(row.numeric_value);
+        if (!rawNum.includes('.')) {
+          cur = rawNum;
+        } else {
+          const trimmed =
+            def?.field_type === 'number'
+              ? rawNum.slice(0, rawNum.indexOf('.'))
+              : rawNum.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+          cur = trimmed === '-0' ? '0' : trimmed;
+        }
+      } else if (row.date_value !== null) {
+        cur = row.date_value instanceof Date ? row.date_value.toISOString().slice(0, 10) : String(row.date_value).slice(0, 10);
+      } else if (row.bool_value !== null) cur = row.bool_value ? 'true' : 'false';
+      else if (row.option_key !== null) {
+        const opt = Array.isArray(def?.options) ? def.options.find((o) => o.key === row.option_key) : undefined;
+        cur = opt ? opt.label : row.option_key;
+      }
+      if (cur !== null) currentByFieldId.set(row.field_id, cur);
+    }
+    const summaryParts: string[] = [];
+    for (const raw of entries.slice(0, 10)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const fid = idOf(item.fieldId);
+      const def = fid ? defById.get(fid) : undefined;
+      const label = def?.name ?? fid ?? 'field';
+      const metaTags: string[] = [];
+      if (def) {
+        metaTags.push(`[${def.field_type}]`);
+        if (def.data_class === 'pii') metaTags.push('[PII]');
+      }
+      let val = typeof item.value === 'boolean' ? (item.value ? 'true' : 'false') : String(item.value ?? '');
+      if (def?.field_type === 'select' && typeof item.value === 'string' && Array.isArray(def.options)) {
+        const opt = def.options.find((o) => o.key === item.value);
+        if (opt) val = opt.label;
+      }
+      const cur = fid ? currentByFieldId.get(fid) : undefined;
+      const change = cur !== undefined ? `${cur} -> ${val}` : val;
+      const warnings: string[] = [];
+      if (!def) warnings.push('[WARNING: unknown field]');
+      if (def?.archived_at !== null && def?.archived_at !== undefined) warnings.push('[WARNING: archived field]');
+      if (def && def.entity_type !== entityType) warnings.push(`[WARNING: entity_type mismatch (${def.entity_type})]`);
+      if (fid && humanVerifiedFieldIds.has(fid)) warnings.push('[WARNING: already human-verified - approving will fail]');
+      if (targetErased) warnings.push('[WARNING: target party erased]');
+      const cite = typeof item.citation === 'string' ? item.citation.trim() : '';
+      const head = metaTags.length > 0 ? `${label} ${metaTags.join(' ')}` : label;
+      const warnSuffix = warnings.length > 0 ? ` ${warnings.join(' ')}` : '';
+      summaryParts.push(cite ? `${head}: ${change} ("${cite.slice(0, 80)}")${warnSuffix}` : `${head}: ${change}${warnSuffix}`);
+    }
+    if (summaryParts.length > 0) {
+      const MAX_SUMMARY = 7200;
+      const joined = summaryParts.join('\n');
+      const rendered = joined.length > MAX_SUMMARY ? `${joined.slice(0, MAX_SUMMARY - 3)}...` : joined;
+      push(out, 'customFieldUpdates', rendered, MAX_SUMMARY);
+    }
+  }
+  if (typeof p.reason === 'string' && p.reason.trim()) push(out, 'fillEvidence', p.reason, 240);
   return out;
 }

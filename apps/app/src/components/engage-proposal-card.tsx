@@ -31,13 +31,12 @@ function screenOf(
     const postId = fields.find((f) => f.key === "postId")?.value;
     return postId ? { to: "social", postId, label: "engageOpenPost" } : null;
   }
-  if (kind === "email.reply_suppress") {
+  if (kind === "email.reply_suppress" || kind === "crm.sales_order_create_direct") {
     const threadId = fields.find(
       (f) => f.key === "conversationId" && UUID_TEXT.test(f.value),
     )?.value;
-    return threadId
-      ? { to: "conversation", threadId, label: "engageOpenThread" }
-      : { to: "email", label: "engageOpenEmail" };
+    if (threadId) return { to: "conversation", threadId, label: "engageOpenThread" };
+    return kind === "email.reply_suppress" ? { to: "email", label: "engageOpenEmail" } : null;
   }
   if (kind.startsWith("email."))
     return { to: "email", label: "engageOpenEmail" };
@@ -67,8 +66,10 @@ const KIND_KEYS = [
   "crm_order_zns_notify",
   "crm_whatsapp_template_send",
   "crm_order_shipment_create",
+  "crm_sales_order_create_direct",
   "crm_sales_order_deliver",
   "crm_sales_order_cancel",
+  "crm_custom_field_fill",
   "social_post_submit",
   "social_variant_schedule",
   "social_occasion_pack_apply",
@@ -138,6 +139,15 @@ const FIELD_KEYS = [
   "recipientName",
   "recipientPhone",
   "recipientAddress",
+  "buyerName",
+  "buyerPhone",
+  "buyerAddress",
+  "buyerEmail",
+  "orderDate",
+  "dealId",
+  "currency",
+  "lines",
+  "citedMessageId",
   "toDistrictId",
   "toWardCode",
   "email",
@@ -170,6 +180,9 @@ const FIELD_KEYS = [
   "utmCampaign",
   "utmContent",
   "steps",
+  "entityType",
+  "entityId",
+  "values",
 ] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ["startsAt", "at", "slotAt", "due", "sendAt"] as const;
@@ -251,6 +264,11 @@ const ABOUT_KEYS = [
   "suppressionDetector",
   "itemFiguresCheck",
   "stockPromiseFlag",
+  "orderItems",
+  "orderTotal",
+  "orderStockLinks",
+  "customFieldTarget",
+  "customFieldUpdates",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]
@@ -387,6 +405,7 @@ const UUID_TEXT =
 const ABOUT_AMOUNT = /^(-?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?(?: (\(.*\)))?$/;
 const ABOUT_MONEY_LABELS = [
   "quoteTotal",
+  "orderTotal",
   "quotedFee",
   "launchBudget",
   "changeTo",
@@ -407,7 +426,8 @@ const BOOLEAN_FIELDS = [
 // A payload id is not shown when the about block already names the record it points to (by name, number or time); one the about block does not name stays, so the approver never loses what they approve.
 const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   conversationId: ["contact", "channel", "customerMessage"],
-  messageId: ["contact", "channel", "customerMessage", "targetComment"],
+  messageId: ["contact", "channel", "customerMessage", "targetComment", "citationState"],
+  citedMessageId: ["customerMessage", "citationState"],
   // A draft has no number yet, so the quote line may be missing; its state line is always there.
   quoteId: ["quote", "quoteStatus"],
   bookingId: ["guest", "eventType", "bookingTime"],
@@ -421,6 +441,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   assigneePositionId: ["assignee"],
   broadcastId: ["zaloBroadcastText", "zaloBroadcastCost"],
   campaignId: ["campaign"],
+  entityId: ["party", "customFieldTarget"],
   id: ["campaign", "sequenceName"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
@@ -465,6 +486,66 @@ export type EngageProposalClient = {
   coworker?: ProposalCoworkerKey | null | undefined;
 };
 
+type OrderStockLinkEntry =
+  | { line: number; status: "ok"; code: string; name: string; unit: string }
+  | {
+      line: number;
+      status: "unit_mismatch";
+      code: string;
+      name: string;
+      unit: string;
+      lineUnit: string;
+    }
+  | { line: number; status: "invalid" };
+
+function parseOrderStockLinks(raw: string | undefined): Map<number, OrderStockLinkEntry> {
+  const out = new Map<number, OrderStockLinkEntry>();
+  if (!raw) return out;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return out;
+    for (const entry of parsed) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const row = entry as Record<string, unknown>;
+      if (typeof row.line !== "number" || !Number.isInteger(row.line) || row.line < 1) continue;
+      if (
+        row.status === "ok" &&
+        typeof row.code === "string" &&
+        typeof row.name === "string" &&
+        typeof row.unit === "string"
+      ) {
+        out.set(row.line, {
+          line: row.line,
+          status: "ok",
+          code: row.code,
+          name: row.name,
+          unit: row.unit,
+        });
+      } else if (
+        row.status === "unit_mismatch" &&
+        typeof row.code === "string" &&
+        typeof row.name === "string" &&
+        typeof row.unit === "string" &&
+        typeof row.lineUnit === "string"
+      ) {
+        out.set(row.line, {
+          line: row.line,
+          status: "unit_mismatch",
+          code: row.code,
+          name: row.name,
+          unit: row.unit,
+          lineUnit: row.lineUnit,
+        });
+      } else if (row.status === "invalid") {
+        out.set(row.line, { line: row.line, status: "invalid" });
+      }
+    }
+  } catch {
+    return out;
+  }
+  return out;
+}
+
 export function EngageProposalCard({
   engage,
   kind,
@@ -491,8 +572,49 @@ export function EngageProposalCard({
     ABOUT_AMOUNT.exec(
       engage.about.find((a) => a.label === "launchBudget")?.value ?? "",
     )?.[2] ?? "VND";
+  const orderCurrency =
+    ABOUT_AMOUNT.exec(
+      engage.about.find((a) => a.label === "orderTotal")?.value ?? "",
+    )?.[2] ??
+    engage.fields.find((f) => f.key === "currency")?.value ??
+    "VND";
+  const orderStockLinksByLine = parseOrderStockLinks(
+    engage.about.find((a) => a.label === "orderStockLinks")?.value,
+  );
+  const hasOrderStockLinkIssue = (() => {
+    if (kindKey !== "crm_sales_order_create_direct" || status !== "pending") return false;
+    for (const link of orderStockLinksByLine.values()) {
+      if (link.status !== "ok") return true;
+    }
+    const linesField = engage.fields.find((f) => f.key === "lines")?.value;
+    if (!linesField) return false;
+    try {
+      const parsed: unknown = JSON.parse(linesField);
+      if (!Array.isArray(parsed)) return false;
+      for (let i = 0; i < parsed.length; i += 1) {
+        const entry = parsed[i];
+        if (typeof entry !== "object" || entry === null) continue;
+        const stockId = (entry as Record<string, unknown>).stockItemId;
+        if (typeof stockId === "string" && stockId.trim() !== "") {
+          const link = orderStockLinksByLine.get(i + 1);
+          if (!link || link.status !== "ok") return true;
+        }
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  })();
   const hiddenId = (f: { key: string; value: string }): boolean => {
     if (f.key === "detector" && aboutLabels.has("suppressionDetector"))
+      return true;
+    // Server-resolved customFieldUpdates shows field name, type, [PII] tag, value diff, warnings, and citation;
+    // hide raw JSON `values` (with raw field UUIDs) only when customFieldUpdates is present so no write is ever hidden.
+    if (
+      f.key === "values" &&
+      kindKey === "crm_custom_field_fill" &&
+      aboutLabels.has("customFieldUpdates")
+    )
       return true;
     if (f.key === "citedItemIds" && isIdList(f.value)) return true;
     if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key))
@@ -550,6 +672,48 @@ export function EngageProposalCard({
       return fmt.money(f.value, "VND");
     if (f.key === "dailyBudget" && DECIMAL_TEXT.test(f.value))
       return fmt.money(f.value, budgetCurrency);
+    if (f.key === "lines" && kindKey === "crm_sales_order_create_direct") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .map((entry, idx) => {
+              if (typeof entry !== "object" || entry === null) return String(entry);
+              const row = entry as Record<string, unknown>;
+              const desc = typeof row.description === "string" ? row.description : "";
+              if (row.kind === "text") return `• ${desc}`;
+              const qty = typeof row.quantity === "string" ? row.quantity : "";
+              const unit = typeof row.unit === "string" && row.unit.trim() !== "" ? ` ${row.unit.trim()}` : "";
+              const priceRaw = typeof row.unitPrice === "string" ? row.unitPrice : "";
+              const price = DECIMAL_TEXT.test(priceRaw) ? fmt.money(priceRaw, orderCurrency) : priceRaw;
+              const discount =
+                typeof row.discountPercent === "string" &&
+                row.discountPercent.trim() !== "" &&
+                !/^0+(?:\.0+)?$/.test(row.discountPercent.trim())
+                  ? ` (-${row.discountPercent.trim()}%)`
+                  : "";
+              const vat = typeof row.vatRate === "string" && row.vatRate.trim() !== "" ? ` · ${row.vatRate.trim()}` : "";
+              const hasStockId = typeof row.stockItemId === "string" && row.stockItemId.trim() !== "";
+              let stock = "";
+              if (hasStockId) {
+                const resolved = orderStockLinksByLine.get(idx + 1);
+                if (resolved?.status === "ok") {
+                  stock = ` · ${t("engageField.stockResolved", { sku: resolved.code, name: resolved.name, unit: resolved.unit })}`;
+                } else if (resolved?.status === "unit_mismatch") {
+                  stock = ` · ${t("engageField.stockUnitMismatch", { sku: resolved.code, name: resolved.name, stockUnit: resolved.unit, lineUnit: resolved.lineUnit })}`;
+                } else {
+                  stock = ` · ${t("engageField.stockUnresolved")}`;
+                }
+              }
+              const head = qty ? `${qty}${unit} × ${desc}` : desc;
+              return `${head}${price ? ` · ${price}` : ""}${discount}${vat}${stock}`;
+            })
+            .join("\n");
+        }
+      } catch {
+        // Fall through to raw stored string when payload is not valid JSON.
+      }
+    }
     if (
       (BOOLEAN_FIELDS as readonly string[]).includes(f.key) &&
       isBooleanText(f.value)
@@ -595,6 +759,7 @@ export function EngageProposalCard({
       a.label !== "contactEmailTrust" &&
       a.label !== "contactPhoneTrust" &&
       a.label !== "stockPromiseFlag" &&
+      a.label !== "orderStockLinks" &&
       !(
         a.label === "itemFiguresCheck" &&
         (a.value.startsWith("mismatch:") || a.value === "missing_source")
@@ -843,6 +1008,19 @@ export function EngageProposalCard({
         >
           <strong className="font-semibold">{t("engageWarning")}: </strong>
           {t("engageAboutValue.recipientMismatch")}
+        </p>
+      )}
+      {hasOrderStockLinkIssue && (
+        // One or more proposed lines reference an invalid, inactive, cross-entity, or unit-mismatched stock item (#12121).
+        <p
+          role="alert"
+          className="rounded-md border border-destructive/60 bg-destructive/10 p-3 text-sm text-foreground"
+          data-testid="engage-stock-link-warning"
+        >
+          <strong className="font-semibold text-destructive">
+            {t("engageRedFlag")}:{" "}
+          </strong>
+          {t("engageAboutValue.stockLinkWarning")}
         </p>
       )}
       {itemFlagged && (

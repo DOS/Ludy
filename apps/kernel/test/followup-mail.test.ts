@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The follow-up mail of a meeting (L3, #2590): rendered from the stored words and facts, every text escaped, in the meeting's language, with no link.
 import { describe, expect, it } from 'vitest';
-import { renderFollowupMail } from '../src/followup-mail.ts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { FOLLOWUP_OPTOUT_LINE, zEmailTransactionalFromInput } from '@ludy/kernel-contract';
+import { followupMailTemplate, renderFollowupMail } from '../src/followup-mail.ts';
+import { setInboundAuthservId } from '../src/inbound-authserv.ts';
+import type { MailTemplateInput } from '../src/mail-queue.ts';
 
 const MAIL = {
   lang: 'vi',
@@ -138,5 +143,134 @@ describe('renderFollowupMail', () => {
     expect(reverse.html).toContain('<html lang="en">');
     expect(reverse.html).toContain('<div lang="vi">');
     expect(reverse.text).toContain('Tóm tắt:\nChốt giá.');
+  });
+});
+
+describe('the opt-out line of the follow-up mail (#12178)', () => {
+  const NOTE = { style: 'personal_note', lang: 'vi', org: 'Công ty', batch: MAIL.batch, body: 'Cảm ơn bạn đã dành thời gian.' };
+  const BILINGUAL = { ...MAIL, secondary: { lang: 'en', facts: { summary: 'Quote agreed.', decisions: [], items: [] } } };
+
+  it('says that a reply stops the mail, in the mail\'s language, when a reply can reach the Inbox', () => {
+    const vi = renderFollowupMail(MAIL, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
+    expect(vi.text).toContain(`\n${FOLLOWUP_OPTOUT_LINE.vi}`);
+    expect(vi.html).toContain(escapeForHtml(FOLLOWUP_OPTOUT_LINE.vi));
+    expect(vi.text).not.toContain(FOLLOWUP_OPTOUT_LINE.en);
+    const en = renderFollowupMail({ ...MAIL, lang: 'en' }, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
+    expect(en.text).toContain(FOLLOWUP_OPTOUT_LINE.en);
+    expect(en.html).toContain(FOLLOWUP_OPTOUT_LINE.en);
+    expect(en.text).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+  });
+
+  it('prints it in the personal note too, and in both languages of a bilingual mail', () => {
+    const note = renderFollowupMail(NOTE, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
+    expect(note.text).toContain(FOLLOWUP_OPTOUT_LINE.vi);
+    expect(note.html).toContain(escapeForHtml(FOLLOWUP_OPTOUT_LINE.vi));
+    const both = renderFollowupMail(BILINGUAL, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
+    expect(both.text).toContain(FOLLOWUP_OPTOUT_LINE.vi);
+    expect(both.text).toContain(FOLLOWUP_OPTOUT_LINE.en);
+    expect(both.html).toContain(escapeForHtml(FOLLOWUP_OPTOUT_LINE.vi));
+    expect(both.html).toContain(`<span lang="en">${FOLLOWUP_OPTOUT_LINE.en}</span>`);
+  });
+
+  it('leaves it out when no reply can reach the Inbox, so the mail promises nothing that nothing reads', () => {
+    for (const mail of [MAIL, NOTE, BILINGUAL]) {
+      const out = renderFollowupMail(mail, { replyTo: null, brand: 'Ludy' });
+      expect(out.text).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+      expect(out.text).not.toContain(FOLLOWUP_OPTOUT_LINE.en);
+      expect(out.html).not.toContain(FOLLOWUP_OPTOUT_LINE.en);
+    }
+  });
+
+  it('leaves it out unless the caller says a stop can be applied, even with a Reply-To', () => {
+    for (const mail of [MAIL, NOTE, BILINGUAL]) {
+      for (const context of [{ replyTo: 'inbox@reply.test', brand: 'Ludy' }, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: false }, { replyTo: null, brand: 'Ludy', stopLine: true }]) {
+        const out = renderFollowupMail(mail, context);
+        expect(out.text + out.html).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+        expect(out.text + out.html).not.toContain(FOLLOWUP_OPTOUT_LINE.en);
+      }
+    }
+  });
+
+  it('prints it from the mail template only with a Reply-To AND a deployment that verifies senders (INBOUND_AUTHSERV_ID)', async () => {
+    const render = (conversationAddress: string | null) => followupMailTemplate.render({ subject: 'Tóm tắt', payload: MAIL, conversationAddress, brand: 'Ludy' } as unknown as Parameters<typeof followupMailTemplate.render>[0]);
+    try {
+      setInboundAuthservId(undefined);
+      expect((await render('inbox@reply.test'))?.text).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+      setInboundAuthservId('mx.in.test');
+      expect((await render('inbox@reply.test'))?.text).toContain(FOLLOWUP_OPTOUT_LINE.vi);
+      expect((await render(null))?.text).not.toContain(FOLLOWUP_OPTOUT_LINE.vi);
+    } finally {
+      setInboundAuthservId(undefined);
+    }
+  });
+
+  it('adds no link, no mailto, no token and no address: the line is words only', () => {
+    for (const mail of [MAIL, { ...MAIL, lang: 'en' }, NOTE, BILINGUAL]) {
+      const out = renderFollowupMail(mail, { replyTo: 'inbox@reply.test', brand: 'Ludy', stopLine: true });
+      expect(out.html).not.toContain('href=');
+      expect(out.html + out.text).not.toContain('mailto:');
+      expect(out.html + out.text).not.toMatch(/unsubscribe|https?:\/\//i);
+      // The Reply-To address is a header, never printed in the body.
+      expect(out.html + out.text).not.toContain('inbox@reply.test');
+    }
+  });
+});
+
+const escapeForHtml = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// (#12170) The From of the follow-up: the org's own verified sender domain when it has one, else nothing (the deployment's sender, as before).
+describe('followupMailTemplate: the org sender', () => {
+  const SENDER = { address: 'no-reply@example.com', name: 'Công ty A', domain: 'example.com', senderDomainId: '00000000-0000-4000-8000-0000000000d1', dkimSelector: 'ludy1' };
+  const input = (query?: MailTemplateInput['query']): MailTemplateInput => ({
+    orgId: '00000000-0000-4000-8000-0000000000a1',
+    messageId: '00000000-0000-4000-8000-0000000000b1',
+    subject: 'Cảm ơn buổi họp',
+    payload: MAIL,
+    publicUrl: 'https://ludy.test',
+    inboundAddress: null,
+    conversationAddress: 'inbox@reply.test',
+    brand: 'Ludy',
+    execute: async () => ({}) as never,
+    ...(query ? { query } : {}),
+  });
+  const FROM_KEYS = ['fromName', 'fromAddress', 'senderDomainId', 'dkimSelector'] as const;
+
+  it('sends from the verified domain with its DKIM selector, and changes nothing else of the mail', async () => {
+    const calls: Array<[string, unknown]> = [];
+    const out = await followupMailTemplate.render(input((async (name: string, args: unknown) => (calls.push([name, args]), { sender: SENDER })) as MailTemplateInput['query']));
+    const plain = await followupMailTemplate.render(input());
+    expect(calls).toEqual([['email.sender.transactional_from', {}]]);
+    expect(out).toMatchObject({ fromName: 'Công ty A', fromAddress: 'no-reply@example.com', senderDomainId: SENDER.senderDomainId, dkimSelector: 'ludy1', replyTo: 'inbox@reply.test' });
+    // The subject, the text, the html and the Reply-To are the same with and without the org's domain.
+    expect({ subject: out?.subject, text: out?.text, html: out?.html, replyTo: out?.replyTo }).toEqual({ subject: plain?.subject, text: plain?.text, html: plain?.html, replyTo: plain?.replyTo });
+  });
+
+  it('carries no From when the org has no verified domain, the module is not there, the read fails or the answer is not the shape', async () => {
+    const cases: Array<[string, MailTemplateInput['query'] | undefined]> = [
+      ['no verified domain', (async () => ({ sender: null })) as MailTemplateInput['query']],
+      ['no query function', undefined],
+      ['the read throws (the Email app is not installed)', (async () => { throw new Error('UNKNOWN_QUERY'); }) as MailTemplateInput['query']],
+      ['an answer that is not the shape', (async () => ({ sender: { address: 'x@example.com' } })) as MailTemplateInput['query']],
+      ['a null answer', (async () => null) as MailTemplateInput['query']],
+    ];
+    for (const [why, query] of cases) {
+      const out = await followupMailTemplate.render(input(query));
+      expect(out, why).not.toBeNull();
+      for (const key of FROM_KEYS) expect(out, `${why}: ${key}`).not.toHaveProperty(key);
+    }
+  });
+
+  it('is the only code of the kernel that reads it: no other mail source changes', () => {
+    const dir = fileURLToPath(new URL('../src/', import.meta.url));
+    const readers = (readdirSync(dir, { recursive: true, encoding: 'utf8' }) as string[])
+      .filter((f) => f.endsWith('.ts') && readFileSync(`${dir}${f}`, 'utf8').includes('email.sender.transactional_from'))
+      .map((f) => f.split('\\').join('/'));
+    expect(readers).toEqual(['followup-mail.ts']);
+  });
+
+  it('takes no input: the local part is not the caller to choose (the query reads nothing but the org)', () => {
+    expect(zEmailTransactionalFromInput.safeParse({}).success).toBe(true);
+    expect(zEmailTransactionalFromInput.safeParse({ localPart: 'ceo' }).success).toBe(false);
+    expect(zEmailTransactionalFromInput.safeParse({ domain: 'example.com' }).success).toBe(false);
   });
 });

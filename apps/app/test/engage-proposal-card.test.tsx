@@ -602,6 +602,7 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'crm.booking_zns_remind', view: { command: 'crm.booking.zns_remind_approved', about: about(['guest', 'Nguyễn Văn Khách']), fields: [f('bookingId', U(14))] } },
     { kind: 'crm.whatsapp_template_send', view: { command: 'crm.whatsapp.template_send_approved', about: about(['whatsappNoticeType', 'order_confirmation'], ['whatsappTemplate', 'Xác nhận đơn hàng'], ['whatsappCost', '400.00 VND'], ['whatsappConsent', 'proven:...003'], ['order', 'DH-2026-0001']), fields: [f('noticeType', 'order_confirmation'), f('orderId', U(15))] } },
     { kind: 'crm.order_shipment_create', view: { command: 'crm.order.shipment_create_approved', about: about(['order', 'DH-2026-0001'], ['quotedFee', '32832000.00 VND']), fields: [f('orderId', U(15)), f('shipmentId', U(16)), f('quotedFeeVnd', '32832000.00'), f('codAmountVnd', '1250000.00')] } },
+    { kind: 'crm.sales_order_create_direct', view: { command: 'crm.sales_order.create_direct_approved', about: about(['contact', 'Chị Lan'], ['channel', 'Zalo OA'], ['customerMessage', 'Chốt 2 áo thun size M 250k nhé'], ['citationState', 'ok'], ['orderItems', '2 × Áo thun trắng size M [AT-M - Áo thun trắng size M (cái)]'], ['orderStockLinks', JSON.stringify([{ line: 1, status: 'ok', code: 'AT-M', name: 'Áo thun trắng size M', unit: 'cái' }])], ['orderTotal', '550000.00 VND']), fields: [f('conversationId', U(39)), f('messageId', U(40)), f('buyerName', 'Chị Lan'), f('buyerPhone', '0912 345 678'), f('lines', JSON.stringify([{ kind: 'item', description: 'Áo thun trắng size M', unit: 'cái', quantity: '2', unitPrice: '250000', stockItemId: U(41) }]), true)] } },
     { kind: 'crm.sales_order_deliver', view: { command: 'crm.sales_order.deliver_approved', about: about(['order', 'DH-2026-0002']), fields: [f('orderId', U(17)), f('lineNo', '1')] } },
     { kind: 'crm.sales_order_cancel', view: { command: 'crm.sales_order.cancel_approved', about: about(['order', 'DH-2026-0002']), fields: [f('orderId', U(18)), f('reason', 'Khách đổi ý')] } },
     { kind: 'social.post_submit', view: { command: 'social.post.submit_approved', about: about(['post', 'Khuyến mãi tháng 12'], ['channels', 'Kênh thử']), fields: [f('postId', U(19)), f('variantIds', JSON.stringify([U(20), U(21)]))] } },
@@ -1021,5 +1022,136 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(engageApproveKey('email.sequence_create')).toBe('engageApprove.email_sequence_create');
     expect(engageApproveKey('email.sequence_pause')).toBe('engageApprove.email_sequence_pause');
     expect(engageApproveKey('email.campaign_pause')).toBe('engageApprove.email_campaign_pause');
+  });
+
+  it('renders CRM custom field fill proposal cards in VI and EN with [PII] + field type visibility, zero raw UUIDs, and raw fallback when about is absent (#12122)', () => {
+    const fieldId = '77777777-7777-4777-8777-777777777777';
+    const entityId = '88888888-8888-4888-8888-888888888888';
+    const fillView: EngageProposalView = {
+      command: 'crm.custom_field.fill_approved',
+      about: [
+        { label: 'party', value: 'Công ty TNHH Minh Khang' },
+        { label: 'customFieldTarget', value: 'contact' },
+        {
+          label: 'customFieldUpdates',
+          value: 'Số CCCD [text] [PII]: 079091001234 ("CCCD: 079091001234")\nNgành hàng [text]: F&B <script>alert(1)</script>',
+        },
+        { label: 'fillEvidence', value: 'Trích dẫn từ hội thoại khách hàng' },
+      ],
+      fields: [
+        { key: 'entityType', value: 'contact', long: false },
+        { key: 'entityId', value: entityId, long: false },
+        { key: 'values', value: JSON.stringify([{ fieldId, value: 'F&B' }]), long: true },
+      ],
+    };
+
+    const viHtml = render('vi', 'pending', fillView, 'crm.custom_field_fill');
+    expect(viHtml).toContain('Điền các trường tùy chỉnh còn trống cho bản ghi CRM từ nguồn trích dẫn');
+    expect(viHtml).toContain('Công ty TNHH Minh Khang');
+    expect(viHtml).toContain('Bản ghi CRM mục tiêu');
+    expect(viHtml).toContain('Giá trị trường tùy chỉnh sẽ điền');
+    expect(viHtml).toContain('[text] [PII]');
+    expect(viHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(viHtml).not.toContain('<script>');
+    expect(viHtml).not.toContain('Hỏi Dy');
+    // Raw UUIDs (entityId and fieldId inside raw JSON values) are suppressed once server-resolved about labels are present.
+    expect(viHtml).not.toContain(entityId);
+    expect(viHtml).not.toContain(fieldId);
+
+    const enHtml = render('en', 'pending', fillView, 'crm.custom_field_fill');
+    expect(enHtml).toContain('Fill empty CRM custom fields from cited sources');
+    expect(enHtml).toContain('Target CRM record');
+    expect(enHtml).toContain('Custom field values to fill');
+    expect(enHtml).toContain('[text] [PII]');
+    expect(enHtml).not.toContain(entityId);
+    expect(enHtml).not.toContain(fieldId);
+    expect(engageApproveKey('crm.custom_field_fill')).toBe('engageApprove.crm_custom_field_fill');
+
+    // Fallback: when customFieldUpdates/target about are absent, raw values and entityId stay visible so no write is ever hidden.
+    const fallbackView: EngageProposalView = {
+      command: 'crm.custom_field.fill_approved',
+      about: [],
+      fields: fillView.fields,
+    };
+    const fallbackHtml = render('en', 'pending', fallbackView, 'crm.custom_field_fill');
+    expect(fallbackHtml).toContain(entityId);
+    expect(fallbackHtml).toContain(fieldId);
+  });
+
+  it('shows server-resolved SKU/name/unit for direct order stock links and warns on invalid or unit-mismatched links (#12121)', () => {
+    const stockId = '6f1c0000-0000-4000-8000-000000000099';
+    const baseFields = [
+      { key: 'conversationId', value: '6f1c0000-0000-4000-8000-000000000091', long: false },
+      { key: 'messageId', value: '6f1c0000-0000-4000-8000-000000000092', long: false },
+      {
+        key: 'lines',
+        value: JSON.stringify([
+          { kind: 'item', description: 'Áo thun cơ bản', unit: 'cái', quantity: '2', unitPrice: '100000', stockItemId: stockId },
+        ]),
+        long: true,
+      },
+    ];
+    const baseAbout: EngageProposalView['about'] = [
+      { label: 'party', value: 'Chị Lan' },
+      { label: 'channel', value: 'zalo_oa: Zalo OA' },
+      { label: 'customerMessage', value: 'Chốt 2 áo thun nhé' },
+      { label: 'citationState', value: 'ok' },
+      { label: 'orderTotal', value: '220000 VND' },
+    ];
+
+    // Resolved link renders exact server-owned SKU, name, and unit (never a generic "Linked to stock" badge or raw UUID).
+    const okView: EngageProposalView = {
+      command: 'crm.sales_order.create_direct_approved',
+      about: [
+        ...baseAbout,
+        { label: 'orderStockLinks', value: JSON.stringify([{ line: 1, status: 'ok', code: 'SKU-EXP-99', name: 'Áo khoác da cao cấp', unit: 'cái' }]) },
+      ],
+      fields: baseFields,
+    };
+    const okVi = render('vi', 'pending', okView, 'crm.sales_order_create_direct');
+    expect(okVi).toContain('Kho: SKU-EXP-99 - Áo khoác da cao cấp (cái)');
+    expect(okVi).not.toContain('Liên kết kho');
+    expect(okVi).not.toContain(stockId);
+    expect(okVi).not.toContain('data-testid="engage-stock-link-warning"');
+    const okEn = render('en', 'pending', okView, 'crm.sales_order_create_direct');
+    expect(okEn).toContain('Stock: SKU-EXP-99 - Áo khoác da cao cấp (cái)');
+    expect(okEn).not.toContain('Linked to stock');
+    expect(okEn).not.toContain(stockId);
+    expect(okEn).not.toContain('data-testid="engage-stock-link-warning"');
+
+    // Unit mismatch renders SKU, name, both units, and an explicit pending alert banner.
+    const mismatchView: EngageProposalView = {
+      command: 'crm.sales_order.create_direct_approved',
+      about: [
+        ...baseAbout,
+        { label: 'orderStockLinks', value: JSON.stringify([{ line: 1, status: 'unit_mismatch', code: 'CF-500', name: 'Cà phê 500g', unit: 'gói', lineUnit: 'hộp' }]) },
+      ],
+      fields: baseFields,
+    };
+    const mismatchVi = render('vi', 'pending', mismatchView, 'crm.sales_order_create_direct');
+    expect(mismatchVi).toContain('Lệch đơn vị kho: CF-500 - Cà phê 500g (kho: gói, dòng: hộp)');
+    expect(mismatchVi).toContain('data-testid="engage-stock-link-warning"');
+    const mismatchEn = render('en', 'pending', mismatchView, 'crm.sales_order_create_direct');
+    expect(mismatchEn).toContain('Stock unit mismatch: CF-500 - Cà phê 500g (stock: gói, line: hộp)');
+    expect(mismatchEn).toContain('data-testid="engage-stock-link-warning"');
+
+    // Missing or invalid orderStockLinks fails closed with an explicit warning (never hides a bad stockItemId).
+    const invalidView: EngageProposalView = {
+      command: 'crm.sales_order.create_direct_approved',
+      about: [...baseAbout, { label: 'orderStockLinks', value: JSON.stringify([{ line: 1, status: 'invalid' }]) }],
+      fields: baseFields,
+    };
+    expect(render('vi', 'pending', invalidView, 'crm.sales_order_create_direct')).toContain('Cảnh báo: mặt hàng kho liên kết không hợp lệ');
+    expect(render('vi', 'pending', invalidView, 'crm.sales_order_create_direct')).toContain('data-testid="engage-stock-link-warning"');
+    expect(render('en', 'pending', invalidView, 'crm.sales_order_create_direct')).toContain('Warning: linked stock item not found or invalid');
+    expect(render('en', 'pending', invalidView, 'crm.sales_order_create_direct')).toContain('data-testid="engage-stock-link-warning"');
+
+    const missingAboutView: EngageProposalView = {
+      command: 'crm.sales_order.create_direct_approved',
+      about: baseAbout,
+      fields: baseFields,
+    };
+    expect(render('en', 'pending', missingAboutView, 'crm.sales_order_create_direct')).toContain('Warning: linked stock item not found or invalid');
+    expect(render('en', 'pending', missingAboutView, 'crm.sales_order_create_direct')).toContain('data-testid="engage-stock-link-warning"');
   });
 });

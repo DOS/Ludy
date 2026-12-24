@@ -23,6 +23,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { countUnsentFollowupMails, dropFollowupPayloads, lockDyBundleMeeting, lockFollowup } from './followup-erase.ts';
+import { composedLabel } from './label-compose.ts';
 import { flagsAfterEdit } from './results.ts';
 import { dayText, vnDay } from './retention.ts';
 import { ROLES, clockNow, openMeeting, userOf } from './transcript.ts';
@@ -1039,7 +1040,8 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // another label of the meeting by the table's unique index (the same text in any case) is simply not put back twice.
     if (labelGroups.size > 0) {
       const ids = [...labelGroups.keys()].sort();
-      const labels = ids.map((id) => redactedByKey.get(`label:${id}`)!);
+      // Stored composed (NFC) like every label row: the filter of the search compares it with the text a member types (#12250).
+      const labels = ids.map((id) => composedLabel(redactedByKey.get(`label:${id}`)!));
       const createdAts = ids.map((id) => (labelMap.get(id) as TakenLabel).created_at);
       await sql`
         INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by, created_at)

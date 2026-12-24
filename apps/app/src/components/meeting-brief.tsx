@@ -84,10 +84,9 @@ function isValidIsoDay(value: string): boolean {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const probe = new Date(0);
-  probe.setUTCFullYear(year, month - 1, day);
-  probe.setUTCHours(0, 0, 0, 0);
+  // A year before 100 is refused outright, as the open-actions filters do: Date.UTC reads 0-99 as 1900-1999, so no meeting names such a day.
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
   return (
     Number.isFinite(probe.getTime()) &&
     probe.getUTCFullYear() === year &&
@@ -838,7 +837,7 @@ function Facts({
           <h3 className="text-xs font-medium text-muted-foreground">{customerName !== '' ? t('deals', { name: customerName }) : t('dealsNoName')}</h3>
           <ol className="space-y-1">
             {deals.map((line, index) => {
-              const deal = facts.deals[index];
+              const deal = facts.deals?.[index];
               if (!deal) return null;
               const dealTitle = sanitizeBriefInlineText(deal.title);
               const dealStage = sanitizeBriefInlineText(deal.stage);

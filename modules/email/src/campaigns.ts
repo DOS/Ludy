@@ -634,6 +634,8 @@ async function computeEstimatedEligibleCount(
       .select('to_hash')
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', 'in', uniqueHashes)
+      // A follow-up email stop (scope `followup`, #12178) is no bar to a campaign (#12195): only `all`, `marketing` and a scope not known here block.
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
     for (const s of sups) suppressed.add(s.to_hash);
@@ -3078,6 +3080,7 @@ export const emailCampaignDispatch = defineCommand({
               FROM ludy_kernel.mail_suppression
              WHERE org_id = ${ctx.orgId}::uuid
                AND to_hash = ANY(${uniqueCandidateHashes}::text[])
+               AND scope <> 'followup'
                AND lifted_at IS NULL`.execute(ctx.trx);
           for (const s of sups) activeSuppressed.add(s.to_hash);
         }
@@ -3380,6 +3383,7 @@ export const emailCampaignDispatch = defineCommand({
         .select('to_hash')
         .where('org_id', '=', ctx.orgId)
         .where('to_hash', 'in', uniqueHashes)
+        .where('scope', '<>', 'followup')
         .where('lifted_at', 'is', null)
         .execute();
       for (const sr of supRows) {
@@ -4313,6 +4317,7 @@ export const emailWelcomeEnqueue = defineCommand({
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', '=', hash)
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .limit(1)
       .executeTakeFirst();

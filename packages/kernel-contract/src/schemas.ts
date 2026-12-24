@@ -1204,6 +1204,11 @@ export const zEngageProposalAbout = z.object({
     'suppressionDetector',
     'itemFiguresCheck',
     'stockPromiseFlag',
+    'orderItems',
+    'orderTotal',
+    'orderStockLinks',
+    'customFieldTarget',
+    'customFieldUpdates',
   ]),
   value: z.string(),
 });
@@ -1240,6 +1245,7 @@ export const zInboxAdvanceRequestPreview = z.object({
   currency: zBaseCurrency,
   payoutAccount: zAccountCode,
   purpose: z.string().min(1).max(500),
+  regime: z.string().min(1).max(40).optional(),
 });
 export type InboxAdvanceRequestPreview = z.infer<typeof zInboxAdvanceRequestPreview>;
 
@@ -1255,6 +1261,7 @@ export const zInboxAdvanceRefundPreview = z.object({
   currency: zBaseCurrency,
   receiptAccount: zAccountCode,
   note: z.string().min(1).max(300),
+  regime: z.string().min(1).max(40).optional(),
 });
 export type InboxAdvanceRefundPreview = z.infer<typeof zInboxAdvanceRefundPreview>;
 
@@ -1289,6 +1296,7 @@ export const zInboxExpenseClaimPreview = z.object({
   acknowledgeNonCashVatRisk: z.boolean(),
   lyFlags: z.array(zInboxExpenseClaimLyFlag),
   lineCount: z.number().int().min(1).max(50),
+  regime: z.string().min(1).max(40).optional(),
 });
 export type InboxExpenseClaimPreview = z.infer<typeof zInboxExpenseClaimPreview>;
 

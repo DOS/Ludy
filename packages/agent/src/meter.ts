@@ -32,6 +32,8 @@ export const AI_FEATURES = {
   'social.label_suggest': 'social',
   // Uy operational coworker Inbox response-time bottleneck & workload imbalance digest + human-approved routing proposals (#12124, Wave D4): strictly PII-free aliases & aggregate counts, zero DB writes.
   'social.inbox_bottleneck_digest': 'social',
+  // Uy operational coworker one-page campaign landing page copy draft (#12123): structured headline/benefits/offer/FAQ/CTA tainted draft, zero DB writes, human approves before Publish.
+  'social.landing_page_draft': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
@@ -185,6 +187,8 @@ export const AI_FEATURES = {
   'crm.company_rank': 'crm',
   // The sales coworker's proposal for the lines of a quote (#2698): from the deal, what the customer wrote and the earlier quotes to them; a price no source holds stays empty, and a person applies each line.
   'crm.quote_suggest': 'crm',
+  // Dy's tainted direct sales-order draft extracted from an Inbox chat conversation (Wave D1, #12121): read-only, grounded in customer words, earlier lines, presets, and active stock catalog; human reviews and submits.
+  'crm.chat_order_suggest': 'crm',
   // The sales coworker's lead-in and closing of a follow-up message about a quiet deal or an unanswered quote (#3101): told none of the facts (the name, the quote, the total, the link and the days are
   // composed by code), and its words are refused when they hold a figure, a link or a name; a person reads, edits and sends the message.
   'crm.followup_draft': 'crm',
@@ -207,6 +211,9 @@ export const AI_FEATURES = {
   'crm.company_dossier': 'crm',
   // Event-driven Dy pre-staged action bundle (#9313): stages deal note + next step, reply draft, and proposed task for 1-click human approval; never auto-writes or auto-sends.
   'crm.dy_bundle': 'crm',
+  // Dy's structured auto-fill suggestions for CRM custom fields on Contacts, Companies, and Deals (#12122, Wave D2):
+  // reads bounded recent context snippets fenced per ADR-0018, strictly validates types/options/citations, skips human-verified fields, never writes to DB.
+  'crm.custom_fields_fill_suggest': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.
   'meetings.transcribe': 'meetings',
   // The recorder's Vy summarizing one meeting (#2580, M6 part B2): one call over the transcript, the member waiting for it, through their own meter.
@@ -312,6 +319,8 @@ export const AI_FEATURES = {
   'projects.boq_advisor': 'projects',
   // Vy's on-demand Warranty Coverage, Dispatch & Out-of-Warranty Quote Advisor (#11969, Wave 37C Slice 3): read-only, manager-gated, PII-stripped defect/warranty/candidate inputs, <<< >>> fenced untrusted/tainted portal text, closed-enum + server-side allowlist ID intersection + scaled-4 decimal math verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.warranty_advisor': 'projects',
+  // Vy's on-demand Proof Feedback Consolidation & Change-List Proposal Advisor (#12230, Wave 38A Slice 3): read-only, manager-gated, PII-stripped proof/revision/pin inputs, <<< >>> fenced untrusted/tainted client pin text, closed-enum + server-side pinId allowlist intersection & count rehydration verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.proof_advisor': 'projects',
   // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.import_assist': 'projects',
   // Vy's on-demand Mobile Voice-to-Task Structuring (#11627, Wave 36D Slice 2): read-only, <<< >>> fenced spoken transcript and caller-scoped writable project/list names, strict allowlist UUID intersection, viewer zero-spend, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.

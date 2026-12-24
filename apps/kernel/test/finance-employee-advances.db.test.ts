@@ -1311,4 +1311,159 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     expect(finalRefund.advance.remainingAmount).toBe('0');
     expect(Number(await balance141(o, o.employeePartyId))).toBe(0);
   });
+
+  it('supports end-to-end US GAAP (USD) advance disbursement, refund, and expense claim on 1000/1010/1130/1150/6200 (#12202)', async () => {
+    const owner = await identity('us-owner');
+    const { orgId } = await createOrg(rt, asMfa(owner), `US Advances ${randomUUID().slice(0, 6)}`, randomUUID(), 'team', {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+    const adminUser = await identity('us-admin');
+    const member = await identity('us-member');
+    const employeePartyId = randomUUID();
+    await admin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')", [
+        orgId,
+        adminUser,
+        member,
+      ]);
+      await c.query(
+        "INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'Alex Rivera')",
+        [orgId, employeePartyId],
+      );
+    });
+    const entity = await admin(async (c) =>
+      (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]
+        ?.id as string,
+    );
+    const o: Org = { orgId, owner, adminUser, member, entity, employeePartyId };
+
+    await rt.execute(
+      'finance.books.configure_global',
+      { regime: 'us_gaap', fiscalYearEndMonth: 12 },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const balance1130 = async () =>
+      admin(async (c) => {
+        const { rows } = await c.query<{ bal: string }>(
+          `SELECT coalesce(sum(debit) - sum(credit), 0)::text AS bal
+           FROM ludy_finance.journal_line
+           WHERE org_id = $1 AND legal_entity_id = $2 AND account_code = '1130' AND party_id = $3`,
+          [orgId, entity, employeePartyId],
+        );
+        return rows[0]?.bal ?? '0';
+      });
+
+    // Rejects VN payout account 1111 on US GAAP books
+    await expect(
+      rt.execute(
+        'finance.advance_request.create',
+        {
+          partyId: employeePartyId,
+          advanceDate: '2026-10-01',
+          amount: '500.50',
+          payoutAccount: '1111',
+          purpose: 'Wrong chart account',
+        },
+        { actor: asMfa(member), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'ADVANCE_INVALID' });
+
+    // 1. Create and approve a USD advance on bank account 1010 -> Dr 1130 / Cr 1010
+    const adv = await rt.execute<EmployeeAdvanceView>(
+      'finance.advance_request.create',
+      {
+        partyId: employeePartyId,
+        advanceDate: '2026-10-01',
+        dueDate: '2026-10-20',
+        amount: '500.50',
+        payoutAccount: '1010',
+        purpose: 'Client travel advance',
+      },
+      { actor: asMfa(member), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(adv.currency).toBe('USD');
+    expect(adv.amount).toBe('500.5');
+
+    await requestAndApprove(o, 'finance.advance_request.approve', { advanceId: adv.id });
+    expect(Number(await balance1130())).toBeCloseTo(500.5, 4);
+
+    // 2. Partial cash refund on 1000 -> Dr 1000 / Cr 1130
+    const refunded = (await requestAndApprove(o, 'finance.advance_request.refund_approve', {
+      advanceId: adv.id,
+      refundDate: '2026-10-05',
+      amount: '100.25',
+      receiptAccount: '1000',
+      note: 'Returned unused cash',
+    })) as { advance: EmployeeAdvanceView };
+    expect(refunded.advance.status).toBe('partially_settled');
+    expect(refunded.advance.remainingAmount).toBe('400.25');
+    expect(Number(await balance1130())).toBeCloseTo(400.25, 4);
+
+    // 3. Expense claim settlement with international expense (6200) + input tax (1150) + refund_now on 1010
+    const claim = await rt.execute<ExpenseClaimDetailView>(
+      'finance.expense_claim.create',
+      {
+        partyId: employeePartyId,
+        kind: 'advance_settlement',
+        advanceId: adv.id,
+        claimDate: '2026-10-10',
+        title: 'Client travel settlement',
+        deltaMode: 'refund_now',
+        payoutAccount: '1010',
+        lines: [
+          {
+            expenseDate: '2026-10-08',
+            description: 'Hotel and flights',
+            expenseAccount: '6200',
+            amountNet: '300.00',
+            vatAmount: '25.50',
+            vatDeductible: true,
+            paymentMethod: 'cash',
+            invoiceNumber: 'INV-US-1001',
+          },
+        ],
+      },
+      { actor: asMfa(member), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(claim.hasVatNonCashRisk).toBe(false);
+    expect(claim.totalAmount).toBe('325.5');
+    expect(claim.deltaAmount).toBe('-74.75');
+
+    await requestAndApprove(o, 'finance.expense_claim.approve', { claimId: claim.id });
+    expect(Number(await balance1130())).toBeCloseTo(0, 4);
+
+    // 4. Direct reimbursement in USD on 6200 / 1010
+    const direct = await rt.execute<ExpenseClaimDetailView>(
+      'finance.expense_claim.create',
+      {
+        partyId: employeePartyId,
+        kind: 'direct_reimbursement',
+        claimDate: '2026-10-12',
+        title: 'SaaS conference pass',
+        deltaMode: 'payout_now',
+        payoutAccount: '1010',
+        lines: [
+          {
+            expenseDate: '2026-10-11',
+            description: 'Conference ticket',
+            expenseAccount: '6200',
+            amountNet: '199.95',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'bank',
+          },
+        ],
+      },
+      { actor: asMfa(member), orgId, idempotencyKey: randomUUID() },
+    );
+    const approvedDirect = (await requestAndApprove(o, 'finance.expense_claim.approve', { claimId: direct.id })) as {
+      claim: ExpenseClaimDetailView;
+      deltaVoucherId: string | null;
+    };
+    expect(approvedDirect.claim.status).toBe('approved');
+    expect(approvedDirect.deltaVoucherId).toBeTruthy();
+  });
 });

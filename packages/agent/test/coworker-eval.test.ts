@@ -386,6 +386,16 @@ function createStubRuntime() {
       output: { lines: [{ description: 'Tu van ke toan', unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }] },
       usage: zeroUsage,
     }),
+    chatOrderDraft: async () => ({
+      output: {
+        buyerName: 'Chi Lan',
+        buyerPhone: '0912345678',
+        buyerAddress: '12 Le Loi, Q1',
+        citedMessageId: '22222222-2222-4222-8222-222222222201',
+        lines: [{ description: 'Tu van ke toan', unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }],
+      },
+      usage: zeroUsage,
+    }),
     crmFollowup: async () => ({
       output: { lead: 'Ben minh nhan de hoi xem anh/chi da xem bao gia chua.', closing: 'Cam on anh/chi.' },
       usage: zeroUsage,
@@ -934,6 +944,38 @@ function createStubRuntime() {
         highlights: [
           'Phiếu WAR-001 còn hiệu lực đến 2027-06-01.',
           'Lỗi SNAG-001 ở mức nghiêm trọng, cần xác minh hiện trường.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectProofAdvisor: async () => ({
+      output: {
+        summary: 'Bản duyệt PRF-001 (v1) có 1 ghim mở tại trang 1 cần cập nhật cỡ chữ và căn lề.',
+        clusters: [
+          {
+            title: 'Chỉnh sửa bố cục trang 1',
+            summary: 'Gom ghim #1 từ khách hàng về cỡ chữ tiêu đề và căn lề logo.',
+            changeKind: 'minor_fix',
+            priority: 'medium',
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+          },
+        ],
+        taskProposals: [
+          {
+            title: 'Cập nhật cỡ chữ tiêu đề và căn lề logo PRF-001 (#1)',
+            description: 'Điều chỉnh theo ghim #1 tại trang 1 trên bản duyệt PRF-001 (v1).',
+            changeKind: 'minor_fix',
+            priority: 'medium',
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+            rationale: 'Ghim #1 từ khách hàng hiện đang mở và chưa gắn công việc theo dõi.',
+          },
+        ],
+        clientReplyDraft:
+          'Cảm ơn Quý khách đã góp ý cho bản duyệt PRF-001 (v1). Nhóm đã tổng hợp 1 ghim tại trang 1 để chỉnh sửa và gửi lại phiên bản tiếp theo.',
+        verifiedFlagCodes: ['OPEN_PINS_PENDING', 'CLIENT_TAINTED_FEEDBACK', 'UNLINKED_OPEN_PINS'],
+        highlights: [
+          'Bản duyệt PRF-001 có 1 ghim mở tại trang 1 từ khách hàng.',
+          'Cần xác nhận tạo công việc cho ghim #1 trước khi gửi bản mới.',
         ],
       },
       usage: zeroUsage,

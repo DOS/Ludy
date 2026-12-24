@@ -228,10 +228,10 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/portal/proof/file': { app: 'projects', gate: 'sql', why: '#12078 (Wave 38A Slice 1, graduated from Step 0 #12051: ludy_projects.public_page_org + runtime.appEntitled + portal_proof_file gate org_app_on + entitlement -> opaque 404)' },
   '/api/projects/portal/proof/pin': { app: 'projects', gate: 'sql', why: '#12078 (Wave 38A Slice 1, graduated from Step 0 #12051: ludy_projects.public_page_org + runtime.appEntitled + portal_proof_pin_create gate org_app_on + entitlement -> opaque 404)' },
   '/api/projects/portal/proof/decide': { app: 'projects', gate: 'sql', why: '#12078 (Wave 38A Slice 1, graduated from Step 0 #12051: ludy_projects.public_page_org + runtime.appEntitled + portal_proof_decide gate org_app_on + entitlement -> opaque 404)' },
-  // #12123 (Wave D3 Step 0): pending Step 1 PR moves these 3 campaign landing page routes from 'pending' to 'sql'.
-  '/p/:slug': { app: 'social', gate: 'pending', why: '#12123 (Wave D3 Step 0: ludy_social.public_page_org + runtime.appEntitled + landing_page_view gate org_app_on + entitlement -> opaque 404)' },
-  '/p/:slug/submit': { app: 'social', gate: 'pending', why: '#12123 (Wave D3 Step 0: ludy_social.public_page_org + runtime.appEntitled + landing_page_submit gate org_app_on + entitlement -> opaque 404)' },
-  '/p/:slug/img/:file': { app: 'social', gate: 'pending', why: '#12123 (Wave D3 Step 0: ludy_social.public_page_org + runtime.appEntitled + landing_page_file gate org_app_on + entitlement -> opaque 404)' },
+  // #12123 (Wave D3, graduated from Step 0 #12131): public campaign landing page routes gated via publicPageAllowed + SQL definers.
+  '/p/:slug': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_view gate org_app_on + entitlement -> opaque 404)' },
+  '/p/:slug/submit': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_submit gate org_app_on + entitlement -> opaque 404)' },
+  '/p/:slug/img/:file': { app: 'social', gate: 'sql', why: '#12123 (Wave D3: ludy_social.public_page_org + runtime.appEntitled + landing_page_file gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

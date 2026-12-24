@@ -149,7 +149,7 @@ case "$url" in
     fi
     ;;
   */assets/theme-boot.js) body='document.documentElement.dataset.theme="light";' ;;
-  */assets/index-abc123.js)
+  */assets/index-abc123.js | */assets/h/index-abc123.js)
     if [ -n "${STUB_APP_SWITCH_ON:-}" ] && [ -n "${STUB_APP_BUNDLE_NEXT:-}" ]; then
       hits=0
       if [ -f "$STUB_LOG.bundle_hits" ]; then hits="$(cat "$STUB_LOG.bundle_hits")"; fi
@@ -160,7 +160,7 @@ case "$url" in
       body="${STUB_APP_BUNDLE_JS:-console.log(1)}"
     fi
     ;;
-  */assets/router-xyz.js)
+  */assets/router-xyz.js | */assets/h/router-xyz.js)
     if [ -n "${STUB_APP_ROUTER_JS:-}" ]; then body="$STUB_APP_ROUTER_JS"; else status=404; fi
     ;;
   */auth/v1/token\?grant_type=password)

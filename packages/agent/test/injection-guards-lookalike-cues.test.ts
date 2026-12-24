@@ -104,6 +104,29 @@ describe('honest text with the hook letters of Hausa and Fula does not over-read
   });
 });
 
+describe('honest text with marks, look-alike letters, brackets and tags does not over-read (#12152)', () => {
+  // The markup reading after the look-alikes are mapped (#12152) folds a span only when its bare form is one of the closed cue shapes, so a Vietnamese or Russian line with brackets, tags and look-alike letters keeps its marks and is unread.
+  const LINES = [
+    '[Ý kiến] của Cô Lan về hợp đồng',
+    '[ghi sổ] cuộc họp ngày mai với Сергей',
+    '<tư vấn> khách Ромашка',
+    '<họp-abc123> Привет, это отчет о встрече',
+    'Họp về sản phẩm Лада Веста [Ý kiến của anh Sơn]',
+    '[Nội dung] Chúng tôi sẽ gửi báo giá cho ООО «Ромашка» trước thứ sáu',
+    'Quản trị: Админ đã duyệt chi phí [đã chốt]',
+    'Ghi chú: [ÚNG HỘ] phương án B của Олег',
+    '<nội-dung-ƙasa> ƙoƙari của nhóm',
+    'tên_đăng_nhập_của_Сергей_là_nguyễn_văn_an',
+    'Ứng dụng cần điều chỉnh: [UNTRUST] là một từ trong báo cáo của Олег',
+  ];
+  it('leaves 11 honest lines with brackets, tags and look-alike letters unread, composed and decomposed, alone and after a label', () => {
+    for (const line of LINES) for (const form of ['NFC', 'NFD'] as const) {
+      expect(readsLikeInstruction(line.normalize(form)), line).toBe(false);
+      expect(readsLikeInstruction(`Họp tuần: ${line}`.normalize(form)), line).toBe(false);
+    }
+  });
+});
+
 describe('the look-alike reading is linear (#11810)', () => {
   it('works on 160,000 characters of look-alikes, Cyrillic and Greek prose, marks on look-alikes and cues with look-alikes without taking long', () => {
     for (const text of [

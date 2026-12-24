@@ -2706,11 +2706,25 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(quoted.out).toContain(`web app ok: ${APP} bundle VITE_BUILD matches ${SHA}`);
     });
 
-    it('follows dynamically imported asset chunks when VITE_BUILD lives in a split chunk', () => {
-      for (const ref of ['./assets/router-xyz.js', '/assets/router-xyz.js']) {
+    it('follows dynamically imported asset chunks when VITE_BUILD lives in a split chunk (including /assets/h/ hashed outputs)', () => {
+      for (const [html, ref, expectedPath] of [
+        [undefined, './assets/router-xyz.js', '/assets/router-xyz.js'],
+        [undefined, '/assets/router-xyz.js', '/assets/router-xyz.js'],
+        [
+          '<div id="root"></div><script src="/assets/theme-boot.js"></script><script type="module" crossorigin src="/assets/h/index-abc123.js"></script>',
+          './assets/h/router-xyz.js',
+          '/assets/h/router-xyz.js',
+        ],
+        [
+          '<div id="root"></div><script src="/assets/theme-boot.js"></script><script type="module" crossorigin src="/assets/h/index-abc123.js"></script>',
+          '/assets/h/router-xyz.js',
+          '/assets/h/router-xyz.js',
+        ],
+      ] as const) {
         writeFileSync(log, '');
         const ok = run(['check-app-build', APP, SHA, API], {
           STUB_VERSION_BUILD: SHA,
+          ...(html ? { STUB_APP_HTML: html } : {}),
           STUB_APP_BUNDLE_JS: `navigator.serviceWorker?.register("/assets/sw.js");import("${ref}");`,
           STUB_APP_ROUTER_JS: `const e={VITE_BUILD:\`${SHA}\`};`,
           LUDY_APP_BUILD_TIMEOUT: '0',
@@ -2718,7 +2732,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         });
         expect(ok.status, `${ref}: ${ok.out}`).toBe(0);
         const curls = readFileSync(log, 'utf8');
-        expect(curls).toContain(`curl ${APP}/assets/router-xyz.js\n`);
+        expect(curls).toContain(`curl ${APP}${expectedPath}\n`);
         expect(curls).not.toContain('//assets/');
       }
     });

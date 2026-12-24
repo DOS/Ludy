@@ -137,6 +137,8 @@ import {
   type DraftResult,
   type EmailWriter,
   type EmailWriterBlock,
+  type LandingPageAiDraftCheckResult,
+  type LandingPageAiDraftInput,
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
@@ -150,6 +152,7 @@ import {
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
 import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
+  type LandingPageDetail,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
 import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type LabelSuggestContext, type PeriodSummaryData } from '@ludy/mod-social';
@@ -211,7 +214,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -479,6 +482,8 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
+import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
+import type { CrmCustomFieldSuggestSource } from '@ludy/mod-crm';
 import {
   crmEnrichmentSignatureAi,
   runCrmEnrichmentSignatureRefinement,
@@ -514,6 +519,10 @@ import {
   prepareProjectWarrantyAdvisor,
   projectWarrantyAdvisorAi,
 } from './project-warranty-advisor-ai.ts';
+import {
+  prepareProjectProofAdvisor,
+  projectProofAdvisorAi,
+} from './project-proof-advisor-ai.ts';
 import {
   prepareProjectImportAssist,
   projectImportAssistAi,
@@ -613,6 +622,7 @@ import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectG
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
+import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
@@ -861,6 +871,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     triageListening?: (input: SocialListeningAiTriageInput) => Promise<SocialListeningAiTriageCheckResult>;
     // Uy's PII-free Inbox workload bottleneck digest & routing proposals (#12124, Wave D4).
     analyzeInboxBottlenecks?: (input: InboxBottleneckDigestInput) => Promise<InboxBottleneckDigestCheckResult>;
+    // Uy's campaign landing page copy draft (#12123), through the same endpoint and budget meter.
+    draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -2119,6 +2131,10 @@ export function createRpcHandler(
   // The sales coworker on the lines of a quote (#2698): the same reader and model, a budget of its own. It is told the deal, the customer's latest words (only while the org's switch for AI on customers'
   // words is on) and the earlier quotes to them, and what it answers only fills the editor as proposals that a person applies or drops.
   const quoteCoworker = quoteAi(conversationReader?.quoteLines ? { quoteLines: conversationReader.quoteLines.bind(conversationReader) } : null, suggestionBudget());
+  const chatOrderCoworker = chatOrderAi(
+    conversationReader?.chatOrderDraft ? { chatOrderDraft: conversationReader.chatOrderDraft.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
 
   // The sales coworker's draft of the follow-up message for a "Cần theo dõi" step (#3101): the same reader and model, a budget of its own. It is told only the reason of the step and a hint, never a fact
   // of the deal; the facts and the link are composed by code, and what it answers is a text for the person to read, edit and send. Nothing is stored or sent.
@@ -2137,6 +2153,13 @@ export function createRpcHandler(
   // Dy's optional CRM enrichment prioritization draft (#8943): non-PII aggregate stats only, sharing the drafts' rate budget.
   const crmEnrichmentCoworker = crmEnrichmentAi(
     conversationReader?.prioritizeEnrichment ? { prioritizeEnrichment: conversationReader.prioritizeEnrichment.bind(conversationReader) } : null,
+    drafts,
+  );
+  // Dy's structured auto-fill suggestions for CRM custom fields (#12122, Wave D2): bounded context outside any DB tx.
+  const crmCustomFieldsCoworker = crmCustomFieldsAi(
+    conversationReader?.crmCustomFieldsFillSuggest
+      ? { crmCustomFieldsFillSuggest: conversationReader.crmCustomFieldsFillSuggest.bind(conversationReader) }
+      : null,
     drafts,
   );
   // Dy's opt-in bounded email-signature, quote, and booking enrichment extractor (#9547): shares drafts' rate budget.
@@ -2346,6 +2369,15 @@ export function createRpcHandler(
       ? {
           projectWarrantyAdvisor:
             conversationReader.projectWarrantyAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectProofAdvisorCoworker = projectProofAdvisorAi(
+    conversationReader?.projectProofAdvisor
+      ? {
+          projectProofAdvisor:
+            conversationReader.projectProofAdvisor.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -3459,6 +3491,14 @@ export function createRpcHandler(
           inOrg(context, (orgId, actor) => runtime.execute('kernel.member.home_layout.save', input, { actor, orgId })),
         ),
       },
+    },
+    navPrefs: {
+      get: os.navPrefs.get.handler(({ context }) =>
+        inOrg(context, (orgId, actor) => runtime.query('kernel.member_nav_prefs.get', {}, { actor, orgId })),
+      ),
+      set: os.navPrefs.set.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.member_nav_prefs.set', input, { actor, orgId })),
+      ),
     },
     org: {
       create: os.org.create.handler(({ context, input }) =>
@@ -6405,6 +6445,10 @@ export function createRpcHandler(
         list: os.crm.salesOrders.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.list', input, { actor, orgId }))),
         get: os.crm.salesOrders.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.get', input, { actor, orgId }))),
         byDeal: os.crm.salesOrders.byDeal.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.sales_orders', input, { actor, orgId }))),
+        createDirect: os.crm.salesOrders.createDirect.handler(crmOptionalKeyCommand('crm.sales_order.create_direct')),
+        chatSuggest: os.crm.salesOrders.chatSuggest.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => suggestChatOrderForConversation(runtime, chatOrderCoworker, orgId, actor, input)),
+        ),
         handoff: os.crm.salesOrders.handoff.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.sales_order.handoff', input, { actor, orgId }))),
         commissionFacts: os.crm.salesOrders.commissionFacts.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
@@ -6792,8 +6836,34 @@ export function createRpcHandler(
           ),
         ),
       },
+      crmCustomFields: {
+        list: os.crm.crmCustomFields.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.custom_field.list', input, { actor, orgId })),
+        ),
+        create: os.crm.crmCustomFields.create.handler(crmCommand('crm.custom_field.create')),
+        update: os.crm.crmCustomFields.update.handler(crmCommand('crm.custom_field.update')),
+        archive: os.crm.crmCustomFields.archive.handler(crmCommand('crm.custom_field.archive')),
+        valuesGet: os.crm.crmCustomFields.valuesGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.custom_field.values_get', input, { actor, orgId })),
+        ),
+        valuesBatch: os.crm.crmCustomFields.valuesBatch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.custom_field.values_batch', input, { actor, orgId })),
+        ),
+        setValues: os.crm.crmCustomFields.setValues.handler(crmCommand('crm.custom_field.set_values')),
+        suggest: os.crm.crmCustomFields.suggest.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const source = await runtime.query<CrmCustomFieldSuggestSource>(
+              'crm.custom_field.suggest_source',
+              input,
+              { actor, orgId },
+            );
+            return suggestCrmCustomFieldsWithDy(crmCustomFieldsCoworker, orgId, actor.userId, source);
+          }),
+        ),
+      },
       contactImport: {
         stage: os.crm.contactImport.stage.handler(crmCommand('crm.import.stage')),
+        stageCustomFields: os.crm.contactImport.stageCustomFields.handler(crmCommand('crm.import.stage_custom_fields')),
         preview: os.crm.contactImport.preview.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.import.preview', input, { actor, orgId }))),
         taxLookup: os.crm.contactImport.taxLookup.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
@@ -7525,6 +7595,82 @@ export function createRpcHandler(
         digest: {
           weekly: os.social.listening.digest.weekly.handler(socialQuery('social.listening.digest.weekly')),
         },
+      },
+      landingPages: {
+        list: os.social.landingPages.list.handler(socialQuery('social.landing_page.list')),
+        get: os.social.landingPages.get.handler(socialQuery('social.landing_page.get')),
+        create: os.social.landingPages.create.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const page = await runtime.execute<LandingPageDetail>('social.landing_page.create', input, { actor, orgId });
+            return { page };
+          }),
+        ),
+        update: os.social.landingPages.update.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const page = await runtime.execute<LandingPageDetail>('social.landing_page.update', input, { actor, orgId });
+            return { page };
+          }),
+        ),
+        publish: os.social.landingPages.publish.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const page = await runtime.execute<LandingPageDetail>('social.landing_page.publish', input, { actor, orgId });
+            return { page };
+          }),
+        ),
+        archive: os.social.landingPages.archive.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const page = await runtime.execute<LandingPageDetail>('social.landing_page.archive', input, { actor, orgId });
+            return { page };
+          }),
+        ),
+        remove: os.social.landingPages.remove.handler(socialCommand('social.landing_page.delete')),
+        submissions: os.social.landingPages.submissions.handler(socialQuery('social.landing_page.submissions')),
+        draft: os.social.landingPages.draft.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được tính năng soạn trang đích bằng AI');
+            }
+            if (!socialWriter?.draftLandingPage) {
+              return { state: 'off' as const, draft: null };
+            }
+            const status = await runtime.query<{
+              aiStopped: boolean;
+              aiBudgetSpent: boolean;
+              brandVoice: { description: string; useWords: string[]; avoidWords: string[] } | null;
+            }>('social.landing_page.ai_status', {}, { actor, orgId });
+            if (status.aiStopped) return { state: 'paused' as const, draft: null };
+            if (status.aiBudgetSpent) return { state: 'budget' as const, draft: null };
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null };
+            }
+            try {
+              const res = await socialWriter.draftLandingPage({
+                brief: input.brief,
+                offer: input.offer ?? null,
+                audience: input.audience ?? null,
+                language: input.language,
+                brandVoice: status.brandVoice,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null };
+              }
+              return { state: 'ok' as const, draft: res.draft };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] landing page draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
       },
       savedViews: {
         list: os.social.savedViews.list.handler(socialQuery('social.saved_view.list')),
@@ -16219,6 +16365,30 @@ export function createRpcHandler(
         pinLinkTask: os.projects.proofs.pinLinkTask.handler(projectsCommand('projects.proof.pin_link_task')),
         decide: os.projects.proofs.decide.handler(projectsCommand('projects.proof.decide')),
         archive: os.projects.proofs.archive.handler(projectsCommand('projects.proof.archive')),
+        advise: os.projects.proofs.advise.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectProofAdvisorSource>(
+              'projects.proof.advisor_source',
+              {
+                projectId: input.projectId,
+                proofId: input.proofId,
+                ...(input.revisionId ? { revisionId: input.revisionId } : {}),
+                ...(input.locale ? { locale: input.locale } : {}),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectProofAdvisor(
+              projectProofAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+        applyProposal: os.projects.proofs.applyProposal.handler(
+          projectsCommand('projects.proof.apply_proposal'),
+        ),
       },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
