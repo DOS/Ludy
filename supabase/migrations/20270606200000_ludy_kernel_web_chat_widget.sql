@@ -168,6 +168,8 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.web_chat_session (
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed', 'expired')),
   visitor_read_seq bigint NOT NULL DEFAULT 0 CHECK (visitor_read_seq >= 0),
   message_count integer NOT NULL DEFAULT 0 CHECK (message_count >= 0),
+  consent_version text NULL CHECK (consent_version IS NULL OR pg_catalog.char_length(consent_version) <= 64),
+  consented_at timestamptz NULL,
   last_seen_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
@@ -189,8 +191,12 @@ CREATE INDEX IF NOT EXISTS web_chat_session_org_conv_idx
   ON ludy_kernel.web_chat_session (org_id, conversation_id)
   WHERE conversation_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS web_chat_session_org_widget_expires_idx
+  ON ludy_kernel.web_chat_session (org_id, widget_id, expires_at ASC);
+
 ALTER TABLE ludy_kernel.web_chat_session ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ludy_kernel.web_chat_session FORCE ROW LEVEL SECURITY;
+SELECT ludy_kernel.agent_write_guard_install('ludy_kernel.web_chat_session');
 REVOKE ALL ON TABLE ludy_kernel.web_chat_session FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 DO $$
 BEGIN
@@ -505,7 +511,7 @@ BEGIN
   IF p_widget_key IS NULL OR p_widget_key !~ '^wc_[a-f0-9]{32}$' THEN
     RETURN NULL;
   END IF;
-  SELECT w.*, t.name INTO v_widget, v_org_name
+  SELECT w.* INTO v_widget
   FROM ludy_kernel.web_chat_widget w
   JOIN ludy_kernel.tenant t
     ON t.org_id = w.org_id
@@ -517,6 +523,10 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  SELECT t.name INTO v_org_name
+  FROM ludy_kernel.tenant t
+  WHERE t.org_id = v_widget.org_id;
+
   SELECT EXISTS (
     SELECT 1
     FROM ludy_kernel.tenant_member m
@@ -524,6 +534,47 @@ BEGIN
       ON a.org_id = m.org_id
      AND a.user_id = m.user_id
     WHERE m.org_id = v_widget.org_id
+      AND m.role IN ('owner', 'admin', 'member')
+      AND (
+        m.role IN ('owner', 'admin')
+        OR (
+          EXISTS (
+            SELECT 1
+            FROM ludy_kernel.role_assignment ra
+            JOIN ludy_kernel.role_permission rp ON rp.role_key = ra.role_key
+            WHERE ra.org_id = m.org_id
+              AND ra.user_id = m.user_id
+              AND ra.legal_entity_id IS NULL
+              AND rp.permission = 'kernel.conversation.direct.read'
+          )
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_kernel.role_assignment ra
+            JOIN ludy_kernel.role_permission rp ON rp.role_key = ra.role_key
+            WHERE ra.org_id = m.org_id
+              AND ra.user_id = m.user_id
+              AND ra.legal_entity_id IS NULL
+              AND rp.permission = 'kernel.conversation.direct.write'
+          )
+          AND (
+            NOT EXISTS (
+              SELECT 1 FROM ludy_kernel.channel_access ca
+              WHERE ca.org_id = m.org_id AND ca.user_id = m.user_id
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM ludy_kernel.channel_access ca
+              JOIN ludy_kernel.channel_connection cc
+                ON cc.org_id = ca.org_id
+               AND cc.id = ca.channel_connection_id
+              WHERE ca.org_id = m.org_id
+                AND ca.user_id = m.user_id
+                AND cc.provider = 'web_chat'
+                AND cc.status = 'active'
+            )
+          )
+        )
+      )
       AND (
         a.user_id IS NULL
         OR a.status = 'available'
@@ -602,6 +653,17 @@ BEGIN
 
   PERFORM pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended('ludy_kernel.web_chat_session_create:' OPERATOR(pg_catalog.||) v_widget.id::text, 0)
+  );
+  -- Bounded cleanup of expired sessions for this widget so the table stays bounded over long org lifetimes.
+  DELETE FROM ludy_kernel.web_chat_session s
+  WHERE (s.org_id, s.id) IN (
+    SELECT ex.org_id, ex.id
+    FROM ludy_kernel.web_chat_session ex
+    WHERE ex.org_id = v_widget.org_id
+      AND ex.widget_id = v_widget.id
+      AND ex.expires_at < v_now
+    ORDER BY ex.expires_at ASC
+    LIMIT 50
   );
   IF (
     SELECT pg_catalog.count(*)
@@ -701,6 +763,10 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  IF (v_name IS NOT NULL OR v_email IS NOT NULL OR v_phone IS NOT NULL) AND v_consent IS NULL THEN
+    RAISE EXCEPTION 'web chat contact consent required' USING ERRCODE = '22023';
+  END IF;
+
   IF v_widget.require_contact_info AND v_session.message_count = 0 THEN
     IF v_name IS NULL OR (v_email IS NULL AND v_phone IS NULL) OR v_consent IS NULL THEN
       RAISE EXCEPTION 'web chat contact info required' USING ERRCODE = '22023';
@@ -720,6 +786,8 @@ BEGIN
 
   UPDATE ludy_kernel.web_chat_session
   SET message_count = message_count + 1,
+      consent_version = COALESCE(consent_version, v_consent),
+      consented_at = COALESCE(consented_at, CASE WHEN v_consent IS NOT NULL THEN v_now ELSE NULL END),
       last_seen_at = v_now,
       updated_at = v_now,
       expires_at = GREATEST(expires_at, v_now + interval '7 days')
@@ -808,7 +876,18 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  v_conv_id := v_session.conversation_id;
+  v_conv_id := NULL;
+  IF v_session.conversation_id IS NOT NULL THEN
+    SELECT c.id INTO v_conv_id
+    FROM ludy_kernel.conversation c
+    JOIN ludy_kernel.channel_connection ch
+      ON ch.org_id = c.org_id
+     AND ch.id = c.channel_connection_id
+     AND ch.provider = 'web_chat'
+     AND ch.status = 'active'
+    WHERE c.org_id = v_session.org_id
+      AND c.id = v_session.conversation_id;
+  END IF;
   IF v_conv_id IS NULL THEN
     SELECT c.id INTO v_conv_id
     FROM ludy_kernel.conversation c
@@ -816,18 +895,22 @@ BEGIN
       ON ch.org_id = c.org_id
      AND ch.id = c.channel_connection_id
      AND ch.provider = 'web_chat'
+     AND ch.status = 'active'
     WHERE c.org_id = v_session.org_id
       AND c.external_thread_id = 'web_chat:' OPERATOR(pg_catalog.||) v_session.id::text
-    ORDER BY c.created_at ASC, c.id ASC
+    ORDER BY c.created_at DESC, c.id DESC
     LIMIT 1;
   END IF;
 
-  UPDATE ludy_kernel.web_chat_session
-  SET conversation_id = COALESCE(conversation_id, v_conv_id),
-      last_seen_at = v_now,
-      updated_at = v_now
-  WHERE org_id = v_session.org_id
-    AND id = v_session.id;
+  IF v_session.conversation_id IS DISTINCT FROM v_conv_id
+     OR v_session.last_seen_at < v_now - interval '60 seconds' THEN
+    UPDATE ludy_kernel.web_chat_session
+    SET conversation_id = v_conv_id,
+        last_seen_at = v_now,
+        updated_at = v_now
+    WHERE org_id = v_session.org_id
+      AND id = v_session.id;
+  END IF;
 
   IF v_conv_id IS NOT NULL THEN
     WITH raw_rows AS (
@@ -836,7 +919,15 @@ BEGIN
         m.direction,
         coalesce(m.body, '') AS body,
         pg_catalog.to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS sent_at,
-        CASE WHEN m.direction = 'out' THEN coalesce(m.send_state, 'sent') ELSE 'sent' END AS delivery_state
+        CASE
+          WHEN m.direction = 'out' AND m.seq <= v_session.visitor_read_seq THEN 'read'
+          WHEN m.direction = 'out' THEN coalesce(m.send_state, 'sent')
+          ELSE 'sent'
+        END AS delivery_state,
+        CASE
+          WHEN m.external_message_id LIKE 'wc-msg:%' THEN pg_catalog.substring(m.external_message_id FROM 8)
+          ELSE NULL
+        END AS client_message_id
       FROM ludy_kernel.conversation_message m
       WHERE m.org_id = v_session.org_id
         AND m.conversation_id = v_conv_id
@@ -848,7 +939,7 @@ BEGIN
       LIMIT 51
     ),
     bounded AS (
-      SELECT seq, direction, body, sent_at, delivery_state
+      SELECT seq, direction, body, sent_at, delivery_state, client_message_id
       FROM raw_rows
       ORDER BY seq ASC
       LIMIT 50
@@ -861,7 +952,8 @@ BEGIN
             'direction', b.direction,
             'body', b.body,
             'sentAt', b.sent_at,
-            'deliveryState', b.delivery_state
+            'deliveryState', b.delivery_state,
+            'clientMessageId', b.client_message_id
           ) ORDER BY b.seq ASC
         ) FROM bounded b),
         '[]'::jsonb
@@ -938,7 +1030,18 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  v_conv_id := v_session.conversation_id;
+  v_conv_id := NULL;
+  IF v_session.conversation_id IS NOT NULL THEN
+    SELECT c.id INTO v_conv_id
+    FROM ludy_kernel.conversation c
+    JOIN ludy_kernel.channel_connection ch
+      ON ch.org_id = c.org_id
+     AND ch.id = c.channel_connection_id
+     AND ch.provider = 'web_chat'
+     AND ch.status = 'active'
+    WHERE c.org_id = v_session.org_id
+      AND c.id = v_session.conversation_id;
+  END IF;
   IF v_conv_id IS NULL THEN
     SELECT c.id INTO v_conv_id
     FROM ludy_kernel.conversation c
@@ -946,9 +1049,10 @@ BEGIN
       ON ch.org_id = c.org_id
      AND ch.id = c.channel_connection_id
      AND ch.provider = 'web_chat'
+     AND ch.status = 'active'
     WHERE c.org_id = v_session.org_id
       AND c.external_thread_id = 'web_chat:' OPERATOR(pg_catalog.||) v_session.id::text
-    ORDER BY c.created_at ASC, c.id ASC
+    ORDER BY c.created_at DESC, c.id DESC
     LIMIT 1;
   END IF;
 
@@ -962,7 +1066,7 @@ BEGIN
   v_next := GREATEST(v_session.visitor_read_seq, LEAST(p_read_seq, v_max_seq));
 
   UPDATE ludy_kernel.web_chat_session
-  SET conversation_id = COALESCE(conversation_id, v_conv_id),
+  SET conversation_id = v_conv_id,
       visitor_read_seq = v_next,
       last_seen_at = v_now,
       updated_at = v_now
@@ -1027,8 +1131,8 @@ BEGIN
   WHERE s.org_id = v_org
     AND (
       s.conversation_id = ANY (p_conversation_ids)
-      OR EXISTS (
-        SELECT 1
+      OR s.id IN (
+        SELECT pg_catalog.substring(c.external_thread_id FROM 10)::uuid
         FROM ludy_kernel.conversation c
         JOIN ludy_kernel.channel_connection ch
           ON ch.org_id = c.org_id
@@ -1036,7 +1140,7 @@ BEGIN
          AND ch.provider = 'web_chat'
         WHERE c.org_id = v_org
           AND c.id = ANY (p_conversation_ids)
-          AND c.external_thread_id = 'web_chat:' OPERATOR(pg_catalog.||) s.id::text
+          AND c.external_thread_id ~ '^web_chat:[0-9a-f-]{36}$'
       )
     );
   GET DIAGNOSTICS v_deleted = ROW_COUNT;
@@ -1097,7 +1201,7 @@ BEGIN
   END IF;
 
   IF NEW.sender_unverified IS DISTINCT FROM true THEN
-    RAISE EXCEPTION 'WEB_CHAT_SENDER_UNVERIFIED' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'WEB_CHAT_SENDER_UNVERIFIED_REQUIRED' USING ERRCODE = '42501';
   END IF;
 
   IF NEW.party_id IS NOT NULL
@@ -1218,7 +1322,7 @@ ALTER TABLE ludy_crm.sales_order
 -- 9. Restate ludy_kernel.org_purge(integer) whole to include web_chat_session
 --    and web_chat_widget ahead of conversation & channel_connection (#12307).
 -- ============================================================================
--- migration-lint: cross-module #12307 org_purge restates the full cross-module table list from 20270606180000_ludy_social_landing_pages.sql to delete ludy_kernel.web_chat_session and ludy_kernel.web_chat_widget ahead of conversation and channel_connection
+-- migration-lint: cross-module #12307 org_purge restates the full cross-module table list from 20270606190000_ludy_projects_site_logs.sql to delete ludy_kernel.web_chat_session and ludy_kernel.web_chat_widget ahead of conversation and channel_connection
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql

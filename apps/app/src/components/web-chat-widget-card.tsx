@@ -7,8 +7,8 @@ import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   WEB_CHAT_ACCENTS,
+  WEB_CHAT_ALLOWED_ORIGINS_MAX,
   WEB_CHAT_LOCALES,
-  WEB_CHAT_ORIGINS_MAX,
   type WebChatAccent,
   type WebChatLocale,
 } from '@ludy/kernel-contract';
@@ -44,11 +44,11 @@ interface WidgetDraft {
 }
 
 const ACCENT_SWATCH_CLASS: Record<WebChatAccent, string> = {
-  brand: 'bg-blue-600',
-  emerald: 'bg-emerald-600',
-  amber: 'bg-amber-600',
-  rose: 'bg-rose-600',
-  slate: 'bg-slate-800',
+  blue: 'bg-label-blue text-primary-foreground',
+  emerald: 'bg-label-green text-primary-foreground',
+  amber: 'bg-label-orange text-primary-foreground',
+  rose: 'bg-label-red text-primary-foreground',
+  slate: 'bg-foreground text-background',
 };
 
 function draftFromWidget(data: WidgetData): WidgetDraft {
@@ -62,7 +62,7 @@ function draftFromWidget(data: WidgetData): WidgetDraft {
     requireContactInfo: data.requireContactInfo,
     showOnBioPage: data.showOnBioPage,
     showOnLandingPages: data.showOnLandingPages,
-    allowedOriginsText: data.allowedOrigins.join('\n'),
+    allowedOriginsText: Array.isArray(data.allowedOrigins) ? data.allowedOrigins.join('\n') : '',
   };
 }
 
@@ -303,14 +303,14 @@ function WidgetEditor({
           className="font-mono text-xs"
         />
         <p className="text-xs text-subtle-foreground">
-          {t('allowedOriginsHint', { count: String(originCount), max: String(WEB_CHAT_ORIGINS_MAX) })}
+          {t('allowedOriginsHint', { count: String(originCount), max: String(WEB_CHAT_ALLOWED_ORIGINS_MAX) })}
         </p>
       </div>
 
       <div className="rounded-xl border border-border bg-muted/30 p-3" aria-label={t('previewLabel')} data-testid="web-chat-preview">
         <p className="mb-2 text-xs font-medium text-muted-foreground">{t('previewLabel')}</p>
         <div className="overflow-hidden rounded-xl border border-border bg-background shadow-xs">
-          <div className={cn('px-3 py-2 text-xs font-semibold text-white', ACCENT_SWATCH_CLASS[draft.accent])}>
+          <div className={cn('px-3 py-2 text-xs font-semibold', ACCENT_SWATCH_CLASS[draft.accent])}>
             {draft.title.trim() || data.title}
           </div>
           <div className="space-y-2 p-3">
@@ -319,7 +319,7 @@ function WidgetEditor({
             </p>
             <div className="flex items-center justify-between rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground">
               <span>{t('previewInput')}</span>
-              <span className={cn('rounded px-2 py-0.5 text-[11px] font-medium text-white', ACCENT_SWATCH_CLASS[draft.accent])}>
+              <span className={cn('rounded px-2 py-0.5 text-xs font-medium', ACCENT_SWATCH_CLASS[draft.accent])}>
                 {t('previewSend')}
               </span>
             </div>
@@ -409,7 +409,9 @@ function WidgetEditor({
         </div>
       )}
 
-      {(save.error || rotate.error) && <ErrorText>{errorMessage(save.error ?? rotate.error)}</ErrorText>}
+      {(save.error || (!confirmRotate && rotate.error)) && (
+        <ErrorText>{errorMessage(save.error ?? rotate.error)}</ErrorText>
+      )}
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
         {canEdit ? (
@@ -417,7 +419,7 @@ function WidgetEditor({
             type="button"
             className="max-md:min-h-11"
             loading={save.isPending}
-            disabled={disabled || originCount > WEB_CHAT_ORIGINS_MAX}
+            disabled={disabled || originCount > WEB_CHAT_ALLOWED_ORIGINS_MAX}
             data-testid="web-chat-save"
             onClick={() => save.mutate()}
           >
@@ -443,7 +445,7 @@ export function WebChatWidgetCard({
   const widget = useQuery(orpc.conversations.webChatWidget.queryOptions({ input: {} }));
   if (widget.isLoading) return <Spinner />;
   if (widget.error) return <ErrorText>{errorMessage(widget.error)}</ErrorText>;
-  if (!widget.data) return null;
+  if (!widget.data || Array.isArray(widget.data)) return null;
   return (
     <WidgetEditor
       key={`${widget.data.widgetKey ?? 'new'}-${widget.data.updatedAt ?? 'default'}`}

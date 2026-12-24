@@ -160,7 +160,7 @@ export const kernelManifest = defineModule({
       // The members who opted in to the daily brief by email (#2406); last_sent_day is the Vietnam day of the last mail.
       today_mail: columns(['org_id', 'id', 'user_id', 'created_at', 'last_sent_day', 'language']),
       usage_deferral: columns(['org_id', 'id', 'metric', 'subject_type', 'subject_id', 'retry_at', 'notified', 'created_at']),
-      web_chat_session: columns(['org_id', 'id', 'widget_id', 'conversation_id', 'source_kind', 'source_slug', 'origin_host', 'status', 'visitor_read_seq', 'message_count', 'last_seen_at', 'expires_at', 'created_at', 'updated_at'], { token_sha256: 'sensitive' }),
+      web_chat_session: columns(['org_id', 'id', 'widget_id', 'conversation_id', 'source_kind', 'source_slug', 'origin_host', 'status', 'visitor_read_seq', 'message_count', 'consent_version', 'consented_at', 'last_seen_at', 'expires_at', 'created_at', 'updated_at'], { token_sha256: 'sensitive' }),
       web_chat_widget: columns(['org_id', 'id', 'widget_key', 'enabled', 'show_on_bio_page', 'show_on_landing_pages', 'title', 'greeting', 'offline_message', 'accent', 'locale', 'require_contact_info', 'allowed_origins', 'created_by', 'updated_by', 'created_at', 'updated_at']),
       worker_heartbeat: columns(['instance', 'beat_at', 'modules', 'build', 'build_time']),
       // Zalo OA follower broadcast (#8182): org-authored promotional copy, monthly VND cap ledger, and keyed-hash opt-outs (zero follower PII).

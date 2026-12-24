@@ -109,6 +109,7 @@ export interface WebChatPolledMessage {
   body: string;
   sentAt: string;
   deliveryState: string;
+  clientMessageId?: string | null;
 }
 
 export interface WebChatMessagesPollResponse {
@@ -265,7 +266,7 @@ export async function webChatMessageSend(
   widgetKey: string,
   token: string,
   body: unknown,
-): Promise<{ clientMessageId: string } | null> {
+): Promise<{ clientMessageId: string; expiresAt: string } | null> {
   if (!isValidWebChatWidgetKey(widgetKey) || !isValidWebChatToken(token)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'web_chat' }, widgetKey))) return null;
   const parsed = zMessageSendBody.safeParse(body);
@@ -284,9 +285,18 @@ export async function webChatMessageSend(
   if (visitorPhone && (!PHONE_RE.test(visitorPhone) || visitorPhone.replace(/[^0-9]/g, '').length < 6)) {
     throw new DomainError('VALIDATION', 422, 'Số điện thoại không hợp lệ');
   }
+  const hasContactInfo = Boolean(visitorName || visitorEmail || visitorPhone);
   const consentVersion =
     d.consent === true && d.consentVersion === WEB_CHAT_CONSENT_VERSION ? WEB_CHAT_CONSENT_VERSION : null;
+  if (hasContactInfo && !consentVersion) {
+    throw new DomainError(
+      'VALIDATION',
+      422,
+      'Vui lòng đánh dấu đồng ý xử lý dữ liệu trước khi gửi thông tin liên hệ',
+    );
+  }
   const tokenHash = sha256Hex(token);
+  const expiresAt = new Date(Date.now() + WEB_CHAT_SESSION_TTL_MS).toISOString();
 
   const clientMessageId = await runtime.orgless(async (db) => {
     try {
@@ -317,7 +327,7 @@ export async function webChatMessageSend(
       throw error;
     }
   });
-  return clientMessageId ? { clientMessageId } : null;
+  return clientMessageId ? { clientMessageId, expiresAt } : null;
 }
 
 export async function webChatMessagesPoll(
@@ -509,26 +519,27 @@ export function renderWebChatWidgetScript(): string {
       ':host { all: initial; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }' +
       '* { box-sizing: border-box; }' +
       '.launcher { position: fixed; right: 20px; bottom: 20px; z-index: 2147483000; width: 56px; height: 56px; border-radius: 999px; border: 0; background: ' + palette.bg + '; color: ' + palette.fg + '; box-shadow: 0 8px 24px rgba(15,23,42,0.22); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 22px; }' +
-      '.launcher:focus-visible, .close:focus-visible, .send:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid ' + palette.bg + '; outline-offset: 2px; }' +
+      '.launcher:focus-visible, .send:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid ' + palette.bg + '; outline-offset: 2px; }' +
+      '.close:focus-visible { outline: 2px solid ' + palette.fg + '; outline-offset: 2px; }' +
       '.panel { position: fixed; right: 20px; bottom: 88px; z-index: 2147483000; width: min(360px, calc(100vw - 24px)); height: min(520px, calc(100vh - 110px)); background: #ffffff; color: #0f172a; border: 1px solid #e2e8f0; border-radius: 16px; box-shadow: 0 16px 40px rgba(15,23,42,0.18); display: none; flex-direction: column; overflow: hidden; }' +
       '.panel.open { display: flex; }' +
-      '.header { background: ' + palette.bg + '; color: ' + palette.fg + '; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }' +
+      '.header { background: ' + palette.bg + '; color: ' + palette.fg + '; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }' +
       '.title { font-size: 15px; font-weight: 700; margin: 0; line-height: 1.3; }' +
       '.status { font-size: 12px; opacity: 0.9; margin-top: 2px; }' +
       '.close { min-width: 44px; min-height: 44px; border: 0; border-radius: 8px; background: transparent; color: ' + palette.fg + '; font-size: 20px; cursor: pointer; }' +
-      '.offline { background: ' + palette.soft + '; color: ' + palette.softFg + '; padding: 8px 12px; font-size: 12.5px; border-bottom: 1px solid #e2e8f0; }' +
-      '.messages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: #f8fafc; }' +
+      '.offline { background: ' + palette.soft + '; color: ' + palette.softFg + '; padding: 8px 12px; font-size: 12.5px; border-bottom: 1px solid #e2e8f0; flex-shrink: 0; }' +
+      '.messages { flex: 1; min-height: 80px; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: #f8fafc; }' +
       '.bubble { max-width: 82%; padding: 9px 12px; border-radius: 12px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }' +
       '.bubble.out { align-self: flex-start; background: #ffffff; color: #0f172a; border: 1px solid #e2e8f0; border-bottom-left-radius: 4px; }' +
       '.bubble.in { align-self: flex-end; background: ' + palette.bg + '; color: ' + palette.fg + '; border-bottom-right-radius: 4px; }' +
-      '.meta { font-size: 11px; color: #64748b; margin-top: 2px; align-self: flex-end; }' +
-      '.contact { padding: 10px 12px; border-top: 1px solid #e2e8f0; background: #ffffff; display: flex; flex-direction: column; gap: 6px; }' +
+      '.meta { font-size: 12px; color: #475569; margin-top: 2px; align-self: flex-end; }' +
+      '.contact { padding: 10px 12px; border-top: 1px solid #e2e8f0; background: #ffffff; display: flex; flex-direction: column; gap: 6px; max-height: 45%; overflow-y: auto; flex-shrink: 0; }' +
       '.contact p { margin: 0; font-size: 12px; color: #475569; }' +
-      '.contact input[type="text"], .contact input[type="tel"], .contact input[type="email"] { width: 100%; min-height: 40px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; font-size: 13px; }' +
-      '.consent { display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px; color: #475569; cursor: pointer; }' +
-      '.consent input { width: 18px; height: 18px; flex-shrink: 0; margin-top: 1px; }' +
-      '.error { padding: 6px 12px; font-size: 12px; color: #991b1b; background: #fef2f2; border-top: 1px solid #fecaca; display: none; }' +
-      '.composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #e2e8f0; background: #ffffff; }' +
+      '.contact input[type="text"], .contact input[type="tel"], .contact input[type="email"] { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; font-size: 14px; }' +
+      '.consent { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 12px; color: #334155; cursor: pointer; }' +
+      '.consent input { width: 20px; height: 20px; flex-shrink: 0; }' +
+      '.error { padding: 6px 12px; font-size: 12px; color: #991b1b; background: #fef2f2; border-top: 1px solid #fecaca; display: none; flex-shrink: 0; }' +
+      '.composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #e2e8f0; background: #ffffff; flex-shrink: 0; }' +
       '.composer textarea { flex: 1; min-height: 44px; max-height: 110px; resize: none; padding: 10px; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; font-size: 14px; line-height: 1.35; }' +
       '.send { min-width: 64px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: ' + palette.bg + '; color: ' + palette.fg + '; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }' +
       '.send:disabled { opacity: 0.6; cursor: not-allowed; }';
@@ -586,6 +597,7 @@ export function renderWebChatWidgetScript(): string {
 
     var session = loadSession();
     var renderedSeqs = {};
+    var pendingById = {};
     var lastSeq = 0;
     var lastActivityAt = Date.now();
     var isOpen = false;
@@ -597,18 +609,24 @@ export function renderWebChatWidgetScript(): string {
       b.className = 'bubble ' + (direction === 'in' ? 'in' : 'out');
       b.textContent = text;
       list.appendChild(b);
+      var m = null;
       if (metaText) {
-        var m = document.createElement('div');
+        m = document.createElement('div');
         m.className = 'meta';
         m.textContent = metaText;
         list.appendChild(m);
       }
       list.scrollTop = list.scrollHeight;
+      return { bubble: b, meta: m };
     }
 
-    if (cfg.greeting) {
-      addBubble('out', cfg.greeting, null);
+    function renderGreeting() {
+      if (cfg.greeting) {
+        addBubble('out', cfg.greeting, null);
+      }
     }
+
+    renderGreeting();
 
     var contactWrap = null;
     var nameInput = null;
@@ -616,9 +634,12 @@ export function renderWebChatWidgetScript(): string {
     var emailInput = null;
     var consentInput = null;
 
-    if (cfg.requireContactInfo && !(session && session.hasSent)) {
+    if (cfg.requireContactInfo) {
       contactWrap = document.createElement('div');
       contactWrap.className = 'contact';
+      if (session && session.hasSent) {
+        contactWrap.style.display = 'none';
+      }
       var hint = document.createElement('p');
       hint.textContent = t.contactHint;
       contactWrap.appendChild(hint);
@@ -654,6 +675,19 @@ export function renderWebChatWidgetScript(): string {
       consentLabel.appendChild(consentSpan);
       contactWrap.appendChild(consentLabel);
       panel.appendChild(contactWrap);
+    }
+
+    function resetSessionState() {
+      session = null;
+      lastSeq = 0;
+      renderedSeqs = {};
+      pendingById = {};
+      try { window.localStorage.removeItem(storageKey); } catch (e) {}
+      while (list.firstChild) list.removeChild(list.firstChild);
+      renderGreeting();
+      if (contactWrap) {
+        contactWrap.style.display = 'flex';
+      }
     }
 
     var errorEl = document.createElement('div');
@@ -715,8 +749,7 @@ export function renderWebChatWidgetScript(): string {
       })
         .then(function (res) {
           if (res.status === 404 || res.status === 401) {
-            session = null;
-            try { window.localStorage.removeItem(storageKey); } catch (e) {}
+            resetSessionState();
             return null;
           }
           return res.ok ? res.json() : null;
@@ -730,6 +763,10 @@ export function renderWebChatWidgetScript(): string {
               renderedSeqs[msg.seq] = true;
               if (msg.seq > lastSeq) lastSeq = msg.seq;
               lastActivityAt = Date.now();
+              if (msg.direction === 'in' && msg.clientMessageId && pendingById[msg.clientMessageId]) {
+                delete pendingById[msg.clientMessageId];
+                continue;
+              }
               var meta = msg.direction === 'in' ? t.sent : (msg.deliveryState === 'read' ? t.read : null);
               addBubble(msg.direction, String(msg.body || ''), meta);
               if (msg.direction === 'out' && msg.seq > newestOut) newestOut = msg.seq;
@@ -842,17 +879,32 @@ export function renderWebChatWidgetScript(): string {
           });
         })
         .then(function (res) {
+          if (res.status === 404 || res.status === 401) {
+            resetSessionState();
+            throw new Error('send');
+          }
           if (!res.ok) throw new Error('send');
-          textarea.value = '';
+          return res.json().catch(function () { return {}; });
+        })
+        .then(function (ack) {
+          if (textarea.value.trim() === text) {
+            textarea.value = '';
+          }
           if (session) {
             session.hasSent = true;
+            if (ack && typeof ack.expiresAt === 'string') {
+              session.expiresAt = ack.expiresAt;
+            }
             saveSession(session);
           }
           if (contactWrap) {
             contactWrap.style.display = 'none';
           }
           lastActivityAt = Date.now();
-          addBubble('in', text, t.sent);
+          var rendered = addBubble('in', text, t.sent);
+          if (ack && typeof ack.clientMessageId === 'string') {
+            pendingById[ack.clientMessageId] = rendered;
+          }
           window.setTimeout(pollMessages, 1500);
         })
         .catch(function () {

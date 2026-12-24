@@ -1204,6 +1204,7 @@ export interface HttpDeps {
     script: RateLimiter;
     config: RateLimiter;
     sessionIp: RateLimiter;
+    sessionIpWidgetHour: WindowRateLimiter;
     sessionWidget: RateLimiter;
     messageIp: RateLimiter;
     messageSession: RateLimiter;
@@ -1965,6 +1966,14 @@ export function createHttpApp(deps: HttpDeps) {
         c.res.headers.delete('x-frame-options');
         c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
       }
+    }
+  });
+  // Allow cross-origin script embedding for the public website live chat widget (/api/web-chat/widget.js, #12307).
+  // Runs outside secureHeaders so the outer pass preserves Cross-Origin-Resource-Policy: cross-origin after secureHeaders runs.
+  app.use('/api/web-chat/widget.js', async (c, next) => {
+    await next();
+    if (c.res.status === 200) {
+      c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
     }
   });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));
@@ -8098,7 +8107,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (!isValidBioSlug(slug)) return null;
       const view = await bioView(runtime, slug).catch(() => null);
       if (!view || !view.inquiryEnabled) return null;
-      return renderBioPage(slug, view, config.BRAND_NAME, state);
+      return renderBioPage(slug, { ...view, webChatWidgetKey: null }, config.BRAND_NAME, state);
     };
     app.get('/b/:slug', async (c) => {
       const limited = reviewBudget(c, bioLimit);
@@ -8339,7 +8348,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (!isValidLandingSlug(slug)) return null;
       const view = await landingPageView(runtime, slug).catch(() => null);
       if (!view) return null;
-      return renderLandingPage(slug, view, config.BRAND_NAME, {
+      return renderLandingPage(slug, { ...view, webChatWidgetKey: null }, config.BRAND_NAME, {
         ...state,
         turnstileSiteKey: landingTurnstileSiteKey,
       });
@@ -8606,6 +8615,9 @@ export function createHttpApp(deps: HttpDeps) {
     const webChatScriptLimit = deps.webChatLimits?.script ?? new RateLimiter({ perMinute: WEB_CHAT_SCRIPT_PER_MINUTE });
     const webChatConfigLimit = deps.webChatLimits?.config ?? new RateLimiter({ perMinute: WEB_CHAT_CONFIG_PER_MINUTE });
     const webChatSessionIpLimit = deps.webChatLimits?.sessionIp ?? new RateLimiter({ perMinute: WEB_CHAT_SESSION_PER_MINUTE });
+    const webChatSessionIpWidgetHourLimit =
+      deps.webChatLimits?.sessionIpWidgetHour ??
+      new WindowRateLimiter({ limit: 20, windowMs: 3_600_000 });
     const webChatSessionWidgetLimit =
       deps.webChatLimits?.sessionWidget ?? new RateLimiter({ perMinute: WEB_CHAT_SESSION_PER_WIDGET_PER_MINUTE });
     const webChatMessageIpLimit = deps.webChatLimits?.messageIp ?? new RateLimiter({ perMinute: WEB_CHAT_MESSAGE_PER_MINUTE });
@@ -8620,7 +8632,9 @@ export function createHttpApp(deps: HttpDeps) {
         return null;
       }
     })();
+    // Only trust the incoming request URL origin when PUBLIC_URL is unset (local dev/tests).
     const webChatSelfOrigin = (c: Context): string | null => {
+      if (webChatPublicOrigin) return null;
       try {
         return new URL(c.req.url).origin;
       } catch {
@@ -8709,10 +8723,13 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/web-chat/sessions',
       async (c, next) => {
-        const ipDecision = webChatSessionIpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const ipDecision = webChatSessionIpLimit.take(ipBucket);
         if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'POST, OPTIONS');
         const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
         if (isValidWebChatWidgetKey(widgetKey)) {
+          const fairShare = webChatSessionIpWidgetHourLimit.take(`${ipBucket}:${widgetKey}`);
+          if (!fairShare.allowed) return webChatRateLimitResponse(c, fairShare.retryAfterSeconds, null, 'POST, OPTIONS');
           const widgetDecision = webChatSessionWidgetLimit.take(widgetKey);
           if (!widgetDecision.allowed) return webChatRateLimitResponse(c, widgetDecision.retryAfterSeconds, null, 'POST, OPTIONS');
         }
@@ -8792,7 +8809,11 @@ export function createHttpApp(deps: HttpDeps) {
           const payload = await c.req.json().catch(() => null);
           const sent = await webChatMessageSend(runtime, widgetKey, token, payload);
           if (!sent) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
-          return c.json({ accepted: true, clientMessageId: sent.clientMessageId }, 202, webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'));
+          return c.json(
+            { accepted: true, clientMessageId: sent.clientMessageId, expiresAt: sent.expiresAt },
+            202,
+            webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'),
+          );
         } catch (error) {
           webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'));
           return problem(c, error);

@@ -425,6 +425,16 @@ export const channelDisconnect = defineCommand({
       const erased = await eraseConnectionConversations(ctx, input.connectionId);
       ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
     }
+    // Website live chat widget (#12307): disconnecting the web_chat channel disables the public widget immediately
+    // so visitors cannot open new sessions or post messages into a disconnected channel.
+    if (row.provider === 'web_chat') {
+      await ctx.trx
+        .updateTable('ludy_kernel.web_chat_widget')
+        .set({ enabled: false, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('enabled', '=', true)
+        .execute();
+    }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
 });
@@ -515,6 +525,16 @@ export const channelRevokeByPlatform = defineCommand({
     if (row.provider === 'tiktok_shop') {
       const erased = await eraseConnectionConversations(ctx, input.connectionId);
       ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
+    }
+    // Website live chat widget (#12307): disconnecting the web_chat channel disables the public widget immediately
+    // so visitors cannot open new sessions or post messages into a disconnected channel.
+    if (row.provider === 'web_chat') {
+      await ctx.trx
+        .updateTable('ludy_kernel.web_chat_widget')
+        .set({ enabled: false, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('enabled', '=', true)
+        .execute();
     }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },

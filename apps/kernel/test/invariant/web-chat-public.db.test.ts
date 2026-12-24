@@ -37,6 +37,7 @@ import {
   WEB_CHAT_READ_BODY_MAX,
   WEB_CHAT_SESSION_BODY_MAX,
 } from '../../src/web-chat-http.ts';
+import { enterUser } from './fixtures/context-token.ts';
 import {
   auditRoleFunctionExecute,
   createDbClient,
@@ -564,6 +565,26 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
       ).rejects.toThrow(/WEB_CHAT_SENDER_UNVERIFIED_REQUIRED/);
     });
 
+    const partyA = await rt.execute<{ id: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Khách A' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const workerClient = await workerPool.connect();
+    try {
+      await workerClient.query('BEGIN');
+      await workerClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA.orgId]);
+      await expect(
+        workerClient.query(
+          `UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = $4 WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, ingested.conversationId, partyA.id, orgA.owner],
+        ),
+      ).rejects.toThrow(/WEB_CHAT_PARTY_LINK_FORBIDDEN/);
+      await workerClient.query('ROLLBACK');
+    } finally {
+      workerClient.release();
+    }
+
     // PDPL erasure definer refuses unsealed context, member context, and never touches another org's sessions.
     await withAdmin(async (c) => {
       await c.query('BEGIN');
@@ -574,11 +595,11 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
       await c.query('ROLLBACK');
     });
 
-    // Member context via enter_context is refused by web_chat_sessions_erase_for_conversations.
+    // Member context via signed enterUser is refused by web_chat_sessions_erase_for_conversations.
     const appClient = await appPool.connect();
     try {
       await appClient.query('BEGIN');
-      await appClient.query(`SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)`, [memberA, orgA.orgId]);
+      await enterUser(appClient, memberA, orgA.orgId);
       await expect(
         appClient.query(`SELECT ludy_kernel.web_chat_sessions_erase_for_conversations($1::uuid[])`, [[ingested.conversationId]]),
       ).rejects.toThrow(/WEB_CHAT_SESSION_ERASE_FORBIDDEN/);
@@ -586,7 +607,7 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
 
       // Cross-org isolation: Org B's owner calling erase with Org A's conversationId deletes 0 rows and leaves Org A's session intact.
       await appClient.query('BEGIN');
-      await appClient.query(`SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)`, [orgB.owner, orgB.orgId]);
+      await enterUser(appClient, orgB.owner, orgB.orgId);
       const crossErase = await appClient.query<{ n: number }>(
         `SELECT ludy_kernel.web_chat_sessions_erase_for_conversations($1::uuid[]) AS n`,
         [[ingested.conversationId]],

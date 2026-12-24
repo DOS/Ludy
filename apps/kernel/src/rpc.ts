@@ -15,6 +15,7 @@ import {
   type TaxAuditDossierExportOut,
   type TaxAuditDossierPreviewOut,
   type TbSupportingRollForwardOut,
+  type WebChatWidgetView,
 } from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
@@ -9181,21 +9182,21 @@ export function createRpcHandler(
       routingRules: os.conversations.routingRules.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.routing_rules', {}, { actor, orgId }))),
       webChatWidget: os.conversations.webChatWidget.handler(({ context }) =>
         inOrg(context, async (orgId, actor) => {
-          const view = await runtime.query<Record<string, unknown>>('kernel.web_chat.get', {}, { actor, orgId });
+          const view = await runtime.query<WebChatWidgetView>('kernel.web_chat.get', {}, { actor, orgId });
           const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
           return { ...view, embedOrigin: rawOrigin || null };
         }),
       ),
       saveWebChatWidget: os.conversations.saveWebChatWidget.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
-          const view = await runtime.execute<Record<string, unknown>>('kernel.web_chat.save', input, { actor, orgId });
+          const view = await runtime.execute<WebChatWidgetView>('kernel.web_chat.save', input, { actor, orgId });
           const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
           return { ...view, embedOrigin: rawOrigin || null };
         }),
       ),
       rotateWebChatWidgetKey: os.conversations.rotateWebChatWidgetKey.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
-          const view = await runtime.execute<Record<string, unknown>>('kernel.web_chat.rotate_key', input, { actor, orgId });
+          const view = await runtime.execute<WebChatWidgetView>('kernel.web_chat.rotate_key', input, { actor, orgId });
           const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
           return { ...view, embedOrigin: rawOrigin || null };
         }),

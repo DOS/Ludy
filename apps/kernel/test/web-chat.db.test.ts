@@ -53,7 +53,7 @@ suite('website live chat widget end-to-end (#12307)', () => {
     type: 'user' as const,
     userId,
     aal: 'aal2' as const,
-    mfaAt: new Date(),
+    mfaAt: Math.floor(Date.now() / 1000),
   });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
@@ -326,6 +326,23 @@ suite('website live chat widget end-to-end (#12307)', () => {
     expect(missingContact.status).toBe(422);
     expect(missingContact.headers.get('access-control-allow-origin')).toBe(origin);
 
+    // 2b. Contact info sent without PDPL consent is rejected with 422.
+    const unconsentedContact = await app.request('/api/web-chat/messages', {
+      method: 'POST',
+      headers: {
+        origin,
+        'content-type': 'application/json',
+        [WEB_CHAT_WIDGET_HEADER]: widget.widgetKey!,
+        [WEB_CHAT_TOKEN_HEADER]: session.token,
+      },
+      body: JSON.stringify({
+        message: 'Cho mình hỏi giá combo 2',
+        visitorName: 'Trần Lan',
+        visitorPhone: '0000 000 104',
+      }),
+    });
+    expect(unconsentedContact.status).toBe(422);
+
     // 3. First message with contact + PDPL consent -> 202 accepted.
     const sentRes = await app.request('/api/web-chat/messages', {
       method: 'POST',
@@ -338,25 +355,28 @@ suite('website live chat widget end-to-end (#12307)', () => {
       body: JSON.stringify({
         message: 'Cho mình hỏi giá combo 2 giao quận 1 <script>alert(1)</script>',
         visitorName: 'Trần Lan',
-        visitorPhone: '0901 222 333',
+        visitorPhone: '0000 000 104',
         consent: true,
         consentVersion: WEB_CHAT_CONSENT_VERSION,
       }),
     });
     expect(sentRes.status).toBe(202);
+    const sentBody = (await sentRes.json()) as { accepted: boolean; clientMessageId: string; expiresAt: string };
+    expect(sentBody.accepted).toBe(true);
+    expect(sentBody.clientMessageId).toBeTruthy();
 
     // 4. Intake worker drains conversation_inbound_pending -> creates web_chat thread in Inbox.
     const intake = await runConversationIntake({ workerDb, runtime: workerRt, log: () => {} });
     expect(intake.stored).toBeGreaterThanOrEqual(1);
     expect(intake.dropped).toBe(0);
 
-    const linked = await admin((c) =>
-      c.query<{ conversation_id: string | null }>(
-        `SELECT conversation_id FROM ludy_kernel.web_chat_session WHERE org_id = $1 AND id = $2`,
-        [o.orgId, session.sessionId],
+    const convLookup = await admin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2`,
+        [o.orgId, `web_chat:${session.sessionId}`],
       ),
     );
-    const convId = linked.rows[0]?.conversation_id;
+    const convId = convLookup.rows[0]?.id;
     expect(convId).toBeTruthy();
 
     // Thread is marked sender_unverified = true, kind = 'direct', tainted = true, and supports two-way reply.
@@ -372,7 +392,7 @@ suite('website live chat widget end-to-end (#12307)', () => {
     expect(detail.reply.allowed).toBe(true);
     expect(detail.messages).toHaveLength(1);
     expect(detail.messages[0]?.body).toContain('Trần Lan');
-    expect(detail.messages[0]?.body).toContain('0901 222 333');
+    expect(detail.messages[0]?.body).toContain('0000 000 104');
     const taintedRow = await admin((c) =>
       c.query<{ tainted: boolean }>(
         `SELECT tainted FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2`,
@@ -410,7 +430,7 @@ suite('website live chat widget end-to-end (#12307)', () => {
     );
     expect(outRow.rows[0]?.send_state).toBe('sent');
 
-    // 7. Visitor polls GET /api/web-chat/messages and sees both inbound and outbound messages.
+    // 7. Visitor polls GET /api/web-chat/messages and sees both inbound and outbound messages (with clientMessageId dedup).
     const pollRes = await app.request('/api/web-chat/messages?afterSeq=0', {
       method: 'GET',
       headers: {
@@ -424,14 +444,26 @@ suite('website live chat widget end-to-end (#12307)', () => {
       status: string;
       visitorReadSeq: number;
       hasMore: boolean;
-      messages: Array<{ seq: number; direction: string; body: string }>;
+      messages: Array<{ seq: number; direction: string; body: string; deliveryState: string; clientMessageId?: string | null }>;
     };
     expect(polled.messages).toHaveLength(2);
     expect(polled.messages[0]?.direction).toBe('in');
+    expect(polled.messages[0]?.clientMessageId).toBe(sentBody.clientMessageId);
     expect(polled.messages[1]?.direction).toBe('out');
     expect(polled.messages[1]?.body).toContain('450.000đ');
+    expect(polled.messages[1]?.deliveryState).toBe('sent');
 
-    // 8. Visitor marks read -> advances visitorReadSeq.
+    // Poll lazily links conversation_id on web_chat_session and persists PDPL consent_version.
+    const linkedAfterPoll = await admin((c) =>
+      c.query<{ conversation_id: string | null; consent_version: string | null }>(
+        `SELECT conversation_id, consent_version FROM ludy_kernel.web_chat_session WHERE org_id = $1 AND id = $2`,
+        [o.orgId, session.sessionId],
+      ),
+    );
+    expect(linkedAfterPoll.rows[0]?.conversation_id).toBe(convId);
+    expect(linkedAfterPoll.rows[0]?.consent_version).toBe(WEB_CHAT_CONSENT_VERSION);
+
+    // 8. Visitor marks read -> advances visitorReadSeq and reports deliveryState = 'read' on subsequent full polls.
     const readRes = await app.request('/api/web-chat/read', {
       method: 'POST',
       headers: {
@@ -444,6 +476,22 @@ suite('website live chat widget end-to-end (#12307)', () => {
     });
     expect(readRes.status).toBe(200);
     expect((await readRes.json()) as { visitorReadSeq: number }).toEqual({ visitorReadSeq: replyRes.seq });
+
+    const pollFullAfterRead = await app.request('/api/web-chat/messages?afterSeq=0', {
+      method: 'GET',
+      headers: {
+        origin,
+        [WEB_CHAT_WIDGET_HEADER]: widget.widgetKey!,
+        [WEB_CHAT_TOKEN_HEADER]: session.token,
+      },
+    });
+    expect(pollFullAfterRead.status).toBe(200);
+    const polledFullAfterRead = (await pollFullAfterRead.json()) as {
+      visitorReadSeq: number;
+      messages: Array<{ seq: number; direction: string; deliveryState: string }>;
+    };
+    expect(polledFullAfterRead.visitorReadSeq).toBe(replyRes.seq);
+    expect(polledFullAfterRead.messages[1]?.deliveryState).toBe('read');
 
     const pollAfterRead = await app.request(`/api/web-chat/messages?afterSeq=${replyRes.seq}`, {
       method: 'GET',
@@ -458,6 +506,32 @@ suite('website live chat widget end-to-end (#12307)', () => {
       visitorReadSeq: replyRes.seq,
       messages: [],
     });
+
+    // 8b. Disabling the widget blocks further agent replies (reply.allowed = false) until re-enabled.
+    await rt.execute(
+      'kernel.web_chat.save',
+      { enabled: false },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const detailWhileOff = await rt.query<ConversationDetail>(
+      'kernel.conversation.get',
+      { conversationId: convId! },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(detailWhileOff.reply.allowed).toBe(false);
+    expect(detailWhileOff.reply.reason).toBe('channel_inactive');
+    await expect(
+      rt.execute(
+        'kernel.conversation.reply',
+        { conversationId: convId!, body: 'Tin nhắn khi widget tắt', lastSeenSeq: replyRes.seq },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ACTIVE', status: 409 });
+    await rt.execute(
+      'kernel.web_chat.save',
+      { enabled: true },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
 
     // 9. PDPL erasure via kernel.conversation.erase_contact deletes both the conversation and its web_chat_session.
     const erased = await rt.execute<{ threads: number; messages: number }>(

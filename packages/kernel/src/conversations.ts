@@ -1551,6 +1551,7 @@ export const conversationWebChatIngest = defineCommand({
       session_id: input.sessionId,
       client_message_id: input.clientMessageId,
       source_kind: input.sourceKind,
+      consent_version: input.consentVersion ?? null,
       message_length: input.message.length,
       stored: result.stored,
     });
@@ -4361,7 +4362,22 @@ export const conversationGet = defineQuery({
     // Hide is the provider's rule, and for YouTube (#3808) a grant that holds the comment scope.
     const hideAllowed = Boolean(rules?.canHide) && (connection?.provider !== 'youtube' || connection.scopes.includes(YOUTUBE_COMMENT_SCOPE));
     let reason: ConversationDetail['reply']['reason'] = null;
-    if (!connection || connection.status !== 'active') reason = 'channel_inactive';
+    const webChatWidgetActive =
+      connection?.provider === WEB_CHAT_PROVIDER
+        ? Boolean(
+            (
+              await ctx.trx
+                .selectFrom('ludy_kernel.web_chat_widget')
+                .select('enabled')
+                .where('org_id', '=', ctx.orgId)
+                .orderBy('created_at')
+                .orderBy('id')
+                .limit(1)
+                .executeTakeFirst()
+            )?.enabled,
+          )
+        : true;
+    if (!connection || connection.status !== 'active' || !webChatWidgetActive) reason = 'channel_inactive';
     else if (
       row.kind === 'lead' ||
       !rules ||
@@ -4772,6 +4788,19 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
       const connection = await connectionOf(ctx, conversation.channel_connection_id);
       if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
+      if (connection.provider === WEB_CHAT_PROVIDER) {
+        const widgetRow = await ctx.trx
+          .selectFrom('ludy_kernel.web_chat_widget')
+          .select('enabled')
+          .where('org_id', '=', ctx.orgId)
+          .orderBy('created_at')
+          .orderBy('id')
+          .limit(1)
+          .executeTakeFirst();
+        if (!widgetRow?.enabled) {
+          throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Khung chat trực tuyến website đang tắt, hãy bật lại trước khi trả lời');
+        }
+      }
       const rules = conversationRules(connection.provider);
       if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
         throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');

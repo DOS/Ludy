@@ -156,7 +156,8 @@ export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationPr
   // Campaign landing page lead form (#12123): read-only lead intake from public /p/<slug> pages, feeding CRM pipelines and waking Dy.
   landing_page: { kinds: ['lead'], replyMax: 0, canHide: false, windowHours: null },
   // Website live chat widget (#12307, Wave E5): two-way direct chat embedded on /p/<slug>, /b/<slug>, and allowed external origins.
-  web_chat: { kinds: ['direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
+  // Visitor sessions stay active for 7 days (168h) after the last visitor message, so replies close once the session expires.
+  web_chat: { kinds: ['direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: 168 },
 };
 // Customer email (#2439, plan section 6.7): a conversation channel with no platform behind it, so no reply window and nothing to hide; a
 // reply goes out through the kernel mail pipeline, not an adapter. The connection is made when the first mail arrives.
