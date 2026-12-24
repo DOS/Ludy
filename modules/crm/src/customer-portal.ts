@@ -503,7 +503,7 @@ const zInboxSuggestSourceInput = z.strictObject({
 export const customerPortalInboxSuggestionSource = defineQuery({
   name: 'crm.customer_portal.inbox_suggestion_source',
   input: zInboxSuggestSourceInput,
-  access: ALL,
+  access: EDITORS,
   handler: async (ctx, input): Promise<CustomerPortalInboxSuggestionSource> => {
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')

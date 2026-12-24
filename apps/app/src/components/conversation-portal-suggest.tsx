@@ -112,13 +112,14 @@ export function ConversationPortalSuggest({
   }
 
   return (
-    <ProposalSurface
-      as="section"
-      proposed
-      className="space-y-2 rounded-xl p-3"
-      aria-label={t('title')}
-      data-testid="conversation-portal-suggest"
-    >
+    <div className="border-b border-border/50 bg-muted/20 px-3 py-2">
+      <ProposalSurface
+        as="section"
+        proposed
+        className="space-y-2 rounded-xl p-3"
+        aria-label={t('title')}
+        data-testid="conversation-portal-suggest"
+      >
       <CoworkerAttribution
         coworker="sales"
         badgeLabel={suggestion.tainted ? t('badgeAi') : t('badgeDeterministic')}
@@ -183,5 +184,6 @@ export function ConversationPortalSuggest({
       )}
       {issueFreshAndInsert.error && <ErrorText>{errorMessage(issueFreshAndInsert.error)}</ErrorText>}
     </ProposalSurface>
+    </div>
   );
 }

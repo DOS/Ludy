@@ -635,7 +635,16 @@ suite('Unified Customer Self-Service Hub & Dy Inbox suggestion invariants (#1238
     const portalUrl = `https://app.ludy.vn/-/customer#${linkA.token}`;
     const foreignPortalUrl = `https://app.ludy.vn/-/customer#${linkB.token}`;
 
-    // 0a. Public comment_thread, AI-grant-linked threads, and unverified-sender threads are NEVER eligible
+    // 0a. Viewer is forbidden from calling inbox suggestion (blocks AI budget abuse and token verification oracle).
+    await expect(
+      suggestCustomerPortalForConversation(rt, fakeAi, orgA.orgId, asUser(orgA.viewer), {
+        conversationId: convId,
+        portalUrl,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(aiCalls).toBe(0);
+
+    // 0b. Public comment_thread, AI-grant-linked threads, and unverified-sender threads are NEVER eligible
     // for private portal link suggestion (and comment_thread refuses portal links on reply).
     for (const [label, blockedConvId] of [
       ['comment_thread', commentConvId],

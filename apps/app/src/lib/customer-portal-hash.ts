@@ -6,6 +6,7 @@ import { CUSTOMER_PORTAL_TOKEN_PATTERN } from '@ludy/kernel-contract';
 export { subscribeToHash } from './quote-hash.ts';
 
 export const customerPortalTokenOfHash = (): string | null => {
+  if (typeof window === 'undefined') return null;
   const t = window.location.hash.replace(/^#/, '');
   return CUSTOMER_PORTAL_TOKEN_PATTERN.test(t) ? t : null;
 };

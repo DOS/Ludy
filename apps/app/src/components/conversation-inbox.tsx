@@ -3638,19 +3638,17 @@ export function ReplyBox({
             </div>
           )}
           {canInsertQuoteLink(kind) && detail.savedReplyContext?.hasActivePortalLink && (
-            <div className="border-b border-border/50 bg-muted/20 px-3 py-2">
-              <ConversationPortalSuggest
-                detail={detail}
-                onInsert={(suggested) => {
-                  const next = appendQuoteMessage(textNow.current, suggested, replyMax);
-                  setInsertTooLong(!next.fits);
-                  if (!next.fits) return;
-                  timerRef.current?.markActivity(Date.now());
-                  setText(next.text);
-                  setFrom({});
-                }}
-              />
-            </div>
+            <ConversationPortalSuggest
+              detail={detail}
+              onInsert={(suggested) => {
+                const next = appendQuoteMessage(textNow.current, suggested, replyMax);
+                setInsertTooLong(!next.fits);
+                if (!next.fits) return;
+                timerRef.current?.markActivity(Date.now());
+                setText(next.text);
+                setFrom({});
+              }}
+            />
           )}
         </>
       )}
