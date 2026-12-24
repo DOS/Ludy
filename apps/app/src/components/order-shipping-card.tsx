@@ -451,16 +451,24 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     };
   };
 
-  // Dedicated create payload strictly matching zOrderShipmentCreate (never includes `carrier`; server resolves from shipmentId).
-  const buildCreatePayload = (shipmentId: string) =>
-    hasFormInputs
-      ? { ...buildBasePayload(), shipmentId }
-      : {
-          orderId,
-          shipmentId,
-          ...(weightDirty ? { weightGrams: Number.parseInt(weightGrams, 10) } : {}),
-          ...(codDirty ? { codAmountVnd: codAmountVnd.trim() || '0' } : {}),
-        };
+  // Dedicated create payload strictly matching zOrderShipmentCreate (never includes `carrier`; omits GHN-only district/ward on non-GHN quotes).
+  const buildCreatePayload = (shipmentId: string) => {
+    const target = shipments.find((s) => s.id === shipmentId);
+    if (!hasFormInputs) {
+      return {
+        orderId,
+        shipmentId,
+        ...(weightDirty ? { weightGrams: Number.parseInt(weightGrams, 10) } : {}),
+        ...(codDirty ? { codAmountVnd: codAmountVnd.trim() || '0' } : {}),
+      };
+    }
+    const base = buildBasePayload();
+    if (target && target.carrier !== 'ghn') {
+      const { toDistrictId: _d, toWardCode: _w, ...nonGhnBase } = base;
+      return { ...nonGhnBase, shipmentId };
+    }
+    return { ...base, shipmentId };
+  };
 
   const selectConfigCarrier = (carrier: ShippingCarrierId) => {
     setConfigCarrier(carrier);

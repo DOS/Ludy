@@ -297,8 +297,25 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     expect(JSON.stringify(mcpRead)).not.toContain('0901234567');
     expect(JSON.stringify(mcpRead)).not.toContain('ghtk-secret');
 
-    // Create live GHTK shipment; attempting to create GHN shipment on same order is blocked by single-live rule.
-    await app.execute('crm.order.shipment_create', { orderId: order1, shipmentId: ghtkQuoteId }, { actor: asUser(a.owner), orgId: a.orgId });
+    // Create live GHTK shipment even when full form payload (including GHN toDistrictId/toWardCode) is submitted;
+    // attempting to create GHN shipment on same order is blocked by single-live rule.
+    await app.execute(
+      'crm.order.shipment_create',
+      {
+        orderId: order1,
+        shipmentId: ghtkQuoteId,
+        recipientName: 'Nguyen Van Multi',
+        recipientPhone: '0901234567',
+        recipientAddress: '55 Xuan Thuy',
+        toProvince: 'Ha Noi',
+        toDistrict: 'Quan Cau Giay',
+        toDistrictId: 1485,
+        toWardCode: '1A0607',
+        weightGrams: 700,
+        codAmountVnd: '500000.00',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
     await expect(
       app.execute('crm.order.shipment_create', { orderId: order1, shipmentId: ghnQuoteId }, { actor: asUser(a.owner), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'SHIPMENT_ALREADY_LIVE' });

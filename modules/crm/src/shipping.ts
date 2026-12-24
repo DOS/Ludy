@@ -921,8 +921,8 @@ async function insertShipmentQuoteRow(
       recipient_name: input.recipientName,
       recipient_phone: input.recipientPhone,
       recipient_address: input.recipientAddress,
-      to_district_id: input.toDistrictId ?? 1,
-      to_ward_code: input.toWardCode ?? '0',
+      to_district_id: carrier === 'ghn' ? (input.toDistrictId ?? 1) : 0,
+      to_ward_code: carrier === 'ghn' ? (input.toWardCode ?? '0') : '0',
       to_province: input.toProvince ?? null,
       to_district: input.toDistrict ?? null,
       to_province_id: input.toProvinceId ?? null,
@@ -1234,6 +1234,9 @@ export const orderShipmentCreate = defineCommand({
     if (existing.channel_connection_id !== cfg.channel_connection_id) {
       throw new DomainError('SHIPMENT_QUOTE_MISMATCH', 409, `Kết nối ${carrierLabel} đã thay đổi sau khi báo phí; hãy tính lại phí vận chuyển`);
     }
+    const isGhn = existing.carrier === 'ghn';
+    const isGhtk = existing.carrier === 'ghtk';
+    const isVtp = existing.carrier === 'viettel_post';
     const mismatched =
       (input.weightGrams !== undefined && input.weightGrams !== existing.weight_grams) ||
       (input.serviceTypeId !== undefined && input.serviceTypeId !== existing.service_type_id) ||
@@ -1241,11 +1244,11 @@ export const orderShipmentCreate = defineCommand({
       (input.recipientName !== undefined && input.recipientName !== existing.recipient_name) ||
       (input.recipientPhone !== undefined && input.recipientPhone !== existing.recipient_phone) ||
       (input.recipientAddress !== undefined && input.recipientAddress !== existing.recipient_address) ||
-      (input.toDistrictId !== undefined && input.toDistrictId !== existing.to_district_id) ||
-      (input.toWardCode !== undefined && input.toWardCode !== existing.to_ward_code) ||
-      (input.toProvince !== undefined && input.toProvince !== existing.to_province) ||
-      (input.toDistrict !== undefined && input.toDistrict !== existing.to_district) ||
-      (input.toProvinceId !== undefined && input.toProvinceId !== existing.to_province_id);
+      (isGhn && input.toDistrictId !== undefined && input.toDistrictId !== existing.to_district_id) ||
+      (isGhn && input.toWardCode !== undefined && input.toWardCode !== existing.to_ward_code) ||
+      ((isGhtk || isVtp) && input.toProvince !== undefined && input.toProvince !== existing.to_province) ||
+      (isGhtk && input.toDistrict !== undefined && input.toDistrict !== existing.to_district) ||
+      (isVtp && input.toProvinceId !== undefined && input.toProvinceId !== existing.to_province_id);
     if (mismatched) {
       throw new DomainError('SHIPMENT_QUOTE_MISMATCH', 409, `Thông tin vận đơn khác với báo phí ${carrierLabel}; hãy tính lại phí vận chuyển`);
     }
@@ -1581,13 +1584,14 @@ export const orderShipmentSendRead = defineQuery({
       .orderBy('line_no')
       .limit(50)
       .execute();
-    const perItemWeight = Math.max(1, Math.floor(row.weight_grams / Math.max(1, lines.length)));
+    const totalUnits = lines.reduce((sum, l) => sum + Math.max(1, Math.round(Number(l.quantity) || 1)), 0);
+    const perUnitWeight = Math.max(1, Math.floor(row.weight_grams / Math.max(1, totalUnits)));
     const items =
       lines.length > 0
         ? lines.map((l) => ({
             name: l.description.slice(0, 120),
             quantity: Math.max(1, Math.round(Number(l.quantity) || 1)),
-            weight: perItemWeight,
+            weight: perUnitWeight,
           }))
         : [{ name: row.order_number, quantity: 1, weight: row.weight_grams }];
     return {

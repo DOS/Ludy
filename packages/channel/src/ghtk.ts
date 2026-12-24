@@ -45,7 +45,7 @@ const GHTK_STATUS_MAP: Readonly<Record<string, ShippingTrackingStatus>> = Object
   '10': 'delivery_failed',
   '11': 'returned',
   '12': 'picking',
-  '13': 'returning',
+  '13': 'lost',
   '20': 'returning',
   '21': 'returned',
   '45': 'delivered',
@@ -53,7 +53,7 @@ const GHTK_STATUS_MAP: Readonly<Record<string, ShippingTrackingStatus>> = Object
   '123': 'picking',
   '127': 'picking',
   '128': 'picking',
-  '410': 'returning',
+  '410': 'delivery_failed',
   cancel: 'cancelled',
   cancelled: 'cancelled',
   picking: 'picking',
@@ -171,16 +171,27 @@ export class GhtkShippingAdapter implements ShippingCarrierAdapter {
     }
     const isExpress = input.serviceTypeId === 1;
 
-    const items = input.items.length > 0 ? input.items.slice(0, 50) : [{ name: input.clientOrderCode, quantity: 1, weight: input.weightGrams }];
-    const products = items.map((it) => ({
+    const parcelGrams = Math.max(1, Math.trunc(input.weightGrams));
+    const items = input.items.length > 0 ? input.items.slice(0, 50) : [{ name: input.clientOrderCode, quantity: 1, weight: parcelGrams }];
+    const normalizedItems = items.map((it) => ({
       name: it.name.slice(0, 120),
-      weight: Math.max(0.01, Math.trunc(it.weight) / 1000),
       quantity: Math.max(1, Math.trunc(it.quantity)),
+      weightGrams: Math.max(1, Math.trunc(it.weight)),
+    }));
+    const declaredTotalGrams = normalizedItems.reduce((sum, it) => sum + it.weightGrams * it.quantity, 0);
+    const totalUnits = normalizedItems.reduce((sum, it) => sum + it.quantity, 0);
+    const matchesParcel = declaredTotalGrams <= parcelGrams && declaredTotalGrams >= Math.max(1, parcelGrams - totalUnits);
+    const perUnitKg = Math.max(0.001, Math.round((parcelGrams / Math.max(1, totalUnits)) * 1000) / 1_000_000);
+    const products = normalizedItems.map((it) => ({
+      name: it.name,
+      weight: matchesParcel ? Math.max(0.001, Math.round(it.weightGrams) / 1000) : perUnitKg,
+      quantity: it.quantity,
     }));
     const body = {
       products,
       order: {
         id: input.clientOrderCode.slice(0, 50),
+        total_weight: Math.max(0.01, parcelGrams / 1000),
         pick_name: (input.fromName?.trim() || 'Shop').slice(0, 120),
         pick_address: (input.fromAddress?.trim() || pickDistrict).slice(0, 300),
         pick_province: pickProvince.slice(0, 120),

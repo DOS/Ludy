@@ -74,6 +74,14 @@ ALTER TABLE ludy_crm.sales_order_shipment
   ADD CONSTRAINT sales_order_shipment_carrier_check
   CHECK (carrier IN ('ghn', 'ghtk', 'viettel_post'));
 
+-- Relax to_district_id CHECK from (> 0) so GHTK and Viettel Post rows can store 0 when unset while GHN strictly requires > 0 (#12305).
+ALTER TABLE ludy_crm.sales_order_shipment
+  DROP CONSTRAINT IF EXISTS sales_order_shipment_to_district_id_check;
+
+ALTER TABLE ludy_crm.sales_order_shipment
+  ADD CONSTRAINT sales_order_shipment_to_district_id_check
+  CHECK ((carrier = 'ghn' AND to_district_id > 0) OR (carrier <> 'ghn' AND to_district_id >= 0));
+
 ALTER TABLE ludy_crm.sales_order_shipment
   ADD COLUMN IF NOT EXISTS to_province text,
   ADD COLUMN IF NOT EXISTS to_district text,

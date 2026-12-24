@@ -80,8 +80,10 @@ describe('GhtkShippingAdapter (#12305)', () => {
 
   it('creates and cancels a GHTK shipment and maps 3xx/4xx/5xx without token leaks', async () => {
     let seenUrl = '';
-    const adapter = createGhtkShippingAdapter(async (url) => {
+    let seenBody = '';
+    const adapter = createGhtkShippingAdapter(async (url, init) => {
       seenUrl = String(url);
+      seenBody = String(init?.body ?? '');
       return jsonResponse({
         success: true,
         order: {
@@ -107,12 +109,18 @@ describe('GhtkShippingAdapter (#12305)', () => {
       toDistrict: 'Quan Cau Giay',
       toDistrictId: 0,
       toWardCode: '0',
-      weightGrams: 750,
+      weightGrams: 500,
       serviceTypeId: 2,
       codAmountVnd: '300000.00',
-      items: [{ name: 'Ca phe', quantity: 1, weight: 750 }],
+      items: [{ name: 'Ca phe', quantity: 10, weight: 500 }],
     });
     expect(seenUrl).toBe('https://services.giaohangtietkiem.vn/services/shipment/order');
+    const parsedCreate = JSON.parse(seenBody) as {
+      products: Array<{ weight: number; quantity: number }>;
+      order: { total_weight: number };
+    };
+    expect(parsedCreate.order.total_weight).toBe(0.5);
+    expect(parsedCreate.products[0]).toMatchObject({ quantity: 10, weight: 0.05 });
     expect(created).toEqual({
       kind: 'created',
       trackingCode: 'S123456.BO.MN1',
@@ -206,7 +214,7 @@ describe('GhtkShippingAdapter (#12305)', () => {
           success: true,
           order: {
             status: 5,
-            modified: '2026-12-27T09:15:00Z',
+            modified: '2026-12-27 09:15:00',
             ship_money: 25500,
             pick_money: 300000,
           },
@@ -218,7 +226,7 @@ describe('GhtkShippingAdapter (#12305)', () => {
     expect(await adapter.getOrderDetail({ token: SECRET_TOKEN, shopId: 'default', orderCode: 'S123456.BO.MN1' })).toEqual({
       kind: 'ok',
       status: 'delivered',
-      updatedAt: '2026-12-27T09:15:00.000Z',
+      updatedAt: '2026-12-27T02:15:00.000Z',
       actualFeeVnd: '25500.00',
       codCollectedVnd: '300000.00',
     });
@@ -235,8 +243,10 @@ describe('GhtkShippingAdapter (#12305)', () => {
     expect(mapGhtkTrackingStatus(4)).toBe('delivering');
     expect(mapGhtkTrackingStatus(5)).toBe('delivered');
     expect(mapGhtkTrackingStatus(9)).toBe('delivery_failed');
-    expect(mapGhtkTrackingStatus(13)).toBe('returning');
+    expect(mapGhtkTrackingStatus(13)).toBe('lost');
+    expect(mapGhtkTrackingStatus(20)).toBe('returning');
     expect(mapGhtkTrackingStatus(21)).toBe('returned');
+    expect(mapGhtkTrackingStatus(410)).toBe('delivery_failed');
     expect(mapGhtkTrackingStatus('lost')).toBe('lost');
     expect(mapGhtkTrackingStatus(99999)).toBeNull();
   });

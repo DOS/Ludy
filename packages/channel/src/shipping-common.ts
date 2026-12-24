@@ -182,13 +182,50 @@ export function addVndDecimals(a: string, b: string): string {
   return `${whole.toString()}.${frac}`;
 }
 
+function validCalendarDate(year: number, month: number, day: number, hour: number, minute: number, second: number): boolean {
+  if (year < 1970 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
+}
+
 export function isoDateOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  // Require a date separator so bare numeric strings like "36" are never parsed as year 2036.
-  if (!trimmed || !/[-/T]/.test(trimmed)) return null;
-  const parsed = Date.parse(trimmed);
-  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+  if (!trimmed) return null;
+
+  // 1. ISO 8601 date-time with explicit offset (Z or ±HH:mm / ±HHmm).
+  const isoWithOffset = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d{1,6})?)?(Z|[+-]\d{2}:?\d{2})$/i.exec(trimmed);
+  if (isoWithOffset) {
+    const [, yStr, mStr, dStr, hStr, minStr, sStr = '00', frac = '', tz] = isoWithOffset;
+    if (!validCalendarDate(Number(yStr), Number(mStr), Number(dStr), Number(hStr), Number(minStr), Number(sStr))) return null;
+    const normTz = tz && /^[+-]\d{4}$/.test(tz) ? `${tz.slice(0, 3)}:${tz.slice(3)}` : (tz?.toUpperCase() ?? 'Z');
+    const parsed = Date.parse(`${yStr}-${mStr}-${dStr}T${hStr}:${minStr}:${sStr}${frac}${normTz}`);
+    return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+  }
+
+  // 2. ISO date-time or date-only without offset: assume Vietnam time (+07:00) so UTC hosts are never shifted 7 hours.
+  const isoLocal = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d{1,6})?)?)?$/.exec(trimmed);
+  if (isoLocal) {
+    const [, yStr, mStr, dStr, hStr = '00', minStr = '00', sStr = '00', frac = ''] = isoLocal;
+    if (!validCalendarDate(Number(yStr), Number(mStr), Number(dStr), Number(hStr), Number(minStr), Number(sStr))) return null;
+    const parsed = Date.parse(`${yStr}-${mStr}-${dStr}T${hStr}:${minStr}:${sStr}${frac}+07:00`);
+    return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+  }
+
+  // 3. Vietnamese carrier DD/MM/YYYY or DD-MM-YYYY [HH:mm[:ss]] format (never swap day/month as US MM/DD/YYYY; assume +07:00).
+  const vnDate = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(trimmed);
+  if (vnDate) {
+    const [, dRaw, mRaw, yStr, hRaw = '00', minStr = '00', sStr = '00'] = vnDate;
+    const dStr = dRaw!.padStart(2, '0');
+    const mStr = mRaw!.padStart(2, '0');
+    const hStr = hRaw.padStart(2, '0');
+    if (!validCalendarDate(Number(yStr), Number(mStr), Number(dStr), Number(hStr), Number(minStr), Number(sStr))) return null;
+    const parsed = Date.parse(`${yStr}-${mStr}-${dStr}T${hStr}:${minStr}:${sStr}+07:00`);
+    return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+  }
+
+  return null;
 }
 
 export async function readBoundedJson(

@@ -191,7 +191,7 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
           error: false,
           data: {
             ORDER_STATUS: 501,
-            ORDER_STATUSDATE: '2026-12-28T11:00:00Z',
+            ORDER_STATUSDATE: '05/12/2026 14:30:00',
             MONEY_TOTAL: 28500,
             MONEY_COLLECTION: 450000,
           },
@@ -204,7 +204,7 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
     expect(await adapter.getOrderDetail({ token: SECRET_TOKEN, shopId: '1001', orderCode: 'VTP99887766' })).toEqual({
       kind: 'ok',
       status: 'delivered',
-      updatedAt: '2026-12-28T11:00:00.000Z',
+      updatedAt: '2026-12-05T07:30:00.000Z',
       actualFeeVnd: '28500.00',
       codCollectedVnd: '450000.00',
     });
@@ -223,9 +223,13 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
     expect(mapViettelPostTrackingStatus(500)).toBe('delivering');
     expect(mapViettelPostTrackingStatus(501)).toBe('delivered');
     expect(mapViettelPostTrackingStatus(502)).toBe('returning');
+    expect(mapViettelPostTrackingStatus(503)).toBe('cancelled');
     expect(mapViettelPostTrackingStatus(504)).toBe('returned');
     expect(mapViettelPostTrackingStatus(505)).toBe('delivery_failed');
-    expect(mapViettelPostTrackingStatus(510)).toBe('lost');
+    expect(mapViettelPostTrackingStatus(508)).toBe('delivering');
+    expect(mapViettelPostTrackingStatus(510)).toBe('delivery_failed');
+    expect(mapViettelPostTrackingStatus(550)).toBe('delivering');
+    expect(mapViettelPostTrackingStatus('lost')).toBe('lost');
     expect(mapViettelPostTrackingStatus(99999)).toBeNull();
   });
 });
