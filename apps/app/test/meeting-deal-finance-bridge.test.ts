@@ -1,0 +1,633 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Deal-Stalled Meeting Risk Signal and Payment Promise -> Finance Bridge (#12445):
+// Vietnam UTC+7 day thresholds, closed-deal guards, @ludy/l10n-vn Decimal money parsing,
+// non-VND currency safety, real-calendar due dates, negation/internal-reminder exclusions,
+// ADR-0047 draft/published visibility, and VI/EN copy guardrails.
+import { describe, expect, it } from 'vitest';
+import type { ActionItemView, MeetingLink, MeetingResults } from '@ludy/kernel-contract';
+import {
+  DEAL_FINANCE_BRIDGE_COPY,
+  buildDealFollowUpEmailStarter,
+  buildPaymentPromiseInvoiceSearch,
+  evaluateDealMeetingRisk,
+  extractMeetingPaymentPromises,
+  extractPaymentDueDate,
+  parseMeetingMoneyAmount,
+  resolveBridgeLocale,
+  toVietnamCalendarDay,
+  vietnamDaysBetween,
+  type DealRiskSnapshot,
+} from '../src/lib/meeting-deal-finance-bridge.ts';
+import {
+  buildMeetingEcosystemHubModel,
+  safeReadInstalledModules,
+} from '../src/lib/meeting-ecosystem-hub.ts';
+
+const MEETING_ID = '00000000-0000-4000-8000-000000000010';
+const DEAL_ID = '11111111-1111-4111-8111-111111111111';
+const PARTY_ID = '22222222-2222-4222-8222-222222222222';
+const USER_ID = '00000000-0000-4000-8000-000000000099';
+const RESULT_ID_PUB = '66666666-6666-4666-8666-666666666662';
+const RESULT_ID_DRAFT = '66666666-6666-4666-8666-666666666661';
+
+function makeDeal(over: Partial<DealRiskSnapshot> = {}): DealRiskSnapshot {
+  return {
+    id: DEAL_ID,
+    partyId: PARTY_ID,
+    partyName: 'Công ty Minh Anh',
+    title: 'Gói ERP Q1',
+    stageKind: 'open',
+    expectedClose: '2026-12-31',
+    updatedAt: '2026-12-20T03:00:00.000Z',
+    closedAt: null,
+    ...over,
+  };
+}
+
+function makeItem(over: Partial<ActionItemView> = {}): ActionItemView {
+  return {
+    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+    updatedAt: '2026-12-24T08:00:00.000Z',
+    stage: 'published',
+    status: 'suggested',
+    title: 'Khách hàng cam kết chuyển khoản 25.000.000 đ trước 30/12/2026',
+    who: 'Lan',
+    whoUserId: null,
+    when: '30/12/2026',
+    whenDate: '2026-12-30',
+    transcriptSeconds: 42,
+    flags: [],
+    tainted: false,
+    taskId: null,
+    positions: [],
+    clean: true,
+    suggestion: null,
+    ...over,
+  };
+}
+
+function makeResults(over: Partial<MeetingResults> = {}): MeetingResults {
+  return {
+    meetingId: MEETING_ID,
+    isRecorder: true,
+    draft: null,
+    published: null,
+    items: [],
+    transcriptDraft: 0,
+    transcriptUnread: 0,
+    transcriptUnreadKey: '',
+    ...over,
+  };
+}
+
+function makeLink(over: Partial<MeetingLink>): MeetingLink {
+  return {
+    id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+    meetingId: MEETING_ID,
+    kind: 'deal',
+    targetId: DEAL_ID,
+    label: 'Gói ERP Q1',
+    createdBy: USER_ID,
+    createdAt: '2026-12-20T03:00:00.000Z',
+    ...over,
+  };
+}
+
+describe('meeting-deal-finance-bridge pure engine (#12445)', () => {
+  describe('Vietnam UTC+7 calendar day boundaries', () => {
+    it('projects UTC timestamps accurately into Asia/Ho_Chi_Minh (UTC+7) calendar days', () => {
+      // 2026-12-21T16:30:00Z = 2026-12-21 23:30 +07 (Dec 21 in VN)
+      expect(toVietnamCalendarDay('2026-12-21T16:30:00.000Z')).toBe('2026-12-21');
+      // 2026-12-21T17:30:00Z = 2026-12-22 00:30 +07 (Dec 22 in VN)
+      expect(toVietnamCalendarDay('2026-12-21T17:30:00.000Z')).toBe('2026-12-22');
+      expect(vietnamDaysBetween('2026-12-21', '2026-12-24')).toBe(3);
+      expect(vietnamDaysBetween('2026-12-22', '2026-12-24')).toBe(2);
+      expect(toVietnamCalendarDay('2026-02-30')).toBeNull();
+    });
+  });
+
+  describe('evaluateDealMeetingRisk', () => {
+    // 2026-12-24 07:15 +07
+    const NOW = new Date('2026-12-24T00:15:00.000Z');
+
+    it('ALWAYS returns risk: none for won, lost, or closed deals regardless of stale meetings or past close date', () => {
+      for (const closedDeal of [
+        makeDeal({ stageKind: 'won', expectedClose: '2026-12-01' }),
+        makeDeal({ stageKind: 'lost', expectedClose: '2026-12-01' }),
+        makeDeal({ stageKind: 'open', closedAt: '2026-12-22T05:00:00.000Z', expectedClose: '2026-12-01' }),
+      ]) {
+        const res = evaluateDealMeetingRisk({
+          deal: closedDeal,
+          meetings: [
+            {
+              meetingId: MEETING_ID,
+              title: 'Họp chốt giá',
+              startedAt: '2026-12-10T03:00:00.000Z',
+              openItems: 4,
+              publishedSummary: 'Khách phản đối giá cao, vượt ngân sách',
+            },
+          ],
+          now: NOW,
+        });
+        expect(res.risk).toBe('none');
+        expect(res.reasons).toEqual([]);
+      }
+    });
+
+    it('detects no_next_step_after_meeting at >= 3 Vietnam calendar days when openItems === 0 and deal not updated since meeting', () => {
+      // Meeting at Dec 21 23:30 +07 -> 3 VN calendar days before Dec 24 07:15 +07
+      const stalled = evaluateDealMeetingRisk({
+        deal: makeDeal({ updatedAt: '2026-12-21T16:30:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Demo sản phẩm',
+            startedAt: '2026-12-21T16:30:00.000Z',
+            openItems: 0,
+          },
+        ],
+        now: NOW,
+      });
+      expect(stalled.risk).toBe('warning');
+      expect(stalled.reasons).toEqual(['no_next_step_after_meeting']);
+      expect(stalled.daysSinceLatestMeeting).toBe(3);
+
+      // Meeting at Dec 22 00:30 +07 -> only 2 VN calendar days ago -> does NOT trigger no_next_step_after_meeting
+      const onlyTwoDays = evaluateDealMeetingRisk({
+        deal: makeDeal({ updatedAt: '2026-12-20T03:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Demo sản phẩm',
+            startedAt: '2026-12-21T17:30:00.000Z',
+            openItems: 0,
+          },
+        ],
+        now: NOW,
+      });
+      expect(onlyTwoDays.risk).toBe('none');
+
+      // Deal updated AFTER latest meeting -> cleared
+      const updatedAfter = evaluateDealMeetingRisk({
+        deal: makeDeal({ updatedAt: '2026-12-22T02:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Demo sản phẩm',
+            startedAt: '2026-12-20T03:00:00.000Z',
+            openItems: 0,
+          },
+        ],
+        now: NOW,
+      });
+      expect(updatedAfter.risk).toBe('none');
+    });
+
+    it('detects unclosed_meeting_actions when openItems > 0 after >= 2 Vietnam days', () => {
+      const res = evaluateDealMeetingRisk({
+        deal: makeDeal({ updatedAt: '2026-12-23T08:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Họp kỹ thuật',
+            startedAt: '2026-12-22T02:00:00.000Z',
+            openItems: 2,
+          },
+        ],
+        now: NOW,
+      });
+      expect(res.risk).toBe('warning');
+      expect(res.reasons).toEqual(['unclosed_meeting_actions']);
+      expect(res.totalOpenItems).toBe(2);
+
+      // 1 day old with open items -> not yet stalled
+      const freshOpen = evaluateDealMeetingRisk({
+        deal: makeDeal(),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Họp hôm qua',
+            startedAt: '2026-12-23T02:00:00.000Z',
+            openItems: 2,
+          },
+        ],
+        now: NOW,
+      });
+      expect(freshOpen.risk).toBe('none');
+    });
+
+    it('detects unresolved_pricing_objection from published summary/decisions only when unresolved and no confirmed next step', () => {
+      const unresolved = evaluateDealMeetingRisk({
+        deal: makeDeal({ updatedAt: '2026-12-24T00:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Trao đổi báo giá',
+            startedAt: '2026-12-24T00:00:00.000Z',
+            openItems: 0,
+            publishedSummary: 'Khách hàng cho rằng chi phí cao và vượt ngân sách quý 1.',
+            publishedDecisions: ['Chưa chốt giá gói nâng cao'],
+          },
+        ],
+        now: NOW,
+      });
+      expect(unresolved.risk).toBe('warning');
+      expect(unresolved.reasons).toContain('unresolved_pricing_objection');
+
+      // Resolved pricing agreement clears the objection signal
+      const resolved = evaluateDealMeetingRisk({
+        deal: makeDeal({ updatedAt: '2026-12-24T00:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Trao đổi báo giá',
+            startedAt: '2026-12-24T00:00:00.000Z',
+            openItems: 0,
+            publishedSummary: 'Ban đầu khách nói giá cao nhưng hai bên đã chốt giá và xác nhận báo giá.',
+          },
+        ],
+        now: NOW,
+      });
+      expect(resolved.risk).toBe('none');
+    });
+
+    it('escalates past_expected_close to high risk and ignores expectedClose equal to Vietnam today', () => {
+      const pastClose = evaluateDealMeetingRisk({
+        deal: makeDeal({ expectedClose: '2026-12-22', updatedAt: '2026-12-23T10:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Họp cuối tuần',
+            startedAt: '2026-12-23T03:00:00.000Z',
+            openItems: 0,
+          },
+        ],
+        now: NOW,
+      });
+      expect(pastClose.risk).toBe('high');
+      expect(pastClose.reasons).toEqual(['past_expected_close']);
+      expect(pastClose.daysPastExpectedClose).toBe(2);
+
+      const dueToday = evaluateDealMeetingRisk({
+        deal: makeDeal({ expectedClose: '2026-12-24', updatedAt: '2026-12-23T10:00:00.000Z' }),
+        meetings: [
+          {
+            meetingId: MEETING_ID,
+            title: 'Họp hôm qua',
+            startedAt: '2026-12-23T03:00:00.000Z',
+            openItems: 0,
+          },
+        ],
+        now: NOW,
+      });
+      expect(dueToday.risk).toBe('none');
+    });
+  });
+
+  describe('parseMeetingMoneyAmount (@ludy/l10n-vn Decimal safety)', () => {
+    it.each([
+      ['Chuyển khoản 25.000.000 đ trước thứ Sáu', '25000000', 'VND', false],
+      ['Đặt cọc 25.000.000,50 đ ngay hôm nay', '25000000.5', 'VND', false],
+      ['Cam kết thanh toán 50 triệu đồng', '50000000', 'VND', false],
+      ['Tạm ứng 50 triệu đợt 1', '50000000', 'VND', false],
+      ['Thanh toán 1,5 tỷ trước cuối tháng', '1500000000', 'VND', false],
+      ['Will transfer 15,000,000 VND by Friday', '15000000', 'VND', false],
+      ['Will transfer 15,000,000.25 VND', '15000000.25', 'VND', false],
+      ['Thanh toán 500 nghìn vào thứ Hai', '500000', 'VND', false],
+      ['Chuyển khoản 500k đặt cọc', '500000', 'VND', false],
+      ['Client will pay 500 USD deposit', '500', 'USD', true],
+      ['Promise to wire $1,250.50 by 30/12/2026', '1250.5', 'USD', true],
+      ['Cam kết chuyển khoản 1,5 triệu USD', '1500000', 'USD', true],
+      ['Will remit 300 EUR next week', '300', 'EUR', true],
+    ] as const)('parses "%s" cleanly into exact decimal string %s %s', (text, expectedAmount, expectedCurrency, expectedNonVnd) => {
+      const parsed = parseMeetingMoneyAmount(text);
+      expect(parsed).toEqual({
+        amount: expectedAmount,
+        currency: expectedCurrency,
+        isNonVnd: expectedNonVnd,
+      });
+    });
+
+    it('rejects <= 0, negative, scientific, malformed, > 999999999999, and bare non-money numbers', () => {
+      expect(parseMeetingMoneyAmount('Thanh toán 0 VND')).toBeNull();
+      expect(parseMeetingMoneyAmount('Thanh toán -25.000.000 đ')).toBeNull();
+      expect(parseMeetingMoneyAmount('Will pay -500 USD')).toBeNull();
+      expect(parseMeetingMoneyAmount('Thanh toán 1e6 VND')).toBeNull();
+      expect(parseMeetingMoneyAmount('Thanh toán 25..000 đ')).toBeNull();
+      expect(parseMeetingMoneyAmount('Thanh toán 1,2,3 USD')).toBeNull();
+      expect(parseMeetingMoneyAmount('Thanh toán 1.000.000.000.000 VND')).toBeNull();
+      expect(parseMeetingMoneyAmount('Cam kết thanh toán 1.500 tỷ')).toBeNull();
+      expect(parseMeetingMoneyAmount('Thanh toán đợt 1 ngày 15/01')).toBeNull();
+      expect(parseMeetingMoneyAmount('Hợp đồng công suất 100kW')).toBeNull();
+    });
+  });
+
+  describe('extractPaymentDueDate (real calendar validation)', () => {
+    it('extracts yyyy-mm-dd, dd/mm/yyyy, ngay D thang M, and dd/mm with rollover', () => {
+      expect(extractPaymentDueDate('Pay by 2026-12-30', '2026-12-24')).toBe('2026-12-30');
+      expect(extractPaymentDueDate('Chuyển khoản trước 30/12/2026', '2026-12-24')).toBe('2026-12-30');
+      expect(extractPaymentDueDate('Thanh toán ngày 15 tháng 1 năm 2027', '2026-12-24')).toBe('2027-01-15');
+      expect(extractPaymentDueDate('Thanh toán ngày 15 tháng 1', '2026-12-24')).toBe('2027-01-15');
+      expect(extractPaymentDueDate('Đặt cọc trước 28/12', '2026-12-24')).toBe('2026-12-28');
+      expect(extractPaymentDueDate('Đặt cọc trước 10/01', '2026-12-24')).toBe('2027-01-10');
+    });
+
+    it('rejects impossible calendar dates instead of rolling them silently', () => {
+      expect(extractPaymentDueDate('Pay by 2026-02-30', '2026-12-24')).toBeNull();
+      expect(extractPaymentDueDate('Chuyển khoản 31/02/2026', '2026-12-24')).toBeNull();
+      expect(extractPaymentDueDate('Chuyển khoản 31/04/2026', '2026-12-24')).toBeNull();
+      expect(extractPaymentDueDate('Chuyển khoản 29/02', '2026-01-15')).toBeNull();
+    });
+  });
+
+  describe('extractMeetingPaymentPromises (ADR-0047 + negation & chase-reminder guards)', () => {
+    it('extracts VI/EN commitments strictly from published decisions and action items', () => {
+      const results = makeResults({
+        published: {
+          id: RESULT_ID_PUB,
+          feature: 'meetings.summary',
+          stage: 'published',
+          summary: 'Tóm tắt chung',
+          decisions: [
+            'Khách hàng cam kết thanh toán 50 triệu trước ngày 30/12/2026',
+            'Client promised to pay 500 USD by 2027-01-10',
+          ],
+          tainted: false,
+          updatedAt: '2026-12-24T03:00:00.000Z',
+        },
+        items: [
+          makeItem({
+            id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
+            stage: 'published',
+            status: 'suggested',
+            title: 'Đặt cọc đợt 1: 15,000,000 VND',
+            whenDate: '2026-12-28',
+          }),
+          makeItem({
+            id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
+            stage: 'published',
+            status: 'dismissed',
+            title: 'Cam kết thanh toán 99 triệu (đã hủy)',
+          }),
+        ],
+      });
+
+      const out = extractMeetingPaymentPromises({
+        results,
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(out.hasUnpublishedDraftPromises).toBe(false);
+      expect(out.promises).toHaveLength(3);
+      expect(out.promises[0]).toMatchObject({
+        amount: '50000000',
+        currency: 'VND',
+        isNonVnd: false,
+        dueDate: '2026-12-30',
+      });
+      expect(out.promises[1]).toMatchObject({
+        amount: '500',
+        currency: 'USD',
+        isNonVnd: true,
+        dueDate: '2027-01-10',
+      });
+      expect(out.promises[2]).toMatchObject({
+        amount: '15000000',
+        currency: 'VND',
+        isNonVnd: false,
+        dueDate: '2026-12-28',
+      });
+    });
+
+    it('strictly excludes negated/refused payment phrases and internal chase reminders', () => {
+      const results = makeResults({
+        published: {
+          id: RESULT_ID_PUB,
+          feature: 'meetings.summary',
+          stage: 'published',
+          summary: '',
+          decisions: [
+            'Khách hàng không thanh toán 50 triệu trong tháng này',
+            'Bên mua chưa thanh toán 25.000.000 đ đợt 1',
+            'Client cannot pay 500 USD until Q2',
+            'Customer will not transfer deposit before sign-off',
+            'Kế toán nhắc khách thanh toán 25.000.000 đ trước 30/12',
+            'Nhắc nợ khách hàng tuần tới',
+            'Remind customer to pay 500 USD invoice',
+          ],
+          tainted: false,
+          updatedAt: '2026-12-24T03:00:00.000Z',
+        },
+      });
+
+      const out = extractMeetingPaymentPromises({
+        results,
+        isRecorder: true,
+        referenceDay: '2026-12-24',
+      });
+      expect(out.promises).toEqual([]);
+      expect(out.hasUnpublishedDraftPromises).toBe(false);
+    });
+
+    it('never bridges unpublished draft promises (ADR-0047): flags publish-first for recorder only, hides completely for non-recorder', () => {
+      const draftOnlyResults = makeResults({
+        draft: {
+          id: RESULT_ID_DRAFT,
+          feature: 'meetings.summary',
+          stage: 'draft',
+          summary: 'Bản nháp riêng',
+          decisions: ['Khách hàng cam kết chuyển khoản 50 triệu ngày 30/12/2026'],
+          tainted: false,
+          updatedAt: '2026-12-24T03:00:00.000Z',
+        },
+        published: null,
+        items: [],
+      });
+
+      const forRecorder = extractMeetingPaymentPromises({
+        results: draftOnlyResults,
+        isRecorder: true,
+        referenceDay: '2026-12-24',
+      });
+      expect(forRecorder.promises).toEqual([]);
+      expect(forRecorder.hasUnpublishedDraftPromises).toBe(true);
+
+      const forReader = extractMeetingPaymentPromises({
+        results: draftOnlyResults,
+        isRecorder: false,
+        referenceDay: '2026-12-24',
+      });
+      expect(forReader.promises).toEqual([]);
+      expect(forReader.hasUnpublishedDraftPromises).toBe(false);
+    });
+  });
+
+  describe('buildPaymentPromiseInvoiceSearch & EcosystemHub model integration', () => {
+    it('prefills unitPrice for VND promises and OMITS unitPrice for non-VND (USD) promises', () => {
+      const vndSearch = buildPaymentPromiseInvoiceSearch({
+        promise: {
+          id: 'd-0',
+          sourceKind: 'decision',
+          sourceId: 'd-0',
+          citedText: 'Cam kết thanh toán 25.000.000 đ ngày 30/12/2026',
+          amount: '25000000',
+          currency: 'VND',
+          isNonVnd: false,
+          dueDate: '2026-12-30',
+        },
+        meetingId: MEETING_ID,
+        meetingTitle: 'Họp chốt hợp đồng',
+        partyId: PARTY_ID,
+        buyerName: 'Công ty Minh Anh',
+        locale: 'vi',
+      });
+      expect(vndSearch.unitPrice).toBe('25000000');
+      expect(vndSearch.quantity).toBe('1');
+      expect(vndSearch.partyId).toBe(PARTY_ID);
+      expect(vndSearch.buyerName).toBe('Công ty Minh Anh');
+      expect(vndSearch.sourceKind).toBe('meeting_payment_promise');
+
+      const usdSearch = buildPaymentPromiseInvoiceSearch({
+        promise: {
+          id: 'd-1',
+          sourceKind: 'decision',
+          sourceId: 'd-1',
+          citedText: 'Client will transfer 500 USD by 2027-01-10',
+          amount: '500',
+          currency: 'USD',
+          isNonVnd: true,
+          dueDate: '2027-01-10',
+        },
+        meetingId: MEETING_ID,
+        meetingTitle: 'Contract call',
+        partyId: PARTY_ID,
+        buyerName: 'Acme Corp',
+        locale: 'en',
+      });
+      // Non-VND MUST NEVER prefill raw foreign amount into VND unitPrice.
+      expect(usdSearch.unitPrice).toBeUndefined();
+      expect(usdSearch.quantity).toBeUndefined();
+      expect(usdSearch.sourceKind).toBe('meeting_payment_promise');
+      expect(usdSearch.description).toContain('500 USD');
+    });
+
+    it('adds finance_payment_promise card in buildMeetingEcosystemHubModel only when finance module is installed and role can write', () => {
+      expect(safeReadInstalledModules(() => ['kernel', 'meetings', 'finance'])).toEqual({
+        crm: false,
+        sign: false,
+        projects: false,
+        finance: true,
+      });
+
+      const results = makeResults({
+        published: {
+          id: RESULT_ID_PUB,
+          feature: 'meetings.summary',
+          stage: 'published',
+          summary: '',
+          decisions: ['Cam kết chuyển khoản 50 triệu trước 30/12/2026'],
+          tainted: false,
+          updatedAt: '2026-12-24T03:00:00.000Z',
+        },
+      });
+
+      const withFinance = buildMeetingEcosystemHubModel({
+        title: 'Họp chốt thanh toán',
+        results,
+        links: [makeLink({})],
+        isRecorder: true,
+        role: 'member',
+        modules: { crm: true, sign: false, projects: false, finance: true },
+        meetingOccurredAt: '2026-12-20T03:00:00.000Z',
+        linkedDeal: makeDeal({ updatedAt: '2026-12-20T03:00:00.000Z' }),
+        now: new Date('2026-12-24T03:00:00.000Z'),
+      });
+      expect(withFinance.cards.some((c) => c.id === 'finance_payment_promise' && c.recommended)).toBe(true);
+      expect(withFinance.dealRisk?.reasons).toContain('no_next_step_after_meeting');
+
+      const withoutFinance = buildMeetingEcosystemHubModel({
+        title: 'Họp chốt thanh toán',
+        results,
+        links: [makeLink({})],
+        isRecorder: true,
+        role: 'member',
+        modules: { crm: true, sign: false, projects: false },
+      });
+      expect(withoutFinance.cards.some((c) => c.id === 'finance_payment_promise')).toBe(false);
+
+      const viewerModel = buildMeetingEcosystemHubModel({
+        title: 'Họp chốt thanh toán',
+        results,
+        links: [makeLink({})],
+        isRecorder: false,
+        role: 'viewer',
+        modules: { crm: true, sign: false, projects: false, finance: true },
+      });
+      expect(viewerModel.canWrite).toBe(false);
+      expect(viewerModel.cards).toEqual([]);
+    });
+  });
+
+  describe('VI/EN copy guardrails & deterministic AI-off email starter', () => {
+    it('enforces full Vietnamese diacritics, zero em dashes, and zero coworker chat triggers', () => {
+      expect(resolveBridgeLocale('vi-VN')).toBe('vi');
+      expect(resolveBridgeLocale('en-US')).toBe('en');
+
+      const vi = DEAL_FINANCE_BRIDGE_COPY.vi;
+      expect(vi.stalled.createTaskButton).toBe('Tạo việc theo sát');
+      expect(vi.stalled.vyFollowUpButton).toBe('Soạn email theo sát qua Vy');
+      expect(vi.paymentPromise.createInvoiceDraftButton).toBe('Lập hóa đơn nháp');
+      expect(vi.paymentPromise.openPaymentRemindersButton).toBe('Nhắc thu nợ (AR)');
+      expect(vi.paymentPromise.title).toBe('Cam kết thanh toán');
+
+      const allStrings: string[] = [];
+      const collect = (obj: unknown) => {
+        if (typeof obj === 'string') {
+          allStrings.push(obj);
+        } else if (obj && typeof obj === 'object') {
+          for (const val of Object.values(obj as Record<string, unknown>)) {
+            collect(val);
+          }
+        }
+      };
+      collect(DEAL_FINANCE_BRIDGE_COPY);
+      allStrings.push(
+        vi.stalled.summaryDaysSince(4, 'Họp demo'),
+        vi.stalled.summaryOpenItems(2),
+        vi.stalled.summaryPastClose(3),
+        vi.paymentPromise.nonVndWarning('USD'),
+        DEAL_FINANCE_BRIDGE_COPY.en.stalled.summaryDaysSince(4, 'Demo'),
+        DEAL_FINANCE_BRIDGE_COPY.en.paymentPromise.nonVndWarning('USD'),
+      );
+
+      for (const s of allStrings) {
+        expect(s).not.toContain('\u2014');
+        expect(s).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty|Hy)/i);
+        expect(s).not.toMatch(/\b(Ly|Uy|Dy|My|Ty|Hy)\b/);
+      }
+
+      const viStarter = buildDealFollowUpEmailStarter({
+        locale: 'vi',
+        dealTitle: 'Gói ERP Q1',
+        partyName: 'Công ty Minh Anh',
+        meetingTitle: 'Họp báo giá',
+        meetingDay: '2026-12-20',
+        primaryReason: 'no_next_step_after_meeting',
+      });
+      expect(viStarter).toContain('Gói ERP Q1');
+      expect(viStarter).toContain('20/12/2026');
+      expect(viStarter).not.toContain('\u2014');
+
+      const enStarter = buildDealFollowUpEmailStarter({
+        locale: 'en',
+        dealTitle: 'ERP Q1',
+        partyName: 'Acme',
+        meetingTitle: 'Pricing Call',
+        meetingDay: '2026-12-20',
+        primaryReason: 'unresolved_pricing_objection',
+      });
+      expect(enStarter).toContain('ERP Q1');
+      expect(enStarter).toContain('pricing and budget');
+    });
+  });
+});
