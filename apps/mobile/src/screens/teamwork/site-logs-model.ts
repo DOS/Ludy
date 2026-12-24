@@ -1763,7 +1763,7 @@ export function createSiteLogsSheetSessionController(deps?: {
     },
     async loadDetail(input) {
       const token = input.token;
-      if (!isContextValid(token)) return;
+      if (!isContextValid(token) || input.getSelectedLogId() !== input.siteLogId) return;
       const seq = detailLoadSeq + 1;
       detailLoadSeq = seq;
       const startEpoch = input.cache.epoch();

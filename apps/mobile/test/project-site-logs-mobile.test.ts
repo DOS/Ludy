@@ -2045,18 +2045,28 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
 
     let resolveList!: (v: unknown) => void;
     let resolveDetail!: (v: unknown) => void;
+    let markListStarted!: () => void;
+    let markDetailStarted!: () => void;
+    const listStarted = new Promise<void>((r) => {
+      markListStarted = r;
+    });
+    const detailStarted = new Promise<void>((r) => {
+      markDetailStarted = r;
+    });
     const listItem = makeSiteLog({ id: LOG_1_ID, title: 'Nhat ky tang 1' });
     const client = makeFakeSiteLogsClient({
       list: vi.fn(
         () =>
           new Promise((resolve) => {
             resolveList = resolve;
+            markListStarted();
           }),
       ) as SiteLogsClient['projects']['siteLogs']['list'],
       get: vi.fn(
         () =>
           new Promise((resolve) => {
             resolveDetail = resolve;
+            markDetailStarted();
           }),
       ) as SiteLogsClient['projects']['siteLogs']['get'],
       applyProposal: vi.fn(async () => {
@@ -2124,6 +2134,43 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     // Simulate multiple re-renders while both requests are in-flight: token stays valid!
     expect(controller.getActiveToken()).toEqual(mountToken);
     expect(controller.isContextValid(mountToken)).toBe(true);
+
+    // Wait for cache.loadProject microtask to complete and reach client.list/get
+    await Promise.all([listStarted, detailStarted]);
+
+    // Triggering loadDetail for an unselected log MUST be ignored immediately without
+    // invalidating the active detail load or emitting cached detail for the wrong log.
+    let wrongLogStarted = false;
+    await controller.loadDetail({
+      token: controller.getActiveToken(),
+      siteLogId: LOG_2_ID,
+      isOfflineOrReadOnly: false,
+      client,
+      cache,
+      cacheScope,
+      projectId: PROJECT_1_ID,
+      getSelectedLogId: () => LOG_1_ID,
+      getCachedItem: () => ({
+        item: makeSiteLog({ id: LOG_2_ID }),
+        canEdit: true,
+        canManage: true,
+        savedAt: 1,
+      }),
+      onStart: () => {
+        wrongLogStarted = true;
+      },
+      onCachedDetail: () => {
+        wrongLogStarted = true;
+      },
+      onLiveDetail: () => {
+        wrongLogStarted = true;
+      },
+      onFatal: async () => false,
+      onError: () => undefined,
+      onOfflineFinish: () => undefined,
+      onFinish: () => undefined,
+    });
+    expect(wrongLogStarted).toBe(false);
 
     resolveList({
       projectId: PROJECT_1_ID,

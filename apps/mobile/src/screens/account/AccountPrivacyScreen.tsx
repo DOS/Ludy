@@ -48,6 +48,7 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { OrgDetail } from '../approvals/model.ts';
 import { clearDeploymentAiCache } from '../conversations/model.ts';
+import { watchSiteLogPhotoQueuePendingCount } from '../teamwork/site-log-photo-queue.ts';
 import {
   buildAccountWebUrl,
   canManagePersonalData,
@@ -113,23 +114,11 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
       setLoadedPendingSiteLogPhotoCount(0);
       return;
     }
-    let cancelled = false;
-    const refreshPending = () => {
-      void teamworkSiteLogPhotoController
-        .peekPendingCount({ serverUrl, orgSlug, userId })
-        .then((count) => {
-          if (!cancelled) setLoadedPendingSiteLogPhotoCount(count);
-        })
-        .catch(() => {
-          if (!cancelled) setLoadedPendingSiteLogPhotoCount(0);
-        });
-    };
-    refreshPending();
-    const unsub = teamworkSiteLogPhotoController.subscribe(refreshPending);
-    return () => {
-      cancelled = true;
-      unsub();
-    };
+    return watchSiteLogPhotoQueuePendingCount(
+      teamworkSiteLogPhotoController,
+      { serverUrl, orgSlug, userId },
+      setLoadedPendingSiteLogPhotoCount,
+    );
   }, [props.pendingSiteLogPhotoCount, serverUrl, orgSlug, userId]);
 
   const effectivePendingSiteLogPhotoCount =

@@ -1365,7 +1365,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
           if (!fatal && isContextValid(token)) {
             if (res.kind === 'conflict' && res.code === 'CONFLICT') {
               setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.publish.conflict') });
-              void loadDetail(targetLog.id, { silent: true });
+              if (selectedLogIdRef.current === targetLog.id) {
+                void loadDetail(targetLog.id, { silent: true });
+              }
             } else if (res.code === 'PROJECT_ARCHIVED') {
               setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.archived') });
             } else {
@@ -1692,7 +1694,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       setEditingPhotoId(null);
       setEditPhotoBaseline(null);
       setFeedback({ tone: 'info', text: t('teamwork.siteLogs.photos.updateSuccess') });
-      void loadDetail(logId, { silent: true });
+      if (selectedLogIdRef.current === logId) {
+        void loadDetail(logId, { silent: true });
+      }
     });
   }, [
     actionLock,
@@ -1753,7 +1757,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                 idempotencyStore.clearKey(scopeKey, actionKey);
                 if (fullscreenPhoto?.id === photo.id) setFullscreenPhoto(null);
                 setFeedback({ tone: 'info', text: t('teamwork.siteLogs.photos.deleteSuccess') });
-                void loadDetail(logId, { silent: true });
+                if (selectedLogIdRef.current === logId) {
+                  void loadDetail(logId, { silent: true });
+                }
               });
             },
           },

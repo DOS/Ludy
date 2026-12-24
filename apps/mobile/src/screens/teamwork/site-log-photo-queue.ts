@@ -2144,3 +2144,32 @@ export function createSiteLogPhotoUploadController(
     },
   };
 }
+
+/**
+ * Watches the pending site-log photo count for a `(serverUrl, orgSlug, userId)` scope
+ * and returns a cleanup callback. Used by AccountPrivacyScreen to keep the disconnect
+ * warning badge live without coupling to controller listener naming.
+ */
+export function watchSiteLogPhotoQueuePendingCount(
+  controller: Pick<SiteLogPhotoUploadController, 'peekPendingCount' | 'subscribe'>,
+  scope: { serverUrl: string; orgSlug: string; userId: string },
+  onCount: (count: number) => void,
+): () => void {
+  let cancelled = false;
+  const refresh = () => {
+    void controller
+      .peekPendingCount(scope)
+      .then((count) => {
+        if (!cancelled) onCount(count);
+      })
+      .catch(() => {
+        if (!cancelled) onCount(0);
+      });
+  };
+  refresh();
+  const stop = controller.subscribe(refresh);
+  return () => {
+    cancelled = true;
+    stop();
+  };
+}
