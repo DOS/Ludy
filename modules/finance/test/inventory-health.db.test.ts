@@ -598,10 +598,12 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
       { actor: asUser(org.owner), orgId: org.orgId },
     );
 
-    const [{ today }] = await adminQuery<{ today: string }>(
+    const todayRows = await adminQuery<{ today: string }>(
       "SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today",
     );
-    const period = today!.slice(0, 7);
+    const today = todayRows[0]?.today;
+    if (!today) throw new Error('database today missing');
+    const period = today.slice(0, 7);
     const monthStart = `${period}-01`;
 
     // Create Global stock items on 1200 (merchandise) and 1210 (raw materials) via command
@@ -656,7 +658,7 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
 
     const out = await rt.query<FinanceInventoryHealthOut>(
       'finance.inventory_health.workbench',
-      { period, asOf: today! },
+      { period, asOf: today },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
 
@@ -686,8 +688,8 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
       {
         command: JOURNAL_VOUCHER_COMMAND,
         input: {
-          date: today!,
-          description: `${inventoryProvisionKey(today!)} Inventory write-down provision top-up`,
+          date: today,
+          description: `${inventoryProvisionKey(today)} Inventory write-down provision top-up`,
           legalEntityId: org.entity,
           lines: [
             { account: '5000', debit: '10.5', credit: '0' },
@@ -706,7 +708,7 @@ suite('Inventory Capital Health DB integration (Wave 8C-1, #11094)', () => {
     ]);
     const mismatchOut = await rt.query<FinanceInventoryHealthOut>(
       'finance.inventory_health.workbench',
-      { period, asOf: today! },
+      { period, asOf: today },
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     expect(mismatchOut.gl.glSubledgerMismatch).toBe(true);
