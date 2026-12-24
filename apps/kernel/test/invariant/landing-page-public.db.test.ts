@@ -277,7 +277,11 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
     // #12310: the definer itself refuses a submission that names no page version.
     await expect(
       withAdmin((c) =>
-        c.query('SELECT ludy_social.landing_page_submit($1, $2::jsonb)', [slug, JSON.stringify({ pageId: created.id })]),
+        c.query('SELECT ludy_social.landing_page_submit($1, $2::jsonb)', [
+          slug,
+          // Complete but for the version, so only the version check can refuse it.
+          JSON.stringify({ pageId: created.id, name: 'No Version', phone: '0901234567', consentVersion: LANDING_PAGE_CONSENT_VERSION }),
+        ]),
       ),
     ).rejects.toMatchObject({ code: '22023' });
 
