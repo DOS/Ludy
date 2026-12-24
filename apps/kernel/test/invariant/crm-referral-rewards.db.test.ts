@@ -635,6 +635,59 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
     expect(otherAfterCycle.earnedVouchers.filter((v) => v.status === 'available')).toEqual([]);
     expect(otherAfterCycle.earnedVouchers.filter((v) => v.status === 'used')).toHaveLength(1);
 
+    // 6b. attribute_party rejects mismatched dealId / salesOrderId (referrer's own deal or missing record)
+    //     and promo_code.update protects restricted_party_id referral vouchers from member edits or term widening.
+    const { partyId: mismatchReferee } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Mismatch Referee', email: 'mismatch-ref-12507@referral-inv.test' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const referrerOwnDeal = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: otherAdvocate, title: 'Referrer own deal', amount: '500000', currency: 'VND', expectedClose: null, stageId: openStage.id },
+      { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const wrongDealErr = await refusal(
+      rt.execute(
+        'crm.referral.attribute_party',
+        { refereePartyId: mismatchReferee, referralCode: 'OTHER125', sourceKind: 'deal', dealId: referrerOwnDeal.id },
+        { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(wrongDealErr.status).toBe(422);
+    const missingOrderErr = await refusal(
+      rt.execute(
+        'crm.referral.attribute_party',
+        { refereePartyId: mismatchReferee, referralCode: 'OTHER125', sourceKind: 'sales_order', salesOrderId: randomUUID() },
+        { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(missingOrderErr.status).toBe(404);
+
+    const voucherPromo = await admin((c) =>
+      c.query<{ id: string; version: number }>(
+        `SELECT id, version FROM ludy_crm.promo_code WHERE org_id = $1 AND code = $2`,
+        [orgA.orgId, voucherCode],
+      ),
+    );
+    const memberEditVoucherErr = await refusal(
+      rt.execute(
+        'crm.promo_code.update',
+        { promoCodeId: voucherPromo.rows[0]!.id, version: voucherPromo.rows[0]!.version, name: 'Tampered' },
+        { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(memberEditVoucherErr.status).toBe(403);
+    const ownerWidenVoucherErr = await refusal(
+      rt.execute(
+        'crm.promo_code.update',
+        { promoCodeId: voucherPromo.rows[0]!.id, version: voucherPromo.rows[0]!.version, maxTotalUses: 99 },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(ownerWidenVoucherErr.status).toBe(409);
+    expect(ownerWidenVoucherErr.code).toBe('REFERRAL_VOUCHER_IMMUTABLE');
+
     // 7. Cross-org isolation: Org B sees zero rows from Org A.
     const crossList = await rt.query<ReferralConversionsListResult>(
       'crm.referral.conversions_list',

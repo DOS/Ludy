@@ -230,7 +230,7 @@ END $$;
 -- 6. Register zero-PII engage.referral_reward_earned wake event type
 -- ============================================================================
 -- migration-lint: cross-module #12507 register engage.referral_reward_earned in ludy_kernel.mcp_wake_event_type
-INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, fields, note)
+INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, fields, adr)
 VALUES (
   'engage.referral_reward_earned',
   'ludy.engage.write',

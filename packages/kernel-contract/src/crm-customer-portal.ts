@@ -4,7 +4,7 @@
 // - Public view response exposes ONLY bounded customer-facing summaries of Quotes, Sales Orders
 //   (with VietQR & zero-PII multi-carrier shipping tracking), Recurring Retainers, and verified Bookings.
 import { z } from 'zod';
-import { PROMO_DISCOUNT_KINDS } from './crm-promo-codes.ts';
+import { CRM_PROMO_DISCOUNT_KINDS } from './crm-promo-codes.ts';
 import { REFERRAL_VOUCHER_STATUSES } from './crm-referrals.ts';
 import { zPublicOrderVietQr, ORDER_FULFILLMENT_STATUSES } from './crm-sales-orders.ts';
 import { QUOTE_PAYMENT_STATUSES } from './crm-quotes.ts';
@@ -167,7 +167,7 @@ export type CustomerPortalPublicBooking = z.infer<typeof zCustomerPortalPublicBo
 
 export const zCustomerPortalPublicReferralVoucher = z.strictObject({
   code: z.string(),
-  discountKind: z.enum(PROMO_DISCOUNT_KINDS),
+  discountKind: z.enum(CRM_PROMO_DISCOUNT_KINDS),
   discountValue: z.string(),
   maxDiscountAmount: z.string().nullable(),
   currency: z.string().nullable(),
@@ -181,10 +181,10 @@ export const zCustomerPortalPublicReferral = z.strictObject({
   code: z.string(),
   sharePath: z.string().nullable(),
   currency: z.string(),
-  refereeDiscountKind: z.enum(PROMO_DISCOUNT_KINDS),
+  refereeDiscountKind: z.enum(CRM_PROMO_DISCOUNT_KINDS),
   refereeDiscountValue: z.string(),
   refereeMaxDiscountAmount: z.string().nullable(),
-  referrerRewardKind: z.enum(PROMO_DISCOUNT_KINDS),
+  referrerRewardKind: z.enum(CRM_PROMO_DISCOUNT_KINDS),
   referrerRewardValue: z.string(),
   referrerMaxDiscountAmount: z.string().nullable(),
   minOrderAmount: z.string(),

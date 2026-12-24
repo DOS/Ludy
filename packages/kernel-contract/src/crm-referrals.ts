@@ -3,7 +3,7 @@
 // shared defaults (VN & Global), code sanitizers, program settings, conversion ledger,
 // Referral ROI, zero-PII MCP read (`crm.mcp.referral_status`), and Dy/Uy draft schemas.
 import { z } from 'zod';
-import { PROMO_DISCOUNT_KINDS } from './crm-promo-codes.ts';
+import { CRM_PROMO_DISCOUNT_KINDS } from './crm-promo-codes.ts';
 import { zId } from './schemas.ts';
 
 export const REFERRAL_CODE_PATTERN = /^[A-Z0-9_-]{4,32}$/;
@@ -63,10 +63,10 @@ const zCurrency = z.string().regex(/^[A-Z]{3}$/);
 
 export interface ReferralProgramDefaults {
   readonly currency: string;
-  readonly refereeDiscountKind: (typeof PROMO_DISCOUNT_KINDS)[number];
+  readonly refereeDiscountKind: (typeof CRM_PROMO_DISCOUNT_KINDS)[number];
   readonly refereeDiscountValue: string;
   readonly refereeMaxDiscountAmount: string | null;
-  readonly referrerRewardKind: (typeof PROMO_DISCOUNT_KINDS)[number];
+  readonly referrerRewardKind: (typeof CRM_PROMO_DISCOUNT_KINDS)[number];
   readonly referrerRewardValue: string;
   readonly referrerMaxDiscountAmount: string | null;
   readonly minOrderAmount: string;
@@ -148,10 +148,10 @@ export const zReferralProgramView = z.strictObject({
   enabled: z.boolean(),
   isDefault: z.boolean(),
   currency: zCurrency,
-  refereeDiscountKind: z.enum(PROMO_DISCOUNT_KINDS),
+  refereeDiscountKind: z.enum(CRM_PROMO_DISCOUNT_KINDS),
   refereeDiscountValue: z.string(),
   refereeMaxDiscountAmount: z.string().nullable(),
-  referrerRewardKind: z.enum(PROMO_DISCOUNT_KINDS),
+  referrerRewardKind: z.enum(CRM_PROMO_DISCOUNT_KINDS),
   referrerRewardValue: z.string(),
   referrerMaxDiscountAmount: z.string().nullable(),
   minOrderAmount: z.string(),
@@ -169,10 +169,10 @@ export const zReferralProgramSaveInput = z
   .strictObject({
     enabled: z.boolean(),
     currency: zCurrency.optional(),
-    refereeDiscountKind: z.enum(PROMO_DISCOUNT_KINDS).optional(),
+    refereeDiscountKind: z.enum(CRM_PROMO_DISCOUNT_KINDS).optional(),
     refereeDiscountValue: zDecimal.optional(),
     refereeMaxDiscountAmount: zDecimal.nullable().optional(),
-    referrerRewardKind: z.enum(PROMO_DISCOUNT_KINDS).optional(),
+    referrerRewardKind: z.enum(CRM_PROMO_DISCOUNT_KINDS).optional(),
     referrerRewardValue: zDecimal.optional(),
     referrerMaxDiscountAmount: zDecimal.nullable().optional(),
     minOrderAmount: zDecimal.optional(),
@@ -253,7 +253,7 @@ export type ReferralAttributePartyResult = z.infer<typeof zReferralAttributePart
 export const zReferralRewardVoucherView = z.strictObject({
   promoCodeId: z.string(),
   code: z.string(),
-  discountKind: z.enum(PROMO_DISCOUNT_KINDS),
+  discountKind: z.enum(CRM_PROMO_DISCOUNT_KINDS),
   discountValue: z.string(),
   maxDiscountAmount: z.string().nullable(),
   currency: z.string().nullable(),

@@ -23456,7 +23456,7 @@ export const en = {
     },
     referral: {
       title: 'Refer friends & earn rewards',
-      subtitle: 'Share your personal referral link. When a friend completes their first qualifying paid order, your single-use reward voucher appears here.',
+      subtitle: 'Share your code so friends save and you earn reward vouchers.',
       yourCodeLabel: 'Your referral code',
       copyCode: 'Copy code',
       copyLink: 'Copy share link',
@@ -50650,6 +50650,7 @@ export const en = {
       REFERRAL_PROGRAM_DISABLED: 'The customer referral program is currently turned off.',
       REFERRAL_SELF_NOT_ALLOWED: 'A customer cannot refer themselves.',
       REFERRAL_VOUCHER_CODE_EXHAUSTED: 'Could not allocate a unique reward voucher code; please try again.',
+      REFERRAL_VOUCHER_IMMUTABLE: 'Referral reward voucher discount terms and usage limits cannot be modified.',
       PUBLIC_URL_UNCONFIGURED: 'The public URL for sales order links is not configured.',
       TRANSCRIBE_OFF: 'Transcription is not turned on on this system.',
       TRANSCRIBE_NO_BROKER: 'Transcription needs the system credential key to be set. Ask the person who runs this system.',

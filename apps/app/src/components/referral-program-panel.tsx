@@ -8,14 +8,14 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
-  PROMO_DISCOUNT_KINDS,
+  CRM_PROMO_DISCOUNT_KINDS,
   REFERRAL_CONVERSION_STATUSES,
   REFERRAL_MONTHLY_CAP_MAX,
   REFERRAL_MONTHLY_CAP_MIN,
   REFERRAL_SHARE_TARGET_KINDS,
   REFERRAL_VOUCHER_VALIDITY_MAX_DAYS,
   REFERRAL_VOUCHER_VALIDITY_MIN_DAYS,
-  type PromoDiscountKind,
+  type CrmPromoDiscountKind,
   type ReferralCampaignSuggestOutput,
   type ReferralConversionStatus,
   type ReferralShareTargetKind,
@@ -104,9 +104,9 @@ export function ReferralProgramPanel({
   });
 
   const [enabled, setEnabled] = useState(false);
-  const [refereeDiscountKind, setRefereeDiscountKind] = useState<PromoDiscountKind>('percent');
+  const [refereeDiscountKind, setRefereeDiscountKind] = useState<CrmPromoDiscountKind>('percent');
   const [refereeDiscountValue, setRefereeDiscountValue] = useState('10');
-  const [referrerRewardKind, setReferrerRewardKind] = useState<PromoDiscountKind>('fixed');
+  const [referrerRewardKind, setReferrerRewardKind] = useState<CrmPromoDiscountKind>('fixed');
   const [referrerRewardValue, setReferrerRewardValue] = useState('50000');
   const [minOrderAmount, setMinOrderAmount] = useState('200000');
   const [monthlyRewardCap, setMonthlyRewardCap] = useState('5');
@@ -252,11 +252,11 @@ export function ReferralProgramPanel({
                 value={refereeDiscountKind}
                 onChange={(e) => {
                   setDirty(true);
-                  setRefereeDiscountKind(e.target.value as PromoDiscountKind);
+                  setRefereeDiscountKind(e.target.value as CrmPromoDiscountKind);
                 }}
                 data-testid="referral-referee-kind"
               >
-                {PROMO_DISCOUNT_KINDS.map((kind) => (
+                {CRM_PROMO_DISCOUNT_KINDS.map((kind) => (
                   <NativeSelectOption key={kind} value={kind}>
                     {t(`discountKinds.${kind}`)}
                   </NativeSelectOption>
@@ -294,11 +294,11 @@ export function ReferralProgramPanel({
                 value={referrerRewardKind}
                 onChange={(e) => {
                   setDirty(true);
-                  setReferrerRewardKind(e.target.value as PromoDiscountKind);
+                  setReferrerRewardKind(e.target.value as CrmPromoDiscountKind);
                 }}
                 data-testid="referral-reward-kind"
               >
-                {PROMO_DISCOUNT_KINDS.map((kind) => (
+                {CRM_PROMO_DISCOUNT_KINDS.map((kind) => (
                   <NativeSelectOption key={kind} value={kind}>
                     {t(`discountKinds.${kind}`)}
                   </NativeSelectOption>

@@ -42,7 +42,7 @@ import {
   zReferralRoiSummary,
   type EngageWakeCrmReferralRewards,
   type McpReferralStatusOutput,
-  type PromoDiscountKind,
+  type CrmPromoDiscountKind,
   type ReferralAttributePartyResult,
   type ReferralCodeStatus,
   type ReferralConversionItem,
@@ -395,10 +395,10 @@ export async function loadEffectiveReferralProgram(ctx: DbReader): Promise<Refer
     enabled: row.enabled,
     isDefault: false,
     currency: row.currency,
-    refereeDiscountKind: row.referee_discount_kind as PromoDiscountKind,
+    refereeDiscountKind: row.referee_discount_kind as CrmPromoDiscountKind,
     refereeDiscountValue: trimDecimalString(row.referee_discount_value),
     refereeMaxDiscountAmount: row.referee_max_discount_amount !== null ? trimDecimalString(row.referee_max_discount_amount) : null,
-    referrerRewardKind: row.referrer_reward_kind as PromoDiscountKind,
+    referrerRewardKind: row.referrer_reward_kind as CrmPromoDiscountKind,
     referrerRewardValue: trimDecimalString(row.referrer_reward_value),
     referrerMaxDiscountAmount: row.referrer_max_discount_amount !== null ? trimDecimalString(row.referrer_max_discount_amount) : null,
     minOrderAmount: trimDecimalString(row.min_order_amount),
@@ -540,7 +540,7 @@ async function loadReferralPartySummaryData(
   const earnedVouchers: ReferralRewardVoucherView[] = voucherRows.rows.map((v) => ({
     promoCodeId: v.promo_code_id,
     code: v.code,
-    discountKind: v.discount_kind as PromoDiscountKind,
+    discountKind: v.discount_kind as CrmPromoDiscountKind,
     discountValue: trimDecimalString(v.discount_value),
     maxDiscountAmount: v.max_discount_amount !== null ? trimDecimalString(v.max_discount_amount) : null,
     currency: v.currency,
@@ -629,7 +629,7 @@ export async function previewReferralCodeDiscount(
   reason: string | null;
   code: string | null;
   name: string | null;
-  discountKind: PromoDiscountKind | null;
+  discountKind: CrmPromoDiscountKind | null;
   discountValue: string | null;
   discountAmount: string;
   netSubtotal: string;
@@ -700,7 +700,7 @@ export async function previewReferralCodeDiscount(
       reason: `Mã giới thiệu này chỉ áp dụng cho đơn ${programRow.currency}`,
       code: codeRow.code,
       name: 'Ưu đãi giới thiệu khách hàng mới',
-      discountKind: programRow.referee_discount_kind as PromoDiscountKind,
+      discountKind: programRow.referee_discount_kind as CrmPromoDiscountKind,
       discountValue: trimDecimalString(programRow.referee_discount_value),
       discountAmount: '0',
       netSubtotal: sub,
@@ -713,7 +713,7 @@ export async function previewReferralCodeDiscount(
       reason: `Đơn hàng cần tối thiểu ${trimDecimalString(programRow.min_order_amount)} ${programRow.currency} để áp dụng mã giới thiệu`,
       code: codeRow.code,
       name: 'Ưu đãi giới thiệu khách hàng mới',
-      discountKind: programRow.referee_discount_kind as PromoDiscountKind,
+      discountKind: programRow.referee_discount_kind as CrmPromoDiscountKind,
       discountValue: trimDecimalString(programRow.referee_discount_value),
       discountAmount: '0',
       netSubtotal: sub,
@@ -732,7 +732,7 @@ export async function previewReferralCodeDiscount(
         reason: check.message,
         code: codeRow.code,
         name: 'Ưu đãi giới thiệu khách hàng mới',
-        discountKind: programRow.referee_discount_kind as PromoDiscountKind,
+        discountKind: programRow.referee_discount_kind as CrmPromoDiscountKind,
         discountValue: trimDecimalString(programRow.referee_discount_value),
         discountAmount: '0',
         netSubtotal: sub,
@@ -757,7 +757,7 @@ export async function previewReferralCodeDiscount(
           reason: 'Khách hàng này đã sử dụng ưu đãi giới thiệu rồi',
           code: codeRow.code,
           name: 'Ưu đãi giới thiệu khách hàng mới',
-          discountKind: programRow.referee_discount_kind as PromoDiscountKind,
+          discountKind: programRow.referee_discount_kind as CrmPromoDiscountKind,
           discountValue: trimDecimalString(programRow.referee_discount_value),
           discountAmount: '0',
           netSubtotal: sub,
@@ -787,7 +787,7 @@ export async function previewReferralCodeDiscount(
     reason: null,
     code: codeRow.code,
     name: 'Ưu đãi giới thiệu khách hàng mới',
-    discountKind: programRow.referee_discount_kind as PromoDiscountKind,
+    discountKind: programRow.referee_discount_kind as CrmPromoDiscountKind,
     discountValue: trimDecimalString(programRow.referee_discount_value),
     discountAmount: rounded.toFixed(),
     netSubtotal: net.toFixed(),
@@ -1229,18 +1229,30 @@ export async function evaluateAndIssueReferralRewardInTrx(
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', pending.referral_code_id)
       .executeTakeFirst();
-  } else if (params.referredByPartyId) {
-    const referrerClusterFallback = await loadPartyClusterIds(ctx, params.referredByPartyId);
-    if (referrerClusterFallback.length > 0) {
-      referralCodeRow = await ctx.trx
-        .selectFrom('ludy_crm.customer_referral_code')
-        .select(['id', 'party_id', 'code', 'status'])
+  } else {
+    let fallbackReferrerPartyId = params.referredByPartyId ?? null;
+    if (!fallbackReferrerPartyId && params.dealId) {
+      const linkedDeal = await ctx.trx
+        .selectFrom('ludy_crm.deal')
+        .select('referred_by_party_id')
         .where('org_id', '=', ctx.orgId)
-        .where('party_id', 'in', referrerClusterFallback)
-        .where('status', '=', 'active')
-        .orderBy('created_at', 'asc')
-        .limit(1)
+        .where('id', '=', params.dealId)
         .executeTakeFirst();
+      fallbackReferrerPartyId = linkedDeal?.referred_by_party_id ?? null;
+    }
+    if (fallbackReferrerPartyId) {
+      const referrerClusterFallback = await loadPartyClusterIds(ctx, fallbackReferrerPartyId);
+      if (referrerClusterFallback.length > 0) {
+        referralCodeRow = await ctx.trx
+          .selectFrom('ludy_crm.customer_referral_code')
+          .select(['id', 'party_id', 'code', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('party_id', 'in', referrerClusterFallback)
+          .where('status', '=', 'active')
+          .orderBy('created_at', 'asc')
+          .limit(1)
+          .executeTakeFirst();
+      }
     }
   }
 
@@ -1758,7 +1770,7 @@ export const referralProgramSave = defineCommand({
 
     const defs = defaultReferralProgramForPack(tenant?.localization_pack, tenant?.base_currency);
     const currency = await assertSupportedCurrency(ctx, input.currency ?? existing?.currency ?? defs.currency);
-    const refereeDiscountKind = input.refereeDiscountKind ?? (existing?.referee_discount_kind as PromoDiscountKind) ?? defs.refereeDiscountKind;
+    const refereeDiscountKind = input.refereeDiscountKind ?? (existing?.referee_discount_kind as CrmPromoDiscountKind) ?? defs.refereeDiscountKind;
     const refereeDiscountValue = input.refereeDiscountValue ?? (existing ? trimDecimalString(existing.referee_discount_value) : defs.refereeDiscountValue);
     const refereeMaxDiscountAmount =
       input.refereeMaxDiscountAmount !== undefined
@@ -1766,7 +1778,7 @@ export const referralProgramSave = defineCommand({
         : existing?.referee_max_discount_amount !== null && existing?.referee_max_discount_amount !== undefined
           ? trimDecimalString(existing.referee_max_discount_amount)
           : defs.refereeMaxDiscountAmount;
-    const referrerRewardKind = input.referrerRewardKind ?? (existing?.referrer_reward_kind as PromoDiscountKind) ?? defs.referrerRewardKind;
+    const referrerRewardKind = input.referrerRewardKind ?? (existing?.referrer_reward_kind as CrmPromoDiscountKind) ?? defs.referrerRewardKind;
     const referrerRewardValue = input.referrerRewardValue ?? (existing ? trimDecimalString(existing.referrer_reward_value) : defs.referrerRewardValue);
     const referrerMaxDiscountAmount =
       input.referrerMaxDiscountAmount !== undefined
@@ -1907,14 +1919,23 @@ export const referralCodeEnsure = defineCommand({
       if (!sanitized || !REFERRAL_CODE_PATTERN.test(sanitized)) {
         throw new DomainError('VALIDATION', 422, 'Mã giới thiệu chỉ dùng 4-32 ký tự chữ hoa, số, gạch ngang hoặc gạch dưới');
       }
-      const taken = await ctx.trx
-        .selectFrom('ludy_crm.customer_referral_code')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('code', '=', sanitized)
-        .executeTakeFirst();
-      if (taken) {
-        throw new DomainError('REFERRAL_CODE_TAKEN', 409, 'Mã giới thiệu này đã được dùng cho khách hàng khác');
+      const [taken, promoCollision] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_crm.customer_referral_code')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('code', '=', sanitized)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_crm.promo_code')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('code', '=', sanitized)
+          .where('status', '<>', 'archived')
+          .executeTakeFirst(),
+      ]);
+      if (taken || promoCollision) {
+        throw new DomainError('REFERRAL_CODE_TAKEN', 409, 'Mã giới thiệu này đã được dùng hoặc trùng với mã ưu đãi đang hoạt động');
       }
       codeToUse = sanitized;
     } else {
@@ -2070,6 +2091,36 @@ export const referralAttributeParty = defineCommand({
         status: 'rejected',
         rejectionReason: pair.reason,
       });
+    }
+
+    if (input.dealId) {
+      const dealRow = await ctx.trx
+        .selectFrom('ludy_crm.deal')
+        .select(['id', 'party_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.dealId)
+        .executeTakeFirst();
+      if (!dealRow) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cơ hội bán hàng để gắn giới thiệu');
+      }
+      if (!pair.refereeCluster.includes(dealRow.party_id)) {
+        throw new DomainError('VALIDATION', 422, 'Cơ hội bán hàng phải thuộc về khách hàng được giới thiệu');
+      }
+    }
+
+    if (input.salesOrderId) {
+      const orderRow = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select(['id', 'party_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.salesOrderId)
+        .executeTakeFirst();
+      if (!orderRow) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đơn hàng để gắn giới thiệu');
+      }
+      if (!pair.refereeCluster.includes(orderRow.party_id)) {
+        throw new DomainError('VALIDATION', 422, 'Đơn hàng phải thuộc về khách hàng được giới thiệu');
+      }
     }
 
     if (pair.existingSameReferrerPendingId) {
@@ -2396,7 +2447,7 @@ export interface ReferralMessageSuggestSource {
   referralCode: string | null;
   sharePath: string | null;
   voucherCode: string | null;
-  voucherDiscountKind: PromoDiscountKind | null;
+  voucherDiscountKind: CrmPromoDiscountKind | null;
   voucherDiscountValue: string | null;
   voucherExpiresAt: string | null;
   currency: string;
@@ -2432,7 +2483,7 @@ export const referralSuggestMessageSource = defineQuery({
       `.execute(ctx.trx),
     ]);
 
-    let targetVoucher = summary.earnedVouchers.find((v) => v.status === 'available') ?? summary.earnedVouchers[0] ?? null;
+    let targetVoucher = summary.earnedVouchers.find((v) => v.status === 'available') ?? null;
     if (input.conversionId) {
       const conv = await ctx.trx
         .selectFrom('ludy_crm.referral_conversion')
@@ -2441,8 +2492,10 @@ export const referralSuggestMessageSource = defineQuery({
         .where('id', '=', input.conversionId)
         .executeTakeFirst();
       if (conv?.reward_promo_code_id) {
-        const matched = summary.earnedVouchers.find((v) => v.promoCodeId === conv.reward_promo_code_id);
-        if (matched) targetVoucher = matched;
+        const matched = summary.earnedVouchers.find(
+          (v) => v.promoCodeId === conv.reward_promo_code_id && v.status === 'available',
+        );
+        targetVoucher = matched ?? null;
       }
     }
 
@@ -2467,9 +2520,9 @@ export interface ReferralCampaignSuggestSource {
   audienceCount: number;
   loyaltyTiers: string[];
   tierLabels: string[];
-  refereeDiscountKind: PromoDiscountKind;
+  refereeDiscountKind: CrmPromoDiscountKind;
   refereeDiscountValue: string;
-  referrerRewardKind: PromoDiscountKind;
+  referrerRewardKind: CrmPromoDiscountKind;
   referrerRewardValue: string;
   minOrderAmount: string;
   currency: string;

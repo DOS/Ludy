@@ -762,6 +762,15 @@ export const promoCodeCreate = defineCommand({
         .executeTakeFirst();
       if (!exists) throw new DomainError('CURRENCY_INVALID', 422, 'Đơn vị tiền tệ không hợp lệ');
     }
+    const referralCollision = await ctx.trx
+      .selectFrom('ludy_crm.customer_referral_code')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('code', '=', input.code)
+      .executeTakeFirst();
+    if (referralCollision) {
+      throw new DomainError('PROMO_CODE_DUPLICATE', 409, 'Mã ưu đãi này trùng với một mã giới thiệu khách hàng trong doanh nghiệp');
+    }
     const row = await ctx.trx
       .insertInto('ludy_crm.promo_code')
       .values({
@@ -821,6 +830,13 @@ export const promoCodeUpdate = defineCommand({
     if (existing.status === 'archived') {
       throw new DomainError('PROMO_ARCHIVED', 409, 'Mã ưu đãi đã lưu trữ không thể chỉnh sửa');
     }
+    const isRestrictedReferralVoucher = existing.restricted_party_id !== null;
+    if (
+      isRestrictedReferralVoucher &&
+      (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined || (ctx.role !== 'owner' && ctx.role !== 'admin'))
+    ) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới chỉnh sửa được voucher thưởng giới thiệu');
+    }
 
     const nextKind = (input.discountKind ?? existing.discount_kind) as CrmPromoDiscountKind;
     const nextValue = input.discountValue !== undefined ? money(input.discountValue).toFixed() : money(existing.discount_value).toFixed();
@@ -849,6 +865,18 @@ export const promoCodeUpdate = defineCommand({
       nextCurrency !== existing.currency ||
       nextMinOrder !== existingMinOrder ||
       nextMaxDiscount !== existingMaxDiscount;
+    if (
+      isRestrictedReferralVoucher &&
+      (changingTerms ||
+        (input.maxTotalUses !== undefined && input.maxTotalUses !== existing.max_total_uses) ||
+        (input.maxUsesPerParty !== undefined && input.maxUsesPerParty !== existing.max_uses_per_party))
+    ) {
+      throw new DomainError(
+        'REFERRAL_VOUCHER_IMMUTABLE',
+        409,
+        'Voucher thưởng giới thiệu không thể thay đổi mức giảm hoặc giới hạn lượt sử dụng',
+      );
+    }
     if (changingTerms && existing.redemption_count > 0) {
       throw new DomainError(
         'PROMO_IN_USE',

@@ -23485,7 +23485,7 @@ export const vi = {
     },
     referral: {
       title: 'Giới thiệu bạn bè và nhận thưởng',
-      subtitle: 'Chia sẻ liên kết giới thiệu của bạn. Khi bạn bè hoàn tất thanh toán đơn hợp lệ đầu tiên, mã voucher thưởng dùng một lần sẽ tự động hiển thị tại đây.',
+      subtitle: 'Chia sẻ mã để bạn bè được giảm giá và bạn nhận voucher thưởng.',
       yourCodeLabel: 'Mã giới thiệu của bạn',
       copyCode: 'Sao chép mã',
       copyLink: 'Sao chép link chia sẻ',
@@ -50683,6 +50683,7 @@ export const vi = {
       REFERRAL_PROGRAM_DISABLED: 'Chương trình khách hàng giới thiệu hiện đang tắt.',
       REFERRAL_SELF_NOT_ALLOWED: 'Khách hàng không thể tự giới thiệu chính mình.',
       REFERRAL_VOUCHER_CODE_EXHAUSTED: 'Không thể cấp mã voucher thưởng duy nhất; vui lòng thử lại.',
+      REFERRAL_VOUCHER_IMMUTABLE: 'Voucher thưởng giới thiệu không thể thay đổi mức giảm hoặc giới hạn lượt sử dụng.',
       PUBLIC_URL_UNCONFIGURED: 'Chưa cấu hình địa chỉ công khai cho liên kết đơn hàng.',
       TRANSCRIBE_OFF: 'Hệ thống này chưa bật tính năng ghi lời.',
       TRANSCRIBE_NO_BROKER: 'Tính năng ghi lời cần khóa mã hóa thông tin kết nối của hệ thống. Hãy báo người quản trị hệ thống.',
