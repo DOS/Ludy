@@ -72,6 +72,7 @@ import {
   createSiteLogAdvisorRequestFence,
   createSiteLogProjectGenerationFence,
   createSiteLogsActionLock,
+  createSiteLogsSheetSessionController,
   deleteProjectSiteLogOnServer,
   deleteProjectSiteLogPhotoOnServer,
   fetchProjectSiteLogPhotoPreviewOnServer,
@@ -1966,6 +1967,8 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
       expect(block).not.toContain('handleRunVyAdvisor');
     }
     expect(sheetSrc).toContain('handleRunVyAdvisor');
+    expect(sheetSrc).toContain('createSiteLogsSheetSessionController');
+    expect(sheetSrc).not.toMatch(/useRef\([^)]*\.bind\(/);
     expect(sheetSrc).toContain('mediaPort.pickImage()');
     expect(sheetSrc).toContain('sharePort.copyText(');
     expect(sheetSrc).not.toContain('mediaPort.pickPhoto(');
@@ -2015,5 +2018,168 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     expect(workspaceSrc).toContain('onOpenSiteLogs');
     expect(workspaceSrc).toContain('queuedSiteLogPhotos');
     expect(workspaceSrc).toContain('teamworkSiteLogPhotoController.drain');
+  });
+
+  it('controller keeps list and detail loads valid across re-renders, discards cross-project late responses, and preserves list & cache on 404 applyProposal', async () => {
+    const kv = memoryStore();
+    const cache = createTeamworkSiteLogsCache(kv);
+    const cacheScope = {
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'cong-ty-a',
+      userId: USER_1_ID,
+    };
+    const scopeKey = `${SERVER}|${ORG_A_ID}|cong-ty-a|${USER_1_ID}|${PROJECT_1_ID}`;
+    const controller = createSiteLogsSheetSessionController();
+
+    // 1. Bind once in scope effect (re-renders read getActiveToken without re-binding).
+    const mountToken = controller.bindScope(scopeKey, PROJECT_1_ID);
+    expect(controller.getActiveToken()).toEqual(mountToken);
+    expect(controller.isContextValid(mountToken)).toBe(true);
+    expect(controller.isContextValid(null)).toBe(false);
+
+    let resolveList!: (v: unknown) => void;
+    let resolveDetail!: (v: unknown) => void;
+    const listItem = makeSiteLog({ id: LOG_1_ID, title: 'Nhat ky tang 1' });
+    const client = makeFakeSiteLogsClient({
+      list: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveList = resolve;
+          }),
+      ) as SiteLogsClient['projects']['siteLogs']['list'],
+      get: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveDetail = resolve;
+          }),
+      ) as SiteLogsClient['projects']['siteLogs']['get'],
+      applyProposal: vi.fn(async () => {
+        const err = new Error('Not found') as Error & { status?: number; code?: string };
+        err.status = 404;
+        err.code = 'PROJECT_SITE_LOG_NOT_FOUND';
+        throw err;
+      }) as SiteLogsClient['projects']['siteLogs']['applyProposal'],
+    });
+
+    let liveList: CachedProjectSiteLogsSnapshot | null = null;
+    let listLoading = true;
+    let liveDetail: CachedSiteLogDetailSnapshot | null = null;
+    let detailLoading = true;
+
+    const listPromise = controller.loadList({
+      token: controller.getActiveToken(),
+      isOfflineOrReadOnly: false,
+      client,
+      cache,
+      cacheScope,
+      projectId: PROJECT_1_ID,
+      projectName: 'Cong trinh A',
+      onStart: () => {
+        listLoading = true;
+      },
+      onCachedSnapshot: () => undefined,
+      onLiveSnapshot: (snap) => {
+        liveList = snap;
+      },
+      onFatal: async () => false,
+      onError: () => undefined,
+      onFinish: () => {
+        listLoading = false;
+      },
+    });
+
+    const detailPromise = controller.loadDetail({
+      token: controller.getActiveToken(),
+      siteLogId: LOG_1_ID,
+      isOfflineOrReadOnly: false,
+      client,
+      cache,
+      cacheScope,
+      projectId: PROJECT_1_ID,
+      getSelectedLogId: () => LOG_1_ID,
+      getCachedItem: () => null,
+      onStart: () => {
+        detailLoading = true;
+      },
+      onCachedDetail: () => undefined,
+      onLiveDetail: (det) => {
+        liveDetail = det;
+      },
+      onFatal: async () => false,
+      onError: () => undefined,
+      onOfflineFinish: () => {
+        detailLoading = false;
+      },
+      onFinish: () => {
+        detailLoading = false;
+      },
+    });
+
+    // Simulate multiple re-renders while both requests are in-flight: token stays valid!
+    expect(controller.getActiveToken()).toEqual(mountToken);
+    expect(controller.isContextValid(mountToken)).toBe(true);
+
+    resolveList({
+      projectId: PROJECT_1_ID,
+      items: [listItem],
+      summary: computeSiteLogSummaryFromItems([listItem]),
+      canManage: true,
+    });
+    resolveDetail({
+      siteLog: listItem,
+      canEdit: true,
+      canManage: true,
+    });
+
+    await Promise.all([listPromise, detailPromise]);
+    expect(listLoading).toBe(false);
+    expect(detailLoading).toBe(false);
+    expect(liveList).not.toBeNull();
+    expect(liveDetail).not.toBeNull();
+    // Offline cache now holds Project 1's snapshot
+    expect(await cache.loadProject(cacheScope, PROJECT_1_ID)).not.toBeNull();
+
+    // 2. 404 PROJECT_SITE_LOG_NOT_FOUND on applyAdvisorProposal must NOT clear access or cache!
+    const onFatal = vi.fn(async () => true);
+    const idemp = createScopedSiteLogsIdempotencyStore();
+    const proposalResult = await controller.applyAdvisorProposal({
+      token: controller.getActiveToken(),
+      client,
+      idempotencyStore: idemp,
+      scopeKey,
+      crypto: counterCrypto(),
+      projectId: PROJECT_1_ID,
+      proposal: makeProposal({ siteLogIds: [LOG_1_ID] }),
+      canApply: true,
+      isArchived: false,
+      onFatal,
+    });
+    expect(proposalResult).toEqual({
+      status: 'stale-advisor',
+      clearAdvisorResult: true,
+      reloadList: true,
+    });
+    expect(onFatal).not.toHaveBeenCalled();
+    // Project 1's cached list remains intact!
+    expect(await cache.loadProject(cacheScope, PROJECT_1_ID)).not.toBeNull();
+
+    // 3. resolveFatalError on drop-log without siteLogId never falls through to clear-all!
+    const dropNoId = await controller.resolveFatalError({
+      outcome: { ok: false, kind: 'not-found', code: 'PROJECT_SITE_LOG_NOT_FOUND', message: '404' },
+      source: 'mutation',
+      token: controller.getActiveToken(),
+      cache,
+      scope: cacheScope,
+      projectId: PROJECT_1_ID,
+    });
+    expect(dropNoId).toEqual({ handled: true, action: 'drop-log', siteLogId: null });
+    expect(await cache.loadProject(cacheScope, PROJECT_1_ID)).not.toBeNull();
+
+    // 4. Switching project invalidates previous token and ignores stale responses.
+    const scopeKey2 = `${SERVER}|${ORG_A_ID}|cong-ty-a|${USER_1_ID}|${PROJECT_2_ID}`;
+    const token2 = controller.bindScope(scopeKey2, PROJECT_2_ID);
+    expect(controller.isContextValid(mountToken)).toBe(false);
+    expect(controller.isContextValid(token2)).toBe(true);
   });
 });

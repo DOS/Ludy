@@ -85,8 +85,6 @@ import {
   SITE_LOG_ADVISOR_WINDOWS,
   SITE_LOG_WEATHERS,
   adviseProjectSiteLogsOnServer,
-  applyProjectSiteLogProposalOnServer,
-  buildSiteLogProposalIdempotencyActionKey,
   buildSiteLogProposalSignature,
   buildSiteLogUpdatePatch,
   canApplySiteLogProposal,
@@ -94,22 +92,18 @@ import {
   canManageSiteLogs,
   canShowSiteLogAdvisor,
   canWriteSiteLogs,
-  classifySiteLogFatalAction,
   createProjectSiteLogOnServer,
   createSiteLogAdvisorRequestFence,
-  createSiteLogProjectGenerationFence,
   createSiteLogsActionLock,
+  createSiteLogsSheetSessionController,
   deleteProjectSiteLogOnServer,
   deleteProjectSiteLogPhotoOnServer,
   fetchProjectSiteLogPhotoPreviewOnServer,
   filterProjectSiteLogs,
   hashSiteLogActionPayload,
   isProjectArchivedStatus,
-  loadProjectSiteLogDetailFromServer,
-  loadProjectSiteLogsFromServer,
   pairBeforeAfterPhotos,
   publishProjectSiteLogOnServer,
-  purgeSiteLogsCacheOnError,
   sharedSiteLogsIdempotencyStore,
   shouldRetainSiteLogIdempotencyKeyAfterError,
   siteLogAdvisorFallbackLabelKey,
@@ -135,6 +129,7 @@ import {
   type SiteLogAdvisorWindowDays,
   type SiteLogFatalErrorSource,
   type SiteLogPhotoPreviewData,
+  type SiteLogProjectGenerationToken,
   type SiteLogStatusFilter,
   type SiteLogsActionOutcome,
   type SiteLogsClient,
@@ -257,12 +252,15 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   isScopeStillActiveRef.current = isScopeStillActive;
 
   const scopeKey = `${serverUrl}|${orgId ?? ''}|${orgSlug}|${userId ?? ''}|${projectId}`;
-  const generationFenceRef = useRef(createSiteLogProjectGenerationFence());
-  const activeGenTokenRef = useRef(generationFenceRef.current.bind(scopeKey, projectId));
-  const actionLockRef = useRef(createSiteLogsActionLock());
-  const advisorFenceRef = useRef(createSiteLogAdvisorRequestFence());
-  const listLoadSeqRef = useRef(0);
-  const detailLoadSeqRef = useRef(0);
+  // Lazy-init controllers once per mount (NEVER call fence.bind() during render, or every
+  // re-render invalidates in-flight async loads).
+  const [sheetController] = useState(() =>
+    createSiteLogsSheetSessionController({
+      isScopeStillActive: () => isScopeStillActiveRef.current?.() ?? true,
+    }),
+  );
+  const [actionLock] = useState(() => createSiteLogsActionLock());
+  const [advisorFence] = useState(() => createSiteLogAdvisorRequestFence());
 
   const cacheScope = useMemo(
     () => (orgId && userId ? { serverUrl, orgId, orgSlug, userId } : null),
@@ -362,12 +360,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
 
   const isContextValid = useCallback(
-    (token: { scopeKey: string; projectId: string; runGeneration: number }): boolean => {
-      if (!generationFenceRef.current.isCurrent(token)) return false;
-      if (isScopeStillActiveRef.current && !isScopeStillActiveRef.current()) return false;
-      return true;
-    },
-    [],
+    (token: SiteLogProjectGenerationToken | null): boolean =>
+      sheetController.isContextValid(token),
+    [sheetController],
   );
 
   const clearAllState = useCallback(() => {
@@ -395,12 +390,13 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setAdvisorError(null);
     setAppliedProposalSignatures([]);
     setApplyingProposalId(null);
-    advisorFenceRef.current.invalidate();
-  }, []);
+    advisorFence.invalidate();
+  }, [advisorFence]);
 
   // Re-bind generation fence & reset state whenever project/org/user scope changes.
+  // Declared BEFORE load effects so active token is bound before loadList runs on mount.
   useEffect(() => {
-    activeGenTokenRef.current = generationFenceRef.current.bind(scopeKey, projectId);
+    sheetController.bindScope(scopeKey, projectId);
     clearAllState();
     setErrorText(null);
     setAccessDenied(false);
@@ -411,13 +407,11 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setWeatherFilter('all');
     setGalleryMode('all');
     setAdvisorWindow(7);
-    const fence = generationFenceRef.current;
-    const advFence = advisorFenceRef.current;
     return () => {
-      fence.invalidate();
-      advFence.invalidate();
+      sheetController.invalidate();
+      advisorFence.invalidate();
     };
-  }, [scopeKey, projectId, clearAllState]);
+  }, [scopeKey, projectId, clearAllState, sheetController, advisorFence]);
 
   const canManageEffective = useMemo(
     () => (snapshot ? snapshot.canManage : canManageFallback),
@@ -455,64 +449,63 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     async (
       outcome: Extract<SiteLogsActionOutcome<never>, { ok: false }>,
       source: SiteLogFatalErrorSource,
-      token: { scopeKey: string; projectId: string; runGeneration: number },
+      token: SiteLogProjectGenerationToken | null,
       siteLogId?: string | null,
       photoId?: string | null,
     ): Promise<boolean> => {
-      if (!isContextValid(token)) return true;
-
-      const action = classifySiteLogFatalAction(outcome, source);
-      if (action === 'none' || action === 'preview-only') {
-        return false;
-      }
-      if (action === 'mfa') {
+      const resolution = await sheetController.resolveFatalError({
+        outcome,
+        source,
+        token,
+        cache,
+        scope: { serverUrl, orgId, orgSlug, userId },
+        projectId,
+        siteLogId,
+        photoId,
+      });
+      if (!resolution.handled) return false;
+      if (resolution.action === 'stale') return true;
+      if (resolution.action === 'mfa') {
         clearAllState();
         setNeedsMfa(true);
-        await purgeSiteLogsCacheOnError(
-          cache,
-          { serverUrl, orgId, orgSlug, userId },
-          projectId,
-          'mfa',
-        );
         return true;
       }
-      if (action === 'refresh-permissions') {
+      if (resolution.action === 'refresh-permissions') {
         setFeedback({ tone: 'danger', text: t('teamwork.siteLogs.error.forbidden') });
         return true;
       }
-      if (action === 'drop-log' && siteLogId) {
-        if (selectedLogIdRef.current === siteLogId) {
-          setSelectedLogId(null);
-          setDetail(null);
-          setDetailIsLive(false);
-          setEditOpen(false);
+      if (resolution.action === 'drop-log') {
+        if (resolution.siteLogId) {
+          const droppedId = resolution.siteLogId;
+          if (selectedLogIdRef.current === droppedId) {
+            setSelectedLogId(null);
+            setDetail(null);
+            setDetailIsLive(false);
+            setEditOpen(false);
+          }
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            const nextItems = prev.items.filter((it) => it.id !== droppedId);
+            return {
+              ...prev,
+              items: nextItems,
+              summary: prev.truncated ? prev.summary : computeSiteLogSummaryFromItems(nextItems),
+            };
+          });
         }
-        setSnapshot((prev) => {
-          if (!prev) return prev;
-          const nextItems = prev.items.filter((it) => it.id !== siteLogId);
-          return {
-            ...prev,
-            items: nextItems,
-            summary: computeSiteLogSummaryFromItems(nextItems),
-          };
-        });
-        await purgeSiteLogsCacheOnError(
-          cache,
-          { serverUrl, orgId, orgSlug, userId },
-          projectId,
-          'not-found',
-          { code: outcome.code, siteLogId },
-        );
         setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.queue.errorNotFound') });
         return true;
       }
-      if (action === 'drop-photo') {
-        if (photoId) {
-          if (editingPhotoId === photoId) setEditingPhotoId(null);
-          if (fullscreenPhoto?.id === photoId) setFullscreenPhoto(null);
+      if (resolution.action === 'drop-photo') {
+        if (resolution.photoId) {
+          const droppedPhotoId = resolution.photoId;
+          setEditingPhotoId((cur) => (cur === droppedPhotoId ? null : cur));
+          setFullscreenPhoto((cur) => (cur?.id === droppedPhotoId ? null : cur));
           setDetail((prev) => {
-            if (!prev || (siteLogId && prev.siteLog.id !== siteLogId)) return prev;
-            const nextPhotos = prev.siteLog.photos.filter((p) => p.id !== photoId);
+            if (!prev || (resolution.siteLogId && prev.siteLog.id !== resolution.siteLogId)) {
+              return prev;
+            }
+            const nextPhotos = prev.siteLog.photos.filter((p) => p.id !== droppedPhotoId);
             if (nextPhotos.length === prev.siteLog.photos.length) return prev;
             return {
               ...prev,
@@ -524,10 +517,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
             };
           });
           setSnapshot((prev) => {
-            if (!prev || !siteLogId) return prev;
+            if (!prev || !resolution.siteLogId) return prev;
             const nextItems = prev.items.map((it) => {
-              if (it.id !== siteLogId) return it;
-              const nextPhotos = it.photos.filter((p) => p.id !== photoId);
+              if (it.id !== resolution.siteLogId) return it;
+              const nextPhotos = it.photos.filter((p) => p.id !== droppedPhotoId);
               return { ...it, photos: nextPhotos, photoCount: nextPhotos.length };
             });
             return {
@@ -538,187 +531,135 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
           });
         }
         setFeedback({ tone: 'warn', text: t('teamwork.siteLogs.error.conflict') });
-        if (siteLogId) {
-          void loadDetailRef.current?.(siteLogId, { silent: true });
+        if (resolution.siteLogId) {
+          void loadDetailRef.current?.(resolution.siteLogId, { silent: true });
         }
         return true;
       }
 
       // action === 'clear-all'
       clearAllState();
-      if (outcome.kind === 'module-disabled') {
+      if (resolution.kind === 'module-disabled') {
         setModuleDisabled(true);
-      } else if (outcome.kind === 'forbidden' || outcome.kind === 'not-found') {
+      } else if (resolution.kind === 'forbidden' || resolution.kind === 'not-found') {
         setAccessDenied(true);
         setErrorText(t('teamwork.siteLogs.error.forbidden'));
       }
-      await purgeSiteLogsCacheOnError(
-        cache,
-        { serverUrl, orgId, orgSlug, userId },
-        projectId,
-        outcome.kind,
-        { code: outcome.code, siteLogId },
-      );
       return true;
     },
-    [cache, clearAllState, editingPhotoId, fullscreenPhoto?.id, isContextValid, orgId, orgSlug, projectId, serverUrl, userId],
+    [cache, clearAllState, orgId, orgSlug, projectId, serverUrl, sheetController, userId],
   );
 
   const loadList = useCallback(
     async (options?: { silent?: boolean }) => {
-      const token = activeGenTokenRef.current;
-      const seq = listLoadSeqRef.current + 1;
-      listLoadSeqRef.current = seq;
-      const startEpoch = cache.epoch();
-
-      if (!options?.silent) {
-        setLoading(true);
-      }
-      setErrorText(null);
-      setAccessDenied(false);
-      setNeedsMfa(false);
-      setModuleDisabled(false);
-
-      // Hydrate offline cache first so field engineers see cached logs immediately.
-      if (cacheScope) {
-        const cached = await cache.loadProject(cacheScope, projectId);
-        if (isContextValid(token) && seq === listLoadSeqRef.current && cached) {
-          setSnapshot((prev) => prev ?? cached);
-        }
-      }
-
-      if (isOfflineOrReadOnly) {
-        if (isContextValid(token) && seq === listLoadSeqRef.current) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-        return;
-      }
-
-      const res = await loadProjectSiteLogsFromServer(
+      const token = sheetController.getActiveToken();
+      await sheetController.loadList({
+        token,
+        silent: options?.silent,
+        isOfflineOrReadOnly,
         client,
-        { projectId, projectName },
-        (err) => onKernelErrorRef.current?.(err),
-      );
-      if (!isContextValid(token) || seq !== listLoadSeqRef.current) return;
-
-      if (!res.ok) {
-        const fatal = await applyFatalError(res, 'list', token);
-        if (!fatal && isContextValid(token) && seq === listLoadSeqRef.current) {
+        cache,
+        cacheScope,
+        projectId,
+        projectName,
+        onKernelError: (err) => onKernelErrorRef.current?.(err),
+        onStart: (silent) => {
+          if (!silent) setLoading(true);
+          setErrorText(null);
+          setAccessDenied(false);
+          setNeedsMfa(false);
+          setModuleDisabled(false);
+        },
+        onCachedSnapshot: (cached) => {
+          setSnapshot((prev) => prev ?? cached);
+        },
+        onLiveSnapshot: (live) => {
+          setSnapshot(live);
+          setErrorText(null);
+        },
+        onFatal: (res) => applyFatalError(res, 'list', token),
+        onError: () => {
           setErrorText(t('teamwork.siteLogs.loadError'));
-        }
-        if (isContextValid(token) && seq === listLoadSeqRef.current) {
+        },
+        onFinish: () => {
           setLoading(false);
           setRefreshing(false);
-        }
-        return;
-      }
-
-      setSnapshot(res.value);
-      setErrorText(null);
-      setLoading(false);
-      setRefreshing(false);
-
-      if (cacheScope) {
-        await cache.saveProject(cacheScope, res.value, { expectedEpoch: startEpoch });
-      }
+        },
+      });
     },
     [
       applyFatalError,
       cache,
       cacheScope,
       client,
-      isContextValid,
       isOfflineOrReadOnly,
       projectId,
       projectName,
+      sheetController,
     ],
   );
 
   const loadDetail = useCallback(
     async (siteLogId: string, options?: { silent?: boolean }) => {
-      const token = activeGenTokenRef.current;
-      const seq = detailLoadSeqRef.current + 1;
-      detailLoadSeqRef.current = seq;
-      const startEpoch = cache.epoch();
-
-      if (!options?.silent) {
-        setDetailLoading(true);
-      }
-      setDetailError(null);
-
-      // Show cached item immediately for snappy/offline UX.
-      const cachedItem = snapshotRef.current?.items.find((it) => it.id === siteLogId) ?? null;
-      if (cachedItem && isContextValid(token) && seq === detailLoadSeqRef.current) {
-        setDetail((prev) =>
-          prev && prev.siteLog.id === siteLogId
-            ? prev
-            : {
-                siteLog: cachedItem,
-                canEdit: canWriteEffective,
-                canManage: canManageEffective,
-                savedAt: snapshotRef.current?.savedAt ?? Date.now(),
-              },
-        );
-      }
-
-      if (isOfflineOrReadOnly) {
-        if (isContextValid(token) && seq === detailLoadSeqRef.current) {
+      const token = sheetController.getActiveToken();
+      await sheetController.loadDetail({
+        token,
+        siteLogId,
+        silent: options?.silent,
+        isOfflineOrReadOnly,
+        client,
+        cache,
+        cacheScope,
+        projectId,
+        getSelectedLogId: () => selectedLogIdRef.current,
+        getCachedItem: (id) => {
+          const item = snapshotRef.current?.items.find((it) => it.id === id) ?? null;
+          if (!item) return null;
+          return {
+            item,
+            savedAt: snapshotRef.current?.savedAt ?? Date.now(),
+            canEdit: canWriteEffective,
+            canManage: canManageEffective,
+          };
+        },
+        onKernelError: (err) => onKernelErrorRef.current?.(err),
+        onStart: (silent) => {
+          if (!silent) setDetailLoading(true);
+          setDetailError(null);
+        },
+        onCachedDetail: (cached) => {
+          setDetail((prev) => (prev && prev.siteLog.id === siteLogId ? prev : cached));
+        },
+        onLiveDetail: (live) => {
+          setDetail(live);
+          setDetailIsLive(true);
+          setDetailError(null);
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            const exists = prev.items.some((it) => it.id === live.siteLog.id);
+            const nextItems = exists
+              ? prev.items.map((it) => (it.id === live.siteLog.id ? live.siteLog : it))
+              : [live.siteLog, ...prev.items];
+            return {
+              ...prev,
+              canManage: live.canManage,
+              items: nextItems,
+              summary: prev.truncated ? prev.summary : computeSiteLogSummaryFromItems(nextItems),
+            };
+          });
+        },
+        onFatal: (res, id) => applyFatalError(res, 'detail', token, id),
+        onError: () => {
+          setDetailError(t('teamwork.siteLogs.detailLoadError'));
+        },
+        onOfflineFinish: () => {
           setDetailIsLive(false);
           setDetailLoading(false);
-        }
-        return;
-      }
-
-      const res = await loadProjectSiteLogDetailFromServer(
-        client,
-        { projectId, siteLogId },
-        (err) => onKernelErrorRef.current?.(err),
-      );
-      if (
-        !isContextValid(token) ||
-        seq !== detailLoadSeqRef.current ||
-        selectedLogIdRef.current !== siteLogId
-      ) {
-        return;
-      }
-
-      if (!res.ok) {
-        const fatal = await applyFatalError(res, 'detail', token, siteLogId);
-        if (!fatal && isContextValid(token) && seq === detailLoadSeqRef.current) {
-          setDetailError(t('teamwork.siteLogs.detailLoadError'));
-        }
-        if (isContextValid(token) && seq === detailLoadSeqRef.current) {
+        },
+        onFinish: () => {
           setDetailLoading(false);
-        }
-        return;
-      }
-
-      setDetail(res.value);
-      setDetailIsLive(true);
-      setDetailError(null);
-      setDetailLoading(false);
-
-      // Merge refreshed item into list snapshot.
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const exists = prev.items.some((it) => it.id === res.value.siteLog.id);
-        const nextItems = exists
-          ? prev.items.map((it) => (it.id === res.value.siteLog.id ? res.value.siteLog : it))
-          : [res.value.siteLog, ...prev.items];
-        return {
-          ...prev,
-          canManage: res.value.canManage,
-          items: nextItems,
-          summary: prev.truncated ? prev.summary : computeSiteLogSummaryFromItems(nextItems),
-        };
+        },
       });
-
-      if (cacheScope) {
-        await cache.saveSiteLogDetail(cacheScope, projectId, res.value, {
-          expectedEpoch: startEpoch,
-        });
-      }
     },
     [
       applyFatalError,
@@ -727,9 +668,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       canManageEffective,
       canWriteEffective,
       client,
-      isContextValid,
       isOfflineOrReadOnly,
       projectId,
+      sheetController,
     ],
   );
 
@@ -771,7 +712,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       setQueuedPhotos([]);
       return;
     }
-    const token = activeGenTokenRef.current;
+    const token = sheetController.getActiveToken();
     const refreshQueue = () => {
       void photoController.load(queueScope).then((items) => {
         if (isContextValid(token)) {
@@ -799,7 +740,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   const flushPhotoQueue = useCallback(
     async (force: boolean) => {
       if (!queueScope || isOfflineOrReadOnly || isArchived) return;
-      const token = activeGenTokenRef.current;
+      const token = sheetController.getActiveToken();
       if (force) setDrainingQueue(true);
       try {
         const res = await photoController.drain(queueScope, {
@@ -878,7 +819,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     });
     if (pendingIds.length === 0) return;
 
-    const token = activeGenTokenRef.current;
+    const token = sheetController.getActiveToken();
     const controller = new AbortController();
     const inFlightIds = new Set<string>();
 
@@ -1025,8 +966,8 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       return;
     }
 
-    const token = activeGenTokenRef.current;
-    await actionLockRef.current.run(async () => {
+    const token = sheetController.getActiveToken();
+    await actionLock.run(async () => {
       setCreating(true);
       setFeedback(null);
       const createPayload = {
@@ -1195,9 +1136,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       return;
     }
 
-    const token = activeGenTokenRef.current;
+    const token = sheetController.getActiveToken();
     const targetLogId = editBaseline.id;
-    await actionLockRef.current.run(async () => {
+    await actionLock.run(async () => {
       setSavingEdit(true);
       setFeedback(null);
       const actionKey = `update:${targetLogId}:${editBaseline.updatedAt}:${hashSiteLogActionPayload(patch)}`;
@@ -1293,9 +1234,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     async (nextStatus: 'published' | 'draft') => {
       if (!detail || !detailIsLive || isOfflineOrReadOnly || isArchived) return;
       const targetLog = detail.siteLog;
-      const token = activeGenTokenRef.current;
+      const token = sheetController.getActiveToken();
 
-      await actionLockRef.current.run(async () => {
+      await actionLock.run(async () => {
         setPublishing(true);
         setFeedback(null);
         const nextPortalVisible = nextStatus === 'published' ? publishPortalChecked : false;
@@ -1404,8 +1345,8 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
             text: t('teamwork.siteLogs.delete.confirmAction'),
             style: 'destructive',
             onPress: () => {
-              const token = activeGenTokenRef.current;
-              void actionLockRef.current.run(async () => {
+              const token = sheetController.getActiveToken();
+              void actionLock.run(async () => {
                 setDeletingLog(true);
                 const actionKey = `delete:${log.id}`;
                 const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
@@ -1494,7 +1435,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         return;
       }
 
-      const token = activeGenTokenRef.current;
+      const token = sheetController.getActiveToken();
       setEnqueuingPhoto(true);
       setFeedback(null);
       try {
@@ -1564,11 +1505,11 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
   const handleSavePhotoEdit = useCallback(async () => {
     if (!detail || !editingPhotoId || isOfflineOrReadOnly || isArchived) return;
-    const token = activeGenTokenRef.current;
+    const token = sheetController.getActiveToken();
     const logId = detail.siteLog.id;
     const targetPhotoId = editingPhotoId;
 
-    await actionLockRef.current.run(async () => {
+    await actionLock.run(async () => {
       setSavingPhotoEdit(true);
       const actionKey = `photo-update:${targetPhotoId}:${editPhotoKind}:${editPhotoCaption.trim()}:${editPhotoPortal}`;
       const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
@@ -1634,9 +1575,9 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
             text: t('teamwork.siteLogs.photos.deletePhoto'),
             style: 'destructive',
             onPress: () => {
-              const token = activeGenTokenRef.current;
+              const token = sheetController.getActiveToken();
               const logId = detail.siteLog.id;
-              void actionLockRef.current.run(async () => {
+              void actionLock.run(async () => {
                 const actionKey = `photo-delete:${photo.id}`;
                 const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
                 const res = await deleteProjectSiteLogPhotoOnServer(
@@ -1689,18 +1630,18 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setAdvisorWindow(nextWindow);
     setAdvisorLoading(false);
     setAdvisorError(null);
-    advisorFenceRef.current.invalidate();
+    advisorFence.invalidate();
   }, []);
 
   const handleRunVyAdvisor = useCallback(async () => {
     if (!showAdvisor || isOfflineOrReadOnly || advisorLoading) return;
-    const token = activeGenTokenRef.current;
+    const token = sheetController.getActiveToken();
     const advScope = {
       orgId: orgId ?? orgSlug,
       projectId,
       windowDays: advisorWindow,
     };
-    const seq = advisorFenceRef.current.begin(advScope);
+    const seq = advisorFence.begin(advScope);
     setAdvisorLoading(true);
     setAdvisorError(null);
 
@@ -1709,7 +1650,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       { projectId, windowDays: advisorWindow, locale },
       (err) => onKernelErrorRef.current?.(err),
     );
-    if (!isContextValid(token) || !advisorFenceRef.current.isCurrent(seq, advScope)) {
+    if (!isContextValid(token) || !advisorFence.isCurrent(seq, advScope)) {
       return;
     }
     setAdvisorLoading(false);
@@ -1755,7 +1696,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
       const sig = buildSiteLogProposalSignature(proposal);
       if (appliedProposalSignatures.includes(sig)) return;
 
-      const token = activeGenTokenRef.current;
+      const token = sheetController.getActiveToken();
       const expectedScope = {
         orgId: orgId ?? orgSlug,
         projectId: advisorResult.projectId,
@@ -1766,53 +1707,54 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         return;
       }
 
-      await actionLockRef.current.run(async () => {
+      await actionLock.run(async () => {
         setApplyingProposalId(proposal.id);
         setFeedback(null);
-        const actionKey = buildSiteLogProposalIdempotencyActionKey(projectId, proposal);
-        const idempotencyKey = idempotencyStore.getOrCreate(scopeKey, actionKey, crypto);
 
-        const res = await applyProjectSiteLogProposalOnServer(
+        const outcome = await sheetController.applyAdvisorProposal({
+          token,
           client,
-          {
-            projectId,
-            proposal,
-            canApply: canApplyProposalEffective,
-            isArchived,
-            idempotencyKey,
-            isScopeCurrent: () => isContextValid(token),
-          },
-          (err) => onKernelErrorRef.current?.(err),
-        );
+          idempotencyStore,
+          scopeKey,
+          crypto,
+          projectId,
+          proposal,
+          canApply: canApplyProposalEffective,
+          isArchived,
+          onKernelError: (err) => onKernelErrorRef.current?.(err),
+          onFatal: (res) => applyFatalError(res, 'mutation', token),
+        });
 
-        if (!isContextValid(token)) return;
+        if (outcome.status === 'stale-context') return;
         setApplyingProposalId(null);
 
-        if (!res.ok) {
-          if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
-            idempotencyStore.clearKey(scopeKey, actionKey);
+        if (outcome.status === 'stale-advisor') {
+          if (outcome.clearAdvisorResult) {
+            setAdvisorResult(null);
           }
-          if (res.code === 'STALE_ADVISOR_SCOPE') {
-            setFeedback({
-              tone: 'warn',
-              text: t('teamwork.siteLogs.advisor.staleError', { gm: gmName }),
-            });
-            return;
-          }
-          const fatal = await applyFatalError(res, 'mutation', token);
-          if (!fatal && isContextValid(token)) {
-            setFeedback({
-              tone: 'danger',
-              text:
-                res.code === 'PROJECT_ARCHIVED'
-                  ? t('teamwork.siteLogs.error.archived')
-                  : t('teamwork.siteLogs.error.generic'),
-            });
+          setFeedback({
+            tone: 'warn',
+            text: t('teamwork.siteLogs.advisor.staleError', { gm: gmName }),
+          });
+          if (outcome.reloadList) {
+            void loadList({ silent: true });
           }
           return;
         }
+        if (outcome.status === 'fatal') {
+          return;
+        }
+        if (outcome.status === 'error') {
+          setFeedback({
+            tone: 'danger',
+            text:
+              outcome.code === 'PROJECT_ARCHIVED'
+                ? t('teamwork.siteLogs.error.archived')
+                : t('teamwork.siteLogs.error.generic'),
+          });
+          return;
+        }
 
-        idempotencyStore.clearKey(scopeKey, actionKey);
         setAppliedProposalSignatures((prev) => (prev.includes(sig) ? prev : [...prev, sig]));
         setFeedback({ tone: 'info', text: t('teamwork.siteLogs.advisor.applySuccess') });
         void loadList({ silent: true });
@@ -1921,7 +1863,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                     <SecondaryButton
                       label={t('teamwork.siteLogs.queue.retryItem')}
                       onPress={() => {
-                        const token = activeGenTokenRef.current;
+                        const token = sheetController.getActiveToken();
                         void photoController
                           .retryItem(queueScope, item.id, {
                             isOffline: isOfflineOrReadOnly,
@@ -1937,7 +1879,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                     <SecondaryButton
                       label={t('teamwork.siteLogs.queue.remove')}
                       onPress={() => {
-                        const token = activeGenTokenRef.current;
+                        const token = sheetController.getActiveToken();
                         void photoController
                           .removeItem(queueScope, item.id)
                           .then((nextItems) => {

@@ -41,6 +41,7 @@ import type {
   CachedSiteLogStatus,
   CachedSiteLogWeather,
   TeamworkSiteLogsCache,
+  TeamworkSiteLogsCacheScope,
 } from './site-logs-cache.ts';
 
 export const SITE_LOG_WEATHERS: readonly CachedSiteLogWeather[] = [
@@ -1477,4 +1478,344 @@ export function hashSiteLogActionPayload(payload: unknown): string {
     h2 = Math.imul(h2, 0x85ebca6b);
   }
   return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+// ============================================================================
+// Sheet Session Controller (extracted for direct behavioral testing)
+// ============================================================================
+
+export type SiteLogFatalResolution =
+  | { handled: false; action: 'none' | 'preview-only' }
+  | { handled: true; action: 'stale' }
+  | { handled: true; action: 'mfa' }
+  | { handled: true; action: 'refresh-permissions' }
+  | { handled: true; action: 'drop-log'; siteLogId: string | null }
+  | { handled: true; action: 'drop-photo'; siteLogId: string | null; photoId: string | null }
+  | {
+      handled: true;
+      action: 'clear-all';
+      kind: 'unauthenticated' | 'forbidden' | 'not-found' | 'module-disabled';
+    };
+
+export interface SiteLogsSheetSessionController {
+  bindScope(scopeKey: string, projectId: string): SiteLogProjectGenerationToken;
+  invalidate(): void;
+  getActiveToken(): SiteLogProjectGenerationToken | null;
+  isContextValid(token: SiteLogProjectGenerationToken | null): boolean;
+  resolveFatalError(input: {
+    outcome: Extract<SiteLogsActionOutcome<never>, { ok: false }>;
+    source: SiteLogFatalErrorSource;
+    token: SiteLogProjectGenerationToken | null;
+    cache: TeamworkSiteLogsCache;
+    scope: { serverUrl: string; orgId: string | null; orgSlug: string; userId: string | null };
+    projectId: string;
+    siteLogId?: string | null;
+    photoId?: string | null;
+  }): Promise<SiteLogFatalResolution>;
+  loadList(input: {
+    token: SiteLogProjectGenerationToken | null;
+    silent?: boolean;
+    isOfflineOrReadOnly: boolean;
+    client: SiteLogsClient;
+    cache: TeamworkSiteLogsCache;
+    cacheScope: TeamworkSiteLogsCacheScope | null;
+    projectId: string;
+    projectName: string;
+    onKernelError?: (error: unknown) => void;
+    onStart(silent: boolean): void;
+    onCachedSnapshot(snapshot: CachedProjectSiteLogsSnapshot): void;
+    onLiveSnapshot(snapshot: CachedProjectSiteLogsSnapshot): void;
+    onFatal(outcome: Extract<SiteLogsActionOutcome<never>, { ok: false }>): Promise<boolean>;
+    onError(): void;
+    onFinish(): void;
+  }): Promise<void>;
+  loadDetail(input: {
+    token: SiteLogProjectGenerationToken | null;
+    siteLogId: string;
+    silent?: boolean;
+    isOfflineOrReadOnly: boolean;
+    client: SiteLogsClient;
+    cache: TeamworkSiteLogsCache;
+    cacheScope: TeamworkSiteLogsCacheScope | null;
+    projectId: string;
+    getSelectedLogId(): string | null;
+    getCachedItem(siteLogId: string): {
+      item: CachedSiteLogItem;
+      savedAt: number;
+      canEdit: boolean;
+      canManage: boolean;
+    } | null;
+    onKernelError?: (error: unknown) => void;
+    onStart(silent: boolean): void;
+    onCachedDetail(detail: CachedSiteLogDetailSnapshot): void;
+    onLiveDetail(detail: CachedSiteLogDetailSnapshot): void;
+    onFatal(
+      outcome: Extract<SiteLogsActionOutcome<never>, { ok: false }>,
+      siteLogId: string,
+    ): Promise<boolean>;
+    onError(): void;
+    onOfflineFinish(): void;
+    onFinish(): void;
+  }): Promise<void>;
+  applyAdvisorProposal(input: {
+    token: SiteLogProjectGenerationToken | null;
+    client: SiteLogsClient;
+    idempotencyStore: ScopedSiteLogsIdempotencyStore;
+    scopeKey: string;
+    crypto: RandomBytesPort;
+    projectId: string;
+    proposal: SiteLogAdvisorTaskProposal;
+    canApply: boolean;
+    isArchived: boolean;
+    onKernelError?: (error: unknown) => void;
+    onFatal(outcome: Extract<SiteLogsActionOutcome<never>, { ok: false }>): Promise<boolean>;
+  }): Promise<
+    | { status: 'stale-context' }
+    | { status: 'stale-advisor'; clearAdvisorResult: boolean; reloadList: boolean }
+    | { status: 'fatal' }
+    | { status: 'error'; code: string | null }
+    | { status: 'applied'; taskId: string }
+  >;
+}
+
+/**
+ * Coordinates the sheet's generation token, list/detail loads, fatal error routing, and
+ * click-only advisor proposal application. `bindScope()` must only be called from the scope
+ * effect (never during render) so re-renders never invalidate in-flight async loads.
+ */
+export function createSiteLogsSheetSessionController(deps?: {
+  isScopeStillActive?: () => boolean;
+}): SiteLogsSheetSessionController {
+  const fence = createSiteLogProjectGenerationFence();
+  let activeToken: SiteLogProjectGenerationToken | null = null;
+  let listLoadSeq = 0;
+  let detailLoadSeq = 0;
+
+  const isContextValid = (token: SiteLogProjectGenerationToken | null): boolean => {
+    if (!token) return false;
+    if (!fence.isCurrent(token)) return false;
+    if (deps?.isScopeStillActive && !deps.isScopeStillActive()) return false;
+    return true;
+  };
+
+  return {
+    bindScope(scopeKey, projectId) {
+      activeToken = fence.bind(scopeKey, projectId);
+      listLoadSeq += 1;
+      detailLoadSeq += 1;
+      return activeToken;
+    },
+    invalidate() {
+      fence.invalidate();
+      activeToken = null;
+      listLoadSeq += 1;
+      detailLoadSeq += 1;
+    },
+    getActiveToken() {
+      return activeToken;
+    },
+    isContextValid,
+    async resolveFatalError(input) {
+      if (!isContextValid(input.token)) {
+        return { handled: true, action: 'stale' };
+      }
+
+      const action = classifySiteLogFatalAction(input.outcome, input.source);
+      if (action === 'none' || action === 'preview-only') {
+        return { handled: false, action };
+      }
+      if (action === 'mfa') {
+        await purgeSiteLogsCacheOnError(input.cache, input.scope, input.projectId, 'mfa');
+        return { handled: true, action: 'mfa' };
+      }
+      if (action === 'refresh-permissions') {
+        return { handled: true, action: 'refresh-permissions' };
+      }
+      if (action === 'drop-log') {
+        const siteLogId = input.siteLogId ?? null;
+        if (siteLogId) {
+          await purgeSiteLogsCacheOnError(input.cache, input.scope, input.projectId, 'not-found', {
+            code: input.outcome.code,
+            siteLogId,
+          });
+        }
+        return { handled: true, action: 'drop-log', siteLogId };
+      }
+      if (action === 'drop-photo') {
+        return {
+          handled: true,
+          action: 'drop-photo',
+          siteLogId: input.siteLogId ?? null,
+          photoId: input.photoId ?? null,
+        };
+      }
+
+      // action === 'clear-all'
+      const clearKind =
+        input.outcome.kind === 'module-disabled' ||
+        input.outcome.kind === 'forbidden' ||
+        input.outcome.kind === 'not-found' ||
+        input.outcome.kind === 'unauthenticated'
+          ? input.outcome.kind
+          : 'forbidden';
+      await purgeSiteLogsCacheOnError(input.cache, input.scope, input.projectId, clearKind, {
+        code: input.outcome.code,
+        siteLogId: input.siteLogId,
+      });
+      return { handled: true, action: 'clear-all', kind: clearKind };
+    },
+    async loadList(input) {
+      const token = input.token;
+      if (!isContextValid(token)) return;
+      const seq = listLoadSeq + 1;
+      listLoadSeq = seq;
+      const startEpoch = input.cache.epoch();
+
+      input.onStart(Boolean(input.silent));
+
+      if (input.cacheScope) {
+        const cached = await input.cache.loadProject(input.cacheScope, input.projectId);
+        if (isContextValid(token) && seq === listLoadSeq && cached) {
+          input.onCachedSnapshot(cached);
+        }
+      }
+
+      if (input.isOfflineOrReadOnly) {
+        if (isContextValid(token) && seq === listLoadSeq) {
+          input.onFinish();
+        }
+        return;
+      }
+
+      const res = await loadProjectSiteLogsFromServer(
+        input.client,
+        { projectId: input.projectId, projectName: input.projectName },
+        input.onKernelError,
+      );
+      if (!isContextValid(token) || seq !== listLoadSeq) return;
+
+      if (!res.ok) {
+        const fatal = await input.onFatal(res);
+        if (!fatal && isContextValid(token) && seq === listLoadSeq) {
+          input.onError();
+        }
+        if (isContextValid(token) && seq === listLoadSeq) {
+          input.onFinish();
+        }
+        return;
+      }
+
+      input.onLiveSnapshot(res.value);
+      input.onFinish();
+
+      if (input.cacheScope) {
+        await input.cache.saveProject(input.cacheScope, res.value, { expectedEpoch: startEpoch });
+      }
+    },
+    async loadDetail(input) {
+      const token = input.token;
+      if (!isContextValid(token)) return;
+      const seq = detailLoadSeq + 1;
+      detailLoadSeq = seq;
+      const startEpoch = input.cache.epoch();
+
+      input.onStart(Boolean(input.silent));
+
+      const cached = input.getCachedItem(input.siteLogId);
+      if (cached && isContextValid(token) && seq === detailLoadSeq) {
+        input.onCachedDetail({
+          siteLog: cached.item,
+          canEdit: cached.canEdit,
+          canManage: cached.canManage,
+          savedAt: cached.savedAt,
+        });
+      }
+
+      if (input.isOfflineOrReadOnly) {
+        if (isContextValid(token) && seq === detailLoadSeq) {
+          input.onOfflineFinish();
+        }
+        return;
+      }
+
+      const res = await loadProjectSiteLogDetailFromServer(
+        input.client,
+        { projectId: input.projectId, siteLogId: input.siteLogId },
+        input.onKernelError,
+      );
+      if (
+        !isContextValid(token) ||
+        seq !== detailLoadSeq ||
+        input.getSelectedLogId() !== input.siteLogId
+      ) {
+        return;
+      }
+
+      if (!res.ok) {
+        const fatal = await input.onFatal(res, input.siteLogId);
+        if (!fatal && isContextValid(token) && seq === detailLoadSeq) {
+          input.onError();
+        }
+        if (isContextValid(token) && seq === detailLoadSeq) {
+          input.onFinish();
+        }
+        return;
+      }
+
+      input.onLiveDetail(res.value);
+      input.onFinish();
+
+      if (input.cacheScope) {
+        await input.cache.saveSiteLogDetail(input.cacheScope, input.projectId, res.value, {
+          expectedEpoch: startEpoch,
+        });
+      }
+    },
+    async applyAdvisorProposal(input) {
+      const token = input.token;
+      if (!isContextValid(token)) return { status: 'stale-context' };
+
+      const actionKey = buildSiteLogProposalIdempotencyActionKey(input.projectId, input.proposal);
+      const idempotencyKey = input.idempotencyStore.getOrCreate(
+        input.scopeKey,
+        actionKey,
+        input.crypto,
+      );
+
+      const res = await applyProjectSiteLogProposalOnServer(
+        input.client,
+        {
+          projectId: input.projectId,
+          proposal: input.proposal,
+          canApply: input.canApply,
+          isArchived: input.isArchived,
+          idempotencyKey,
+          isScopeCurrent: () => isContextValid(token),
+        },
+        input.onKernelError,
+      );
+
+      if (!isContextValid(token)) return { status: 'stale-context' };
+
+      if (!res.ok) {
+        if (!shouldRetainSiteLogIdempotencyKeyAfterError(res.kind)) {
+          input.idempotencyStore.clearKey(input.scopeKey, actionKey);
+        }
+        if (res.code === 'STALE_ADVISOR_SCOPE') {
+          return { status: 'stale-advisor', clearAdvisorResult: false, reloadList: false };
+        }
+        // A cited log was deleted after the advisor ran: clear the stale advisor output and
+        // refresh the log list without wiping access or the project's offline cache.
+        if (res.code === 'PROJECT_SITE_LOG_NOT_FOUND') {
+          return { status: 'stale-advisor', clearAdvisorResult: true, reloadList: true };
+        }
+        const fatal = await input.onFatal(res);
+        if (fatal) return { status: 'fatal' };
+        return { status: 'error', code: res.code };
+      }
+
+      input.idempotencyStore.clearKey(input.scopeKey, actionKey);
+      return { status: 'applied', taskId: res.value.taskId };
+    },
+  };
 }
