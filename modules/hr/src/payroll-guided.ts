@@ -12,11 +12,11 @@
 // - Acquires locks in canonical order (`lockOvertimeRun(periodMonth)` -> ascending carryover month ->
 //   ascending `lockEmployeeErasure` -> row `FOR UPDATE`) to prevent AB-BA deadlocks.
 import { sql } from 'kysely';
+import { kernelManifest } from '@ludy/kernel';
 import {
   HR_DEFAULT_WORKING_DAYS,
   HR_GUIDED_ONBOARDING_BLOCKERS_MAX,
   HR_GUIDED_VARIANCE_ROWS_MAX,
-  kernelManifest,
   tableWrite,
   zHrPayrollGuidedAiStatusInput,
   zHrPayrollGuidedBriefAsk,

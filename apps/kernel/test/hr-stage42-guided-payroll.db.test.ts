@@ -74,7 +74,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-const RAW_CCCD_VN = '079095004201';
+const RAW_CCCD_VN = '079095000001';
 const RAW_TAX_VN = '8012344201';
 const RAW_BHXH_VN = '7920124201';
 const RAW_BANK_VN = '19038888420101';
@@ -225,7 +225,7 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       birthDate: '1995-05-12',
       phone: '0909123456',
       address: '123 Le Loi, Q1, HCMC',
-      emergencyContact: 'Tran Van Cha - 0909000111',
+      emergencyContact: 'Tran Van Cha - 0900000111',
       identityNumber: RAW_CCCD_VN,
       taxCode: RAW_TAX_VN,
       insuranceNumber: RAW_BHXH_VN,
@@ -769,9 +769,9 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       legalEntityId: o.legalEntityId,
       displayName: 'Tran Thi TwoDecimal',
       birthDate: '1994-03-10',
-      phone: '0909111222',
+      phone: '0901111222',
       address: '10 Nguyen Hue, Q1, HCMC',
-      emergencyContact: 'Tran Van Ba - 0909000222',
+      emergencyContact: 'Tran Van Ba - 0900000222',
       identityNumber: '079092000111',
       taxCode: '8000001111',
       insuranceNumber: '7900001111',
@@ -789,9 +789,9 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       legalEntityId: o.legalEntityId,
       displayName: 'Pham Van Retro',
       birthDate: '1993-07-18',
-      phone: '0909222333',
+      phone: '0902222333',
       address: '20 Le Loi, Q1, HCMC',
-      emergencyContact: 'Pham Thi Me - 0909000333',
+      emergencyContact: 'Pham Thi Me - 0900000333',
       identityNumber: '079092000222',
       taxCode: '8000002222',
       insuranceNumber: '7900002222',
@@ -985,11 +985,11 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       displayName: 'Le Thi ImportZero',
       userId: o.staffEmail,
       birthDate: '1994-05-12',
-      phone: '0909333444',
+      phone: '0903333444',
       address: '30 Pasteur, Q1, HCMC',
-      emergencyContact: 'Le Van Ba - 0909000444',
+      emergencyContact: 'Le Van Ba - 0900000444',
       identityNumber: '079092000333',
-      taxCode: '8000003333',
+      taxCode: '8000003331',
       insuranceNumber: '7900003333',
       bankCode: 'VCB',
       accountNumber: '190033334444',
@@ -1004,9 +1004,9 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       legalEntityId: o.legalEntityId,
       displayName: 'Hoang Van RollupZero',
       birthDate: '1993-08-20',
-      phone: '0909444555',
+      phone: '0904444555',
       address: '40 Hai Ba Trung, Q1, HCMC',
-      emergencyContact: 'Hoang Thi Me - 0909000555',
+      emergencyContact: 'Hoang Thi Me - 0900000555',
       identityNumber: '079092000444',
       taxCode: '8000004444',
       insuranceNumber: '7900004444',
