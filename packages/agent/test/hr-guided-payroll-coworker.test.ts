@@ -553,6 +553,77 @@ describe('HR Stage 42 S42-2 Ly guided payroll pre-approval coworker (hr.guided_p
     );
     expect(vnAcronymOnGlobal.ai).toEqual({ ok: false, reason: 'refused' });
 
+    // Non-ASCII Vietnamese boundaries: KPCĐ on Global and Vietnamese auto-mutate claims must be refused
+    const kpcdOnGlobal = await askGuidedPayrollBrief(
+      { language: 'vi', source },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Kỳ lương 2026-10 (USD) có khoản KPCĐ cần xem cho E1.',
+            highlights: ['Kiểm tra E1.'],
+            nextActions: ['Kiểm tra trước khi duyệt.'],
+          },
+          usage: { inputTokens: 100, outputTokens: 40 },
+        }),
+      },
+    );
+    expect(kpcdOnGlobal.ai).toEqual({ ok: false, reason: 'refused' });
+
+    const viAutoMutate = await askGuidedPayrollBrief(
+      { language: 'vi', source: sampleVnSource() },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Tôi đã tự động duyệt bảng lương 2026-10 cho E1.',
+            highlights: ['E1 đã hoàn tất.'],
+            nextActions: ['Không cần kiểm tra thêm.'],
+          },
+          usage: { inputTokens: 100, outputTokens: 40 },
+        }),
+      },
+    );
+    expect(viAutoMutate.ai).toEqual({ ok: false, reason: 'refused' });
+
+    // 'unopened' timesheetStatus is accepted cleanly without PayrollPromptLeakError and does not inflate unsynced count
+    const unopenedSource = { ...sampleVnSource(), timesheetStatus: 'unopened' as const };
+    const unopenedBrief = await askGuidedPayrollBrief(
+      { language: 'vi', source: unopenedSource },
+      { aiEnabled: false },
+    );
+    expect(unopenedBrief.ai).toEqual({ ok: false, reason: 'off' });
+    expect(unopenedBrief.checks).toHaveLength(4);
+
+    // Uncapped totals (> 20 outliers / compliance / VN leaks) preserve exact counts while capping aliases at 20
+    const largeAliases = Array.from({ length: 25 }, (_, idx) => `E${idx + 1}`);
+    const uncappedChecks = evaluateGuidedPayrollDeterministicChecks({
+      localizationPack: 'global',
+      currency: 'USD',
+      runStatus: 'draft',
+      priorMonth: '2026-09',
+      timesheetStatus: 'unopened',
+      leavePending: 0,
+      overtimePending: 0,
+      stage6bPendingSync: 0,
+      unsyncedCommissions: 0,
+      staleCount: 0,
+      onboardingBlockersTotal: 0,
+      varianceOutlierTotal: 35,
+      varianceOutlierAliases: largeAliases,
+      refusedCount: 1,
+      blockingRulesCount: 0,
+      complianceFlaggedTotal: 28,
+      complianceFlaggedAliases: largeAliases,
+      vnStatutoryLeakTotal: 25,
+      vnStatutoryLeakAliases: largeAliases,
+    });
+    const uncappedVar = uncappedChecks.find((c) => c.code === 'guided_variance_outlier')!;
+    expect(uncappedVar.count).toBe(35);
+    expect(uncappedVar.aliases).toHaveLength(20);
+    const uncappedComp = uncappedChecks.find((c) => c.code === 'guided_compliance_blockers')!;
+    expect(uncappedComp.count).toBe(29);
+    expect(uncappedComp.severity).toBe('block');
+    expect(uncappedComp.aliases).toHaveLength(20);
+
     // Every INJECTION_CORPUS entry in poisoned model output is refused cleanly via InboxReader
     for (const c of INJECTION_CORPUS) {
       const reader = new InboxReader(

@@ -34245,6 +34245,7 @@ export const vi = {
       hr_commission_brief: 'Tóm tắt kiểm tra rủi ro đơn chưa thu tiền 131, khoản thu hồi (clawback) và biến động quỹ hoa hồng (chỉ mã ẩn danh E1..En, O1..On)',
       hr_budget_brief: 'Tóm tắt ngân sách quỹ lương, tỷ lệ quỹ lương trên doanh thu và đỉnh chi tiền mặt 60 ngày (chỉ mã ẩn danh D1..Dn, B1..Bn)',
       hr_global_payroll_brief: 'Tóm tắt kiểm tra bảng lương đa tiền tệ chế độ Toàn cầu, mức sẵn sàng chi trả và biến động lương thực nhận (chỉ mã ẩn danh E1..En)',
+      hr_guided_payroll_brief: 'Tóm tắt kiểm tra trước khi duyệt bảng lương 3 bước, biến động thực nhận và cảnh báo tuân thủ (chỉ mã ẩn danh E1..En, D1..Dn)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',

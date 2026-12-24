@@ -34221,6 +34221,7 @@ export const en = {
       hr_commission_brief: 'Summarize sales commission unpaid AR 131 risks, clawbacks, and pool margin spikes (aliases E1..En, O1..On only)',
       hr_budget_brief: 'Summarize payroll budget vs actuals, Payroll % of Revenue, and 60-day cash outflow cliffs (aliases D1..Dn, B1..Bn only)',
       hr_global_payroll_brief: 'Summarize Global Mode multi-currency payroll checks, payout readiness, and net variance outliers (aliases E1..En only)',
+      hr_guided_payroll_brief: 'Summarize 3-step guided payroll pre-approval checks, variance outliers, and compliance blockers (aliases E1..En, D1..Dn only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',

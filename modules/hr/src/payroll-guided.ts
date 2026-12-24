@@ -15,6 +15,7 @@ import { sql } from 'kysely';
 import { kernelManifest } from '@ludy/kernel';
 import {
   HR_DEFAULT_WORKING_DAYS,
+  HR_ERASED_NAME,
   HR_GUIDED_ONBOARDING_BLOCKERS_MAX,
   HR_GUIDED_VARIANCE_ROWS_MAX,
   tableWrite,
@@ -1320,6 +1321,7 @@ async function computePayrollGuidedStateWithMeta(
         .select([
           'id',
           'display_name',
+          'department_id',
           'status',
           'ended_on',
           'erased_at',
@@ -1767,7 +1769,7 @@ async function computePayrollGuidedStateWithMeta(
   const departmentIdByEmployeeId = new Map<string, string | null>();
   const allEmployeeNames: string[] = [];
   const allEmployeeIds: string[] = [];
-  for (const emp of activeEmployees) {
+  for (const emp of employeeMetaById.values()) {
     departmentIdByEmployeeId.set(emp.id, emp.department_id ?? null);
     if (emp.display_name) allEmployeeNames.push(emp.display_name);
     allEmployeeIds.push(emp.id);
@@ -2616,6 +2618,9 @@ export interface HrGuidedPayrollBriefSourceData {
     blockingRulesCount: number;
     flaggedCount: number;
     onboardingBlockersTotal: number;
+    varianceOutlierTotal: number;
+    complianceFlaggedTotal: number;
+    vnStatutoryLeakTotal: number;
     missingBankCount: number;
     payslipReceiptsEligible: number;
     payslipReceiptsPublished: number;
@@ -2757,11 +2762,106 @@ export const payrollGuidedBriefRead = defineQuery({
       onboardingBlockerCount: b.onboardingBlockerCount,
     }));
 
+    const GUIDED_BRIEF_SCHEMA_KEYWORDS = new Set([
+      'draft',
+      'approved',
+      'paid',
+      'closed',
+      'missing',
+      'unopened',
+      'published',
+      'locked',
+      'global',
+      'vn',
+      'info',
+      'warn',
+      'block',
+      'payroll',
+      'brief',
+      'risk',
+      'status',
+      'currency',
+      'vietnamese',
+      'english',
+      'pre-approval',
+      'approval',
+      'review',
+      'employee',
+      'employees',
+      'department',
+      'departments',
+      'step',
+      'run',
+      'net',
+      'gross',
+      'tax',
+      'bank',
+      'iban',
+      'hr',
+      'mfa',
+      'ot',
+      'pit',
+      'bhxh',
+      'bhyt',
+      'bhtn',
+      'kpcd',
+      'nhân sự',
+      'nhan su',
+      'bảng lương',
+      'bang luong',
+      'lương',
+      'luong',
+      'thực lĩnh',
+      'thuc linh',
+      'hồ sơ',
+      'ho so',
+      'chấm công',
+      'cham cong',
+      'nghỉ phép',
+      'nghi phep',
+      'kỳ lương',
+      'ky luong',
+      'kiểm tra',
+      'kiem tra',
+      'phòng ban',
+      'phong ban',
+      'chi trả',
+      'chi tra',
+      'tuân thủ',
+      'tuan thu',
+      'usd',
+      'vnd',
+      'eur',
+      'gbp',
+      'jpy',
+      'sgd',
+      'aud',
+      'cad',
+      'thb',
+      'myr',
+      'idr',
+      'php',
+      'krw',
+      'cny',
+      'hkd',
+      'twd',
+      'inr',
+      'kwd',
+    ]);
+    const isSafeForbiddenTerm = (raw: string): boolean => {
+      const trimmed = raw.trim();
+      if (trimmed.length < 2 || trimmed === HR_ERASED_NAME) return false;
+      if (/^[ED]\d{1,4}$/iu.test(trimmed) || /^\d+$/u.test(trimmed)) return false;
+      const lower = trimmed.normalize('NFC').toLowerCase();
+      if (lower === runMeta.currency.toLowerCase()) return false;
+      if (GUIDED_BRIEF_SCHEMA_KEYWORDS.has(lower)) return false;
+      return true;
+    };
     const forbiddenSet = new Set<string>();
     const addForbidden = (raw: string | null | undefined) => {
       if (!raw) return;
       const trimmed = raw.trim();
-      if (trimmed.length >= 2 && trimmed !== runMeta.currency) {
+      if (isSafeForbiddenTerm(trimmed)) {
         forbiddenSet.add(trimmed);
       }
     };
@@ -2811,6 +2911,12 @@ export const payrollGuidedBriefRead = defineQuery({
         blockingRulesCount: state.finalize.blockingRulesCount,
         flaggedCount: state.finalize.flaggedCount,
         onboardingBlockersTotal: state.inputs.onboardingBlockersTotal,
+        varianceOutlierTotal: briefMeta.varianceOutlierEmployeeIds.length,
+        complianceFlaggedTotal: new Set([
+          ...briefMeta.complianceFlaggedEmployeeIds,
+          ...briefMeta.vnStatutoryLeakEmployeeIds,
+        ]).size,
+        vnStatutoryLeakTotal: briefMeta.vnStatutoryLeakEmployeeIds.length,
         missingBankCount: state.finalize.payout.missingBankCount,
         payslipReceiptsEligible: state.finalize.payslips.receipts.eligibleCount,
         payslipReceiptsPublished: state.finalize.payslips.receipts.publishedCount,
@@ -2895,7 +3001,7 @@ export interface GuidedPayrollTodayWatchSignals {
 export async function loadGuidedPayrollTodayWatchSignals(
   ctx: QueryContext,
 ): Promise<GuidedPayrollTodayWatchSignals> {
-  const [draftRuns, unpublishedRow] = await Promise.all([
+  const [latestDraft, unpublishedRow] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
       .select(['id', 'month'])
@@ -2904,8 +3010,8 @@ export async function loadGuidedPayrollTodayWatchSignals(
       .where(legalEntityScopeSql('legal_entity_id'))
       .orderBy('month', 'desc')
       .orderBy('id', 'asc')
-      .limit(5)
-      .execute(),
+      .limit(1)
+      .executeTakeFirst(),
     ctx.trx
       .selectFrom('ludy_hr.payroll_run as r')
       .innerJoin('ludy_hr.payroll_line as l', (j) =>
@@ -2915,19 +3021,24 @@ export async function loadGuidedPayrollTodayWatchSignals(
           .on('l.kind', '=', 'pay')
           .on('l.status', '=', 'calculated'),
       )
+      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+        j.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.employee_id'),
+      )
       .select([
         'r.id',
         'r.month',
-        sql<number>`pg_catalog.count(l.id)::int`.as('pay_line_count'),
+        sql<number>`pg_catalog.count(l.id)::int`.as('unpublished_count'),
       ])
       .where('r.org_id', '=', ctx.orgId)
-      .where('r.status', '=', 'approved')
+      .where('r.status', 'in', ['approved', 'paid'])
+      .where('e.erased_at', 'is', null)
       .where(legalEntityScopeSql('r.legal_entity_id'))
       .where(
         sql<boolean>`NOT EXISTS (
           SELECT 1 FROM ludy_hr.payslip_receipt pr
            WHERE pr.org_id = r.org_id
              AND pr.run_id = r.id
+             AND pr.employee_id = l.employee_id
         )`,
       )
       .groupBy(['r.id', 'r.month'])
@@ -2938,8 +3049,8 @@ export async function loadGuidedPayrollTodayWatchSignals(
   ]);
 
   let readyToReview: GuidedPayrollTodayWatchSignals['readyToReview'] = null;
-  for (const draft of draftRuns) {
-    const { state } = await computePayrollGuidedStateWithMeta(ctx, { runId: draft.id });
+  if (latestDraft) {
+    const { state } = await computePayrollGuidedStateWithMeta(ctx, { runId: latestDraft.id });
     const unsynced = state.variance.checks.find((c) => c.code === 'guided_unsynced_inputs');
     const onboarding = state.variance.checks.find(
       (c) => c.code === 'guided_onboarding_payroll_blockers',
@@ -2953,21 +3064,20 @@ export async function loadGuidedPayrollTodayWatchSignals(
       (compliance?.count ?? 0);
     if (count > 0) {
       readyToReview = {
-        runId: draft.id,
-        month: draft.month,
+        runId: latestDraft.id,
+        month: latestDraft.month,
         count,
         hasBlocking: state.variance.checks.some((c) => c.severity === 'block'),
       };
-      break;
     }
   }
 
   const payslipsUnpublished: GuidedPayrollTodayWatchSignals['payslipsUnpublished'] =
-    unpublishedRow && Number(unpublishedRow.pay_line_count) > 0
+    unpublishedRow && Number(unpublishedRow.unpublished_count) > 0
       ? {
           runId: unpublishedRow.id,
           month: unpublishedRow.month,
-          count: Number(unpublishedRow.pay_line_count),
+          count: Number(unpublishedRow.unpublished_count),
         }
       : null;
 

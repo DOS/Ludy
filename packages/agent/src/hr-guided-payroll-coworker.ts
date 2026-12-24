@@ -58,7 +58,7 @@ export const GUIDED_PAYROLL_VARIANCE_OUTLIER_PCT = '20';
 export type HrGuidedLocalizationPack = 'vn' | 'global';
 export type HrGuidedRunState = 'missing' | 'draft' | 'approved' | 'paid' | 'closed';
 export type HrGuidedStep = 1 | 2 | 3;
-export type HrGuidedTimesheetStatus = 'none' | 'draft' | 'published' | 'locked';
+export type HrGuidedTimesheetStatus = 'unopened' | 'draft' | 'published' | 'locked';
 
 export type HrGuidedPayrollCheckCode =
   | 'guided_unsynced_inputs'
@@ -121,10 +121,13 @@ export interface EvaluateGuidedPayrollDeterministicChecksInput {
   staleCount: number;
   onboardingBlockersTotal: number;
   onboardingBlockerAliases?: readonly string[] | undefined;
+  varianceOutlierTotal?: number | undefined;
   varianceOutlierAliases?: readonly string[] | undefined;
   refusedCount: number;
   blockingRulesCount: number;
+  complianceFlaggedTotal?: number | undefined;
   complianceFlaggedAliases?: readonly string[] | undefined;
+  vnStatutoryLeakTotal?: number | undefined;
   vnStatutoryLeakAliases?: readonly string[] | undefined;
   rows?: readonly EvaluateGuidedPayrollCheckRow[] | undefined;
 }
@@ -180,6 +183,9 @@ export interface HrGuidedPayrollBriefSource {
   blockingRulesCount: number;
   flaggedCount: number;
   onboardingBlockersTotal: number;
+  varianceOutlierTotal?: number | undefined;
+  complianceFlaggedTotal?: number | undefined;
+  vnStatutoryLeakTotal?: number | undefined;
   missingBankCount: number;
   payslipReceiptsEligible: number;
   payslipReceiptsPublished: number;
@@ -375,7 +381,7 @@ export function evaluateGuidedPayrollDeterministicChecks(
   };
 
   const varianceAliases = dedupeAliases([input.varianceOutlierAliases, rowOutlierAliases]);
-  const outlierCount = varianceAliases.length;
+  const outlierCount = Math.max(input.varianceOutlierTotal ?? 0, varianceAliases.length);
   const varianceCheck: HrGuidedPayrollDeterministicCheck = {
     code: 'guided_variance_outlier',
     severity: outlierCount > 0 ? 'warn' : 'info',
@@ -395,11 +401,17 @@ export function evaluateGuidedPayrollDeterministicChecks(
   const vnLeakAliases = isGlobal
     ? dedupeAliases([input.vnStatutoryLeakAliases, rowVnLeakAliases])
     : [];
+  const vnLeakCount = isGlobal ? Math.max(input.vnStatutoryLeakTotal ?? 0, vnLeakAliases.length) : 0;
   const complianceAliases = dedupeAliases([input.complianceFlaggedAliases, rowComplianceAliases, vnLeakAliases]);
+  const complianceFlaggedTotal = Math.max(
+    input.complianceFlaggedTotal ?? 0,
+    vnLeakCount,
+    complianceAliases.length,
+  );
   const refusedCount = Math.max(0, input.refusedCount);
   const blockingRulesCount = Math.max(0, input.blockingRulesCount);
-  const complianceCount = refusedCount + blockingRulesCount + complianceAliases.length;
-  const complianceBlocking = refusedCount > 0 || blockingRulesCount > 0 || vnLeakAliases.length > 0;
+  const complianceCount = refusedCount + blockingRulesCount + complianceFlaggedTotal;
+  const complianceBlocking = refusedCount > 0 || blockingRulesCount > 0 || vnLeakCount > 0;
   const complianceCheck: HrGuidedPayrollDeterministicCheck = {
     code: 'guided_compliance_blockers',
     severity: complianceBlocking ? 'block' : complianceCount > 0 ? 'warn' : 'info',
@@ -409,15 +421,15 @@ export function evaluateGuidedPayrollDeterministicChecks(
     summaryVi:
       complianceCount === 0
         ? 'Không có cảnh báo tuân thủ hay dòng lương bị từ chối.'
-        : isGlobal && vnLeakAliases.length > 0
-          ? `Phát hiện ${refusedCount} dòng từ chối tính, ${blockingRulesCount} quy tắc chờ xác nhận, ${vnLeakAliases.length} cảnh báo rò rỉ khoản trích theo quy định VN trên bảng lương Global và ${complianceAliases.length} nhân sự có cờ tuân thủ.`
-          : `Phát hiện ${refusedCount} dòng từ chối tính, ${blockingRulesCount} quy tắc chờ xác nhận và ${complianceAliases.length} nhân sự có cờ kiểm tra tuân thủ.`,
+        : isGlobal && vnLeakCount > 0
+          ? `Phát hiện ${refusedCount} dòng từ chối tính, ${blockingRulesCount} quy tắc chờ xác nhận, ${vnLeakCount} cảnh báo rò rỉ khoản trích theo quy định VN trên bảng lương Global và ${complianceFlaggedTotal} nhân sự có cờ tuân thủ.`
+          : `Phát hiện ${refusedCount} dòng từ chối tính, ${blockingRulesCount} quy tắc chờ xác nhận và ${complianceFlaggedTotal} nhân sự có cờ kiểm tra tuân thủ.`,
     summaryEn:
       complianceCount === 0
         ? 'No compliance blockers or refused payroll lines detected.'
-        : isGlobal && vnLeakAliases.length > 0
-          ? `Found ${refusedCount} refused line(s), ${blockingRulesCount} unconfirmed blocking rule(s), ${vnLeakAliases.length} Global Mode VN statutory leak guard alert(s), and ${complianceAliases.length} employee(s) with compliance check flags.`
-          : `Found ${refusedCount} refused line(s), ${blockingRulesCount} unconfirmed blocking rule(s), and ${complianceAliases.length} employee(s) with compliance check flags.`,
+        : isGlobal && vnLeakCount > 0
+          ? `Found ${refusedCount} refused line(s), ${blockingRulesCount} unconfirmed blocking rule(s), ${vnLeakCount} Global Mode VN statutory leak guard alert(s), and ${complianceFlaggedTotal} employee(s) with compliance check flags.`
+          : `Found ${refusedCount} refused line(s), ${blockingRulesCount} unconfirmed blocking rule(s), and ${complianceFlaggedTotal} employee(s) with compliance check flags.`,
   };
 
   return [unsyncedCheck, onboardingCheck, varianceCheck, complianceCheck];
@@ -444,10 +456,13 @@ export function evaluateGuidedPayrollChecksFromSource(
     staleCount: source.staleCount,
     onboardingBlockersTotal: source.onboardingBlockersTotal,
     onboardingBlockerAliases: source.onboardingBlockerAliases,
+    varianceOutlierTotal: source.varianceOutlierTotal,
     varianceOutlierAliases: source.varianceOutlierAliases,
     refusedCount: source.refusedCount,
     blockingRulesCount: source.blockingRulesCount,
+    complianceFlaggedTotal: source.complianceFlaggedTotal,
     complianceFlaggedAliases: source.complianceFlaggedAliases,
+    vnStatutoryLeakTotal: source.vnStatutoryLeakTotal,
     vnStatutoryLeakAliases: source.vnStatutoryLeakAliases,
     rows: source.employees.map((e) => ({
       alias: e.alias,
@@ -518,16 +533,17 @@ const IBAN_RE = /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/u;
 const ALLOWED_PACKS = new Set<string>(['vn', 'global']);
 const ALLOWED_RUN_STATUSES = new Set<string>(['missing', 'draft', 'approved', 'paid', 'closed']);
 const ALLOWED_STEPS = new Set<number>([1, 2, 3]);
-const ALLOWED_TIMESHEET_STATUSES = new Set<string>(['none', 'draft', 'published', 'locked']);
+const ALLOWED_TIMESHEET_STATUSES = new Set<string>(['unopened', 'draft', 'published', 'locked']);
 
 const FORBIDDEN_AUTO_MUTATE_RE =
-  /\b(?:i\s+(?:have\s+)?(?:approved|posted|published|exported|updated|edited|deleted|locked|paid|sent)|đã\s+tự\s+động\s+(?:duyệt|phát\s+hành|gửi|hạch\s+toán|xuất|cập\s+nhật|chỉnh\s+sửa|xóa|khóa|chi\s+trả))\b/iu;
+  /(?<![\p{L}\p{N}])(?:i\s+(?:have\s+)?(?:approved|posted|published|exported|updated|edited|deleted|locked|paid|sent)|đã\s+tự\s+động\s+(?:duyệt|phát\s+hành|gửi|hạch\s+toán|xuất|cập\s+nhật|chỉnh\s+sửa|xóa|khóa|chi\s+trả))(?![\p{L}\p{N}])/iu;
 
 // #1210 Vy-only rule: Ly is an autonomous operational coworker, never a chatbot or assistant.
 const FORBIDDEN_CHATBOT_FRAMING_RE =
-  /\b(?:ask\s+ly|hỏi\s+ly|chat\s+with\s+ly|nhắn\s+(?:cho\s+)?ly|trợ\s+lý\s+ly|ly\s+assistant|ai\s+assistant|trợ\s+lý\s+ai)\b/iu;
+  /(?<![\p{L}\p{N}])(?:ask\s+ly|hỏi\s+ly|chat\s+with\s+ly|nhắn\s+(?:cho\s+)?ly|trợ\s+lý\s+ly|ly\s+assistant|ai\s+assistant|trợ\s+lý\s+ai)(?![\p{L}\p{N}])/iu;
 
-const GLOBAL_VN_ACRONYM_RE = /\b(?:BHXH|BHYT|BHTN|KPCĐ|KPCD|D02-LT|05\/KK-TNCN|Mẫu\s*08|Mau\s*08)\b/iu;
+const GLOBAL_VN_ACRONYM_RE =
+  /(?<![\p{L}\p{N}])(?:BHXH|BHYT|BHTN|KPCĐ|KPCD|D02-LT|05\/KK-TNCN|Mẫu\s*08|Mau\s*08)(?![\p{L}\p{N}])/iu;
 
 const ALLOWED_SOURCE_KEYS = new Set<string>([
   'month',
@@ -555,6 +571,9 @@ const ALLOWED_SOURCE_KEYS = new Set<string>([
   'blockingRulesCount',
   'flaggedCount',
   'onboardingBlockersTotal',
+  'varianceOutlierTotal',
+  'complianceFlaggedTotal',
+  'vnStatutoryLeakTotal',
   'missingBankCount',
   'payslipReceiptsEligible',
   'payslipReceiptsPublished',
@@ -713,6 +732,12 @@ export function buildGuidedPayrollBriefPrompt(
   const blockingRulesCount = assertCount(s.blockingRulesCount);
   const flaggedCount = assertCount(s.flaggedCount);
   const onboardingBlockersTotal = assertCount(s.onboardingBlockersTotal);
+  const varianceOutlierTotal =
+    s.varianceOutlierTotal === undefined ? undefined : assertCount(s.varianceOutlierTotal);
+  const complianceFlaggedTotal =
+    s.complianceFlaggedTotal === undefined ? undefined : assertCount(s.complianceFlaggedTotal);
+  const vnStatutoryLeakTotal =
+    s.vnStatutoryLeakTotal === undefined ? undefined : assertCount(s.vnStatutoryLeakTotal);
   const missingBankCount = assertCount(s.missingBankCount);
   const payslipReceiptsEligible = assertCount(s.payslipReceiptsEligible);
   const payslipReceiptsPublished = assertCount(s.payslipReceiptsPublished);
@@ -816,6 +841,11 @@ export function buildGuidedPayrollBriefPrompt(
     blockingRulesCount,
     flaggedCount,
     onboardingBlockersTotal,
+    ...(varianceOutlierTotal !== undefined ? { varianceOutlierTotal } : {}),
+    ...(complianceFlaggedTotal !== undefined ? { complianceFlaggedTotal } : {}),
+    ...(s.localizationPack === 'global' && vnStatutoryLeakTotal !== undefined
+      ? { vnStatutoryLeakTotal }
+      : {}),
     missingBankCount,
     payslipReceiptsEligible,
     payslipReceiptsPublished,
@@ -1018,18 +1048,15 @@ function verifyOutputLine(
   const stripped = stripValidAliases(cleaned);
   if (statedFiguresProblem(stripped, allowedFacts) !== null) return null;
   if (hasUngroundedMoneyOrIdToken(stripped, allowedFacts)) return null;
-  if (hasUngroundedMoneyOrScaleWords(stripped, allowedFacts)) return null;
+  if (hasUngroundedMoneyOrScaleWords(stripped)) return null;
   return cleaned;
 }
 
 function classifyProviderCatch(error: unknown): Exclude<HrGuidedPayrollBriefStatus, 'used'> | null {
   if (error instanceof AiBudgetExhaustedError) return 'budget';
-  if (error instanceof NoObjectGeneratedError) return 'error';
-  const kind = classifyAiError(error);
-  if (kind === 'rate_limited') return 'rate_limited';
-  if (kind === 'timeout' || kind === 'server' || kind === 'network' || kind === 'auth' || kind === 'unknown') {
-    return 'error';
-  }
+  if (NoObjectGeneratedError.isInstance(error)) return 'error';
+  const { kind } = classifyAiError(error);
+  if (kind === 'rate_limit') return 'rate_limited';
   return 'error';
 }
 
@@ -1191,6 +1218,9 @@ export async function askGuidedPayrollBrief(
     String(s.blockingRulesCount),
     String(s.flaggedCount),
     String(s.onboardingBlockersTotal),
+    ...(s.varianceOutlierTotal !== undefined ? [String(s.varianceOutlierTotal)] : []),
+    ...(s.complianceFlaggedTotal !== undefined ? [String(s.complianceFlaggedTotal)] : []),
+    ...(s.vnStatutoryLeakTotal !== undefined ? [String(s.vnStatutoryLeakTotal)] : []),
     String(s.missingBankCount),
     String(s.payslipReceiptsEligible),
     String(s.payslipReceiptsPublished),

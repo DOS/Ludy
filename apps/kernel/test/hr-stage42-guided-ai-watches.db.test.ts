@@ -241,10 +241,21 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
   it('VN guided payroll: pseudonymized brief_read (E1..En/D1..Dn), AI-off parity, metered AI brief, budget/kill-switch/leak fallbacks, zero-PII audit, and content-free Vy watches auto-clear', async () => {
     const o = await setupOrg('vn-s42s2');
 
-    // Create a department to verify D1..Dn aliasing and zero department name leakage.
+    // Create a secret department (for D1..Dn aliasing & leak check) plus common-word departments
+    // ("Payroll", "Nhân sự") to verify schema-keyword filtering prevents false-positive refusals.
     const deptRes = await o.exec<{ departmentId: string }>(o.owner, 'hr.department.add', {
       legalEntityId: o.legalEntityId,
       name: 'Secret Engineering Department S42',
+      payFunction: 'admin',
+    });
+    await o.exec<{ departmentId: string }>(o.owner, 'hr.department.add', {
+      legalEntityId: o.legalEntityId,
+      name: 'Payroll',
+      payFunction: 'admin',
+    });
+    await o.exec<{ departmentId: string }>(o.owner, 'hr.department.add', {
+      legalEntityId: o.legalEntityId,
+      name: 'Nhân sự',
       payFunction: 'admin',
     });
 
@@ -355,6 +366,8 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
         'Secret Engineering Department S42',
       ]),
     );
+    expect(briefSource.forbiddenTerms).not.toContain('Payroll');
+    expect(briefSource.forbiddenTerms).not.toContain('Nhân sự');
 
     // 2. AI-off deterministic brief (`llmCost: 0` parity).
     const offBrief = await generateHrGuidedPayrollBrief(
@@ -377,12 +390,11 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     //    strictly pseudonymized prompt with E1..En / D1..Dn, and zero raw PII reaching the model).
     const meterEvents: string[] = [];
     const testMeter: AiMeter = {
-      admit: async (_orgId, feature) => {
-        meterEvents.push(`admit:${feature}`);
-        return { allowed: true };
+      admit: async (call) => {
+        meterEvents.push(`admit:${call.feature}`);
       },
-      record: async (usage) => {
-        meterEvents.push(`record:${usage.feature}`);
+      record: async (call) => {
+        meterEvents.push(`record:${call.feature}`);
       },
     };
     const aiBrief = await generateHrGuidedPayrollBrief(

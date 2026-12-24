@@ -1894,6 +1894,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrGuidedPayrollBrief: async () => ({
+      output: {
+        summary:
+          'Guided payroll 2026-10 (USD) in D1: gross 10000.00 USD, net 9000.00 USD across 2 employees.',
+        highlights: [
+          'E1 in D1 shifted by 35.00% vs 2026-09 (4000.00 USD to 5400.00 USD).',
+          'E2 in D1 is missing payout bank details.',
+        ],
+        nextActions: [
+          'Review E1 variance and complete E2 onboarding fields before MFA approval.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
