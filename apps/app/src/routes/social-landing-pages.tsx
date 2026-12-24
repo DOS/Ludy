@@ -25,6 +25,7 @@ import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { CopyField } from '@ludy/ui/components/copy-field';
 import {
   Dialog,
@@ -76,6 +77,7 @@ interface FormDraft {
   sourceTag: string;
   emailSequenceId: string;
   emailConsentLabel: string;
+  webChatEnabled: boolean;
 }
 
 const STATUS_TONE: Record<LandingPageStatus, 'secondary' | 'success' | 'outline'> = {
@@ -105,6 +107,7 @@ function draftFromDetail(page: LandingPageDetail): FormDraft {
     sourceTag: page.sourceTag ?? '',
     emailSequenceId: page.emailSequenceId ?? '',
     emailConsentLabel: page.emailConsentLabel ?? LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
+    webChatEnabled: page.webChatEnabled,
   };
 }
 
@@ -130,6 +133,7 @@ function emptyDraft(orgName: string): FormDraft {
     sourceTag: '',
     emailSequenceId: '',
     emailConsentLabel: LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
+    webChatEnabled: true,
   };
 }
 
@@ -296,6 +300,7 @@ function LandingPageEditor({
     sourceTag: draft.sourceTag.trim() || null,
     emailSequenceId: draft.emailSequenceId || null,
     emailConsentLabel: draft.emailSequenceId ? draft.emailConsentLabel.trim() || null : null,
+    webChatEnabled: draft.webChatEnabled,
     tainted: taintedByAi,
   });
 
@@ -920,6 +925,18 @@ function LandingPageEditor({
                   />
                 </div>
               )}
+            </div>
+
+            <div className="space-y-1 border-t border-border pt-3">
+              <label className="flex min-h-11 items-center gap-2 text-sm text-foreground">
+                <Checkbox
+                  checked={draft.webChatEnabled}
+                  disabled={disabled}
+                  onCheckedChange={(checked) => setDraft((prev) => ({ ...prev, webChatEnabled: checked === true }))}
+                />
+                <span>{t('webChatEnabled')}</span>
+              </label>
+              <p className="text-xs text-muted-foreground">{t('webChatHint')}</p>
             </div>
           </TabsContent>
 

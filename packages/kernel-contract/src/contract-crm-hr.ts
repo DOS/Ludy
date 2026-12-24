@@ -144,6 +144,18 @@ import {
   zHrGlobalPayrollBriefResult,
   zHrPayslipPdfResult,
 } from './hr-stage40.ts';
+import {
+  zHrPayrollGuidedAiStatusInput,
+  zHrPayrollGuidedAiStatusResult,
+  zHrPayrollGuidedBriefAsk,
+  zHrPayrollGuidedBriefResult,
+  zHrPayrollGuidedPublishPayslipsInput,
+  zHrPayrollGuidedPublishPayslipsResult,
+  zHrPayrollGuidedStateAsk,
+  zHrPayrollGuidedStateResult,
+  zHrPayrollGuidedSyncAllInput,
+  zHrPayrollGuidedSyncAllResult,
+} from './hr-stage42.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -380,6 +392,17 @@ import {
 import {
   zChatOrderSuggested,
   zChatOrderSuggestInput,
+  zOrderConfirmPayment,
+  zOrderDismissPaymentProposal,
+  zOrderLinkCreate,
+  zOrderLinkCreated,
+  zOrderLinkRevoke,
+  zOrderLinkRevoked,
+  zOrderPaymentInfo,
+  zOrderPaymentReminderDraft,
+  zOrderPaymentReminderDraftInput,
+  zOrderSyncPaymentMatches,
+  zOrderSyncPaymentMatchesResult,
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
@@ -448,6 +471,19 @@ import {
   zQuoteSyncPaymentMatchesResult,
 } from './crm-quotes.ts';
 import {
+  zRetainerBySourceQuery,
+  zRetainerCancel,
+  zRetainerCreate,
+  zRetainerDetail,
+  zRetainerListQuery,
+  zRetainerListResult,
+  zRetainerPause,
+  zRetainerRef,
+  zRetainerResume,
+  zRetainerUpdate,
+  zRetainerView,
+} from './crm-retainers.ts';
+import {
   zBoard,
   zBoardQuery,
   zDeal,
@@ -510,9 +546,18 @@ import {
   zBookingZnsConfigSet,
   zGhnConfigConnect,
   zGhnConfigView,
+  zOrderShipmentCancel,
+  zOrderShipmentCancelResult,
+  zOrderShipmentCompareRequest,
+  zOrderShipmentCompareResult,
   zOrderShipmentCreate,
   zOrderShipmentQuoteRequest,
+  zOrderShipmentRecommendation,
   zOrderShipmentView,
+  zShippingCarrierConfigConnect,
+  zShippingCarrierConfigView,
+  zShippingCarrierDisable,
+  zShippingCarrierTestRequest,
   zOrderZnsNotify,
   zOrderZnsPanelView,
   zOrderZnsTemplateDisable,
@@ -1655,6 +1700,14 @@ export const crmContract = {
     byDeal: oc.input(z.strictObject({ dealId: z.uuid() })).output(z.array(zSalesOrderSummary)),
     createDirect: oc.input(zSalesOrderCreateDirectRpc).output(zSalesOrder),
     chatSuggest: oc.input(zChatOrderSuggestInput).output(zChatOrderSuggested),
+    // Sales Order VietQR, public tracking/payment link (/-/order#<token>), human-only paid confirmation, and Dy reminder draft (#12303, Wave E1).
+    createLink: oc.input(zOrderLinkCreate).output(zOrderLinkCreated),
+    revokeLink: oc.input(zOrderLinkRevoke).output(zOrderLinkRevoked),
+    paymentInfo: oc.input(zSalesOrderRef).output(zOrderPaymentInfo),
+    confirmPayment: oc.input(zOrderConfirmPayment).output(zSalesOrder),
+    dismissPaymentProposal: oc.input(zOrderDismissPaymentProposal).output(zSalesOrder),
+    syncPaymentMatches: oc.input(zOrderSyncPaymentMatches).output(zOrderSyncPaymentMatchesResult),
+    draftPaymentReminder: oc.input(zOrderPaymentReminderDraftInput).output(zOrderPaymentReminderDraft),
     handoff: oc.input(zSalesOrderRef).output(zSalesOrderHandoff),
     commissionFacts: oc
       .input(zSalesOrderCommissionFactsQuery)
@@ -1663,13 +1716,20 @@ export const crmContract = {
     // A person marks a goods line delivered, or takes the mark back (#2697, #11937, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
     deliver: oc.input(zSalesOrderDeliver.extend({ idempotencyKey: z.uuid().optional() })).output(zSalesOrderDeliveryChanged),
     undeliver: oc.input(zSalesOrderUndeliver).output(zSalesOrderDeliveryChanged),
-    // GHN shipping from a confirmed sales order (#6823, owner decision 2026-12-06).
+    // Multi-carrier shipping from a confirmed sales order (#6823, #12305, Wave E3).
     ghnConfig: oc.input(z.strictObject({})).output(zGhnConfigView),
     connectGhn: oc.input(zGhnConfigConnect).output(z.strictObject({ id: z.string(), enabled: z.boolean() })),
     disableGhn: oc.input(z.strictObject({})).output(z.strictObject({ disabled: z.boolean() })),
+    carrierConfigs: oc.input(z.strictObject({})).output(z.array(zShippingCarrierConfigView)),
+    connectCarrier: oc.input(zShippingCarrierConfigConnect).output(z.strictObject({ id: z.string(), carrier: z.enum(['ghn', 'ghtk', 'viettel_post']), enabled: z.boolean() })),
+    disableCarrier: oc.input(zShippingCarrierDisable).output(z.strictObject({ carrier: z.enum(['ghn', 'ghtk', 'viettel_post']), disabled: z.boolean() })),
+    testCarrier: oc.input(zShippingCarrierTestRequest).output(z.strictObject({ carrier: z.enum(['ghn', 'ghtk', 'viettel_post']), queued: z.literal(true) })),
     shipments: oc.input(zSalesOrderRef).output(z.array(zOrderShipmentView)),
     requestShipmentQuote: oc.input(zOrderShipmentQuoteRequest).output(z.strictObject({ shipmentId: z.string(), status: z.literal('quoting') })),
+    compareShipmentQuotes: oc.input(zOrderShipmentCompareRequest).output(zOrderShipmentCompareResult),
     createShipment: oc.input(zOrderShipmentCreate).output(z.strictObject({ shipmentId: z.string(), status: z.literal('queued'), quotedFeeVnd: z.string() })),
+    cancelShipment: oc.input(zOrderShipmentCancel).output(zOrderShipmentCancelResult),
+    recommendShipment: oc.input(zSalesOrderRef).output(zOrderShipmentRecommendation),
     // Zalo ZNS order notices within the shared monthly VND cap (#8178, extends #6829; owner decision 2026-12-12).
     znsTemplates: oc.input(z.strictObject({})).output(zOrderZnsTemplatesConfigView),
     setZnsCap: oc.input(zZnsSharedCapSet).output(z.strictObject({ id: z.string(), monthlyCapVnd: z.string() })),
@@ -1696,6 +1756,17 @@ export const crmContract = {
     get: oc.input(z.object({})).output(z.object({ createdAt: z.string() }).nullable()),
     create: oc.input(z.strictObject({})).output(z.object({ token: z.string() })),
     revoke: oc.input(z.strictObject({})).output(z.object({ revoked: z.boolean() })),
+  },
+  // Recurring retainers and auto-renewal pipeline (#12304, Wave E2).
+  retainers: {
+    list: oc.input(zRetainerListQuery).output(zRetainerListResult),
+    get: oc.input(zRetainerRef).output(zRetainerDetail),
+    bySource: oc.input(zRetainerBySourceQuery).output(zRetainerView.nullable()),
+    create: oc.input(zRetainerCreate).output(zRetainerView),
+    update: oc.input(zRetainerUpdate).output(zRetainerView),
+    pause: oc.input(zRetainerPause).output(zRetainerView),
+    resume: oc.input(zRetainerResume).output(zRetainerView),
+    cancel: oc.input(zRetainerCancel).output(zRetainerView),
   },
 };
 
@@ -2419,6 +2490,14 @@ export const hrContract = {
       read: oc.input(zHrPayrollCloseHubReadInput).output(zHrPayrollCloseHubResult),
       aiStatus: oc.input(zHrPayrollCloseHubAiStatusInput).output(zHrPayrollCloseHubAiStatusResult),
       audit: oc.input(zHrPayrollCloseHubAuditInput).output(zHrPayrollCloseHubAuditResult),
+    },
+    // Stage 42 (S42-1 #12350 & S42-2 #12351): 3-Step Guided Payroll Run aggregator, idempotent batch sync/publish & Ly guided brief.
+    guided: {
+      state: oc.input(zHrPayrollGuidedStateAsk).output(zHrPayrollGuidedStateResult),
+      syncAll: oc.input(zHrPayrollGuidedSyncAllInput).output(zHrPayrollGuidedSyncAllResult),
+      publishPayslips: oc.input(zHrPayrollGuidedPublishPayslipsInput).output(zHrPayrollGuidedPublishPayslipsResult),
+      aiStatus: oc.input(zHrPayrollGuidedAiStatusInput).output(zHrPayrollGuidedAiStatusResult),
+      brief: oc.input(zHrPayrollGuidedBriefAsk).output(zHrPayrollGuidedBriefResult),
     },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),

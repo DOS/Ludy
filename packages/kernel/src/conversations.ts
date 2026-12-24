@@ -22,6 +22,7 @@ import { sql } from 'kysely';
 import {
   BIO_INQUIRY_PROVIDER,
   LANDING_PAGE_PROVIDER,
+  WEB_CHAT_PROVIDER,
   CONVERSATION_CALL_STALE_MS,
   CONVERSATION_DRAFT_MAX,
   CONVERSATION_PROVIDER_RULES,
@@ -99,6 +100,7 @@ import {
   zConversationHide,
   zConversationId,
   zConversationBioInquiryIngest,
+  zConversationWebChatIngest,
   zConversationEmailIngest,
   zConversationIngest,
   zConversationLinkContact,
@@ -194,6 +196,7 @@ import {
   type ConversationSavedReplyContext,
   type ConversationDetail,
   type ConversationEvent,
+  type ConversationFaqReplyEnqueue,
   type ConversationKind,
   type ConversationStatus,
   type ConversationIngested,
@@ -222,7 +225,9 @@ import {
   conversationRoutingQueries,
   lockOrgRoutingIfEnabled,
 } from './conversation-routing.ts';
-import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
+import { conversationFaqCommands, conversationFaqQueries } from './conversation-faq.ts';
+import { webChatCommands, webChatConnectionId, webChatQueries } from './web-chat.ts';
+import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubFaqSuggestionsForConversations, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, mailAddressHash, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -735,6 +740,7 @@ async function ingestEvents(
   const out: ConversationIngested = { stored: 0, duplicates: 0, ignored: 0 };
   const reserved: MailImageSlot[] = [];
   const awayCandidates: ConversationAwayReplyEnqueue[] = [];
+  const faqCandidates: ConversationFaqReplyEnqueue[] = [];
   const connection = await connectionOf(ctx, connectionId, true);
   const rules = connection && connection.status === 'active' ? conversationRules(connection.provider) : null;
   if (!connection || !rules) {
@@ -1325,7 +1331,7 @@ async function ingestEvents(
       continue;
     }
     if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
-    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, faqCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -1352,7 +1358,7 @@ async function ingestEvents(
       for (const entry of entries) {
         if (updatedIds.has(entry.id)) continue;
         out.duplicates--;
-        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
+        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, faqCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
         if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
         else out[result]++;
       }
@@ -1397,6 +1403,7 @@ async function ingestEvents(
     ...out,
     ...(reserved.length > 0 ? { images: reserved } : {}),
     ...(awayCandidates.length > 0 ? { awayReplyCandidates: awayCandidates } : {}),
+    ...(faqCandidates.length > 0 ? { faqReplyCandidates: faqCandidates } : {}),
   };
 }
 
@@ -1502,6 +1509,65 @@ export const conversationBioInquiryIngest = defineCommand({
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
     ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
+    return { ...result, conversationId: conv?.id ?? null };
+  },
+});
+
+// A public website live chat message the worker claimed (#12307, Wave E5): lands in Hop thu as a direct conversation
+// with sender_unverified = true so Dy can triage (intent labels, contact match suggestions, reply/order draft proposals
+// for human approval) and human agents can answer back to the visitor widget without any external platform queue.
+export const conversationWebChatIngest = defineCommand({
+  name: 'kernel.conversation.web_chat_ingest',
+  input: zConversationWebChatIngest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null }> => {
+    requireSystem(ctx);
+    const widget = await ctx.trx
+      .selectFrom('ludy_kernel.web_chat_widget')
+      .select('enabled')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.widgetId)
+      .executeTakeFirst();
+    if (!widget?.enabled) {
+      throw new DomainError('WEB_CHAT_DISABLED', 409, 'Khung chat trực tuyến website đã tắt');
+    }
+    const connectionId = await webChatConnectionId(ctx);
+    const threadId = `web_chat:${input.sessionId}`;
+    const messageId = `wc-msg:${input.clientMessageId}`;
+    const contactLines: string[] = [];
+    if (input.visitorName) contactLines.push(`Họ tên: ${input.visitorName}`);
+    if (input.visitorPhone) contactLines.push(`Số điện thoại: ${input.visitorPhone}`);
+    if (input.visitorEmail) contactLines.push(`Email: ${input.visitorEmail}`);
+    const text = contactLines.length > 0 ? `${contactLines.join('\n')}\n\n${input.message}` : input.message;
+    const result = await ingestEvents(ctx, connectionId, [
+      {
+        kind: 'direct',
+        threadId,
+        messageId,
+        direction: 'in',
+        contact: { id: threadId, name: input.visitorName ?? 'Khách website' },
+        text,
+        at: input.sentAt,
+      },
+    ]);
+    const conv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    ctx.audit({
+      widget_id: input.widgetId,
+      session_id: input.sessionId,
+      client_message_id: input.clientMessageId,
+      source_kind: input.sourceKind,
+      consent_version: input.consentVersion ?? null,
+      message_length: input.message.length,
+      stored: result.stored,
+    });
     return { ...result, conversationId: conv?.id ?? null };
   },
 });
@@ -2289,6 +2355,21 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
     .executeTakeFirst();
   await staleDrafts(ctx, [target.id, source.id]);
 
+  // Repoint FAQ auto-reply hits and suggestion source links to the target thread before deleting source
+  // so merged conversations preserve cooldown/24h caps and erasure linkage (#12306).
+  await ctx.trx
+    .updateTable('ludy_kernel.conversation_faq_hit')
+    .set({ conversation_id: target.id })
+    .where('org_id', '=', ctx.orgId)
+    .where('conversation_id', '=', source.id)
+    .execute();
+  await sql`
+    UPDATE ludy_kernel.conversation_faq_suggestion
+    SET source_conversation_ids = pg_catalog.array_replace(source_conversation_ids, ${source.id}::uuid, ${target.id}::uuid),
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND ${source.id}::uuid = ANY(source_conversation_ids)`.execute(ctx.trx);
+
   // Nothing may be left on the source: removing it would delete what stayed (the foreign keys cascade).
   const left = await ctx.trx.selectFrom('ludy_kernel.conversation_message').select('id').where('org_id', '=', ctx.orgId).where('conversation_id', '=', source.id).limit(1).executeTakeFirst();
   if (left) throw new DomainError('CONVERSATION_MERGE_INCOMPLETE', 409, 'Hội thoại gốc vẫn còn tin nhắn, không xóa được');
@@ -2884,6 +2965,7 @@ async function ingestEvent(
   original: ConversationEvent,
   reserved: MailImageSlot[],
   awayCandidates: ConversationAwayReplyEnqueue[],
+  faqCandidates: ConversationFaqReplyEnqueue[],
   tombstoneKeyByContact: ReadonlyMap<string, string>,
   priorExistingMsgIds: ReadonlySet<string>,
   observedTs: TimestampValue | null = null,
@@ -2937,6 +3019,7 @@ async function ingestEvent(
       await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('message_id', '=', existing.id).execute();
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
+      await scrubFaqSuggestionsForConversations(ctx, [existing.conversation_id]);
       if (bundleScrubQueue) {
         bundleScrubQueue.removedMessageIds.push(existing.id);
         bundleScrubQueue.removedConversationIds.push(existing.conversation_id);
@@ -2999,6 +3082,7 @@ async function ingestEvent(
           .where('id', '=', existing.id)
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
+        await scrubFaqSuggestionsForConversations(ctx, [existing.conversation_id]);
         if (bundleScrubQueue) {
           bundleScrubQueue.editedMessageIds.push(existing.id);
           bundleScrubQueue.editedConversationIds.push(existing.conversation_id);
@@ -3167,7 +3251,7 @@ async function ingestEvent(
 
   // Nobody vouched for who wrote it: an email the receiving server did not vouch for, and every bio page inquiry (#8160), whose phone number and name
   // are whatever the visitor typed. Such a thread takes no party from the identity's other threads and is marked, so a person links it by hand.
-  const unverifiedSender = (event.kind === 'email' && event.verified !== true) || provider === BIO_INQUIRY_PROVIDER;
+  const unverifiedSender = (event.kind === 'email' && event.verified !== true) || provider === BIO_INQUIRY_PROVIDER || provider === WEB_CHAT_PROVIDER;
   const identity = await ctx.trx
     .insertInto('ludy_kernel.conversation_identity')
     .values({ org_id: ctx.orgId, provider, account_scope: accountScope, external_user_id: event.contact.id, display_name: event.contact.name ?? null, created_at: ctx.now, updated_at: ctx.now })
@@ -3491,7 +3575,7 @@ async function ingestEvent(
     .where('id', '=', conversation.id)
     .execute();
   if (inbound && event.kind === 'direct' && status === 'new') {
-    awayCandidates.push({
+    const candidateBase: ConversationAwayReplyEnqueue = {
       conversationId: conversation.id,
       connectionId,
       provider,
@@ -3504,6 +3588,11 @@ async function ingestEvent(
       edited: event.edited === true,
       hiddenOnly: event.hiddenOnly === true,
       predatesResolution,
+    };
+    awayCandidates.push(candidateBase);
+    faqCandidates.push({
+      ...candidateBase,
+      inboundMessageId: stored.id,
     });
   }
   const folded = await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
@@ -3921,7 +4010,7 @@ export const conversationInboxFacets = defineQuery({
           AND ch.status <> 'revoked'
           AND ch.provider = ANY(${conversationProviders}::text[])
           AND CASE
-            WHEN ch.provider IN ('zalo_oa', 'whatsapp', 'telegram', 'tiktok_shop', 'bio_inquiry')
+            WHEN ch.provider IN ('zalo_oa', 'whatsapp', 'telegram', 'tiktok_shop', 'bio_inquiry', 'web_chat')
               THEN ludy_kernel.conversation_access('direct', ch.id, false)
             WHEN ch.provider = 'email'
               THEN ludy_kernel.conversation_access('email', ch.id, false)
@@ -4148,7 +4237,7 @@ export const conversationGet = defineQuery({
     if (!row) throw notFound();
     let messageQuery = ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply', 'template_kind'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'auto_reply_rule_id', 'template_kind'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId);
     if (input.afterSeq !== undefined) {
@@ -4309,7 +4398,22 @@ export const conversationGet = defineQuery({
     // Hide is the provider's rule, and for YouTube (#3808) a grant that holds the comment scope.
     const hideAllowed = Boolean(rules?.canHide) && (connection?.provider !== 'youtube' || connection.scopes.includes(YOUTUBE_COMMENT_SCOPE));
     let reason: ConversationDetail['reply']['reason'] = null;
-    if (!connection || connection.status !== 'active') reason = 'channel_inactive';
+    const webChatWidgetActive =
+      connection?.provider === WEB_CHAT_PROVIDER
+        ? Boolean(
+            (
+              await ctx.trx
+                .selectFrom('ludy_kernel.web_chat_widget')
+                .select('enabled')
+                .where('org_id', '=', ctx.orgId)
+                .orderBy('created_at')
+                .orderBy('id')
+                .limit(1)
+                .executeTakeFirst()
+            )?.enabled,
+          )
+        : true;
+    if (!connection || connection.status !== 'active' || !webChatWidgetActive) reason = 'channel_inactive';
     else if (
       row.kind === 'lead' ||
       !rules ||
@@ -4472,6 +4576,13 @@ export const conversationGet = defineQuery({
           ...(m.hide_uncertain && m.hide_request === null && m.hide_error_code !== null && m.hide_rejected ? { hideRejected: true } : {}),
           removed: m.platform_removed_at !== null,
           templateKind: m.template_kind === 'zalo_share_info' ? ('zalo_share_info' as const) : null,
+          ...(m.is_auto_reply
+            ? {
+                isAutoReply: true,
+                autoReplyKind: m.auto_reply_kind === 'faq' ? ('faq' as const) : ('away' as const),
+                autoReplyRuleId: m.auto_reply_rule_id ?? null,
+              }
+            : {}),
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
       notes: notes.map((n) => ({
@@ -4720,6 +4831,19 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
       const connection = await connectionOf(ctx, conversation.channel_connection_id);
       if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
+      if (connection.provider === WEB_CHAT_PROVIDER) {
+        const widgetRow = await ctx.trx
+          .selectFrom('ludy_kernel.web_chat_widget')
+          .select('enabled')
+          .where('org_id', '=', ctx.orgId)
+          .orderBy('created_at')
+          .orderBy('id')
+          .limit(1)
+          .executeTakeFirst();
+        if (!widgetRow?.enabled) {
+          throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Khung chat trực tuyến website đang tắt, hãy bật lại trước khi trả lời');
+        }
+      }
       const rules = conversationRules(connection.provider);
       if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
         throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
@@ -4799,6 +4923,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
           .execute();
       }
     }
+    const isWebChat = connection.provider === WEB_CHAT_PROVIDER;
     const seq = conversation.last_seq + 1;
     const message = await ctx.trx
       .insertInto('ludy_kernel.conversation_message')
@@ -4814,7 +4939,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
         author_kind: 'member',
         author_user_id: me,
         body: input.body,
-        send_state: 'queued',
+        send_state: isWebChat ? 'sent' : 'queued',
         send_attempt: 1,
         tainted: false,
         reply_assist_mode: replyAssistMode,
@@ -4848,6 +4973,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       await ctx.trx.updateTable('ludy_kernel.saved_reply').set({ use_count: sql<number>`use_count + 1` }).where('org_id', '=', ctx.orgId).where('id', '=', input.savedReplyId).execute();
     }
     if (conversation.kind === 'email') await queueEmailReply(ctx, conversation, message.id, input.body);
+    else if (isWebChat) await recordReviewAskSentIfNeeded(ctx, message.id);
     else await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: message.id, connectionId: conversation.channel_connection_id });
     ctx.audit({
       conversation_id: conversation.id,
@@ -8041,6 +8167,12 @@ export const conversationPurgeExpired = defineCommand({
     const totalThreads = erased.threads + emptiedTtThreads;
     const totalMessages = erased.messages + purgedTtMessages;
     const identities = await deleteOrphanIdentities(ctx);
+    // Expire pending FAQ suggestions older than 30 days so customer sample text is bounded under retention (#12306).
+    await sql`
+      DELETE FROM ludy_kernel.conversation_faq_suggestion
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND status = 'pending'
+        AND created_at < ${ctx.now}::timestamptz - interval '30 days'`.execute(ctx.trx);
     if (totalThreads > 0 || totalMessages > 0 || identities > 0) {
       ctx.audit({ threads: totalThreads, messages: totalMessages, identities, retention_months: retention.retentionMonths });
     }
@@ -9742,6 +9874,7 @@ export const conversationAwayReplyEnqueue = defineCommand({
         send_attempt: 1,
         tainted: false,
         is_auto_reply: true,
+        auto_reply_kind: 'away',
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -10181,6 +10314,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
   return [
     conversationAddressIssue,
     conversationBioInquiryIngest,
+    conversationWebChatIngest,
     conversationLandingPageLeadIngest,
     conversationEmailIngest,
     conversationIngest,
@@ -10240,6 +10374,8 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationDraftRecord,
     conversationDraftDiscard,
     ...conversationRoutingCommands,
+    ...conversationFaqCommands,
+    ...webChatCommands,
   ];
 }
 export const conversationCommands = buildConversationCommands();
@@ -10275,6 +10411,8 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationDraftSource,
     conversationDraftOutcomes,
     ...conversationRoutingQueries,
+    ...conversationFaqQueries,
+    ...webChatQueries,
   ];
 }
 export const conversationQueries = buildConversationQueries();

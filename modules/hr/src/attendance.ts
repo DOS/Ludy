@@ -3209,6 +3209,7 @@ export const attendanceRollupToPayroll = defineCommand({
         ...existing,
         unpaidLeaveDays: computed.unpaidLeaveDays,
         unpaidLeaveFromLedger: false,
+        unpaidLeaveManualOverride: true,
         overtime: computed.overtime,
         overtimeFromRequests: sameOvertimeEntries(computed.overtime, existing.overtime)
           ? existing.overtimeFromRequests

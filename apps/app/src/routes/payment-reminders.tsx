@@ -433,7 +433,7 @@ export function DraftCard({
                     <div>
                       {i.opening
                         ? t('openingInvoiceName', { number: oneLine(i.number, 50) })
-                        : isGlobal && !oneLine(i.series, 50)
+                        : isGlobal && (!oneLine(i.series, 50) || oneLine(i.series, 50) === '-')
                           ? t('intl.invoiceNameNoSeries', { number: oneLine(i.number, 50) })
                           : t('invoiceName', { number: oneLine(i.number, 50), series: oneLine(i.series, 50) || '-' })}
                     </div>

@@ -187,9 +187,9 @@ const SPECS: readonly ToolSpec[] = [
   {
     command: 'crm.order.shipment_create_approved',
     tool: 'ludy_order_shipment_create',
-    title: 'Propose creating a GHN shipment from a sales order',
+    title: 'Propose creating a carrier shipment from a sales order',
     description:
-      'Proposes creating a GHN (Giao Hang Nhanh) shipment for a confirmed sales order from a fresh server-side GHN fee quote (orderId from ludy_sales_orders_list and shipmentId in status "quoted" from ludy_order_shipment_quote + ludy_order_shipments, under 30 minutes old). Takes no fee argument: the approval card reads GHN\'s quoted fee and quote time directly from the database, and any optional parcel/recipient field that differs from the quoted row is refused (SHIPMENT_QUOTE_MISMATCH). Only one live shipment per order is allowed (SHIPMENT_ALREADY_LIVE). A person approves before GHN is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
+      'Proposes creating a carrier shipment (GHN, GHTK, or Viettel Post) for a confirmed sales order from a fresh server-side carrier fee quote (orderId from ludy_sales_orders_list and shipmentId in status "quoted" from ludy_order_shipment_quote + ludy_order_shipments, under 30 minutes old). Takes no fee argument: the approval card reads the carrier, quoted fee, and quote time directly from the database, and any optional parcel/recipient field that differs from the quoted row is refused (SHIPMENT_QUOTE_MISMATCH). Only one live shipment per order is allowed (SHIPMENT_ALREADY_LIVE). A person approves before the carrier is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
       HOW,
     module: 'crm',
   },
@@ -208,6 +208,15 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose cancelling a confirmed sales order',
     description:
       'Proposes cancelling a confirmed sales order with a reason (orderId and version from ludy_sales_order; reason: short text why the order is cancelled, e.g. after GHN returned, cancelled, or lost the shipment). Refused when a person approves if the order changed since (stale version) or already has an unreversed delivery.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.sales_order.send_payment_link_approved',
+    tool: 'ludy_order_send_payment_link',
+    title: 'Propose sending a sales order payment and tracking link',
+    description:
+      'Proposes sending a polite payment reminder with the public order tracking and VietQR payment link (/-/order#<token>) to a customer in a person-linked Inbox conversation (orderId from ludy_sales_orders_list; conversationId from ludy_conversations_list; message: concise customer-facing reminder text — you may reference the exact order number e.g. DH-2027-0001, but NEVER include URLs, domains, bank account numbers, phone numbers, or invented amounts because Ludy appends the official server-built URL automatically; optional lastSeenSeq from ludy_conversation). When a person approves, Ludy creates a fresh active order link, appends the official server-built URL, and sends the reply via the conversation channel. Refused at approval if the order is cancelled or already paid/proposed, or if the conversation is not linked by a person to the order\'s customer.' +
       HOW,
     module: 'crm',
   },

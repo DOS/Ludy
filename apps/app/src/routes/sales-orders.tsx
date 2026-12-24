@@ -11,7 +11,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ORDER_LINE_INVOICE_ORDERS_MAX,
+  RETAINER_LIST_LIMIT_MAX,
   SALES_ORDER_STATUSES,
+  type RetainerView,
   type SalesOrderStatus,
   type SalesOrderSummary,
 } from '@ludy/kernel-contract';
@@ -24,9 +26,11 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
+import { OrderRetainerTrigger } from '../components/retainer-drawer.tsx';
 import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { orpc } from '../lib/api.ts';
+import { client, errorMessage, orpc } from '../lib/api.ts';
+import { copyTextToClipboard } from '../lib/sign-hash.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
@@ -207,6 +211,10 @@ export function SalesOrdersPage() {
   const urlQuery = routeSearch?.q ?? '';
   const [statusFilter, setStatusFilter] = useState<SalesOrderStatus | ''>(() => urlStatus);
   const [search, setSearch] = useState(() => urlQuery);
+  const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
+  const [copyingOrderId, setCopyingOrderId] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<{ orderId: string; message: string } | null>(null);
+  const [cachedLinkPaths, setCachedLinkPaths] = useState<Record<string, { linkId: string; path: string }>>({});
   const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
     slug: string;
     items: readonly SalesOrderSummary[];
@@ -219,9 +227,17 @@ export function SalesOrdersPage() {
     setSearch(urlQuery);
   }, [slug, urlStatus, urlQuery]);
 
+  useEffect(() => {
+    setCachedLinkPaths({});
+    setCopiedOrderId(null);
+    setCopyError(null);
+  }, [slug]);
+
   useModulesVersion();
   const withFinance = financeModuleEnabled();
   const org = useQuery(orpc.org.get.queryOptions());
+  const role = org.data?.role;
+  const canEdit = role === 'owner' || role === 'admin' || role === 'member';
   const orgBaseCurrency = org.data?.baseCurrency ?? 'VND';
 
   const listOptions = orpc.crm.salesOrders.list.infiniteOptions({
@@ -303,6 +319,22 @@ export function SalesOrdersPage() {
     () => loadedRows.filter((order) => order.status === 'confirmed').map((order) => order.id),
     [loadedRows],
   );
+  const retainerOrderIds = useMemo(
+    () => confirmedOrderIds.slice(0, RETAINER_LIST_LIMIT_MAX),
+    [confirmedOrderIds],
+  );
+  const retainersQuery = useQuery({
+    ...orpc.crm.retainers.list.queryOptions({ input: { sourceOrderIds: retainerOrderIds, limit: RETAINER_LIST_LIMIT_MAX } }),
+    enabled: retainerOrderIds.length > 0,
+    retry: false,
+  });
+  const retainerByOrderId = useMemo(() => {
+    const map = new Map<string, RetainerView>();
+    for (const r of retainersQuery.data?.retainers ?? []) {
+      if (r.sourceOrderId && !map.has(r.sourceOrderId)) map.set(r.sourceOrderId, r);
+    }
+    return map;
+  }, [retainersQuery.data]);
   const settlements = useOrderSettlements(confirmedOrderIds, { enabled: withFinance });
 
   const invoiceOrderIds = useMemo(
@@ -598,12 +630,84 @@ export function SalesOrdersPage() {
                     </Link>
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.status')} className="text-sm">
-                    <Badge
-                      variant={order.status === 'confirmed' ? 'success' : 'outline'}
-                      data-testid="order-workspace-status"
-                    >
-                      {t(`orders.status.${order.status}`)}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={order.status === 'confirmed' ? 'success' : 'outline'}
+                        data-testid="order-workspace-status"
+                      >
+                        {t(`orders.status.${order.status}`)}
+                      </Badge>
+                      {order.status === 'confirmed' && order.paymentStatus === 'paid' && (
+                        <Badge variant="success" data-testid="order-workspace-payment-paid">
+                          {t('orders.paymentLink.paidBadge')}
+                        </Badge>
+                      )}
+                      {order.status === 'confirmed' && order.paymentStatus === 'proposed' && (
+                        <Badge variant="warning" data-testid="order-workspace-payment-proposed">
+                          {t('orders.paymentLink.proposedBadge')}
+                        </Badge>
+                      )}
+                      {order.status === 'confirmed' && canEdit && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className={PHONE_TARGET}
+                          loading={copyingOrderId === order.id}
+                          disabled={copyingOrderId === order.id}
+                          onClick={async () => {
+                            setCopyingOrderId(order.id);
+                            setCopyError(null);
+                            try {
+                              const cached = cachedLinkPaths[order.id];
+                              let path: string | null = null;
+                              if (cached) {
+                                const info = await client.crm.salesOrders.paymentInfo({ orderId: order.id });
+                                if (info.links.some((l) => l.id === cached.linkId && l.active)) {
+                                  path = cached.path;
+                                }
+                              }
+                              if (!path) {
+                                const created = await client.crm.salesOrders.createLink({ orderId: order.id });
+                                path = created.path;
+                                setCachedLinkPaths((prev) => ({
+                                  ...prev,
+                                  [order.id]: { linkId: created.linkId, path: created.path },
+                                }));
+                              }
+                              const ok = await copyTextToClipboard(`${window.location.origin}${path}`);
+                              if (ok) {
+                                setCopiedOrderId(order.id);
+                              } else {
+                                setCopyError({ orderId: order.id, message: t('orders.paymentLink.copyFailed') });
+                              }
+                            } catch (err) {
+                              setCopyError({ orderId: order.id, message: errorMessage(err) });
+                            } finally {
+                              setCopyingOrderId(null);
+                            }
+                          }}
+                          data-testid="order-workspace-copy-link"
+                        >
+                          {copiedOrderId === order.id ? t('orders.paymentLink.copiedShort') : t('orders.paymentLink.copyLinkShort')}
+                        </Button>
+                      )}
+                      {order.status === 'confirmed' && (
+                        <OrderRetainerTrigger
+                          orderId={order.id}
+                          orderNumber={order.number}
+                          orderSubtotal={order.subtotal}
+                          orderCurrency={order.currency ?? orgBaseCurrency}
+                          retainer={retainerByOrderId.get(order.id) ?? null}
+                          canEdit={canEdit}
+                        />
+                      )}
+                    </div>
+                    {copyError?.orderId === order.id && copyingOrderId !== order.id && (
+                      <p className="mt-1 text-xs text-destructive" role="alert">
+                        {copyError.message}
+                      </p>
+                    )}
                   </TableCell>
                   <TableCell data-label={t('ordersWorkspace.columns.orderDate')} className="text-sm tabular-nums">
                     {formatDate(order.orderDate, locale)}

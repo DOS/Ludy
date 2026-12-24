@@ -75,6 +75,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_meta_field_value',
       'project_milestone',
       'project_saved_view',
+      'project_site_log',
+      'project_site_log_photo',
       'project_snag',
       'project_task',
       'project_task_field_value',
@@ -252,6 +254,15 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_pin.body).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_pin.author_name).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_pin.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.summary).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.work_completed).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.blockers).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.safety_notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_site_log_photo.caption).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log_photo.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log_photo.storage_key).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
@@ -287,6 +298,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_meta_field', table: 'project_meta_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_meta_field_value', table: 'project_meta_field_value', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_site_log', table: 'project_site_log', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_site_log_photo', table: 'project_site_log_photo', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_snag', table: 'project_snag', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_warranty', table: 'project_warranty', legalEntityScoped: false, audit: 'command' },
@@ -304,7 +317,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 241 commands and 158 queries with consistent module prefix', () => {
+  it('exports all 248 commands and 161 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -518,6 +531,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.saved_view.save',
       'projects.saved_view.set_shared',
       'projects.settings.goals_toggle',
+      'projects.site_log.apply_proposal',
+      'projects.site_log.create',
+      'projects.site_log.delete',
+      'projects.site_log.photo_attach',
+      'projects.site_log.photo_delete',
+      'projects.site_log.photo_update',
+      'projects.site_log.publish',
+      'projects.site_log.update',
       'projects.snag.create',
       'projects.snag.delete',
       'projects.snag.dispatch_work_order',
@@ -736,6 +757,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.rollup',
       'projects.saved_view.list',
       'projects.settings.get',
+      'projects.site_log.advisor_source',
+      'projects.site_log.get',
+      'projects.site_log.list',
+      'projects.site_log.photo_download_meta',
       'projects.snag.get',
       'projects.snag.list',
       'projects.sop_playbook.advisor_inputs',
@@ -873,6 +898,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.snag.link_task' ||
         command.name === 'projects.proof.pin_link_task' ||
         command.name === 'projects.proof.apply_proposal' ||
+        command.name === 'projects.site_log.apply_proposal' ||
         command.name === 'projects.warranty.request_retention_release' ||
         command.name === 'projects.warranty.spawn_maintenance_task'
       ) {

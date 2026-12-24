@@ -80,6 +80,8 @@ export const EXPORT_TABLES = {
   'kernel.channel_access': { from: 'ludy_kernel.channel_access', omit: [] },
   'kernel.conversation_setting': { from: 'ludy_kernel.conversation_setting', omit: [] },
   'kernel.conversation_routing_rule': { from: 'ludy_kernel.conversation_routing_rule', omit: [] },
+  'kernel.conversation_faq_rule': { from: 'ludy_kernel.conversation_faq_rule', omit: [] },
+  'kernel.conversation_faq_suggestion': { from: 'ludy_kernel.conversation_faq_suggestion', omit: [] },
   // Cached platform avatar thumbnails (avatar_data_url, #11991) are omitted from org offboarding exports.
   'kernel.conversation_identity': { from: 'ludy_kernel.conversation_identity', omit: ['avatar_data_url'] },
   'kernel.conversation': { from: 'ludy_kernel.conversation', omit: [] },
@@ -90,6 +92,7 @@ export const EXPORT_TABLES = {
   // Vy's drafts that are still in play (a live draft's text, the lengths of the ones a person used) and the org's saved replies (#2310).
   'kernel.conversation_draft': { from: 'ludy_kernel.conversation_draft', omit: [] },
   'kernel.saved_reply': { from: 'ludy_kernel.saved_reply', omit: [] },
+  'kernel.web_chat_widget': { from: 'ludy_kernel.web_chat_widget', omit: [] },
   'kernel.conversation_note': { from: 'ludy_kernel.conversation_note', omit: [] },
   // Zalo OA share-info Decree 13 consent records (#8183): exported with conversation history, deleted on contact erasure and org purge.
   'kernel.contact_share_consent': { from: 'ludy_kernel.contact_share_consent', omit: [] },
@@ -297,8 +300,11 @@ export const EXPORT_TABLES = {
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },
   'crm.quote_preset': { from: 'ludy_crm.quote_preset', omit: [] },
   'crm.quote_setting': { from: 'ludy_crm.quote_setting', omit: [] },
+  'crm.retainer': { from: 'ludy_crm.retainer', omit: [] },
+  'crm.retainer_cycle': { from: 'ludy_crm.retainer_cycle', omit: [] },
   'crm.sales_order': { from: 'ludy_crm.sales_order', omit: [] },
   'crm.sales_order_line': { from: 'ludy_crm.sales_order_line', omit: [] },
+  'crm.sales_order_link': { from: 'ludy_crm.sales_order_link', omit: ['token_sha256'] },
   'crm.sales_order_delivery': { from: 'ludy_crm.sales_order_delivery', omit: [] },
   'crm.shipping_carrier_config': { from: 'ludy_crm.shipping_carrier_config', omit: [] },
   'crm.sales_order_shipment': { from: 'ludy_crm.sales_order_shipment', omit: [] },
@@ -503,6 +509,8 @@ export const EXPORT_TABLES = {
   'projects.project_meta_field_value': { from: 'ludy_projects.project_meta_field_value', omit: [] },
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
   'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
+  'projects.project_site_log': { from: 'ludy_projects.project_site_log', omit: [] },
+  'projects.project_site_log_photo': { from: 'ludy_projects.project_site_log_photo', omit: [] },
   'projects.project_snag': { from: 'ludy_projects.project_snag', omit: ['reporter_email_hash'] },
   'projects.project_task': { from: 'ludy_projects.project_task', omit: [] },
   'projects.project_task_field_value': { from: 'ludy_projects.project_task_field_value', omit: [] },

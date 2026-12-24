@@ -325,8 +325,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 40 (#11438, graduated from step 0 #11834): Finance staff advance refund approval (`finance.advance_request.refund_approve`).
     // 41 (#12121, graduated from step 0 #12139): the proposal-only twin that creates a direct Sales Order from an Inbox conversation (`crm.sales_order.create_direct_approved`).
     // 42 (#12122, graduated from step 0 #12140): the proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal (`crm.custom_field.fill_approved`).
-    // 43 (#12304, Wave E2, Batch 95 main Step 0): the worker-raised proposal command for Dy's recurring retainer renewal quote and check-in (`crm.retainer.renewal_approve`).
-    // 43/44 (#12303, Wave E1, Batch 95 main Step 0): the proposal-only twin for Dy to propose sending a Sales Order payment/tracking link reminder in Inbox (`crm.sales_order.send_payment_link_approved`); exact conditional pin: 42 + Number(hasCrmRetainerRenewal) + Number(hasOrderPaymentLinkProposal).
+    // 43 (#12304, Wave E2, graduated from Step 0 #12317): the worker-raised proposal command for Dy's recurring retainer renewal quote and check-in (`crm.retainer.renewal_approve`).
+    // 44 (#12303, Wave E1, graduated from Step 0 #12323): the proposal-only twin for Dy to propose sending a Sales Order payment/tracking link reminder in Inbox (`crm.sales_order.send_payment_link_approved`).
+    // 44/45 (#12388, Wave F2, Step 0): the proposal-only twin for Dy to propose sending a booking deposit payment reminder (`crm.booking.send_deposit_reminder_approved`); exact conditional pin: 44 until registered, 45 once registered, then pinned strictly in Step 1.
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -344,9 +345,10 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'finance.advance_request.refund_approve')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.create_direct_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.custom_field.fill_approved')).toBe(true);
-    const hasCrmRetainerRenewal = registeredPolicies.some((p) => p.command === 'crm.retainer.renewal_approve');
-    const hasOrderPaymentLinkProposal = registeredPolicies.some((p) => p.command === 'crm.sales_order.send_payment_link_approved');
-    const expectedPolicyVersion = 42 + Number(hasCrmRetainerRenewal) + Number(hasOrderPaymentLinkProposal);
+    expect(registeredPolicies.some((p) => p.command === 'crm.retainer.renewal_approve')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.send_payment_link_approved')).toBe(true);
+    const hasBookingDepositReminderProposal = registeredPolicies.some((p) => p.command === 'crm.booking.send_deposit_reminder_approved');
+    const expectedPolicyVersion = 44 + Number(hasBookingDepositReminderProposal);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

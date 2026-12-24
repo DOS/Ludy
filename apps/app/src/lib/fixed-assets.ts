@@ -9,6 +9,39 @@ import { amountUnits, isVoucherAmount, minorUnitsOf, normalizeAmount } from './v
 
 export type FixedAssetKind = FixedAssetCreate['kind'];
 export type FixedAssetTabFilter = 'all' | 'prepaid' | 'fixed_asset';
+export const FIXED_ASSET_STATUS_FILTERS = [
+  'all',
+  'active',
+  'fully_depreciated',
+  'ended',
+  'disposal_pending',
+] as const;
+export type FixedAssetStatusFilter = (typeof FIXED_ASSET_STATUS_FILTERS)[number];
+export type FixedAssetLifecycleStatus = Exclude<FixedAssetStatusFilter, 'all'>;
+
+export interface FixedAssetStatusCounts {
+  all: number;
+  active: number;
+  fully_depreciated: number;
+  ended: number;
+  disposal_pending: number;
+}
+
+export interface FixedAssetFilterOptions {
+  tab?: FixedAssetTabFilter | undefined;
+  status?: FixedAssetStatusFilter | undefined;
+  query?: string | undefined;
+}
+
+export type FilterableFixedAsset = Pick<
+  FixedAsset,
+  'kind' | 'name' | 'assetAccount' | 'accumulatedAccount' | 'expenseAccount' | 'remaining' | 'ended' | 'disposal'
+> & {
+  id?: string | undefined;
+  code?: string | null | undefined;
+  description?: string | null | undefined;
+  notes?: string | null | undefined;
+};
 
 export interface FixedAssetSummary {
   count: number;
@@ -271,6 +304,142 @@ export function filterFixedAssetsByTab<T extends Pick<FixedAsset, 'kind'>>(asset
 
 export function defaultKindForTab(tab: FixedAssetTabFilter): FixedAssetKind {
   return tab === 'prepaid' ? 'prepaid_cost' : 'fixed_asset';
+}
+
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+function parseDecimalSafe(raw: string | null | undefined): InstanceType<typeof Decimal> | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || !STRICT_DECIMAL_RE.test(trimmed)) return null;
+  try {
+    const dec = new Decimal(trimmed);
+    return dec.isFinite() ? dec : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isFixedAssetDisposalPending(
+  asset: Pick<FixedAsset, 'kind' | 'disposal'>,
+): boolean {
+  return asset.kind === 'fixed_asset' && asset.disposal === 'waiting';
+}
+
+export function isFixedAssetFullyDepreciated(
+  asset: Pick<FixedAsset, 'kind' | 'ended' | 'remaining' | 'disposal'>,
+): boolean {
+  if (asset.ended !== null || isFixedAssetDisposalPending(asset)) return false;
+  const remaining = parseDecimalSafe(asset.remaining);
+  return remaining !== null && remaining.lessThanOrEqualTo(0);
+}
+
+export function isFixedAssetActive(
+  asset: Pick<FixedAsset, 'kind' | 'ended' | 'remaining' | 'disposal'>,
+): boolean {
+  if (asset.ended !== null || isFixedAssetDisposalPending(asset)) return false;
+  const remaining = parseDecimalSafe(asset.remaining);
+  return remaining === null || remaining.greaterThan(0);
+}
+
+export function deriveFixedAssetStatus(
+  asset: Pick<FixedAsset, 'kind' | 'ended' | 'remaining' | 'disposal'>,
+): FixedAssetLifecycleStatus {
+  if (isFixedAssetDisposalPending(asset)) return 'disposal_pending';
+  if (asset.ended !== null) return 'ended';
+  if (isFixedAssetFullyDepreciated(asset)) return 'fully_depreciated';
+  return 'active';
+}
+
+export function matchesFixedAssetStatus(
+  asset: Pick<FixedAsset, 'kind' | 'ended' | 'remaining' | 'disposal'>,
+  status: FixedAssetStatusFilter,
+): boolean {
+  if (status === 'all') return true;
+  return deriveFixedAssetStatus(asset) === status;
+}
+
+/**
+ * Normalizes Vietnamese and Latin text for diacritic-insensitive substring search:
+ * strips NFD combining marks, maps d/D with stroke to d, lowercases, and collapses whitespace.
+ */
+export function normalizeFixedAssetSearchText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function matchesFixedAssetSearch(
+  asset: Pick<
+    FilterableFixedAsset,
+    'id' | 'code' | 'name' | 'assetAccount' | 'accumulatedAccount' | 'expenseAccount' | 'ended' | 'description' | 'notes'
+  >,
+  query: string,
+): boolean {
+  const trimmedRaw = query.trim();
+  if (trimmedRaw === '') return true;
+  if (asset.id && trimmedRaw.toLowerCase() === asset.id.toLowerCase()) {
+    return true;
+  }
+  const normalizedQuery = normalizeFixedAssetSearchText(trimmedRaw);
+  if (normalizedQuery === '') return true;
+  const tokens = normalizedQuery.split(' ');
+  const haystack = normalizeFixedAssetSearchText(
+    [
+      asset.name,
+      asset.code,
+      asset.assetAccount,
+      asset.accumulatedAccount,
+      asset.expenseAccount,
+      asset.ended?.reason,
+      asset.description,
+      asset.notes,
+    ]
+      .filter((part): part is string => typeof part === 'string' && part.length > 0)
+      .join(' '),
+  );
+  return tokens.every((token) => haystack.includes(token));
+}
+
+export function filterFixedAssets<T extends FilterableFixedAsset>(
+  assets: readonly T[],
+  options: FixedAssetFilterOptions,
+): T[] {
+  const tab = options.tab ?? 'all';
+  const status = options.status ?? 'all';
+  const query = options.query ?? '';
+  const byTab = filterFixedAssetsByTab(assets, tab);
+  const normalizedQuery = normalizeFixedAssetSearchText(query);
+  if (status === 'all' && normalizedQuery === '') {
+    return byTab;
+  }
+  return byTab.filter(
+    (asset) =>
+      matchesFixedAssetStatus(asset, status) &&
+      (normalizedQuery === '' || matchesFixedAssetSearch(asset, normalizedQuery)),
+  );
+}
+
+export function countFixedAssetsByStatus(
+  assets: readonly Pick<FixedAsset, 'kind' | 'ended' | 'remaining' | 'disposal'>[],
+): FixedAssetStatusCounts {
+  const counts: FixedAssetStatusCounts = {
+    all: assets.length,
+    active: 0,
+    fully_depreciated: 0,
+    ended: 0,
+    disposal_pending: 0,
+  };
+
+  for (const asset of assets) {
+    counts[deriveFixedAssetStatus(asset)] += 1;
+  }
+
+  return counts;
 }
 
 function canonicalAmount(value: InstanceType<typeof Decimal>): string {

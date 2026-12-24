@@ -56,6 +56,7 @@ import {
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
 import { SignMonthlyValueStrip } from '../components/sign/SignMonthlyValueStrip.tsx';
+import { SignShortcutsDialog } from '../components/sign/SignShortcutsDialog.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -66,7 +67,7 @@ import { FormDialog } from '../components/form-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { useListPeekNav } from '../lib/list-peek-nav.ts';
+import { OVERLAY_GUARD_SELECTOR, useListPeekNav } from '../lib/list-peek-nav.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { formatIctDateTime } from '../lib/sign-business-hours.ts';
 import { buildRenewalObligationTaskInput } from '../lib/sign-obligation-tasks.ts';
@@ -152,6 +153,11 @@ import {
   parseEnvelopeQuickViewParam,
   type EnvelopeQuickView,
 } from '../features/sign/envelope-quick-views.ts';
+import {
+  INITIAL_SIGN_NAV_CHORD_STATE,
+  resolveSignNavShortcut,
+  type SignNavChordState,
+} from '../features/sign/sign-nav-shortcuts.ts';
 
 const AuditDossierDialog = lazy(() =>
   import('../components/sign/audit-dossier-dialog.tsx').then((m) => ({ default: m.AuditDossierDialog })),
@@ -2743,6 +2749,8 @@ export function SignEnvelopesPage() {
   const [drafterInitialKind, setDrafterInitialKind] = useState<SignStarterTemplateKind | undefined>(undefined);
   const [dossierOpen, setDossierOpen] = useState(false);
   const [teamDigestOpen, setTeamDigestOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const navShortcutChordRef = useRef<SignNavChordState>(INITIAL_SIGN_NAV_CHORD_STATE);
   const [followupTarget, setFollowupTarget] = useState<{
     parentEnvelopeId: string;
     parentTitle: string;
@@ -2795,6 +2803,8 @@ export function SignEnvelopesPage() {
     setMoveFolderTarget(null);
     setArchiveOrganizerOpen(false);
     setFieldResponsesOpen(false);
+    setShortcutsOpen(false);
+    navShortcutChordRef.current = INITIAL_SIGN_NAV_CHORD_STATE;
     setLiveAnnouncement('');
     if (slugChanged) {
       setCreateOpen(false);
@@ -3116,6 +3126,105 @@ export function SignEnvelopesPage() {
       window.removeEventListener('popstate', onPopState);
     };
   }, [canWriteSign]);
+
+  const hasBlockingModalOpen =
+    createOpen ||
+    Boolean(inPersonModal) ||
+    Boolean(sharedLinkDialog) ||
+    diffOpen ||
+    drafterOpen ||
+    dossierOpen ||
+    teamDigestOpen ||
+    archiveExternalOpen ||
+    bulkArchiveOpen ||
+    Boolean(followupTarget) ||
+    Boolean(moveFolderTarget) ||
+    archiveOrganizerOpen ||
+    Boolean(voidTarget) ||
+    Boolean(kioskQueueState) ||
+    analyticsOpen ||
+    fieldResponsesOpen;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const hasOpenDomOverlay =
+        !shortcutsOpen &&
+        typeof document !== 'undefined' &&
+        typeof document.querySelector === 'function' &&
+        Boolean(document.querySelector(OVERLAY_GUARD_SELECTOR));
+      const result = resolveSignNavShortcut(event, navShortcutChordRef.current, {
+        modalOpen: hasBlockingModalOpen || shortcutsOpen || hasOpenDomOverlay,
+        shortcutsDialogOpen: shortcutsOpen,
+      });
+      navShortcutChordRef.current = result.nextChord;
+      if (!result.action) return;
+
+      if (result.action === 'new_envelope') {
+        if (!canWriteSign) return;
+        event.preventDefault();
+        setCreateInitialSelfSign(false);
+        setDroppedFile(null);
+        setCreateOpen(true);
+        setLiveAnnouncement(t('navShortcuts.announceNewEnvelope'));
+        return;
+      }
+
+      if (result.action === 'toggle_cheatsheet') {
+        event.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      if (result.action === 'focus_search') {
+        const searchInput =
+          typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? (document.getElementById('sign-vault-question-input') as HTMLInputElement | null)
+            : null;
+        if (searchInput && typeof searchInput.focus === 'function') {
+          event.preventDefault();
+          searchInput.focus();
+          if (typeof searchInput.select === 'function') {
+            searchInput.select();
+          }
+        }
+        return;
+      }
+
+      if (result.action === 'go_envelopes') {
+        event.preventDefault();
+        setTab('all');
+        setActiveFolderId(null);
+        setStarredOnly(false);
+        setStuckOnly(false);
+        setScheduledOnly(false);
+        setExpiringSoonOnly(false);
+        setQuickView('all');
+        setLiveAnnouncement(t('navShortcuts.announceGoEnvelopes'));
+        return;
+      }
+
+      if (result.action === 'go_templates') {
+        if (!slug) return;
+        event.preventDefault();
+        setLiveAnnouncement(t('navShortcuts.announceGoTemplates'));
+        void navigate({ to: '/$slug/sign/templates', params: { slug } });
+        return;
+      }
+
+      if (result.action === 'go_renewals') {
+        event.preventDefault();
+        setStuckOnly(false);
+        setScheduledOnly(false);
+        setExpiringSoonOnly(false);
+        setQuickView('all');
+        setTab('renewals');
+        setLiveAnnouncement(t('navShortcuts.announceGoRenewals'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canWriteSign, hasBlockingModalOpen, navigate, shortcutsOpen, slug, t]);
 
   const pulseSupported = typeof signApi.getEnvelopePulse === 'function';
   const pulseQuery = useQuery({
@@ -4033,6 +4142,17 @@ export function SignEnvelopesPage() {
         subtitle={dashboardSummary}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 px-2.5 font-mono"
+              aria-label={t('navShortcuts.openButtonAria')}
+              onClick={() => setShortcutsOpen(true)}
+              data-testid="sign-shortcuts-trigger-btn"
+            >
+              ?
+            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger
                 ref={toolsMenuTriggerRef}
@@ -5907,6 +6027,11 @@ export function SignEnvelopesPage() {
           />
         </Suspense>
       ) : null}
+      <SignShortcutsDialog
+        open={shortcutsOpen}
+        onOpenChange={setShortcutsOpen}
+        canWriteSign={canWriteSign}
+      />
     </PageCanvas>
   );
 }

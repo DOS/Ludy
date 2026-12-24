@@ -25,6 +25,7 @@ import {
   teamworkCaptureQueue,
   teamworkEodCache,
   teamworkFieldOpsCache,
+  teamworkProofsCache,
   teamworkSnagsWarrantyCache,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
@@ -101,6 +102,7 @@ export default function App() {
         void teamworkProjectsCache.clear();
         void teamworkBoqCache.clear();
         void teamworkFieldOpsCache.clear();
+        void teamworkProofsCache.clear();
         void teamworkSnagsWarrantyCache.clear();
         void teamworkManagerApprovalsCache.clear();
         void teamworkSopCache.clear();
@@ -129,6 +131,7 @@ export default function App() {
         clearTeamworkBoqCache: () => teamworkBoqCache.clear(),
         clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear(),
         clearTeamworkSnagsWarrantyCache: () => teamworkSnagsWarrantyCache.clear(),
+        clearTeamworkProofsCache: () => teamworkProofsCache.clear(),
         clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
         clearTeamworkSopCache: () => teamworkSopCache.clear(),
         clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),

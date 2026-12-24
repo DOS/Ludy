@@ -470,8 +470,10 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.sales_order.create_direct_approved': 'ludy.engage.write',
     // #12122 (Wave D2, graduated from Step 0 #12140): proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal with source citations; runs only from an approved proposal, as the approver, and never silently overwrites human-verified values.
     'crm.custom_field.fill_approved': 'ludy.engage.write',
-    // #12303 (Wave E1, Batch 95 main Step 0): proposal-only twin for Dy to propose sending a confirmed unpaid Sales Order's public tracking/payment link and VietQR reminder to the customer in Inbox; runs only from an approved proposal, as the approver.
+    // #12303 (Wave E1, graduated from Step 0 #12323): proposal-only twin for Dy to propose sending a confirmed unpaid Sales Order's public tracking/payment link and VietQR reminder to the customer in Inbox; runs only from an approved proposal, as the approver.
     'crm.sales_order.send_payment_link_approved': 'ludy.engage.write',
+    // #12388 (Wave F2, Step 0): proposal-only twin for Dy to propose sending one deposit payment reminder email for a booking awaiting deposit hold; runs only from an approved proposal, as the approver.
+    'crm.booking.send_deposit_reminder_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');

@@ -74,6 +74,13 @@ import {
   PROJECT_PROOF_REVISION_FILENAME_MAX,
   PROJECT_PROOF_REVISION_NOTES_MAX,
   PROJECT_PROOF_TITLE_MAX,
+  PROJECT_SITE_LOG_BLOCKERS_MAX,
+  PROJECT_SITE_LOG_PHOTO_CAPTION_MAX,
+  PROJECT_SITE_LOG_PHOTO_FILENAME_MAX,
+  PROJECT_SITE_LOG_SAFETY_NOTES_MAX,
+  PROJECT_SITE_LOG_SUMMARY_MAX,
+  PROJECT_SITE_LOG_TITLE_MAX,
+  PROJECT_SITE_LOG_WORK_COMPLETED_MAX,
   PROJECT_SNAG_DESCRIPTION_MAX,
   PROJECT_SNAG_LOCATION_MAX,
   PROJECT_SNAG_PHOTO_FILENAME_MAX,
@@ -362,6 +369,27 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Custom field value stored on a CRM Contact, Company, or Deal: values for data_class = pii fields on an erased person (or their deals) are deleted, and matching free-text mentions are redacted (#12122)',
+  },
+  // CRM Recurring Retainers (#12304, Wave E2): free-text title, notes, cancel_reason, and Dy renewal check-in drafts that may name a person.
+  'ludy_crm.retainer.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Recurring retainer title that may name a person: matching mentions are replaced with a redaction marker (#12304)',
+  },
+  'ludy_crm.retainer.notes': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Recurring retainer internal notes that may name or hold contact details of a person: cleared for an erased person and matching mentions are redacted (#12304)',
+  },
+  'ludy_crm.retainer.cancel_reason': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Recurring retainer cancellation reason that may name a person: cleared for an erased person and matching mentions are redacted (#12304)',
+  },
+  'ludy_crm.retainer_cycle.checkin_draft': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Dy renewal check-in draft stored on a retainer cycle that greets the customer by name: cleared for an erased person and matching mentions are redacted (#12304)',
   },
   // Per-rep Dy writing style optional sign-off (#9314): user-typed short sign-off line (<= 120 chars) that may hold a person's name, phone, or email.
   'ludy_crm.rep_style_profile.default_sign_off': {
@@ -770,6 +798,8 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.sales_order_shipment.recipient_name': { kind: 'name', handling: 'keep_record', reason: 'The recipient name on a carrier shipment linked to a confirmed sales order; kept only for created/shipped fulfillment records (removed on org offboarding), while failed, cancelled, and abandoned quoted rows are redacted immediately on settle or by crm.order.shipment_pii_redact (#8195)' },
   'ludy_crm.sales_order_shipment.recipient_phone': { kind: 'phone', handling: 'keep_record', reason: 'The recipient phone on a carrier shipment linked to a confirmed sales order; kept only for created/shipped fulfillment records (removed on org offboarding), while failed, cancelled, and abandoned quoted rows are redacted immediately on settle or by crm.order.shipment_pii_redact (#8195)' },
   'ludy_crm.sales_order_shipment.recipient_address': { kind: 'address', handling: 'keep_record', reason: 'The recipient delivery address on a carrier shipment linked to a confirmed sales order; kept only for created/shipped fulfillment records (removed on org offboarding), while failed, cancelled, and abandoned quoted rows are redacted immediately on settle or by crm.order.shipment_pii_redact (#8195)' },
+  'ludy_crm.sales_order_shipment.to_province': { kind: 'address', handling: 'keep_record', reason: 'The recipient destination province on a carrier shipment linked to a confirmed sales order; kept only for created/shipped fulfillment records (removed on org offboarding), while failed, cancelled, and abandoned quoted rows are redacted alongside recipient_address (#12305)' },
+  'ludy_crm.sales_order_shipment.to_district': { kind: 'address', handling: 'keep_record', reason: 'The recipient destination district on a carrier shipment linked to a confirmed sales order; kept only for created/shipped fulfillment records (removed on org offboarding), while failed, cancelled, and abandoned quoted rows are redacted alongside recipient_address (#12305)' },
   'ludy_finance.portal_invoice_list.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.seller_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
@@ -2052,6 +2082,41 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'hashed',
     reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on a portal deliverable proof pin without storing an address (#12078)',
+  },
+  'ludy_projects.project_site_log.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title on a daily project site log (#12328) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_site_log.summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client-facing progress summary on a daily project site log (#12328) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_site_log.work_completed': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Work completed notes on a daily project site log (#12328) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_site_log.blockers': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal blockers text on a daily project site log (#12328) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_site_log.safety_notes': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal safety notes on a daily project site log (#12328) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_site_log_photo.caption': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Caption on a daily project site log photo (#12328) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_site_log_photo.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Uploaded daily project site log photo filename (#12328) which may mention a person; mentions are replaced with a redaction marker',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -5095,6 +5160,55 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  const seenRetainerIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.retainer.') && m.rowId !== null).map((m) => m.rowId!));
+  const retainerTitleEntry = PERSONAL_DATA_COLUMNS['ludy_crm.retainer.title'];
+  const linkedRetainers = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT r.id,
+           pg_catalog.to_jsonb(r) AS row
+      FROM ludy_crm.retainer r
+      JOIN ludy_kernel.party p ON p.org_id = r.org_id AND p.id = r.party_id
+     WHERE r.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND (r.title <> ${ERASED_TEXT_MARK} OR r.notes IS NOT NULL OR r.cancel_reason IS NOT NULL)
+     ORDER BY r.created_at DESC, r.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedRetainers.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedRetainers.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenRetainerIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.retainer.title',
+      handling: retainerTitleEntry.handling,
+      reason: 'A CRM recurring retainer linked to a person the value matches: its title, notes, and cancel reason are cleared with the person, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
+  const seenRetainerCycleIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.retainer_cycle.') && m.rowId !== null).map((m) => m.rowId!));
+  const retainerCycleDraftEntry = PERSONAL_DATA_COLUMNS['ludy_crm.retainer_cycle.checkin_draft'];
+  const linkedRetainerCycles = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT rc.id,
+           pg_catalog.to_jsonb(rc) AS row
+      FROM ludy_crm.retainer_cycle rc
+      JOIN ludy_crm.retainer r ON r.org_id = rc.org_id AND r.id = rc.retainer_id
+      JOIN ludy_kernel.party p ON p.org_id = r.org_id AND p.id = r.party_id
+     WHERE rc.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND rc.checkin_draft IS NOT NULL
+     ORDER BY rc.opened_at DESC, rc.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedRetainerCycles.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedRetainerCycles.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenRetainerCycleIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.retainer_cycle.checkin_draft',
+      handling: retainerCycleDraftEntry.handling,
+      reason: 'A CRM recurring retainer check-in draft linked to a person the value matches: cleared with the person, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   const seenDossierIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.company_dossier.') && m.rowId !== null).map((m) => m.rowId!));
   const dossierEntry = PERSONAL_DATA_COLUMNS['ludy_crm.company_dossier.source_filename'];
   const linkedDossiers = await sql<{ id: string; row: Record<string, unknown> }>`
@@ -5648,6 +5762,13 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_deliverable_proof_revision.notes',
   'ludy_projects.project_deliverable_proof_pin.body',
   'ludy_projects.project_deliverable_proof_pin.author_name',
+  'ludy_projects.project_site_log.title',
+  'ludy_projects.project_site_log.summary',
+  'ludy_projects.project_site_log.work_completed',
+  'ludy_projects.project_site_log.blockers',
+  'ludy_projects.project_site_log.safety_notes',
+  'ludy_projects.project_site_log_photo.caption',
+  'ludy_projects.project_site_log_photo.filename',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -5722,6 +5843,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.custom_field_definition.name',
   'ludy_crm.custom_field_definition.options',
   'ludy_crm.custom_field_value.text_value',
+  'ludy_crm.retainer.title',
+  'ludy_crm.retainer.notes',
+  'ludy_crm.retainer.cancel_reason',
+  'ludy_crm.retainer_cycle.checkin_draft',
   'ludy_crm.pre_meeting_brief.summary',
   'ludy_crm.pre_meeting_brief.points',
   'ludy_crm.pre_meeting_brief.facts',
@@ -6436,6 +6561,48 @@ export const personalDataErase = defineCommand({
            )
          RETURNING cfv.id`.execute(ctx.trx);
       add('ludy_crm.custom_field_value.text_value', deletedPiiCustomFieldValues.length);
+      // CRM Recurring Retainers (#12304): redact title and clear free-text notes, cancel_reason, and renewal check-in drafts linked to an erased person party.
+      const { rows: clearedPersonRetainers } = await sql<{ had_title: boolean; had_notes: boolean; had_cancel: boolean }>`
+        UPDATE ludy_crm.retainer r
+           SET title = ${ERASED_TEXT_MARK},
+               notes = NULL,
+               cancel_reason = NULL,
+               updated_at = ${ctx.now}
+          FROM (
+            SELECT id, title, notes, cancel_reason FROM ludy_crm.retainer WHERE org_id = ${ctx.orgId}::uuid
+          ) o
+         WHERE r.org_id = ${ctx.orgId}::uuid
+           AND r.id = o.id
+           AND (r.title <> ${ERASED_TEXT_MARK} OR r.notes IS NOT NULL OR r.cancel_reason IS NOT NULL)
+           AND r.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = r.org_id
+                AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                AND lp.kind = 'person'
+           )
+         RETURNING (o.title <> ${ERASED_TEXT_MARK}) AS had_title, (o.notes IS NOT NULL) AS had_notes, (o.cancel_reason IS NOT NULL) AS had_cancel`.execute(ctx.trx);
+      add('ludy_crm.retainer.title', clearedPersonRetainers.filter((r) => r.had_title).length);
+      add('ludy_crm.retainer.notes', clearedPersonRetainers.filter((r) => r.had_notes).length);
+      add('ludy_crm.retainer.cancel_reason', clearedPersonRetainers.filter((r) => r.had_cancel).length);
+      const { rows: clearedPersonRetainerCycles } = await sql<{ id: string }>`
+        UPDATE ludy_crm.retainer_cycle rc
+           SET checkin_draft = NULL,
+               updated_at = ${ctx.now}
+          FROM ludy_crm.retainer r
+         WHERE rc.org_id = ${ctx.orgId}::uuid
+           AND r.org_id = rc.org_id
+           AND r.id = rc.retainer_id
+           AND rc.checkin_draft IS NOT NULL
+           AND r.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = r.org_id
+                AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
+                AND lp.kind = 'person'
+           )
+         RETURNING rc.id`.execute(ctx.trx);
+      add('ludy_crm.retainer_cycle.checkin_draft', clearedPersonRetainerCycles.length);
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).
@@ -8869,6 +9036,99 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_deliverable_proof_pin.body', proofPinRows.filter((r) => r.body).length);
       add('ludy_projects.project_deliverable_proof_pin.author_name', proofPinRows.filter((r) => r.author_name).length);
 
+      const siteLogTitleMatch = freeTextMatch(probe, sql.ref('psl.title'));
+      const siteLogSummaryMatch = freeTextMatch(probe, sql.ref('psl.summary'));
+      const siteLogWorkMatch = freeTextMatch(probe, sql.ref('psl.work_completed'));
+      const siteLogBlockersMatch = freeTextMatch(probe, sql.ref('psl.blockers'));
+      const siteLogSafetyMatch = freeTextMatch(probe, sql.ref('psl.safety_notes'));
+      const { rows: siteLogRows } = await sql<{
+        title: boolean;
+        summary: boolean;
+        work_completed: boolean;
+        blockers: boolean;
+        safety_notes: boolean;
+      }>`
+        UPDATE ludy_projects.project_site_log psl
+           SET title = CASE
+                         WHEN ${siteLogTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('psl.title'), REDACTED_MARK)}, ${PROJECT_SITE_LOG_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE psl.title
+                       END,
+               summary = CASE
+                           WHEN ${siteLogSummaryMatch}
+                             THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('psl.summary'), REDACTED_MARK)}, ${PROJECT_SITE_LOG_SUMMARY_MAX}::int)
+                           ELSE psl.summary
+                         END,
+               work_completed = CASE
+                                  WHEN ${siteLogWorkMatch}
+                                    THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('psl.work_completed'), REDACTED_MARK)}, ${PROJECT_SITE_LOG_WORK_COMPLETED_MAX}::int)
+                                  ELSE psl.work_completed
+                                END,
+               blockers = CASE
+                            WHEN ${siteLogBlockersMatch}
+                              THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('psl.blockers'), REDACTED_MARK)}, ${PROJECT_SITE_LOG_BLOCKERS_MAX}::int)
+                            ELSE psl.blockers
+                          END,
+               safety_notes = CASE
+                                WHEN ${siteLogSafetyMatch}
+                                  THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('psl.safety_notes'), REDACTED_MARK)}, ${PROJECT_SITE_LOG_SAFETY_NOTES_MAX}::int)
+                                ELSE psl.safety_notes
+                              END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_site_log o
+         WHERE o.org_id = psl.org_id AND o.id = psl.id AND psl.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${siteLogTitleMatch}
+             OR ${siteLogSummaryMatch}
+             OR ${siteLogWorkMatch}
+             OR ${siteLogBlockersMatch}
+             OR ${siteLogSafetyMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   ${freeTextMatch(probe, sql.ref('o.summary'))} AS summary,
+                   ${freeTextMatch(probe, sql.ref('o.work_completed'))} AS work_completed,
+                   ${freeTextMatch(probe, sql.ref('o.blockers'))} AS blockers,
+                   ${freeTextMatch(probe, sql.ref('o.safety_notes'))} AS safety_notes`.execute(ctx.trx);
+      add('ludy_projects.project_site_log.title', siteLogRows.filter((r) => r.title).length);
+      add('ludy_projects.project_site_log.summary', siteLogRows.filter((r) => r.summary).length);
+      add('ludy_projects.project_site_log.work_completed', siteLogRows.filter((r) => r.work_completed).length);
+      add('ludy_projects.project_site_log.blockers', siteLogRows.filter((r) => r.blockers).length);
+      add('ludy_projects.project_site_log.safety_notes', siteLogRows.filter((r) => r.safety_notes).length);
+
+      const siteLogPhotoCaptionMatch = freeTextMatch(probe, sql.ref('pslp.caption'));
+      const siteLogPhotoFilenameMatch = freeTextMatch(probe, sql.ref('pslp.filename'));
+      const { rows: siteLogPhotoRows } = await sql<{
+        caption: boolean;
+        filename: boolean;
+      }>`
+        UPDATE ludy_projects.project_site_log_photo pslp
+           SET caption = CASE
+                           WHEN ${siteLogPhotoCaptionMatch}
+                             THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pslp.caption'), REDACTED_MARK)}, ${PROJECT_SITE_LOG_PHOTO_CAPTION_MAX}::int)
+                           ELSE pslp.caption
+                         END,
+               filename = CASE
+                            WHEN ${siteLogPhotoFilenameMatch}
+                              THEN COALESCE(
+                                NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pslp.filename'), REDACTED_MARK)}, ${PROJECT_SITE_LOG_PHOTO_FILENAME_MAX}::int)), ''),
+                                ${REDACTED_MARK}
+                              )
+                            ELSE pslp.filename
+                          END
+          FROM ludy_projects.project_site_log_photo o
+         WHERE o.org_id = pslp.org_id AND o.id = pslp.id AND pslp.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${siteLogPhotoCaptionMatch}
+             OR ${siteLogPhotoFilenameMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.caption'))} AS caption,
+                   ${freeTextMatch(probe, sql.ref('o.filename'))} AS filename`.execute(ctx.trx);
+      add('ludy_projects.project_site_log_photo.caption', siteLogPhotoRows.filter((r) => r.caption).length);
+      add('ludy_projects.project_site_log_photo.filename', siteLogPhotoRows.filter((r) => r.filename).length);
+
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
       const portalFbReplyMatch = freeTextMatch(probe, sql.ref('pf.reply_body'));
@@ -10617,6 +10877,61 @@ export const personalDataErase = defineCommand({
            AND ${crmCfValueMatch}
          RETURNING cfv.id`.execute(ctx.trx);
       add('ludy_crm.custom_field_value.text_value', redactedCrmCfValues.length);
+
+      // CRM Recurring Retainers (#12304): redact matching free-text mentions in retainer title, notes, cancel_reason, and cycle check-in drafts.
+      const retainerTitleMatch = freeTextMatch(probe, sql.ref('r.title'));
+      const retainerNotesMatch = freeTextMatch(probe, sql.ref('r.notes'));
+      const retainerCancelMatch = freeTextMatch(probe, sql.ref('r.cancel_reason'));
+      const { rows: redactedRetainers } = await sql<{ title: boolean; notes: boolean; cancel_reason: boolean }>`
+        WITH matched AS (
+          SELECT r.org_id,
+                 r.id,
+                 (${retainerTitleMatch}) AS title_matched,
+                 (r.notes IS NOT NULL AND ${retainerNotesMatch}) AS notes_matched,
+                 (r.cancel_reason IS NOT NULL AND ${retainerCancelMatch}) AS cancel_matched
+            FROM ludy_crm.retainer r
+           WHERE r.org_id = ${ctx.orgId}::uuid
+             AND (
+               ${retainerTitleMatch}
+               OR (r.notes IS NOT NULL AND ${retainerNotesMatch})
+               OR (r.cancel_reason IS NOT NULL AND ${retainerCancelMatch})
+             )
+        )
+        UPDATE ludy_crm.retainer r
+           SET title = CASE
+                 WHEN m.title_matched THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('r.title'), REDACTED_MARK)}, 200)), ''), ${REDACTED_MARK})
+                 ELSE r.title
+               END,
+               notes = CASE
+                 WHEN m.notes_matched THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('r.notes'), REDACTED_MARK)}, 1000)), ''), ${REDACTED_MARK})
+                 ELSE r.notes
+               END,
+               cancel_reason = CASE
+                 WHEN m.cancel_matched THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('r.cancel_reason'), REDACTED_MARK)}, 500)), ''), ${REDACTED_MARK})
+                 ELSE r.cancel_reason
+               END,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE r.org_id = m.org_id
+           AND r.id = m.id
+         RETURNING m.title_matched AS title, m.notes_matched AS notes, m.cancel_matched AS cancel_reason`.execute(ctx.trx);
+      add('ludy_crm.retainer.title', redactedRetainers.filter((r) => r.title).length);
+      add('ludy_crm.retainer.notes', redactedRetainers.filter((r) => r.notes).length);
+      add('ludy_crm.retainer.cancel_reason', redactedRetainers.filter((r) => r.cancel_reason).length);
+
+      const cycleCheckinMatch = freeTextMatch(probe, sql.ref('rc.checkin_draft'));
+      const { rows: redactedRetainerCycles } = await sql<{ id: string }>`
+        UPDATE ludy_crm.retainer_cycle rc
+           SET checkin_draft = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('rc.checkin_draft'), REDACTED_MARK)}, 2000)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+         WHERE rc.org_id = ${ctx.orgId}::uuid
+           AND rc.checkin_draft IS NOT NULL
+           AND ${cycleCheckinMatch}
+         RETURNING rc.id`.execute(ctx.trx);
+      add('ludy_crm.retainer_cycle.checkin_draft', redactedRetainerCycles.length);
 
       // Org Uy ad-draft style optional brand-voice tagline (#2474): clear when mentioning an erased person's name/contact (guarded against short numbers).
       const adTaglinePred = freeTextMatch(probe, sql.ref('asp.brand_tagline'));

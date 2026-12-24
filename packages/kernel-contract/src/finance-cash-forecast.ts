@@ -269,8 +269,11 @@ export const CASH_FORECAST_ITEM_LABEL_MAX = 80;
 export const CASH_FORECAST_ITEM_FIRST_DAY = '2000-01-01';
 export const CASH_FORECAST_ITEM_LAST_DAY = '2100-12-31';
 
-// Whole dong, above zero, at most 15 digits (the table allows up to 10^15).
-const zItemAmount = z.string().regex(/^[1-9]\d{0,14}$/, 'whole dong above zero');
+// Positive book-currency amount, at most 15 integer digits and up to 4 decimals (server enforces exact currency minor units via assertBookAmount).
+const zItemAmount = z
+  .string()
+  .regex(/^(?:0\.\d{1,4}|[1-9]\d{0,14}(?:\.\d{1,4})?)$/, 'positive book-currency amount')
+  .refine((value) => /[1-9]/.test(value), 'amount must be above zero');
 const zItemDate = zLocalDate.refine((d) => d >= CASH_FORECAST_ITEM_FIRST_DAY && d <= CASH_FORECAST_ITEM_LAST_DAY, 'between 2000-01-01 and 2100-12-31');
 const zItemLabel = z
   .string()

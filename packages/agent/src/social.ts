@@ -26,6 +26,11 @@ import {
   type InboxBottleneckDigestInput,
 } from './inbox-routing-digest.ts';
 import {
+  refineFaqSuggestionsWithAi,
+  type InboxFaqMiningCheckResult,
+  type InboxFaqMiningInput,
+} from './inbox-faq-mining.ts';
+import {
   suggestSocialLabels,
   type SocialLabelSuggestGenerator,
   type SocialLabelSuggestInput,
@@ -528,6 +533,11 @@ export class SocialWriter {
   // Uy's PII-free Inbox workload bottleneck digest & human-approved routing proposals (#12124, Wave D4).
   analyzeInboxBottlenecks(input: InboxBottleneckDigestInput): Promise<InboxBottleneckDigestCheckResult> {
     return analyzeInboxBottlenecksWithUy(this.aiConfig, input);
+  }
+
+  // Uy/Dy weekly repeated-question FAQ mining refiner (#12306, Wave E4): PII-scrubbed cluster samples only.
+  mineFaqSuggestions(input: InboxFaqMiningInput): Promise<InboxFaqMiningCheckResult> {
+    return refineFaqSuggestionsWithAi(this.aiConfig, input);
   }
 
   // Uy's structured copy draft for one campaign landing page (#12123): strictly outside DB transactions, metered under

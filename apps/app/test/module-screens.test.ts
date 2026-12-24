@@ -101,6 +101,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/minutes',
       '/-/note',
       '/-/note/$token',
+      '/-/order',
       '/-/portal',
       '/-/portal/$token',
       '/-/preboard',
@@ -146,6 +147,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/balance-confirm': 'finance',
       '/-/doc-upload': 'finance',
       '/-/quote': 'crm',
+      '/-/order': 'crm',
       '/-/minutes': 'meetings',
       '/-/intake': 'projects',
       '/-/intake/$token': 'projects',
@@ -544,11 +546,11 @@ describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
     session.token = null;
     try {
       const publicRoutes = (Object.values(MODULE_SCREENS) as ModuleScreens[]).flatMap((m) => (m.outside ?? []).filter((r) => r.public).map((r) => r.path)).sort();
-      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/balance-confirm', '/-/doc-upload', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/-/wiki', '/-/wiki/$token', '/-/work-order', '/careers/$orgSlug', '/kiosk']);
+      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/balance-confirm', '/-/doc-upload', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/order', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/-/wiki', '/-/wiki/$token', '/-/work-order', '/careers/$orgSlug', '/kiosk']);
       session.modules = ['kernel', 'finance', 'social', 'crm', 'sign', 'projects', 'notes', 'meetings', 'hr'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/order', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
       session.modules = ['kernel'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/order', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/wiki', '/-/wiki/demo-token', '/-/portal', '/-/portal/demo-token', '/-/work-order', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/kiosk', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
       // A signed-in screen still asks for a sign-in where its module runs.
       session.modules = ['kernel', 'social'];
       expect((await answer('/channels/oauth/x/callback')).path).toBe('/login');

@@ -90,12 +90,8 @@ interface PendingNoIdempotency {
 // #10094 (Stage 38B S38B-1): hr.kiosk.device.pair and hr.kiosk.device.rotateToken graduated to active list below.
 // #10619 (Wave 34D Slice 1, graduated from Step 0 #10622): notes.notebook_share_link.create graduated to active list below.
 // #11031 (Wave 36A Slice 1, graduated from Step 0 #10977): projects.work_order.create and projects.work_order.rotate_link graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'crm.sales_order.link_create': {
-    reason: '#12303 (Wave E1 Step 0: returns one-time plaintext 256-bit public Sales Order capability token; must never cache plaintext token in idempotency_key)',
-    expires: '2027-07-31',
-  },
-};
+// #12303 (Wave E1, graduated from Step 0 #12323): crm.sales_order.link_create graduated to active list below.
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -124,6 +120,7 @@ function noIdempotencyListProblems(
 
 describe('commands that declare noIdempotency (#3428)', () => {
   const PINNED_NO_IDEMPOTENCY_COMMANDS = [
+    'crm.sales_order.link_create',
     'finance.balance_confirmation.create',
     'finance.balance_confirmation.link_rotate',
     'finance.bank_feed.hook_set',

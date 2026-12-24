@@ -9,7 +9,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA_MANUAL, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA_MANUAL, RETAINER_LIST_LIMIT_MAX, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteSummary, type RetainerView, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -19,6 +19,7 @@ import { NativeSelect } from '@ludy/ui/components/native-select';
 import { refreshQuoteQueries } from './quote-send.tsx';
 import { canDecideQuote, financeModuleInstalled, signEnvelopePollMs, useOrderInvoiceDraft, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { OrderSignHandoff } from './order-sign-handoff.tsx';
+import { OrderPaymentPanel } from './order-payment-panel.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
 import { OrderZnsPanel } from './order-zns-card.tsx';
 import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
@@ -30,6 +31,7 @@ import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useZaloZnsVisible } from '../lib/zns-visibility.ts';
 import { OrderSettlementChip, useOrderSettlements } from './order-settlement-chip.tsx';
+import { OrderRetainerTrigger } from './retainer-drawer.tsx';
 import { ReviewAskButton } from './review-ask-button.tsx';
 
 // Kế toán's commands exist only where its module runs; a business without it sees the order screen as before, with no invoice or stock button.
@@ -693,7 +695,7 @@ function InvoiceLines({ orderId, held }: { orderId: string; held: ReadonlyMap<nu
   );
 }
 
-type OrderActivePanel = 'invoice' | 'delivery' | 'shipping' | 'zns' | 'cancel' | null;
+type OrderActivePanel = 'invoice' | 'payment' | 'delivery' | 'shipping' | 'zns' | 'cancel' | null;
 
 function OrderRow({
   order,
@@ -709,6 +711,7 @@ function OrderRow({
   reviewAsk,
   reviewLinks,
   znsVisible,
+  retainer,
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
@@ -723,6 +726,7 @@ function OrderRow({
   reviewAsk: ReviewAskCandidate | null;
   reviewLinks: readonly ReviewLinkItem[];
   znsVisible: boolean;
+  retainer: RetainerView | null;
 }) {
   const t = useTranslations('quotes.orders');
   const { locale } = useLocaleSetting();
@@ -746,6 +750,7 @@ function OrderRow({
     setActivePanel((current) => (current === panel ? null : panel));
   };
   const showInvoicePanel = activePanel === 'invoice' && hasInvoiceTab;
+  const showPaymentPanel = activePanel === 'payment';
   const showDeliveryPanel = activePanel === 'delivery' && confirmed;
   const showShippingPanel = activePanel === 'shipping' && confirmed;
   const showZnsPanel = znsVisible && activePanel === 'zns' && confirmed;
@@ -760,6 +765,16 @@ function OrderRow({
             {!order.quoteNumber && order.sourceChannel && (
               <Badge variant="outline" data-testid="order-source-channel">
                 {t(`sourceChannel.${order.sourceChannel}`)}
+              </Badge>
+            )}
+            {confirmed && order.paymentStatus === 'paid' && (
+              <Badge variant="success" data-testid="order-row-payment-paid">
+                {t('paymentLink.paidBadge')}
+              </Badge>
+            )}
+            {confirmed && order.paymentStatus === 'proposed' && (
+              <Badge variant="warning" data-testid="order-row-payment-proposed">
+                {t('paymentLink.proposedBadge')}
               </Badge>
             )}
             {confirmed && settlement && <OrderSettlementChip settlement={settlement} />}
@@ -807,6 +822,16 @@ function OrderRow({
               />
             )}
             {confirmed && (
+              <OrderRetainerTrigger
+                orderId={order.id}
+                orderNumber={order.number}
+                orderSubtotal={order.subtotal}
+                orderCurrency={order.currency ?? fallbackCurrency}
+                retainer={retainer}
+                canEdit={canEdit}
+              />
+            )}
+            {confirmed && (
               <OrderSignHandoff
                 order={order}
                 canEdit={canEdit}
@@ -833,63 +858,76 @@ function OrderRow({
         </div>
       </div>
 
-      {confirmed && (
-        <div
-          className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5"
-          role="group"
-          aria-label={t('tabsLabel', { number: order.number })}
-          data-testid="order-panel-tabs"
+      <div
+        className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5"
+        role="group"
+        aria-label={t('tabsLabel', { number: order.number })}
+        data-testid="order-panel-tabs"
+      >
+        {hasInvoiceTab && (
+          <Button
+            type="button"
+            size="sm"
+            variant={showInvoicePanel ? 'secondary' : 'outline'}
+            className={PHONE_TARGET}
+            onClick={() => togglePanel('invoice')}
+            aria-expanded={showInvoicePanel}
+            data-testid="order-invoice-tab"
+          >
+            {t('invoiceTab')}
+          </Button>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          variant={showPaymentPanel ? 'secondary' : 'outline'}
+          className={PHONE_TARGET}
+          onClick={() => togglePanel('payment')}
+          aria-expanded={showPaymentPanel}
+          data-testid="order-payment-open"
         >
-          {hasInvoiceTab && (
+          {t('paymentLink.open')}
+        </Button>
+        {confirmed && (
+          <>
             <Button
               type="button"
               size="sm"
-              variant={showInvoicePanel ? 'secondary' : 'outline'}
+              variant={showDeliveryPanel ? 'secondary' : 'outline'}
               className={PHONE_TARGET}
-              onClick={() => togglePanel('invoice')}
-              aria-expanded={showInvoicePanel}
-              data-testid="order-invoice-tab"
+              onClick={() => togglePanel('delivery')}
+              aria-expanded={showDeliveryPanel}
+              data-testid="order-delivery-open"
             >
-              {t('invoiceTab')}
+              {t('delivery.open')}
             </Button>
-          )}
-          <Button
-            type="button"
-            size="sm"
-            variant={showDeliveryPanel ? 'secondary' : 'outline'}
-            className={PHONE_TARGET}
-            onClick={() => togglePanel('delivery')}
-            aria-expanded={showDeliveryPanel}
-            data-testid="order-delivery-open"
-          >
-            {t('delivery.open')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={showShippingPanel ? 'secondary' : 'outline'}
-            className={PHONE_TARGET}
-            onClick={() => togglePanel('shipping')}
-            aria-expanded={showShippingPanel}
-            data-testid="order-shipping-open"
-          >
-            {t('shipping.open')}
-          </Button>
-          {znsVisible && (
             <Button
               type="button"
               size="sm"
-              variant={showZnsPanel ? 'secondary' : 'outline'}
+              variant={showShippingPanel ? 'secondary' : 'outline'}
               className={PHONE_TARGET}
-              onClick={() => togglePanel('zns')}
-              aria-expanded={showZnsPanel}
-              data-testid="order-zns-open"
+              onClick={() => togglePanel('shipping')}
+              aria-expanded={showShippingPanel}
+              data-testid="order-shipping-open"
             >
-              {t('zns.open')}
+              {t('shipping.open')}
             </Button>
-          )}
-        </div>
-      )}
+            {znsVisible && (
+              <Button
+                type="button"
+                size="sm"
+                variant={showZnsPanel ? 'secondary' : 'outline'}
+                className={PHONE_TARGET}
+                onClick={() => togglePanel('zns')}
+                aria-expanded={showZnsPanel}
+                data-testid="order-zns-open"
+              >
+                {t('zns.open')}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
 
       {confirmed && canEdit && cancelBlocked && (
         <p id={`order-cancel-blocked-${order.id}`} className="w-full text-xs text-muted-foreground" data-testid="order-cancel-blocked">
@@ -925,6 +963,16 @@ function OrderRow({
           {held !== undefined && <InvoiceLines orderId={order.id} held={held} />}
           {canEdit && <InvoiceNote orderId={order.id} draft={draft} />}
         </section>
+      )}
+      {showPaymentPanel && (
+        <OrderPaymentPanel
+          orderId={order.id}
+          orderNumber={order.number}
+          orderStatus={order.status}
+          version={order.version}
+          canEdit={canEdit}
+          conversationId={order.conversationId ?? null}
+        />
       )}
       {showDeliveryPanel && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
       {showShippingPanel && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
@@ -1011,6 +1059,18 @@ export function DealOrders({
   });
   const reviewAskByOrderId = new Map((reviewAsks.data?.items ?? []).filter((r) => r.source === 'order').map((r) => [r.sourceId, r] as const));
   const reviewLinks = reviewAsks.data?.reviewLinks ?? [];
+  const retainerOrderIds = confirmedIds.slice(0, RETAINER_LIST_LIMIT_MAX);
+  const retainersQuery = useQuery({
+    ...orpc.crm.retainers.list.queryOptions({ input: { sourceOrderIds: retainerOrderIds, limit: RETAINER_LIST_LIMIT_MAX } }),
+    enabled: retainerOrderIds.length > 0,
+    retry: false,
+  });
+  const retainerByOrderId = new Map<string, RetainerView>();
+  for (const r of retainersQuery.data?.retainers ?? []) {
+    if (r.sourceOrderId && !retainerByOrderId.has(r.sourceOrderId)) {
+      retainerByOrderId.set(r.sourceOrderId, r);
+    }
+  }
   return (
     <section className="space-y-3" aria-label={t('title')} data-testid="deal-orders">
       <div className="flex flex-wrap items-center gap-2">
@@ -1043,6 +1103,7 @@ export function DealOrders({
               reviewAsk={reviewAskByOrderId.get(o.id) ?? null}
               reviewLinks={reviewLinks}
               znsVisible={znsVisible}
+              retainer={retainerByOrderId.get(o.id) ?? null}
             />
           ))}
         </ul>

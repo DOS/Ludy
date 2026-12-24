@@ -9,12 +9,13 @@ import { vietnamToday, type ExpenseVarianceCompare, type ExpenseVarianceContribu
 import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { changeKind, defaultMonth, monthText, pickerMonths, sizeOf, startsAfterBasis } from '../lib/expense-variance.ts';
-import { LoadError } from '../components/ui.tsx';
+import { LoadError, TableSkeleton } from '../components/ui.tsx';
 
 const ARROW = { up: '▲', down: '▼', flat: '■' } as const;
 
@@ -139,28 +140,30 @@ export function VarianceTable({ data, notes }: { data: FinanceExpenseVariance; n
       ) : data.lines.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('none')}</p>
       ) : (
-        <Table className="min-w-[34rem]">
-          <caption className="sr-only">{t('title')}</caption>
-          <TableHeader>
-            <TableRow>
-              <TableHead scope="col">{t('columns.line')}</TableHead>
-              <TableHead scope="col" className="text-right">
-                {t('columns.amount')}
-              </TableHead>
-              <TableHead scope="col" className="text-right">
-                {t('columns.previous')}
-              </TableHead>
-              <TableHead scope="col" className="text-right">
-                {t('columns.average')}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data.lines.map((line) => (
-              <LineRow key={line.code} line={line} note={noteOf(line.code)} />
-            ))}
-          </TableBody>
-        </Table>
+        <div className="accounting-table-region">
+          <Table className="min-w-[34rem]">
+            <caption className="sr-only">{t('title')}</caption>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">{t('columns.line')}</TableHead>
+                <TableHead scope="col" className="text-right">
+                  {t('columns.amount')}
+                </TableHead>
+                <TableHead scope="col" className="text-right">
+                  {t('columns.previous')}
+                </TableHead>
+                <TableHead scope="col" className="text-right">
+                  {t('columns.average')}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.lines.map((line) => (
+                <LineRow key={line.code} line={line} note={noteOf(line.code)} />
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       )}
       {data.moreFlagged > 0 && <p className="mt-2 text-xs text-subtle-foreground">{t('more', { count: data.moreFlagged })}</p>}
       <p className="mt-3 text-xs text-subtle-foreground">{t('threshold', { amount: f.money(data.thresholds.amount), percent: f.decimal(data.thresholds.percent, 0) })}</p>
@@ -196,7 +199,7 @@ export function ExpenseVarianceCard({ legalEntityId, ready }: { legalEntityId?: 
         </div>
         <label className="flex items-center gap-2 text-xs text-subtle-foreground">
           <span className="whitespace-nowrap">{t('month.label')}</span>
-          <NativeSelect className="min-h-11 w-40 md:min-h-8" value={month} onChange={(e) => setMonth(e.target.value)}>
+          <NativeSelect className="min-h-11 w-40 md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={month} onChange={(e) => setMonth(e.target.value)}>
             {pickerMonths(today).map((m) => (
               <NativeSelectOption key={m} value={m}>
                 {t('month.option', { month: m.slice(5), year: m.slice(0, 4) })}
@@ -206,19 +209,26 @@ export function ExpenseVarianceCard({ legalEntityId, ready }: { legalEntityId?: 
         </label>
       </div>
       <Card className="mt-3 p-4">
+        {/* Always on the page: a new month is announced when its figures are in. The line is what the card compares, and says it is reading until then. */}
+        <p className={data && !read.isError ? 'mb-2 text-xs text-subtle-foreground' : 'sr-only'} role="status" aria-live="polite" data-testid="expense-variance-live-status">
+          {read.isError
+            ? ''
+            : data
+              ? t('compared', { month: monthText(data.month), previous: monthText(data.previousMonth), from: monthText(data.averageMonths[0] ?? data.previousMonth), to: monthText(data.averageMonths[2] ?? data.previousMonth) })
+              : t('loading')}
+        </p>
         {read.isError ? (
           <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
-          <p className="text-sm text-muted-foreground" aria-busy="true">
-            {t('loading')}
-          </p>
+          <div aria-busy="true" className="accounting-shimmer" data-testid="expense-variance-skeleton">
+            <Skeleton className="mb-2 h-3 w-2/3" />
+            <Skeleton className="mb-2 h-3 w-1/3" />
+            <TableSkeleton columns={4} rows={4} className="rounded-none border-0" rowClassName="min-h-16 py-3" />
+          </div>
         ) : (
-          <>
-            <p className="mb-2 text-xs text-subtle-foreground">
-              {t('compared', { month: monthText(data.month), previous: monthText(data.previousMonth), from: monthText(data.averageMonths[0] ?? data.previousMonth), to: monthText(data.averageMonths[2] ?? data.previousMonth) })}
-            </p>
+          <div className="accounting-entry-reveal flex flex-col gap-(--card-spacing)">
             <VarianceTable data={data} notes={notes} />
-          </>
+          </div>
         )}
       </Card>
     </section>

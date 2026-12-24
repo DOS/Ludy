@@ -7,6 +7,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import {
+  isGlobalPack,
   vietnamToday,
   type BalanceConfirmationRow,
   type BalanceConfirmationStatus,
@@ -33,6 +34,12 @@ import { DateInput } from './date-input.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
+
+function formatExpiryIsoDate(expiresAt: string, isGlobal: boolean): string {
+  const parsed = new Date(expiresAt);
+  if (Number.isNaN(parsed.getTime())) return expiresAt.slice(0, 10);
+  return isGlobal ? parsed.toISOString().slice(0, 10) : vietnamToday(parsed);
+}
 
 function defaultYearRange(): { fromDate: string; asOfDate: string } {
   const now = new Date();
@@ -183,7 +190,7 @@ export function BalanceConfirmationLyTriageCard({
   return (
     <ProposalSurface
       proposed={false}
-      className="space-y-3 bg-muted/20"
+      className="accounting-panel-reveal space-y-3 bg-muted/20"
       data-testid="balance-confirmation-ly-triage"
     >
       <CoworkerAttribution
@@ -223,11 +230,13 @@ export function BalanceConfirmationLyTriageCard({
       </dl>
 
       {row.triageStatus === 'pending' && (
-        <p className="text-xs text-muted-foreground">{t('triagePendingNotice')}</p>
+        <p className="text-xs text-muted-foreground" role="status" aria-live="polite">
+          {t('triagePendingNotice')}
+        </p>
       )}
 
       {row.triageStatus === 'failed' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-destructive">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-destructive" role="alert">
           <span>{t('triageFailedNotice')}</span>
           {onRetryTriage && (
             <Button
@@ -296,6 +305,7 @@ export interface PartyBalanceConfirmationDialogProps {
   defaultFromDate?: string | undefined;
   defaultAsOfDate?: string | undefined;
   initialActiveLink?: ActiveBalanceConfirmLink | null | undefined;
+  isGlobalPack?: boolean | undefined;
 }
 
 export function PartyBalanceConfirmationDialog({
@@ -308,12 +318,21 @@ export function PartyBalanceConfirmationDialog({
   defaultFromDate,
   defaultAsOfDate,
   initialActiveLink,
+  isGlobalPack: isGlobalPackProp,
 }: PartyBalanceConfirmationDialogProps) {
   const t = useTranslations('balanceConfirmation');
   const tCommon = useTranslations('common');
   const f = useFormat();
   const params = useParams({ strict: false }) as { slug?: string } | undefined;
   const orgSlug = params?.slug;
+  const org = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: open && isGlobalPackProp === undefined,
+  });
+  // Fail-closed slug guard prevents stale cached org pack during cross-org switches.
+  const isGlobal =
+    isGlobalPackProp ??
+    (Boolean(orgSlug) && org.data?.slug === orgSlug && isGlobalPack(org.data));
   const chosenEntity = useChosenEntity();
   const effectiveLegalEntityId = legalEntityId ?? chosenEntity.legalEntityId;
   const entityReady = legalEntityId !== undefined || chosenEntity.ready !== false;
@@ -438,6 +457,12 @@ export function PartyBalanceConfirmationDialog({
 
   const invalidRange = fromDate > asOfDate;
   const data = load.data;
+  // Once the server snapshot resolves the entity's effective books regime, let the queried account code
+  // in wording.subtitle take precedence so a Global org on legacy TT133/TT99 books shows 131/331 rather than 1100/2000.
+  const useIntlAccountLabels =
+    data !== undefined
+      ? /\((?:Account|Tài khoản)\s+(?:1100|2000)\)/.test(data.wording.subtitle)
+      : isGlobal;
 
   const createOnlineLink = useMutation({
     mutationFn: (vars: { fromDate: string; asOfDate: string; direction: PartyBalanceConfirmationAccount }) =>
@@ -668,8 +693,8 @@ export function PartyBalanceConfirmationDialog({
                   onChange={(e) => setAccountCode(e.target.value as PartyBalanceConfirmationAccount)}
                   aria-label={t('account')}
                 >
-                  <NativeSelectOption value="131">{t('account131')}</NativeSelectOption>
-                  <NativeSelectOption value="331">{t('account331')}</NativeSelectOption>
+                  <NativeSelectOption value="131">{useIntlAccountLabels ? t('account1100') : t('account131')}</NativeSelectOption>
+                  <NativeSelectOption value="331">{useIntlAccountLabels ? t('account2000') : t('account331')}</NativeSelectOption>
                 </NativeSelect>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -708,8 +733,9 @@ export function PartyBalanceConfirmationDialog({
               <div
                 ref={activeLinkBannerRef}
                 tabIndex={-1}
-                className="space-y-3 rounded-lg border border-border bg-muted/40 p-4 print:hidden"
+                className="accounting-panel-reveal space-y-3 rounded-lg border border-border bg-muted/40 p-4 print:hidden"
                 role="status"
+                aria-live="polite"
                 data-testid="balance-confirmation-link-banner"
               >
                 <div className="space-y-1">
@@ -717,7 +743,9 @@ export function PartyBalanceConfirmationDialog({
                   <p className="text-xs text-muted-foreground">{t('onlineLinkOnceNotice')}</p>
                   {activeLink.expiresAt && (
                     <p className="text-xs text-muted-foreground">
-                      {t('onlineLinkExpires', { date: f.date(vietnamToday(new Date(activeLink.expiresAt))) })}
+                      {t('onlineLinkExpires', {
+                        date: f.date(formatExpiryIsoDate(activeLink.expiresAt, isGlobal)),
+                      })}
                     </p>
                   )}
                 </div>
@@ -753,7 +781,9 @@ export function PartyBalanceConfirmationDialog({
 
                 <div className="rounded-md border border-border bg-background p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground">{t('onlineShareMessageTitle')}</span>
+                    <span className="text-xs font-medium text-foreground">
+                      {isGlobal ? t('onlineShareMessageTitleGlobal') : t('onlineShareMessageTitle')}
+                    </span>
                     <div className="flex flex-wrap gap-2">
                       <Button
                         type="button"
@@ -949,24 +979,30 @@ export function PartyBalanceConfirmationDialog({
 
             {data && !load.isPending && (
               <article
-                className="balance-confirmation-sheet space-y-5 rounded-lg border border-border bg-background p-6 text-sm text-foreground print:rounded-none print:border-0 print:p-0"
+                className="balance-confirmation-sheet accounting-panel-reveal space-y-5 rounded-lg border border-border bg-background p-6 text-sm text-foreground print:rounded-none print:border-0 print:p-0 print:transition-none"
                 aria-label={data.wording.title}
                 data-testid="balance-confirmation-sheet"
               >
                 <header className="space-y-1 text-center">
-                  <p className="text-xs font-semibold">{t('nationalMottoTop')}</p>
-                  <p className="text-xs font-medium">{t('nationalMottoBottom')}</p>
+                  {!isGlobal && (
+                    <>
+                      <p className="text-xs font-semibold">{t('nationalMottoTop')}</p>
+                      <p className="text-xs font-medium">{t('nationalMottoBottom')}</p>
+                    </>
+                  )}
                   <h2 className="pt-2 text-lg font-bold tracking-tight">{data.wording.title}</h2>
                   <p className="text-xs text-muted-foreground">{data.wording.subtitle}</p>
                 </header>
 
                 <section className="grid gap-4 border-y border-border py-3 sm:grid-cols-2 print:grid-cols-2">
                   <div className="space-y-0.5">
-                    <p className="text-xs font-semibold text-muted-foreground">{t('sideA')}</p>
+                    <p className="text-xs font-semibold text-muted-foreground">
+                      {isGlobal ? t('sideAGlobal') : t('sideA')}
+                    </p>
                     <p className="font-semibold text-foreground">{data.entity.name}</p>
                     {data.entity.taxCode && (
                       <p className="text-xs text-muted-foreground">
-                        {t('taxCode')}: <span className="font-mono">{data.entity.taxCode}</span>
+                        {isGlobal ? t('taxCodeGlobal') : t('taxCode')}: <span className="font-mono">{data.entity.taxCode}</span>
                       </p>
                     )}
                     {data.entity.address && (
@@ -976,11 +1012,13 @@ export function PartyBalanceConfirmationDialog({
                     )}
                   </div>
                   <div className="space-y-0.5">
-                    <p className="text-xs font-semibold text-muted-foreground">{t('sideB')}</p>
+                    <p className="text-xs font-semibold text-muted-foreground">
+                      {isGlobal ? t('sideBGlobal') : t('sideB')}
+                    </p>
                     <p className="font-semibold text-foreground">{data.party.name}</p>
                     {data.party.taxCode && (
                       <p className="text-xs text-muted-foreground">
-                        {t('taxCode')}: <span className="font-mono">{data.party.taxCode}</span>
+                        {isGlobal ? t('taxCodeGlobal') : t('taxCode')}: <span className="font-mono">{data.party.taxCode}</span>
                       </p>
                     )}
                     {data.party.address && (

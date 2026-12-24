@@ -12,7 +12,7 @@ export const socialManifest = defineModule({
       banned_word: columns(['org_id', 'id', 'phrase', 'normalized', 'level', 'reason', 'connection_ids', 'created_by', 'created_at']),
       bio_click: columns(['org_id', 'id', 'page_id', 'target', 'day', 'clicks']),
       bio_inquiry: columns(['org_id', 'id', 'page_id', 'conversation_id', 'consent_version', 'consented_at', 'created_at']),
-      bio_page: columns(['org_id', 'id', 'slug', 'title', 'about', 'avatar_file_id', 'buttons', 'show_posts', 'published', 'inquiry_enabled', 'created_by', 'created_at', 'updated_at']),
+      bio_page: columns(['org_id', 'id', 'slug', 'title', 'about', 'avatar_file_id', 'buttons', 'show_posts', 'published', 'inquiry_enabled', 'web_chat_enabled', 'created_by', 'created_at', 'updated_at']),
       brand_voice: columns(['org_id', 'id', 'channel_connection_id', 'description', 'use_words', 'avoid_words', 'emoji', 'updated_by', 'created_at', 'updated_at']),
       calendar_feed: columns(['org_id', 'id', 'token_sha256', 'created_by', 'created_at', 'revoked_at', 'revoked_by']),
       calendar_note: columns(['org_id', 'id', 'starts_on', 'ends_on', 'title', 'color', 'created_by', 'updated_by', 'created_at', 'updated_at']),
@@ -30,7 +30,7 @@ export const socialManifest = defineModule({
       idea: columns(['org_id', 'id', 'title', 'note', 'link_url', 'file_ids', 'stage', 'post_id', 'created_by', 'created_at', 'updated_at', 'origin']),
       idea_label: columns(['org_id', 'id', 'idea_id', 'label_id', 'created_at']),
       label: columns(['org_id', 'id', 'name', 'color', 'created_by', 'created_at', 'starts_on', 'ends_on', 'utm_campaign', 'utm_medium']),
-      landing_page: columns(['org_id', 'id', 'slug', 'title', 'status', 'headline', 'subheadline', 'hero_file_id', 'accent', 'benefits', 'offer_title', 'offer_highlight', 'offer_note', 'faqs', 'cta_label', 'thank_you_message', 'form_fields', 'pipeline_id', 'stage_id', 'source_tag', 'email_sequence_id', 'email_consent_label', 'tainted', 'published_at', 'published_by', 'archived_at', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      landing_page: columns(['org_id', 'id', 'slug', 'title', 'status', 'headline', 'subheadline', 'hero_file_id', 'accent', 'benefits', 'offer_title', 'offer_highlight', 'offer_note', 'faqs', 'cta_label', 'thank_you_message', 'form_fields', 'pipeline_id', 'stage_id', 'source_tag', 'email_sequence_id', 'email_consent_label', 'web_chat_enabled', 'tainted', 'published_at', 'published_by', 'archived_at', 'created_by', 'updated_by', 'created_at', 'updated_at']),
       landing_page_submission: columns(['org_id', 'id', 'page_id', 'conversation_id', 'party_id', 'deal_id', 'email_contact_point_id', 'email_sequence_id', 'email_enrollment_id', 'status', 'consent_version', 'consented_at', 'email_marketing_consent', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'referrer_host', 'created_at']),
       link_preview: columns(['org_id', 'id', 'url', 'url_sha256', 'status', 'title', 'description', 'site_name', 'error', 'requested_at', 'fetched_at', 'created_at', 'text']),
       listening_item: columns(

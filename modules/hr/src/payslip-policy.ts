@@ -25,7 +25,7 @@ import {
   type Note,
   type NoteSummary,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { STAFF_ROLES, resolveSelfEmployee, selfNotLinked } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
@@ -103,6 +103,84 @@ function toSelfReceiptView(row: Awaited<ReturnType<typeof loadSelfReceiptRow>>):
   };
 }
 
+export interface PublishPayslipReceiptsCoreResult {
+  runId: string;
+  legalEntityId: string;
+  month: string;
+  publishedCount: number;
+  alreadyPublishedCount: number;
+}
+
+export async function publishPayslipReceiptsCore(
+  ctx: CommandContext,
+  runId: string,
+): Promise<PublishPayslipReceiptsCoreResult> {
+  const callerUserId = userOf(ctx.actor);
+  const run = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id', 'legal_entity_id', 'month', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', runId)
+    .forShare()
+    .executeTakeFirst();
+  if (!run) throw runNotFound();
+  if (run.status === 'draft') {
+    throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ phát hành được phiếu lương cho bảng lương đã duyệt');
+  }
+
+  const eligibleLines = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line as l')
+    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+      j.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.employee_id'),
+    )
+    .select(['l.employee_id'])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.run_id', '=', run.id)
+    .where('l.kind', '=', 'pay')
+    .where('l.status', '=', 'calculated')
+    .where('e.erased_at', 'is', null)
+    .execute();
+
+  const existing = await ctx.trx
+    .selectFrom('ludy_hr.payslip_receipt')
+    .select(['employee_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('run_id', '=', run.id)
+    .execute();
+  const existingIds = new Set(existing.map((r) => r.employee_id));
+  const toInsert = eligibleLines.filter((l) => !existingIds.has(l.employee_id));
+
+  let insertedCount = 0;
+  if (toInsert.length > 0) {
+    const inserted = await ctx.trx
+      .insertInto('ludy_hr.payslip_receipt')
+      .values(
+        toInsert.map((l) => ({
+          org_id: ctx.orgId,
+          legal_entity_id: run.legal_entity_id,
+          run_id: run.id,
+          employee_id: l.employee_id,
+          status: 'published' as const,
+          published_by: callerUserId,
+          published_at: ctx.now,
+          created_by: callerUserId,
+        })),
+      )
+      .onConflict((oc) => oc.columns(['org_id', 'run_id', 'employee_id']).doNothing())
+      .returning(['id'])
+      .execute();
+    insertedCount = inserted.length;
+  }
+
+  return {
+    runId: run.id,
+    legalEntityId: run.legal_entity_id,
+    month: run.month,
+    publishedCount: insertedCount,
+    alreadyPublishedCount: Math.max(0, eligibleLines.length - insertedCount),
+  };
+}
+
 export const payslipPublish = defineCommand({
   name: 'hr.payslip.publish',
   input: zHrPayslipPublish,
@@ -123,71 +201,18 @@ export const payslipPublish = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<HrPayslipPublishResult> => {
-    const callerUserId = userOf(ctx.actor);
-    const run = await ctx.trx
-      .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.runId)
-      .forShare()
-      .executeTakeFirst();
-    if (!run) throw runNotFound();
-    if (run.status === 'draft') {
-      throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ phát hành được phiếu lương cho bảng lương đã duyệt');
-    }
-
-    const eligibleLines = await ctx.trx
-      .selectFrom('ludy_hr.payroll_line as l')
-      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-        j.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.employee_id'),
-      )
-      .select(['l.employee_id'])
-      .where('l.org_id', '=', ctx.orgId)
-      .where('l.run_id', '=', run.id)
-      .where('l.kind', '=', 'pay')
-      .where('l.status', '=', 'calculated')
-      .where('e.erased_at', 'is', null)
-      .execute();
-
-    const existing = await ctx.trx
-      .selectFrom('ludy_hr.payslip_receipt')
-      .select(['employee_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('run_id', '=', run.id)
-      .execute();
-    const existingIds = new Set(existing.map((r) => r.employee_id));
-    const toInsert = eligibleLines.filter((l) => !existingIds.has(l.employee_id));
-
-    if (toInsert.length > 0) {
-      await ctx.trx
-        .insertInto('ludy_hr.payslip_receipt')
-        .values(
-          toInsert.map((l) => ({
-            org_id: ctx.orgId,
-            legal_entity_id: run.legal_entity_id,
-            run_id: run.id,
-            employee_id: l.employee_id,
-            status: 'published' as const,
-            published_by: callerUserId,
-            published_at: ctx.now,
-            created_by: callerUserId,
-          })),
-        )
-        .onConflict((oc) => oc.columns(['org_id', 'run_id', 'employee_id']).doNothing())
-        .execute();
-    }
-
+    const res = await publishPayslipReceiptsCore(ctx, input.runId);
     ctx.audit({
-      runId: run.id,
-      legalEntityId: run.legal_entity_id,
-      publishedCount: toInsert.length,
-      alreadyPublishedCount: eligibleLines.length - toInsert.length,
+      runId: res.runId,
+      legalEntityId: res.legalEntityId,
+      publishedCount: res.publishedCount,
+      alreadyPublishedCount: res.alreadyPublishedCount,
     });
 
     return {
-      runId: run.id,
-      publishedCount: toInsert.length,
-      alreadyPublishedCount: eligibleLines.length - toInsert.length,
+      runId: res.runId,
+      publishedCount: res.publishedCount,
+      alreadyPublishedCount: res.alreadyPublishedCount,
     };
   },
 });
