@@ -22,7 +22,7 @@ import {
   type ReceivableReview,
 } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
-import { provisionBalance } from '../src/bad-debt-provision.ts';
+import { badDebtProvision, provisionBalance } from '../src/bad-debt-provision.ts';
 import {
   refuseSecondBadDebtProvision,
   standingBadDebtEntries,
@@ -61,9 +61,12 @@ const inv = (n: string, amountDue: string, monthsOverdue: number, band: Invoice[
 
 interface FakeQueryOpts {
   regime: AccountingRegime;
+  baseCurrency?: string;
+  today?: string;
   provisionBalanceRow?: string | null;
   standingEntries?: Array<{ id: string; entry_date: string; reversed_on: string | null }>;
   pendingProposalId?: string | null;
+  arBalances?: Array<{ party_id: string; balance: string }>;
 }
 
 function makeFakeContext(opts: FakeQueryOpts): {
@@ -71,6 +74,8 @@ function makeFakeContext(opts: FakeQueryOpts): {
   queries: Array<{ sql: string; parameters: readonly unknown[] }>;
 } {
   const queries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+  const baseCurrency = opts.baseCurrency ?? (opts.regime === 'tt133' || opts.regime === 'tt99' ? 'VND' : 'USD');
+  const today = opts.today ?? '2026-12-31';
 
   const conn: DatabaseConnection = {
     executeQuery: async <R>(compiled: CompiledQuery): Promise<QueryResult<R>> => {
@@ -81,11 +86,23 @@ function makeFakeContext(opts: FakeQueryOpts): {
       if (lower.includes('ludy_finance.effective_books')) {
         return { rows: [{ regime: opts.regime, chart_version: '2026.1' }] as R[] };
       }
+      if (lower.includes('as today')) {
+        return { rows: [{ today }] as R[] };
+      }
+      if (lower.includes('from "ludy_kernel"."legal_entity"') || lower.includes('from ludy_kernel.legal_entity')) {
+        return { rows: [{ id: ENTITY_ID, is_default: true, kind: 'company' }] as R[] };
+      }
+      if (lower.includes('from "ludy_kernel"."tenant"')) {
+        return { rows: [{ base_currency: baseCurrency }] as R[] };
+      }
       if (lower.includes('pg_advisory_xact_lock')) {
         return { rows: [{ pg_advisory_xact_lock: '' }] as R[] };
       }
       if (lower.includes('sum(l.credit - l.debit) as balance')) {
         return { rows: [{ balance: opts.provisionBalanceRow ?? '0' }] as R[] };
+      }
+      if (lower.includes('sum(l.debit - l.credit) as "balance"') || lower.includes('sum(l.debit - l.credit) as balance')) {
+        return { rows: (opts.arBalances ?? []) as R[] };
       }
       if (lower.includes('from "ludy_kernel"."proposal"')) {
         return {
@@ -277,6 +294,33 @@ describe('Bad Debt Provision ledger balance and duplicate-provision guard on 111
       expect(guardLineQuery?.sql).toContain("'1110'");
       expect(guardLineQuery?.sql).not.toContain("'2293'");
     }
+  });
+
+  it('reads receivables from 1100 and allowance from 1110 in badDebtProvision for Global regimes, and 131 / 2293 for VN', async () => {
+    const globalFake = makeFakeContext({ regime: 'us_gaap', baseCurrency: 'USD', provisionBalanceRow: '100.2500' });
+    const globalResult = await badDebtProvision(globalFake.ctx, { legalEntityId: ENTITY_ID, asOf: '2026-12-31', overrides: [] });
+    expect(globalResult.regime).toBe('us_gaap');
+    expect(globalResult.bookCurrency).toBe('USD');
+    expect(globalResult.accounts).toEqual({ expense: '6200', provision: '1110' });
+    expect(globalResult.existing).toBe('100.25');
+    const globalArSql = globalFake.queries.find((q) => q.sql.includes('sum(l.debit - l.credit)'));
+    expect(globalArSql?.sql).toContain("'1100'");
+    expect(globalArSql?.sql).not.toContain("'131'");
+    const globalAllowSql = globalFake.queries.find((q) => q.sql.includes('sum(l.credit - l.debit)'));
+    expect(globalAllowSql?.sql).toContain("'1110'");
+    expect(globalAllowSql?.sql).not.toContain("'2293'");
+
+    const vnFake = makeFakeContext({ regime: 'tt133', baseCurrency: 'VND', provisionBalanceRow: '500000' });
+    const vnResult = await badDebtProvision(vnFake.ctx, { legalEntityId: ENTITY_ID, asOf: '2026-12-31', overrides: [] });
+    expect(vnResult.regime).toBe('tt133');
+    expect(vnResult.bookCurrency).toBe('VND');
+    expect(vnResult.accounts).toEqual({ expense: '642', provision: '2293' });
+    const vnArSql = vnFake.queries.find((q) => q.sql.includes('sum(l.debit - l.credit)'));
+    expect(vnArSql?.sql).toContain("'131'");
+    expect(vnArSql?.sql).not.toContain("'1100'");
+    const vnAllowSql = vnFake.queries.find((q) => q.sql.includes('sum(l.credit - l.debit)'));
+    expect(vnAllowSql?.sql).toContain("'2293'");
+    expect(vnAllowSql?.sql).not.toContain("'1110'");
   });
 
   it('preserves 2293 duplicate-provision guard on Vietnam TT133/TT99 and ignores descriptions without a key', async () => {

@@ -209,7 +209,8 @@ export function BadDebtProvisionCard({ slug, legalEntityId, ready, today = new D
   const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
   const read = useQuery({ ...orpc.financeBadDebtProvision.get.queryOptions({ input }), enabled: ready && !orgMismatch, retry: false });
   const scopedData = orgMismatch ? undefined : read.data;
-  const isGlobalView = !orgMismatch && (isGlobalOrg || (scopedData?.regime !== undefined && isInternationalRegime(scopedData.regime)));
+  const isGlobalView =
+    !orgMismatch && (scopedData?.regime !== undefined ? isInternationalRegime(scopedData.regime) : isGlobalOrg);
   const bookCurrency =
     (orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : undefined) ??
     scopedData?.bookCurrency ??

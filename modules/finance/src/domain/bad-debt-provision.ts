@@ -34,17 +34,17 @@ export const INTERNATIONAL_BAD_DEBT_RATE_RULES: Readonly<
   Record<InternationalAccountingRegime, { readonly source: string; readonly validFrom: string; readonly validTo: string }>
 > = {
   us_gaap: {
-    source: 'US GAAP ASC 326 (CECL)',
+    source: 'Ludy aging reference (US GAAP ASC 326)',
     validFrom: '2020-01-01',
     validTo: '2099-12-31',
   },
   uk_gaap: {
-    source: 'UK GAAP FRS 102 (Section 11)',
+    source: 'Ludy aging reference (UK GAAP FRS 102 Sec. 11)',
     validFrom: '2015-01-01',
     validTo: '2099-12-31',
   },
   ifrs_sme: {
-    source: 'IFRS for SMEs (Section 11)',
+    source: 'Ludy aging reference (IFRS for SMEs Sec. 11)',
     validFrom: '2015-01-01',
     validTo: '2099-12-31',
   },

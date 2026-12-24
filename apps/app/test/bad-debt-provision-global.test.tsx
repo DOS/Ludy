@@ -104,7 +104,7 @@ const globalView = (over: Partial<BadDebtProvision> = {}): BadDebtProvision => (
   regime: 'us_gaap',
   bookCurrency: 'USD',
   accounts: { expense: '6200', provision: '1110' },
-  rule: { source: 'US GAAP ASC 326 (CECL)', validFrom: '2020-01-01', validTo: '2099-12-31', expired: false },
+  rule: { source: 'Ludy aging reference (US GAAP ASC 326)', validFrom: '2020-01-01', validTo: '2099-12-31', expired: false },
   rows: [
     {
       documentId: DOC1,
@@ -232,7 +232,7 @@ describe('Bad Debt Provision decimal voucher drafting & account resolution (#124
       ['6200', '125.50', ''],
       ['1110', '', '125.50'],
     ]);
-    expect(topUp.voucher.lines.every((l) => l.memo.includes('US GAAP ASC 326 (CECL)'))).toBe(true);
+    expect(topUp.voucher.lines.every((l) => l.memo.includes('Ludy aging reference (US GAAP ASC 326)'))).toBe(true);
     expect(topUp.voucher.lines.every((l) => !l.memo.includes('TT48'))).toBe(true);
 
     const copy = badDebtVoucherToJournalCopy(topUp.voucher, 'note');
@@ -358,7 +358,7 @@ describe('BadDebtProvisionCard Global vs VN guidance, orgMatchesSlug guard, and 
       data: globalView({
         regime: 'uk_gaap',
         bookCurrency: 'GBP',
-        rule: { source: 'UK GAAP FRS 102 (Section 11)', validFrom: '2015-01-01', validTo: '2099-12-31', expired: false },
+        rule: { source: 'Ludy aging reference (UK GAAP FRS 102 Sec. 11)', validFrom: '2015-01-01', validTo: '2099-12-31', expired: false },
       }),
       entries: [],
     });
@@ -373,13 +373,32 @@ describe('BadDebtProvisionCard Global vs VN guidance, orgMatchesSlug guard, and 
       data: globalView({
         regime: 'ifrs_sme',
         bookCurrency: 'SGD',
-        rule: { source: 'IFRS for SMEs (Section 11)', validFrom: '2015-01-01', validTo: '2099-12-31', expired: false },
+        rule: { source: 'Ludy aging reference (IFRS for SMEs Sec. 11)', validFrom: '2015-01-01', validTo: '2099-12-31', expired: false },
       }),
       entries: [],
     });
     expect(ifrsHtml).toContain('IFRS for SMEs (Mục 11)');
     expect(ifrsHtml).toContain('Số dư tài khoản 1110 trong sổ');
     expect(ifrsHtml).not.toContain('Thông tư 48');
+  });
+
+  it('respects server regime tt133 and preserves Circular 48 expiry warning even on a Global-pack org whose entity still uses fallback TT133 books', () => {
+    const fallbackHtml = renderCard({
+      slug: 'acme-global-fallback',
+      locale: 'en',
+      currency: 'VND',
+      org: { slug: 'acme-global-fallback', role: 'owner', localizationPack: 'global', baseCurrency: 'VND' },
+      data: vnView({
+        asOf: '2027-01-31',
+        regime: 'tt133',
+        rule: { source: 'Điều 6 khoản 2 điểm a TT48/2019/TT-BTC', validFrom: '2019-10-10', validTo: '2026-12-31', expired: true },
+      }),
+      entries: [],
+    });
+    expect(fallbackHtml).toContain('data-testid="bad-debt-expired"');
+    expect(fallbackHtml).toContain('Circular 48 applies only to the end of 31/12/2026');
+    expect(fallbackHtml).toContain('Balance of account 2293 in the books');
+    expect(fallbackHtml).not.toContain('US GAAP');
   });
 
   it('shows posted badge on Global org when a standing 1110 voucher exists and keeps Circular 48 + 2293 intact on Vietnam orgs', () => {
