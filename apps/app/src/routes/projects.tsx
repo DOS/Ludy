@@ -235,6 +235,11 @@ const LazyProjectSnagsWarrantyPanel = lazy(() =>
     default: m.ProjectSnagsWarrantyPanel,
   })),
 );
+const LazyProjectSubcontractsPanel = lazy(() =>
+  import('../components/projects/project-subcontracts-panel.tsx').then((m) => ({
+    default: m.ProjectSubcontractsPanel,
+  })),
+);
 const LazyProjectPortalDocReminderVyCard = lazy(() =>
   import('../components/projects/project-portal-doc-reminder-vy-card.tsx').then((m) => ({
     default: m.ProjectPortalDocReminderVyCard,
@@ -2810,6 +2815,9 @@ export function ProjectDetailView({
   });
 
   const handleViewChange = (next: ProjectViewMode, opts?: { animate?: boolean | undefined }) => {
+    if (next === 'subcontracts' && boardQuery.data && !boardQuery.data.project.canManage) {
+      return;
+    }
     const commitViewState = () => {
       userPickedView.current = true;
       setView(next);
@@ -3024,6 +3032,35 @@ export function ProjectDetailView({
 
   const handleOpenProjectTaskByIdRef = useRef(handleOpenProjectTaskById);
   handleOpenProjectTaskByIdRef.current = handleOpenProjectTaskById;
+
+  useEffect(() => {
+    if (!boardQuery.data || boardQuery.isPlaceholderData) return;
+    if (view === 'subcontracts' && !boardQuery.data.project.canManage) {
+      const fallback = lastWorkViewRef.current;
+      setView(fallback);
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.history?.replaceState === 'function' &&
+        window.location?.href
+      ) {
+        try {
+          const url = new URL(window.location.href);
+          if (fallback === 'board') {
+            url.searchParams.delete('view');
+          } else {
+            url.searchParams.set('view', fallback);
+          }
+          window.history.replaceState(
+            window.history.state,
+            '',
+            `${url.pathname}${url.search}${url.hash}`,
+          );
+        } catch {
+          // Ignore invalid synthetic test URLs.
+        }
+      }
+    }
+  }, [boardQuery.data, boardQuery.isPlaceholderData, view]);
 
   useEffect(() => {
     if (!boardQuery.data || boardQuery.isPlaceholderData) return;
@@ -3275,12 +3312,15 @@ export function ProjectDetailView({
     );
   };
 
+  const effectiveView: ProjectViewMode =
+    view === 'subcontracts' && !project.canManage ? lastWorkView : view;
+
   const isWorkItemsView =
-    view === 'board' ||
-    view === 'list' ||
-    view === 'table' ||
-    view === 'calendar' ||
-    view === 'timeline';
+    effectiveView === 'board' ||
+    effectiveView === 'list' ||
+    effectiveView === 'table' ||
+    effectiveView === 'calendar' ||
+    effectiveView === 'timeline';
   const totalTaskCount = openCount + doneCount;
   const showNotesTab = notesInstalled();
   const canOpenAcceptance =
@@ -3290,27 +3330,29 @@ export function ProjectDetailView({
     signAppEnabled;
 
   const activeSectionLabel =
-    view === 'comms'
+    effectiveView === 'comms'
       ? t('detail.viewComms')
-      : view === 'triage'
+      : effectiveView === 'triage'
         ? t('detail.viewTriage')
-        : view === 'time'
+        : effectiveView === 'time'
           ? t('detail.viewTime')
-          : view === 'analytics'
+          : effectiveView === 'analytics'
             ? t('detail.viewAnalytics')
-            : view === 'portal'
+            : effectiveView === 'portal'
               ? t('detail.viewPortal')
-              : view === 'proofs'
+              : effectiveView === 'proofs'
                 ? t('detail.viewProofs')
-                : view === 'site_logs'
+                : effectiveView === 'site_logs'
                   ? t('detail.viewSiteLogs')
-                  : view === 'snags_warranty'
-                  ? t('detail.viewSnagsWarranty')
-                  : view === 'notes'
-                    ? t('detail.viewNotes')
-                    : view === 'automations'
-                      ? t('detail.viewAutomations')
-                      : t('detail.workItemsTab');
+                  : effectiveView === 'snags_warranty'
+                    ? t('detail.viewSnagsWarranty')
+                    : effectiveView === 'subcontracts'
+                      ? t('detail.viewSubcontracts')
+                      : effectiveView === 'notes'
+                        ? t('detail.viewNotes')
+                        : effectiveView === 'automations'
+                          ? t('detail.viewAutomations')
+                          : t('detail.workItemsTab');
 
   const filterPositions = seats.map((seat) => ({
     id: seat.id,
@@ -3566,13 +3608,14 @@ export function ProjectDetailView({
   const activeCustomFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
   const activeRollups = (board.customFieldRollups ?? []).filter((r) => r.count > 0);
   const isMoreTabActive =
-    view === 'triage' ||
-    view === 'analytics' ||
-    view === 'portal' ||
-    view === 'proofs' ||
-    view === 'site_logs' ||
-    view === 'snags_warranty' ||
-    view === 'automations';
+    effectiveView === 'triage' ||
+    effectiveView === 'analytics' ||
+    effectiveView === 'portal' ||
+    effectiveView === 'proofs' ||
+    effectiveView === 'site_logs' ||
+    effectiveView === 'snags_warranty' ||
+    (effectiveView === 'subcontracts' && project.canManage) ||
+    effectiveView === 'automations';
   const moreTabBadgeCount =
     projectTriagePendingCount + (automationsTabEnabled ? pendingAutomationProposalsCount : 0);
   const handleExportCsv = () => {
@@ -3804,7 +3847,7 @@ export function ProjectDetailView({
                         : t('detail.moreTabsAria')
                   }
                   data-testid="project-tabs-more-trigger"
-                  data-active-tab={isMoreTabActive ? view : undefined}
+                  data-active-tab={isMoreTabActive ? effectiveView : undefined}
                   className={cn(
                     'relative inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     isMoreTabActive
@@ -3908,6 +3951,20 @@ export function ProjectDetailView({
                     <span>{t('detail.viewSnagsWarranty')}</span>
                     {view === 'snags_warranty' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
+                  {project.canManage && (
+                    <DropdownMenuItem
+                      onClick={() => handleViewChange('subcontracts')}
+                      data-testid="view-toggle-subcontracts"
+                      aria-current={effectiveView === 'subcontracts' ? 'page' : undefined}
+                      className={cn(
+                        'justify-between max-md:min-h-11',
+                        effectiveView === 'subcontracts' && 'bg-primary/10 font-medium text-primary',
+                      )}
+                    >
+                      <span>{t('detail.viewSubcontracts')}</span>
+                      {effectiveView === 'subcontracts' && <ProjectIcon name="check" className="size-3.5" />}
+                    </DropdownMenuItem>
+                  )}
                   {automationsTabEnabled && (
                     <DropdownMenuItem
                       onClick={() => handleViewChange('automations')}
@@ -5089,6 +5146,20 @@ export function ProjectDetailView({
               handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
             }}
             onOpenPortalTab={() => handleViewChange('portal')}
+          />
+        </Suspense>
+      ) : effectiveView === 'subcontracts' && project.canManage ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectSubcontractsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={project.budgetCurrency}
+            canManage={project.canManage}
+            onOpenTimeTab={() => handleViewChange('time')}
+            onOpenSiteLogsTab={() => handleViewChange('site_logs')}
           />
         </Suspense>
       ) : view === 'automations' ? (
