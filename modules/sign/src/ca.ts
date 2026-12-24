@@ -265,7 +265,6 @@ const caRequestsByEnvelope = defineQuery({
     }
     assertCanAccessEnvelopeRow(ctx, env);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
-    assertCanActOnMeetingMinutesEnvelope(ctx, env, userId);
     const rows = await ctx.trx
       .selectFrom('ludy_sign.ca_signing_request')
       .select([
