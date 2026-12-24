@@ -3,7 +3,19 @@
 // and 100% Vietnam TT133/TT99 zero-regression.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import {
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+  type DatabaseConnection,
+  type Driver,
+  type QueryResult,
+  type Transaction,
+} from 'kysely';
+import { describe, expect, it } from 'vitest';
+import type { Database } from '@ludy/db';
 import type { AccountingRegime, FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { money, sum } from '@ludy/l10n-vn';
@@ -417,49 +429,65 @@ interface MockDbTables {
 
 function makeMockQueryContext(tables: MockDbTables): {
   ctx: QueryContext;
-  whereOrgCalls: string[];
+  queries: Array<{ sql: string; parameters: readonly unknown[] }>;
 } {
-  const whereOrgCalls: string[] = [];
-  const makeChain = (table: string) => {
-    const chain = {
-      leftJoin: () => chain,
-      innerJoin: () => chain,
-      select: () => chain,
-      orderBy: () => chain,
-      where: (col: string, _op: string, val: unknown) => {
-        if (col.endsWith('org_id')) whereOrgCalls.push(`${table}:${String(val)}`);
-        return chain;
-      },
-      executeTakeFirst: async () => {
-        if (table.startsWith('ludy_finance.cash_voucher')) return tables.cashVoucher;
-        if (table.startsWith('ludy_finance.purchase_document')) return tables.purchaseDocument;
-        if (table.startsWith('ludy_kernel.proposal')) return tables.proposal;
-        return undefined;
-      },
-      execute: async () => {
-        if (table.startsWith('ludy_finance.journal_line')) return tables.journalLines ?? [];
-        if (table.startsWith('ludy_finance.purchase_line')) return tables.purchaseLines ?? [];
-        return [];
-      },
-    };
-    return chain;
+  const ORG_ID = '0190a000-0000-7000-8000-000000000001';
+  const queries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+  const conn: DatabaseConnection = {
+    executeQuery: async <R>(compiled: CompiledQuery): Promise<QueryResult<R>> => {
+      queries.push({ sql: compiled.sql, parameters: compiled.parameters });
+      const lower = compiled.sql.toLowerCase();
+      if (lower.includes('ludy_finance.effective_books')) {
+        return { rows: [{ regime: tables.regime, chart_version: '2026.1' }] as R[] };
+      }
+      if (lower.includes('from "ludy_finance"."cash_voucher"')) {
+        return { rows: (tables.cashVoucher ? [tables.cashVoucher] : []) as R[] };
+      }
+      if (lower.includes('from "ludy_finance"."purchase_document"')) {
+        return { rows: (tables.purchaseDocument ? [tables.purchaseDocument] : []) as R[] };
+      }
+      if (lower.includes('from "ludy_kernel"."proposal"')) {
+        return { rows: (tables.proposal ? [tables.proposal] : []) as R[] };
+      }
+      if (lower.includes('from "ludy_finance"."journal_line"')) {
+        return { rows: (tables.journalLines ?? []) as R[] };
+      }
+      if (lower.includes('from "ludy_finance"."purchase_line"')) {
+        return { rows: (tables.purchaseLines ?? []) as R[] };
+      }
+      return { rows: [] as R[] };
+    },
+    streamQuery: (() => {
+      throw new Error('streamQuery not implemented');
+    }) as DatabaseConnection['streamQuery'],
   };
 
-  const trx = {
-    selectFrom: (table: string) => makeChain(table),
-    executeQuery: vi.fn(async () => ({
-      rows: [{ regime: tables.regime, chart_version: '2026.1' }],
-    })),
+  const driver: Driver = {
+    init: async () => undefined,
+    acquireConnection: async () => conn,
+    beginTransaction: async () => undefined,
+    commitTransaction: async () => undefined,
+    rollbackTransaction: async () => undefined,
+    releaseConnection: async () => undefined,
+    destroy: async () => undefined,
   };
+
+  const db = new Kysely<Database>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createIntrospector: (k) => new PostgresIntrospector(k),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+      createDriver: () => driver,
+    },
+  });
 
   return {
     ctx: {
-      orgId: '0190a000-0000-7000-8000-000000000001',
-      userId: '0190a000-0000-7000-8000-000000000099',
-      role: 'owner',
-      trx,
+      orgId: ORG_ID,
+      actor: { type: 'user', userId: '0190a000-0000-7000-8000-000000000099', aal: 'aal1' },
+      trx: db as unknown as Transaction<Database>,
     } as unknown as QueryContext,
-    whereOrgCalls,
+    queries,
   };
 }
 
@@ -468,7 +496,7 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
   const ENTITY_ID = '0190a000-0000-7000-8000-000000000020';
 
   it('returns Global cash voucher payload with 4-digit pairing, English signatures, Attn tag, and English words (zero VN leaks)', async () => {
-    const { ctx, whereOrgCalls } = makeMockQueryContext({
+    const { ctx, queries } = makeMockQueryContext({
       regime: 'us_gaap',
       cashVoucher: {
         voucher_type: 'cash_receipt',
@@ -513,7 +541,8 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
     ]);
     const serialized = JSON.stringify(result);
     expect(serialized).not.toMatch(/Người|Kế toán trưởng|Thủ quỹ|Giám đốc|Thuế GTGT|đồng|\(Ng:/i);
-    expect(whereOrgCalls.every((c) => c.endsWith(ctx.orgId))).toBe(true);
+    expect(queries.length).toBe(3);
+    expect(queries.every((q) => q.parameters.includes(ctx.orgId))).toBe(true);
   });
 
   it('returns Global unposted purchase document fallback with 2000/1150, "Sales Tax / VAT", and English warehouse signatures', async () => {
@@ -582,8 +611,8 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
     expect(JSON.stringify(result)).not.toMatch(/Thuế GTGT|Thủ kho|Kế toán trưởng|đồng|1331|331/i);
   });
 
-  it('returns Global pending cash voucher proposal with localized FX and fee memos, English signatures, and Attn tag', async () => {
-    const { ctx } = makeMockQueryContext({
+  it('returns Global pending cash voucher proposals with localized FX gain/loss and bank fee memos, English signatures, and Attn tag', async () => {
+    const { ctx: fxGainCtx } = makeMockQueryContext({
       regime: 'us_gaap',
       proposal: {
         kind: 'finance.cash_voucher',
@@ -609,7 +638,7 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
               amount: '950.00',
               memo: 'Pay EUR-42',
               fxSettlement: {
-                invoiceId: '0190a000-0000-7000-8000-000000000033',
+                documentId: '0190a000-0000-7000-8000-000000000033',
                 invoiceSeries: 'EUR',
                 invoiceNumber: '42',
                 currency: 'EUR',
@@ -617,6 +646,7 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
                 bookRate: '1.10',
                 settlementRate: '1.0556',
                 bookVnd: '990.00',
+                paidVnd: '950.00',
                 fxDiffVnd: '40.00',
                 fxDiffAccount: '7050',
               },
@@ -626,12 +656,12 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
       },
     });
 
-    const result = await printPayload.handler(ctx, { id: DOC_ID });
-    expect(result.template).toBe('UNC');
-    expect(result.partyName).toBe('Euro Vendor GmbH (Attn: Lukas Weber)');
-    expect(result.amountInWords).toBe('Nine hundred fifty US dollars only');
-    expect(result.signatures).toEqual(['Chief Accountant', 'Account Holder', 'Teller', 'Controller', 'Director']);
-    expect(result.lines).toEqual([
+    const fxGainResult = await printPayload.handler(fxGainCtx, { id: DOC_ID });
+    expect(fxGainResult.template).toBe('UNC');
+    expect(fxGainResult.partyName).toBe('Euro Vendor GmbH (Attn: Lukas Weber)');
+    expect(fxGainResult.amountInWords).toBe('Nine hundred fifty US dollars only');
+    expect(fxGainResult.signatures).toEqual(['Chief Accountant', 'Account Holder', 'Teller', 'Controller', 'Director']);
+    expect(fxGainResult.lines).toEqual([
       { debitAccount: '2000', creditAccount: '1010', amount: '950', currency: 'USD', memo: 'Pay EUR-42' },
       {
         debitAccount: '2000',
@@ -641,7 +671,99 @@ describe('finance.voucher.print_payload handler (#12382)', () => {
         memo: 'Foreign exchange gain Inv EUR/42 (EUR 900, rate 1.0556 vs 1.10)',
       },
     ]);
-    expect(JSON.stringify(result)).not.toMatch(/Lãi chênh lệch|Phí ngân hàng|Kế toán trưởng|đồng|\(Ng:/i);
+    expect(JSON.stringify(fxGainResult)).not.toMatch(/Lãi chênh lệch|Phí ngân hàng|Kế toán trưởng|đồng|\(Ng:/i);
+
+    const { ctx: fxLossCtx } = makeMockQueryContext({
+      regime: 'ifrs_sme',
+      proposal: {
+        kind: 'finance.cash_voucher',
+        status: 'pending',
+        legal_entity_id: ENTITY_ID,
+        company_name: 'Global Ops LLC',
+        is_default_entity: true,
+        tenant_address: '500 Market St',
+        book_currency: 'USD',
+        localization_pack: 'global',
+        company_tax_code: 'US-99-0000001',
+        payload: {
+          type: 'bank_credit',
+          date: '2026-12-20',
+          cashAccount: '1010',
+          party: { id: 'p-3', name: 'UK Client Ltd' },
+          personName: null,
+          description: 'Collect GBP invoice',
+          total: '960.00',
+          lines: [
+            {
+              account: '1100',
+              amount: '960.00',
+              memo: 'Collect GBP-19',
+              fxSettlement: {
+                documentId: '0190a000-0000-7000-8000-000000000034',
+                invoiceSeries: '',
+                invoiceNumber: 'GBP-19',
+                currency: 'GBP',
+                foreignAmount: '800',
+                bookRate: '1.25',
+                settlementRate: '1.20',
+                bookVnd: '1000.00',
+                paidVnd: '960.00',
+                fxDiffVnd: '40.00',
+                fxDiffAccount: '7150',
+              },
+            },
+          ],
+        },
+      },
+    });
+    const fxLossResult = await printPayload.handler(fxLossCtx, { id: DOC_ID });
+    expect(fxLossResult.lines).toEqual([
+      { debitAccount: '1010', creditAccount: '1100', amount: '960', currency: 'USD', memo: 'Collect GBP-19' },
+      {
+        debitAccount: '7150',
+        creditAccount: '1100',
+        amount: '40',
+        currency: 'USD',
+        memo: 'Foreign exchange loss Inv GBP-19 (GBP 800, rate 1.20 vs 1.25)',
+      },
+    ]);
+
+    const { ctx: feeCtx } = makeMockQueryContext({
+      regime: 'us_gaap',
+      proposal: {
+        kind: 'finance.cash_voucher',
+        status: 'pending',
+        legal_entity_id: ENTITY_ID,
+        company_name: 'Global Ops LLC',
+        is_default_entity: true,
+        tenant_address: '500 Market St',
+        book_currency: 'USD',
+        localization_pack: 'global',
+        company_tax_code: 'US-99-0000001',
+        payload: {
+          type: 'bank_credit',
+          date: '2026-12-21',
+          cashAccount: '1010',
+          party: { id: 'p-4', name: 'Stripe Customer' },
+          personName: null,
+          description: 'Net card payout',
+          total: '970.00',
+          feeSettlement: {
+            documentId: '0190a000-0000-7000-8000-000000000035',
+            feeAccount: '6300',
+            feeAmount: '30.00',
+            invoiceOpenAmount: '1000.00',
+          },
+          lines: [{ account: '1100', amount: '970.00', memo: 'Settle INV-99' }],
+        },
+      },
+    });
+    const feeResult = await printPayload.handler(feeCtx, { id: DOC_ID });
+    expect(feeResult.lines).toEqual([
+      { debitAccount: '1010', creditAccount: '1100', amount: '970', currency: 'USD', memo: 'Settle INV-99' },
+      { debitAccount: '6300', creditAccount: '1100', amount: '30', currency: 'USD', memo: 'Bank / payment gateway fee' },
+    ]);
+    expect(JSON.stringify(feeResult)).not.toMatch(/Phí ngân hàng|đồng/i);
   });
 
   it('preserves 100% Vietnam TT133 cash voucher payload unchanged', async () => {

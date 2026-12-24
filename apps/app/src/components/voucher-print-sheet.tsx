@@ -170,15 +170,18 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
               </TableRow>
             </TableHeader>
             <TableBody>
-              {data.lines.map((l, i) => (
-                <TableRow key={i} className="break-inside-avoid">
-                  <TableCell className="text-center font-mono border border-border p-2">{l.debitAccount}</TableCell>
-                  <TableCell className="text-center font-mono border border-border p-2">{l.creditAccount}</TableCell>
-                  <TableCell className="text-right tabular-nums border border-border p-2">{f.money(l.amount, l.currency.trim().toUpperCase() || sheetCurrency)}</TableCell>
-                  <TableCell className="text-center border border-border p-2">{l.currency}</TableCell>
-                  <TableCell className="border border-border p-2 whitespace-normal break-words">{l.memo}</TableCell>
-                </TableRow>
-              ))}
+              {data.lines.map((l, i) => {
+                const lineCurrency = l.currency.trim().toUpperCase() || sheetCurrency;
+                return (
+                  <TableRow key={i} className="break-inside-avoid">
+                    <TableCell className="text-center font-mono border border-border p-2">{l.debitAccount}</TableCell>
+                    <TableCell className="text-center font-mono border border-border p-2">{l.creditAccount}</TableCell>
+                    <TableCell className="text-right tabular-nums border border-border p-2">{f.money(l.amount, lineCurrency)}</TableCell>
+                    <TableCell className="text-center border border-border p-2">{lineCurrency}</TableCell>
+                    <TableCell className="border border-border p-2 whitespace-normal break-words">{l.memo}</TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
 

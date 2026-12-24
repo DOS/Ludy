@@ -272,6 +272,7 @@ describe('VoucherPrintSheet Global & VN parity (#12382)', () => {
     await act(async () => {
       root.unmount();
     });
+    domHarness.setMountedRoot(null);
   });
 
   it('preserves 100% Vietnam TT133/TT99 circular template heading and Vietnamese labels for VN orgs', async () => {
@@ -314,6 +315,7 @@ describe('VoucherPrintSheet Global & VN parity (#12382)', () => {
     await act(async () => {
       root.unmount();
     });
+    domHarness.setMountedRoot(null);
   });
 
   it('guards fail-closed with orgMatchesSlug on slug mismatch, pending org, and tenant switch', async () => {
@@ -385,6 +387,7 @@ describe('VoucherPrintSheet Global & VN parity (#12382)', () => {
     await act(async () => {
       root.unmount();
     });
+    domHarness.setMountedRoot(null);
   });
 
   it('shows accessible error alert with 44px Retry button and recovers on retry', async () => {
@@ -431,6 +434,7 @@ describe('VoucherPrintSheet Global & VN parity (#12382)', () => {
     await act(async () => {
       root.unmount();
     });
+    domHarness.setMountedRoot(null);
   });
 });
 
