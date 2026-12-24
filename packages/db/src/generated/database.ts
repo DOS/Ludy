@@ -536,6 +536,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
   'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;
   'ludy_projects.project_snag': ProjectsProjectSnagTable;
+  'ludy_projects.project_subcontract': ProjectsProjectSubcontractTable;
+  'ludy_projects.project_subcontract_cert': ProjectsProjectSubcontractCertTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_field_value': ProjectsProjectTaskFieldValueTable;
   'ludy_projects.project_task_label': ProjectsProjectTaskLabelTable;
@@ -9863,6 +9865,55 @@ export interface ProjectsProjectSnagTable {
   verified_by: string | null;
   verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_subcontract_cert */
+export interface ProjectsProjectSubcontractCertTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  subcontract_id: string;
+  cert_no: number;
+  period_from: string | null;
+  period_to: string | null;
+  site_log_id: string | null;
+  claimed_amount: string;
+  certified_amount: string;
+  retention_held: Generated<string>;
+  net_payable: string;
+  currency: string;
+  work_summary: Generated<string>;
+  inspection_notes: Generated<string>;
+  status: Generated<string>;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expense_id: string | null;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_subcontract */
+export interface ProjectsProjectSubcontractTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  budget_line_id: string | null;
+  code: string;
+  vendor_name: string;
+  vendor_contact: Generated<string>;
+  title: string;
+  scope_summary: Generated<string>;
+  contract_amount: string;
+  currency: string;
+  retention_percent: Generated<string>;
+  start_date: string | null;
+  due_date: string | null;
+  status: Generated<string>;
+  next_cert_no: Generated<number>;
+  created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

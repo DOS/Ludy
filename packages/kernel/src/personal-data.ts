@@ -81,6 +81,12 @@ import {
   PROJECT_SITE_LOG_SUMMARY_MAX,
   PROJECT_SITE_LOG_TITLE_MAX,
   PROJECT_SITE_LOG_WORK_COMPLETED_MAX,
+  PROJECT_SUBCONTRACT_INSPECTION_NOTES_MAX,
+  PROJECT_SUBCONTRACT_SCOPE_SUMMARY_MAX,
+  PROJECT_SUBCONTRACT_TITLE_MAX,
+  PROJECT_SUBCONTRACT_VENDOR_CONTACT_MAX,
+  PROJECT_SUBCONTRACT_VENDOR_NAME_MAX,
+  PROJECT_SUBCONTRACT_WORK_SUMMARY_MAX,
   PROJECT_SNAG_DESCRIPTION_MAX,
   PROJECT_SNAG_LOCATION_MAX,
   PROJECT_SNAG_PHOTO_FILENAME_MAX,
@@ -2123,6 +2129,36 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Uploaded daily project site log photo filename (#12328) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_subcontract.vendor_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Subcontractor display name on a project subcontract package (#12415) which may name an individual contractor; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_subcontract.vendor_contact': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Subcontractor contact detail on a project subcontract package (#12415) which may carry a phone or email; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_subcontract.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Work package title on a project subcontract (#12415) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_subcontract.scope_summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Scope summary notes on a project subcontract (#12415) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_subcontract_cert.work_summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Work summary on a project subcontract progress acceptance certificate (#12415) which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_subcontract_cert.inspection_notes': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Inspection notes on a project subcontract progress acceptance certificate (#12415) which may mention a person; mentions are replaced with a redaction marker',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -5814,6 +5850,12 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_site_log.safety_notes',
   'ludy_projects.project_site_log_photo.caption',
   'ludy_projects.project_site_log_photo.filename',
+  'ludy_projects.project_subcontract.vendor_name',
+  'ludy_projects.project_subcontract.vendor_contact',
+  'ludy_projects.project_subcontract.title',
+  'ludy_projects.project_subcontract.scope_summary',
+  'ludy_projects.project_subcontract_cert.work_summary',
+  'ludy_projects.project_subcontract_cert.inspection_notes',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -9190,6 +9232,90 @@ export const personalDataErase = defineCommand({
                    ${freeTextMatch(probe, sql.ref('o.filename'))} AS filename`.execute(ctx.trx);
       add('ludy_projects.project_site_log_photo.caption', siteLogPhotoRows.filter((r) => r.caption).length);
       add('ludy_projects.project_site_log_photo.filename', siteLogPhotoRows.filter((r) => r.filename).length);
+
+      const subcontractVendorNameMatch = freeTextMatch(probe, sql.ref('psc.vendor_name'));
+      const subcontractVendorContactMatch = freeTextMatch(probe, sql.ref('psc.vendor_contact'));
+      const subcontractTitleMatch = freeTextMatch(probe, sql.ref('psc.title'));
+      const subcontractScopeMatch = freeTextMatch(probe, sql.ref('psc.scope_summary'));
+      const { rows: subcontractRows } = await sql<{
+        vendor_name: boolean;
+        vendor_contact: boolean;
+        title: boolean;
+        scope_summary: boolean;
+      }>`
+        UPDATE ludy_projects.project_subcontract psc
+           SET vendor_name = CASE
+                               WHEN ${subcontractVendorNameMatch}
+                                 THEN COALESCE(
+                                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('psc.vendor_name'), REDACTED_MARK)}, ${PROJECT_SUBCONTRACT_VENDOR_NAME_MAX}::int)), ''),
+                                   ${REDACTED_MARK}
+                                 )
+                               ELSE psc.vendor_name
+                             END,
+               vendor_contact = CASE
+                                  WHEN ${subcontractVendorContactMatch}
+                                    THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('psc.vendor_contact'), REDACTED_MARK)}, ${PROJECT_SUBCONTRACT_VENDOR_CONTACT_MAX}::int)
+                                  ELSE psc.vendor_contact
+                                END,
+               title = CASE
+                         WHEN ${subcontractTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('psc.title'), REDACTED_MARK)}, ${PROJECT_SUBCONTRACT_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE psc.title
+                       END,
+               scope_summary = CASE
+                                 WHEN ${subcontractScopeMatch}
+                                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('psc.scope_summary'), REDACTED_MARK)}, ${PROJECT_SUBCONTRACT_SCOPE_SUMMARY_MAX}::int)
+                                 ELSE psc.scope_summary
+                               END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_subcontract o
+         WHERE o.org_id = psc.org_id AND o.id = psc.id AND psc.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${subcontractVendorNameMatch}
+             OR ${subcontractVendorContactMatch}
+             OR ${subcontractTitleMatch}
+             OR ${subcontractScopeMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.vendor_name'))} AS vendor_name,
+                   ${freeTextMatch(probe, sql.ref('o.vendor_contact'))} AS vendor_contact,
+                   ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   ${freeTextMatch(probe, sql.ref('o.scope_summary'))} AS scope_summary`.execute(ctx.trx);
+      add('ludy_projects.project_subcontract.vendor_name', subcontractRows.filter((r) => r.vendor_name).length);
+      add('ludy_projects.project_subcontract.vendor_contact', subcontractRows.filter((r) => r.vendor_contact).length);
+      add('ludy_projects.project_subcontract.title', subcontractRows.filter((r) => r.title).length);
+      add('ludy_projects.project_subcontract.scope_summary', subcontractRows.filter((r) => r.scope_summary).length);
+
+      const subcontractCertWorkMatch = freeTextMatch(probe, sql.ref('pscc.work_summary'));
+      const subcontractCertNotesMatch = freeTextMatch(probe, sql.ref('pscc.inspection_notes'));
+      const { rows: subcontractCertRows } = await sql<{
+        work_summary: boolean;
+        inspection_notes: boolean;
+      }>`
+        UPDATE ludy_projects.project_subcontract_cert pscc
+           SET work_summary = CASE
+                                WHEN ${subcontractCertWorkMatch}
+                                  THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pscc.work_summary'), REDACTED_MARK)}, ${PROJECT_SUBCONTRACT_WORK_SUMMARY_MAX}::int)
+                                ELSE pscc.work_summary
+                              END,
+               inspection_notes = CASE
+                                    WHEN ${subcontractCertNotesMatch}
+                                      THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pscc.inspection_notes'), REDACTED_MARK)}, ${PROJECT_SUBCONTRACT_INSPECTION_NOTES_MAX}::int)
+                                    ELSE pscc.inspection_notes
+                                  END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_subcontract_cert o
+         WHERE o.org_id = pscc.org_id AND o.id = pscc.id AND pscc.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${subcontractCertWorkMatch}
+             OR ${subcontractCertNotesMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.work_summary'))} AS work_summary,
+                   ${freeTextMatch(probe, sql.ref('o.inspection_notes'))} AS inspection_notes`.execute(ctx.trx);
+      add('ludy_projects.project_subcontract_cert.work_summary', subcontractCertRows.filter((r) => r.work_summary).length);
+      add('ludy_projects.project_subcontract_cert.inspection_notes', subcontractCertRows.filter((r) => r.inspection_notes).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
