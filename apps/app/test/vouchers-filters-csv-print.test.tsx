@@ -611,7 +611,7 @@ describe('Global non-VND voucher print amount-in-words (#12345)', () => {
     expect(englishAmountInWords('1000000000000000000', 'USD')).toBeNull();
   });
 
-  it('VoucherPrintPage renders English currency words without đồng for Global USD/EUR/SGD and keeps VN VND unchanged + 44px toolbar', () => {
+  it('VoucherPrintPage renders English currency words without đồng for Global USD/EUR/SGD and keeps VN VND unchanged + 44px toolbar', async () => {
     const entry = {
       id: '0190a000-0000-7000-8000-0000000000b1',
       lines: [
@@ -662,6 +662,33 @@ describe('Global non-VND voucher print amount-in-words (#12345)', () => {
 
     const vnHtml = renderStatic(<VoucherPrintPage />, 'vi', 'VND');
     expect(vnHtml).toContain('Một triệu năm trăm nghìn đồng chẵn');
+
+    // Failed or mismatched org.get must never fall back to VND/đồng or show an active Print button.
+    testState.qc.clear();
+    testState.slug = 'global-co';
+    testState.qc.setQueryData(['vouchers', 'get', { id: testState.voucherId }], testState.printVoucher);
+    testState.qc.setQueryData(['journal', 'get', { id: entry.id }], entry);
+    testState.qc.setQueryData(['legalEntities', 'list'], [ENTITY_1]);
+    testState.qc.setQueryData(['org', 'get'], { slug: 'other-org', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' });
+    const mismatchedHtml = renderStatic(<VoucherPrintPage />, 'en', 'USD');
+    expect(mismatchedHtml).not.toContain('data-testid="voucher-print"');
+    expect(mismatchedHtml).not.toContain(en.vouchers.print.button);
+    expect(mismatchedHtml).not.toMatch(/đồng/i);
+
+    // Rejected org.get renders error and never renders paper or Print button.
+    testState.qc.clear();
+    testState.qc.setQueryData(['vouchers', 'get', { id: testState.voucherId }], testState.printVoucher);
+    testState.qc.setQueryData(['journal', 'get', { id: entry.id }], entry);
+    testState.qc.setQueryData(['legalEntities', 'list'], [ENTITY_1]);
+    await testState.qc.prefetchQuery({
+      queryKey: ['org', 'get'],
+      queryFn: () => Promise.reject(new Error('org lookup failed')),
+    });
+    const failedOrgHtml = renderStatic(<VoucherPrintPage />, 'en', 'USD');
+    expect(failedOrgHtml).toContain('org lookup failed');
+    expect(failedOrgHtml).not.toContain('data-testid="voucher-print"');
+    expect(failedOrgHtml).not.toContain(en.vouchers.print.button);
+    expect(failedOrgHtml).not.toMatch(/đồng/i);
   });
 });
 

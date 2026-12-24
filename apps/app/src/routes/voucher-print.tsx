@@ -48,6 +48,8 @@ export function VoucherPrintPage() {
 
   if (voucher.isLoading || org.isLoading || (org.data !== undefined && !orgMatchesSlug)) return <RowsSkeleton />;
   if (voucher.error) return <ErrorText>{errorMessage(voucher.error)}</ErrorText>;
+  if (org.error) return <ErrorText>{errorMessage(org.error)}</ErrorText>;
+  if (!org.data) return <RowsSkeleton />;
   const back = (
     <Link
       to="/$slug/vouchers"
