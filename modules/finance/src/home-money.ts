@@ -6,15 +6,81 @@
 // with no figure, so the screen shows no tile and learns nothing of the books.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { zFinanceHomeMoneyInput, type FinanceHomeMoney } from '@ludy/kernel-contract';
+import {
+  HOME_MONEY_BANK_ACCOUNTS_MAX,
+  isInternationalRegime,
+  zFinanceHomeMoneyInput,
+  type AccountingRegime,
+  type FinanceHomeMoney,
+  type InternationalAccountingRegime,
+} from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
-import { buildHomeMoney, canSeeMoneyTotals, HOME_MONEY_PREFIXES, MONEY_PERMISSIONS } from './domain/home-money.ts';
+import { orgBookCurrency } from './book-currency.ts';
+import { accountFor } from './domain/account-map.ts';
+import { BANK_ACCOUNT_PREFIX, buildHomeMoney, canSeeMoneyTotals, HOME_MONEY_PREFIXES, MONEY_PERMISSIONS, type HomeMoneyFigures } from './domain/home-money.ts';
+import { buildInternationalBalanceSheet, trialBalanceFromEntries } from './domain/intl-reports.ts';
+import { canonical } from './domain/money.ts';
+import type { ReportEntry } from './domain/tt133-reports.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { asEntries, balances, type BalanceRow } from './statements.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+
+/** Account prefixes for the Home money tiles (bank, receivables, payables) by active regime. */
+export function homeMoneyPrefixesFor(regime: AccountingRegime): readonly string[] {
+  if (isInternationalRegime(regime)) {
+    return [
+      accountFor(regime, 'bank_account'),
+      accountFor(regime, 'accounts_receivable'),
+      accountFor(regime, 'accounts_payable'),
+    ];
+  }
+  return HOME_MONEY_PREFIXES;
+}
+
+/** Bank account prefix for Home money tiles by active regime ('1010' for Global, '112' for VN). */
+export function bankAccountPrefixFor(regime: AccountingRegime): string {
+  return isInternationalRegime(regime) ? accountFor(regime, 'bank_account') : BANK_ACCOUNT_PREFIX;
+}
+
+/** Pure Home money tile builder for international regimes (US GAAP, UK GAAP, IFRS for SMEs). */
+export function buildIntlHomeMoney(
+  regime: InternationalAccountingRegime,
+  entries: ReportEntry[],
+  legalEntityId: string,
+  asOf: string,
+  names: ReadonlyMap<string, string>,
+  bookCurrency = 'USD',
+): HomeMoneyFigures {
+  const bs = buildInternationalBalanceSheet(
+    regime,
+    trialBalanceFromEntries(entries, { legalEntityId, asOf, bookCurrency }),
+    { currency: bookCurrency },
+  );
+  const receivables = canonical(money(bs.currentAssets.lines.find((l) => l.key === 'accounts_receivable')?.amount ?? '0'));
+  const payables = canonical(money(bs.currentLiabilities.lines.find((l) => l.key === 'accounts_payable')?.amount ?? '0'));
+
+  const bankPrefix = accountFor(regime, 'bank_account');
+  const perAccount = new Map<string, ReturnType<typeof money>>();
+  for (const entry of entries) {
+    if (entry.entryDate > asOf || entry.legalEntityId !== legalEntityId) continue;
+    for (const l of entry.lines) {
+      if (!l.accountCode.startsWith(bankPrefix)) continue;
+      perAccount.set(l.accountCode, (perAccount.get(l.accountCode) ?? money(0)).plus(money(l.debit)).minus(money(l.credit)));
+    }
+  }
+  const held = [...perAccount].filter(([, balance]) => !balance.isZero());
+  const total = held.reduce((sum, [, balance]) => sum.plus(balance), money(0));
+  const listed = held
+    .sort((a, b) => b[1].abs().comparedTo(a[1].abs()) || a[0].localeCompare(b[0]))
+    .slice(0, HOME_MONEY_BANK_ACCOUNTS_MAX)
+    .map(([code, balance]) => ({ code, name: names.get(code) ?? null, balance: canonical(balance) }));
+  return { receivables, payables, bank: canonical(total), bankAccounts: listed, bankAccountCount: held.length };
+}
 
 // The member's finance permissions and role keys (the assignments of this user, read inside the member's legal-entity scope).
 async function financeStanding(ctx: QueryContext, userId: string): Promise<{ permissions: Set<string>; roleKeys: Set<string> }> {
@@ -39,14 +105,22 @@ export async function financeHomeMoney(ctx: QueryContext, input: { asOf?: string
     throw error;
   }
   const asOf = input.asOf ?? (await databaseToday(ctx.trx));
-  const rows = await balances(ctx, entity, null, asOf, false, HOME_MONEY_PREFIXES)
+  const [eff, bookCurrency] = await Promise.all([
+    effectiveBooksRegime(ctx, entity, asOf),
+    orgBookCurrency(ctx),
+  ]);
+  const rows = await balances(ctx, entity, null, asOf, false, homeMoneyPrefixesFor(eff.regime), undefined, eff.regime)
     .orderBy('account_code')
     .execute();
-  const entries = asEntries(rows as BalanceRow[], asOf, entity);
-  const bankCodes = [...new Set(entries.flatMap((e) => e.lines.map((l) => l.accountCode)).filter((code) => code.startsWith('112')))];
-  const chart = await chartAccounts(ctx, bankCodes);
+  const entries = asEntries(rows as BalanceRow[], asOf, entity, bookCurrency);
+  const bankPrefix = bankAccountPrefixFor(eff.regime);
+  const bankCodes = [...new Set(entries.flatMap((e) => e.lines.map((l) => l.accountCode)).filter((code) => code.startsWith(bankPrefix)))];
+  const chart = await chartAccounts(ctx, bankCodes, { legalEntityId: entity, date: asOf });
   const names = new Map([...chart.values()].map((a) => [a.code, a.name]));
-  return { available: true, asOf, ...buildHomeMoney(entries, entity, asOf, names) };
+  const figures = isInternationalRegime(eff.regime)
+    ? buildIntlHomeMoney(eff.regime, entries, entity, asOf, names, bookCurrency)
+    : buildHomeMoney(entries, entity, asOf, names);
+  return { available: true, asOf, ...figures };
 }
 
 export const financeHomeMoneyQuery = defineQuery({
