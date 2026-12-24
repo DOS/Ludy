@@ -217,11 +217,7 @@ const PENDING_TABLES = new Set<string>([
   // #12507 (Wave G3, graduated from Step 0 #12529): ludy_crm.customer_referral_code, ludy_crm.referral_conversion, and ludy_crm.referral_program graduated to active RLS checks.
   // #12506 (Wave G2, Step 0): customer prepaid service package table (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.customer_service_pack',
-  // #12509 (Wave G5, Step 0): CRM Customer-Group / Loyalty-Tier Price Lists and Multi-Line Combo Bundles (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
-  'ludy_crm.item_bundle',
-  'ludy_crm.item_bundle_line',
-  'ludy_crm.price_list',
-  'ludy_crm.price_list_item',
+  // #12509 (Wave G5, graduated from Step 0 #12527): ludy_crm.item_bundle, ludy_crm.item_bundle_line, ludy_crm.price_list, and ludy_crm.price_list_item graduated to active RLS checks.
   // #12506 (Wave G2, Step 0): prepaid service package template and append-only session credit ledger (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
   'ludy_crm.service_pack_template',
   'ludy_crm.session_credit_ledger',

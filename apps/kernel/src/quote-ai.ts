@@ -10,9 +10,15 @@
 // call fails or its answer is refused, the answer names the state (`ai`) and gives nothing to apply, so the editor works as it does with AI off. A failure is named, never quoted: neither the customer's
 // words nor the model's answer is logged.
 import { AiBudgetExhaustedError, type InboxReader, type QuoteSuggestRequest } from '@ludy/agent';
-import type { DealMinutes, QuoteSuggestInput, QuoteSuggested } from '@ludy/kernel-contract';
+import { CURRENCY_MINOR_UNITS, type DealMinutes, type QuoteSuggestInput, type QuoteSuggested } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
-import type { QuoteSuggestSource } from '@ludy/mod-crm';
+import {
+  matchSuggestedBundles,
+  normalizePriceItemKey,
+  resolveCustomerUnitPrice,
+  type QuoteSuggestSource,
+} from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface QuoteAi {
@@ -52,8 +58,151 @@ export async function suggestQuoteForDeal(runtime: Runtime, ai: QuoteAi, orgId: 
   return suggestQuoteLines(ai, orgId, actor.userId, source, () => minutesOfDeal(runtime, orgId, actor, input.dealId));
 }
 
+function applyPriceListToQuoteLines(
+  source: QuoteSuggestSource,
+  lines: QuoteSuggested['lines'],
+): QuoteSuggested['lines'] {
+  const active = source.activePriceList;
+  if (!active || !active.priceList || lines.length === 0) return lines;
+  const minorUnits = CURRENCY_MINOR_UNITS[(source.currency ?? 'VND').trim().toUpperCase()] ?? 0;
+  const normalizeUnit = (value: string | null | undefined): string =>
+    value ? value.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ') : '';
+  type PresetEntry = { id: string | null; unitPrice: string; unit: string | null };
+  const presetsByKey = new Map<string, PresetEntry[]>();
+  const addPreset = (key: string, entry: PresetEntry) => {
+    if (!key) return;
+    const list = presetsByKey.get(key) ?? [];
+    list.push(entry);
+    presetsByKey.set(key, list);
+  };
+  for (const preset of source.presets ?? []) {
+    const entry: PresetEntry = { id: preset.id ?? null, unitPrice: preset.unitPrice, unit: preset.unit ?? null };
+    addPreset(normalizePriceItemKey(preset.description), entry);
+    addPreset(normalizePriceItemKey(preset.name), entry);
+  }
+  const matchPresetForLine = (description: string, lineUnit: string | null | undefined): PresetEntry | null => {
+    const candidates = presetsByKey.get(normalizePriceItemKey(description));
+    if (!candidates || candidates.length === 0) return null;
+    const wantUnit = normalizeUnit(lineUnit);
+    if (wantUnit) {
+      const exact = candidates.find((c) => normalizeUnit(c.unit) === wantUnit);
+      if (exact) return exact;
+      // Never match a preset whose unit conflicts with the line's unit (e.g. "chai" vs "thùng").
+      return candidates.find((c) => normalizeUnit(c.unit) === '') ?? null;
+    }
+    return candidates[0] ?? null;
+  };
+
+  return lines.map((line) => {
+    const matchedPreset = matchPresetForLine(line.description, line.unit);
+    const matchedPresetId = matchedPreset?.id ?? null;
+    // Only use an undiscounted catalog/preset price as the percentage-discount base so we never compound-discount
+    // an earlier quote/order price or compute a fake floor from a customer's message price.
+    const catalogBasePrice = matchedPreset?.unitPrice ?? (line.priceFrom === 'preset' ? line.unitPrice : null);
+    const isMessageManualPrice = line.priceFrom === 'message' && line.unitPrice !== null;
+    const isPriorOrDealPrice = (line.priceFrom === 'earlier' || line.priceFrom === 'deal') && line.unitPrice !== null;
+    const resolved = resolveCustomerUnitPrice({
+      priceList: active.priceList,
+      items: active.items,
+      minorUnits,
+      line: {
+        stockItemId: line.stockItemId ?? null,
+        quotePresetId: matchedPresetId,
+        description: line.description,
+        unit: line.unit ?? null,
+        quantity: line.quantity,
+        baseUnitPrice: catalogBasePrice,
+        manualUnitPrice: isMessageManualPrice || isPriorOrDealPrice ? line.unitPrice : null,
+      },
+    });
+    if (isMessageManualPrice) {
+      if (resolved.floorUnitPrice !== null || resolved.matchedMinQuantity !== null) {
+        return {
+          ...line,
+          floorUnitPrice: resolved.floorUnitPrice,
+          belowFloor: resolved.belowFloor,
+          matchedMinQuantity: resolved.matchedMinQuantity,
+        };
+      }
+      return line;
+    }
+    if (isPriorOrDealPrice) {
+      // Only override an earlier/deal price when a fixed price-list rule applies, or when an undiscounted preset base exists.
+      if (
+        resolved.resolvedUnitPrice !== null &&
+        (resolved.appliedRule === 'item_fixed' ||
+          (catalogBasePrice !== null &&
+            resolved.appliedRule !== 'base_default' &&
+            resolved.appliedRule !== 'none'))
+      ) {
+        return {
+          ...line,
+          unitPrice: resolved.resolvedUnitPrice,
+          priceFrom: 'price_list',
+          floorUnitPrice: resolved.floorUnitPrice,
+          belowFloor:
+            resolved.floorUnitPrice !== null &&
+            money(resolved.resolvedUnitPrice).lt(money(resolved.floorUnitPrice)),
+          matchedMinQuantity: resolved.matchedMinQuantity,
+        };
+      }
+      if (resolved.floorUnitPrice !== null || resolved.matchedMinQuantity !== null) {
+        return {
+          ...line,
+          floorUnitPrice: resolved.floorUnitPrice,
+          belowFloor: resolved.belowFloor,
+          matchedMinQuantity: resolved.matchedMinQuantity,
+        };
+      }
+      return line;
+    }
+    if (
+      resolved.resolvedUnitPrice !== null &&
+      resolved.appliedRule !== 'base_default' &&
+      resolved.appliedRule !== 'none'
+    ) {
+      return {
+        ...line,
+        unitPrice: resolved.resolvedUnitPrice,
+        priceFrom: 'price_list',
+        floorUnitPrice: resolved.floorUnitPrice,
+        belowFloor:
+          resolved.floorUnitPrice !== null &&
+          money(resolved.resolvedUnitPrice).lt(money(resolved.floorUnitPrice)),
+        matchedMinQuantity: resolved.matchedMinQuantity,
+      };
+    }
+    if (resolved.floorUnitPrice !== null || resolved.matchedMinQuantity !== null) {
+      return {
+        ...line,
+        floorUnitPrice: resolved.floorUnitPrice,
+        belowFloor: resolved.belowFloor,
+        matchedMinQuantity: resolved.matchedMinQuantity,
+      };
+    }
+    return line;
+  });
+}
+
 export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: string, source: QuoteSuggestSource, readMinutes?: () => Promise<readonly string[]>): Promise<QuoteSuggested> {
-  const answer = (state: QuoteSuggested['ai'], lines: QuoteSuggested['lines'] = []): QuoteSuggested => ({ ai: state, lines });
+  const appliedPriceList =
+    source.activePriceList && source.activePriceList.info.source !== 'default'
+      ? source.activePriceList.info
+      : null;
+  const baseSuggestedBundles =
+    source.wordsAllowed && source.activeBundles && source.activeBundles.length > 0
+      ? matchSuggestedBundles(source.messages, source.activeBundles)
+      : [];
+  const answer = (
+    state: QuoteSuggested['ai'],
+    lines: QuoteSuggested['lines'] = [],
+    suggestedBundles = baseSuggestedBundles,
+  ): QuoteSuggested => ({
+    ai: state,
+    lines,
+    ...(appliedPriceList ? { appliedPriceList } : {}),
+    ...(suggestedBundles.length > 0 ? { suggestedBundles } : {}),
+  });
   const ask = ai.reader?.quoteLines;
   if (!ask) return answer('off');
   // The org's switch comes first: with it off no word of a customer is read, so none reaches the model.
@@ -72,6 +221,10 @@ export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: stri
       ticket.refund?.();
       return answer('no_text');
     }
+    const suggestedBundlesWithMinutes =
+      source.activeBundles && source.activeBundles.length > 0
+        ? matchSuggestedBundles([...source.messages, ...minutes], source.activeBundles)
+        : baseSuggestedBundles;
     const request: QuoteSuggestRequest = {
       dealTitle: source.dealTitle,
       dealAmount: source.dealAmount,
@@ -89,9 +242,9 @@ export async function suggestQuoteLines(ai: QuoteAi, orgId: string, userId: stri
     const result = await ask(request);
     if (result.kind === 'none') {
       console.error(`[quote-ai] suggestion refused: ${result.code}`);
-      return answer('refused');
+      return answer('refused', [], suggestedBundlesWithMinutes);
     }
-    return answer('used', result.lines);
+    return answer('used', applyPriceListToQuoteLines(source, result.lines), suggestedBundlesWithMinutes);
   } catch (error: unknown) {
     if (!asked) ticket.refund?.();
     if (error instanceof AiBudgetExhaustedError) return answer('budget');

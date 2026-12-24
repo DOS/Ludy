@@ -40,13 +40,16 @@ export const crmManifest = defineModule({
       event_type: columns(['org_id', 'id', 'slug', 'title', 'description', 'duration_min', 'buffer_before_min', 'buffer_after_min', 'min_notice_min', 'horizon_days', 'daily_limit', 'location_kind', 'location_value', 'host_user_id', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at', 'assignment', 'co_host_user_ids', 'due_back_days', 'deposit_required', 'deposit_amount', 'deposit_currency', 'deposit_hold_minutes']),
       import_batch: columns(['org_id', 'id', 'status', 'on_duplicate', 'total_rows', 'new_rows', 'duplicate_rows', 'conflict_rows', 'invalid_rows', 'created_rows', 'updated_rows', 'new_companies', 'created_companies', 'linked_rows', 'created_by', 'created_at', 'decided_at'], { filename: 'pii' }),
       import_row: columns(['org_id', 'id', 'batch_id', 'row_no', 'kind', 'outcome', 'reason', 'match_party_id', 'company_state', 'company_party_id'], { name: 'pii', company_name: 'pii', tax_code: 'national_id_if_individual', address: 'contact', email: 'contact', phone: 'contact', custom_fields: 'pii' }),
-      // Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5): manual_override_reason is free text (pii) for PDPL find/erase coverage; tier names/thresholds/LTV figures are internal.
-      loyalty_tier: columns(['org_id', 'id', 'code', 'name', 'min_spend', 'currency', 'window_mode', 'accent_color', 'position', 'created_by', 'created_at', 'updated_by', 'updated_at']),
+      // Multi-line combo bundles and component lines (#12509, Wave G5): org-configured catalog templates, no personal data.
+      item_bundle: columns(['org_id', 'id', 'code', 'name', 'description', 'currency', 'pricing_mode', 'bundle_price', 'discount_percent', 'status', 'created_by', 'created_at', 'updated_by', 'updated_at']),
+      item_bundle_line: columns(['org_id', 'id', 'bundle_id', 'line_no', 'stock_item_id', 'quote_preset_id', 'description', 'unit', 'quantity', 'unit_price', 'vat_rate', 'created_at', 'updated_at']),
+      // Customer loyalty tiers and per-party repeat-buyer LTV projection (#12391, Wave F5; optional price_list_id #12509, Wave G5): manual_override_reason is free text (pii) for PDPL find/erase coverage; tier names/thresholds/LTV figures are internal.
+      loyalty_tier: columns(['org_id', 'id', 'code', 'name', 'min_spend', 'currency', 'window_mode', 'accent_color', 'position', 'price_list_id', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       order_zns_template: columns(['org_id', 'id', 'notice_type', 'enabled', 'template_id', 'template_name', 'template_preview', 'param_map', 'unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       party_attention_seen: columns(['org_id', 'id', 'user_id', 'party_id', 'kind', 'target_id', 'seen_event_at', 'seen_at']),
       party_loyalty: columns(['org_id', 'id', 'party_id', 'currency', 'ltv_total', 'window_spend', 'order_count', 'window_order_count', 'last_order_at', 'computed_tier_id', 'computed_tier_code', 'manual_tier_id', 'effective_tier_id', 'effective_tier_code', 'previous_tier_code', 'tier_upgraded_at', 'computed_at', 'updated_by', 'updated_at'], { manual_override_reason: 'pii' }),
-      // Target Accounts, Contact Lifecycle Stage, Tags & Soft Archive (#9551 Slice 2, #11198): free-text target_notes and tags are pii; stage/tier/owner/archive timestamps are internal.
-      party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'updated_by', 'created_at', 'updated_at', 'archived_at', 'archived_by'], { target_notes: 'pii', tags: 'pii' }),
+      // Target Accounts, Contact Lifecycle Stage, Tags & Soft Archive (#9551 Slice 2, #11198; optional price_list_id #12509): free-text target_notes and tags are pii; stage/tier/owner/archive timestamps and price_list_id are internal.
+      party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'price_list_id', 'updated_by', 'created_at', 'updated_at', 'archived_at', 'archived_by'], { target_notes: 'pii', tags: 'pii' }),
       party_whatsapp_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       party_zns_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       pipeline: columns(['org_id', 'id', 'name', 'is_default', 'position', 'archived_at', 'created_at', 'updated_at']),
@@ -54,6 +57,9 @@ export const crmManifest = defineModule({
       // Wake-driven Dy pre-meeting brief drafts for upcoming confirmed customer bookings and org-visible CRM-linked meetings (#9751):
       // summary, points, and facts may carry customer deal context and are classified pii for PDPL find/erase coverage.
       pre_meeting_brief: columns(['org_id', 'id', 'target_kind', 'target_id', 'target_starts_at', 'party_id', 'deal_id', 'status', 'origin', 'tainted', 'quiet_days', 'quiet_threshold_days', 'decided_by', 'decided_at', 'expires_at', 'created_at', 'updated_at'], { summary: 'pii', points: 'pii', facts: 'pii' }),
+      // Customer-group and loyalty-tier price lists with per-item overrides and min-quantity breaks (#12509, Wave G5): org-configured catalog pricing, no personal data.
+      price_list: columns(['org_id', 'id', 'code', 'name', 'description', 'currency', 'default_discount_percent', 'status', 'created_by', 'created_at', 'updated_by', 'updated_at']),
+      price_list_item: columns(['org_id', 'id', 'price_list_id', 'target_kind', 'stock_item_id', 'quote_preset_id', 'item_key', 'item_label', 'unit', 'min_quantity', 'pricing_mode', 'fixed_unit_price', 'discount_percent', 'floor_unit_price', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1; #12507 restricted_party_id): org-configured catalog strings and structured redemption accounting, no personal data.
       promo_code: columns(['org_id', 'id', 'code', 'name', 'description', 'discount_kind', 'discount_value', 'currency', 'min_order_amount', 'max_discount_amount', 'starts_at', 'expires_at', 'max_total_uses', 'max_uses_per_party', 'redemption_count', 'status', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'restricted_party_id']),
       promo_redemption: columns(['org_id', 'id', 'promo_code_id', 'target_kind', 'quote_id', 'sales_order_id', 'party_id', 'currency', 'order_subtotal', 'discount_amount', 'status', 'applied_by', 'applied_at', 'released_by', 'released_at', 'release_reason']),
@@ -106,11 +112,13 @@ export const crmManifest = defineModule({
     { type: 'crm.enrichment_connector', table: 'enrichment_connector', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.enrichment_external_proposal', table: 'enrichment_external_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.item_bundle', table: 'item_bundle', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.loyalty_tier', table: 'loyalty_tier', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.party_loyalty', table: 'party_loyalty', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.party_profile', table: 'party_profile', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.pipeline', table: 'pipeline', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.pre_meeting_brief', table: 'pre_meeting_brief', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.price_list', table: 'price_list', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.promo_code', table: 'promo_code', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote', table: 'quote', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote_preset', table: 'quote_preset', legalEntityScoped: false, audit: 'command' },
