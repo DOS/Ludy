@@ -158,6 +158,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
             <Button
               type="button"
               variant="outline"
+              className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => {
                 request.reset();
                 setIdempotencyKey(crypto.randomUUID());
@@ -169,16 +170,16 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
             >
               {t('another')}
             </Button>
-            <Button type="button" onClick={onClose}>
+            <Button type="button" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose}>
               {root('common.close')}
             </Button>
           </>
         }
       >
-        <Alert>
+        <Alert className="accounting-panel-reveal" role="status" aria-live="polite">
           <AlertDescription>
             {t('created')}{' '}
-            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="inline-flex min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
               {t('viewProposal')}
             </Link>
           </AlertDescription>
@@ -218,16 +219,16 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
       }}
       footer={
         <>
-          <Button type="button" variant="ghost" onClick={onClose} disabled={request.isPending}>
+          <Button type="button" variant="ghost" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose} disabled={request.isPending}>
             {root('common.cancel')}
           </Button>
-          <Button loading={request.isPending} type="submit">
+          <Button loading={request.isPending} type="submit" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
             {t('submit')}
           </Button>
         </>
       }
     >
-      <div className="grid gap-4">
+      <div className="accounting-entry-reveal grid gap-4">
         <div>
           <label className="block text-xs">
             <span className="text-subtle-foreground">{t('description')}</span>
@@ -238,7 +239,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t('descriptionPlaceholder')}
-              className="mt-1 w-full"
+              className="mt-1 w-full min-h-11 md:min-h-8 pointer-coarse:min-h-11"
             />
           </label>
           <FieldError id={descriptionId} className="mt-1">
@@ -247,7 +248,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
         </div>
         <label className="block text-xs sm:w-48">
           <span className="text-subtle-foreground">{t('date')}</span>
-          <DateInput required value={date} onChange={setDate} className="mt-1 w-full" />
+          <DateInput required value={date} onChange={setDate} className="mt-1 w-full" inputClassName="min-h-11 md:min-h-8 pointer-coarse:min-h-11" />
         </label>
       </div>
 
@@ -263,7 +264,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
             return (
               <Fragment key={l.key}>
                 <div className="grid gap-2 rounded-md border border-border p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                  <NativeSelect aria-label={t('lineAccount', { line })} className="w-full" value={account(l)} onChange={(e) => setLine(l.key, { account: e.target.value })}>
+                  <NativeSelect aria-label={t('lineAccount', { line })} className="w-full min-h-11 md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={account(l)} onChange={(e) => setLine(l.key, { account: e.target.value })}>
                     {pickableAccounts(chart, account(l)).map((a) => (
                       <NativeSelectOption key={a.code} value={a.code}>
                         {accountLabel(a)}
@@ -273,7 +274,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                   <PartyCombobox
                     value={l.partyId}
                     noneLabel={needsParty(account(l), chartRegime) ? t('chooseParty') : t('noParty')}
-                    inputProps={{ ...linked(lineProblem === 'party'), 'aria-label': t('lineParty', { line }) }}
+                    inputProps={{ ...linked(lineProblem === 'party'), 'aria-label': t('lineParty', { line }), className: 'min-h-11 md:min-h-8 pointer-coarse:min-h-11' }}
                     onChange={(partyId) => setLine(l.key, { partyId })}
                   />
                   <AmountInput
@@ -287,7 +288,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                       check(l.key, false);
                     }}
                     onBlur={(e) => e.target.value.trim() && check(l.key, true)}
-                    className="w-full text-right tabular-nums"
+                    className="w-full min-h-11 text-right tabular-nums md:min-h-8 pointer-coarse:min-h-11"
                   />
                   <AmountInput
                     {...linked(amountInvalid)}
@@ -300,24 +301,25 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                       check(l.key, false);
                     }}
                     onBlur={(e) => e.target.value.trim() && check(l.key, true)}
-                    className="w-full text-right tabular-nums"
+                    className="w-full min-h-11 text-right tabular-nums md:min-h-8 pointer-coarse:min-h-11"
                   />
                   {details && (
-                    <div className="sm:col-span-3">
-                    <Input
-                      maxLength={300}
-                      aria-label={t('lineMemo', { line })}
-                      placeholder={t('memoPlaceholder')}
-                      value={l.memo}
-                      onChange={(e) => setLine(l.key, { memo: e.target.value })}
-                      className="w-full"
-                    />
+                    <div className="accounting-panel-reveal sm:col-span-3">
+                      <Input
+                        maxLength={300}
+                        aria-label={t('lineMemo', { line })}
+                        placeholder={t('memoPlaceholder')}
+                        value={l.memo}
+                        onChange={(e) => setLine(l.key, { memo: e.target.value })}
+                        className="w-full min-h-11 md:min-h-8 pointer-coarse:min-h-11"
+                      />
                     </div>
                   )}
                   <div className="order-last flex justify-end sm:order-none sm:col-start-3 sm:row-start-1">
                     <Button
                       type="button"
                       variant="ghost"
+                      className="min-h-11 min-w-11 md:min-h-8 md:min-w-8 pointer-coarse:min-h-11 pointer-coarse:min-w-11 focus-visible:ring-2 focus-visible:ring-ring"
                       disabled={lines.length <= 2}
                       aria-label={t('removeLine', { line })}
                       onClick={() => setLines((current) => current.filter((x) => x.key !== l.key))}
@@ -332,10 +334,10 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
           })}
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <Button type="button" variant="outline" disabled={lines.length >= JOURNAL_VOUCHER_MAX_LINES} onClick={() => setLines((current) => [...current, newLine(locale)])}>
+          <Button type="button" variant="outline" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" disabled={lines.length >= JOURNAL_VOUCHER_MAX_LINES} onClick={() => setLines((current) => [...current, newLine(locale)])}>
             {t('addLine')}
           </Button>
-          <p className="text-sm font-medium text-foreground tabular-nums">
+          <p role="status" aria-live="polite" data-testid="journal-voucher-live-totals" className="text-sm font-medium text-foreground tabular-nums">
             {t('totals', { debit: f.money(totals.debit, bookCurrency), credit: f.money(totals.credit, bookCurrency) })}
           </p>
         </div>
@@ -345,14 +347,22 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
 
       {!details && (
         <div>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setDetails(true)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 md:min-h-8 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setDetails(true)}>
             {t('moreDetails')}
           </Button>
         </div>
       )}
 
-      {formLevel && <ErrorText>{t(`formProblems.${formLevel}`)}</ErrorText>}
-      {request.error && <ErrorText>{refused ? t(`problems.${refused}`) : errorMessage(request.error)}</ErrorText>}
+      {formLevel && (
+        <div className="accounting-panel-reveal">
+          <ErrorText>{t(`formProblems.${formLevel}`)}</ErrorText>
+        </div>
+      )}
+      {request.error && (
+        <div className="accounting-panel-reveal">
+          <ErrorText>{refused ? t(`problems.${refused}`) : errorMessage(request.error)}</ErrorText>
+        </div>
+      )}
     </FormPanel>
   );
 }
