@@ -144,6 +144,7 @@ const {
   canExportTaxAuditDossier,
   computeTaxAuditDossierPreviewDigest,
   computeTbRollForwardKpis,
+  formatSignedMoneyDelta,
   formatSignedVndDelta,
   resolveDossierPeriod,
   sanitizeDossierDisplayText,
@@ -633,6 +634,11 @@ describe('TbSupportingDossierPanel pure helpers (#11097)', () => {
     expect(formatSignedVndDelta('-4000000', 'vi')).toMatch(/^-4[.,\s]000[.,\s]000/);
     expect(formatSignedVndDelta('0', 'vi')).not.toMatch(/^[+-]/);
 
+    expect(formatSignedMoneyDelta('1250.50', 'en', 'USD')).toMatch(/^\+(?:US)?\$1,250\.50$/);
+    expect(formatSignedMoneyDelta('-320.25', 'en', 'USD')).toMatch(/^-(?:US)?\$320\.25$/);
+    expect(formatSignedMoneyDelta('0', 'en', 'USD')).toMatch(/^(?:US)?\$0\.00$/);
+    expect(formatSignedMoneyDelta('999.99', 'en', 'GBP')).toBe('+£999.99');
+
     expect(sanitizeDossierDisplayText(`doc:${RAW_LEAK_UUID}`, '#')).toBe('#');
     expect(sanitizeDossierDisplayText(`Công ty ABC (${RAW_LEAK_UUID})`, '#')).toBe('Công ty ABC');
     expect(sanitizeDossierDisplayText('   ', '#')).toBe('#');
@@ -1067,5 +1073,428 @@ describe('TbSupportingDossierPanel rendering & interactions (#11097)', () => {
     );
     expect(html).toContain('data-ai-mode="fallback"');
     expect(html).not.toContain('STALE_AI_READINESS_WHILE_UNKNOWN');
+  });
+});
+
+const SAMPLE_GLOBAL_ROLL_FORWARD: TbSupportingRollForwardOut = {
+  month: '2026-10',
+  priorMonth: '2026-09',
+  legalEntityId: ENTITY_ID,
+  asOfDate: '2026-10-31',
+  regime: 'us_gaap',
+  bookCurrency: 'USD',
+  summary: {
+    trackedAccountCount: 7,
+    completeCount: 1,
+    carriedForwardCount: 2,
+    needsEvidenceCount: 1,
+    needsNewEvidenceCount: 1,
+    partialSettlementCheckCount: 1,
+    settledCount: 1,
+    noBalanceCount: 0,
+    attentionRequiredCount: 3,
+    totalEvidenceCount: 3,
+  },
+  accounts: [
+    makeAccountRow({
+      accountCode: '131',
+      displayAccountCode: '1100',
+      accountNameVi: 'Phải thu của khách hàng',
+      accountNameEn: 'Accounts Receivable',
+      priorClosingNet: '12500.50',
+      currentClosingNet: '12500.50',
+      deltaNet: '0',
+      balanceChange: 'unchanged',
+      folderStatus: 'carried_forward',
+      originPeriodYm: '2026-08',
+      carriedFromPeriodYm: '2026-09',
+      currentPeriodEvidenceCount: 0,
+      carriedEvidenceCount: 1,
+      totalEvidenceCount: 1,
+      guidanceVi: 'Số dư Tài khoản 1100 không đổi so với kỳ trước.',
+      guidanceEn: 'Account 1100 balance is unchanged from prior period.',
+      evidence: [
+        {
+          id: 'ev-global-1100',
+          source: 'balance_confirmation_request',
+          date: '2026-09-30',
+          periodYm: '2026-09',
+          reference: 'BCR-1100-2026-09-30',
+          summary: 'Balance confirmation: Acme Corp',
+          amount: '12500.50',
+          status: 'confirmed',
+          fileId: null,
+          filename: 'AR_1100_2026-09.pdf',
+          carriedForward: true,
+        },
+      ],
+    }),
+    makeAccountRow({
+      accountCode: '141',
+      displayAccountCode: '1130',
+      accountNameVi: 'Tạm ứng nhân viên',
+      accountNameEn: 'Employee Advances',
+      priorClosingNet: '1000.00',
+      currentClosingNet: '1500.25',
+      deltaNet: '500.25',
+      balanceChange: 'increased',
+      folderStatus: 'needs_new_evidence',
+      guidanceVi: 'Tài khoản 1130 tăng thêm trong kỳ 2026-10.',
+      guidanceEn: 'Account 1130 balance increased in 2026-10.',
+    }),
+    makeAccountRow({
+      accountCode: '242',
+      displayAccountCode: '1300',
+      accountNameVi: 'Chi phí trả trước',
+      accountNameEn: 'Prepaid Expenses',
+      priorClosingNet: '6000.00',
+      currentClosingNet: '5000.00',
+      deltaNet: '-1000.00',
+      balanceChange: 'decreased',
+      folderStatus: 'complete',
+      currentPeriodEvidenceCount: 1,
+      totalEvidenceCount: 1,
+      guidanceVi: 'Tài khoản 1300 giảm số dư trong kỳ 2026-10.',
+      guidanceEn: 'Account 1300 balance decreased in 2026-10.',
+    }),
+    makeAccountRow({
+      accountCode: '244',
+      displayAccountCode: '1350',
+      accountNameVi: 'Tiền đặt cọc, ký quỹ đã trả',
+      accountNameEn: 'Security Deposits Paid',
+      priorClosingNet: '3000.00',
+      currentClosingNet: '3000.00',
+      deltaNet: '0',
+      balanceChange: 'unchanged',
+      folderStatus: 'carried_forward',
+      carriedEvidenceCount: 1,
+      totalEvidenceCount: 1,
+      guidanceVi: 'Tài khoản 1350 kế thừa hợp đồng đặt cọc.',
+      guidanceEn: 'Account 1350 carries forward lease deposit contract.',
+    }),
+    makeAccountRow({
+      accountCode: '331',
+      displayAccountCode: '2000',
+      accountNameVi: 'Phải trả cho người bán',
+      accountNameEn: 'Accounts Payable',
+      normalSide: 'credit',
+      priorClosingNet: '8000.00',
+      currentClosingNet: '5500.75',
+      deltaNet: '-2499.25',
+      balanceChange: 'decreased',
+      folderStatus: 'partial_settlement_check',
+      guidanceVi: 'Tài khoản 2000 giảm một phần trong kỳ 2026-10.',
+      guidanceEn: 'Account 2000 balance decreased partially in 2026-10.',
+    }),
+    makeAccountRow({
+      accountCode: '335',
+      displayAccountCode: '2100',
+      accountNameVi: 'Chi phí phải trả',
+      accountNameEn: 'Accrued Expenses',
+      normalSide: 'credit',
+      priorClosingNet: '0',
+      currentClosingNet: '2200.00',
+      deltaNet: '2200.00',
+      balanceChange: 'new_balance',
+      folderStatus: 'needs_evidence',
+      guidanceVi: 'Tài khoản 2100 phát sinh số dư mới trong kỳ 2026-10.',
+      guidanceEn: 'Account 2100 has a new balance in 2026-10.',
+    }),
+    makeAccountRow({
+      accountCode: '341',
+      displayAccountCode: '2400/2500',
+      accountNameVi: 'Vay ngắn hạn và dài hạn',
+      accountNameEn: 'Short-Term & Long-Term Debt',
+      normalSide: 'credit',
+      priorClosingNet: '45000.00',
+      currentClosingNet: '0',
+      deltaNet: '-45000.00',
+      balanceChange: 'settled_zero',
+      folderStatus: 'settled',
+      guidanceVi: 'Tài khoản 2400/2500 đã tất toán về 0 trong kỳ 2026-10.',
+      guidanceEn: 'Account 2400/2500 was settled to zero in 2026-10.',
+    }),
+  ],
+};
+
+const SAMPLE_GLOBAL_PREVIEW_MONTH: TaxAuditDossierPreviewOut = {
+  ...SAMPLE_PREVIEW_MONTH,
+  regime: 'us_gaap',
+  bookCurrency: 'USD',
+  tbAccountStatuses: [
+    { accountCode: '131', displayAccountCode: '1100', folderStatus: 'carried_forward', balanceChange: 'unchanged', evidenceCount: 1 },
+    { accountCode: '141', displayAccountCode: '1130', folderStatus: 'needs_new_evidence', balanceChange: 'increased', evidenceCount: 0 },
+    { accountCode: '242', displayAccountCode: '1300', folderStatus: 'complete', balanceChange: 'decreased', evidenceCount: 1 },
+    { accountCode: '244', displayAccountCode: '1350', folderStatus: 'carried_forward', balanceChange: 'unchanged', evidenceCount: 1 },
+    { accountCode: '331', displayAccountCode: '2000', folderStatus: 'partial_settlement_check', balanceChange: 'decreased', evidenceCount: 0 },
+    { accountCode: '335', displayAccountCode: '2100', folderStatus: 'needs_evidence', balanceChange: 'new_balance', evidenceCount: 0 },
+    { accountCode: '341', displayAccountCode: '2400/2500', folderStatus: 'settled', balanceChange: 'settled_zero', evidenceCount: 0 },
+  ],
+  missingSourceFindings: [
+    {
+      code: 'NO_BANK_RECONCILIATION',
+      folder: '02_Bank_Reconciliation',
+      periodYm: '2026-10',
+      severity: 'warning',
+      messageVi: 'Kỳ 2026-10 chưa có số dư sao kê ngân hàng (1010) để đối chiếu với sổ cái.',
+      messageEn: 'Period 2026-10 has no imported bank statement running balance (1010) for reconciliation.',
+    },
+  ],
+};
+
+describe('TbSupportingDossierPanel Global pack, currency, slug guard & WCAG 2.5.3 (#12513)', () => {
+  it('renders Global 4-digit codes (1100..2400/2500), USD formatting, international framing, and hides VN Decree 441 / 01/GTGT / TK 112 copy', () => {
+    testState.cache.setQueryData(['org', 'get'], {
+      slug: 'acme-us',
+      role: 'owner',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+      countryCode: 'US',
+    });
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'tbSupportingRollForward', { month: '2026-10', legalEntityId: ENTITY_ID }],
+      SAMPLE_GLOBAL_ROLL_FORWARD,
+    );
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'taxAuditDossierPreview', { scope: 'month', period: '2026-10', legalEntityId: ENTITY_ID }],
+      SAMPLE_GLOBAL_PREVIEW_MONTH,
+    );
+
+    const htmlEn = renderToStaticMarkup(
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+          <TbSupportingDossierPanel
+            slug="acme-us"
+            month="2026-10"
+            legalEntityId={ENTITY_ID}
+            ready={true}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    for (const code of ['1100', '1130', '1300', '1350', '2000', '2100', '2400/2500']) {
+      expect(htmlEn).toContain(code);
+    }
+    expect(htmlEn).not.toContain('TK 131');
+    expect(htmlEn).not.toContain('TK 112');
+    expect(htmlEn).not.toContain('Decree 441');
+    expect(htmlEn).not.toContain('01/GTGT');
+    expect(htmlEn).not.toContain('VAT XML');
+    expect(htmlEn).not.toContain('CIT deductible');
+    expect(htmlEn).toMatch(/(?:US)?\$12,500\.50/);
+    expect(htmlEn).toMatch(/\+(?:US)?\$500\.25/);
+    expect(htmlEn).toMatch(/-(?:US)?\$2,499\.25/);
+    expect(htmlEn).not.toContain('₫');
+    expect(htmlEn).toContain('Export month-end supporting pack (5-folder ZIP)');
+    expect(htmlEn).toContain('Bank account (1010)');
+    expect(htmlEn).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly/i);
+
+    const htmlVi = renderToStaticMarkup(
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="UTC">
+          <TbSupportingDossierPanel
+            slug="acme-us"
+            month="2026-10"
+            legalEntityId={ENTITY_ID}
+            ready={true}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(htmlVi).toContain('2400/2500');
+    expect(htmlVi).not.toContain('TK 131');
+    expect(htmlVi).not.toContain('TK 112');
+    expect(htmlVi).not.toContain('TNDN');
+    expect(htmlVi).not.toContain('tờ khai GTGT');
+    expect(htmlVi).not.toContain('cơ quan thuế');
+    expect(htmlVi).toContain('Xuất bộ hồ sơ chứng từ cuối kỳ (ZIP 5 thư mục)');
+  });
+
+  it('links Global rows using display account codes (including dual 2400 & 2500 GL links), formats evidence in USD, and satisfies WCAG 2.5.3 Label in Name in EN & VI', async () => {
+    const body = domHarness.installScopedDom();
+    testState.cache.setQueryData(['org', 'get'], {
+      slug: 'acme-us',
+      role: 'owner',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+      countryCode: 'US',
+    });
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'tbSupportingRollForward', { month: '2026-10', legalEntityId: ENTITY_ID }],
+      SAMPLE_GLOBAL_ROLL_FORWARD,
+    );
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'taxAuditDossierPreview', { scope: 'month', period: '2026-10', legalEntityId: ENTITY_ID }],
+      SAMPLE_GLOBAL_PREVIEW_MONTH,
+    );
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderLocale = (loc: 'en' | 'vi', currentSlug = 'acme-us', entityId = ENTITY_ID) => (
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale={loc} messages={catalog(loc)} timeZone="UTC">
+          <TbSupportingDossierPanel
+            slug={currentSlug}
+            month="2026-10"
+            legalEntityId={entityId}
+            ready={true}
+          />
+        </IntlProvider>
+      </QueryClientProvider>
+    );
+
+    await act(async () => {
+      root.render(renderLocale('en'));
+    });
+
+    // Check WCAG 2.5.3 Label in Name on every button with aria-label (EN)
+    const assertLabelInName = () => {
+      for (const code of ['131', '141', '242', '244', '331', '335', '341']) {
+        const btn = body.querySelector(`[data-testid="tb-account-toggle-${code}"]`);
+        expect(btn).not.toBeNull();
+        const ariaLabel = btn?.getAttribute('aria-label') ?? '';
+        const visibleText = (btn?.textContent ?? '').replace(/\s+/g, ' ').trim();
+        expect(ariaLabel.startsWith(visibleText), `${code}: "${ariaLabel}" must start with "${visibleText}"`).toBe(true);
+      }
+    };
+    assertLabelInName();
+
+    // Expand 131 (1100) and 341 (2400/2500)
+    await act(async () => {
+      clickFakeNode(body.querySelector('[data-testid="tb-account-toggle-131"]'));
+      clickFakeNode(body.querySelector('[data-testid="tb-account-toggle-341"]'));
+      clickFakeNode(body.querySelector('[data-testid="dossier-include-originals-switch"]'));
+    });
+
+    // Expanded row aria-label still satisfies Label in Name
+    assertLabelInName();
+
+    expect(body.querySelector('[data-testid="tb-evidence-item-131-0"]')?.textContent).toMatch(
+      /(?:US)?\$12,500\.50/,
+    );
+    expect(body.querySelector('[data-testid="tb-evidence-item-131-0"]')?.textContent).not.toContain('₫');
+    expect(body.querySelector('[data-testid="tb-link-131-customers"]')?.textContent).toContain('(1100)');
+    expect(body.querySelector('[data-testid="tb-link-131-ledger"]')?.getAttribute('href')).toBe(
+      '/acme-us/ledger?period=2026-10&report=generalLedger&account=1100',
+    );
+    expect(body.querySelector('[data-testid="tb-link-341-ledger"]')?.getAttribute('href')).toBe(
+      '/acme-us/ledger?period=2026-10&report=generalLedger&account=2400',
+    );
+    expect(body.querySelector('[data-testid="tb-link-341-ledger-2500"]')?.getAttribute('href')).toBe(
+      '/acme-us/ledger?period=2026-10&report=generalLedger&account=2500',
+    );
+    expect(
+      body.querySelector('[data-testid="dossier-include-originals-switch"]')?.getAttribute('aria-checked'),
+    ).toBe('true');
+
+    // Switch to VI and verify Label in Name in VI too
+    await act(async () => {
+      root.render(renderLocale('vi'));
+    });
+    assertLabelInName();
+
+    // Switch org slug to a mismatched org -> fail-closed slug guard hides stale data and resets state
+    await act(async () => {
+      root.render(renderLocale('en', 'different-org'));
+    });
+    expect(body.querySelector('[data-testid="tb-rollforward-table"]')).toBeNull();
+    expect(body.querySelector('[data-testid="dossier-export-btn"]')).toBeNull();
+    expect(body.querySelector('[data-testid="tb-account-details-131"]')).toBeNull();
+    expect(
+      body.querySelector('[data-testid="dossier-include-originals-switch"]')?.getAttribute('aria-checked'),
+    ).toBe('false');
+  });
+
+  it('renders Global zero-state with 1100..2400/2500 codes instead of VN 131..341 codes', () => {
+    testState.cache.setQueryData(['org', 'get'], {
+      slug: 'acme-uk',
+      role: 'owner',
+      localizationPack: 'global',
+      baseCurrency: 'GBP',
+      countryCode: 'GB',
+    });
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'tbSupportingRollForward', { month: '2026-10', legalEntityId: ENTITY_ID }],
+      {
+        ...ZERO_ROLL_FORWARD,
+        regime: 'uk_gaap',
+        bookCurrency: 'GBP',
+      },
+    );
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'taxAuditDossierPreview', { scope: 'month', period: '2026-10', legalEntityId: ENTITY_ID }],
+      {
+        ...SAMPLE_GLOBAL_PREVIEW_MONTH,
+        regime: 'uk_gaap',
+        bookCurrency: 'GBP',
+      },
+    );
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+          <TbSupportingDossierPanel
+            slug="acme-uk"
+            month="2026-10"
+            legalEntityId={ENTITY_ID}
+            ready={true}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toContain('data-testid="tb-rollforward-zero-state"');
+    expect(html).toContain('1100, 1130, 1300, 1350, 2000, 2100, 2400/2500');
+    expect(html).not.toContain('131, 141, 242, 244, 331, 335, 341');
+  });
+
+  it('follows resolved server regime (tt133) over Global localizationPack before configure_global_books() runs (#12513)', () => {
+    testState.cache.setQueryData(['org', 'get'], {
+      slug: 'acme-unconfigured',
+      role: 'owner',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+      countryCode: 'US',
+    });
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'tbSupportingRollForward', { month: '2026-10', legalEntityId: ENTITY_ID }],
+      {
+        ...SAMPLE_ROLL_FORWARD,
+        regime: 'tt133',
+        bookCurrency: 'USD',
+      },
+    );
+    testState.cache.setQueryData(
+      ['financeMonthEnd', 'taxAuditDossierPreview', { scope: 'month', period: '2026-10', legalEntityId: ENTITY_ID }],
+      {
+        ...SAMPLE_PREVIEW_MONTH,
+        regime: 'tt133',
+        bookCurrency: 'USD',
+      },
+    );
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={testState.cache}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+          <TbSupportingDossierPanel
+            slug="acme-unconfigured"
+            month="2026-10"
+            legalEntityId={ENTITY_ID}
+            ready={true}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    // Server returned tt133 -> stays aligned with 131..341 / TK 112 / Tax-Audit Dossier framing
+    expect(html).toContain('TK 131');
+    expect(html).toContain('Export tax-audit dossier (5-folder ZIP)');
+    expect(html).not.toContain('Export month-end supporting pack (5-folder ZIP)');
+    expect(html).not.toContain('Bank account (1010)');
   });
 });

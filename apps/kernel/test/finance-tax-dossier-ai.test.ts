@@ -303,4 +303,49 @@ describe('finance-tax-dossier-ai (#11096)', () => {
     expect(refusedOut.ai).toBe('failed');
     expect(refusedOut.fallback).toBe(true);
   });
+
+  it('propagates Global regime and displayAccountCodes into readiness facts and Global fallback (#12513)', async () => {
+    const globalPreview: TaxAuditDossierPreviewOut = {
+      ...SAMPLE_PREVIEW,
+      regime: 'us_gaap',
+      bookCurrency: 'USD',
+      tbAccountStatuses: [
+        { accountCode: '131', displayAccountCode: '1100', folderStatus: 'carried_forward', balanceChange: 'unchanged', evidenceCount: 1 },
+        { accountCode: '141', displayAccountCode: '1130', folderStatus: 'settled', balanceChange: 'settled_zero', evidenceCount: 0 },
+        { accountCode: '242', displayAccountCode: '1300', folderStatus: 'complete', balanceChange: 'decreased', evidenceCount: 2 },
+        { accountCode: '244', displayAccountCode: '1350', folderStatus: 'no_balance', balanceChange: 'unchanged', evidenceCount: 0 },
+        { accountCode: '331', displayAccountCode: '2000', folderStatus: 'partial_settlement_check', balanceChange: 'decreased', evidenceCount: 1 },
+        { accountCode: '335', displayAccountCode: '2100', folderStatus: 'needs_evidence', balanceChange: 'new_balance', evidenceCount: 0 },
+        { accountCode: '341', displayAccountCode: '2400/2500', folderStatus: 'needs_new_evidence', balanceChange: 'increased', evidenceCount: 1 },
+      ],
+    };
+
+    const facts = buildTaxDossierReadinessFacts(globalPreview, 'en');
+    expect(facts.regime).toBe('us_gaap');
+    expect(facts.displayAccountCodes).toEqual({
+      tk131: '1100',
+      tk141: '1130',
+      tk242: '1300',
+      tk244: '1350',
+      tk331: '2000',
+      tk335: '2100',
+      tk341: '2400/2500',
+    });
+
+    const ai = taxDossierReadinessAi(null, new DraftBudget());
+    const out = await explainTaxDossierReadiness(
+      ai,
+      'org-global',
+      globalPreview.legalEntityId,
+      'user-1',
+      globalPreview,
+      'en',
+    );
+    expect(out.ai).toBe('off');
+    expect(out.fallback).toBe(true);
+    expect(out.summary).toContain('month-end supporting pack');
+    expect(out.summary).toContain('2400/2500');
+    expect(out.summary).not.toContain('TK 112');
+    expect(out.summary).not.toContain('tax-audit dossier');
+  });
 });

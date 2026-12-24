@@ -216,6 +216,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.customer_feedback',
   // #12507 (Wave G3, Step 0): per-canonical-party deterministic referral codes. Land before their migration.
   'ludy_crm.customer_referral_code',
+  // #12506 (Wave G2, Step 0): customer prepaid service package table (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
+  'ludy_crm.customer_service_pack',
   // #12509 (Wave G5, Step 0): CRM Customer-Group / Loyalty-Tier Price Lists and Multi-Line Combo Bundles (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls). Land before their migration.
   'ludy_crm.item_bundle',
   'ludy_crm.item_bundle_line',
@@ -224,6 +226,9 @@ const PENDING_TABLES = new Set<string>([
   // #12507 (Wave G3, Step 0): referral conversion/reward ledger and org referral program settings. Land before their migration.
   'ludy_crm.referral_conversion',
   'ludy_crm.referral_program',
+  // #12506 (Wave G2, Step 0): prepaid service package template and append-only session credit ledger (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls).
+  'ludy_crm.service_pack_template',
+  'ludy_crm.session_credit_ledger',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -267,6 +272,8 @@ const PENDING_TABLES = new Set<string>([
   // Stage 39C HR (#10855, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to active RLS checks in S39C-1.
   // Stage 39D HR (#11135, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to active RLS checks in S39D-1.
   // Stage 40 HR (#11624, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to active RLS checks in S40-1.
+  // Stage 43 HR (#12517, Step 0 -> #12518 S43-1, graduated in #12522 S43-5): effective-dated job and pay change requests. Lands before its table.
+  'ludy_hr.employee_lifecycle_change',
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -422,6 +429,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
   ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
   ['ludy_hr.employee_document', () => 'false'], // HR (#6670): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin and linked self-employee reads run only in a user context.
+  ['ludy_hr.employee_lifecycle_change', () => 'false'], // HR Stage 43 (#12517, #12518): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); strict owner/admin-only job and pay change requests run only in a user context.
   ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
   ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR (#6516): closed to agent and sealed contexts; peer kudos & own reads run only in a user context.
   ['ludy_hr.employment_letter_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
@@ -754,6 +762,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.employee_asset_handover', 'false'],
   ['ludy_hr.employee_certificate', 'false'],
   ['ludy_hr.employee_document', 'false'],
+  ['ludy_hr.employee_lifecycle_change', 'false'],
   ['ludy_hr.employee_profile_change_request', 'false'],
   ['ludy_hr.employee_recognition_discipline', 'false'],
   ['ludy_hr.employment_letter_request', 'false'],
@@ -988,6 +997,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_crm.sales_order_delivery',
   // The lines of a sales order (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): a frozen copy made with the order; a correction is a cancelled order and a new quote.
   'ludy_crm.sales_order_line',
+  // #12506 (Wave G2, Step 0): append-only prepaid service package session credit ledger (grant, redeem, undo, expire, adjust; SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
+  'ludy_crm.session_credit_ledger',
   // #544 (Email E7, step 1 of 2): append-only R2 campaign review and approval decisions (revision and content hash); never updated or deleted by tenant roles.
   'ludy_email.campaign_approval',
   // #542 (Email E5): append-only consent ledger (opt_in, confirm, opt_out) with basis, source and evidence; never updated or deleted by tenant roles.
@@ -2882,6 +2893,46 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'status = status' },
   },
+  // #12506 (Wave G2, Step 0): customer prepaid service package holding total and remaining session balance (org_id, PRIMARY KEY (org_id, id), composite FKs, NUMERIC(20,4) price, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.customer_service_pack': {
+    make: (o) => {
+      const templateId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.service_pack_template',
+            values: {
+              org_id: o.id,
+              id: templateId,
+              name: `RLS service pack ${tag()}`,
+              total_sessions: 10,
+              price: '3500000.0000',
+              currency: 'VND',
+              validity_days: 90,
+              active: 'true',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: o.party,
+          template_id: templateId,
+          name: 'RLS matrix service pack',
+          total_sessions: 10,
+          remaining_sessions: 10,
+          price: '3500000.0000',
+          currency: 'VND',
+          status: 'active',
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
+  },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.
   'ludy_crm.deal': {
@@ -3860,6 +3911,77 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
     update: { set: 'target_amount = target_amount' },
+  },
+  // #12506 (Wave G2, Step 0): prepaid service package template (org_id, PRIMARY KEY (org_id, id), NUMERIC(20,4) price, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.service_pack_template': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS service pack ${tag()}`,
+        total_sessions: 10,
+        price: '3500000.0000',
+        currency: 'VND',
+        validity_days: 90,
+        active: 'true',
+        created_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+    update: { set: 'name = name' },
+  },
+  // #12506 (Wave G2, Step 0): append-only session credit ledger (grant, redeem, undo, expire, adjust; SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_crm.session_credit_ledger': {
+    make: (o) => {
+      const templateId = randomUUID();
+      const packId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.service_pack_template',
+            values: {
+              org_id: o.id,
+              id: templateId,
+              name: `RLS service pack ${tag()}`,
+              total_sessions: 10,
+              price: '3500000.0000',
+              currency: 'VND',
+              validity_days: 90,
+              active: 'true',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_crm.customer_service_pack',
+            values: {
+              org_id: o.id,
+              id: packId,
+              party_id: o.party,
+              template_id: templateId,
+              name: 'RLS matrix service pack',
+              total_sessions: 10,
+              remaining_sessions: 10,
+              price: '3500000.0000',
+              currency: 'VND',
+              status: 'active',
+              created_by: o.owner,
+              updated_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          pack_id: packId,
+          party_id: o.party,
+          entry_kind: 'grant',
+          delta: 10,
+          balance_after: 10,
+          actor_user_id: o.owner,
+        },
+      };
+    },
   },
   // #6823 (GHN shipment from a sales order, step 0): one row per org per carrier (UNIQUE (org_id, carrier)) pointing to the sealed carrier credential in ludy_kernel.channel_connection. Lands in PENDING_TABLES before its migration.
   'ludy_crm.shipping_carrier_config': {
@@ -6909,6 +7031,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           kiosk_code: hrKioskCode(),
           pin_salt: `\\x${randomBytes(16).toString('hex')}`,
           pin_hash: hex64(),
+        },
+      };
+    },
+  },
+  // #12517 / #12518 (Stage 43, Step 0 -> graduated in #12522 S43-5): effective-dated job and pay change request per employee (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(); status stays 'pending_approval' (non-terminal) so update probes pass the terminal-state write guard. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_lifecycle_change': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          change_kind: 'title_change',
+          effective_on: '2026-12-01',
+          status: 'pending_approval',
+          currency: 'VND',
+          new_job_title: 'RLS matrix title',
         },
       };
     },
