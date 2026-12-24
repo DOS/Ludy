@@ -1121,7 +1121,7 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
         bonusAmount: '500000',
         maxLateCount: 5,
         maxEarlyLeaveCount: 5,
-        maxUnpaidLeaveDays: '5',
+        maxUnpaidLeaveDays: '31',
         minWorkedDays: '1',
         allowMissingCheckout: false,
         effectiveFrom: '2026-01-01',
@@ -1130,7 +1130,7 @@ suite('HR Stage 42 S42-2 Ly Guided Payroll AI Brief & Content-Free Vy Watches (#
     await adminPool.query(
       `INSERT INTO ludy_hr.attendance_log
          (org_id, legal_entity_id, employee_id, work_date, checked_in_at, checked_out_at, check_in_method, worked_minutes, status)
-       VALUES ($1, $2, $3, '2026-10-05', '2026-10-05T08:00:00Z', '2026-10-05T17:00:00Z', 'web', 480, 'present')`,
+       VALUES ($1, $2, $3, '2026-10-05', '2026-10-05T01:00:00Z', '2026-10-05T10:00:00Z', 'web', 480, 'present')`,
       [o.orgId, o.legalEntityId, normalEmployeeId],
     );
     const [stateAfterAtt, briefAfterAtt] = await Promise.all([
