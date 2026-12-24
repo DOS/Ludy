@@ -71,12 +71,11 @@ export async function suggestLoyaltyMessageForParty(
     currency: source.currency,
   });
 
-  const ask = ai.reader?.loyaltyMessageWords;
-  if (source.aiBlocked || !ask) return fallback('off');
+  if (source.aiBlocked || !ai.reader?.loyaltyMessageWords) return fallback('off');
   const ticket = ai.budget.take(orgId, actor.userId);
   if (!ticket.allowed) return fallback('busy');
   try {
-    const result = await ask(
+    const result = await ai.reader.loyaltyMessageWords(
       {
         locale,
         kind: source.kind,
@@ -143,12 +142,11 @@ export async function suggestLoyaltyCampaignForOrg(
     };
   };
 
-  const ask = ai.reader?.loyaltyCampaignWords;
-  if (source.aiBlocked || !ask) return fallback('off');
+  if (source.aiBlocked || !ai.reader?.loyaltyCampaignWords) return fallback('off');
   const ticket = ai.budget.take(orgId, actor.userId);
   if (!ticket.allowed) return fallback('busy');
   try {
-    const result = await ask(
+    const result = await ai.reader.loyaltyCampaignWords(
       {
         locale,
         hasMinLtv: source.minLtv !== null,

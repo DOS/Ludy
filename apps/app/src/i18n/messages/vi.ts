@@ -21784,6 +21784,7 @@ export const vi = {
         crm_wake_due_back: 'Khách đến hẹn đặt lịch quay lại',
         crm_wake_referrals: 'Deal thắng từ khách giới thiệu',
         crm_wake_zns_unknown: 'Tin Zalo ZNS chưa rõ kết quả cần kiểm tra',
+        crm_wake_loyalty: 'Khách vừa thăng hạng hoặc sắp lên hạng thân thiết',
         email_mcp_campaigns: 'Chiến dịch email đã gửi và trạng thái tạm dừng',
         email_wake_facts: 'Chủ đề email chưa có thư chào mừng',
         social_wake_facts: 'Bài đăng lỗi và hàng đợi nội dung thấp',

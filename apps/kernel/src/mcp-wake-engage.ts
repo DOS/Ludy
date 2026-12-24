@@ -750,7 +750,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             upgraded: pages.flatMap((p) => p.upgraded),
             nearTier: pages.flatMap((p) => p.nearTier),
           }),
-          (p) => p.upgraded.length >= ENGAGE_WAKE_ROWS_MAX || p.nearTier.length >= ENGAGE_WAKE_ROWS_MAX,
+          (p) => p.hasMore === true || p.upgraded.length >= ENGAGE_WAKE_ROWS_MAX || p.nearTier.length >= ENGAGE_WAKE_ROWS_MAX,
           tracker,
         );
         if (loyalty && (loyalty.upgraded.length > 0 || loyalty.nearTier.length > 0)) {

@@ -111,11 +111,15 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
     },
   ];
 
-  it('validates all 4 built-in SME presets against zEmailSegmentFilter', () => {
-    expect(EMAIL_SEGMENT_PRESETS).toHaveLength(4);
+  it('validates all 5 built-in SME presets against zEmailSegmentFilter', () => {
+    expect(EMAIL_SEGMENT_PRESETS).toHaveLength(5);
     for (const preset of EMAIL_SEGMENT_PRESETS) {
       expect(zEmailSegmentFilter.safeParse(preset.filter).success).toBe(true);
     }
+    expect(EMAIL_SEGMENT_PRESETS.find((p) => p.key === 'goldVip')?.filter).toEqual({
+      matchMode: 'all',
+      loyaltyTiers: ['gold', 'vip'],
+    });
     expect(EMAIL_SEGMENT_PRESETS.find((p) => p.key === 'b2bTaxCode')?.filter).toEqual({
       matchMode: 'all',
       partyKind: 'organization',

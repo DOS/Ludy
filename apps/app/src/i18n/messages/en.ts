@@ -21762,6 +21762,7 @@ export const en = {
         crm_wake_due_back: 'Customers due back for a repeat booking',
         crm_wake_referrals: 'Referred deals recently won',
         crm_wake_zns_unknown: 'Zalo ZNS sends needing manual verification',
+        crm_wake_loyalty: 'Customers upgraded or nearing the next loyalty tier',
         email_mcp_campaigns: 'Sent email campaigns and marketing pause state',
         email_wake_facts: 'Email topics missing a welcome template',
         social_wake_facts: 'Failed posts and low content queues',

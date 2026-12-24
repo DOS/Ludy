@@ -449,6 +449,8 @@ export function InboxDirectOrderSection({
       setSuggestionApplied(false);
       setValidationError(null);
       void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.loyalty.getParty.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.conversations.key() });
     },

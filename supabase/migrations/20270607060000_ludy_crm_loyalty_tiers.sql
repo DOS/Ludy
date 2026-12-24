@@ -32,8 +32,7 @@ CREATE INDEX IF NOT EXISTS idx_crm_loyalty_tier_org_pos
 CREATE INDEX IF NOT EXISTS idx_crm_loyalty_tier_org_spend
   ON ludy_crm.loyalty_tier (org_id, min_spend);
 
-SELECT ludy_kernel.apply_tenant_rls('ludy_crm', 'loyalty_tier');
-SELECT ludy_kernel.agent_write_guard_install('ludy_crm.loyalty_tier');
+SELECT ludy_kernel.apply_tenant_rls('ludy_crm.loyalty_tier');
 
 REVOKE ALL ON ludy_crm.loyalty_tier FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ludy_crm.loyalty_tier TO ludy_tenant;
@@ -46,8 +45,8 @@ CREATE TABLE IF NOT EXISTS ludy_crm.party_loyalty (
   id uuid NOT NULL,
   party_id uuid NOT NULL,
   currency text NOT NULL DEFAULT 'VND' REFERENCES ludy_kernel.currency(code),
-  ltv_total numeric(20,4) NOT NULL DEFAULT 0 CHECK (ltv_total >= 0),
-  window_spend numeric(20,4) NOT NULL DEFAULT 0 CHECK (window_spend >= 0),
+  ltv_total numeric(28,4) NOT NULL DEFAULT 0 CHECK (ltv_total >= 0),
+  window_spend numeric(28,4) NOT NULL DEFAULT 0 CHECK (window_spend >= 0),
   order_count integer NOT NULL DEFAULT 0 CHECK (order_count >= 0),
   window_order_count integer NOT NULL DEFAULT 0 CHECK (window_order_count >= 0),
   last_order_at timestamptz,
@@ -65,9 +64,9 @@ CREATE TABLE IF NOT EXISTS ludy_crm.party_loyalty (
   PRIMARY KEY (org_id, id),
   UNIQUE (org_id, party_id),
   FOREIGN KEY (org_id, party_id) REFERENCES ludy_kernel.party(org_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (org_id, computed_tier_id) REFERENCES ludy_crm.loyalty_tier(org_id, id) ON DELETE SET NULL,
-  FOREIGN KEY (org_id, manual_tier_id) REFERENCES ludy_crm.loyalty_tier(org_id, id) ON DELETE SET NULL,
-  FOREIGN KEY (org_id, effective_tier_id) REFERENCES ludy_crm.loyalty_tier(org_id, id) ON DELETE SET NULL
+  FOREIGN KEY (org_id, computed_tier_id) REFERENCES ludy_crm.loyalty_tier(org_id, id) ON DELETE SET NULL (computed_tier_id),
+  FOREIGN KEY (org_id, manual_tier_id) REFERENCES ludy_crm.loyalty_tier(org_id, id) ON DELETE SET NULL (manual_tier_id),
+  FOREIGN KEY (org_id, effective_tier_id) REFERENCES ludy_crm.loyalty_tier(org_id, id) ON DELETE SET NULL (effective_tier_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_crm_party_loyalty_org_tier
@@ -92,11 +91,95 @@ CREATE INDEX IF NOT EXISTS idx_crm_party_loyalty_effective_tier
   ON ludy_crm.party_loyalty (org_id, effective_tier_id)
   WHERE effective_tier_id IS NOT NULL;
 
-SELECT ludy_kernel.apply_tenant_rls('ludy_crm', 'party_loyalty');
-SELECT ludy_kernel.agent_write_guard_install('ludy_crm.party_loyalty');
+SELECT ludy_kernel.apply_tenant_rls('ludy_crm.party_loyalty');
 
 REVOKE ALL ON ludy_crm.party_loyalty FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ludy_crm.party_loyalty TO ludy_tenant;
+
+-- ============================================================================
+-- 2b. Idempotent backfill for existing confirmed sales orders (tier_upgraded_at = NULL)
+-- ============================================================================
+-- migration-lint: cross-module #12391 reads ludy_kernel.tenant and ludy_kernel.party to backfill initial ludy_crm.party_loyalty rollups for pre-existing confirmed sales orders
+INSERT INTO ludy_crm.party_loyalty (
+  org_id,
+  id,
+  party_id,
+  currency,
+  ltv_total,
+  window_spend,
+  order_count,
+  window_order_count,
+  last_order_at,
+  computed_tier_id,
+  computed_tier_code,
+  manual_tier_id,
+  manual_override_reason,
+  effective_tier_id,
+  effective_tier_code,
+  previous_tier_code,
+  tier_upgraded_at,
+  computed_at,
+  updated_by,
+  updated_at
+)
+SELECT
+  agg.org_id,
+  pg_catalog.gen_random_uuid(),
+  agg.canonical_party_id,
+  agg.currency,
+  agg.ltv_total,
+  agg.window_spend,
+  agg.order_count,
+  agg.window_order_count,
+  agg.last_order_at,
+  NULL,
+  agg.tier_code,
+  NULL,
+  NULL,
+  NULL,
+  agg.tier_code,
+  NULL,
+  NULL,
+  now(),
+  NULL,
+  now()
+FROM (
+  SELECT
+    so.org_id,
+    COALESCE(p.duplicate_of, so.party_id) AS canonical_party_id,
+    t.base_currency AS currency,
+    COALESCE(SUM(so.total), 0)::numeric(28,4) AS ltv_total,
+    COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0)::numeric(28,4) AS window_spend,
+    COUNT(*)::integer AS order_count,
+    COUNT(*) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365))::integer AS window_order_count,
+    MAX(COALESCE(so.confirmed_at, so.created_at)) AS last_order_at,
+    CASE
+      WHEN pg_catalog.upper(t.base_currency) = 'VND' THEN
+        CASE
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 50000000 THEN 'vip'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 20000000 THEN 'gold'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 5000000 THEN 'silver'
+          ELSE 'member'
+        END
+      ELSE
+        CASE
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 2000 THEN 'vip'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 800 THEN 'gold'
+          WHEN COALESCE(SUM(so.total) FILTER (WHERE so.order_date >= (CURRENT_DATE - 365)), 0) >= 200 THEN 'silver'
+          ELSE 'member'
+        END
+    END AS tier_code
+  FROM ludy_crm.sales_order so
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = so.org_id
+  JOIN ludy_kernel.party p
+    ON p.org_id = so.org_id
+   AND p.id = so.party_id
+  WHERE so.status = 'confirmed'
+    AND so.currency = t.base_currency
+  GROUP BY so.org_id, COALESCE(p.duplicate_of, so.party_id), t.base_currency
+) agg
+ON CONFLICT (org_id, party_id) DO NOTHING;
 
 -- ============================================================================
 -- 3. Register zero-PII loyalty Dy wake event types

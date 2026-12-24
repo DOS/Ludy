@@ -21,7 +21,7 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
-  ContactList,
+  ContactPage,
   CrmSegmentLoyaltyPartiesResult,
   EmailAudiencePreviewCountResult,
   EngageWakeCrmLoyalty,
@@ -49,6 +49,7 @@ const REASON_CANARY = 'VipReasonPiiSecret12391-0909888777';
 suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invariants (#12391)', () => {
   const dbName = `ludy_test_inv_crm_loyalty_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
+  let appUrlStr = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool | undefined;
   let db!: Db;
@@ -159,7 +160,8 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
     appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
+    appUrlStr = appUrl.toString();
+    pool = createDbPool({ connectionString: appUrlStr, max: 4 }, dbIds);
     db = createDb(pool);
 
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
@@ -267,7 +269,8 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(after1.nextTierCode).toBe('gold');
     expect(after1.amountToNextTier).toBe('2000000');
 
-    // Order 2: 5,000,000 VND on dupA, then merge dupA into buyerA -> total 23,000,000 VND, 2 orders, gold + repeat buyer.
+    // Order 2: 5,000,000 VND on dupA, then merge dupA into buyerA via real kernel.party.mark_duplicate ->
+    // live loyalty immediately aggregates to 23,000,000 VND, 2 orders, gold + repeat buyer WITHOUT manual recompute.
     const order2 = await rt.execute<SalesOrder>(
       'crm.sales_order.create_direct',
       {
@@ -277,10 +280,9 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
       },
       { actor: asUser(orgA.member), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
-    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgA.orgId, dupA, buyerA]));
     await rt.execute(
-      'crm.loyalty.recompute',
-      { partyId: buyerA },
+      'kernel.party.mark_duplicate',
+      { partyId: dupA, keepId: buyerA },
       { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
 
@@ -294,7 +296,34 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(afterMerge.orderCount).toBe(2);
     expect(afterMerge.isRepeatBuyer).toBe(true);
 
-    // Cancel order2 -> LTV drops back to 18,000,000 VND, 1 order, silver.
+    // Unmarking duplicate immediately splits LTV back to 18M (buyerA) and 5M (dupA) without manual recompute;
+    // then re-merge to continue verifying merged cancellation and segment expansion.
+    await rt.execute(
+      'kernel.party.unmark_duplicate',
+      { partyId: dupA },
+      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterUnmerge = await rt.query<PartyLoyaltySummary>(
+      'crm.loyalty.party.get',
+      { partyId: buyerA },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(afterUnmerge.tierCode).toBe('silver');
+    expect(afterUnmerge.ltvTotal).toBe('18000000');
+    expect(afterUnmerge.orderCount).toBe(1);
+
+    await rt.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: dupA, keepId: buyerA },
+      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.loyalty.recompute',
+      { partyId: buyerA },
+      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Cancel order2 -> LTV drops back to 18,000,000 VND, 1 order, silver, and tierUpgradedAt is cleared on downgrade.
     await rt.execute(
       'crm.sales_order.cancel',
       { orderId: order2.id, version: order2.version, reason: 'Khách đổi kế hoạch' },
@@ -309,6 +338,7 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(afterCancel.ltvTotal).toBe('18000000');
     expect(afterCancel.orderCount).toBe(1);
     expect(afterCancel.isRepeatBuyer).toBe(false);
+    expect(afterCancel.tierUpgradedAt).toBeNull();
 
     // Order 3: 4,000,000 VND -> upgrades to gold (22,000,000 VND, 2 orders, repeat buyer).
     await rt.execute<SalesOrder>(
@@ -351,14 +381,14 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(JSON.stringify(auditRows)).not.toContain(REASON_CANARY);
     expect(JSON.stringify(auditRows)).not.toContain(BUYER_CANARY);
 
-    // 5. Contacts list filter (`loyalty_tier`) + compact loyalty object + Email Marketing segment filters + cross-org isolation.
-    const listVip = await rt.query<ContactList>(
+    // 5. Contacts list filter (`loyalty_tier` is & in) + compact loyalty object + Email Marketing segment filters + cross-org isolation.
+    const listVip = await rt.query<ContactPage>(
       'crm.contact.list',
       {
         limit: 20,
-        filter: {
-          mode: 'all',
-          conditions: [{ field: 'loyalty_tier', op: 'is', value: 'vip' }],
+        filters: {
+          v: 1,
+          all: [{ field: 'loyalty_tier', op: 'is', value: 'vip' }],
         },
       },
       { actor: asUser(orgA.member), orgId: orgA.orgId },
@@ -366,6 +396,19 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(listVip.items.map((c) => c.id)).toEqual([buyerA]);
     expect(listVip.items[0]?.loyalty?.tierCode).toBe('vip');
     expect(listVip.items[0]?.loyalty?.isRepeatBuyer).toBe(true);
+
+    const listVipIn = await rt.query<ContactPage>(
+      'crm.contact.list',
+      {
+        limit: 20,
+        filters: {
+          v: 1,
+          all: [{ field: 'loyalty_tier', op: 'in', value: ['gold', 'vip'] }],
+        },
+      },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(listVipIn.items.map((c) => c.id)).toEqual([buyerA]);
 
     const segParties = await rt.query<CrmSegmentLoyaltyPartiesResult>(
       'crm.segment.loyalty_parties',
@@ -383,12 +426,46 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     );
     expect(previewA.totalMatched).toBeGreaterThanOrEqual(1);
 
+    // 6. Owner saves customized tiers (removing the referenced 'gold' tier -> exercises ON DELETE SET NULL (<col>) and keyset unnest org recompute).
+    const savedTiers = await rt.execute<LoyaltyTierListResult>(
+      'crm.loyalty.tiers.save',
+      {
+        windowMode: 'lifetime',
+        tiers: [
+          { code: 'member', name: 'Thành viên', minSpend: '0', accentColor: 'slate' },
+          { code: 'silver', name: 'Bạc', minSpend: '10000000', accentColor: 'sky' },
+          { code: 'vip', name: 'VIP', minSpend: '20000000', accentColor: 'violet' },
+        ],
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(savedTiers.isDefault).toBe(false);
+    expect(savedTiers.windowMode).toBe('lifetime');
+    expect(savedTiers.tiers.map((t) => t.code)).toEqual(['member', 'silver', 'vip']);
+
+    // Org-wide manual recompute succeeds cleanly for owner/admin.
+    const orgRec = await rt.execute<{ recomputedCount: number }>(
+      'crm.loyalty.recompute',
+      {},
+      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(orgRec.recomputedCount).toBeGreaterThanOrEqual(1);
+
+    const afterTierEdit = await rt.query<PartyLoyaltySummary>(
+      'crm.loyalty.party.get',
+      { partyId: buyerA },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(afterTierEdit.computedTierCode).toBe('vip');
+    expect(afterTierEdit.tierCode).toBe('vip');
+    expect(afterTierEdit.windowMode).toBe('lifetime');
+
     // Cross-org isolation: Org Global sees 0 rows from Org A in contact list, segment lookup, and party loyalty get.
-    const crossList = await rt.query<ContactList>(
+    const crossList = await rt.query<ContactPage>(
       'crm.contact.list',
       {
         limit: 20,
-        filter: { mode: 'all', conditions: [{ field: 'loyalty_tier', op: 'is', value: 'vip' }] },
+        filters: { v: 1, all: [{ field: 'loyalty_tier', op: 'is', value: 'vip' }] },
       },
       { actor: asUser(orgGlobal.owner), orgId: orgGlobal.orgId },
     );
@@ -522,7 +599,7 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
         };
       },
     };
-    const ai = loyaltyAi(fakeReader, new DraftBudget(5, 60_000));
+    const ai = loyaltyAi(fakeReader, new DraftBudget({ perUserPerMinute: 5 }));
 
     // 2a. Global AI kill switch -> 0 LLM calls, deterministic fallback parity.
     await admin((c) => c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', true, 'invariant test', 'test')`));
@@ -554,7 +631,7 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(msgOrgOff.ai).toBe('off');
     expect(campOrgOff.ai).toBe('off');
     expect(llmCalls).toBe(0);
-    await admin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE id = $1', [orgKsId]));
+    await admin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE id = $1', [orgKsId, orgA.owner]));
 
     // 2c. Module kill switch (`crm` blocks both; `email` blocks Uy campaign).
     const emailKsId = await admin((c) =>
@@ -568,7 +645,7 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     const campEmailOff = await suggestLoyaltyCampaignForOrg(rt, ai, orgA.orgId, asUser(orgA.owner), { loyaltyTiers: ['silver'], locale: 'vi' });
     expect(campEmailOff.ai).toBe('off');
     expect(llmCalls).toBe(0);
-    await admin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE id = $1', [emailKsId]));
+    await admin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE id = $1', [emailKsId, orgA.owner]));
 
     // 2d. `conversation_setting.auto_draft = false` -> 0 LLM calls.
     await admin((c) =>
@@ -594,6 +671,17 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(campUsed.tainted).toBe(true);
     expect(llmCalls).toBe(2);
 
+    // 2f. DraftBudget rate-limit exhaustion returns 'busy' deterministic fallback with 0 extra LLM calls.
+    const tightAi = loyaltyAi(fakeReader, new DraftBudget({ perUserPerMinute: 1 }));
+    const firstTight = await suggestLoyaltyMessageForParty(rt, tightAi, orgA.orgId, asUser(orgA.owner), { partyId: buyerA, locale: 'vi' });
+    expect(firstTight.ai).toBe('used');
+    expect(llmCalls).toBe(3);
+    const secondTight = await suggestLoyaltyMessageForParty(rt, tightAi, orgA.orgId, asUser(orgA.owner), { partyId: buyerA, locale: 'vi' });
+    expect(secondTight.ai).toBe('busy');
+    expect(secondTight.tainted).toBe(false);
+    expect(secondTight.message).toContain('Bạc');
+    expect(llmCalls).toBe(3);
+
     // 3. PDPL find & erase redact manual_override_reason cleanly.
     const found = await rt.execute<{ matches: Array<{ column: string }> }>(
       'kernel.personal_data.find',
@@ -618,13 +706,45 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     expect(afterErase?.manual_override_reason).toBeNull();
 
     // 4. ludy_kernel.org_purge deletes Org A loyalty rows while leaving Org B intact.
+    const dayMs = 86_400_000;
     await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgA.orgId]);
       await c.query(
-        `UPDATE ludy_kernel.tenant SET status = 'offboarding', purge_after = now() - interval '1 day' WHERE org_id = $1`,
-        [orgA.orgId],
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          orgA.orgId,
+          new Date(Date.now() - 36 * dayMs),
+          orgA.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
       );
-      await c.query('SELECT ludy_kernel.org_purge(10)');
+      await c.query('COMMIT');
     });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const wc = createDbClient({ connectionString: workerUrl.toString() }, dbIds);
+    await wc.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA.orgId]);
+      const purgeRes = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
+      );
+      expect(purgeRes.rows[0]?.outcome).toBe('ok');
+      expect(purgeRes.rows[0]?.counts.deleted['ludy_crm.party_loyalty']).toBeGreaterThanOrEqual(1);
+      expect(purgeRes.rows[0]?.counts.deleted['ludy_crm.loyalty_tier']).toBeGreaterThanOrEqual(1);
+      await wc.query('COMMIT');
+    } finally {
+      await wc.end();
+    }
     const remA = await admin((c) =>
       c
         .query<{ tiers: string; loyalties: string }>(

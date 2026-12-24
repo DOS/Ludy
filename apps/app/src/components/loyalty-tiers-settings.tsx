@@ -9,6 +9,7 @@ import {
   LOYALTY_ACCENT_COLORS,
   LOYALTY_TIER_NAME_MAX,
   LOYALTY_TIERS_MAX,
+  LOYALTY_TIERS_MIN,
   LOYALTY_WINDOW_MODES,
   type LoyaltyAccentColor,
   type LoyaltyWindowMode,
@@ -40,7 +41,7 @@ function slugifyTierCode(name: string, index: number): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
-    .slice(0, 36);
+    .slice(0, 32);
   if (folded.length > 0 && /^[a-z]/.test(folded)) return folded;
   return `tier_${index + 1}`;
 }
@@ -123,19 +124,24 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
   const addRow = () => {
     if (rows.length >= LOYALTY_TIERS_MAX) return;
     setDirty(true);
-    setRows((prev) => [
-      ...prev,
-      {
-        code: `tier_${prev.length + 1}`,
-        name: '',
-        minSpend: '0',
-        accentColor: 'emerald',
-      },
-    ]);
+    setRows((prev) => {
+      const used = new Set(prev.map((r) => r.code));
+      let n = prev.length + 1;
+      while (used.has(`tier_${n}`)) n += 1;
+      return [
+        ...prev,
+        {
+          code: `tier_${n}`,
+          name: '',
+          minSpend: '0',
+          accentColor: 'emerald',
+        },
+      ];
+    });
   };
 
   const removeRow = (index: number) => {
-    if (rows.length <= 1) return;
+    if (rows.length <= LOYALTY_TIERS_MIN) return;
     setDirty(true);
     setRows((prev) => prev.filter((_, i) => i !== index));
   };
@@ -148,7 +154,7 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
       setFormError(t('nameRequiredError'));
       return;
     }
-    const hasZeroBase = rows.some((r) => Number(r.minSpend) === 0);
+    const hasZeroBase = rows.some((r) => /^0+(?:\.0+)?$/.test(r.minSpend.trim()));
     if (!hasZeroBase) {
       setFormError(t('baseZeroError'));
       return;
@@ -266,7 +272,7 @@ export function LoyaltyTiersSettings({ canManage }: { canManage: boolean }) {
                   variant="ghost"
                   size="sm"
                   className={PHONE_TARGET}
-                  disabled={rows.length <= 1}
+                  disabled={rows.length <= LOYALTY_TIERS_MIN}
                   onClick={() => removeRow(idx)}
                   aria-label={t('removeTierAria', { name: row.name || row.code })}
                 >

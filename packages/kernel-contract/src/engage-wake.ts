@@ -392,6 +392,7 @@ const zEngageWakeCrmLoyaltyNearTierItem = z.strictObject({
 export const zEngageWakeCrmLoyalty = z.strictObject({
   upgraded: z.array(zEngageWakeCrmLoyaltyUpgradedItem).max(ENGAGE_WAKE_ROWS_MAX),
   nearTier: z.array(zEngageWakeCrmLoyaltyNearTierItem).max(ENGAGE_WAKE_ROWS_MAX),
+  hasMore: z.boolean().optional(),
 });
 export type EngageWakeCrmLoyalty = z.infer<typeof zEngageWakeCrmLoyalty>;
 

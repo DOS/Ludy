@@ -8971,10 +8971,26 @@ export function createRpcHandler(
       create: os.parties.create.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.create', input, { actor, orgId }))),
       update: os.parties.update.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.update', input, { actor, orgId }))),
       markDuplicate: os.parties.markDuplicate.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => runtime.execute('kernel.party.mark_duplicate', input, { actor, orgId })),
+        inOrg(context, async (orgId, actor) => {
+          const res = await runtime.execute<{ partyId: string; keepId: string }>('kernel.party.mark_duplicate', input, { actor, orgId });
+          try {
+            await runtime.execute('crm.loyalty.recompute', { partyId: res.keepId }, { actor, orgId });
+          } catch {
+            // Best-effort projection refresh; live loyalty reads also group by COALESCE(duplicate_of, party_id).
+          }
+          return res;
+        }),
       ),
       unmarkDuplicate: os.parties.unmarkDuplicate.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => runtime.execute('kernel.party.unmark_duplicate', input, { actor, orgId })),
+        inOrg(context, async (orgId, actor) => {
+          const res = await runtime.execute<{ partyId: string }>('kernel.party.unmark_duplicate', input, { actor, orgId });
+          try {
+            await runtime.execute('crm.loyalty.recompute', { partyId: res.partyId }, { actor, orgId });
+          } catch {
+            // Best-effort projection refresh; live loyalty reads also group by COALESCE(duplicate_of, party_id).
+          }
+          return res;
+        }),
       ),
       setCompany: os.parties.setCompany.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.set_company', input, { actor, orgId }))),
       duplicateHints: os.parties.duplicateHints.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.duplicate_hints', {}, { actor, orgId }))),

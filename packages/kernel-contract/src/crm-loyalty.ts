@@ -17,7 +17,7 @@ export const zLoyaltyAccentColor = z.enum(LOYALTY_ACCENT_COLORS);
 export const LOYALTY_TIER_CODE_PATTERN = /^[a-z0-9_]{1,32}$/;
 export const zLoyaltyTierCode = z.string().trim().regex(LOYALTY_TIER_CODE_PATTERN, 'invalid loyalty tier code');
 
-export const LOYALTY_AMOUNT_PATTERN = /^\d{1,16}(?:\.\d{1,4})?$/;
+export const LOYALTY_AMOUNT_PATTERN = /^\d{1,24}(?:\.\d{1,4})?$/;
 export const zLoyaltyAmount = z.string().trim().regex(LOYALTY_AMOUNT_PATTERN, 'non-negative decimal string');
 
 export const LOYALTY_CURRENCY_PATTERN = /^[A-Z]{3}$/;
@@ -264,6 +264,6 @@ export const zMcpLoyaltyStatusOutput = z.strictObject({
   progressPct: z.number().int().min(0).max(100),
   tierUpgradedAt: z.string().nullable(),
   lastOrderAt: z.string().nullable(),
-  tainted: z.literal(false),
+  tainted: z.literal(true),
 });
 export type McpLoyaltyStatusOutput = z.infer<typeof zMcpLoyaltyStatusOutput>;

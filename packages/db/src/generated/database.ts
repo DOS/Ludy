@@ -1504,6 +1504,23 @@ export interface CrmImportRowTable {
   custom_fields: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
+/** ludy_crm.loyalty_tier */
+export interface CrmLoyaltyTierTable {
+  org_id: string;
+  id: string;
+  code: string;
+  name: string;
+  min_spend: Generated<string>;
+  currency: Generated<string>;
+  window_mode: Generated<string>;
+  accent_color: Generated<string>;
+  position: Generated<number>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.order_zns_template */
 export interface CrmOrderZnsTemplateTable {
   org_id: string;
@@ -1531,23 +1548,6 @@ export interface CrmPartyAttentionSeenTable {
   target_id: ColumnType<string, string, NotGranted>;
   seen_event_at: ColumnType<Date, Date | string, Date | string>;
   seen_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_crm.loyalty_tier */
-export interface CrmLoyaltyTierTable {
-  org_id: string;
-  id: string;
-  code: string;
-  name: string;
-  min_spend: Generated<string>;
-  currency: Generated<string>;
-  window_mode: Generated<string>;
-  accent_color: Generated<string>;
-  position: Generated<number>;
-  created_by: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_by: string | null;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.party_loyalty */

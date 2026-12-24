@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Dy's loyalty recognition message wording & Uy's VIP retention email campaign wording (#12391, Wave F5):
-// The model receives ZERO customer PII, ZERO amounts, ZERO tier names, ZERO contact details, and ZERO URLs —
+// The model receives ZERO customer PII, ZERO amounts, ZERO tier names, ZERO contact details, and ZERO URLs -
 // only closed flags/enums (locale, message kind, hasNextTier, hasMinLtv, isRepeatBuyer).
 // Code validates every word strictly (no digits, links, stealth controls, prompt markup leaks, autonomous
 // action directives, or invented/known names) and composes exact tier facts around them. Deterministic templates
@@ -244,16 +244,20 @@ export function composeLoyaltyMessage(facts: LoyaltyMessageFacts, words: Loyalty
   const lines: string[] = [words.lead, ''];
   if (facts.locale === 'en') {
     lines.push(`Current tier: ${facts.tierName}`);
+    lines.push(
+      `Total spend: ${formatLoyaltyAmount(facts.ltvTotal, facts.currency, 'en')} (${facts.orderCount} ${facts.orderCount === 1 ? 'order' : 'orders'})`,
+    );
     if (facts.nextTierName && facts.amountToNextTier) {
       lines.push(
-        `Next tier (${facts.nextTierName}): ${formatLoyaltyAmount(facts.amountToNextTier, facts.currency, 'en')} remaining`,
+        `${formatLoyaltyAmount(facts.amountToNextTier, facts.currency, 'en')} more to unlock ${facts.nextTierName}`,
       );
     }
   } else {
     lines.push(`Hạng hiện tại: ${facts.tierName}`);
+    lines.push(`Tổng chi tiêu: ${formatLoyaltyAmount(facts.ltvTotal, facts.currency, 'vi')} (${facts.orderCount} đơn)`);
     if (facts.nextTierName && facts.amountToNextTier) {
       lines.push(
-        `Còn thiếu để lên hạng ${facts.nextTierName}: ${formatLoyaltyAmount(facts.amountToNextTier, facts.currency, 'vi')}`,
+        `Còn thiếu ${formatLoyaltyAmount(facts.amountToNextTier, facts.currency, 'vi')} để lên hạng ${facts.nextTierName}`,
       );
     }
   }
@@ -270,12 +274,18 @@ export function composeLoyaltyCampaign(
   facts: LoyaltyCampaignFacts,
   words: LoyaltyCampaignWords,
 ): { subject: string; preheader: string; body: string } {
-  const tierSummary = facts.tierLabels.length > 0 ? facts.tierLabels.join(', ') : facts.locale === 'en' ? 'VIP' : 'VIP';
+  const tierSummary = facts.tierLabels.length > 0 ? facts.tierLabels.join(', ') : 'VIP';
   const lines: string[] = [words.lead, ''];
   if (facts.locale === 'en') {
     lines.push(`Dedicated to: ${tierSummary} members of ${facts.sellerName}`);
+    if (facts.minLtv) {
+      lines.push(`Minimum spend threshold: ${formatLoyaltyAmount(facts.minLtv, facts.currency, 'en')}`);
+    }
   } else {
     lines.push(`Dành riêng cho: Khách hàng hạng ${tierSummary} của ${facts.sellerName}`);
+    if (facts.minLtv) {
+      lines.push(`Mức chi tiêu từ: ${formatLoyaltyAmount(facts.minLtv, facts.currency, 'vi')}`);
+    }
   }
   lines.push('', words.closing);
   return {

@@ -2595,7 +2595,7 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
           progressPct: { type: 'integer' },
           tierUpgradedAt: NS,
           lastOrderAt: NS,
-          tainted: { enum: [false] },
+          tainted: { enum: [true] },
         },
         required: [
           'partyId',

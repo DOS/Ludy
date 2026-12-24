@@ -26,7 +26,14 @@ import {
 } from '@ludy/kernel-contract';
 import { filterCondition, flagIs, hasText, resolvePartyReferralCounts, sortTerms, valueIs, withinLastDays, ZERO_REFERRAL_COUNTS, type FieldCondition } from '@ludy/kernel';
 import { crmCustomFieldFilterResolver } from './custom-fields.ts';
-import { buildPartyLoyaltyCompact, loadEffectiveLoyaltyConfig, type EffectiveLoyaltyConfig } from './loyalty.ts';
+import {
+  buildEffectiveTierSql,
+  buildPartyLoyaltyCompact,
+  loadCompactLoyaltyByPartyIds,
+  loadEffectiveLoyaltyConfig,
+  type EffectiveLoyaltyConfig,
+} from './loyalty.ts';
+import type { PartyLoyaltyCompact } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 
@@ -89,7 +96,7 @@ const companyIs: FieldCondition = (op, value) =>
 
 // The condition of each field of the `crm.party` scope over the party table (alias p). A contact "has an open deal" when a
 // deal of it sits in an open stage (not Won or Lost); deals are the crm module's own tables (step K1).
-export function contactFields(): Record<string, FieldCondition> {
+export function contactFields(opts?: { loyaltyConfig?: EffectiveLoyaltyConfig; now?: Date }): Record<string, FieldCondition> {
   return {
     search: searchContacts,
     kind: valueIs(sql`p.kind`),
@@ -105,7 +112,16 @@ export function contactFields(): Record<string, FieldCondition> {
     target_tier: (_op, value) =>
       sql<boolean>`EXISTS (SELECT 1 FROM ludy_crm.party_profile pp WHERE pp.org_id = p.org_id AND pp.party_id = p.id AND pp.target_tier = ${value as string})`,
     loyalty_tier: (op, value) => {
-      const effectiveExpr = sql`COALESCE((SELECT pl.effective_tier_code FROM ludy_crm.party_loyalty pl WHERE pl.org_id = p.org_id AND pl.party_id = p.id), COALESCE((SELECT lt.code FROM ludy_crm.loyalty_tier lt WHERE lt.org_id = p.org_id ORDER BY lt.min_spend ASC, lt.position ASC LIMIT 1), 'member'))`;
+      let effectiveExpr;
+      if (opts?.loyaltyConfig) {
+        const cfg = opts.loyaltyConfig;
+        const cutoff = new Date((opts.now ?? new Date()).getTime() - 365 * 86_400_000);
+        const liveSpendExpr = sql`(SELECT COALESCE(pg_catalog.sum(so.total), 0)::numeric(28,4) FROM ludy_crm.sales_order so JOIN ludy_kernel.party op ON op.org_id = so.org_id AND op.id = so.party_id WHERE so.org_id = p.org_id AND COALESCE(op.duplicate_of, op.id) = p.id AND so.status = 'confirmed' AND so.cancelled_at IS NULL AND so.currency = ${cfg.currency} AND (${cfg.windowMode === 'lifetime'} OR so.confirmed_at >= ${cutoff}::timestamptz))`;
+        const manualCodeExpr = sql`(SELECT lt.code FROM ludy_crm.party_loyalty pl JOIN ludy_crm.loyalty_tier lt ON lt.org_id = pl.org_id AND lt.id = pl.manual_tier_id WHERE pl.org_id = p.org_id AND pl.party_id = p.id)`;
+        effectiveExpr = buildEffectiveTierSql(cfg.tiers, liveSpendExpr, manualCodeExpr);
+      } else {
+        effectiveExpr = sql`COALESCE((SELECT pl.effective_tier_code FROM ludy_crm.party_loyalty pl WHERE pl.org_id = p.org_id AND pl.party_id = p.id), COALESCE((SELECT lt.code FROM ludy_crm.loyalty_tier lt WHERE lt.org_id = p.org_id ORDER BY lt.min_spend ASC, lt.position ASC LIMIT 1), 'member'))`;
+      }
       if (op === 'in') {
         const codes = Array.isArray(value) ? value.map(String) : [String(value)];
         return sql<boolean>`${effectiveExpr} = ANY(${codes}::text[])`;
@@ -171,13 +187,6 @@ interface ContactRow {
   profile_tags: string[] | null;
   profile_archived_at: Date | null;
   profile_updated_at: Date | null;
-  loyalty_ltv_total: string | null;
-  loyalty_window_spend: string | null;
-  loyalty_order_count: number | null;
-  loyalty_window_order_count: number | null;
-  loyalty_currency: string | null;
-  loyalty_manual_tier_id: string | null;
-  loyalty_effective_tier_code: string | null;
 }
 
 interface Row extends ContactRow {
@@ -197,14 +206,14 @@ const CONTACT_DETAILS_SELECT = sql`
     WHERE dl.org_id = p.org_id AND dl.party_id = p.id AND st.kind = 'open') AS open_deals,
   pp.id AS profile_id, pp.lifecycle_stage AS profile_lifecycle_stage, pp.target_tier AS profile_target_tier,
   pp.target_owner_user_id AS profile_target_owner_user_id, pp.target_notes AS profile_target_notes,
-  pp.tags AS profile_tags, pp.archived_at AS profile_archived_at, pp.updated_at AS profile_updated_at,
-  pl.ltv_total AS loyalty_ltv_total, pl.window_spend AS loyalty_window_spend,
-  pl.order_count AS loyalty_order_count, pl.window_order_count AS loyalty_window_order_count,
-  pl.currency AS loyalty_currency, pl.manual_tier_id AS loyalty_manual_tier_id,
-  pl.effective_tier_code AS loyalty_effective_tier_code
+  pp.tags AS profile_tags, pp.archived_at AS profile_archived_at, pp.updated_at AS profile_updated_at
 `;
 
-const toContact = (r: ContactRow, referrals: PartyReferralCounts, loyaltyConfig: EffectiveLoyaltyConfig): Contact => ({
+const toContact = (
+  r: ContactRow,
+  referrals: PartyReferralCounts,
+  loyalty: PartyLoyaltyCompact,
+): Contact => ({
   id: r.id,
   kind: r.kind,
   name: r.name,
@@ -220,15 +229,7 @@ const toContact = (r: ContactRow, referrals: PartyReferralCounts, loyaltyConfig:
   peopleCount: r.people_count,
   openDeals: r.open_deals,
   referrals,
-  loyalty: buildPartyLoyaltyCompact(loyaltyConfig, {
-    ltv_total: r.loyalty_ltv_total,
-    window_spend: r.loyalty_window_spend,
-    order_count: r.loyalty_order_count,
-    window_order_count: r.loyalty_window_order_count,
-    currency: r.loyalty_currency,
-    manual_tier_id: r.loyalty_manual_tier_id,
-    effective_tier_code: r.loyalty_effective_tier_code,
-  }),
+  loyalty,
   actorOrigin: r.actor_origin,
   tainted: r.tainted,
   ...(r.erased_at !== null ? { erasedAt: r.erased_at.toISOString() } : {}),
@@ -258,12 +259,13 @@ export const contactList = defineQuery({
     const sort = input.sort ?? null;
     const limit = input.limit ?? CONTACT_PAGE_DEFAULT;
     const me = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-    // A query has no command clock: one read takes the process clock once, for "created within the last N days".
+    // A query has no command clock: one read takes the process clock once, for "created within the last N days" and rolling_12m loyalty.
     const now = new Date();
+    const loyaltyConfig = await loadEffectiveLoyaltyConfig(ctx);
     const where = filterCondition(
       'crm.party',
       filters,
-      contactFields(),
+      contactFields({ loyaltyConfig, now }),
       { me, today: vietnamToday(now), now },
       crmCustomFieldFilterResolver('party', sql`p.id`, sql`p.org_id`, sql`p.kind`),
     );
@@ -291,28 +293,28 @@ export const contactList = defineQuery({
     const archiveDefault: Expression<SqlBool> =
       hasArchivedFilter || input.includeArchived === true ? sql<boolean>`true` : sql<boolean>`pp.archived_at IS NULL`;
 
-    const [result, loyaltyConfig] = await Promise.all([
-      sql<Row>`
+    const result = await sql<Row>`
       SELECT ${CONTACT_DETAILS_SELECT}, (${by.text}) AS sort_value
       FROM ludy_kernel.party p
       LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
       LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
       LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id
-      LEFT JOIN ludy_crm.party_loyalty pl ON pl.org_id = p.org_id AND pl.party_id = p.id
       WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND ${archiveDefault} AND ${where} AND ${after}
       ORDER BY ${sql.join(order, sql`, `)}
-      LIMIT ${limit + 1}`.execute(ctx.trx),
-      loadEffectiveLoyaltyConfig(ctx),
-    ]);
+      LIMIT ${limit + 1}`.execute(ctx.trx);
 
     const rows = result.rows.slice(0, limit);
     const last = rows.at(-1);
     const more = result.rows.length > limit && last !== undefined;
-    const referralCounts = await resolvePartyReferralCounts(
-      ctx,
-      rows.map((r) => r.id),
+    const pageIds = rows.map((r) => r.id);
+    const [referralCounts, loyaltyMap] = await Promise.all([
+      resolvePartyReferralCounts(ctx, pageIds),
+      loadCompactLoyaltyByPartyIds(ctx, loyaltyConfig, pageIds, now),
+    ]);
+    const emptyLoyalty = buildPartyLoyaltyCompact(loyaltyConfig, null);
+    const items: Contact[] = rows.map((r) =>
+      toContact(r, referralCounts.get(r.id) ?? ZERO_REFERRAL_COUNTS, loyaltyMap.get(r.id) ?? emptyLoyalty),
     );
-    const items: Contact[] = rows.map((r) => toContact(r, referralCounts.get(r.id) ?? ZERO_REFERRAL_COUNTS, loyaltyConfig));
     return { items, next: more ? encodeCursor({ f: sorted.field, d: sorted.dir, id: last.id, v: last.sort_value }) : null };
   },
 });
@@ -322,6 +324,7 @@ export const contactGet = defineQuery({
   input: zContactGet,
   access: ALL,
   handler: async (ctx, input): Promise<Contact> => {
+    const now = new Date();
     const [result, loyaltyConfig] = await Promise.all([
       sql<ContactRow>`
       SELECT ${CONTACT_DETAILS_SELECT}
@@ -330,14 +333,20 @@ export const contactGet = defineQuery({
       LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
       LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
       LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id
-      LEFT JOIN ludy_crm.party_loyalty pl ON pl.org_id = p.org_id AND pl.party_id = p.id
       WHERE src.org_id = ${ctx.orgId}::uuid AND src.id = ${input.partyId}::uuid AND p.duplicate_of IS NULL`.execute(ctx.trx),
       loadEffectiveLoyaltyConfig(ctx),
     ]);
     const row = result.rows[0];
     if (!row) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
-    const referralCounts = await resolvePartyReferralCounts(ctx, [row.id]);
-    return toContact(row, referralCounts.get(row.id) ?? ZERO_REFERRAL_COUNTS, loyaltyConfig);
+    const [referralCounts, loyaltyMap] = await Promise.all([
+      resolvePartyReferralCounts(ctx, [row.id]),
+      loadCompactLoyaltyByPartyIds(ctx, loyaltyConfig, [row.id], now),
+    ]);
+    return toContact(
+      row,
+      referralCounts.get(row.id) ?? ZERO_REFERRAL_COUNTS,
+      loyaltyMap.get(row.id) ?? buildPartyLoyaltyCompact(loyaltyConfig, null),
+    );
   },
 });
 

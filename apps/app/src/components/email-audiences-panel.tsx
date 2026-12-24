@@ -813,7 +813,7 @@ export function EmailAudiencesPanel({
                   <div className="space-y-1.5">
                     <p className="text-xs font-medium text-muted-foreground">{t('presetsLabel')}</p>
                     <div className="flex flex-wrap gap-2" data-testid="email-segment-presets">
-                      {EMAIL_SEGMENT_PRESETS.map((preset) => (
+                      {EMAIL_SEGMENT_PRESETS.filter((preset) => preset.key !== 'goldVip' || crmAvailable).map((preset) => (
                         <Button
                           key={preset.key}
                           type="button"
@@ -822,7 +822,15 @@ export function EmailAudiencesPanel({
                           className={TOUCH_BUTTON}
                           data-testid={`email-segment-preset-${preset.key}`}
                           onClick={() => {
-                            applyFilterState(preset.filter, true);
+                            let resolvedFilter = preset.filter;
+                            if (preset.key === 'goldVip') {
+                              const tiers = crmLoyaltyTiersQuery.data?.tiers ?? [];
+                              if (tiers.length > 0) {
+                                const topCodes = tiers.slice(-2).map((tier) => tier.code);
+                                resolvedFilter = { ...preset.filter, loyaltyTiers: topCodes };
+                              }
+                            }
+                            applyFilterState(resolvedFilter, true);
                             setAiDraftApplied(false);
                             if (!name.trim()) {
                               setName(t(`presets.${preset.key}`));
@@ -1171,8 +1179,7 @@ export function EmailAudiencesPanel({
                         <div className="space-y-2 border-t border-border/60 pt-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-xs text-muted-foreground">{t('loyaltyCampaignSuggestHint')}</span>
-                            <AiActionButton
-                              aiModule="email"
+                            <Button
                               type="button"
                               size="sm"
                               variant="outline"
@@ -1195,7 +1202,7 @@ export function EmailAudiencesPanel({
                               }
                             >
                               {t('loyaltyCampaignSuggestAction')}
-                            </AiActionButton>
+                            </Button>
                           </div>
                           {loyaltyCampaignDraft && (
                             <div
