@@ -117,12 +117,12 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
             </Badge>
           ))}
           {item.ludy?.kind === 'proposal' && (
-            <Link to="/$slug/inbox/$id" params={{ slug, id: item.ludy.id }} className="inline-flex items-center rounded-sm text-xs text-link underline-offset-4 hover:underline focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: item.ludy.id }} className="inline-flex items-center rounded-sm text-xs text-link underline-offset-4 hover:underline focus-visible:outline-hidden max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
               {t('openProposal')}
             </Link>
           )}
           {item.ludy?.kind === 'document' && (
-            <Link to="/$slug/documents" params={{ slug }} className="inline-flex items-center rounded-sm text-xs text-link underline-offset-4 hover:underline focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
+            <Link to="/$slug/documents" params={{ slug }} className="inline-flex items-center rounded-sm text-xs text-link underline-offset-4 hover:underline focus-visible:outline-hidden max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
               {t('openDocuments')}
             </Link>
           )}
@@ -199,7 +199,7 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legal
           <AlertTitle>{t('noContact')}</AlertTitle>
           <AlertDescription>
             {canManage ? (
-              <Link to="/$slug/settings" params={{ slug }} className="inline-flex items-center rounded-sm text-link underline-offset-4 hover:underline focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
+              <Link to="/$slug/settings" params={{ slug }} className="inline-flex items-center rounded-sm text-link underline-offset-4 hover:underline focus-visible:outline-hidden max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
                 {t('noContactManage')}
               </Link>
             ) : (

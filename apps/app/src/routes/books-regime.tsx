@@ -154,7 +154,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
   const stepUpCancel = isStepUpRequired(cancel.error);
 
   return (
-    <section ref={section} tabIndex={-1} aria-label={entity.name} className="rounded-sm pt-4 first:pt-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" data-testid="books-regime-entity" data-regime={entity.regime}>
+    <section ref={section} tabIndex={-1} aria-label={entity.name} className="pt-4 first:pt-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" data-testid="books-regime-entity" data-regime={entity.regime}>
       {named && <h3 className="text-sm font-semibold text-foreground">{entity.name}</h3>}
       <p className="text-sm text-foreground">{entity.regime === 'tt99' ? t('current99', { date: f.date(entity.since) }) : t('current133')}</p>
       {scheduled && (
@@ -182,7 +182,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
             <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
               {waiting.map((id, i) => (
                 <li key={id}>
-                  <Link to="/$slug/inbox/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center rounded-sm text-link hover:underline focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
+                  <Link to="/$slug/inbox/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring">
                     {t('openProposal', { n: String(i + 1) })}
                   </Link>
                 </li>
