@@ -88,6 +88,12 @@ export interface JobPayDraft {
   amount: string;
 }
 
+/** The addendum PDF prints a pay rate as dong per month and nothing else, so no other pay may be written into one. */
+export function addendumCanState(preview: Pick<HrJobPayChangePreviewResult, 'hasPayChange' | 'currency' | 'before' | 'after'>): boolean {
+  if (!preview.hasPayChange) return true;
+  return preview.currency === 'VND' && preview.before.payBasis === 'monthly' && preview.after.payBasis === 'monthly';
+}
+
 /** What the server is asked about: only fields of this kind that differ from today's. Null while nothing changes or an amount is unclear. */
 export function jobPayDraftInput(
   employee: Pick<HrEmployee, 'id' | 'jobTitle' | 'departmentId' | 'homeLocationId' | 'current'>,
@@ -305,21 +311,42 @@ export function HrJobPayChangeDrawer({
     checksQ.data !== undefined &&
     !blocked;
 
+  const addendumOk = previewQ.data === undefined || addendumCanState(previewQ.data);
+  const withAddendum = addendum && addendumOk;
+  // The addendum record keeps only title and pay, so the paper names the other fields in its summary.
+  const addendumSummary = (sent: HrJobPayChangePreviewInput): string => {
+    const lines = [t('addendumSummary', { kind: t(`kinds.${sent.changeKind}`), date: f.date(sent.effectiveOn) })];
+    const add = (label: string, before: string | null | undefined, after: string | undefined) =>
+      lines.push(`${label}: ${before ? t('fromTo', { before, after: after ?? t('unknownName') }) : (after ?? t('unknownName'))}.`);
+    if (sent.newDepartmentId) {
+      add(t('newDepartment'), employee.departmentName, ownDepartments.find((row) => row.id === sent.newDepartmentId)?.name);
+    }
+    if (sent.newHomeLocationId) {
+      const next = locationsQ.data?.locations.find((row) => row.id === sent.newHomeLocationId);
+      add(t('newLocation'), employee.homeLocationName, next?.name);
+    }
+    if (sent.newManagerEmployeeId) {
+      add(t('newManager'), null, managers.find((row) => row.id === sent.newManagerEmployeeId)?.displayName);
+    }
+    return lines.join(' ');
+  };
+
+  // Someone else may settle the change while this stays open: the newer of the two states is shown.
+  const savedQ = useQuery({
+    ...orpc.hr.jobPayChange.list.queryOptions({ input: { employeeId: employee.id, limit: 200 } }),
+    ...JOB_PAY_ONCE,
+    enabled: created !== null,
+  });
+  const onServer = savedQ.data?.items?.find((item) => item.id === created?.id);
+  const shown = created !== null && onServer && onServer.updatedAt > created.updatedAt ? onServer : created;
+
   const submittedRef = useRef(false);
   const create = useMutation({
     mutationFn: (draftInput: HrJobPayChangePreviewInput) =>
       client.hr.jobPayChange.create({
         ...draftInput,
         ...(note.trim() ? { note: note.trim() } : {}),
-        ...(addendum
-          ? {
-              createAddendumDraft: true,
-              addendumSummary: t('addendumSummary', {
-                kind: t(`kinds.${draftInput.changeKind}`),
-                date: f.date(draftInput.effectiveOn),
-              }),
-            }
-          : {}),
+        ...(withAddendum ? { createAddendumDraft: true, addendumSummary: addendumSummary(draftInput) } : {}),
       }),
     onSuccess: async (view) => {
       setCreated(view);
@@ -366,7 +393,7 @@ export function HrJobPayChangeDrawer({
           <SheetTitle>{t('title')}</SheetTitle>
           <SheetDescription>{t('subtitle', { name: employee.displayName })}</SheetDescription>
         </SheetHeader>
-        {created !== null ? (
+        {shown !== null ? (
           <SheetBody className="space-y-4">
             <div
               ref={resultRef}
@@ -376,24 +403,24 @@ export function HrJobPayChangeDrawer({
               data-testid="hr-job-pay-change-result"
             >
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant={JOB_PAY_STATUS_BADGE[created.status]}>{t(`statuses.${created.status}`)}</Badge>
-                <span className="text-sm font-medium text-foreground">{t(`kinds.${created.changeKind}`)}</span>
+                <Badge variant={JOB_PAY_STATUS_BADGE[shown.status]}>{t(`statuses.${shown.status}`)}</Badge>
+                <span className="text-sm font-medium text-foreground">{t(`kinds.${shown.changeKind}`)}</span>
                 <span className="text-xs text-muted-foreground">
-                  {t('effectiveOnDate', { date: f.date(created.effectiveOn) })}
+                  {t('effectiveOnDate', { date: f.date(shown.effectiveOn) })}
                 </span>
               </div>
-              <p className="text-sm text-muted-foreground">{t(`result.${created.status}`)}</p>
-              <HrJobPayChangeDetails change={created} />
+              <p className="text-sm text-muted-foreground">{t(`result.${shown.status}`)}</p>
+              <HrJobPayChangeDetails change={shown} />
               <HrJobPayChangeActions
-                change={created}
+                change={shown}
                 onChanged={(next) => setCreated((cur) => next ?? (cur ? { ...cur, status: 'applied' } : cur))}
               />
-              {created.contractAddendumId !== null && (
+              {shown.contractAddendumId !== null && (
                 <HrJobPayChangeAddendumHandoff
                   employee={employee}
                   employer={employer}
-                  addendumId={created.contractAddendumId}
-                  status={created.status}
+                  addendumId={shown.contractAddendumId}
+                  status={shown.status}
                   signEnabled={signEnabled}
                 />
               )}
@@ -616,12 +643,19 @@ export function HrJobPayChangeDrawer({
             <label htmlFor={`${id}-addendum`} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
               <Checkbox
                 id={`${id}-addendum`}
-                checked={addendum}
+                checked={withAddendum}
+                disabled={!addendumOk}
+                aria-describedby={addendumOk ? undefined : `${id}-addendum-why`}
                 onCheckedChange={(checked) => setAddendum(Boolean(checked))}
                 data-testid="hr-job-pay-change-addendum-check"
               />
               {signEnabled ? t('withAddendumSign') : t('withAddendum')}
             </label>
+            {!addendumOk && (
+              <p id={`${id}-addendum-why`} className="text-xs text-muted-foreground" data-testid="hr-job-pay-change-addendum-why">
+                {t('addendumMonthlyVndOnly')}
+              </p>
+            )}
 
             <section aria-label={t('impact.title')} className="space-y-3">
               {input === null ? (

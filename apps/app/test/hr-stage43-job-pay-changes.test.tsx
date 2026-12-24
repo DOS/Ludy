@@ -156,7 +156,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { HrJobPayChangeDrawer, JOB_PAY_PREVIEW_DELAY_MS, firstOfNextMonth, jobPayDraftInput } = await import(
+const { HrJobPayChangeDrawer, JOB_PAY_PREVIEW_DELAY_MS, addendumCanState, firstOfNextMonth, jobPayDraftInput } = await import(
   '../src/components/hr/hr-job-pay-change-drawer.tsx'
 );
 const { HrEmployeeLifecycleTimelinePanel, lifecycleCategories } = await import(
@@ -520,6 +520,44 @@ describe('the drawer', () => {
     }
   });
 
+  it('writes an addendum only for pay it can state: dong per month', async () => {
+    const vnd = preview('vn', 'VND');
+    const hourly = { ...figure('0', '0'), payBasis: 'hourly' as const, hourlyRate: '50000' };
+    const piece = { ...figure('0', '0'), payBasis: 'piece_rate' as const, pieceRate: '5000' };
+    expect(addendumCanState(vnd)).toBe(true);
+    expect(addendumCanState({ ...vnd, after: hourly })).toBe(false);
+    expect(addendumCanState({ ...vnd, before: piece })).toBe(false);
+    expect(addendumCanState(preview('global', 'USD'))).toBe(false);
+    expect(addendumCanState({ ...preview('global', 'USD'), hasPayChange: false })).toBe(true);
+
+    api.create.mockResolvedValue(change());
+    const root = await mount(drawer());
+    await click(root, 'hr-job-pay-change-addendum-check');
+    await type(root, 'hr-job-pay-change-amount', '6000');
+    await settle();
+    expect(get(root, 'hr-job-pay-change-addendum-why')).toBeTruthy();
+    await click(root, 'hr-job-pay-change-submit');
+    expect(api.create.mock.calls[0]![0]).not.toHaveProperty('createAddendumDraft');
+  });
+
+  it('shows the state someone else left after a refused decision', async () => {
+    api.create.mockResolvedValue(change());
+    api.approve.mockImplementation(async () => {
+      api.queries['hr.jobPayChange.list'] = () => ({
+        items: [change({ status: 'rejected', updatedAt: '2026-12-25T01:00:00.000Z' })],
+      });
+      throw new Error('already settled');
+    });
+    const root = await mount(drawer());
+    await type(root, 'hr-job-pay-change-amount', '6000');
+    await settle();
+    await click(root, 'hr-job-pay-change-submit');
+    await click(root, 'hr-job-pay-change-approve');
+    await wait();
+    expect(must(root, 'hr-job-pay-change-result').textContent).toContain('Rejected');
+    expect(get(root, 'hr-job-pay-change-approve')).toBeNull();
+  });
+
   it('reads the preview once for a burst of typing', async () => {
     const root = await mount(drawer());
     await type(root, 'hr-job-pay-change-amount', '6');
@@ -590,7 +628,8 @@ describe('the drawer', () => {
     });
     api.link.mockResolvedValue({});
 
-    const root = await mount(drawer({ signEnabled: true }));
+    api.queries['hr.jobPayChange.preview'] = () => preview('vn', 'VND');
+    const root = await mount(drawer({ signEnabled: true }), 'VND');
     await type(root, 'hr-job-pay-change-amount', '6000');
     await click(root, 'hr-job-pay-change-addendum-check');
     await settle();
