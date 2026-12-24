@@ -130,6 +130,8 @@ describe('meeting-knowledge-search URL and query helpers (#12524)', () => {
     expect(cleanKnowledgeQuery('\u0000\u202Ethanh\n\ttoán\u200B')).toBe('thanh toán');
     expect(isValidKnowledgeQuery('a')).toBe(false);
     expect(isValidKnowledgeQuery('🔥')).toBe(false);
+    expect(isValidKnowledgeQuery('??')).toBe(false);
+    expect(isValidKnowledgeQuery('--')).toBe(false);
     expect(isValidKnowledgeQuery('ab')).toBe(true);
     expect(isValidKnowledgeQuery('thanh toán')).toBe(true);
 
@@ -190,9 +192,15 @@ describe('deterministic Payment Promise detection (#12524)', () => {
       promiseDates: [],
     });
 
-    // Undated payment lines and missing meetingDay must NOT be tagged as payment promises.
+    // Undated payment lines, past completed payments, and missing meetingDay must NOT be tagged as payment promises.
     expect(
       detectPaymentPromise('Khách hẹn thanh toán đợt 1 theo hợp đồng', '2026-12-03'),
+    ).toEqual({
+      isPaymentPromise: false,
+      promiseDates: [],
+    });
+    expect(
+      detectPaymentPromise('Khách đã thanh toán ngày 01/12/2026', '2026-12-03'),
     ).toEqual({
       isPaymentPromise: false,
       promiseDates: [],
@@ -204,7 +212,7 @@ describe('deterministic Payment Promise detection (#12524)', () => {
       promiseDates: [],
     });
 
-    // Action items whose title lacks a date fall back to row.when / row.whenDate when still a payment promise.
+    // Action items whose title lacks a date fall back to row.when, then resolved row.whenDate when still a payment promise.
     expect(
       detectPaymentPromise('Khách hẹn thanh toán đợt 1', '2026-12-03', '15/12/2026'),
     ).toEqual({
@@ -212,7 +220,18 @@ describe('deterministic Payment Promise detection (#12524)', () => {
       promiseDates: ['2026-12-15'],
     });
     expect(
-      detectPaymentPromise('Khách hẹn thanh toán đợt 1', '2026-12-03', 'không thanh toán trước 15/12/2026'),
+      detectPaymentPromise('Khách hẹn thanh toán đợt 1', '2026-12-03', 'cuối tháng', '2026-12-31'),
+    ).toEqual({
+      isPaymentPromise: true,
+      promiseDates: ['2026-12-31'],
+    });
+    expect(
+      detectPaymentPromise(
+        'Khách hẹn thanh toán đợt 1',
+        '2026-12-03',
+        'không thanh toán trước 15/12/2026',
+        '2026-12-15',
+      ),
     ).toEqual({
       isPaymentPromise: false,
       promiseDates: [],
@@ -223,8 +242,8 @@ describe('deterministic Payment Promise detection (#12524)', () => {
         actions: [
           sampleAction({
             title: 'Khách hẹn thanh toán đợt 1',
-            when: '15/12/2026',
-            whenDate: '2026-12-15',
+            when: 'cuối tháng',
+            whenDate: '2026-12-31',
           }),
         ],
       },
@@ -232,7 +251,7 @@ describe('deterministic Payment Promise detection (#12524)', () => {
     );
     expect(fallbackActionHits).toHaveLength(1);
     expect(fallbackActionHits[0]!.isPaymentPromise).toBe(true);
-    expect(fallbackActionHits[0]!.promiseDates).toEqual(['2026-12-15']);
+    expect(fallbackActionHits[0]!.promiseDates).toEqual(['2026-12-31']);
   });
 });
 

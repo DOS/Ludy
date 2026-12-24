@@ -373,7 +373,7 @@ export function cleanKnowledgeQuery(raw: unknown): string {
 
 export function isValidKnowledgeQuery(raw: unknown): boolean {
   const cleaned = cleanKnowledgeQuery(raw);
-  return Array.from(cleaned).length >= KNOWLEDGE_QUERY_MIN;
+  return Array.from(cleaned).length >= KNOWLEDGE_QUERY_MIN && tokenizeKnowledgeQuery(cleaned).length > 0;
 }
 
 /** Sanitizes inline meeting content for display, plain-text briefs, and Vy prompts (no control/bidi chars or raw UUIDs). */
@@ -449,12 +449,14 @@ export function resolveMeetingDay(
 /**
  * Deterministic Payment Promise tagging via `@ludy/kernel-contract` helpers (zero float money math).
  * Matches `detectPayPromise` semantics: requires a valid meeting day and at least one valid extracted
- * promise date, optionally falling back to an action item's drafted `when` field when the title has no date.
+ * promise date on or after `meetingDay`, optionally falling back to an action item's `when` and resolved
+ * `whenDate` fields when the title has no date.
  */
 export function detectPaymentPromise(
   rawText: string,
   meetingDay: string,
   fallbackWhen?: string | null | undefined,
+  fallbackWhenDate?: string | null | undefined,
 ): { isPaymentPromise: boolean; promiseDates: string[] } {
   // Check raw text first so meeting-pay-promise's hidden-character negation guard remains intact.
   if (typeof rawText !== 'string' || rawText === '' || !isPayPromiseLine(rawText)) {
@@ -468,25 +470,37 @@ export function detectPaymentPromise(
   if (extracted.invalid) {
     return { isPaymentPromise: false, promiseDates: [] };
   }
-  if (
-    extracted.dates.length === 0 &&
-    typeof fallbackWhen === 'string' &&
-    fallbackWhen.trim() !== ''
-  ) {
-    const cleanedWhen = sanitizeKnowledgeText(fallbackWhen);
-    if (cleanedWhen !== '') {
-      const rawCombined = `${rawText} (${fallbackWhen})`;
-      const cleanedCombined = `${cleaned} (${cleanedWhen})`;
+  if (extracted.dates.length === 0) {
+    const fallbacks = [fallbackWhen, fallbackWhenDate];
+    const tried = new Set<string>();
+    for (const candidate of fallbacks) {
+      if (typeof candidate !== 'string' || candidate.trim() === '') continue;
+      const cleanedCandidate = sanitizeKnowledgeText(candidate);
+      if (cleanedCandidate === '' || tried.has(cleanedCandidate)) continue;
+      tried.add(cleanedCandidate);
+      const rawCombined = `${rawText} (${candidate})`;
+      const cleanedCombined = `${cleaned} (${cleanedCandidate})`;
       if (!isPayPromiseLine(rawCombined) || !isPayPromiseLine(cleanedCombined)) {
         return { isPaymentPromise: false, promiseDates: [] };
       }
-      extracted = extractDatesFromPayLine(cleanedCombined, meetingDay);
+      const next = extractDatesFromPayLine(cleanedCombined, meetingDay);
+      if (next.invalid) {
+        return { isPaymentPromise: false, promiseDates: [] };
+      }
+      if (next.dates.length > 0) {
+        extracted = next;
+        break;
+      }
     }
   }
-  if (extracted.invalid || !Array.isArray(extracted.dates) || extracted.dates.length === 0) {
+  if (extracted.invalid || !Array.isArray(extracted.dates)) {
     return { isPaymentPromise: false, promiseDates: [] };
   }
-  return { isPaymentPromise: true, promiseDates: [...extracted.dates] };
+  const promiseDates = extracted.dates.filter((day) => day >= meetingDay);
+  if (promiseDates.length === 0) {
+    return { isPaymentPromise: false, promiseDates: [] };
+  }
+  return { isPaymentPromise: true, promiseDates };
 }
 
 function safeTimestamp(value: unknown): number | null {
@@ -602,13 +616,7 @@ export function buildKnowledgeHits(
       const meetingTitle = sanitizeKnowledgeText(row.meetingTitle);
       const heldAt = typeof row.heldAt === 'string' ? row.heldAt : '';
       const meetingDay = resolveMeetingDay(heldAt);
-      const fallbackWhen =
-        typeof row.when === 'string' && row.when.trim() !== ''
-          ? row.when
-          : typeof row.whenDate === 'string' && row.whenDate.trim() !== ''
-            ? row.whenDate
-            : undefined;
-      const payment = detectPaymentPromise(row.title, meetingDay, fallbackWhen);
+      const payment = detectPaymentPromise(row.title, meetingDay, row.when, row.whenDate);
       const speakerOrOwner = sanitizeKnowledgeText(row.who) || sanitizeKnowledgeText(row.assigneeSeat);
       const rawDue = typeof row.whenDate === 'string' && row.whenDate.trim() !== ''
         ? row.whenDate.trim()

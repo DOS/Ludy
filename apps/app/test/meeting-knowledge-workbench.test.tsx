@@ -387,9 +387,19 @@ describe('MeetingKnowledgeWorkbench and MeetingKnowledgePage (#12524)', () => {
     expect(state.rpcCalls).toHaveLength(0);
     expect(view.container.querySelector('[data-testid="knowledge-idle-state"]')).not.toBeNull();
 
-    // Typing keystrokes fires 0 RPCs.
+    // Typing keystrokes fires 0 RPCs; submitting punctuation-only input ('??') also fires 0 RPCs.
     const input = view.container.querySelector('[data-testid="knowledge-search-input"]')!;
     const form = view.container.querySelector('form')!;
+    await act(async () => {
+      setFieldValue(input, '??');
+    });
+    await act(async () => {
+      submitForm(form);
+      await flushMicrotasks();
+    });
+    expect(state.rpcCalls).toHaveLength(0);
+    expect(view.container.textContent).toContain('Nhập ít nhất 2 ký tự');
+
     await act(async () => {
       setFieldValue(input, 't');
       setFieldValue(input, 'th');
