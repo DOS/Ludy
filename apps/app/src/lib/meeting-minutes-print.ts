@@ -40,6 +40,7 @@ export interface MeetingMinutesPrintCopy {
   readonly fallbackOpenedNotice: string;
   readonly fallbackDownloadedNotice: string;
   readonly printHint: string;
+  readonly standalonePrintHint: string;
   readonly aiOffNote: string;
   readonly draftGateNotice: string;
   readonly taintedDraftNotice: string;
@@ -99,9 +100,10 @@ export const MEETING_MINUTES_PRINT_COPY: Record<PrintLocale, MeetingMinutesPrint
     loadingHighlights: 'Đang tải đoạn nổi bật...',
     highlightsLoadFailed: 'Không thể tải danh sách đoạn nổi bật hoặc bản chép lúc này.',
     retryHighlights: 'Thử lại',
-    fallbackOpenedNotice: 'Đã mở tab in A4. Chọn "Lưu dưới dạng PDF" trong hộp thoại in của trình duyệt.',
-    fallbackDownloadedNotice: 'Trình duyệt đã chặn cửa sổ bật lên nên tệp HTML in A4 đã được tải xuống.',
+    fallbackOpenedNotice: 'Đã mở tab in A4. Hãy nhấn Ctrl+P (hoặc Cmd+P trên Mac) trong tab mới rồi chọn "Lưu dưới dạng PDF".',
+    fallbackDownloadedNotice: 'Trình duyệt đã chặn cửa sổ bật lên nên tệp HTML in A4 đã được tải xuống. Mở tệp rồi nhấn Ctrl+P / Cmd+P để lưu PDF.',
     printHint: 'Chọn "Lưu dưới dạng PDF" (Save as PDF) và khổ giấy A4 trong hộp thoại in để xuất tệp PDF sắc nét.',
+    standalonePrintHint: 'Nhấn Ctrl+P (hoặc Cmd+P trên Mac), sau đó chọn "Lưu dưới dạng PDF" và khổ giấy A4 trong hộp thoại in.',
     aiOffNote: 'Tạo tự động từ dữ liệu cuộc họp đã lưu, hoạt động đầy đủ ngay cả khi tắt AI.',
     draftGateNotice: 'Bản nháp chưa chia sẻ. Chỉ người ghi biên bản mới xem được nội dung nháp đã rà soát.',
     taintedDraftNotice: 'Bản nháp do AI gợi ý chưa được rà soát nên nội dung được giữ lại. Hãy kiểm tra và chia sẻ biên bản trước khi xuất.',
@@ -159,9 +161,10 @@ export const MEETING_MINUTES_PRINT_COPY: Record<PrintLocale, MeetingMinutesPrint
     loadingHighlights: 'Loading highlights...',
     highlightsLoadFailed: 'Could not load highlights or transcript right now.',
     retryHighlights: 'Retry',
-    fallbackOpenedNotice: 'Opened A4 print tab. Choose "Save as PDF" in your browser print dialog.',
-    fallbackDownloadedNotice: 'Popup was blocked; downloaded the standalone A4 printable HTML file instead.',
+    fallbackOpenedNotice: 'Opened A4 print tab. Press Ctrl+P (or Cmd+P on Mac) in the new tab, then choose "Save as PDF".',
+    fallbackDownloadedNotice: 'Popup was blocked; downloaded the standalone A4 printable HTML file instead. Open it and press Ctrl+P / Cmd+P to save as PDF.',
     printHint: 'Choose "Save as PDF" and paper size A4 in your print dialog for crisp typography.',
+    standalonePrintHint: 'Press Ctrl+P (or Cmd+P on Mac), then choose "Save as PDF" and paper size A4 in your browser print dialog.',
     aiOffNote: 'Generated deterministically from saved meeting records; works identically with AI off.',
     draftGateNotice: 'Unpublished draft. Only the recorder can preview reviewed draft content.',
     taintedDraftNotice: 'Unreviewed AI-assisted draft content is withheld from export. Review and publish minutes before exporting.',
@@ -329,7 +332,6 @@ const FORMAT_CHARS_RE = /\p{Cf}/gu;
 const LINE_BREAK_RE = /\r\n?|\u0085|\u2028|\u2029/g;
 const WHITESPACE_RE = /\s+/gu;
 const HIGHLIGHT_EXCERPT_MAX = 360;
-const MAX_HIGHLIGHT_ITEMS = 100;
 const BLOB_REVOKE_DELAY_MS = 60_000;
 
 export function escapeHtml(value: string | null | undefined): string {
@@ -565,7 +567,6 @@ export function buildMeetingMinutesHighlightsIndex(
   const ordered = sortHighlightsChronologically(highlights);
   const out: MeetingMinutesHighlightItem[] = [];
   for (const h of ordered) {
-    if (out.length >= MAX_HIGHLIGHT_ITEMS) break;
     if (!h || typeof h !== 'object') continue;
     const hStart = finiteNonNegative(h.startSeconds);
     const hEnd = finiteNonNegative(h.endSeconds);
@@ -1107,7 +1108,7 @@ ${linkTags}
 ${useInlineFallback ? `<style>${STANDALONE_FALLBACK_CSS}</style>` : ''}
 </head>
 <body class="mm-pdf-standalone-body">
-<div class="mm-pdf-hint mm-pdf-no-print">${escapeHtml(copy.printHint)}</div>
+<div class="mm-pdf-hint mm-pdf-no-print">${escapeHtml(copy.standalonePrintHint)}</div>
 <article class="mm-pdf-sheet" lang="${escapeHtml(model.sheetLang)}">
   <header class="mm-pdf-letterhead">
     <p class="mm-pdf-org">${escapeHtml(model.orgName)}</p>

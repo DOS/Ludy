@@ -519,6 +519,7 @@ describe('meeting-minutes-print model & HTML builder (#12392)', () => {
     expect(strictTabHtml).not.toMatch(/\sstyle="/i);
     expect(strictTabHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(strictTabHtml).toContain('&lt;img src=x onerror=alert(2)&gt;');
+    expect(strictTabHtml).toContain('Ctrl+P');
     expect(strictTabHtml).not.toContain('\u202E');
     expect(strictTabHtml).not.toContain('\u2066');
     expect(strictTabHtml).not.toContain('\u0000');

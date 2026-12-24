@@ -458,7 +458,11 @@ export function MeetingMinutesPage() {
     enabled: hasPublishedResults && showSheetHighlights,
   });
   const org = useQuery(orpc.org.get.queryOptions());
-  const meQuery = useQuery({ ...orpc.me.get.queryOptions(), enabled: false });
+  const meQuery = useQuery({
+    ...orpc.me.get.queryOptions(),
+    ...READ_ONCE,
+    enabled: hasPublishedResults && showSheetHighlights,
+  });
   const back = (
     <Link to="/$slug/meetings/$id" params={{ slug, id }} className={`text-sm text-link underline max-md:gap-1 ${PHONE_TARGET}`}>
       <span aria-hidden="true">&larr;</span> {t('minutes.back')}
@@ -498,7 +502,9 @@ export function MeetingMinutesPage() {
       ? sheetTranscript.data.segments
       : [];
   const sheetHighlightsLoading =
-    effectiveShowSheetHighlights && hasPublishedResults && (sheetHighlights.isPending || sheetTranscript.isPending);
+    effectiveShowSheetHighlights &&
+    hasPublishedResults &&
+    (sheetHighlights.isPending || sheetTranscript.isPending || meQuery.isPending);
   const sheetHighlightsFailed =
     effectiveShowSheetHighlights &&
     hasPublishedResults &&
@@ -784,8 +790,7 @@ export function MeetingMinutesPage() {
             results={results.data}
             orgName={org.data.name}
             members={members}
-            viewerUserId={sheetViewerUserId}
-            viewerDisplayName={meQuery.data?.displayName ?? null}
+            {...(meQuery.data ? { viewerUserId: meQuery.data.userId, viewerDisplayName: meQuery.data.displayName } : {})}
             placeOverride={normalizedPlace}
             translatedVersion={activeVersion}
             displayMode={effectiveViewMode}

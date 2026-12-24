@@ -34,6 +34,8 @@ const state = vi.hoisted(() => ({
   printInLightCalls: 0,
   queryFetches: [] as string[],
   failHighlightList: false,
+  meResponse: { userId: '22222222-2222-4222-8222-222222222222', email: 'anh@company.vn', displayName: 'Nguyễn Minh Ánh', orgs: [] },
+  highlightsResponse: [] as Highlight[],
 }));
 
 vi.mock('../src/lib/api.ts', () => {
@@ -46,10 +48,13 @@ vi.mock('../src/lib/api.ts', () => {
             queryFn: async () => {
               const key = path.join('.');
               state.queryFetches.push(key);
+              if (key === 'me.get') {
+                return state.meResponse;
+              }
               if (key.includes('highlight.list') && state.failHighlightList) {
                 throw new Error('highlight load failed');
               }
-              return { meetingId: opts?.input?.meetingId ?? MEETING_ID, highlights: [], segments: [] };
+              return { meetingId: opts?.input?.meetingId ?? MEETING_ID, highlights: state.highlightsResponse, segments: [] };
             },
           });
         }
@@ -235,6 +240,7 @@ const dom = createScopedDomHarness(() => {
   state.printInLightCalls = 0;
   state.queryFetches.length = 0;
   state.failHighlightList = false;
+  state.highlightsResponse = [];
 });
 
 afterEach(async () => {
@@ -331,6 +337,7 @@ describe('MeetingMinutesPdfExport component (#12392)', () => {
     // 1-click open preview modal.
     await act(async () => {
       clickNode(body.querySelector('[data-testid="meeting-minutes-export-pdf-btn"]'));
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
     });
 
     const modal = body.querySelector('[data-testid="meeting-minutes-pdf-modal"]');
@@ -486,6 +493,51 @@ describe('MeetingMinutesPdfExport component (#12392)', () => {
     });
     expect(body.querySelector('[data-testid="meeting-minutes-pdf-highlights-draft-notice"]')).not.toBeNull();
     expect(body.querySelector('[data-testid="meeting-minutes-pdf-highlights-empty"]')).toBeNull();
+  });
+
+  it('fetches me.get on cold cache so a non-recorder own highlight attributes to their real display name instead of You/Member', async () => {
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ownHighlight: Highlight = { id: 'hl-own', startSeconds: 65, endSeconds: 80, mine: true, markedBy: null };
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <MeetingMinutesPdfExport
+              meeting={{ ...MEETING, isRecorder: false }}
+              results={{ ...PUBLISHED_RESULTS, isRecorder: false }}
+              orgName="Công ty TNHH Ánh Dương"
+              members={MEMBERS}
+              highlights={[ownHighlight]}
+              transcriptSegments={SEGMENTS}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Cold cache before opening modal: zero fetches yet.
+    expect(state.queryFetches).toEqual([]);
+
+    await act(async () => {
+      clickNode(body.querySelector('[data-testid="meeting-minutes-export-pdf-btn"]'));
+    });
+    await act(async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+
+    expect(state.queryFetches).toContain('me.get');
+    const highlightRowText = body.querySelector('[data-testid="minutes-pdf-highlight-row"]')?.textContent ?? '';
+    expect(highlightRowText).toContain('Nguyễn Minh Ánh');
+    expect(highlightRowText).not.toContain('Thành viên');
+    expect(highlightRowText).not.toContain('Bạn');
   });
 
   it('renders optional Highlights Index section cleanly inside MinutesSheet when supplied', () => {

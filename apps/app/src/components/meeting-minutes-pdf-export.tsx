@@ -396,14 +396,23 @@ export function MeetingMinutesPdfExport({
   }, [meeting.id]);
 
   const trimmedMeetingId = typeof meeting.id === 'string' ? meeting.id.trim() : '';
-  const meQuery = useQuery({ ...orpc.me.get.queryOptions(), enabled: false });
   // Gate audited transcript/highlight queries on published minutes (ADR-0047).
   const hasPublishedMinutes =
     results.published !== null || results.items.some((item) => item.stage === 'published');
+  const hasViewerProp =
+    (typeof viewerUserIdProp === 'string' && viewerUserIdProp.trim() !== '') ||
+    (typeof viewerDisplayNameProp === 'string' && viewerDisplayNameProp.trim() !== '');
+  const shouldQueryMe = open && hasPublishedMinutes && includeHighlights && !hasViewerProp;
   const shouldQueryHighlights =
     open && hasPublishedMinutes && includeHighlights && highlightsProp === undefined && trimmedMeetingId !== '';
   const shouldQueryTranscript =
     open && hasPublishedMinutes && includeHighlights && transcriptSegmentsProp === undefined && trimmedMeetingId !== '';
+
+  const meQuery = useQuery({
+    ...orpc.me.get.queryOptions(),
+    ...READ_ONCE,
+    enabled: shouldQueryMe,
+  });
 
   const highlightsQuery = useQuery({
     ...orpc.meetings.highlight.list.queryOptions({ input: { meetingId: trimmedMeetingId } }),
@@ -439,7 +448,9 @@ export function MeetingMinutesPdfExport({
     open &&
     hasPublishedMinutes &&
     includeHighlights &&
-    ((shouldQueryHighlights && highlightsQuery.isPending) || (shouldQueryTranscript && transcriptQuery.isPending));
+    ((shouldQueryHighlights && highlightsQuery.isPending) ||
+      (shouldQueryTranscript && transcriptQuery.isPending) ||
+      (shouldQueryMe && meQuery.isPending));
 
   const highlightsLoadFailed =
     open &&
