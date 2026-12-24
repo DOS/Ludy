@@ -359,9 +359,19 @@ async function upsertCarrierConfig(
     .where('org_id', '=', ctx.orgId)
     .where('carrier', '=', input.carrier)
     .executeTakeFirst();
+  if (input.fromProvince && input.fromProvinceId !== undefined && input.fromProvinceId !== null) {
+    const resolvedFromId = resolveViettelPostProvinceId(null, input.fromProvince);
+    if (resolvedFromId !== input.fromProvinceId) {
+      throw new DomainError('VALIDATION', 422, 'Tên tỉnh/thành kho lấy hàng không khớp với mã tỉnh/thành Viettel Post');
+    }
+  }
   let id: string;
   if (existing) {
     const connChanged = existing.channel_connection_id !== connId || input.credentialRotated === true;
+    const nextFromProvince = input.fromProvince !== undefined ? input.fromProvince : existing.from_province;
+    const provinceNameChanged = input.fromProvince !== undefined && input.fromProvince !== existing.from_province;
+    const nextFromProvinceId =
+      input.fromProvinceId !== undefined ? input.fromProvinceId : provinceNameChanged ? null : existing.from_province_id;
     await ctx.trx
       .updateTable('ludy_crm.shipping_carrier_config')
       .set({
@@ -371,9 +381,9 @@ async function upsertCarrierConfig(
         from_name: input.fromName !== undefined ? input.fromName : existing.from_name,
         from_phone: input.fromPhone !== undefined ? input.fromPhone : existing.from_phone,
         from_address: input.fromAddress !== undefined ? input.fromAddress : existing.from_address,
-        from_province: input.fromProvince !== undefined ? input.fromProvince : existing.from_province,
+        from_province: nextFromProvince,
         from_district: input.fromDistrict !== undefined ? input.fromDistrict : existing.from_district,
-        from_province_id: input.fromProvinceId !== undefined ? input.fromProvinceId : existing.from_province_id,
+        from_province_id: nextFromProvinceId,
         from_district_id: input.fromDistrictId !== undefined ? input.fromDistrictId : existing.from_district_id,
         from_ward_code: input.fromWardCode !== undefined ? input.fromWardCode : existing.from_ward_code,
         default_service_type_id: input.defaultServiceTypeId ?? existing.default_service_type_id,

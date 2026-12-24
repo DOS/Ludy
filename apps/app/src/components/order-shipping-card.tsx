@@ -243,7 +243,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const [confirmingOff, setConfirmingOff] = useState(false);
   const [confirmingDisableCarrier, setConfirmingDisableCarrier] = useState<ShippingCarrierId | null>(null);
   const [confirmingCancelId, setConfirmingCancelId] = useState<string | null>(null);
-  const [dyRecommendation, setDyRecommendation] = useState<OrderShipmentRecommendationView | null>(null);
+  const [dyRecommendation, setDyRecommendation] = useState<{ fingerprint: string; rec: OrderShipmentRecommendationView } | null>(null);
   const offTrigger = useRef<HTMLButtonElement>(null);
   const disableCarrierTrigger = useRef<HTMLButtonElement>(null);
   const cancelTriggerRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
@@ -369,7 +369,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     orpc.crm.salesOrders.recommendShipment.mutationOptions({
       onSuccess: (res) => {
         setErrorText(null);
-        setDyRecommendation(res);
+        setDyRecommendation({ fingerprint: quotedFingerprintRef.current, rec: res });
       },
       onError: (err) => setErrorText(errorMessage(err)),
     }),
@@ -435,10 +435,19 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
       toWardCode.trim(),
   );
   const localRec = computeLocalRecommendation(latestQuoteByCarrier);
-  const effectiveRecommendedCarrier = dyRecommendation?.recommendedCarrier ?? localRec.recommendedCarrier;
-  const effectiveCheapestCarrier = dyRecommendation?.cheapestCarrier ?? localRec.cheapestCarrier;
-  const effectiveFastestCarrier = dyRecommendation?.fastestCarrier ?? localRec.fastestCarrier;
-  const effectiveSavingsVnd = dyRecommendation?.savingsVnd ?? localRec.savingsVnd;
+  const quotedFingerprint = [...latestQuoteByCarrier.values()]
+    .filter((s) => s.status === 'quoted')
+    .map((s) => `${s.id}:${s.quotedFeeVnd}:${s.expectedDeliveryAt ?? ''}`)
+    .sort()
+    .join('|');
+  const quotedFingerprintRef = useRef(quotedFingerprint);
+  quotedFingerprintRef.current = quotedFingerprint;
+  const freshDyRationale =
+    dyRecommendation && dyRecommendation.fingerprint === quotedFingerprint ? dyRecommendation.rec.rationale : null;
+  const effectiveRecommendedCarrier = localRec.recommendedCarrier;
+  const effectiveCheapestCarrier = localRec.cheapestCarrier;
+  const effectiveFastestCarrier = localRec.fastestCarrier;
+  const effectiveSavingsVnd = localRec.savingsVnd;
 
   const orderDetail = orderDetailQuery.data;
   // Any goods line whose active (non-reversed) delivered quantity is still below its ordered quantity can receive delivery (#11937).
@@ -971,7 +980,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
               {money(effectiveSavingsVnd).greaterThan(0) && (
                 <p className="text-foreground">{t('savingsLine', { amount: formatMoney(effectiveSavingsVnd, locale, 'VND') })}</p>
               )}
-              {dyRecommendation?.rationale && <p className="text-foreground">{dyRecommendation.rationale}</p>}
+              {freshDyRationale && <p className="text-foreground">{freshDyRationale}</p>}
               <p className="text-muted-foreground">{t('dyRecommendationAiNote')}</p>
             </div>
           )}
@@ -990,7 +999,9 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                   <div className="space-y-0.5">
                     <p className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
                       <span>{carrierName}</span>
-                      <Badge variant={shipmentStatusVariant(s.status)}>{t(`status.${s.status}`)}</Badge>
+                      <Badge variant={shipmentStatusVariant(s.status)}>
+                        {s.status === 'unknown' ? t('status.unknown', { carrier: carrierName }) : t(`status.${s.status}`)}
+                      </Badge>
                       {isCancelPending && (
                         <Badge variant="warning" data-testid={`shipment-cancelling-${s.id}`}>
                           {t('cancellingShipment')}

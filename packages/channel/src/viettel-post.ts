@@ -198,16 +198,39 @@ function etaFromKpiHours(value: unknown, nowMs = Date.now()): string | null {
   return isoDateOf(value);
 }
 
+function normalizeAddressSegment(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function hasAddressSegment(segments: readonly string[], candidate: string): boolean {
+  const target = normalizeAddressSegment(candidate);
+  if (!target) return true;
+  return segments.some((seg) => normalizeAddressSegment(seg) === target);
+}
+
 function formatViettelPostAddress(street?: string | null, district?: string | null, province?: string | null): string {
   const MAX_LEN = 300;
-  const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
   const base = street?.trim() ?? '';
   const d = district?.trim() ?? '';
   const p = province?.trim() ?? '';
+  const segments = base
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   const tailParts: string[] = [];
-  const baseNorm = norm(base);
-  if (d && !baseNorm.includes(norm(d))) tailParts.push(d);
-  if (p && !norm([base, ...tailParts].join(', ')).includes(norm(p))) tailParts.push(p);
+  if (d && !hasAddressSegment(segments, d)) {
+    tailParts.push(d);
+    segments.push(d);
+  }
+  if (p && !hasAddressSegment(segments, p)) {
+    tailParts.push(p);
+  }
   if (tailParts.length === 0) return (base || 'Vietnam').slice(0, MAX_LEN);
   const tail = tailParts.join(', ');
   if (!base) return tail.slice(0, MAX_LEN);

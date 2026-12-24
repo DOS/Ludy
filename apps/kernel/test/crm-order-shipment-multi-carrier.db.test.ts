@@ -531,9 +531,21 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     await new Promise((r) => setTimeout(r, 5));
     await app.execute(
       'crm.shipping.carrier_config_set',
-      { carrier: 'ghtk', channelConnectionId: ghtkConnId, shopId: 'pick-2', enabled: true, fromAddress: '99 Hai Ba Trung' },
+      { carrier: 'ghtk', channelConnectionId: ghtkConnId, shopId: 'pick-2', enabled: true, fromAddress: '99 Hai Ba Trung', fromProvince: 'Hà Nội' },
       { actor: asUser(a.owner, true), orgId: a.orgId },
     );
+    const updatedGhtk = (
+      await app.query<ShippingCarrierConfigView[]>('crm.shipping.carrier_configs', {}, { actor: asUser(a.owner), orgId: a.orgId })
+    ).find((c) => c.carrier === 'ghtk');
+    expect(updatedGhtk?.fromProvince).toBe('Hà Nội');
+    expect(updatedGhtk?.fromProvinceId).toBeNull();
+    await expect(
+      app.execute(
+        'crm.shipping.carrier_config_set',
+        { carrier: 'ghtk', channelConnectionId: ghtkConnId, shopId: 'pick-2', enabled: true, fromProvince: 'Hà Nội', fromProvinceId: 2 },
+        { actor: asUser(a.owner, true), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
     await expect(
       app.execute('crm.order.shipment_create', { orderId: order3, shipmentId: ghtkQuote3.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'SHIPMENT_QUOTE_MISMATCH', status: 409 });

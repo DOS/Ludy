@@ -719,20 +719,36 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       }
       push(out, 'shipmentRecipient', s.recipient_name);
       push(out, 'shipmentPhone', s.recipient_phone);
+      const normSeg = (val: string) =>
+        val
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/đ/gi, 'd')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim();
       const addrParts: string[] = [];
-      if (s.recipient_address) addrParts.push(s.recipient_address);
-      if (s.to_district && !addrParts.some((part) => part.toLowerCase().includes(s.to_district!.toLowerCase()))) {
+      const seenSegments: string[] = [];
+      if (s.recipient_address) {
+        addrParts.push(s.recipient_address);
+        for (const seg of s.recipient_address.split(',')) {
+          const n = normSeg(seg);
+          if (n) seenSegments.push(n);
+        }
+      }
+      if (s.to_district && !seenSegments.includes(normSeg(s.to_district))) {
         addrParts.push(s.to_district);
+        seenSegments.push(normSeg(s.to_district));
       }
       if (s.to_province_id !== null) {
         const resolvedName = viettelPostProvinceNameById(s.to_province_id);
         const provinceLabel = resolvedName ? `${resolvedName} (#${s.to_province_id})` : `Province #${s.to_province_id}`;
-        if (s.to_province && !addrParts.some((part) => part.toLowerCase().includes(s.to_province!.toLowerCase()))) {
+        if (s.to_province && !seenSegments.includes(normSeg(s.to_province))) {
           addrParts.push(`${s.to_province} -> ${provinceLabel}`);
         } else {
           addrParts.push(provinceLabel);
         }
-      } else if (s.to_province && !addrParts.some((part) => part.toLowerCase().includes(s.to_province!.toLowerCase()))) {
+      } else if (s.to_province && !seenSegments.includes(normSeg(s.to_province))) {
         addrParts.push(s.to_province);
       }
       push(out, 'shipmentAddress', addrParts.length > 0 ? addrParts.join(', ') : null, 600);

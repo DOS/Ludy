@@ -172,5 +172,10 @@ describe('Multi-carrier OrderShippingPanel (#12305 Wave E3)', () => {
     const errorHtml = renderPanel([carrierConfig('ghn')], [errored], 'owner');
     expect(errorHtml).toContain(`data-testid="shipment-error-${errored.id}"`);
     expect(errorHtml).toContain('GHN_CANCEL_REFUSED');
+
+    const unknownGhtk = shipmentRow('ghtk', { status: 'unknown', trackingCode: null });
+    const unknownHtml = renderPanel([carrierConfig('ghtk')], [unknownGhtk], 'owner');
+    expect(unknownHtml).toContain('Cần kiểm tra trên GHTK');
+    expect(unknownHtml).not.toContain('Cần kiểm tra trên GHN');
   });
 });

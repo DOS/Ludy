@@ -191,6 +191,53 @@ describe('ViettelPostShippingAdapter (#12305)', () => {
     const parsedLong = JSON.parse(longBody) as { RECEIVER_ADDRESS: string };
     expect(parsedLong.RECEIVER_ADDRESS.length).toBeLessThanOrEqual(300);
     expect(parsedLong.RECEIVER_ADDRESS.endsWith(', Quan Cau Giay, Ha Noi')).toBe(true);
+
+    // Street names that share a substring with the district (e.g. "45 đường Tân Bình" or numeric district "3") must still append the district.
+    const seenAddresses: string[] = [];
+    const segAdapter = createViettelPostShippingAdapter(async (_url, init) => {
+      const parsed = JSON.parse(String(init?.body ?? '')) as { RECEIVER_ADDRESS: string };
+      seenAddresses.push(parsed.RECEIVER_ADDRESS);
+      return jsonResponse({ status: 200, error: false, data: { ORDER_NUMBER: 'VTP-SEG', MONEY_TOTAL: 25000 } });
+    });
+    await segAdapter.createShipment({
+      token: SECRET_TOKEN,
+      shopId: '1001',
+      clientOrderCode: 'DH-SEG-1',
+      fromAddress: '10 Nguyen Hue',
+      fromProvince: 'TP. Ho Chi Minh',
+      fromDistrict: 'Quan 1',
+      toName: 'Le Van D',
+      toPhone: '0912345678',
+      toAddress: '45 đường Tân Bình',
+      toProvince: 'TP. Hồ Chí Minh',
+      toDistrict: 'Tân Bình',
+      toDistrictId: 0,
+      toWardCode: '0',
+      weightGrams: 500,
+      serviceTypeId: 2,
+      codAmountVnd: '0.00',
+      items: [{ name: 'Ao so mi', quantity: 1, weight: 500 }],
+    });
+    await segAdapter.createShipment({
+      token: SECRET_TOKEN,
+      shopId: '1001',
+      clientOrderCode: 'DH-SEG-2',
+      fromAddress: '10 Nguyen Hue',
+      fromProvince: 'TP. Ho Chi Minh',
+      fromDistrict: 'Quan 1',
+      toName: 'Le Van E',
+      toPhone: '0912345678',
+      toAddress: '35 Nguyễn Trãi',
+      toProvince: 'TP. Hồ Chí Minh',
+      toDistrict: '3',
+      toDistrictId: 0,
+      toWardCode: '0',
+      weightGrams: 500,
+      serviceTypeId: 2,
+      codAmountVnd: '0.00',
+      items: [{ name: 'Ao so mi', quantity: 1, weight: 500 }],
+    });
+    expect(seenAddresses).toEqual(['45 đường Tân Bình, Tân Bình, TP. Hồ Chí Minh', '35 Nguyễn Trãi, 3, TP. Hồ Chí Minh']);
     expect(await adapter.cancelShipment({ token: SECRET_TOKEN, shopId: '1001', trackingCode: 'VTP99887766' })).toEqual({
       kind: 'cancelled',
     });
