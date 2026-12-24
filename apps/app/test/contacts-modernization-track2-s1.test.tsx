@@ -106,6 +106,8 @@ vi.mock('@ludy/ui/components/dialog', async () => {
       h('p', { 'data-slot': 'dialog-description', className }, children),
     DialogFooter: ({ children, className }: { children?: ReactNode; className?: string }) =>
       h('footer', { 'data-slot': 'dialog-footer', className }, children),
+    DialogClose: ({ children }: { children?: ReactNode }) => children ?? null,
+    DialogTrigger: ({ children }: { children?: ReactNode }) => children ?? null,
   };
 });
 

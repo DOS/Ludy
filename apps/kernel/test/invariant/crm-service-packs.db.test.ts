@@ -205,7 +205,7 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
     const appClient = await pool!.connect();
     try {
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgB.orgId, orgB.owner, dbIds);
+      await enterUser(appClient, orgB.owner, orgB.orgId);
       const r1 = await appClient.query(`SELECT id FROM ludy_crm.service_pack_template WHERE id = $1::uuid`, [tpl.id]);
       const r2 = await appClient.query(`SELECT id FROM ludy_crm.customer_service_pack WHERE id = $1::uuid`, [granted.id]);
       const r3 = await appClient.query(`SELECT id FROM ludy_crm.session_credit_ledger WHERE pack_id = $1::uuid`, [granted.id]);
@@ -216,7 +216,7 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
 
       // Append-only ledger: ludy_app is refused UPDATE and DELETE on session_credit_ledger (42501).
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner, dbIds);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
       await expect(
         appClient.query(
           `UPDATE ludy_crm.session_credit_ledger SET delta = 999 WHERE org_id = $1::uuid AND id = $2::uuid`,
@@ -226,7 +226,7 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
       await appClient.query('ROLLBACK');
 
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner, dbIds);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
       await expect(
         appClient.query(
           `DELETE FROM ludy_crm.session_credit_ledger WHERE org_id = $1::uuid AND id = $2::uuid`,
@@ -238,7 +238,7 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
       // Deleting a granted pack is blocked by ON DELETE RESTRICT from session_credit_ledger (23503),
       // preventing any cascade-delete bypass of the append-only credit ledger.
       await appClient.query('BEGIN');
-      await enterUser(appClient, orgA.orgId, orgA.owner, dbIds);
+      await enterUser(appClient, orgA.owner, orgA.orgId);
       await expect(
         appClient.query(
           `DELETE FROM ludy_crm.customer_service_pack WHERE org_id = $1::uuid AND id = $2::uuid`,
@@ -506,9 +506,10 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
       { name: 'Template Victim', totalSessions: 8, price: '2000000', currency: 'VND' },
       { actor: asUser(orgVictim.owner), orgId: orgVictim.orgId },
     );
+    const customPackNameCanary = `Gói riêng ${BUYER_NAME_CANARY}`;
     const packV = await rt.execute<CustomerServicePackView>(
       'crm.service_pack.grant',
-      { partyId: orgVictim.partyId, templateId: tplV.id, notes: INTERNAL_NOTE_CANARY },
+      { partyId: orgVictim.partyId, templateId: tplV.id, name: customPackNameCanary, notes: INTERNAL_NOTE_CANARY },
       { actor: asUser(orgVictim.owner), orgId: orgVictim.orgId },
     );
     await rt.execute<ServicePackTemplateView>(
@@ -527,6 +528,7 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
       { value: orgVictim.buyerEmail },
       { actor: asUser(orgVictim.owner, true), orgId: orgVictim.orgId },
     );
+    expect(found.matches.some((m) => m.column === 'ludy_crm.customer_service_pack.name')).toBe(true);
     expect(found.matches.some((m) => m.column === 'ludy_crm.customer_service_pack.notes')).toBe(true);
 
     const erased = await rt.execute<PersonalDataErasure>(
@@ -534,15 +536,27 @@ suite('Prepaid Service Packages & Session Credit Packs Security Invariants (#125
       { value: orgVictim.buyerEmail },
       { actor: asUser(orgVictim.owner, true), orgId: orgVictim.orgId, idempotencyKey: randomUUID() },
     );
-    expect(erased.erased['ludy_crm.customer_service_pack.notes']).toBeGreaterThanOrEqual(1);
+    expect(erased.erased.find((e) => e.column === 'ludy_crm.customer_service_pack.name')?.rows).toBeGreaterThanOrEqual(1);
+    expect(erased.erased.find((e) => e.column === 'ludy_crm.customer_service_pack.notes')?.rows).toBeGreaterThanOrEqual(1);
 
     await admin(async (c) => {
-      const r = await c.query<{ notes: string | null }>(
-        `SELECT notes FROM ludy_crm.customer_service_pack WHERE org_id = $1::uuid AND id = $2::uuid`,
+      const r = await c.query<{ name: string; notes: string | null }>(
+        `SELECT name, notes FROM ludy_crm.customer_service_pack WHERE org_id = $1::uuid AND id = $2::uuid`,
         [orgVictim.orgId, packV.id],
       );
+      expect(r.rows[0]?.name).not.toContain(BUYER_NAME_CANARY);
       expect(r.rows[0]?.notes).toBeNull();
     });
+
+    // Lower-privileged viewers can no longer read the erased custom pack name or notes via crm.service_pack.list.
+    const viewerListAfterErase = await rt.query<ServicePackListResult>(
+      'crm.service_pack.list',
+      { includeAll: true },
+      { actor: asUser(orgVictim.viewer), orgId: orgVictim.orgId },
+    );
+    const serializedAfterErase = JSON.stringify(viewerListAfterErase);
+    expect(serializedAfterErase).not.toContain(BUYER_NAME_CANARY);
+    expect(serializedAfterErase).not.toContain(INTERNAL_NOTE_CANARY);
 
     // Move orgVictim to offboarding with aged offboard & export audit events, then run ludy_kernel.org_purge(30) as ludy_worker.
     const dayMs = 86_400_000;

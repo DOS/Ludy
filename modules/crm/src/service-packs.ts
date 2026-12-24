@@ -210,6 +210,7 @@ function mapTemplateRow(r: {
 interface RawPackRow {
   id: string;
   party_id: string;
+  party_kind: string | null;
   party_name: string | null;
   party_email: string | null;
   template_id: string | null;
@@ -240,6 +241,7 @@ function mapPackRow(r: RawPackRow, nowMs: number): CustomerServicePackView {
   return zCustomerServicePackView.parse({
     id: r.id,
     partyId: r.party_id,
+    partyKind: r.party_kind === 'organization' ? 'organization' : r.party_kind === 'person' ? 'person' : null,
     partyName: r.party_name,
     partyEmail: r.party_email,
     templateId: r.template_id,
@@ -270,6 +272,7 @@ async function loadPackView(ctx: DbReader, packId: string, nowMs: number): Promi
     SELECT
       sp.id,
       sp.party_id,
+      CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.kind ELSE NULL END AS party_kind,
       CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.name ELSE NULL END AS party_name,
       CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.email ELSE NULL END AS party_email,
       sp.template_id,
@@ -532,11 +535,12 @@ export async function redeemPackInTrx(
     party_id: string | null;
     party_unverified: boolean;
     status: string;
+    attended_at: Date | string | null;
   } | null = null;
   if (params.bookingId) {
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['id', 'event_type_id', 'calendar_event_id', 'hold_event_ids', 'party_id', 'party_unverified', 'status'])
+      .select(['id', 'event_type_id', 'calendar_event_id', 'hold_event_ids', 'party_id', 'party_unverified', 'status', 'attended_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', params.bookingId)
       .forUpdate()
@@ -697,11 +701,22 @@ export async function redeemPackInTrx(
     .returningAll()
     .executeTakeFirstOrThrow();
 
+  if (lockedBooking && lockedBooking.attended_at === null) {
+    // Keep booking attendance synchronized when staff redeem a credit directly via crm.service_pack.redeem
+    // with bookingId so cancellation and no-show guards consistently observe the attended state.
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({ attended_at: ctx.now, attended_by: params.actorUserId })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', lockedBooking.id)
+      .execute();
+  }
+
   await ctx.activity(
     'kernel.party',
     locked.party_id,
     'crm.service_pack.redeemed',
-    `Đã trừ ${params.count} buổi (${locked.name}; còn ${nextRemaining}/${locked.total_sessions} buổi)`,
+    `Đã trừ ${params.count} buổi gói dịch vụ (còn ${nextRemaining}/${locked.total_sessions} buổi)`,
   );
 
   const pack = await loadPackView(ctx, locked.id, ctx.now.getTime());
@@ -829,7 +844,7 @@ export async function undoPackInTrx(
     'kernel.party',
     locked.party_id,
     'crm.service_pack.undone',
-    `Đã hoàn lại ${restoreCount} buổi (${locked.name}; còn ${nextRemaining}/${nextTotal} buổi)`,
+    `Đã hoàn lại ${restoreCount} buổi gói dịch vụ (còn ${nextRemaining}/${nextTotal} buổi)`,
   );
 
   const pack = await loadPackView(ctx, locked.id, ctx.now.getTime());
@@ -1058,7 +1073,7 @@ export const servicePackGrant = defineCommand({
       'kernel.party',
       canonicalId,
       'crm.service_pack.granted',
-      `Đã cấp gói dịch vụ ${name} (${totalSessions} buổi)`,
+      `Đã cấp gói dịch vụ (${totalSessions} buổi)`,
     );
 
     ctx.audit({
@@ -1204,7 +1219,7 @@ export const servicePackAdjust = defineCommand({
       'kernel.party',
       locked.party_id,
       'crm.service_pack.adjusted',
-      `Đã điều chỉnh ${input.delta > 0 ? `+${input.delta}` : input.delta} buổi (${locked.name}; còn ${nextRemaining}/${nextTotal} buổi)`,
+      `Đã điều chỉnh ${input.delta > 0 ? `+${input.delta}` : input.delta} buổi gói dịch vụ (còn ${nextRemaining}/${nextTotal} buổi)`,
     );
 
     ctx.audit({
@@ -1262,7 +1277,7 @@ export const servicePackCancel = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', locked.id)
         .execute();
-      await ctx.activity('kernel.party', locked.party_id, 'crm.service_pack.cancelled', `Đã hủy gói dịch vụ ${locked.name}`);
+      await ctx.activity('kernel.party', locked.party_id, 'crm.service_pack.cancelled', 'Đã hủy gói dịch vụ');
       ctx.audit({ packId: locked.id, partyId: locked.party_id });
     }
     return loadPackView(ctx, locked.id, ctx.now.getTime());
@@ -1306,6 +1321,7 @@ export const servicePackList = defineQuery({
         SELECT
           sp.id,
           sp.party_id,
+          CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.kind ELSE NULL END AS party_kind,
           CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.name ELSE NULL END AS party_name,
           CASE WHEN p.erased_at IS NULL AND pk.erased_at IS NULL THEN pk.email ELSE NULL END AS party_email,
           sp.template_id,
@@ -1668,7 +1684,7 @@ export const servicePackSendRenewal = defineCommand({
       'kernel.party',
       party.canonicalId,
       'crm.service_pack.renewal_sent',
-      `Đã gửi nhắc gia hạn gói ${pack.name} (còn ${pack.remaining_sessions}/${pack.total_sessions} buổi)`,
+      `Đã gửi nhắc gia hạn gói dịch vụ (còn ${pack.remaining_sessions}/${pack.total_sessions} buổi)`,
     );
 
     ctx.audit({

@@ -334,6 +334,9 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.promo_redemption.party_id',
       // Unified Customer Self-Service Hub links (#12389, Wave F3) attach a capability token to a canonical customer party (person or organization; ON DELETE CASCADE) without reading party.kind in SQL.
       'ludy_crm.customer_portal_link.party_id',
+      // Prepaid service packages and append-only session credit ledger (#12506, Wave G2) attach to a canonical customer party without reading party.kind in SQL.
+      'ludy_crm.customer_service_pack.party_id',
+      'ludy_crm.session_credit_ledger.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

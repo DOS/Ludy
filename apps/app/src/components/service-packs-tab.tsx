@@ -294,13 +294,23 @@ export function ServicePacksTab({
             {packs.map((pack) => (
               <TableRow key={pack.id} data-testid="service-pack-row">
                 <TableCell className="text-sm">
-                  <Link
-                    to="/$slug/contacts/$contactId"
-                    params={{ slug, contactId: pack.partyId }}
-                    className={`inline-flex items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
-                  >
-                    {pack.partyName || t('unknownCustomer')}
-                  </Link>
+                  {pack.partyKind === 'organization' ? (
+                    <Link
+                      to="/$slug/companies/$companyId"
+                      params={{ slug, companyId: pack.partyId }}
+                      className={`inline-flex items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                    >
+                      {pack.partyName || t('unknownCustomer')}
+                    </Link>
+                  ) : (
+                    <Link
+                      to="/$slug/contacts/$contactId"
+                      params={{ slug, contactId: pack.partyId }}
+                      className={`inline-flex items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                    >
+                      {pack.partyName || t('unknownCustomer')}
+                    </Link>
+                  )}
                   {pack.partyEmail && (
                     <p className="text-xs text-muted-foreground">{pack.partyEmail}</p>
                   )}
@@ -468,7 +478,7 @@ export function ServicePacksTab({
                           onClick={() => openEditTemplate(tpl)}
                           data-testid="service-pack-template-edit"
                         >
-                          {tCommon('edit')}
+                          {t('templates.edit')}
                         </Button>
                         <Button
                           type="button"
@@ -604,7 +614,7 @@ export function ServicePacksTab({
                 disabled={saveTemplateMutation.isPending}
                 data-testid="template-submit"
               >
-                {tCommon('save')}
+                {t('templates.save')}
               </Button>
             </DialogFooter>
           </form>

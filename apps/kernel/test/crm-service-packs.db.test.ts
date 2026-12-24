@@ -106,7 +106,7 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
-    appPool = createPool(appUrl.toString(), 6);
+    appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
     appDb = createDb(appPool);
     rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...crmCommands],

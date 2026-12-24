@@ -5,7 +5,6 @@
 // Code validates the words strictly (no digits, links, stealth controls, markup leaks, autonomous directives,
 // or invented names) and composes exact session balance and expiry date around them. Falls back deterministically
 // to fixed templates when AI is off, capped, busy, or refused so 100% AI-off parity is guaranteed.
-import type { ServicePackWakeReason } from '@ludy/kernel-contract';
 import { crmFollowupAmount, inventsName, saysName } from './crm-followup.ts';
 import {
   hasAutonomousActionDirective,
@@ -16,10 +15,11 @@ import {
 import { reminderTextProblem } from './reminder.ts';
 
 export type ServicePackRenewalLocale = 'vi' | 'en';
+export type ServicePackAttentionReason = 'low_sessions' | 'expiring_soon' | 'both';
 
 export interface ServicePackRenewalWordsRequest {
   locale: ServicePackRenewalLocale;
-  attentionReason: ServicePackWakeReason | null;
+  attentionReason: ServicePackAttentionReason | null;
 }
 
 export interface ServicePackRenewalWords {

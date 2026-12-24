@@ -48,51 +48,6 @@ SELECT ludy_kernel.apply_tenant_rls('ludy_crm.service_pack_template');
 REVOKE ALL ON ludy_crm.service_pack_template FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ludy_crm.service_pack_template TO ludy_tenant;
 
-DROP POLICY IF EXISTS service_pack_template_write_member ON ludy_crm.service_pack_template;
-CREATE POLICY service_pack_template_write_member ON ludy_crm.service_pack_template AS RESTRICTIVE FOR INSERT TO ludy_tenant
-  WITH CHECK (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = service_pack_template.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
-    )
-  );
-
-DROP POLICY IF EXISTS service_pack_template_update_member ON ludy_crm.service_pack_template;
-CREATE POLICY service_pack_template_update_member ON ludy_crm.service_pack_template AS RESTRICTIVE FOR UPDATE TO ludy_tenant
-  USING (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = service_pack_template.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
-    )
-  )
-  WITH CHECK (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = service_pack_template.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
-    )
-  );
-
-DROP POLICY IF EXISTS service_pack_template_delete_member ON ludy_crm.service_pack_template;
-CREATE POLICY service_pack_template_delete_member ON ludy_crm.service_pack_template AS RESTRICTIVE FOR DELETE TO ludy_tenant
-  USING (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = service_pack_template.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin')
-    )
-  );
-
 -- ============================================================================
 -- 2. ludy_crm.customer_service_pack
 -- ============================================================================
@@ -164,51 +119,6 @@ SELECT ludy_kernel.apply_tenant_rls('ludy_crm.customer_service_pack');
 REVOKE ALL ON ludy_crm.customer_service_pack FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ludy_crm.customer_service_pack TO ludy_tenant;
 
-DROP POLICY IF EXISTS customer_service_pack_write_member ON ludy_crm.customer_service_pack;
-CREATE POLICY customer_service_pack_write_member ON ludy_crm.customer_service_pack AS RESTRICTIVE FOR INSERT TO ludy_tenant
-  WITH CHECK (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = customer_service_pack.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
-    )
-  );
-
-DROP POLICY IF EXISTS customer_service_pack_update_member ON ludy_crm.customer_service_pack;
-CREATE POLICY customer_service_pack_update_member ON ludy_crm.customer_service_pack AS RESTRICTIVE FOR UPDATE TO ludy_tenant
-  USING (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = customer_service_pack.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
-    )
-  )
-  WITH CHECK (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = customer_service_pack.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin', 'member')
-    )
-  );
-
-DROP POLICY IF EXISTS customer_service_pack_delete_member ON ludy_crm.customer_service_pack;
-CREATE POLICY customer_service_pack_delete_member ON ludy_crm.customer_service_pack AS RESTRICTIVE FOR DELETE TO ludy_tenant
-  USING (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = customer_service_pack.org_id
-        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-        AND m.role IN ('owner', 'admin')
-    )
-  );
-
 -- ============================================================================
 -- 3. ludy_crm.session_credit_ledger (append-only)
 -- ============================================================================
@@ -276,21 +186,6 @@ SELECT ludy_kernel.apply_tenant_rls('ludy_crm.session_credit_ledger');
 REVOKE ALL ON ludy_crm.session_credit_ledger FROM PUBLIC;
 REVOKE UPDATE, DELETE ON ludy_crm.session_credit_ledger FROM ludy_tenant;
 GRANT SELECT, INSERT ON ludy_crm.session_credit_ledger TO ludy_tenant;
-
-DROP POLICY IF EXISTS session_credit_ledger_insert_member ON ludy_crm.session_credit_ledger;
-CREATE POLICY session_credit_ledger_insert_member ON ludy_crm.session_credit_ledger AS RESTRICTIVE FOR INSERT TO ludy_tenant
-  WITH CHECK (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR (
-      actor_user_id = (SELECT ludy_kernel.ctx_user_id())
-      AND EXISTS (
-        SELECT 1 FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = session_credit_ledger.org_id
-          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-          AND m.role IN ('owner', 'admin', 'member')
-      )
-    )
-  );
 
 -- ============================================================================
 -- 4. Booking attendance columns (ludy_crm.booking)

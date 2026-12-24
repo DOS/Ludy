@@ -4,7 +4,7 @@
 // - ServicePackLedgerDialog: inspect append-only session credit ledger, undo a redeem entry, adjust credits, or cancel pack.
 // - ServicePackRenewalDialog: draft (AI-assisted or 100% deterministic AI-off fallback) and send renewal reminder + optional quote.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   CURRENCY_MINOR_UNITS,
@@ -566,16 +566,18 @@ export function ServicePackLedgerDialog({
         </DialogContent>
       </Dialog>
 
-      <ConfirmDialog
-        open={cancelConfirmOpen}
-        onOpenChange={setCancelConfirmOpen}
-        title={t('cancelConfirm.title')}
-        description={t('cancelConfirm.description', { name: pack?.name ?? '' })}
-        confirmLabel={t('cancelConfirm.confirm')}
-        destructive
-        pending={cancelMutation.isPending}
-        onConfirm={() => cancelMutation.mutate()}
-      />
+      {cancelConfirmOpen && (
+        <ConfirmDialog
+          open={cancelConfirmOpen}
+          onOpenChange={setCancelConfirmOpen}
+          title={t('cancelConfirm.title')}
+          description={t('cancelConfirm.description', { name: pack?.name ?? '' })}
+          confirm={t('cancelConfirm.confirm')}
+          destructive
+          disabled={cancelMutation.isPending}
+          onConfirm={() => cancelMutation.mutate()}
+        />
+      )}
     </>
   );
 }
@@ -596,34 +598,51 @@ export function ServicePackRenewalDialog({
   const [createQuote, setCreateQuote] = useState(false);
   const [draftMeta, setDraftMeta] = useState<ServicePackRenewalDraftResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const activePackIdRef = useRef<string | null>(pack?.id ?? null);
+  const draftSeqRef = useRef(0);
+  activePackIdRef.current = pack?.id ?? null;
 
   const draftMutation = useMutation({
-    mutationFn: (packId: string) =>
-      client.crm.servicePacks.draftRenewal({
+    mutationFn: async ({ packId, seq }: { packId: string; seq: number }) => {
+      const res = await client.crm.servicePacks.draftRenewal({
         packId,
         locale: locale.startsWith('en') ? 'en' : 'vi',
-      }),
-    onSuccess: (res) => {
+      });
+      return { res, seq };
+    },
+    onSuccess: ({ res, seq }) => {
+      if (seq !== draftSeqRef.current || res.packId !== activePackIdRef.current) return;
       setDraftMeta(res);
       setSubject(res.subject);
       setBody(res.body);
       setError(null);
     },
-    onError: (err) => setError(errorMessage(err)),
+    onError: (err, vars) => {
+      if (vars.seq !== draftSeqRef.current || vars.packId !== activePackIdRef.current) return;
+      setError(errorMessage(err));
+    },
   });
 
-  useEffect(() => {
-    if (!pack) {
-      setSubject('');
-      setBody('');
-      setCreateQuote(false);
-      setDraftMeta(null);
-      setError(null);
-      return;
-    }
-    setCreateQuote(false);
+  const requestDraft = (packId: string) => {
+    draftSeqRef.current += 1;
+    const seq = draftSeqRef.current;
+    setSubject('');
+    setBody('');
+    setDraftMeta(null);
     setError(null);
-    draftMutation.mutate(pack.id);
+    draftMutation.mutate({ packId, seq });
+  };
+
+  useEffect(() => {
+    draftSeqRef.current += 1;
+    setSubject('');
+    setBody('');
+    setCreateQuote(false);
+    setDraftMeta(null);
+    setError(null);
+    if (!pack) return;
+    const seq = draftSeqRef.current;
+    draftMutation.mutate({ packId: pack.id, seq });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pack?.id]);
 
@@ -647,6 +666,8 @@ export function ServicePackRenewalDialog({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (!pack || draftMutation.isPending) return;
+    if (draftMeta !== null && draftMeta.packId !== pack.id) return;
     setError(null);
     sendMutation.mutate();
   };
@@ -695,7 +716,7 @@ export function ServicePackRenewalDialog({
                 className={PHONE_TARGET}
                 loading={draftMutation.isPending}
                 disabled={draftMutation.isPending}
-                onClick={() => draftMutation.mutate(pack.id)}
+                onClick={() => requestDraft(pack.id)}
                 data-testid="service-pack-redraft-btn"
               >
                 {t('renewalDialog.regenerateDraft')}
@@ -748,7 +769,14 @@ export function ServicePackRenewalDialog({
                 type="submit"
                 className={PHONE_TARGET}
                 loading={sendMutation.isPending}
-                disabled={sendMutation.isPending || !pack.partyEmail}
+                disabled={
+                  sendMutation.isPending ||
+                  draftMutation.isPending ||
+                  !pack.partyEmail ||
+                  !subject.trim() ||
+                  !body.trim() ||
+                  (draftMeta !== null && draftMeta.packId !== pack.id)
+                }
                 data-testid="service-pack-renewal-send"
               >
                 {t('renewalDialog.submit')}

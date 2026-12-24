@@ -173,6 +173,7 @@ export type SessionCreditLedgerEntryView = z.infer<typeof zSessionCreditLedgerEn
 export const zCustomerServicePackView = z.strictObject({
   id: zId,
   partyId: zId,
+  partyKind: z.enum(['person', 'organization']).nullable(),
   partyName: z.string().nullable(),
   partyEmail: z.string().nullable(),
   templateId: zId.nullable(),

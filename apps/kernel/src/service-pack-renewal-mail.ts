@@ -3,7 +3,6 @@
 // Escapes all text cleanly; carries zero raw HTML and zero capability tokens.
 import { z } from 'zod';
 import { SERVICE_PACK_RENEWAL_MAIL_TEMPLATE } from '@ludy/mod-crm';
-import { zEmailTransactionalFrom } from '@ludy/kernel-contract';
 import type { MailTemplate } from './mail-queue.ts';
 
 export { SERVICE_PACK_RENEWAL_MAIL_TEMPLATE };
@@ -30,20 +29,6 @@ const paragraphs = (value: string): string =>
     .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`)
     .join('\n');
 
-async function orgSenderOf(
-  input: Parameters<MailTemplate['render']>[0],
-): Promise<{ fromName: string; fromAddress: string; senderDomainId: string; dkimSelector: string } | null> {
-  if (!input.query) return null;
-  try {
-    const answer = zEmailTransactionalFrom.safeParse(await input.query('email.sender.transactional_from', {}));
-    if (!answer.success || !answer.data.sender) return null;
-    const { name, address, senderDomainId, dkimSelector } = answer.data.sender;
-    return { fromName: name, fromAddress: address, senderDomainId, dkimSelector };
-  } catch {
-    return null;
-  }
-}
-
 export const servicePackRenewalMailTemplate: MailTemplate = {
   async render(input) {
     if (!input.subject) return null;
@@ -60,20 +45,11 @@ ${paragraphs(data.body)}
 <p style="font-size:13px;color:#57606a">${escapeHtml(footer)}</p>
 </body></html>`;
     const replyTo = input.conversationAddress ?? null;
-    const sender = await orgSenderOf(input);
     return {
       subject: input.subject,
       text,
       html,
       ...(replyTo ? { replyTo } : {}),
-      ...(sender
-        ? {
-            ...(sender.fromName ? { fromName: sender.fromName } : {}),
-            fromAddress: sender.fromAddress,
-            senderDomainId: sender.senderDomainId,
-            dkimSelector: sender.dkimSelector,
-          }
-        : {}),
     };
   },
 };
