@@ -923,7 +923,17 @@ export const dealCreateFromLead = defineCommand({
 
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'kind', 'channel_connection_id', 'referral_ad_id', 'lead_form_id', 'campaign_id', 'attribution', 'opened_at'])
+      .select([
+        'id',
+        'kind',
+        'channel_connection_id',
+        'referral_ad_id',
+        'lead_form_id',
+        'campaign_id',
+        'attribution',
+        'opened_at',
+        'last_inbound_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.conversationId)
       .executeTakeFirst();
@@ -1023,6 +1033,8 @@ export const dealCreateFromLead = defineCommand({
       campaignId: conv.campaign_id,
     });
     const leadUtm = parseStoredAttributionJson(conv.attribution);
+    // Lead ingest stores the true submission timestamp on `last_inbound_at` while `opened_at` is processing time.
+    const leadTouchedAt = conv.last_inbound_at ?? conv.opened_at;
     let skipLandingFallback = false;
     if (leadSourceKind === 'landing_page') {
       const existingLandingTouch = await ctx.trx
@@ -1033,7 +1045,7 @@ export const dealCreateFromLead = defineCommand({
         .where('deal_id', 'is', null)
         .where('touch_role', '=', 'last')
         .where('source_kind', '=', 'landing_page')
-        .where('touched_at', '>=', conv.opened_at)
+        .where('touched_at', '>=', leadTouchedAt)
         .executeTakeFirst();
       skipLandingFallback = Boolean(existingLandingTouch);
     }
@@ -1046,7 +1058,7 @@ export const dealCreateFromLead = defineCommand({
             sourceKind: leadSourceKind,
             sourceRefId: conv.referral_ad_id ?? conv.lead_form_id ?? conv.campaign_id ?? null,
             utm: leadUtm,
-            touchedAt: conv.opened_at,
+            touchedAt: leadTouchedAt,
           },
     });
     ctx.audit({

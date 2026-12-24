@@ -618,6 +618,11 @@ function parseRevenueEntries(raw: FunnelGroupRow['revenue_entries']): FunnelGrou
   return Array.isArray(parsed) ? (parsed as FunnelGroupRevenueEntry[]) : [];
 }
 
+interface PaidCampaignFilter {
+  lowerCampaignKeys: readonly string[];
+  lowerMetaAdIds: readonly string[];
+}
+
 function queryFunnelGroups(
   trx: QueryContext['trx'],
   orgId: string,
@@ -626,7 +631,11 @@ function queryFunnelGroups(
   toDate: Date,
   sourceKindFilter: AttributionSourceKind | null,
   limit: number,
+  paidCampaignFilter: PaidCampaignFilter | null = null,
 ) {
+  const filterByPaidCampaigns = paidCampaignFilter !== null;
+  const lowerCampaignKeys = paidCampaignFilter ? [...paidCampaignFilter.lowerCampaignKeys] : [];
+  const lowerMetaAdIds = paidCampaignFilter ? [...paidCampaignFilter.lowerMetaAdIds] : [];
   return sql<FunnelGroupRow>`
     WITH canonical_touches AS (
       SELECT DISTINCT ON (coalesce(p.duplicate_of, p.id))
@@ -661,6 +670,11 @@ function queryFunnelGroups(
         pg_catalog.count(*)::int AS leads
       FROM canonical_touches ct
       WHERE (${sourceKindFilter}::text IS NULL OR ct.source_kind = ${sourceKindFilter}::text)
+        AND (
+          NOT ${filterByPaidCampaigns}::boolean
+          OR (ct.utm_campaign IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(ct.utm_campaign)) = ANY(${lowerCampaignKeys}::text[]))
+          OR (ct.meta_ref_id IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(ct.meta_ref_id)) = ANY(${lowerMetaAdIds}::text[]))
+        )
       GROUP BY ct.source_kind, ct.utm_source, ct.utm_medium, ct.utm_campaign, ct.meta_ref_id
     ),
     deal_agg AS (
@@ -684,6 +698,11 @@ function queryFunnelGroups(
         AND d.created_at >= ${fromDate}
         AND d.created_at <= ${toDate}
         AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
+        AND (
+          NOT ${filterByPaidCampaigns}::boolean
+          OR (t.utm_campaign IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) = ANY(${lowerCampaignKeys}::text[]))
+          OR (coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL AND t.source_ref_id IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(t.source_ref_id)) = ANY(${lowerMetaAdIds}::text[]))
+        )
       GROUP BY
         coalesce(t.source_kind, 'direct'),
         t.utm_source,
@@ -712,6 +731,11 @@ function queryFunnelGroups(
         AND coalesce(so.confirmed_at, so.created_at) >= ${fromDate}
         AND coalesce(so.confirmed_at, so.created_at) <= ${toDate}
         AND (${sourceKindFilter}::text IS NULL OR coalesce(t.source_kind, 'direct') = ${sourceKindFilter}::text)
+        AND (
+          NOT ${filterByPaidCampaigns}::boolean
+          OR (t.utm_campaign IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(t.utm_campaign)) = ANY(${lowerCampaignKeys}::text[]))
+          OR (coalesce(t.source_kind, 'direct') = 'meta_ads' AND t.utm_campaign IS NULL AND t.source_ref_id IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(t.source_ref_id)) = ANY(${lowerMetaAdIds}::text[]))
+        )
       GROUP BY
         coalesce(t.source_kind, 'direct'),
         t.utm_source,
@@ -727,6 +751,8 @@ function queryFunnelGroups(
         r.utm_medium,
         r.utm_campaign,
         r.meta_ref_id,
+        true AS has_revenue,
+        pg_catalog.sum(r.won_deals)::int AS rev_won_deals,
         pg_catalog.jsonb_agg(
           pg_catalog.jsonb_build_object(
             'currency', r.currency,
@@ -775,7 +801,9 @@ function queryFunnelGroups(
      AND r.utm_campaign IS NOT DISTINCT FROM k.utm_campaign
      AND r.meta_ref_id IS NOT DISTINCT FROM k.meta_ref_id
     ORDER BY
+      coalesce(r.has_revenue, false) DESC,
       coalesce(d.won_deals, 0) DESC,
+      coalesce(r.rev_won_deals, 0) DESC,
       coalesce(d.deals, 0) DESC,
       coalesce(l.leads, 0) DESC,
       k.source_kind ASC,
@@ -1107,19 +1135,36 @@ export async function loadAttributionReport(
   };
 
   // Compute filter-invariant spend and ROAS across all paid-eligible buckets sharing a campaign before applying sourceKindFilter.
+  // When the displayed funnel query is filtered or capped (e.g. high visitor UTM cardinality), query strictly the connected
+  // campaign keys so organic/spam UTMs cannot evict paid campaign revenue or distort ROAS.
   const bucketAdAllocation = new Map<
     string,
     { spendByCurrency: Map<string, DecimalValue>; roasByCurrency: Map<string, string | null> }
   >();
   const metaSpendAllocatedToNonMetaSources = new Map<string, DecimalValue>();
+  const sqlHitCap = groupsRes.rows.length >= sqlGroupLimit;
 
-  if (hasConnectedAds) {
-    const allocationBuckets =
-      sourceKindFilter === null
-        ? buckets
-        : buildBucketsFromRows(
-            (await queryFunnelGroups(ctx.trx, ctx.orgId, input.model, fromDate, toDate, null, sqlGroupLimit)).rows,
-          );
+  if (hasConnectedAds && campaignSpendByCanonical.size > 0) {
+    const PAID_ALLOCATION_SQL_LIMIT = 1000;
+    let allocationBuckets = buckets;
+    let allocationTruncated = false;
+
+    if (sourceKindFilter !== null || sqlHitCap) {
+      const lowerCampaignKeys = [...new Set([...campaignSpendById.keys(), ...campaignSpendByName.keys()])];
+      const lowerMetaAdIds = [...adIdToCampaign.keys()];
+      const allocRes = await queryFunnelGroups(
+        ctx.trx,
+        ctx.orgId,
+        input.model,
+        fromDate,
+        toDate,
+        null,
+        PAID_ALLOCATION_SQL_LIMIT,
+        { lowerCampaignKeys, lowerMetaAdIds },
+      );
+      allocationTruncated = allocRes.rows.length >= PAID_ALLOCATION_SQL_LIMIT;
+      allocationBuckets = buildBucketsFromRows(allocRes.rows);
+    }
 
     const groupsByCampaign = new Map<string, { entry: CampaignSpendEntry; buckets: MutableBucket[] }>();
     for (const b of allocationBuckets.values()) {
@@ -1150,10 +1195,12 @@ export async function loadAttributionReport(
           leadWeights.push(new Decimal(b.leads));
         }
 
-        // Cross-currency safeguard: if the campaign earned revenue in another currency but 0 in spend currency,
-        // return null ROAS instead of misleading 0.00x.
+        // Cross-currency and cap safeguard: if the allocation query hit its hard cap or revenue was earned only
+        // in another currency, return null ROAS instead of a misleading or distorted multiple.
         let campRoas: string | null;
-        if (totalCampRev.gt(0)) {
+        if (allocationTruncated) {
+          campRoas = null;
+        } else if (totalCampRev.gt(0)) {
           campRoas = safeRoas(totalCampRev, totalSpend);
         } else if (campHasAnyRevenue) {
           campRoas = null;
@@ -1254,7 +1301,6 @@ export async function loadAttributionReport(
     effectiveTotalAdSpendMap = filteredAdSpendMap;
   }
 
-  const sqlHitCap = groupsRes.rows.length >= sqlGroupLimit;
   const truncated = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS || sqlHitCap;
   const rows = allRows.length > ATTRIBUTION_REPORT_MAX_ROWS ? allRows.slice(0, ATTRIBUTION_REPORT_MAX_ROWS) : allRows;
 
