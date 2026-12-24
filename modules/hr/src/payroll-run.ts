@@ -2037,6 +2037,7 @@ export const lineInputsSet = defineCommand({
         ? existing.unpaidLeaveFromLedger
         : existing.unpaidLeaveDays !== '0' &&
           (await resolveLegacySyncedLineIds(ctx, run.id, run.month, run.created_at, [{ lineId: line.id, employeeId: line.employee_id }])).has(line.id);
+    const unpaidLeaveDays = input.inputs.unpaidLeaveDays ?? existing.unpaidLeaveDays;
     const unpaidLeaveEdited =
       input.inputs.unpaidLeaveDays !== undefined &&
       input.inputs.unpaidLeaveDays !== existing.unpaidLeaveDays;
@@ -2120,7 +2121,7 @@ export const lineInputsSet = defineCommand({
         : input.inputs.attendanceWorkedDays;
     let nextAllowances = input.inputs.allowances;
     const leaveDaysChanged =
-      input.inputs.unpaidLeaveDays !== existing.unpaidLeaveDays ||
+      unpaidLeaveDays !== existing.unpaidLeaveDays ||
       input.inputs.daysNotEmployed !== existing.daysNotEmployed ||
       sicknessBhxhDays !== existing.sicknessBhxhDays ||
       maternityBhxhDays !== existing.maternityBhxhDays;
@@ -2131,7 +2132,7 @@ export const lineInputsSet = defineCommand({
     ) {
       const workedDays = effectiveWorkedDaysForAllowances(run.working_days, {
         attendanceWorkedDays,
-        unpaidLeaveDays: input.inputs.unpaidLeaveDays,
+        unpaidLeaveDays,
         daysNotEmployed: input.inputs.daysNotEmployed,
         sicknessBhxhDays,
         maternityBhxhDays,
@@ -2157,6 +2158,7 @@ export const lineInputsSet = defineCommand({
       contractTermMonths,
       leaveCategory,
       standardAnnualDays,
+      unpaidLeaveDays,
       unpaidLeaveFromLedger,
       ...(unpaidLeaveManualOverride !== undefined ? { unpaidLeaveManualOverride } : {}),
       workedHours,
@@ -2961,6 +2963,7 @@ export async function syncEmployeeDraftPayrollLeave(
   legalEntityId: string,
   month: string,
   employeeId: string,
+  approvedKind?: 'unpaid_leave' | 'sickness_bhxh' | 'maternity_bhxh',
 ): Promise<boolean> {
   const payRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
@@ -3016,7 +3019,15 @@ export async function syncEmployeeDraftPayrollLeave(
   };
 
   const existing = parseInputs(line.inputs);
-  const nextUnpaid = resolveSyncedField(ledgerUnpaid, existing.unpaidLeaveDays, existing.unpaidLeaveFromLedger);
+  // Approving a non-unpaid leave request (e.g. sickness/maternity BHXH) must never undo an explicit manual unpaid-leave override.
+  // Approving a new `unpaid_leave` request explicitly applies the newly approved unpaid-leave ledger total.
+  const preserveUnpaidOverride =
+    approvedKind !== 'unpaid_leave' &&
+    existing.unpaidLeaveFromLedger === false &&
+    (existing.unpaidLeaveManualOverride === true || !money(existing.unpaidLeaveDays).isZero());
+  const nextUnpaid = preserveUnpaidOverride
+    ? { days: existing.unpaidLeaveDays, fromLedger: existing.unpaidLeaveFromLedger }
+    : resolveSyncedField(ledgerUnpaid, existing.unpaidLeaveDays, existing.unpaidLeaveFromLedger);
   const nextSickness = resolveBhxhTarget(ledgerSickness, existing.sicknessBhxhDays, existing.sicknessBhxhFromLedger);
   const nextMaternity = resolveBhxhTarget(ledgerMaternity, existing.maternityBhxhDays, existing.maternityBhxhFromLedger);
 
@@ -3071,7 +3082,7 @@ export async function syncEmployeeDraftPayrollLeave(
     maternityBhxhDays: nextMaternity.days,
     maternityBhxhFromLedger: nextMaternity.fromLedger,
   };
-  if (ledgerUnpaid !== undefined || existing.unpaidLeaveFromLedger === true) {
+  if (!preserveUnpaidOverride && (ledgerUnpaid !== undefined || existing.unpaidLeaveFromLedger === true)) {
     delete mergedRaw.unpaidLeaveManualOverride;
   }
   const merged = zHrPayrollInputs.parse(mergedRaw);

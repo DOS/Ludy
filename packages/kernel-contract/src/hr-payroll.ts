@@ -138,6 +138,7 @@ const zHrLineInputsEdit = zHrPayrollInputsObject
     contractTermMonths: z.number().int().min(1).max(36).nullable().optional(),
     leaveCategory: z.enum(HR_LEAVE_CATEGORIES).optional(),
     standardAnnualDays: zHrAnnualLeaveBaseline.nullable().optional(),
+    unpaidLeaveDays: zHrDays.optional(),
     unpaidLeaveFromLedger: z.boolean().nullable().optional(),
     unpaidLeaveManualOverride: z.boolean().optional(),
     workedHours: zHrHours.nullable().optional(),

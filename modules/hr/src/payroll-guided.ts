@@ -416,6 +416,7 @@ function chooseRecommendedStep(args: {
   blockingRulesCount: number;
   varianceOutlierCount: number;
   flaggedCount: number;
+  overriddenLeaveMismatchCount: number;
 }): HrGuidedPayrollStep {
   if (args.runStatus === 'missing') return 1;
   if (
@@ -440,7 +441,8 @@ function chooseRecommendedStep(args: {
     args.refusedCount > 0 ||
     args.blockingRulesCount > 0 ||
     args.varianceOutlierCount > 0 ||
-    args.flaggedCount > 0
+    args.flaggedCount > 0 ||
+    args.overriddenLeaveMismatchCount > 0
   ) {
     return 2;
   }
@@ -1130,8 +1132,10 @@ export async function computePayrollGuidedStateCore(
     stalenessRes.paidEmployeeIds,
   );
 
-  // Detect unsynced leave ledger entries on draft runs (respecting preserved manual overrides).
+  // Detect unsynced leave ledger entries on draft runs (respecting preserved manual overrides),
+  // and count overridden lines whose value differs from the leave ledger so Step 2 review is recommended.
   let unsyncedLeaveCount = 0;
+  let overriddenLeaveMismatchCount = 0;
   if (isDraft && payLines.length > 0) {
     const unpaidByEmp = new Map<string, string>();
     const sicknessByEmp = new Map<string, string>();
@@ -1189,6 +1193,17 @@ export async function computePayrollGuidedStateCore(
 
       if (unpaidOutOfSync || sickOutOfSync || matOutOfSync) {
         unsyncedLeaveCount += 1;
+      }
+      const hasOverriddenMismatch =
+        hasManualUnpaidOverride ||
+        (hasManualSickOverride &&
+          ledgerSick !== undefined &&
+          !money(parsedInputs.sicknessBhxhDays).equals(money(ledgerSick))) ||
+        (hasManualMatOverride &&
+          ledgerMat !== undefined &&
+          !money(parsedInputs.maternityBhxhDays).equals(money(ledgerMat)));
+      if (hasOverriddenMismatch) {
+        overriddenLeaveMismatchCount += 1;
       }
     }
   }
@@ -1606,6 +1621,7 @@ export async function computePayrollGuidedStateCore(
     blockingRulesCount,
     varianceOutlierCount: varianceOutlierEmpIds.length,
     flaggedCount,
+    overriddenLeaveMismatchCount,
   });
 
   const sources = {

@@ -904,8 +904,8 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       (c) => c.code === 'guided_unsynced_inputs',
     )!;
     expect(unsyncedAfterZeroOverrides.count).toBe(0);
-    // With no baseline run, no flags, and zero actionable unsynced inputs, Step 3 is recommended.
-    expect(stateAfterZeroOverrides.recommendedStep).toBe(3);
+    // Manual leave overrides differ from the leave ledger, so Step 2 review is recommended (not pinned to Step 1).
+    expect(stateAfterZeroOverrides.recommendedStep).toBe(2);
 
     // 3. Stage 6B installment-1 manual override on empA must NOT double-count and hide empB's pending retro_pay.
     const advReqId = randomUUID();
@@ -983,6 +983,7 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     const empImport = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
       displayName: 'Le Thi ImportZero',
+      userId: o.staffEmail,
       birthDate: '1994-05-12',
       phone: '0909333444',
       address: '30 Pasteur, Q1, HCMC',
@@ -1113,7 +1114,8 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
       runId: run.runId,
     });
 
-    // guided.state must NOT flag either employee's '0' unpaid leave as unsynced, and sync_all must preserve both '0's.
+    // guided.state must NOT flag either employee's '0' unpaid leave as unsynced, and recommends Step 2 review
+    // because the preserved '0' overrides differ from the 2-day unpaid leave ledger; sync_all preserves both '0's.
     const stateAfterZeroWriters = await o.query<HrPayrollGuidedStateResult>(
       o.admin,
       'hr.payroll.guided.state',
@@ -1122,6 +1124,7 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     expect(
       stateAfterZeroWriters.variance.checks.find((c) => c.code === 'guided_unsynced_inputs')!.count,
     ).toBe(0);
+    expect(stateAfterZeroWriters.recommendedStep).toBe(2);
 
     const syncAfterZeroWriters = await o.exec<HrPayrollGuidedSyncAllResult>(
       o.owner,
@@ -1140,5 +1143,65 @@ suite('HR Stage 42 S42-1 3-Step Guided Payroll Run Contract, Readiness, Sync & P
     expect(
       sheetFinal.lines.find((l) => l.employeeId === empRollup.employeeId)!.inputs.unpaidLeaveDays,
     ).toBe('0');
+
+    // 4. Approving a sickness_bhxh leave request for empImport must NOT undo empImport's unpaid-leave '0' waiver,
+    //    and a subsequent partial `line.inputs.set` omitting `unpaidLeaveDays` must preserve synced/overridden unpaid days.
+    const sickReq = await o.exec<{ requestId: string }>(
+      o.staffEmail,
+      'hr.self.leave.request_submit',
+      {
+        kind: 'sickness_bhxh',
+        startOn: '2026-11-10',
+        endOn: '2026-11-10',
+        days: '1',
+        reason: 'Sickness after unpaid waiver',
+      },
+      asUser(o.staffEmail),
+    );
+    await o.exec(o.owner, 'hr.leave_request.approve_final', {
+      requestId: sickReq.requestId,
+      note: 'Approved sickness',
+    });
+    const sheetAfterSickApprove = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: run.runId,
+    });
+    const impAfterSick = sheetAfterSickApprove.lines.find(
+      (l) => l.employeeId === empImport.employeeId,
+    )!;
+    expect(impAfterSick.inputs.sicknessBhxhDays).toBe('1');
+    expect(impAfterSick.inputs.unpaidLeaveDays).toBe('0');
+    expect(impAfterSick.inputs.unpaidLeaveManualOverride).toBe(true);
+
+    // Subsequent sync_all must continue preserving empImport's '0' unpaid-leave waiver after sickness approval.
+    const syncAfterSick = await o.exec<HrPayrollGuidedSyncAllResult>(
+      o.owner,
+      'hr.payroll.guided.sync_all',
+      { runId: run.runId },
+    );
+    expect(syncAfterSick.sources.find((s) => s.source === 'leave')!.skippedManualOverrides).toBe(2);
+
+    // Partial line.inputs.set omitting `unpaidLeaveDays` on a synced line must keep its synced days intact.
+    await o.exec(o.owner, 'hr.payroll.run.sync_leave', { runId: run.runId });
+    const sheetSyncedAgain = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: run.runId,
+    });
+    const syncedImpLine = sheetSyncedAgain.lines.find(
+      (l) => l.employeeId === empImport.employeeId,
+    )!;
+    expect(syncedImpLine.inputs.unpaidLeaveDays).toBe('2');
+    expect(syncedImpLine.inputs.unpaidLeaveFromLedger).toBe(true);
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: syncedImpLine.id,
+      inputs: { bonus: '100000' },
+    });
+    const sheetAfterPartialEdit = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: run.runId,
+    });
+    const impAfterPartial = sheetAfterPartialEdit.lines.find(
+      (l) => l.employeeId === empImport.employeeId,
+    )!;
+    expect(impAfterPartial.inputs.unpaidLeaveDays).toBe('2');
+    expect(impAfterPartial.inputs.unpaidLeaveFromLedger).toBe(true);
+    expect(impAfterPartial.inputs.unpaidLeaveManualOverride).toBeUndefined();
   }, 60_000);
 });
