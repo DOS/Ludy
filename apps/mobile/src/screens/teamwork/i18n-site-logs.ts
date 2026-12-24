@@ -62,6 +62,8 @@ export const SITE_LOGS_MESSAGES_VI = {
     'Ghi nhận nhật ký thi công hằng ngày, chụp ảnh Trước / Sau và theo dõi vướng mắc ngay tại công trường.',
   'teamwork.siteLogs.emptyFilteredTitle': 'Không có nhật ký phù hợp bộ lọc',
   'teamwork.siteLogs.emptyFilteredBody': 'Thử đổi bộ lọc trạng thái hoặc thời tiết.',
+  'teamwork.siteLogs.listTruncatedHint':
+    'Đang hiển thị {shown} nhật ký gần nhất trong tổng số {total} nhật ký của dự án.',
   'teamwork.siteLogs.openLogA11y': 'Mở chi tiết nhật ký ngày {date}: {title}',
 
   // Sections in detail view
@@ -215,6 +217,8 @@ export const SITE_LOGS_MESSAGES_VI = {
     'An toàn gửi khách (đã loại trừ vướng mắc & an toàn nội bộ)',
   'teamwork.siteLogs.advisor.copyDraft': 'Sao chép bản cập nhật',
   'teamwork.siteLogs.advisor.copiedDraft': 'Đã sao chép bản cập nhật an toàn cho khách hàng.',
+  'teamwork.siteLogs.advisor.copyUnavailable':
+    'Chưa sao chép tự động được trên thiết bị này. Hãy sao chép thủ công đoạn văn bản trên.',
   'teamwork.siteLogs.advisor.proposalsHeading': 'Đề xuất công việc xử lý vướng mắc ({count})',
   'teamwork.siteLogs.advisor.proposalsEmpty': 'Không có vướng mắc nào cần tạo công việc mới.',
   'teamwork.siteLogs.advisor.applyProposal': 'Duyệt & tạo việc',
@@ -315,6 +319,8 @@ export const SITE_LOGS_MESSAGES_EN: Record<keyof typeof SITE_LOGS_MESSAGES_VI, s
     'Record daily field progress, capture Before / After photos, and track internal blockers straight from site.',
   'teamwork.siteLogs.emptyFilteredTitle': 'No site logs match the filter',
   'teamwork.siteLogs.emptyFilteredBody': 'Try changing the status or weather filter.',
+  'teamwork.siteLogs.listTruncatedHint':
+    'Showing the {shown} most recent logs out of {total} total project logs.',
   'teamwork.siteLogs.openLogA11y': 'Open site log details for {date}: {title}',
 
   'teamwork.siteLogs.section.summary': 'Progress summary',
@@ -463,6 +469,8 @@ export const SITE_LOGS_MESSAGES_EN: Record<keyof typeof SITE_LOGS_MESSAGES_VI, s
     'Client-safe (excludes internal blockers & safety notes)',
   'teamwork.siteLogs.advisor.copyDraft': 'Copy client draft',
   'teamwork.siteLogs.advisor.copiedDraft': 'Copied client-safe update draft to clipboard.',
+  'teamwork.siteLogs.advisor.copyUnavailable':
+    'Automatic clipboard copy is unavailable on this device. Copy the draft text above manually.',
   'teamwork.siteLogs.advisor.proposalsHeading': 'Blocker escalation proposals ({count})',
   'teamwork.siteLogs.advisor.proposalsEmpty': 'No new escalation tasks proposed.',
   'teamwork.siteLogs.advisor.applyProposal': 'Approve & create task',

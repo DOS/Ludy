@@ -814,7 +814,9 @@ export function createTeamworkSiteLogsCache(store: KeyValue): TeamworkSiteLogsCa
         const boundedItems = updatedItems.slice(0, MAX_CACHED_SITE_LOGS_PER_PROJECT);
         const nextSummary = options?.summary
           ? sanitizeSummary(options.summary, boundedItems)
-          : computeSiteLogSummaryFromItems(boundedItems);
+          : target.truncated
+            ? target.summary
+            : computeSiteLogSummaryFromItems(boundedItems);
 
         const updatedProject: CachedProjectSiteLogsSnapshot = {
           ...target,

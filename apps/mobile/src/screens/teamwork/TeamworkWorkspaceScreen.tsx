@@ -134,6 +134,7 @@ import {
   type TaskBoardDetailPatch,
 } from './projects-model.ts';
 import type { QueuedTaskPhotoItem } from './photo-queue.ts';
+import type { QueuedSiteLogPhotoItem } from './site-log-photo-queue.ts';
 import { TaskDetailSheet } from './TaskDetailSheet.tsx';
 import {
   ProjectBoqSheet,
@@ -373,6 +374,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [queuedTimeOps, setQueuedTimeOps] = useState<QueuedTimeOperation[]>([]);
   const [queuedTaskPhotos, setQueuedTaskPhotos] = useState<QueuedTaskPhotoItem[]>([]);
   const [syncingTaskPhotos, setSyncingTaskPhotos] = useState(false);
+  const [queuedSiteLogPhotos, setQueuedSiteLogPhotos] = useState<QueuedSiteLogPhotoItem[]>([]);
+  const [syncingSiteLogPhotos, setSyncingSiteLogPhotos] = useState(false);
   const [selectedTaskTarget, setSelectedTaskTarget] = useState<{
     projectId: string;
     projectName: string;
@@ -427,6 +430,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   queuedTimeOpsRef.current = queuedTimeOps;
   const queuedTaskPhotosRef = useRef<QueuedTaskPhotoItem[]>(queuedTaskPhotos);
   queuedTaskPhotosRef.current = queuedTaskPhotos;
+  const queuedSiteLogPhotosRef = useRef<QueuedSiteLogPhotoItem[]>(queuedSiteLogPhotos);
+  queuedSiteLogPhotosRef.current = queuedSiteLogPhotos;
   const selectedTaskTargetRef = useRef(selectedTaskTarget);
   selectedTaskTargetRef.current = selectedTaskTarget;
   const taskDetailDataRef = useRef<TaskDetailData | null>(taskDetailData);
@@ -546,6 +551,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setDeletingAttachmentId(null);
       setTaskDetailFeedback(null);
       setSyncingTaskPhotos(false);
+      setSyncingSiteLogPhotos(false);
       taskDetailLoadSeqRef.current += 1;
       deferredTaskDetailReloadRef.current = false;
       taskDetailLoadingRef.current = false;
@@ -568,6 +574,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     setActiveTimer(null);
     setQueuedTimeOps([]);
     setQueuedTaskPhotos([]);
+    setQueuedSiteLogPhotos([]);
     onPendingCountChangeRef.current?.(0);
 
     if (!allowed || !userId) {
@@ -663,6 +670,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               userId,
             })
           : [];
+        const loadedSiteLogPhotos = resolvedOrg
+          ? await teamworkSiteLogPhotoController.load({
+              serverUrl,
+              orgId: resolvedOrg,
+              orgSlug,
+              userId,
+            })
+          : [];
 
         if (cancelled) return;
         setVerifiedOrgId(resolvedOrg);
@@ -692,8 +707,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setActiveTimer(loadedTimeState.activeTimer);
         setQueuedTimeOps(loadedTimeState.items);
         setQueuedTaskPhotos(loadedTaskPhotos);
+        setQueuedSiteLogPhotos(loadedSiteLogPhotos);
         onPendingCountChangeRef.current?.(
-          loadedQueue.length + loadedTimeState.items.length + loadedTaskPhotos.length,
+          loadedQueue.length +
+            loadedTimeState.items.length +
+            loadedTaskPhotos.length +
+            loadedSiteLogPhotos.length,
         );
       } finally {
         if (!cancelled) setHydratingLocal(false);
@@ -1745,6 +1764,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         if (isScopeStillActive()) {
           setSyncingTaskPhotos(false);
+      setSyncingSiteLogPhotos(false);
         }
       }
     },
@@ -1771,7 +1791,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const pendingItems = queuedItemsRef.current;
     const pendingTimeOps = queuedTimeOpsRef.current;
     const pendingPhotos = queuedTaskPhotosRef.current;
-    if (pendingItems.length === 0 && pendingTimeOps.length === 0 && pendingPhotos.length === 0) {
+    const pendingSiteLogPhotos = queuedSiteLogPhotosRef.current;
+    if (
+      pendingItems.length === 0 &&
+      pendingTimeOps.length === 0 &&
+      pendingPhotos.length === 0 &&
+      pendingSiteLogPhotos.length === 0
+    ) {
       autoFlushedScopeRef.current = scopeToken;
       return;
     }
@@ -1793,6 +1819,31 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (pendingPhotos.length > 0 && (transitionedOnline || hasPendingPhotos)) {
       void runTaskPhotoDrain({ force: transitionedOnline });
     }
+    const hasPendingSiteLogPhotos = pendingSiteLogPhotos.some(
+      (item) =>
+        item.status === 'queued' ||
+        item.status === 'uploading' ||
+        (item.status === 'failed' && item.retryable),
+    );
+    if (
+      queueScope &&
+      pendingSiteLogPhotos.length > 0 &&
+      (transitionedOnline || hasPendingSiteLogPhotos)
+    ) {
+      setSyncingSiteLogPhotos(true);
+      void teamworkSiteLogPhotoController
+        .drain(queueScope, {
+          force: transitionedOnline,
+          isOffline: false,
+          isReadOnly: false,
+        })
+        .then((res) => {
+          if (isScopeStillActive()) setQueuedSiteLogPhotos(res.items);
+        })
+        .finally(() => {
+          if (isScopeStillActive()) setSyncingSiteLogPhotos(false);
+        });
+    }
   }, [
     allowed,
     isReadOnly,
@@ -1801,9 +1852,70 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     orgSlug,
     userId,
     hydratingLocal,
+    queueScope,
+    isScopeStillActive,
     runQueueFlush,
     runTimeQueueFlush,
     runTaskPhotoDrain,
+  ]);
+
+  // Keep workspace-level site log photo queue state synchronized so reconnect & backoff timers stay live even when the sheet is closed.
+  useEffect(() => {
+    if (!queueScope) {
+      setQueuedSiteLogPhotos([]);
+      return;
+    }
+    const refreshSiteLogQueue = () => {
+      void teamworkSiteLogPhotoController.load(queueScope).then((items) => {
+        if (isScopeStillActive()) setQueuedSiteLogPhotos(items);
+      });
+    };
+    const unsub = teamworkSiteLogPhotoController.subscribe(refreshSiteLogQueue);
+    return () => unsub();
+  }, [isScopeStillActive, queueScope]);
+
+  // Schedule automatic backoff retry for transiently failed site log photos at workspace level.
+  useEffect(() => {
+    if (
+      !allowed ||
+      isReadOnly ||
+      !queueScope ||
+      hydratingLocal ||
+      syncingSiteLogPhotos
+    ) {
+      return;
+    }
+    let earliestRetryAt: number | null = null;
+    for (const photo of queuedSiteLogPhotos) {
+      if (!photo.retryable || photo.nextRetryAt === null) continue;
+      if (photo.status !== 'queued' && photo.status !== 'failed') continue;
+      if (earliestRetryAt === null || photo.nextRetryAt < earliestRetryAt) {
+        earliestRetryAt = photo.nextRetryAt;
+      }
+    }
+    if (earliestRetryAt === null) return;
+    const delayMs = Math.max(1_000, earliestRetryAt - Date.now() + 50);
+    const timer = setTimeout(() => {
+      if (!isScopeStillActive()) return;
+      setSyncingSiteLogPhotos(true);
+      void teamworkSiteLogPhotoController
+        .drain(queueScope, { force: false, isOffline: false, isReadOnly: false })
+        .then((res) => {
+          if (isScopeStillActive()) setQueuedSiteLogPhotos(res.items);
+        })
+        .finally(() => {
+          if (isScopeStillActive()) setSyncingSiteLogPhotos(false);
+        });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [
+    allowed,
+    isReadOnly,
+    queueScope,
+    hydratingLocal,
+    syncingSiteLogPhotos,
+    queuedSiteLogPhotos,
+    isScopeStillActive,
   ]);
 
   // Schedule automatic retry when transient field photo failures back off while online.
@@ -1906,6 +2018,21 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       ) {
         void runTaskPhotoDrain({ force: false });
       }
+      if (
+        queueScope &&
+        queuedSiteLogPhotosRef.current.some(
+          (item) =>
+            item.status === 'queued' ||
+            item.status === 'uploading' ||
+            (item.status === 'failed' && item.retryable),
+        )
+      ) {
+        void teamworkSiteLogPhotoController
+          .drain(queueScope, { force: false, isOffline: false, isReadOnly: false })
+          .then((res) => {
+            if (isScopeStillActive()) setQueuedSiteLogPhotos(res.items);
+          });
+      }
     });
     return () => subscription.remove();
   }, [
@@ -1916,6 +2043,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     runQueueFlush,
     runTimeQueueFlush,
     runTaskPhotoDrain,
+    queueScope,
+    isScopeStillActive,
     timeZone,
     qc,
     myWorkQueryKey,

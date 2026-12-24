@@ -744,7 +744,8 @@ export function createTeamworkSiteLogPhotoQueue(store: KeyValue): TeamworkSiteLo
                 item.projectId === cleanProjectId &&
                 item.siteLogId === cleanLogId &&
                 item.sha256 === cleanSha &&
-                item.sizeBytes === Math.trunc(input.sizeBytes),
+                item.sizeBytes === Math.trunc(input.sizeBytes) &&
+                !(item.status === 'failed' && !item.retryable),
             );
             if (existing) {
               return { ok: true, item: existing, items: current, deduplicated: true };
@@ -1162,15 +1163,48 @@ async function resolvePhotoBytes(
   return { ok: true, bytes, mimeType: sniffed as CachedSiteLogPhotoAllowedMime };
 }
 
+export interface SiteLogPhotoReconcileContext {
+  uploadedBy: string;
+  filename: string;
+  photoKind: CachedSiteLogPhotoKind;
+  contentType: CachedSiteLogPhotoAllowedMime;
+  caption: string;
+  minCreatedAtMs: number;
+  maxSizeBytes: number;
+}
+
 export function findMatchingSiteLogPhoto(
   photos: readonly CachedSiteLogPhotoItem[],
   sha256: string,
   sizeBytes: number,
+  fallbackContext?: SiteLogPhotoReconcileContext,
 ): CachedSiteLogPhotoItem | null {
   const norm = sha256.trim().toLowerCase();
-  if (!norm || !Number.isFinite(sizeBytes) || sizeBytes <= 0) return null;
-  for (const photo of photos) {
-    if (photo.sha256.toLowerCase() === norm && photo.sizeBytes === sizeBytes) {
+  if (norm && Number.isFinite(sizeBytes) && sizeBytes > 0) {
+    for (const photo of photos) {
+      if (photo.sha256.toLowerCase() === norm && photo.sizeBytes === sizeBytes) {
+        return photo;
+      }
+    }
+  }
+  // Server strips EXIF/GPS/XMP metadata before hashing (potentially keeping a minimal 1-tag
+  // orientation segment). When reconciling an ambiguous retry where raw bytes contained removable
+  // metadata, fall back to exact uploader + filename + kind + MIME + caption + size/time bounds.
+  if (fallbackContext) {
+    const expectedName = fallbackContext.filename.trim();
+    const expectedCaption = fallbackContext.caption.trim();
+    const expectedUser = fallbackContext.uploadedBy.trim().toLowerCase();
+    for (const photo of photos) {
+      if (photo.uploadedBy.trim().toLowerCase() !== expectedUser) continue;
+      if (photo.filename.trim() !== expectedName) continue;
+      if (photo.photoKind !== fallbackContext.photoKind) continue;
+      if (photo.contentType !== fallbackContext.contentType) continue;
+      if (photo.caption.trim() !== expectedCaption) continue;
+      if (photo.sizeBytes <= 0 || photo.sizeBytes > fallbackContext.maxSizeBytes + 256) continue;
+      const createdMs = Date.parse(photo.createdAt);
+      if (Number.isFinite(createdMs) && createdMs < fallbackContext.minCreatedAtMs - 60_000) {
+        continue;
+      }
       return photo;
     }
   }
@@ -1250,6 +1284,15 @@ export async function uploadSingleSiteLogPhoto(
         detail.siteLog.photos,
         sha256,
         loaded.bytes.byteLength,
+        {
+          uploadedBy: input.scope.userId,
+          filename: input.item.filename,
+          photoKind: input.item.photoKind,
+          contentType: loaded.mimeType,
+          caption: input.item.caption,
+          minCreatedAtMs: input.item.createdAt,
+          maxSizeBytes: loaded.bytes.byteLength,
+        },
       );
       if (existing) {
         return {
@@ -1327,37 +1370,30 @@ export async function uploadSingleSiteLogPhoto(
   }
 
   const uploadUrl = `${origin}/api/projects/${encodeURIComponent(input.item.projectId)}/site-logs/${encodeURIComponent(input.item.siteLogId)}/photos`;
-  const headers = requestHeaders(token, input.scope.orgSlug);
+  const headers: Record<string, string> = {
+    ...requestHeaders(token, input.scope.orgSlug),
+    'content-type': loaded.mimeType,
+    'x-file-name': input.item.filename,
+    'x-site-log-photo-kind': input.item.photoKind,
+    'x-site-log-portal-visible': input.item.portalVisible ? 'true' : 'false',
+  };
+  const trimmedCaption = input.item.caption.trim();
+  if (trimmedCaption) {
+    headers['x-site-log-caption'] = encodeURIComponent(trimmedCaption);
+  }
 
-  const form = new FormData();
-  if (input.item.uri && !input.memoryBytes) {
-    // On React Native, prefer native `{ uri, name, type }` descriptor after local byte validation.
-    form.append(
-      'file',
-      {
-        uri: input.item.uri,
-        name: input.item.filename,
-        type: loaded.mimeType,
-      } as unknown as Blob,
-    );
-  } else {
-    const copy = new Uint8Array(loaded.bytes.byteLength);
-    copy.set(loaded.bytes);
-    const blob = new Blob([copy], { type: loaded.mimeType });
-    form.append('file', blob, input.item.filename);
-  }
-  form.append('photoKind', input.item.photoKind);
-  if (input.item.caption.trim()) {
-    form.append('caption', input.item.caption.trim());
-  }
-  form.append('portalVisible', input.item.portalVisible ? 'true' : 'false');
+  // Send raw Uint8Array bytes directly with explicit metadata headers (natively supported by
+  // apps/kernel/src/project-attachments.ts) to avoid React Native BlobManager failures on
+  // Uint8Array Blob construction.
+  const bodyCopy = new Uint8Array(loaded.bytes.byteLength);
+  bodyCopy.set(loaded.bytes);
 
   let response: Response;
   try {
     response = await deps.fetchFn(uploadUrl, {
       method: 'POST',
       headers,
-      body: form,
+      body: bodyCopy,
       credentials: 'omit',
       cache: 'no-store',
       redirect: 'error',
@@ -1687,8 +1723,11 @@ export function createSiteLogPhotoUploadController(
 
         if (applyRes.result === 'uploaded' && outcome.ok) {
           deps.store.deleteMemoryBytes(scope, itemId);
-          uploadedCount += 1;
-          if (outcome.reconciledDuplicate) reconciledCount += 1;
+          if (outcome.reconciledDuplicate) {
+            reconciledCount += 1;
+          } else {
+            uploadedCount += 1;
+          }
           emitUploaded({
             projectId: uploadingItem.projectId,
             siteLogId: uploadingItem.siteLogId,
@@ -1842,6 +1881,15 @@ export function createSiteLogPhotoUploadController(
       }
       const run = drainInternal(scope, options).finally(() => {
         activeDrains.delete(key);
+        const queued = pendingRedrain.get(key);
+        if (queued) {
+          pendingRedrain.delete(key);
+          void this.drain(scope, {
+            force: queued.force,
+            isOffline: options?.isOffline,
+            isReadOnly: options?.isReadOnly,
+          });
+        }
       });
       activeDrains.set(key, run);
       return run;

@@ -14,6 +14,7 @@ import { MESSAGES } from '../src/i18n.ts';
 import type { ReceiptBlobPort } from '../src/platform/media.ts';
 import { disconnectDeviceAndWipe, wipeLocalMobileData } from '../src/screens/account/model.ts';
 import { SITE_LOGS_MESSAGES_EN, SITE_LOGS_MESSAGES_VI } from '../src/screens/teamwork/i18n-site-logs.ts';
+import { computeBytesSha256Hex } from '../src/screens/teamwork/photo-queue.ts';
 import {
   MAX_QUEUED_SITE_LOG_PHOTOS,
   MAX_SITE_LOG_PHOTO_AUTO_RETRIES,
@@ -188,7 +189,6 @@ function makeProjectSnapshot(
     summary: computeSiteLogSummaryFromItems(items),
     items,
     truncated: false,
-    details: [],
     ...overrides,
   };
 }
@@ -283,7 +283,11 @@ function makeFakeSiteLogsClient(
           summary: computeSiteLogSummaryFromItems([defaultLog]),
         })),
         publish: vi.fn(async () => ({
-          siteLog: makeSiteLog({ status: 'published', portalVisible: true, publishedAt: '2026-12-24T10:00:00.000Z' }),
+          siteLog: makeSiteLog({
+            status: 'published',
+            portalVisible: true,
+            publishedAt: '2026-12-24T10:00:00.000Z',
+          }),
           summary: computeSiteLogSummaryFromItems([
             makeSiteLog({ status: 'published', portalVisible: true }),
           ]),
@@ -312,6 +316,20 @@ function makeFakeSiteLogsClient(
           tainted: true as const,
         })),
         ...overrides,
+      },
+    },
+  };
+}
+
+function makePhotoUploadClient(photos: CachedSiteLogPhotoItem[] = []): SiteLogPhotoUploadClient {
+  return {
+    projects: {
+      siteLogs: {
+        get: vi.fn(async () => ({
+          siteLog: makeSiteLog({ photos }),
+          canEdit: true,
+          canManage: true,
+        })),
       },
     },
   };
@@ -367,7 +385,9 @@ describe('site-logs-model validation, diffing, and role/archived gating', () => 
       ok: true,
       value: '',
     });
-    expect(validateSiteLogText('a'.repeat(MAX_SITE_LOG_TITLE_LEN + 1), MAX_SITE_LOG_TITLE_LEN, true)).toEqual({
+    expect(
+      validateSiteLogText('a'.repeat(MAX_SITE_LOG_TITLE_LEN + 1), MAX_SITE_LOG_TITLE_LEN, true),
+    ).toEqual({
       ok: false,
       reason: 'too_long',
     });
@@ -394,7 +414,7 @@ describe('site-logs-model validation, diffing, and role/archived gating', () => 
         workCompleted: baseline.workCompleted,
         blockers: baseline.blockers,
         safetyNotes: baseline.safetyNotes,
-        portalVisible: true, // ignored on draft
+        portalVisible: true,
       },
       true,
     );
@@ -770,12 +790,10 @@ describe('cross-project staleness fences, action lock, and fatal error classific
     const tokenA = fence.bind('orgA|u1', PROJECT_1_ID);
     expect(fence.isCurrent(tokenA)).toBe(true);
 
-    // Switching to project B invalidates A immediately
     const tokenB = fence.bind('orgA|u1', PROJECT_2_ID);
     expect(fence.isCurrent(tokenA)).toBe(false);
     expect(fence.isCurrent(tokenB)).toBe(true);
 
-    // Re-opening project B bumps generation so stale in-flight error from first open is ignored
     const tokenB2 = fence.bind('orgA|u1', PROJECT_2_ID);
     expect(fence.isCurrent(tokenB)).toBe(false);
     expect(fence.isCurrent(tokenB2)).toBe(true);
@@ -804,7 +822,10 @@ describe('cross-project staleness fences, action lock, and fatal error classific
   it('classifies fatal error actions precisely by source without cross-project leaks', () => {
     expect(classifySiteLogFatalAction({ kind: 'mfa', code: 'MFA_REQUIRED' }, 'list')).toBe('mfa');
     expect(
-      classifySiteLogFatalAction({ kind: 'not-found', code: 'PROJECT_SITE_LOG_PHOTO_NOT_FOUND' }, 'preview'),
+      classifySiteLogFatalAction(
+        { kind: 'not-found', code: 'PROJECT_SITE_LOG_PHOTO_NOT_FOUND' },
+        'preview',
+      ),
     ).toBe('preview-only');
     expect(classifySiteLogFatalAction({ kind: 'forbidden', code: 'FORBIDDEN' }, 'mutation')).toBe(
       'refresh-permissions',
@@ -908,9 +929,13 @@ describe('site-logs-cache scoped Keychain storage, LRU, and wipe hooks', () => {
     const cache = createTeamworkSiteLogsCache(kv);
     const scopeA = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
     const scopeB = { serverUrl: SERVER, orgId: ORG_B_ID, orgSlug: 'cong-ty-b', userId: USER_1_ID };
-    const scopeUser2 = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_2_ID };
+    const scopeUser2 = {
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'cong-ty-a',
+      userId: USER_2_ID,
+    };
 
-    // Upsert MAX_CACHED_SITE_LOGS_PROJECTS + 1 projects to test LRU eviction
     const projectIds = [
       '01950000-0000-7000-8000-000000000511',
       '01950000-0000-7000-8000-000000000512',
@@ -919,21 +944,20 @@ describe('site-logs-cache scoped Keychain storage, LRU, and wipe hooks', () => {
       '01950000-0000-7000-8000-000000000515',
     ];
     for (let i = 0; i < projectIds.length; i += 1) {
-      await cache.upsertProject(
+      await cache.saveProject(
         scopeA,
         makeProjectSnapshot(projectIds[i]!, {
           savedAt: 1_760_000_000_000 + i * 1000,
           items: [
             makeSiteLog({
               projectId: projectIds[i]!,
-              summary: 'X'.repeat(500), // force multi-chunk storage
+              summary: 'X'.repeat(500),
             }),
           ],
         }),
       );
     }
 
-    // Verify all chunks stay within Keychain UTF-8 byte budget
     const encoder = new TextEncoder();
     for (const [k, v] of kv.data.entries()) {
       if (k.startsWith('ludy.teamwork.siteLogs.v1.')) {
@@ -944,53 +968,54 @@ describe('site-logs-cache scoped Keychain storage, LRU, and wipe hooks', () => {
     const loadedA = await cache.load(scopeA);
     expect(loadedA).not.toBeNull();
     expect(loadedA?.projects).toHaveLength(MAX_CACHED_SITE_LOGS_PROJECTS);
-    // Oldest project evicted
     expect(loadedA?.projects.some((p) => p.projectId === projectIds[0])).toBe(false);
     expect(loadedA?.projects[0]?.projectId).toBe(projectIds[4]);
 
-    // Cross-org and cross-user isolation
     expect(await cache.load(scopeB)).toBeNull();
     expect(await cache.load(scopeUser2)).toBeNull();
 
-    // Verified slug lookup works only for matching user
-    expect(await cache.resolveVerifiedOrgId(SERVER, 'cong-ty-a', USER_1_ID)).toBe(ORG_A_ID);
-    expect(await cache.resolveVerifiedOrgId(SERVER, 'cong-ty-a', USER_2_ID)).toBeNull();
     const bySlug = await cache.loadByVerifiedSlug(SERVER, 'cong-ty-a', USER_1_ID);
     expect(bySlug?.orgId).toBe(ORG_A_ID);
+    expect(await cache.loadByVerifiedSlug(SERVER, 'cong-ty-a', USER_2_ID)).toBeNull();
   });
 
-  it('supports detail, photo upsert/remove, site log removal, and error cache purge', async () => {
+  it('saves site log detail preserving truncated server summary, drops entity on 404, and purges on auth error', async () => {
     const kv = memoryStore();
     const cache = createTeamworkSiteLogsCache(kv);
     const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
 
     const log1 = makeSiteLog({ id: LOG_1_ID });
     const log2 = makeSiteLog({ id: LOG_2_ID, logDate: '2026-12-23', title: 'Ngay hom qua' });
-    await cache.upsertProject(scope, makeProjectSnapshot(PROJECT_1_ID, { items: [log1, log2] }));
+    await cache.saveProject(
+      scope,
+      makeProjectSnapshot(PROJECT_1_ID, {
+        items: [log1, log2],
+        truncated: true,
+        summary: {
+          totalLogs: 120,
+          publishedCount: 90,
+          portalVisibleCount: 40,
+          photoCount: 250,
+          beforeCount: 80,
+          afterCount: 80,
+        },
+      }),
+    );
 
+    const updatedPhoto = makePhoto({ id: PHOTO_2_ID, photoKind: 'after', caption: 'Sau do be tong' });
     const detail: CachedSiteLogDetailSnapshot = {
-      siteLog: log1,
+      siteLog: makeSiteLog({ id: LOG_1_ID, photos: [makePhoto(), updatedPhoto] }),
       canEdit: true,
       canManage: true,
       savedAt: 1_760_000_010_000,
     };
-    await cache.upsertDetail(scope, PROJECT_1_ID, detail);
+    await cache.saveSiteLogDetail(scope, PROJECT_1_ID, detail);
 
-    const addedPhoto = makePhoto({ id: PHOTO_2_ID, photoKind: 'after', caption: 'Sau do be tong' });
-    await cache.upsertPhoto(scope, PROJECT_1_ID, LOG_1_ID, addedPhoto);
-
-    const afterPhotoAdd = await cache.load(scope);
-    const proj = afterPhotoAdd?.projects.find((p) => p.projectId === PROJECT_1_ID);
+    const afterDetail = await cache.load(scope);
+    const proj = afterDetail?.projects.find((p) => p.projectId === PROJECT_1_ID);
     expect(proj?.items.find((i) => i.id === LOG_1_ID)?.photos).toHaveLength(2);
-    expect(proj?.details?.find((d) => d.siteLog.id === LOG_1_ID)?.siteLog.photos).toHaveLength(2);
-
-    await cache.removePhoto(scope, PROJECT_1_ID, LOG_1_ID, PHOTO_2_ID);
-    const afterPhotoDel = await cache.load(scope);
-    expect(
-      afterPhotoDel?.projects
-        .find((p) => p.projectId === PROJECT_1_ID)
-        ?.items.find((i) => i.id === LOG_1_ID)?.photos,
-    ).toHaveLength(1);
+    // Truncated server summary must be preserved instead of overwritten by loaded item count
+    expect(proj?.summary.totalLogs).toBe(120);
 
     // Entity-level 404 drops only LOG_1_ID, keeping LOG_2_ID intact
     await purgeSiteLogsCacheOnError(cache, scope, PROJECT_1_ID, 'not-found', {
@@ -1016,19 +1041,15 @@ describe('site-logs-cache scoped Keychain storage, LRU, and wipe hooks', () => {
     await cache.clear();
     expect(cache.epoch()).toBeGreaterThan(epochBeforeClear);
 
-    // Stale write must be rejected
-    await cache.upsertProject(scope, makeProjectSnapshot(PROJECT_1_ID), {
+    await cache.saveProject(scope, makeProjectSnapshot(PROJECT_1_ID), {
       expectedEpoch: epochBeforeClear,
     });
     expect(await cache.load(scope)).toBeNull();
 
-    // bindSiteLogsCacheSessionWipe clears on org switch & sign-out
     let curState: SessionState = {
       status: 'active',
       serverUrl: SERVER,
       orgSlug: 'cong-ty-a',
-      orgs: [],
-      readOnly: false,
     };
     let boundUid: string | null = USER_1_ID;
     const listeners = new Set<() => void>();
@@ -1046,24 +1067,21 @@ describe('site-logs-cache scoped Keychain storage, LRU, and wipe hooks', () => {
       onWipe,
     );
 
-    await cache.upsertProject(scope, makeProjectSnapshot(PROJECT_1_ID));
+    await cache.saveProject(scope, makeProjectSnapshot(PROJECT_1_ID));
     expect(await cache.load(scope)).not.toBeNull();
 
-    // Switch org -> triggers wipe
-    curState = { ...curState, orgSlug: 'cong-ty-b' };
+    curState = { status: 'active', serverUrl: SERVER, orgSlug: 'cong-ty-b' };
     for (const fn of listeners) fn();
     await new Promise((r) => setTimeout(r, 10));
     expect(onWipe).toHaveBeenCalledTimes(1);
     expect(await cache.load(scope)).toBeNull();
 
-    // User change -> triggers wipe
     boundUid = USER_2_ID;
     for (const fn of listeners) fn();
     await new Promise((r) => setTimeout(r, 10));
     expect(onWipe).toHaveBeenCalledTimes(2);
     unsub();
 
-    // wipeLocalMobileData & disconnectDeviceAndWipe call both site logs clear hooks
     const clearSiteLogsCache = vi.fn(async () => undefined);
     const clearSiteLogPhotoQueue = vi.fn(async () => undefined);
     await wipeLocalMobileData({
@@ -1132,7 +1150,6 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
       }),
     ).toMatchObject({ ok: true, value: { mimeType: 'image/webp' } });
 
-    // Rejects PDF
     expect(
       validateSiteLogPhotoAsset({
         uri: 'file:///var/mobile/doc.pdf',
@@ -1143,7 +1160,6 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
       }),
     ).toEqual({ ok: false, reason: 'unsupported_type' });
 
-    // Rejects SVG disguised as PNG
     expect(
       validateSiteLogPhotoAsset({
         uri: 'file:///var/mobile/evil.png',
@@ -1154,7 +1170,6 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
       }),
     ).toEqual({ ok: false, reason: 'unsupported_type' });
 
-    // Rejects > 10 MiB
     expect(
       validateSiteLogPhotoAsset({
         uri: 'file:///var/mobile/huge.jpg',
@@ -1164,7 +1179,6 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
       }),
     ).toEqual({ ok: false, reason: 'too_large' });
 
-    // Rejects empty
     expect(
       validateSiteLogPhotoAsset({
         uri: 'file:///var/mobile/empty.jpg',
@@ -1174,7 +1188,6 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
       }),
     ).toEqual({ ok: false, reason: 'empty' });
 
-    // Rejects unsafe remote URI
     expect(
       validateSiteLogPhotoAsset({
         uri: 'https://evil.example.com/photo.jpg',
@@ -1193,9 +1206,7 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     const controller = createSiteLogPhotoUploadController({
       store,
       crypto,
-      createClient: () => ({
-        projects: { siteLogs: { get: vi.fn(async () => ({ siteLog: makeSiteLog({ photos: [] }) })) } },
-      }),
+      createClient: () => makePhotoUploadClient([]),
       blobPort: makeBlobPort({ 'file:///var/mobile/p1.png': PNG_BYTES }),
       fetchFn: vi.fn(async () => new Response('{}', { status: 201 })),
       getAccessToken: async () => 'tok-1',
@@ -1227,13 +1238,20 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
       expect(first.items).toHaveLength(1);
     }
     expect(
-      await controller.peekPendingCount({ serverUrl: SERVER, orgSlug: 'cong-ty-a', userId: USER_1_ID }),
+      await controller.peekPendingCount({
+        serverUrl: SERVER,
+        orgSlug: 'cong-ty-a',
+        userId: USER_1_ID,
+      }),
     ).toBe(1);
     expect(
-      await controller.peekPendingCount({ serverUrl: SERVER, orgSlug: 'cong-ty-b', userId: USER_1_ID }),
+      await controller.peekPendingCount({
+        serverUrl: SERVER,
+        orgSlug: 'cong-ty-b',
+        userId: USER_1_ID,
+      }),
     ).toBe(0);
 
-    // Same bytes -> deduplicated cleanly
     const dup = await controller.enqueue(
       scope,
       {
@@ -1253,7 +1271,6 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     expect(dup.ok).toBe(true);
     if (dup.ok) expect(dup.deduplicated).toBe(true);
 
-    // Enforces max 20 photos/log combining existing server count + queued
     const limitHit = await controller.enqueue(
       scope,
       {
@@ -1273,7 +1290,6 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     );
     expect(limitHit).toEqual({ ok: false, reason: 'photo_limit' });
 
-    // Chunk byte ceiling check
     const encoder = new TextEncoder();
     for (const [k, v] of kv.data.entries()) {
       if (k.startsWith('ludy.teamwork.siteLogPhotoQueue.v1.')) {
@@ -1283,20 +1299,42 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
 
     await controller.clearAll();
     expect(
-      await controller.peekPendingCount({ serverUrl: SERVER, orgSlug: 'cong-ty-a', userId: USER_1_ID }),
+      await controller.peekPendingCount({
+        serverUrl: SERVER,
+        orgSlug: 'cong-ty-a',
+        userId: USER_1_ID,
+      }),
     ).toBe(0);
   });
 
-  it('retries transient 503/network errors with backoff and succeeds on reconnect/manual retry', async () => {
+  it('uploads raw binary bytes with explicit metadata headers, retries 503 with backoff, and succeeds on manual retry', async () => {
     const kv = memoryStore();
     const store = createTeamworkSiteLogPhotoQueue(kv);
     const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
-    let nowMs = 1_760_000_000_000;
+    const nowMs = 1_760_000_000_000;
     let callCount = 0;
-    const uploadedPhoto = makePhoto({ id: PHOTO_2_ID, contentType: 'image/png', sizeBytes: PNG_BYTES.byteLength });
+    let seenContentType = '';
+    let seenFileName = '';
+    let seenKind = '';
+    let seenCaption = '';
+    let seenPortal = '';
+    let seenBodyIsBytes = false;
 
-    const fetchMock = vi.fn(async () => {
+    const uploadedPhoto = makePhoto({
+      id: PHOTO_2_ID,
+      contentType: 'image/png',
+      sizeBytes: PNG_BYTES.byteLength,
+    });
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       callCount += 1;
+      const headers = new Headers(init?.headers);
+      seenContentType = headers.get('content-type') ?? '';
+      seenFileName = headers.get('x-file-name') ?? '';
+      seenKind = headers.get('x-site-log-photo-kind') ?? '';
+      seenCaption = headers.get('x-site-log-caption') ?? '';
+      seenPortal = headers.get('x-site-log-portal-visible') ?? '';
+      seenBodyIsBytes = init?.body instanceof Uint8Array;
       if (callCount === 1) {
         return new Response(JSON.stringify({ code: 'INTERNAL_ERROR', detail: 'Temporary 503' }), {
           status: 503,
@@ -1312,9 +1350,7 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     const controller = createSiteLogPhotoUploadController({
       store,
       crypto: counterCrypto(),
-      createClient: () => ({
-        projects: { siteLogs: { get: vi.fn(async () => ({ siteLog: makeSiteLog({ photos: [] }) })) } },
-      }),
+      createClient: () => makePhotoUploadClient([]),
       blobPort: makeBlobPort({ 'file:///var/mobile/p1.png': PNG_BYTES }),
       fetchFn: fetchMock,
       getAccessToken: async () => 'tok-live',
@@ -1330,6 +1366,8 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
         projectId: PROJECT_1_ID,
         siteLogId: LOG_1_ID,
         photoKind: 'progress',
+        caption: 'Hoan thien san tang 2',
+        portalVisible: true,
         asset: {
           uri: 'file:///var/mobile/p1.png',
           filename: 'p1.png',
@@ -1342,7 +1380,6 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     );
     expect(enq.ok).toBe(true);
 
-    // First drain hits 503 -> marked retryable with exponential backoff
     const drain1 = await controller.drain(scope, { force: true });
     expect(drain1.uploadedCount).toBe(0);
     expect(drain1.failedCount).toBe(1);
@@ -1350,15 +1387,18 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     expect(drain1.items[0]?.retryable).toBe(true);
     expect(drain1.items[0]?.ambiguousUpload).toBe(true);
     expect(drain1.items[0]?.nextRetryAt).toBe(nowMs + computeSiteLogPhotoBackoffMs(1));
+    expect(seenContentType).toBe('image/png');
+    expect(seenFileName).toBe('p1.png');
+    expect(seenKind).toBe('progress');
+    expect(decodeURIComponent(seenCaption)).toBe('Hoan thien san tang 2');
+    expect(seenPortal).toBe('true');
+    expect(seenBodyIsBytes).toBe(true);
 
-    // Manual retry succeeds immediately and emits uploaded event
     const itemId = drain1.items[0]!.id;
-    const retryRes = await controller.retryItem(scope, itemId);
-    expect(retryRes.uploadedCount).toBe(1);
-    expect(retryRes.items).toHaveLength(0);
+    const afterRetryItems = await controller.retryItem(scope, itemId);
+    expect(afterRetryItems).toHaveLength(0);
     expect(uploadedEvents).toEqual([PHOTO_2_ID]);
 
-    // Verify exponential backoff bounds
     expect(computeSiteLogPhotoBackoffMs(1)).toBe(SITE_LOG_PHOTO_BASE_BACKOFF_MS);
     expect(computeSiteLogPhotoBackoffMs(10)).toBe(SITE_LOG_PHOTO_MAX_BACKOFF_MS);
     expect(computeSiteLogPhotoBackoffMs(1, 45)).toBe(45_000);
@@ -1366,7 +1406,7 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
     expect(MAX_QUEUED_SITE_LOG_PHOTOS).toBe(20);
   });
 
-  it('stops retrying immediately on non-retryable 4xx errors (415/403/404/409)', async () => {
+  it('stops retrying immediately on non-retryable 4xx errors and allows fresh re-enqueue without false dedupe', async () => {
     for (const [status, code] of [
       [415, 'UNSUPPORTED_FILE_TYPE'],
       [403, 'FORBIDDEN'],
@@ -1376,18 +1416,17 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
       const kv = memoryStore();
       const store = createTeamworkSiteLogPhotoQueue(kv);
       const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
-      const fetchMock = vi.fn(async () =>
-        new Response(JSON.stringify({ code, detail: 'Rejected' }), {
-          status,
-          headers: { 'content-type': 'application/json' },
-        }),
+      const fetchMock = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ code, detail: 'Rejected' }), {
+            status,
+            headers: { 'content-type': 'application/json' },
+          }),
       );
       const controller = createSiteLogPhotoUploadController({
         store,
         crypto: counterCrypto(),
-        createClient: () => ({
-          projects: { siteLogs: { get: vi.fn(async () => ({ siteLog: makeSiteLog({ photos: [] }) })) } },
-        }),
+        createClient: () => makePhotoUploadClient([]),
         blobPort: makeBlobPort({ 'file:///var/mobile/p1.png': PNG_BYTES }),
         fetchFn: fetchMock,
         getAccessToken: async () => 'tok-live',
@@ -1418,17 +1457,40 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
       expect(drain1.items[0]?.nextRetryAt).toBeNull();
       expect(drain1.items[0]?.lastErrorCode).toBe(code);
 
-      // Subsequent auto-drain must NOT retry non-retryable 4xx item
       const drain2 = await controller.drain(scope, { force: false });
       expect(drain2.uploadedCount).toBe(0);
       expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Re-enqueuing same photo after a permanent 4xx must create a fresh entry instead of deduplicating against the dead entry
+      const reAdded = await controller.enqueue(
+        scope,
+        {
+          projectId: PROJECT_1_ID,
+          siteLogId: LOG_1_ID,
+          photoKind: 'issue',
+          asset: {
+            uri: 'file:///var/mobile/p1.png',
+            filename: 'p1.png',
+            mimeType: 'image/png',
+            sizeBytes: PNG_BYTES.byteLength,
+            bytes: PNG_BYTES,
+          },
+        },
+        { isOffline: true, autoDrain: false },
+      );
+      expect(reAdded.ok).toBe(true);
+      if (reAdded.ok) {
+        expect(reAdded.deduplicated).toBe(false);
+        expect(reAdded.item.status).toBe('queued');
+      }
     }
   });
 
-  it('recovers orphaned uploading items on cold start and reconciles duplicate by SHA-256 without re-uploading', async () => {
+  it('recovers orphaned uploading items on cold start and reconciles both exact SHA-256 and EXIF-stripped server photos without re-uploading', async () => {
     const kv = memoryStore();
     const store = createTeamworkSiteLogPhotoQueue(kv);
     const scope = { serverUrl: SERVER, orgId: ORG_A_ID, orgSlug: 'cong-ty-a', userId: USER_1_ID };
+    const createdAtMs = Date.parse('2026-12-24T08:00:00.000Z');
 
     const enq = await store.enqueue(
       scope,
@@ -1436,58 +1498,61 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
         projectId: PROJECT_1_ID,
         siteLogId: LOG_1_ID,
         photoKind: 'after',
+        caption: 'Sau khi hoan thien',
         filename: 'p1.png',
         mimeType: 'image/png',
         sizeBytes: PNG_BYTES.byteLength,
         uri: 'file:///var/mobile/p1.png',
         sha256: null,
       },
-      { crypto: counterCrypto(), now: () => 1_760_000_000_000 },
+      { crypto: counterCrypto(), now: () => createdAtMs },
     );
     expect(enq.ok).toBe(true);
     if (!enq.ok) return;
 
-    // Simulate app crash mid-upload
     await store.update(scope, (items) => ({
       items: items.map((i) => ({ ...i, status: 'uploading' as const })),
       write: true,
       result: true,
     }));
 
-    // Compute exact SHA-256 of PNG_BYTES using uploadSingleSiteLogPhoto helper path
     const fetchNeverCalled = vi.fn(async () => {
       throw new Error('should reconcile without re-uploading');
     });
-    const shaHex = await (async () => {
-      const { computeBytesSha256Hex } = await import('../src/screens/teamwork/photo-queue.ts');
-      return computeBytesSha256Hex(PNG_BYTES);
-    })();
-    const existingPhoto = makePhoto({
+    const rawShaHex = await computeBytesSha256Hex(counterCrypto(), PNG_BYTES);
+    // Simulate server EXIF/metadata stripping producing a DIFFERENT sha256 and slightly smaller sizeBytes
+    const strippedServerPhoto = makePhoto({
       id: PHOTO_3_ID,
       photoKind: 'after',
+      caption: 'Sau khi hoan thien',
+      filename: 'p1.png',
+      contentType: 'image/png',
+      sizeBytes: PNG_BYTES.byteLength - 2,
+      sha256: 'b'.repeat(64),
+      uploadedBy: USER_1_ID,
+      createdAt: '2026-12-24T08:00:02.000Z',
+    });
+    expect(strippedServerPhoto.sha256).not.toBe(rawShaHex);
+
+    // Exact SHA-256 match still works
+    const exactMatch = makePhoto({
+      id: PHOTO_2_ID,
       contentType: 'image/png',
       sizeBytes: PNG_BYTES.byteLength,
-      sha256: shaHex,
+      sha256: rawShaHex,
     });
-    expect(findMatchingSiteLogPhoto([existingPhoto], shaHex, PNG_BYTES.byteLength)?.id).toBe(
-      PHOTO_3_ID,
+    expect(findMatchingSiteLogPhoto([exactMatch], rawShaHex, PNG_BYTES.byteLength)?.id).toBe(
+      PHOTO_2_ID,
     );
 
-    const client: SiteLogPhotoUploadClient = {
-      projects: {
-        siteLogs: {
-          get: vi.fn(async () => ({ siteLog: makeSiteLog({ photos: [existingPhoto] }) })),
-        },
-      },
-    };
     const controller = createSiteLogPhotoUploadController({
       store,
       crypto: counterCrypto(),
-      createClient: () => client,
+      createClient: () => makePhotoUploadClient([strippedServerPhoto]),
       blobPort: makeBlobPort({ 'file:///var/mobile/p1.png': PNG_BYTES }),
       fetchFn: fetchNeverCalled,
       getAccessToken: async () => 'tok-live',
-      now: () => 1_760_000_005_000,
+      now: () => createdAtMs + 5_000,
     });
 
     const drain = await controller.drain(scope, { force: true });
@@ -1513,9 +1578,7 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
           });
         },
         getAccessToken: async () => 'secret-bearer-token',
-        createClient: () => ({
-          projects: { siteLogs: { get: vi.fn(async () => ({ siteLog: makeSiteLog({ photos: [] }) })) } },
-        }),
+        createClient: () => makePhotoUploadClient([]),
         blobPort: makeBlobPort({ 'file:///var/mobile/p1.png': PNG_BYTES }),
         crypto: counterCrypto(),
         now: () => 1_760_000_000_000,
@@ -1564,7 +1627,8 @@ describe('site-log-photo-queue validation, offline persistence, retry/4xx stop &
 describe('authenticated header-only photo preview, Before/After pairing, and UI mappers', () => {
   it('fetches photo preview strictly via Bearer + org headers with zero URL tokens and validates magic bytes', async () => {
     let seenUrl = '';
-    let seenHeaders: Headers | null = null;
+    let seenAuth = '';
+    let seenOrg = '';
     const okOut = await fetchProjectSiteLogPhotoPreviewOnServer(
       {
         serverUrl: SERVER,
@@ -1575,7 +1639,9 @@ describe('authenticated header-only photo preview, Before/After pairing, and UI 
         getAccessToken: async () => 'jwt-token-xyz',
         fetchFn: async (input, init) => {
           seenUrl = String(input);
-          seenHeaders = new Headers(init?.headers);
+          const headers = new Headers(init?.headers);
+          seenAuth = headers.get('authorization') ?? '';
+          seenOrg = headers.get('x-ludy-org') ?? '';
           return new Response(PNG_BYTES, {
             status: 200,
             headers: { 'content-type': 'image/png' },
@@ -1590,10 +1656,9 @@ describe('authenticated header-only photo preview, Before/After pairing, and UI 
     }
     expect(seenUrl).toBe(`${SERVER}/api/projects/site-logs/photos/${PHOTO_1_ID}`);
     expect(seenUrl).not.toContain('token');
-    expect(seenHeaders?.get('authorization')).toBe('Bearer jwt-token-xyz');
-    expect(seenHeaders?.get('x-ludy-org')).toBe('cong-ty-a');
+    expect(seenAuth).toBe('Bearer jwt-token-xyz');
+    expect(seenOrg).toBe('cong-ty-a');
 
-    // Spoofed SVG bytes rejected even with image/png header
     const spoofed = await fetchProjectSiteLogPhotoPreviewOnServer(
       { serverUrl: SERVER, orgSlug: 'cong-ty-a', photoId: PHOTO_1_ID },
       {
@@ -1605,7 +1670,6 @@ describe('authenticated header-only photo preview, Before/After pairing, and UI 
     expect(spoofed.ok).toBe(false);
     if (!spoofed.ok) expect(spoofed.code).toBe('UNSUPPORTED_FILE_TYPE');
 
-    // 404 returns entity-level photo not found
     const notFound = await fetchProjectSiteLogPhotoPreviewOnServer(
       { serverUrl: SERVER, orgSlug: 'cong-ty-a', photoId: PHOTO_1_ID },
       {
@@ -1624,7 +1688,7 @@ describe('authenticated header-only photo preview, Before/After pairing, and UI 
     }
   });
 
-  it('pairs before/after photos cleanly and filters site logs by status', () => {
+  it('pairs before/after photos cleanly and filters site logs by status and weather', () => {
     const b1 = makePhoto({ id: PHOTO_1_ID, photoKind: 'before', sortOrder: 1 });
     const b2 = makePhoto({ id: PHOTO_2_ID, photoKind: 'before', sortOrder: 2 });
     const a1 = makePhoto({ id: PHOTO_3_ID, photoKind: 'after', sortOrder: 1 });
@@ -1635,12 +1699,20 @@ describe('authenticated header-only photo preview, Before/After pairing, and UI 
     expect(pairs[1]?.before?.id).toBe(PHOTO_2_ID);
     expect(pairs[1]?.after).toBeNull();
 
-    const draft = makeSiteLog({ id: LOG_1_ID, status: 'draft' });
-    const published = makeSiteLog({ id: LOG_2_ID, status: 'published' });
+    const draftSunny = makeSiteLog({ id: LOG_1_ID, status: 'draft', weather: 'sunny' });
+    const pubRainy = makeSiteLog({ id: LOG_2_ID, status: 'published', weather: 'rainy' });
     expect(SITE_LOG_STATUS_FILTERS).toEqual(['all', 'draft', 'published']);
-    expect(filterProjectSiteLogs([draft, published], 'all')).toHaveLength(2);
-    expect(filterProjectSiteLogs([draft, published], 'draft').map((i) => i.id)).toEqual([LOG_1_ID]);
-    expect(filterProjectSiteLogs([draft, published], 'published').map((i) => i.id)).toEqual([LOG_2_ID]);
+    expect(filterProjectSiteLogs([draftSunny, pubRainy], 'all')).toHaveLength(2);
+    expect(filterProjectSiteLogs([draftSunny, pubRainy], 'draft').map((i) => i.id)).toEqual([
+      LOG_1_ID,
+    ]);
+    expect(filterProjectSiteLogs([draftSunny, pubRainy], 'published').map((i) => i.id)).toEqual([
+      LOG_2_ID,
+    ]);
+    expect(
+      filterProjectSiteLogs([draftSunny, pubRainy], 'all', 'rainy').map((i) => i.id),
+    ).toEqual([LOG_2_ID]);
+    expect(filterProjectSiteLogs([draftSunny, pubRainy], 'draft', 'rainy')).toEqual([]);
   });
 
   it('maps every status, weather, photo kind, queue error, advisor fallback, proposal kind, priority, and flag to valid i18n keys', () => {
@@ -1733,15 +1805,15 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
       expect(MESSAGES.en[typedKey]).toBe(enVal);
 
       for (const val of [viVal, enVal]) {
-        expect(val).not.toContain('\u2014'); // no em dash
-        expect(val).not.toContain('\u2013'); // no en dash
+        expect(val).not.toContain('\u2014');
+        expect(val).not.toContain('\u2013');
         expect(val).not.toMatch(/\b(?:Vy|Ly|Uy|Dy|My|Ty)\b/);
         expect(val).not.toMatch(/\bHỏi\s+[A-Z]/);
       }
     }
   });
 
-  it('enforces SPDX header, zero console.*, zero @ludy/l10n-vn, and click-only advisor invocation', () => {
+  it('enforces SPDX header, zero console.*, zero @ludy/l10n-vn, valid media/share APIs, and click-only advisor', () => {
     const newFiles = [
       'src/screens/teamwork/i18n-site-logs.ts',
       'src/screens/teamwork/site-logs-cache.ts',
@@ -1757,7 +1829,6 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
       expect(content).not.toContain('\u2014');
     }
 
-    // Verify ProjectSiteLogsSheet never auto-invokes adviseProjectSiteLogsOnServer inside useEffect
     const sheetSrc = readFileSync(
       join(mobileRoot, 'src/screens/teamwork/ProjectSiteLogsSheet.tsx'),
       'utf8',
@@ -1765,12 +1836,22 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     const useEffectBlocks = sheetSrc.match(/useEffect\([\s\S]*?\n  \}, \[[^\]]*\]\);/g) ?? [];
     for (const block of useEffectBlocks) {
       expect(block).not.toContain('adviseProjectSiteLogsOnServer');
-      expect(block).not.toContain('handleRunAdvisor');
+      expect(block).not.toContain('handleRunVyAdvisor');
     }
-    expect(sheetSrc).toContain('handleRunAdvisor');
+    expect(sheetSrc).toContain('handleRunVyAdvisor');
+    expect(sheetSrc).toContain('mediaPort.pickImage()');
+    expect(sheetSrc).toContain('sharePort.copyText(');
+    expect(sheetSrc).not.toContain('mediaPort.pickPhoto(');
+    expect(sheetSrc).not.toContain('sharePort.copy(');
+
+    const queueSrc = readFileSync(
+      join(mobileRoot, 'src/screens/teamwork/site-log-photo-queue.ts'),
+      'utf8',
+    );
+    expect(queueSrc).not.toContain('new Blob(');
   });
 
-  it('wires site logs cache, photo queue, privacy wipe, and ProjectsPulse entry points across app files', () => {
+  it('wires site logs cache, photo queue, privacy wipe, workspace auto-drain, and ProjectsPulse entry points', () => {
     const runtimeSrc = readFileSync(join(mobileRoot, 'src/runtime.ts'), 'utf8');
     expect(runtimeSrc).toContain('teamworkSiteLogsCache');
     expect(runtimeSrc).toContain('teamworkSiteLogPhotoController');
@@ -1805,5 +1886,7 @@ describe('static hygiene, VI/EN parity, click-only advisor, and app wiring invar
     expect(workspaceSrc).toContain('ProjectSiteLogsSheet');
     expect(workspaceSrc).toContain('siteLogsTarget');
     expect(workspaceSrc).toContain('onOpenSiteLogs');
+    expect(workspaceSrc).toContain('queuedSiteLogPhotos');
+    expect(workspaceSrc).toContain('teamworkSiteLogPhotoController.drain');
   });
 });

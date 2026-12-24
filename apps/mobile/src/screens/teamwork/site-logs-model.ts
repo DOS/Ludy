@@ -1232,7 +1232,7 @@ export async function fetchProjectSiteLogPhotoPreviewOnServer(
 export function filterProjectSiteLogs(
   items: readonly CachedSiteLogItem[],
   statusFilter: SiteLogStatusFilter,
-  weatherFilter: CachedSiteLogWeather | 'all',
+  weatherFilter: CachedSiteLogWeather | 'all' = 'all',
 ): CachedSiteLogItem[] {
   return items.filter((item) => {
     if (statusFilter !== 'all' && item.status !== statusFilter) return false;

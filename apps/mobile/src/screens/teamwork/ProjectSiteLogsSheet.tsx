@@ -60,6 +60,7 @@ import type { TeamworkQueueScope } from './offline-queue.ts';
 import type { CachedProjectStatus } from './projects-cache.ts';
 import { formatBytesShort } from './proofs-model.ts';
 import {
+  MAX_SITE_LOG_PHOTO_CAPTION_LEN,
   MAX_SITE_LOG_PHOTOS_PER_LOG,
   SITE_LOG_PHOTO_KINDS,
   type QueuedSiteLogPhotoItem,
@@ -344,6 +345,11 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   const [photoPreviews, setPhotoPreviews] = useState<
     Record<string, { loading: boolean; error: boolean; data: SiteLogPhotoPreviewData | null }>
   >({});
+  const photoPreviewStateRef = useRef<
+    Record<string, { loading: boolean; error: boolean; data: SiteLogPhotoPreviewData | null }>
+  >({});
+  photoPreviewStateRef.current = photoPreviews;
+  const wasOfflineRef = useRef(isOfflineOrReadOnly);
   const [fullscreenPhoto, setFullscreenPhoto] = useState<CachedSiteLogPhotoItem | null>(null);
 
   // Click-only @{gm} Weekly Field Progress Advisor state
@@ -370,11 +376,21 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setDetailIsLive(false);
     setDetailError(null);
     setCreateOpen(false);
+    setCreating(false);
     setEditOpen(false);
     setEditBaseline(null);
+    setSavingEdit(false);
+    setPublishing(false);
+    setDeletingLog(false);
+    setEnqueuingPhoto(false);
+    setEditingPhotoId(null);
+    setSavingPhotoEdit(false);
+    setDrainingQueue(false);
     setFullscreenPhoto(null);
     setPhotoPreviews({});
+    photoPreviewStateRef.current = {};
     setAdvisorResult(null);
+    setAdvisorLoading(false);
     setAdvisorError(null);
     setAppliedProposalSignatures([]);
     setApplyingProposalId(null);
@@ -655,7 +671,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
           ...prev,
           canManage: res.value.canManage,
           items: nextItems,
-          summary: computeSiteLogSummaryFromItems(nextItems),
+          summary: prev.truncated ? prev.summary : computeSiteLogSummaryFromItems(nextItems),
         };
       });
 
@@ -683,7 +699,8 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     void loadList();
   }, [loadList, refreshToken]);
 
-  // Reload active detail when selectedLogId changes
+  // Reset per-log transient UI & memory-heavy photo previews ONLY when selectedLogId changes,
+  // so connectivity transitions while editing never close the edit form or wipe field notes.
   useEffect(() => {
     setEditOpen(false);
     setEditBaseline(null);
@@ -691,12 +708,18 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     setFullscreenPhoto(null);
     setGalleryMode('all');
     setPublishPortalChecked(false);
+    setPhotoPreviews({});
+    photoPreviewStateRef.current = {};
     if (!selectedLogId) {
       setDetail(null);
       setDetailIsLive(false);
       setDetailError(null);
-      return;
     }
+  }, [selectedLogId]);
+
+  // Reload active detail when selectedLogId or connectivity changes
+  useEffect(() => {
+    if (!selectedLogId) return;
     void loadDetail(selectedLogId);
   }, [selectedLogId, loadDetail]);
 
@@ -755,10 +778,35 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   );
 
   useEffect(() => {
-    if (!isOfflineOrReadOnly && !isArchived && queueScope) {
-      void flushPhotoQueue(false);
+    if (isOfflineOrReadOnly) {
+      wasOfflineRef.current = true;
+      return;
+    }
+    const transitionedOnline = wasOfflineRef.current;
+    wasOfflineRef.current = false;
+    if (!isArchived && queueScope) {
+      void flushPhotoQueue(transitionedOnline);
     }
   }, [flushPhotoQueue, isArchived, isOfflineOrReadOnly, queueScope]);
+
+  // Schedule automatic backoff retry while online for transiently failed site log photos
+  useEffect(() => {
+    if (isOfflineOrReadOnly || isArchived || !queueScope || drainingQueue) return;
+    let earliestRetryAt: number | null = null;
+    for (const item of projectQueuedPhotos) {
+      if (!item.retryable || item.nextRetryAt === null) continue;
+      if (item.status !== 'queued' && item.status !== 'failed') continue;
+      if (earliestRetryAt === null || item.nextRetryAt < earliestRetryAt) {
+        earliestRetryAt = item.nextRetryAt;
+      }
+    }
+    if (earliestRetryAt === null) return;
+    const delayMs = Math.max(1_000, earliestRetryAt - Date.now() + 50);
+    const timer = setTimeout(() => {
+      void flushPhotoQueue(false);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [drainingQueue, flushPhotoQueue, isArchived, isOfflineOrReadOnly, projectQueuedPhotos, queueScope]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
@@ -769,7 +817,8 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
     return () => sub.remove();
   }, [flushPhotoQueue, isArchived, isOfflineOrReadOnly, queueScope]);
 
-  // Authenticated photo preview loader (Bearer + org header only, zero query tokens, abortable)
+  // Authenticated photo preview loader (Bearer + org header only, zero query tokens, abortable,
+  // skips already-loaded photos, caps concurrency to 3, and clears aborted loading flags cleanly)
   const activePhotos = useMemo(() => detail?.siteLog.photos ?? [], [detail?.siteLog.photos]);
   const activePhotoIdsKey = useMemo(
     () => activePhotos.map((p) => p.id).join(','),
@@ -777,57 +826,93 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
   );
 
   useEffect(() => {
-    if (!selectedLogId || isOfflineOrReadOnly || activePhotos.length === 0) {
+    if (!selectedLogId || isOfflineOrReadOnly || !activePhotoIdsKey) {
       return;
     }
+    const photoIds = activePhotoIdsKey.split(',').filter(Boolean);
+    const pendingIds = photoIds.filter((id) => {
+      const cur = photoPreviewStateRef.current[id];
+      return !cur || (!cur.data && !cur.loading);
+    });
+    if (pendingIds.length === 0) return;
+
     const token = activeGenTokenRef.current;
     const controller = new AbortController();
+    const inFlightIds = new Set<string>();
 
-    for (const photo of activePhotos) {
-      setPhotoPreviews((prev) => {
-        const cur = prev[photo.id];
-        if (cur && (cur.data || cur.loading)) return prev;
-        return {
-          ...prev,
-          [photo.id]: { loading: true, error: false, data: null },
-        };
-      });
+    let cursor = 0;
+    const maxConcurrency = Math.min(3, pendingIds.length);
+    const runWorker = async () => {
+      while (cursor < pendingIds.length && !controller.signal.aborted && isContextValid(token)) {
+        const photoId = pendingIds[cursor]!;
+        cursor += 1;
+        const cur = photoPreviewStateRef.current[photoId];
+        if (cur && (cur.data || cur.loading)) continue;
 
-      void fetchProjectSiteLogPhotoPreviewOnServer(
-        {
-          serverUrl,
-          orgSlug,
-          photoId: photo.id,
-          signal: controller.signal,
-        },
-        {
-          fetchFn: fetchFnRef.current,
-          getAccessToken: () => getAccessTokenRef.current(),
-          onKernelError: (err) => onKernelErrorRef.current?.(err),
-        },
-      ).then((res) => {
+        inFlightIds.add(photoId);
+        setPhotoPreviews((prev) => {
+          const existing = prev[photoId];
+          if (existing && (existing.data || existing.loading)) return prev;
+          return {
+            ...prev,
+            [photoId]: { loading: true, error: false, data: null },
+          };
+        });
+
+        const res = await fetchProjectSiteLogPhotoPreviewOnServer(
+          {
+            serverUrl,
+            orgSlug,
+            photoId,
+            signal: controller.signal,
+          },
+          {
+            fetchFn: fetchFnRef.current,
+            getAccessToken: () => getAccessTokenRef.current(),
+            onKernelError: (err) => onKernelErrorRef.current?.(err),
+          },
+        );
+        inFlightIds.delete(photoId);
         if (controller.signal.aborted || !isContextValid(token)) return;
         if (!res.ok) {
           void applyFatalError(res, 'preview', token, selectedLogId);
           setPhotoPreviews((prev) => ({
             ...prev,
-            [photo.id]: { loading: false, error: true, data: null },
+            [photoId]: { loading: false, error: true, data: null },
           }));
-          return;
+          continue;
         }
         setPhotoPreviews((prev) => ({
           ...prev,
-          [photo.id]: { loading: false, error: false, data: res.value },
+          [photoId]: { loading: false, error: false, data: res.value },
         }));
-      });
+      }
+    };
+
+    for (let i = 0; i < maxConcurrency; i += 1) {
+      void runWorker();
     }
 
     return () => {
       controller.abort();
+      if (inFlightIds.size > 0) {
+        const aborted = new Set(inFlightIds);
+        setPhotoPreviews((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of aborted) {
+            const entry = next[id];
+            if (entry && entry.loading && !entry.data) {
+              next[id] = { loading: false, error: false, data: null };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
     };
   }, [
     activePhotoIdsKey,
-    activePhotos,
     applyFatalError,
     isContextValid,
     isOfflineOrReadOnly,
@@ -1339,7 +1424,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
         const picked =
           source === 'camera'
             ? await mediaPort.capturePhoto()
-            : await mediaPort.pickPhoto();
+            : await mediaPort.pickImage();
         if (!isContextValid(token)) return;
         if (picked.status === 'cancelled') return;
         if (picked.status === 'permission-denied') {
@@ -1525,6 +1610,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
   const handleSelectAdvisorWindow = useCallback((nextWindow: SiteLogAdvisorWindowDays) => {
     setAdvisorWindow(nextWindow);
+    setAdvisorLoading(false);
     setAdvisorError(null);
     advisorFenceRef.current.invalidate();
   }, []);
@@ -1578,8 +1664,12 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
   const handleCopyClientDraft = useCallback(async () => {
     if (!advisorResult?.clientUpdateDraft) return;
-    await sharePort.copy(advisorResult.clientUpdateDraft);
-    setFeedback({ tone: 'info', text: t('teamwork.siteLogs.advisor.copiedDraft') });
+    const copied = await sharePort.copyText(advisorResult.clientUpdateDraft);
+    setFeedback(
+      copied
+        ? { tone: 'info', text: t('teamwork.siteLogs.advisor.copiedDraft') }
+        : { tone: 'warn', text: t('teamwork.siteLogs.advisor.copyUnavailable') },
+    );
   }, [advisorResult?.clientUpdateDraft, sharePort]);
 
   const handleApplyProposal = useCallback(
@@ -1746,16 +1836,23 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                   </Body>
                 ) : null}
                 <View style={styles.actionsRow}>
-                  {item.status === 'failed' && item.retryable && queueScope && !isOfflineOrReadOnly ? (
+                  {item.status === 'failed' &&
+                  item.retryable &&
+                  queueScope &&
+                  !isOfflineOrReadOnly &&
+                  !isArchived ? (
                     <SecondaryButton
                       label={t('teamwork.siteLogs.queue.retryItem')}
                       onPress={() => {
+                        const token = activeGenTokenRef.current;
                         void photoController
                           .retryItem(queueScope, item.id, {
                             isOffline: isOfflineOrReadOnly,
                             isReadOnly: isOfflineOrReadOnly,
                           })
-                          .then((nextItems) => setQueuedPhotos(nextItems));
+                          .then((nextItems) => {
+                            if (isContextValid(token)) setQueuedPhotos(nextItems);
+                          });
                       }}
                     />
                   ) : null}
@@ -1763,9 +1860,12 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                     <SecondaryButton
                       label={t('teamwork.siteLogs.queue.remove')}
                       onPress={() => {
+                        const token = activeGenTokenRef.current;
                         void photoController
                           .removeItem(queueScope, item.id)
-                          .then((nextItems) => setQueuedPhotos(nextItems));
+                          .then((nextItems) => {
+                            if (isContextValid(token)) setQueuedPhotos(nextItems);
+                          });
                       }}
                     />
                   ) : null}
@@ -2034,6 +2134,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
               <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.dateLabel')}</Text>
               <TextInput
+                accessibilityLabel={t('teamwork.siteLogs.form.dateLabel')}
                 value={editDate}
                 onChangeText={setEditDate}
                 placeholder={t('teamwork.siteLogs.form.datePlaceholder')}
@@ -2043,6 +2144,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
               <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.titleLabel')}</Text>
               <TextInput
+                accessibilityLabel={t('teamwork.siteLogs.form.titleLabel')}
                 value={editTitle}
                 onChangeText={setEditTitle}
                 maxLength={MAX_SITE_LOG_TITLE_LEN}
@@ -2065,6 +2167,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
               <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.crewLabel')}</Text>
               <TextInput
+                accessibilityLabel={t('teamwork.siteLogs.form.crewLabel')}
                 value={editCrew}
                 onChangeText={setEditCrew}
                 keyboardType="number-pad"
@@ -2074,6 +2177,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
               <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.summaryLabel')}</Text>
               <TextInput
+                accessibilityLabel={t('teamwork.siteLogs.form.summaryLabel')}
                 value={editSummary}
                 onChangeText={setEditSummary}
                 multiline
@@ -2085,6 +2189,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
               <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.workCompletedLabel')}</Text>
               <TextInput
+                accessibilityLabel={t('teamwork.siteLogs.form.workCompletedLabel')}
                 value={editWorkCompleted}
                 onChangeText={setEditWorkCompleted}
                 multiline
@@ -2096,6 +2201,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
               <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.blockersLabel')}</Text>
               <TextInput
+                accessibilityLabel={t('teamwork.siteLogs.form.blockersLabel')}
                 value={editBlockers}
                 onChangeText={setEditBlockers}
                 multiline
@@ -2107,6 +2213,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
               <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.safetyNotesLabel')}</Text>
               <TextInput
+                accessibilityLabel={t('teamwork.siteLogs.form.safetyNotesLabel')}
                 value={editSafetyNotes}
                 onChangeText={setEditSafetyNotes}
                 multiline
@@ -2251,8 +2358,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
               </View>
 
               <TextInput
+                accessibilityLabel={t('teamwork.siteLogs.photos.captionPlaceholder')}
                 value={uploadCaption}
                 onChangeText={setUploadCaption}
+                maxLength={MAX_SITE_LOG_PHOTO_CAPTION_LEN}
                 placeholder={t('teamwork.siteLogs.photos.captionPlaceholder')}
                 placeholderTextColor={palette.muted}
                 style={[styles.input, { color: palette.text, borderColor: palette.border }]}
@@ -2395,8 +2504,10 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
                           ))}
                         </View>
                         <TextInput
+                          accessibilityLabel={t('teamwork.siteLogs.photos.captionPlaceholder')}
                           value={editPhotoCaption}
                           onChangeText={setEditPhotoCaption}
+                          maxLength={MAX_SITE_LOG_PHOTO_CAPTION_LEN}
                           placeholder={t('teamwork.siteLogs.photos.captionPlaceholder')}
                           placeholderTextColor={palette.muted}
                           style={[styles.input, { color: palette.text, borderColor: palette.border }]}
@@ -2589,6 +2700,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
           <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.dateLabel')}</Text>
           <TextInput
+            accessibilityLabel={t('teamwork.siteLogs.form.dateLabel')}
             value={createDate}
             onChangeText={setCreateDate}
             placeholder={t('teamwork.siteLogs.form.datePlaceholder')}
@@ -2598,6 +2710,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
           <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.titleLabel')}</Text>
           <TextInput
+            accessibilityLabel={t('teamwork.siteLogs.form.titleLabel')}
             value={createTitle}
             onChangeText={setCreateTitle}
             maxLength={MAX_SITE_LOG_TITLE_LEN}
@@ -2620,6 +2733,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
           <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.crewLabel')}</Text>
           <TextInput
+            accessibilityLabel={t('teamwork.siteLogs.form.crewLabel')}
             value={createCrew}
             onChangeText={setCreateCrew}
             keyboardType="number-pad"
@@ -2629,6 +2743,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
           <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.summaryLabel')}</Text>
           <TextInput
+            accessibilityLabel={t('teamwork.siteLogs.form.summaryLabel')}
             value={createSummary}
             onChangeText={setCreateSummary}
             multiline
@@ -2640,6 +2755,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
           <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.workCompletedLabel')}</Text>
           <TextInput
+            accessibilityLabel={t('teamwork.siteLogs.form.workCompletedLabel')}
             value={createWorkCompleted}
             onChangeText={setCreateWorkCompleted}
             multiline
@@ -2651,6 +2767,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
           <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.blockersLabel')}</Text>
           <TextInput
+            accessibilityLabel={t('teamwork.siteLogs.form.blockersLabel')}
             value={createBlockers}
             onChangeText={setCreateBlockers}
             multiline
@@ -2662,6 +2779,7 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
 
           <Text style={fieldLabelStyle}>{t('teamwork.siteLogs.form.safetyNotesLabel')}</Text>
           <TextInput
+            accessibilityLabel={t('teamwork.siteLogs.form.safetyNotesLabel')}
             value={createSafetyNotes}
             onChangeText={setCreateSafetyNotes}
             multiline
@@ -2857,6 +2975,15 @@ export function ProjectSiteLogsSheet(props: ProjectSiteLogsSheetProps) {
           );
         })
       )}
+
+      {snapshot?.truncated ? (
+        <Body tone="muted">
+          {t('teamwork.siteLogs.listTruncatedHint', {
+            shown: String(snapshot.items.length),
+            total: String(snapshot.summary.totalLogs),
+          })}
+        </Body>
+      ) : null}
 
       {/* Click-Only @{gm} Weekly Field Progress Report & Blocker Escalation Advisor (hidden for viewer) */}
       {showAdvisor ? (
