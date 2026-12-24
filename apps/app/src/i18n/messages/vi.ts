@@ -1497,7 +1497,9 @@ export const vi = {
         direction: 'Chiều tiền',
         category: 'Loại',
         amount: 'Số tiền (đồng)',
+        amountGlobal: 'Số tiền ({currency})',
         amountHint: 'Chỉ gồm chữ số, không có dấu chấm hay dấu phẩy.',
+        amountHintDecimal: 'Nhập số tiền lớn hơn 0, tối đa {decimals} chữ số thập phân.',
         recurrence: 'Lặp lại',
         firstDate: 'Ngày đầu tiên',
         onceDate: 'Ngày',
@@ -1509,6 +1511,8 @@ export const vi = {
       errors: {
         label: 'Nhập tên khoản, tối đa {max} ký tự.',
         amount: 'Nhập số đồng lớn hơn 0, chỉ gồm chữ số.',
+        amountGlobal: 'Nhập số tiền bằng {currency} lớn hơn 0, chỉ gồm chữ số.',
+        amountDecimal: 'Nhập số tiền bằng {currency} lớn hơn 0, tối đa {decimals} chữ số thập phân.',
         date: 'Chọn một ngày hợp lệ từ năm 2000 đến năm 2100.',
         endDate: 'Ngày kết thúc không được trước ngày đầu tiên.',
       },

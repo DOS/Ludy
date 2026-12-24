@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { CashCountWorksheet, CashForecast } from '@ludy/kernel-contract';
+import { zCashForecastItemSet, type CashCountWorksheet, type CashForecast } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { OrgCurrencyProvider } from '../src/i18n/provider.tsx';
@@ -86,6 +86,7 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
 
 const { CashCountCard } = await import('../src/components/cash-count-card.tsx');
 const { CashForecastView } = await import('../src/components/cash-forecast-card.tsx');
+const { draftErrors: forecastItemDraftErrors } = await import('../src/components/cash-forecast-items.tsx');
 const { JournalVoucherFormPanel } = await import('../src/routes/journal-voucher.tsx');
 
 const ENTITY_ID = '0192f0aa-1111-7222-8333-944445555777';
@@ -554,6 +555,44 @@ describe('CashCountCard & CashForecastView Global pack UI and fail-closed guards
       },
     );
     expect(kwdViHtml).toContain('1,255');
+  });
+
+  it('validates decimal CashForecastItems drafts and contract schema for USD/KWD while rejecting fractional VND/JPY', () => {
+    const base = {
+      label: 'Office rent',
+      category: 'rent' as const,
+      direction: 'out' as const,
+      amount: '1250.50',
+      firstDate: '2026-12-05',
+      recurrence: 'monthly' as const,
+      endDate: '',
+    };
+    expect(forecastItemDraftErrors(base, 'USD', 'en')).toEqual({});
+    expect(forecastItemDraftErrors({ ...base, amount: '1250,50' }, 'USD', 'vi')).toEqual({});
+    expect(forecastItemDraftErrors({ ...base, amount: '1250.505' }, 'USD', 'en')).toEqual({ amount: true });
+    expect(forecastItemDraftErrors({ ...base, amount: '1.255' }, 'KWD', 'en')).toEqual({});
+    expect(forecastItemDraftErrors({ ...base, amount: '1250.50' }, 'VND', 'en')).toEqual({ amount: true });
+    expect(forecastItemDraftErrors({ ...base, amount: '1250.50' }, 'JPY', 'en')).toEqual({ amount: true });
+    expect(
+      zCashForecastItemSet.safeParse({
+        label: 'Office rent',
+        category: 'rent',
+        direction: 'out',
+        amount: '1250.50',
+        firstDate: '2026-12-05',
+        recurrence: 'monthly',
+      }).success,
+    ).toBe(true);
+    expect(
+      zCashForecastItemSet.safeParse({
+        label: 'Zero',
+        category: 'rent',
+        direction: 'out',
+        amount: '0.00',
+        firstDate: '2026-12-05',
+        recurrence: 'once',
+      }).success,
+    ).toBe(false);
   });
 
   it('keeps 1:1 en.ts and vi.ts i18n key parity and zero em dashes in Cash Forecast and Cash Count messages', () => {

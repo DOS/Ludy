@@ -24,11 +24,14 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { ErrorText, Field, focusFirstInvalid } from './ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
+import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { showDecimal } from '../lib/decimal-input.ts';
 import { toast } from '../lib/toast.ts';
+import { isVoucherAmount, minorUnitsOf, normalizeAmount } from '../lib/vouchers.ts';
 
-const AMOUNT = /^[1-9]\d{0,14}$/;
+const WHOLE_AMOUNT = /^[1-9]\d{0,14}$/;
 
 interface Draft {
   label: string;
@@ -43,22 +46,27 @@ interface Draft {
 type DraftError = 'label' | 'amount' | 'firstDate' | 'endDate';
 
 const blank = (): Draft => ({ label: '', category: 'rent', direction: 'out', amount: '', firstDate: '', recurrence: 'monthly', endDate: '' });
-const draftOf = (item: CashForecastItemView): Draft => ({
+const draftOf = (item: CashForecastItemView, currency: string, locale: Locale): Draft => ({
   label: item.label,
   category: item.category,
   direction: item.direction,
-  amount: item.amount,
+  amount: minorUnitsOf(currency) > 0 ? showDecimal(item.amount, locale) : item.amount,
   firstDate: item.firstDate,
   recurrence: item.recurrence,
   endDate: item.endDate ?? '',
 });
 
 // What is wrong with the entries, by field; the server checks the same things again.
-export function draftErrors(draft: Draft): Partial<Record<DraftError, true>> {
+export function draftErrors(draft: Draft, currency = 'VND', locale?: Locale): Partial<Record<DraftError, true>> {
   const bad: Partial<Record<DraftError, true>> = {};
   const label = draft.label.trim();
   if (label === '' || Array.from(label).length > CASH_FORECAST_ITEM_LABEL_MAX || /\p{Cc}/u.test(label)) bad.label = true;
-  if (!AMOUNT.test(draft.amount)) bad.amount = true;
+  if (minorUnitsOf(currency) === 0) {
+    if (!WHOLE_AMOUNT.test(draft.amount)) bad.amount = true;
+  } else {
+    const normalized = normalizeAmount(draft.amount, currency, locale);
+    if (!isVoucherAmount(normalized, currency)) bad.amount = true;
+  }
   const within = (d: string) => d >= CASH_FORECAST_ITEM_FIRST_DAY && d <= CASH_FORECAST_ITEM_LAST_DAY;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.firstDate) || !within(draft.firstDate)) bad.firstDate = true;
   if (draft.recurrence !== 'once' && draft.endDate !== '' && (!within(draft.endDate) || draft.endDate < draft.firstDate)) bad.endDate = true;
@@ -74,12 +82,26 @@ async function invalidateCashForecastData(): Promise<void> {
   ]);
 }
 
-function ItemDialog({ legalEntityId, item, onClose }: { legalEntityId: string; item: CashForecastItemView | null; onClose: () => void }) {
+function ItemDialog({
+  legalEntityId,
+  item,
+  currency,
+  isGlobalOrg,
+  onClose,
+}: {
+  legalEntityId: string;
+  item: CashForecastItemView | null;
+  currency: string;
+  isGlobalOrg: boolean;
+  onClose: () => void;
+}) {
   const t = useTranslations('financeCashForecast.items');
   const common = useTranslations('common');
-  const [draft, setDraft] = useState<Draft>(() => (item ? draftOf(item) : blank()));
+  const { locale } = useLocaleSetting();
+  const decimals = minorUnitsOf(currency);
+  const [draft, setDraft] = useState<Draft>(() => (item ? draftOf(item, currency, locale) : blank()));
   const [tried, setTried] = useState(false);
-  const bad = tried ? draftErrors(draft) : {};
+  const bad = tried ? draftErrors(draft, currency, locale) : {};
   const save = useMutation({
     mutationFn: () =>
       orpc.financeCashForecast.setItem.call({
@@ -88,7 +110,7 @@ function ItemDialog({ legalEntityId, item, onClose }: { legalEntityId: string; i
         label: draft.label.trim(),
         category: draft.category,
         direction: draft.direction,
-        amount: draft.amount,
+        amount: decimals > 0 ? normalizeAmount(draft.amount, currency, locale) : draft.amount,
         firstDate: draft.firstDate,
         recurrence: draft.recurrence,
         endDate: draft.recurrence === 'once' || draft.endDate === '' ? null : draft.endDate,
@@ -104,13 +126,22 @@ function ItemDialog({ legalEntityId, item, onClose }: { legalEntityId: string; i
     event.preventDefault();
     const form = event.currentTarget;
     setTried(true);
-    if (Object.keys(draftErrors(draft)).length > 0) {
+    if (Object.keys(draftErrors(draft, currency, locale)).length > 0) {
       // Focus goes to the first field marked invalid once it is drawn as such.
       requestAnimationFrame(() => focusFirstInvalid(form));
       return;
     }
     save.mutate();
   };
+  const amountLabel = isGlobalOrg ? t('form.amountGlobal', { currency }) : t('form.amount');
+  const amountHint = decimals > 0 ? t('form.amountHintDecimal', { decimals: String(decimals) }) : t('form.amountHint');
+  const amountError = !bad.amount
+    ? undefined
+    : decimals > 0
+      ? t('errors.amountDecimal', { currency, decimals: String(decimals) })
+      : isGlobalOrg
+        ? t('errors.amountGlobal', { currency })
+        : t('errors.amount');
   return (
     <Dialog open onOpenChange={(open) => !open && !save.isPending && onClose()}>
       <DialogContent closeLabel={common('close')}>
@@ -146,8 +177,16 @@ function ItemDialog({ legalEntityId, item, onClose }: { legalEntityId: string; i
               )}
             </Field>
           </div>
-          <Field label={t('form.amount')} hint={t('form.amountHint')} error={bad.amount ? t('errors.amount') : undefined}>
-            {(control) => <Input {...control} value={draft.amount} inputMode="numeric" autoComplete="off" onChange={(e) => set('amount', e.target.value.trim())} />}
+          <Field label={amountLabel} hint={amountHint} error={amountError}>
+            {(control) => (
+              <Input
+                {...control}
+                value={draft.amount}
+                inputMode={decimals > 0 ? 'decimal' : 'numeric'}
+                autoComplete="off"
+                onChange={(e) => set('amount', e.target.value.trim())}
+              />
+            )}
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={t('form.recurrence')}>
@@ -189,9 +228,19 @@ function ItemDialog({ legalEntityId, item, onClose }: { legalEntityId: string; i
 }
 
 // The list of the chosen entity's items and, for an owner or an admin, the way to change it.
-export function CashForecastItems({ legalEntityId }: { legalEntityId: string }) {
+export function CashForecastItems({
+  legalEntityId,
+  currency,
+  isGlobalOrg = false,
+}: {
+  legalEntityId: string;
+  currency?: string | undefined;
+  isGlobalOrg?: boolean | undefined;
+}) {
   const t = useTranslations('financeCashForecast.items');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
+  const bookCurrency = currency ?? orgCurrency;
   const org = useQuery(orpc.org.get.queryOptions());
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const list = useQuery(orpc.financeCashForecast.items.queryOptions({ input: { legalEntityId } }));
@@ -235,7 +284,7 @@ export function CashForecastItems({ legalEntityId }: { legalEntityId: string }) 
               </div>
               <div className="flex items-center gap-2">
                 <span className="tabular-nums font-medium">
-                  {t(`direction.${item.direction}`)} {f.money(item.amount)}
+                  {t(`direction.${item.direction}`)} {f.money(item.amount, bookCurrency)}
                 </span>
                 {canManage && (
                   <>
@@ -254,7 +303,15 @@ export function CashForecastItems({ legalEntityId }: { legalEntityId: string }) 
       )}
       {!canManage && org.data && <p className="mt-2 text-xs text-subtle-foreground">{t('readOnly')}</p>}
       {remove.isError && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
-      {editing !== null && <ItemDialog legalEntityId={legalEntityId} item={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      {editing !== null && (
+        <ItemDialog
+          legalEntityId={legalEntityId}
+          item={editing === 'new' ? null : editing}
+          currency={bookCurrency}
+          isGlobalOrg={isGlobalOrg}
+          onClose={() => setEditing(null)}
+        />
+      )}
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => !open && setRemoving(null)}

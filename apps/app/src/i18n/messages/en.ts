@@ -1474,7 +1474,9 @@ export const en = {
         direction: 'Direction',
         category: 'Type',
         amount: 'Amount (dong)',
+        amountGlobal: 'Amount ({currency})',
         amountHint: 'Digits only, no dots or commas.',
+        amountHintDecimal: 'Enter a positive amount with up to {decimals} decimal places.',
         recurrence: 'Repeats',
         firstDate: 'First date',
         onceDate: 'Date',
@@ -1486,6 +1488,8 @@ export const en = {
       errors: {
         label: 'Enter a name of up to {max} characters.',
         amount: 'Enter an amount in dong above zero, digits only.',
+        amountGlobal: 'Enter an amount in {currency} above zero, digits only.',
+        amountDecimal: 'Enter an amount in {currency} above zero with up to {decimals} decimal places.',
         date: 'Pick a valid date between the year 2000 and the year 2100.',
         endDate: 'The end date cannot be before the first date.',
       },

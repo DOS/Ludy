@@ -694,7 +694,7 @@ export function CashForecastView({
             </li>
           )}
         </ul>
-        <CashForecastItems legalEntityId={data.legalEntityId} />
+        <CashForecastItems legalEntityId={data.legalEntityId} currency={bookCurrency} isGlobalOrg={isGlobalOrg} />
       </Card>
     </section>
   );
